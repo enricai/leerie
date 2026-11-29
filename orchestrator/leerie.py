@@ -32458,6 +32458,57 @@ def _tools_reach_bash(allowed_tools: str) -> bool:
 
 
 FORBIDDEN_COMMAND_HOOK = ROOT / "scripts" / "forbidden-command-hook.py"
+# The bytecode directories this process has made fresh (DESIGN §9 *A script
+# that imports the orchestrator never compiles it*): checked once a process.
+_ORCHESTRATOR_BYTECODE_READY: set[str] = set()
+
+
+@functools.lru_cache(maxsize=1)
+def _orchestrator_bytecode_module() -> types.ModuleType:
+    """`scripts/forbidden-command-hook.py` as a module: the one owner of the
+    bytecode's place and format, whose loader every script uses. Executed
+    once per process: every worker spawn asks for the hook."""
+    spec = importlib.util.spec_from_file_location(
+        "leerie_hook_loader", FORBIDDEN_COMMAND_HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ensure_orchestrator_bytecode() -> None:
+    """Make the bytecode every script that imports leerie loads (the hook,
+    `worker-guard.py`, `selfcheck.py`) checked-hash bytecode of the source
+    this process runs, built by this interpreter: the one every hook command
+    names (DESIGN §9 *A script that imports the orchestrator never compiles
+    it*). Where the image's (or EC2 bake's) directory for it is absent
+    (a host-side worker, the test suite) nothing is built and the
+    scripts import the source as before. Where it exists, a file it cannot
+    write stops the run: every hook call would compile leerie again."""
+    ob = _orchestrator_bytecode_module()
+    d = Path(ob.bytecode_dir(str(ROOT)))
+    if str(d) in _ORCHESTRATOR_BYTECODE_READY:
+        return
+    if not os.path.isdir(d):
+        _ORCHESTRATOR_BYTECODE_READY.add(str(d))
+        return
+    src = ROOT / "orchestrator" / "leerie.py"
+    target = d / ob.bytecode_name()
+    try:
+        source = _read_beneath(src.parent, src, limit=READ_LIMIT_LARGE)
+        try:
+            have = _read_head_beneath(d, target, limit=len(ob.header(b"")))
+        except FileNotFoundError:
+            have = b""
+        if have != ob.header(source):
+            _write_beneath(d, target, ob.pyc(
+                ob.compile_source(source, str(src)), source),
+                mode=0o644, make=False)
+    except (OSError, SyntaxError, ValueError) as e:
+        die(f"cannot write the orchestrator's bytecode to {target} "
+            f"({type(e).__name__}: {e}): every hook call would compile "
+            "leerie from source (DESIGN §9 *A script that imports the "
+            "orchestrator never compiles it*)")
+    _ORCHESTRATOR_BYTECODE_READY.add(str(d))
 
 
 def _forbidden_command_hook_settings(forbidden: list[str | dict],
@@ -32470,6 +32521,10 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
     leerie the orchestrator is running."""
     if not forbidden and not deny_kills:
         return None
+    # The hook loads leerie from the bytecode this makes, never compiling it
+    # before every Bash call; here, so every producer of the hook (each
+    # worker's settings, the Fly integrator's guard) has it first.
+    _ensure_orchestrator_bytecode()
     # Only what the matcher reads travels: a string, or a scoped entry's
     # command, scope and test roots (never its evidence quote).
     entries = [f if isinstance(f, str) else

@@ -168,6 +168,19 @@ def test_opt_leerie_image_matches_dockerfile_copy_list():
     assert "grep '^COPY ' \"$DOCKERFILE\"" in BODY
 
 
+def test_bytecode_dir_is_made_leerie_owned_beside_the_image_copy():
+    """The orchestrator runs as the real leerie user on an instance, so the
+    bytecode directory it fills must be leerie's: without it every hook call
+    compiles leerie from source (#516)."""
+    lines = [l.strip() for l in BODY.splitlines()
+             if "/opt/leerie-bytecode" in l and not l.lstrip().startswith("#")]
+    assert lines == [
+        'install -d -m 0755 -o leerie -g "$LEERIE_GID" /opt/leerie-bytecode'], lines
+    # beside the image copy, which is what it compiles
+    assert BODY.index('chown -R "leerie:$LEERIE_GID" /opt/leerie-image') < \
+        BODY.index(lines[0]) < BODY.index("mkdir -p /work\nchown")
+
+
 def _setup_script() -> str:
     return re.search(r"cat > /usr/local/sbin/leerie-instance-setup <<'SETUP'\n(.*?)\nSETUP\n", BODY, re.S).group(1)
 

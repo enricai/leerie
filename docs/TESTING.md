@@ -9135,3 +9135,24 @@ tests command is driven through final conformance and is recorded unmeasured
 with a typed reason, not as a failure. No code matches a timeout on summary
 text. The recorded loop is replayed. A real failure still reaches repair. A
 timed-out required axis never becomes a pass.
+
+## A script that imports the orchestrator never compiles it
+
+`tests/test_orchestrator_bytecode.py` (#516) runs the real hook, builder and
+`claude_p` on a copy of leerie's code laid out as the container lays it out
+(`leerie-image/` with `leerie-bytecode/` beside it, `orchestrator/`
+read-only). That a pyc is what ran is shown by a pyc whose code prints a
+marker the source never prints, and "nothing compiled" by `python -v` naming
+no `.py` of the copy. It pins: the hook runs bytecode whose hash matches the
+source; bytecode that disagrees (source edited, another interpreter's magic,
+unchecked or timestamp flags, cut short, empty) never runs, and the matcher's
+decision is the source's; no `sys.pycache_prefix` is set;
+`_forbidden_command_hook_settings` writes the file named by the cache tag of
+the interpreter the hook command names, 0644, and replaces a stale one; an
+unwritable directory stops the run; outside the container nothing is built;
+the real `claude_p` has the bytecode before the worker's guard returns; a
+confined implementer's hook (`_worker_grants`, the Landlock shim) reads and
+runs it and cannot write the directory; and the image makes
+`/opt/leerie-bytecode` root-owned while the entry's rootful guard chowns it.
+`tests/test_ec2_bake.py::test_bytecode_dir_is_made_leerie_owned_beside_the_image_copy`
+pins the EC2 bake making it leerie-owned, beside the `/opt/leerie-image` copy.

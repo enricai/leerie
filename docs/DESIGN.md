@@ -22669,13 +22669,61 @@ lacks them:
   nothing and pass. `kill <pid>` of a PID the worker saved stays allowed.
   Because the hook now runs before every Bash call of every acting worker,
   the hook script allows a call whose text contains neither `kill` nor
-  `fuser` without importing leerie when the run forbids no command (an
-  import costs ~1.7 s where no bytecode cache can be written); with a
-  forbidden entry in the payload, every call is matched.
+  `fuser` without importing leerie when the run forbids no command; with a
+  forbidden entry in the payload, every call is matched, on leerie's code
+  loaded from its bytecode (*A script that imports the orchestrator never
+  compiles it*, below).
 - **A paired notice**: kills by name are denied because other workers share
   the process table; stop your own background command with `TaskStop`, or
   `kill` a PID you saved from `$!`. `TaskStop` is therefore no longer
   denied (§2).
+
+**A script that imports the orchestrator never compiles it.** The hook,
+`scripts/worker-guard.py` and `scripts/selfcheck.py` are processes of their
+own that import `orchestrator/leerie.py`, and the hook runs before every Bash
+call of every acting worker. None of them can write bytecode beside the
+source: leerie's code is a read-only mount (the launch's snapshot locally,
+the image's own directory where an image runs it), and a confined worker
+writes nothing of leerie's. Compiling the module from source (87,000 lines)
+took 17–23 s of CPU per call under load; with about ten runs in their
+implementation phase, about 195 hook processes were alive at once, together
+using about 24 of a host's 32 cores, and one had run 500 s before its Bash
+command started. Loading the same module from bytecode took about 1.1 s. So:
+
+- The container keeps a directory for the orchestrator's bytecode beside
+  leerie's code: the code root's sibling `leerie-bytecode`
+  (`/opt/leerie-bytecode`), outside `/tmp` (§6: nothing of leerie's own is
+  there) and outside the launch's mount, which would hide anything the image
+  put beneath the code root. Every process reads it, the grant's "outside
+  the state root" read; no grant names it for writing.
+- The orchestrator fills it the first time it writes the hook into a
+  worker's settings (`_forbidden_command_hook_settings`, the one producer of
+  the hook command, so the Fly integrator's guard fills it too), with its
+  own interpreter, which is the one the hook command names: checked-hash
+  bytecode (PEP 552) of the source it runs. A file built from other source,
+  by another interpreter version, or cut short is never loaded. Failing to
+  write it stops the run: every hook call would otherwise compile again.
+- Every script loads the orchestrator through one loader, `load_leerie`
+  in the hook script itself: the per-call process then compiles no module
+  of its own beyond the script it runs, and the other scripts and the
+  orchestrator take the loader and the format from that file. It runs the
+  bytecode only when its hash matches the source as it stands, so the
+  source's behaviour is the one that runs whenever the two disagree;
+  otherwise it imports the source as before. It changes nothing
+  process-wide (no `sys.pycache_prefix`), so every other module, the
+  standard library's included, still loads from its own bytecode.
+- Its owner, by runtime: rootless maps outer root to inner leerie, so a
+  root-owned directory of the image is the orchestrator's and one chowned to
+  leerie's image uid would be nobody's; the image makes it root-owned.
+  Rootful and Fly switch to leerie for real (`runuser`, the launch
+  wrapper's `Popen(user=…)`), so the entry's rootful guard chowns it to
+  leerie. An EC2 instance is a host with no remap, where the orchestrator
+  runs as the real leerie user and no entry script runs, so its bake makes
+  the directory leerie-owned (`scripts/remote/ec2-bake.sh`). The directory is 0755 and the file 0644, so it is readable under
+  whatever a worker's user namespace maps.
+- Outside the container and an EC2 instance (a host-side worker, the test
+  suite) there is no such directory: nothing is built, and the scripts import leerie as they
+  always did, through the standard bytecode cache where it is writable.
 
 Measured: the matcher denies all 48 recorded kill commands and the wrapped
 forms above, and none of the legitimate controls. In a replay of 12 recorded
