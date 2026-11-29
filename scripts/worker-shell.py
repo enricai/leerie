@@ -26,7 +26,6 @@ CLI's. This file and the CLI stay in leerie's root, and so does leerie's
 own PreToolUse hooks (`forbidden-command-hook.py` and `tree-reader-hook.py`
 beside this file, run by the interpreter running this): they are leerie's
 code."""
-import contextlib
 import importlib.util
 import os
 import sys
@@ -65,20 +64,12 @@ def main(argv: list[str]) -> int:
             "landlock_exec", os.path.join(here, "landlock_exec.py"))
         lk = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(lk)
-        # The carrier is read before nest(); nest() opens no descriptor.
-        carrier = os.environ.pop(lk.GRANTS_FD_ENV, "")
-        if carrier.isdigit():
-            lk.read_carrier(int(carrier))
         lk.nest()
     except OSError as e:
         print(f"leerie: cannot run the command in its own Landlock domain, "
               f"so it does not run: {e} (DESIGN §6 *A worker's commands "
               "cannot reach its CLI*)", file=sys.stderr)
         return 126
-    if carrier.isdigit():
-        # Bash and the command's processes never hold the carrier.
-        with contextlib.suppress(OSError):
-            os.set_inheritable(int(carrier), False)
     view = os.environ.pop(lk.VIEW_ENV, None)
     root = os.environ.pop(lk.WORKER_ROOT_ENV, None)
     if view and root and not _is_leeries_hook(argv[1:], here):

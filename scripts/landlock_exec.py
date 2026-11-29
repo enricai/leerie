@@ -480,68 +480,6 @@ def _undumpable() -> str | None:
     return None
 
 
-GRANTS_FD_ENV = "LEERIE_GRANTS_FD"
-
-
-def publish_carrier(rw: list[str], ro: list[str], egress: bool = False) -> int:
-    """Write the outer grants to a close-on-exec memfd (an unlinked
-    temporary file where there is none), rewound to offset 0, and set only
-    its descriptor number in the environment (DESIGN §6 item 5). No grant
-    is in argv or in an environment string, so none nears MAX_ARG_STRLEN.
-    Raises OSError."""
-    import json  # noqa: PLC0415
-    data = json.dumps({"rw": list(rw), "ro": list(ro), "env": [],
-                       "egress": bool(egress)}).encode()
-    try:
-        fd = os.memfd_create("leerie-grants", os.MFD_CLOEXEC)
-    except (AttributeError, OSError):
-        import tempfile  # noqa: PLC0415
-        fd = os.dup(tempfile.TemporaryFile().fileno())
-        os.set_inheritable(fd, False)
-    try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        os.lseek(fd, 0, os.SEEK_SET)
-    except OSError:
-        os.close(fd)
-        raise
-    os.environ[GRANTS_FD_ENV] = str(fd)
-    return fd
-
-
-def read_carrier(fd: int | None = None) -> dict:
-    """The grants a carrier holds, read from offset 0 with `pread` (so a
-    repeat read is safe). `fd` defaults to the number in `GRANTS_FD_ENV`.
-    Raises OSError saying why it cannot: absent, unreadable or malformed."""
-    import json  # noqa: PLC0415
-    if fd is None:
-        v = os.environ.get(GRANTS_FD_ENV, "")
-        if not v.isdigit():
-            raise OSError(f"{GRANTS_FD_ENV} is not a descriptor number "
-                          f"({v!r}): the outer grants are not carried")
-        fd = int(v)
-    chunks, off = [], 0
-    try:
-        while True:
-            b = os.pread(fd, 1 << 20, off)
-            if not b:
-                break
-            chunks.append(b)
-            off += len(b)
-    except OSError as e:
-        raise OSError(f"cannot read the grant carrier fd {fd}: {e}") from e
-    try:
-        g = json.loads(b"".join(chunks).decode())
-        if not (isinstance(g, dict)
-                and all(isinstance(x, str) for k in ("rw", "ro")
-                        for x in g[k])):
-            raise ValueError("not a grants object")
-    except (ValueError, KeyError, UnicodeDecodeError) as e:
-        raise OSError(f"the grant carrier fd {fd} is malformed: {e}") from e
-    return g
-
-
 def _before_exec(enter: "tuple | None") -> None:
     """In a forked child, just before it `exec`s the command: `enter` is
     `("view", VIEW, changes)` — put it in the worker view — or
@@ -555,9 +493,6 @@ def _before_exec(enter: "tuple | None") -> None:
             enter_worker_view(enter[1], enter[2])
         else:
             keep_chroot_across_exec()
-            fd = os.environ.get(GRANTS_FD_ENV, "")
-            if fd.isdigit():
-                os.set_inheritable(int(fd), True)
             os.environ[VIEW_ENV] = enter[1]
             os.environ[WORKER_ROOT_ENV] = enter[2]
     except OSError as e:
@@ -950,15 +885,6 @@ def private_dev(old_dev: str) -> None:
                  "newinstance,ptmxmode=0666,mode=620"))
 
 
-def _listing(path: str) -> list[str]:
-    """`os.listdir(path)`, an unreadable one raised as an `IsolationError`
-    that names `path` and the errno."""
-    try:
-        return os.listdir(path)
-    except OSError as e:
-        raise IsolationError(f"list {path}", e.errno or 0) from None
-
-
 def _skeleton(src: str, dst: str) -> None:
     """`dst` made with every directory beneath `src`, no file: a held-out
     run's fresh copy of a write grant under `/tmp` (its `run/` included)."""
@@ -985,7 +911,7 @@ def pivot_to_owned_root(carry_ro: list[str], carry_rw: list[str], *,
     _must("tmpfs new root", _mount("tmpfs", new, "tmpfs",
                                    MS_NOSUID | MS_NODEV, "mode=0755"))
     try:
-        for name in sorted(_listing("/")):
+        for name in sorted(os.listdir("/")):
             src, dst = "/" + name, new + "/" + name
             if name in ("tmp", "dev"):
                 os.mkdir(dst)
@@ -1588,8 +1514,8 @@ def build_worker_view(worker_root: str) -> list[str]:
     inode, and the container's entries are already granted where they are.
     Lists and stats only: nothing in the worker root is opened or run."""
     try:
-        theirs = set(_listing(worker_root))
-        ours = set(_listing("/")) - {WORKER_VIEW.lstrip("/")}
+        theirs = set(os.listdir(worker_root))
+        ours = set(os.listdir("/")) - {WORKER_VIEW.lstrip("/")}
         os.mkdir(WORKER_VIEW, 0o755)
         granted: list[str] = []
         for name in sorted(theirs | ours):
@@ -1598,8 +1524,8 @@ def build_worker_view(worker_root: str) -> list[str]:
                     and os.path.isdir(f"{worker_root}/opt") \
                     and not os.path.islink(f"{worker_root}/opt"):
                 os.mkdir(dst, 0o755)
-                w_opt = set(_listing(f"{worker_root}/opt"))
-                c_opt = (set(_listing("/opt")) if os.path.isdir("/opt")
+                w_opt = set(os.listdir(f"{worker_root}/opt"))
+                c_opt = (set(os.listdir("/opt")) if os.path.isdir("/opt")
                          else set())
                 for sub in sorted(w_opt | c_opt):
                     if _beneath(f"/opt/{sub}", worker_root):
@@ -1613,7 +1539,7 @@ def build_worker_view(worker_root: str) -> list[str]:
             elif name == "etc" and os.path.isdir(f"{worker_root}/etc") \
                     and not os.path.islink(f"{worker_root}/etc"):
                 os.mkdir(dst, 0o755)
-                w_etc = set(_listing(f"{worker_root}/etc"))
+                w_etc = set(os.listdir(f"{worker_root}/etc"))
                 for sub in sorted(w_etc | CONTAINER_ETC_FILES):
                     if sub in CONTAINER_ETC_FILES:
                         if os.path.lexists(f"/etc/{sub}"):
@@ -2239,7 +2165,7 @@ def _parse(argv: list[str]) -> dict | str:
                "report": None,
                "report_fd": None, "egress": None, "forward": [],
                "worker_root": None, "cli": False, "refusal_fd": None,
-               "taken_fd": None, "grants_fd": None, "link_root": None,
+               "taken_fd": None, "link_root": None,
                "overlays": [], "cmd": None}
     opts = argv
     i = 0
@@ -2264,7 +2190,7 @@ def _parse(argv: list[str]) -> dict | str:
                      "--remove", "--report",
                      "--report-fd", "--egress", "--forward",
                      "--worker-root", "--refusal-fd", "--taken-fd",
-                     "--link-root", "--grants-fd", "--home", "--base", "--overlay", "--lower",
+                     "--link-root", "--home", "--base", "--overlay", "--lower",
                      "--upper") \
                 or i + 1 >= len(opts):
             return f"landlock_exec.py: bad option {k!r}"
@@ -2324,10 +2250,6 @@ def _parse(argv: list[str]) -> dict | str:
             if not v.isdigit():
                 return f"landlock_exec.py: bad --report-fd {v!r}"
             o["report_fd"] = int(v)
-        elif k == "--grants-fd":
-            if not v.isdigit() or int(v) < 3:
-                return f"landlock_exec.py: bad {k} {v!r}"
-            o["grants_fd"] = int(v)
         elif k in ("--refusal-fd", "--taken-fd"):
             if not v.isdigit() or int(v) < 3:
                 return f"landlock_exec.py: bad {k} {v!r}"
@@ -2398,14 +2320,6 @@ def main(argv: list[str]) -> int:
             "*No confined process holds or can open the operator's "
             "terminal*)")
     rw, ro, cmd = o["rw"], o["ro"], o["cmd"]
-    if o["grants_fd"] is not None or (
-            not rw and not ro and os.environ.get(GRANTS_FD_ENV)):
-        # A nested call: the outer grants are the carrier's.
-        try:
-            g = read_carrier(o["grants_fd"])
-        except OSError as e:
-            return _isolation_failed(e)
-        rw, ro = g["rw"], g["ro"]
     wr = o["worker_root"]
     if o["sandbox"]:
         return run_sandbox(cmd, rw, ro, o["view"], o["place"], o["report"],
@@ -2418,7 +2332,6 @@ def main(argv: list[str]) -> int:
         targets = list(o["forward"]) + ([(0, o["egress"])] if o["egress"]
                                         else [])
         try:
-            publish_carrier(rw, ro, bool(o["egress"]))
             _n, view_ro = isolate(rw, ro, sockets=[t for _p, t in targets],
                                   worker_root=wr,
                                   link_root=o["link_root"],

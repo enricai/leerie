@@ -26873,12 +26873,8 @@ def _beside(top: Path, root: Path) -> list[str]:
         try:
             with os.scandir(cur) as it:
                 entries = sorted((e.name, e.is_symlink()) for e in it)
-        except FileNotFoundError:
+        except OSError:
             entries = []
-        except OSError as exc:
-            raise OSError(exc.errno, f"cannot list {cur} for a grant: "
-                          f"{os.strerror(exc.errno) if exc.errno else exc} "
-                          f"(errno {exc.errno})", str(cur)) from exc
         for e, link in entries:
             if e == part:
                 continue
@@ -26931,19 +26927,6 @@ def _reads_outside(root: Path, *, tmp: bool = True) -> list[str]:
         out = _around(out, Path(os.path.realpath(HOME_SRC)))
     host = _host_dir()
     return out if host is None else _around(out, host)
-
-
-def _outer_reads(root: Path) -> list[str]:
-    """What a worker or a measurement may read beyond its own grants
-    (`_reads_outside`, without `/tmp`). Inside a confined process that
-    holds the grant carrier (`GRANTS_FD_ENV`), the outer grants, read from
-    it: `/` is not listable there, so a scan would fail or widen. Raises
-    OSError saying why the carrier cannot be read; never grants `/`."""
-    lk = _landlock()
-    if os.environ.get(lk.GRANTS_FD_ENV):
-        g = lk.read_carrier()
-        return list(dict.fromkeys([*g["ro"], *g["rw"]]))
-    return _reads_outside(root, tmp=False)
 
 
 def _host_dir() -> Path | None:
@@ -27185,7 +27168,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         layers = (str(tree_home), *layers)
     return WorkerGrants(
         tuple(dict.fromkeys(_apart(rw, state_root))),
-        tuple(dict.fromkeys(_outer_reads(state_root)
+        tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
                             + _apart(ro, state_root))),
         egress=True, link=str(run_dir / TREES_DIRNAME),
         overlays=_grant_overlays(own_home, layers, layers=run_mise))
@@ -28314,7 +28297,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     # (`_heldout_grants`).
     return WorkerGrants(
         tuple(dict.fromkeys(_apart(rw, state_root))),
-        tuple(dict.fromkeys(_outer_reads(state_root)
+        tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
                             + _apart(ro, state_root))),
         tuple(env.items()), egress=True,
         link=str(run_dir.resolve() / TREES_DIRNAME), drop=drop,
