@@ -3774,8 +3774,8 @@ they are confined.
   semaphore*); the toolchain-install lock, the toolchain cache
   `~/.cache/leerie/toolchains` (*One toolchain install at a time on a
   host*); the image lock and the image holds, the images in the
-  operator's containerd (*A host-wide image step runs once, under a host
-  lock*, *An image no launch can use any more is removed by leerie*). So
+  operator's containerd (*A host-wide image step runs once, under a lock
+  of its step and subject*, *An image no launch can use any more is removed by leerie*). So
   the host-wide directory is always `~/.leerie/.host`, and no setting
   repoints it: the launcher refuses a `LEERIE_HOST_DIR` set on the host
   rather than read it. A run given guards of its own still shares the
@@ -3791,7 +3791,7 @@ they are confined.
   and EC2 the orchestrator, alone on its machine, keeps its guards under
   its state root's `.host` (no host-wide directory is mounted there), host
   wide there; the launcher on the operator's machine takes no image hold
-  and reaps nothing, and its image steps run under the image lock in its
+  and reaps nothing, and its image steps run under their locks in its
   own `~/.leerie/.host`.
   Why holds where the images are scoped, rather than reading use from
   containerd itself: containerd refuses to remove only an image a
@@ -3810,20 +3810,33 @@ they are confined.
   failed the same way, kept in a cache directory each command has its own
   of, over a data directory every run shares (*One toolchain install at a
   time on a host*).
-- *A host-wide image step runs once, under a host lock.* Leerie's base
+- *A host-wide image step runs once, under a lock of its step and subject.* Leerie's base
   image, its copy in the namespace BuildKit's worker reads, the frontend
   pulled there and the sweep of an earlier leerie's images are each one
   per host and version, whatever launch asks for them; a repository image
   is one per checkout. Each such step runs under a lock and checks again,
-  once it holds the lock, whether the step is still needed: the base build
-  under the host's image lock (`<host dir>/image.lock`, the host-wide
-  directory of *A host-wide build semaphore*), where a launch that waited
-  finds the image another built; the sweep, the base's copy and the
-  frontend's pull together under the same lock, where the copy is skipped
-  when the worker's namespace already holds the base's id; and a
-  repository image's decision and build under its checkout's lock
+  once it holds the lock, whether the step is still needed. The lock is
+  keyed to the step and its subject: the base build under a lock per base
+  tag (`<host dir>/image-build.<key>.lock`, in the host-wide directory of
+  *A host-wide build semaphore*, `<key>` being the tag with every character
+  outside `[A-Za-z0-9_.-]` made `_`, so a tag's `:` and `/` never reach a
+  path), where a launch that waited finds the image another built; the
+  base's copy under a lock per tag (`<host dir>/image-copy.<key>.lock`),
+  where the presence check (does the
+  worker's namespace already hold the base's id?) is repeated under the
+  lock and the copy skipped when it does; and a repository image's
+  decision and build under its checkout's lock
   (`<state root>/.image-build.lock`), where a launch that waited reads the
-  record the one before it wrote and reuses its image. The lock is held by
+  record the one before it wrote and reuses its image. `image.lock`
+  (`<host dir>/image.lock`) is narrowed to the steps that mutate the
+  worker namespace's shared state: the sweep of an earlier leerie's
+  images, the reap of old workers and the frontend's pull. Only steps that
+  mutate the same shared state wait on each other. Every step checks
+  before it takes its lock as well as under it: a launch whose base is
+  present, in `leerie` and in the worker's namespace, takes no lock for the
+  build or the copy, and a base build whose frontend every worker
+  namespace already holds takes no `image.lock` for the pull; launches of different tags, or one building while
+  another copies, do not wait on each other. The lock is held by
   a small process of its own (`leerie_lock`), never by a descriptor of the
   launcher's shell, which every program it starts would inherit (Colima's
   SSH ControlMaster keeps what it inherited); that process lets go when
@@ -3856,7 +3869,7 @@ they are confined.
   Why a file, where the copy used to be a stream (`save | load`) so that no
   copy of the base landed on disk: that rule answered five launches each
   writing a tarball of the base to `/tmp` at once (above). The copy now
-  runs under the host's image lock, so the host holds one such file at a
+  runs under its tag's copy lock, so the host holds one such file per tag at a
   time, in a directory of the launch's own under the state root, never in
   `/tmp`, after a check that it fits.
   The stream was not whole. nerdctl 2.3.5's `save` hands the export to
@@ -3919,7 +3932,7 @@ they are confined.
   lists for it; the sizes are not summed, since a repository image shares
   its base's layers and a sum would count them twice.
   *The hold.* A launch checks for its images, builds or copies what is
-  missing, releases the host's image lock, and only later creates its
+  missing, releases its image locks, and only later creates its
   container: between the check and the container, its images exist with
   nothing referencing them, and a launch of a newer version would remove
   them. So each local launch takes, before its first image check, a shared
@@ -3958,7 +3971,7 @@ they are confined.
   `<v>` is an older version, and nothing else there: not the pinned
   frontend, not the operator's images, not an image with no name. It runs
   where those namespaces are already known and the copy is made: on a
-  launch that builds a repository image, under the host's image lock,
+  launch that builds a repository image, under `image.lock`,
   after the sweep of an earlier leerie's repository images and before the
   base's copy. Asking BuildKit for its workers on every launch would cost
   a daemon query a launch with nothing to build never needs, and a copy is

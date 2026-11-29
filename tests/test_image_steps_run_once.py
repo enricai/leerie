@@ -1,5 +1,6 @@
-"""A host-wide image step runs once, under a host lock (DESIGN §6 *A
-host-wide image step runs once, under a host lock*).
+"""A host-wide image step runs once, under a lock of its step and subject
+(DESIGN §6 *A host-wide image step runs once, under a lock of its step and
+subject*).
 
 The operator's live 0.44.0 launches: five launchers started within about two
 minutes on one checkout each exported leerie's base to a tarball in /tmp and
@@ -138,6 +139,7 @@ def test_concurrent_launches_build_leeries_base_once(tmp_path):
     _setup(tmp_path)
     body = ("_repo_build_done() { :; }\n"
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
             + extract_block(_launcher(), *BASE_BLOCK))
     procs = [_launch(tmp_path, body, {"LEERIE_REPO": str(tmp_path),
                                       "LEERIE_STATE_HOST_DIR": str(tmp_path)})
@@ -169,6 +171,7 @@ def test_concurrent_launches_on_one_checkout_copy_and_build_once(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     body = (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block(_launcher(), *REPO_BLOCK)
             + '\necho "REF=$REPO_IMAGE_REF"\n')
@@ -266,6 +269,7 @@ def test_concurrent_launches_on_different_checkouts_copy_the_base_once(
     _setup(tmp_path)
     (tmp_path / "store" / "base").touch()
     body = (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block(_launcher(), *REPO_BLOCK))
     procs = []
@@ -284,3 +288,202 @@ def test_concurrent_launches_on_different_checkouts_copy_the_base_once(
     assert steps.count("load") == 1, steps
     assert steps.count("pull") == 1, steps
     assert steps.count("repo-build") >= 1, steps
+
+
+# --- lock scoping: only steps on the same shared state wait on each other --
+
+def _holder(lock: Path, seconds: float, after: str = "") -> subprocess.Popen:
+    """A real launch's shell holding `lock` for `seconds`, then running
+    `after` (shell text) before it lets go."""
+    p = subprocess.Popen(
+        ["bash", "-c", _LOCK + f'leerie_lock "{lock}" x || exit 3\n'
+         f'echo HELD; /usr/bin/sleep {seconds}\n{after}\n'
+         'leerie_unlock "$LEERIE_LOCK_HOLDER"\n'],
+        stdout=subprocess.PIPE, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert p.stdout.readline() == "HELD\n"
+    return p
+
+
+def _repo_body(tmp_path: Path) -> str:
+    return (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
+            'USER_REPO="$STUB_REPO"\n'
+            + extract_block(_launcher(), *REPO_BLOCK))
+
+
+def _repo_world(tmp_path: Path) -> dict[str, str]:
+    _setup(tmp_path)
+    (tmp_path / "store" / "base").touch()
+    repo = tmp_path / "repo"
+    (repo / ".leerie").mkdir(parents=True)
+    (repo / ".leerie" / "Dockerfile").write_text(
+        "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+    commit_tree(repo)
+    (tmp_path / "state").mkdir()
+    return {"STUB_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(tmp_path / "state")}
+
+
+def test_a_launch_with_its_base_present_does_not_wait_for_another_tags_build(
+        tmp_path):
+    """Launch A builds base A under A's build lock and holds its build until
+    B has finished; launch B, on another tag whose base is present in both
+    namespaces, reaches the end of the repository block (its image recorded)
+    and never logs a wait. On the old code A held image.lock for the whole
+    build, and B's sweep waited behind it, so B could not finish at all
+    before A was released. Ordered by markers, not timed, so host load
+    cannot make it pass or fail."""
+    env = _repo_world(tmp_path)
+    for d in ("storeA", "storeB"):
+        (tmp_path / d).mkdir()
+    for f in ("base", "worker-base", "frontend"):
+        (tmp_path / "storeB" / f).touch()
+    slow = _STORE_NERDCTL.replace(
+        '      /usr/bin/sleep 0.5\n      if [ "$_t"',
+        '      : > "$STUB_DIR/building"\n'
+        '      while [ ! -e "$STUB_DIR/release" ]; do /usr/bin/sleep 0.1; done\n'
+        '      if [ "$_t"')
+    assert slow != _STORE_NERDCTL
+    a_body = ("_repo_build_done() { :; }\n"
+              f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+              f'_leerie_image_build_lock="{tmp_path}/host/image-build.A.lock"\n'
+              + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
+    script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
+              + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n'
+              + slow + a_body)
+    a = subprocess.Popen(
+        ["bash", "-c", script], stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"),
+             "TMPDIR": str(tmp_path / "tmp"), "LEERIE_VERSION": "9.9.9",
+             "LEERIE_REPO": str(tmp_path),
+             "LEERIE_STATE_HOST_DIR": str(tmp_path),
+             "STUB_DIR": str(tmp_path / "storeA"), "IMAGE_TAG": "leerie:1.0.0"})
+    building = tmp_path / "storeA" / "building"
+    deadline = time.monotonic() + 120
+    while not building.exists():  # A is past its pull and inside its build
+        assert a.poll() is None, a.communicate()[1][-2000:]
+        assert time.monotonic() < deadline, "A never reached its build"
+        time.sleep(0.05)
+    b = _launch(tmp_path, _repo_body(tmp_path),
+                {**env, "STUB_DIR": str(tmp_path / "storeB"),
+                 "IMAGE_TAG": "leerie:2.0.0"})
+    try:
+        _, err = b.communicate(timeout=120)
+    finally:
+        (tmp_path / "storeA" / "release").touch()
+    assert b.returncode == 0, err[-2000:]
+    assert a.poll() is None, "A's build ended before B finished"
+    assert "waiting for another launch" not in err, err[-800:]
+    a.communicate(timeout=120)
+    assert a.returncode == 0
+
+
+def test_two_sweeps_still_serialize_on_the_image_lock(tmp_path):
+    """The worker-namespace sweep and pull wait for whoever holds
+    image.lock: a launch started while it is held for 5 s gets to its
+    copy only after it is let go."""
+    env = _repo_world(tmp_path)
+    holder = _holder(tmp_path / "host" / "image.lock", 5)
+    t = time.monotonic()
+    p = _launch(tmp_path, _repo_body(tmp_path), env)
+    _, err = p.communicate(timeout=120)
+    took = time.monotonic() - t
+    holder.communicate(timeout=30)
+    assert p.returncode == 0, err[-2000:]
+    assert took >= 4, took
+    assert "waiting for another launch" in err, err[-800:]
+
+
+def test_a_launch_that_waited_for_the_copy_finds_it_and_loads_nothing(
+        tmp_path):
+    """Another launch holds the base's copy lock and finishes the copy (the
+    worker's image appears whole, only at its end) before it lets go: the
+    waiter's presence check under the lock finds it, so it neither
+    exports nor loads the base."""
+    env = _repo_world(tmp_path)
+    holder = _holder(tmp_path / "host" / "image-copy.lock", 5,
+                     f': > "{tmp_path}/store/worker-base"')
+    p = _launch(tmp_path, _repo_body(tmp_path), env)
+    _, err = p.communicate(timeout=120)
+    holder.communicate(timeout=30)
+    assert p.returncode == 0, err[-2000:]
+    steps = _steps(tmp_path)
+    assert "load" not in steps, steps
+    assert "waiting for another launch" in err, err[-800:]
+    assert not list((tmp_path / "tmp").iterdir())
+
+
+def test_no_launch_sees_a_half_copied_base_and_the_rest_wait_not_rebuild(
+        tmp_path):
+    """N launches on one checkout: the worker's image exists only once its
+    load has finished (the stub creates it last), so every launch that
+    proceeded to build saw it whole; one load, one build."""
+    env = _repo_world(tmp_path)
+    procs = [_launch(tmp_path, _repo_body(tmp_path), env) for _ in range(N)]
+    _all(procs)
+    steps = _steps(tmp_path)
+    assert steps.count("load") == 1, steps
+    assert steps.count("repo-build") == 1, steps
+    assert steps.index("load") < steps.index("repo-build"), steps
+
+
+def _base_body(tmp_path: Path) -> str:
+    return ("_repo_build_done() { :; }\n"
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
+            + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
+
+
+def test_a_base_build_whose_frontend_is_present_never_waits_on_the_image_lock(
+        tmp_path):
+    """The frontend is already in the worker's namespace and the base is
+    absent: while another launch holds image.lock (its sweep), the base
+    build checks the frontend without the lock, pulls nothing and builds,
+    and it never logs a wait. The holder is still holding when the build
+    ends, so no timing decides it. On the code before the check, the build
+    took image.lock for the pull it did not need (measured 2026-11-29:
+    about 3.5 min behind another launch)."""
+    _setup(tmp_path)
+    (tmp_path / "store" / "frontend").touch()
+    release = tmp_path / "release"
+    holder = subprocess.Popen(
+        ["bash", "-c", _LOCK
+         + f'leerie_lock "{tmp_path}/host/image.lock" x || exit 3\n'
+         + f'echo HELD; while [ ! -e "{release}" ]; do /usr/bin/sleep 0.1; done\n'
+         + 'leerie_unlock "$LEERIE_LOCK_HOLDER"\n'],
+        stdout=subprocess.PIPE, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert holder.stdout.readline() == "HELD\n"
+    try:
+        p = _launch(tmp_path, _base_body(tmp_path),
+                    {"LEERIE_REPO": str(tmp_path),
+                     "LEERIE_STATE_HOST_DIR": str(tmp_path)})
+        out, err = p.communicate(timeout=120)
+        assert holder.poll() is None, "the holder let go before the build ended"
+    finally:
+        release.touch()
+        holder.communicate(timeout=30)
+    assert p.returncode == 0, err[-2000:]
+    assert out.strip().endswith("DONE"), (out, err[-800:])
+    steps = _steps(tmp_path)
+    assert steps.count("base-build") == 1, steps
+    assert "pull" not in steps, steps
+    assert "waiting for another launch" not in err, err[-800:]
+
+
+def test_a_base_build_whose_frontend_is_absent_still_pulls_under_the_image_lock(
+        tmp_path):
+    """The converse: the frontend is absent, so the pull changes the
+    worker's namespace and waits for image.lock's holder, then pulls once."""
+    _setup(tmp_path)
+    holder = _holder(tmp_path / "host" / "image.lock", 3)
+    p = _launch(tmp_path, _base_body(tmp_path),
+                {"LEERIE_REPO": str(tmp_path),
+                 "LEERIE_STATE_HOST_DIR": str(tmp_path)})
+    _, err = p.communicate(timeout=120)
+    holder.communicate(timeout=30)
+    assert p.returncode == 0, err[-2000:]
+    steps = _steps(tmp_path)
+    assert steps.count("pull") == 1, steps
+    assert steps.count("base-build") == 1, steps
+    assert "waiting for another launch" in err, err[-800:]

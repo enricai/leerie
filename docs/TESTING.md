@@ -8320,8 +8320,9 @@ sample's probe never counts for the next.
   (measured 2026-11-04, BuildKit 0.31.2, rootless nerdctl 2.3.5,
   containerd 2.2.2).
 - `tests/test_image_steps_run_once.py` (5 functions) — a host-wide image
-  step runs once, under a host lock (DESIGN §6 *A host-wide image step runs
-  once, under a host lock*; the operator's live 0.44.0 launches: five
+  step runs once, under a lock of its step and subject (DESIGN §6 *A
+  host-wide image step runs once, under a lock of its step and subject*;
+  the operator's live 0.44.0 launches: five
   launches on one checkout each exported the base to /tmp and loaded it at
   once). The launcher's own text, 5 launches at once against one stub
   image store kept in files: with no base, one base build and one frontend

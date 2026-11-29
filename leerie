@@ -6864,9 +6864,16 @@ if [ -n "${LEERIE_HOST_DIR+x}" ]; then
   exit 1
 fi
 _leerie_host_dir="$HOME/.leerie/.host"
-# The lock every host-wide image step takes (leerie_lock): leerie's base
-# build, and the copy and pull into BuildKit's worker namespace.
+# The worker-namespace lock, for what changes BuildKit's worker namespace,
+# which every launch on the host shares (leerie_lock): the sweep and the
+# frontend's pull. Steps that change nothing shared with another step take
+# their own lock below, keyed to the step and its subject.
 _leerie_image_lock="$_leerie_host_dir/image.lock"
+# The per-base-tag locks: the base build and the base's copy, one file per
+# step and tag (the tag's ':' and other non-filename characters become '_').
+_leerie_tag_key="$(printf '%s' "$IMAGE_TAG" | tr -c 'A-Za-z0-9._-' '_')"
+_leerie_image_build_lock="$_leerie_host_dir/image-build.$_leerie_tag_key.lock"
+_leerie_image_copy_lock="$_leerie_host_dir/image-copy.$_leerie_tag_key.lock"
 
 # Resolve skip_repo_map preference.
 # Precedence: LEERIE_SKIP_REPO_MAP env > skip_repo_map in leerie.toml > false.
@@ -7509,16 +7516,27 @@ fi
 # *No build consumes what another build left in BuildKit*); nerdctl exports
 # the image there. With the operator's Docker config: leerie's own
 # Dockerfile names only public images. Once per host and version: under the
-# host's image lock, where a launch that waited finds the image another
-# built (DESIGN §6 *A host-wide image step runs once, under a host lock*).
+# per-tag build lock, where a launch that waited finds the image another
+# built (DESIGN §6 *A host-wide image step runs once, under a lock of its step and subject*).
 if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
-  leerie_lock "${_leerie_image_lock:-}" "another launch's build of $IMAGE_TAG" \
-    || { remote_log "error: could not take the host's image lock (${_leerie_image_lock:-})"; exit 1; }
+  leerie_lock "${_leerie_image_build_lock:-}" "another launch's build of $IMAGE_TAG" \
+    || { remote_log "error: could not take the build lock (${_leerie_image_build_lock:-})"; exit 1; }
   _image_lock_holder="$LEERIE_LOCK_HOLDER"
 fi
 if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
   remote_log "building container image (once per version; 18 minutes measured on a fresh host)..."
-  ensure_frontend_in_worker_ns
+  # The pull changes the worker's namespace: under image.lock, not the
+  # build lock, and only when a namespace lacks the frontend (checked again
+  # under the lock by ensure_frontend_in_worker_ns), so a launch whose
+  # frontend is present never waits on another launch's sweep or pull.
+  if ! leerie_frontend_in_worker_ns; then
+    leerie_lock "${_leerie_image_lock:-}" "another launch's change of BuildKit's namespace" \
+      || { remote_log "error: could not take the host's image lock (${_leerie_image_lock:-})"; exit 1; }
+    _frontend_lock_holder="$LEERIE_LOCK_HOLDER"
+    ensure_frontend_in_worker_ns
+    leerie_unlock "$_frontend_lock_holder"
+    unset _frontend_lock_holder
+  fi
   _base_ns="$(leerie_cache_mount_ns)" \
     || { remote_log "error: could not draw a cache-mount namespace for the build"; exit 1; }
   nerdctl --namespace "$LEERIE_IMAGE_NS" build \
@@ -7727,8 +7745,20 @@ ensure_base_in_worker_ns() {
   [ -n "$_id" ] \
     || _repo_build_fail "the base image $IMAGE_TAG has no id in the $LEERIE_IMAGE_NS namespace, so it cannot be copied where BuildKit reads"
   for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    # Present already: no lock, so no wait on another launch's copy.
     _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _wid=""
     [ "$_wid" = "$_id" ] && continue
+    # Absent: one copy per tag at a time, rechecked under its lock so a
+    # launch that waited finds the copy done and loads nothing.
+    leerie_lock "${_leerie_image_copy_lock:-}" "another launch's copy of $IMAGE_TAG into $_w" \
+      || _repo_build_fail "could not take the copy lock (${_leerie_image_copy_lock:-})"
+    _REPO_COPY_LOCK_HOLDER="$LEERIE_LOCK_HOLDER"
+    _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _wid=""
+    if [ "$_wid" = "$_id" ]; then
+      leerie_unlock "$_REPO_COPY_LOCK_HOLDER"
+      _REPO_COPY_LOCK_HOLDER=""
+      continue
+    fi
     remote_log "copying base image into $_w, the namespace BuildKit's worker reads (once per base; minutes for its 2.4 GB)..."
     _repo_build_dir
     _tar="$_REPO_BUILD_DIR/base.tar"
@@ -7748,6 +7778,8 @@ ensure_base_in_worker_ns() {
     _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _wid=""
     [ "$_wid" = "$_id" ] \
       || _repo_build_fail "the base image $IMAGE_TAG in $_w has id $(_terminal_safe "${_wid:-(none)}") after its copy, not the base's $_id"
+    leerie_unlock "$_REPO_COPY_LOCK_HOLDER"
+    _REPO_COPY_LOCK_HOLDER=""
   done
 }
 
@@ -7878,6 +7910,7 @@ _build_job_end() {
 # context made for an earlier Dockerfile; _repo_build_done removes it all,
 # and _repo_build_fail on the way out.
 _REPO_BUILD_DIR=""
+_REPO_COPY_LOCK_HOLDER=""
 _REPO_BUILD_CTX=""
 _REPO_CTX_SHA=""
 _repo_build_dir() {
@@ -7975,6 +8008,8 @@ PY
 }
 _repo_build_fail() {
   remote_log "error: $1"
+  leerie_unlock "${_REPO_COPY_LOCK_HOLDER:-}"
+  _REPO_COPY_LOCK_HOLDER=""
   _repo_build_done
   exit 1
 }
@@ -8903,7 +8938,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
     _hash_file="$LEERIE_STATE_HOST_DIR/.dockerfile-hash"
     # One decision and build at a time per checkout: a launch that waited
     # reads the record the one before it wrote, and reuses its image
-    # (DESIGN §6 *A host-wide image step runs once, under a host lock*).
+    # (DESIGN §6 *A host-wide image step runs once, under a lock of its step and subject*).
     leerie_lock "$LEERIE_STATE_HOST_DIR/.image-build.lock" \
       "another launch's build of $(_terminal_safe "$REPO_IMAGE_TAG")" \
       || _repo_build_fail "could not take the checkout's image lock"
@@ -8942,10 +8977,10 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       # never does (DESIGN §6 *No build consumes what another build left in
       # BuildKit*, *The content store*).
       leerie_content_sharing_check || remote_log "warning: $LEERIE_CONTENT_SHARING_HINT"
-      # The sweep, the base's copy and the frontend's pull change the
-      # worker's namespace, which every launch on the host shares: once at
-      # a time, under the host's image lock.
-      leerie_lock "${_leerie_image_lock:-}" "another launch's copy of $IMAGE_TAG into BuildKit's namespace" \
+      # The sweep and the frontend's pull change the worker's namespace,
+      # which every launch on the host shares: once at a time, under the
+      # host's image lock. The base's copy takes its own per-tag lock.
+      leerie_lock "${_leerie_image_lock:-}" "another launch's change of BuildKit's namespace" \
         || _repo_build_fail "could not take the host's image lock (${_leerie_image_lock:-})"
       _image_lock_holder="$LEERIE_LOCK_HOLDER"
       leerie_sweep_worker_images || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
@@ -8956,10 +8991,10 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       # where BuildKit reads*). Local only.
       [ "${RUNTIME:-}" != "local" ] \
         || leerie_reap_old_images "${_leerie_host_dir:+$_leerie_host_dir/image-holds}" worker
-      ensure_base_in_worker_ns
       ensure_frontend_in_worker_ns
       leerie_unlock "$_image_lock_holder"
       unset _image_lock_holder
+      ensure_base_in_worker_ns
       build_repo_image "$REPO_IMAGE_TAG"
       _cur_ref="$(_repo_image_digest "$REPO_IMAGE_TAG")"
       [ -n "$_cur_ref" ] || _repo_build_fail "the repository image $REPO_IMAGE_TAG has no digest"
