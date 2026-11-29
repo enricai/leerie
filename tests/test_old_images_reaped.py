@@ -456,6 +456,7 @@ def _run_repo_block(w: dict, runtime: str) -> subprocess.CompletedProcess:
     assert store != _STORE_NERDCTL
     t = w["tmp"]
     body = (f'_leerie_image_lock="{t}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{t}/host/image-copy.lock"\n'
             f'_leerie_host_dir="{t}/host"\nRUNTIME={runtime}\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block((REPO_ROOT / "leerie").read_text(), *REPO_BLOCK)

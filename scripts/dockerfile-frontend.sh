@@ -66,10 +66,12 @@ _leerie_on_buildkit_side() {
   fi
 }
 
+# (image.lock, the file the launcher passes for the sweep and the frontend
+# pull, is the worker-namespace lock; per-step locks are keyed to their subject.)
 # leerie_lock <file> <what> [mode] — takes an exclusive lock on <file> for this
 # launch and returns once it holds it, with the holder's PID in
 # LEERIE_LOCK_HOLDER for leerie_unlock (DESIGN §6 *A host-wide image step
-# runs once, under a host lock*); <what> names, in the one line logged while
+# runs once, under a lock of its step and subject*); <what> names, in the one line logged while
 # it waits, what another launch is doing. An empty <file> takes no lock
 # (LEERIE_LOCK_HOLDER empty): the launcher always names one, a harness that
 # runs a block of its text may not. The lock is held by a python3 process,
@@ -446,6 +448,22 @@ EOF_CANDS
   done
   [ -z "$_removed" ] || remote_log "removed images of older leerie versions: ${_removed#, }"
   [ -z "$_kept" ] || remote_log "kept images of older leerie versions a container still uses: ${_kept#, }"
+  return 0
+}
+
+# leerie_frontend_in_worker_ns — returns 0 when BuildKit's worker namespaces
+# are known and every one already holds $LEERIE_DOCKERFILE_FRONTEND, else 1.
+# Read without a lock, so a launch whose frontend is present takes no lock to
+# learn it; ensure_frontend_in_worker_ns, called under image.lock, checks
+# each namespace again before it pulls (DESIGN §6 *A host-wide image step
+# runs once, under a lock of its step and subject*).
+leerie_frontend_in_worker_ns() {
+  local _w
+  leerie_buildkit_resolve || return 1
+  for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    nerdctl --namespace "$_w" image inspect "$LEERIE_DOCKERFILE_FRONTEND" \
+      >/dev/null 2>&1 || return 1
+  done
   return 0
 }
 
