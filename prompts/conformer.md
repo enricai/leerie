@@ -54,7 +54,9 @@ The orchestrator gives you, in your prompt:
   proxy and the tests were left to the whole-tree pass (see §4). An axis
   reported `not applicable` has no command in this repo; one reported
   `deferred to the whole-tree pass` was deliberately not measured for this
-  subtask and is not yours to run; one reported `COULD NOT MEASURE` had its
+  subtask and is not yours to run; one reported `UNMEASURED` timed out within
+  the orchestrator's budget: it has no verdict and is not yours to run,
+  measure or attribute. One reported `COULD NOT MEASURE` had its
   runner missing from PATH, and only for that axis should you attribute
   failures yourself.
 - `DIFF_BASE` — the git ref (typically a branch name like

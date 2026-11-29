@@ -21034,6 +21034,11 @@ tested single fresh-session review only). Controlled by the
 
 ---
 
+Conformance rounds act only on measured results. An axis whose command
+timed out is no verdict (§9, *A timeout is no verdict*): it spawns no
+conformer or repair round and is reported unmeasured (timed out). The r0
+review start rule is in §9, *A timeout is no verdict*, *when a round starts*.
+
 ## 9. Success criteria (informational; historical lock)
 
 Each implementer's first step is to turn its assigned seed into a brief
@@ -23294,6 +23299,41 @@ run `unconverged`. On a green base the same rule applies, so a final-tree
 failure that B\* types `resource_affected` no longer spends conformer rounds.
 Where the runner has no structured report, nothing changes — the axis
 verdict stands.
+
+**A timeout is no verdict.** A build, lint or tests command that hits its
+time budget has not failed and has not passed: the tree was never judged.
+The result is recorded unmeasured — `measured: False`, `passed: None`, a
+typed `timed_out` reason carrying the budget that was spent — and is never
+encoded as a verdict (`measured: True`, `passed: False`). No reader infers
+a timeout from summary text; every reader judges by the typed field. Four
+consequences hold for every axis, in every tree and for every project:
+
+- the same command is never re-run unchanged on the same tree with the
+  same budget (it would spend the budget again and end the same way): the
+  repeat is served from a timeout record keyed by axis, command, tree and
+  budget. A changed tree or a larger budget is a different key and
+  measures again;
+- a timed-out axis never starts a conformer or repair round (no defect
+  exists to repair), and is never counted as a pass;
+- the final outcome names the axis unmeasured (timed out), with the
+  budget, rather than green or red;
+- **when a round starts.** One shared predicate (`_conformer_round_needed`)
+  decides it for final and phase conformance alike, and both loop guards
+  call it. A round starts only when something other than an unmeasured
+  axis needs it: an unmet required item, an unmet contract, a verified
+  PR-review finding, defect feedback, or a measured red axis beyond the
+  baseline. It also starts when no axis is unmeasured: the green-control
+  r0 whole-tree review still runs. An unmeasured axis alone starts no
+  round, and never raises the reasons above. It is judged by the typed
+  measured state only, never by summary text. A round that starts for measured red
+  axes is briefed on those axes only: an unmeasured axis is never
+  handed to a conformer as work. No prompt asks a worker to measure or
+  attribute it, and `BLT_RESULTS:` renders it as "not measured (timed
+  out / install failed / runner missing) — not yours to run", never
+  "attribute failures yourself". The post-loop unmeasured list is derived
+  from the last measurement of each axis, not from the round's briefing;
+- a baseline axis that timed out is unmeasured, so it forgives nothing on
+  the final tree, as with *A failed install is no measurement* below.
 
 **A failed install is no measurement.** Every side of the diff is a tree
 leerie installed into itself, and a suite run without its dependencies

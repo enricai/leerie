@@ -829,7 +829,7 @@ STATE_FIELDS = (
     # BEFORE `conformance` rather than between it and `unreviewed_subtasks`:
     # those two carry a documented adjacency pin (one records the review, the
     # other its absence) and must not be separated.
-    "blt_results",
+    "blt_results", "blt_timeouts",
     "conformance",
     # Subtask ids whose conformer produced no result (crash / timeout), so a
     # subtask that was never reviewed is distinguishable from one that
@@ -47816,6 +47816,9 @@ def _summarize_residuals(conf_res: dict) -> list[str]:
         out.append(f"rule-residual: {rule!r} not fixed — {why}")
     for axis in ("build", "lint", "tests"):
         a = conf_res.get(axis) or {}
+        if a.get("ran") and not _axis_measured(a):
+            out.append(f"{axis}: not measured ({_unmeasured_reason_text(a)})")
+            continue
         if a.get("ran") and not a.get("passed"):
             summary = (a.get("summary") or "").strip() or "(no summary)"
             cmd = str(a.get("command", ""))
@@ -48186,7 +48189,13 @@ def _format_blt_results_section(measured: dict[str, dict],
         if not _axis_measured(a):
             why = ("the dependency install failed in this worktree"
                    if a.get("deps_failed")
+                   else _unmeasured_reason_text(a) if _axis_timed_out(a)
                    else "its runner is not on PATH")
+            if _axis_timed_out(a):
+                lines.append(f"- {axis}: UNMEASURED — `{a.get('command', '')}` "
+                             f"({why}) — no verdict either way; not yours "
+                             "to run, measure or attribute")
+                continue
             lines.append(f"- {axis}: COULD NOT MEASURE — `{a.get('command', '')}` "
                          f"({why}; attribute failures "
                          "yourself for this axis)")
@@ -48233,6 +48242,47 @@ def _axis_measured(ax: dict | None) -> bool:
     its build red for every resume (web 6f147a0c)."""
     return bool(isinstance(ax, dict) and ax.get("ran") and ax.get("measured")
                 and not ax.get("deps_failed"))
+
+
+def _axis_timed_out(ax: dict | None) -> bool:
+    """True when the axis ran but its command hit the measurement budget:
+    no verdict, typed `unmeasured_reason == "timed_out"`. Distinct from a
+    missing runner or failed install, which stay "could not measure"."""
+    return bool(isinstance(ax, dict) and ax.get("ran")
+                and not ax.get("measured")
+                and not ax.get("deps_failed")
+                and ax.get("unmeasured_reason") == "timed_out")
+
+
+def _timed_out_axes(res: dict | None) -> list[str]:
+    """Axes of a conformance result whose command hit the measurement
+    budget: no verdict, so never a pass, and no round can change that."""
+    if not isinstance(res, dict):
+        return []
+    return [a for a in ("build", "lint", "tests")
+            if _axis_timed_out(res.get(a))]
+
+
+def _conformance_round_needed(pre: dict | None,
+                              baseline: dict | None = None) -> bool:
+    """True when something besides an unmeasured (timed-out) axis needs a
+    conformer round: measured red (`_conformance_clean` already skips
+    timed-out axes), or no axis of `pre` timed out. Callers OR in their
+    own triggers (unmet items, contract, review findings)."""
+    if not isinstance(pre, dict):
+        return True
+    return (not _conformance_clean(pre, baseline)) or not _timed_out_axes(pre)
+
+
+def _unmeasured_reason_text(ax: dict) -> str:
+    """Typed reason an axis that ran carries no verdict, for display."""
+    if ax.get("deps_failed"):
+        return "the dependency install failed"
+    if _axis_timed_out(ax):
+        t = ax.get("timeout_sec")
+        return (f"timed out within the {int(t)}s budget" if t
+                else "timed out within the budget")
+    return "runner not available"
 
 
 def _round_axis_regressions(pre: dict[str, dict],
@@ -48349,6 +48399,8 @@ def _conformance_clean(conf_res: dict, baseline: dict | None = None) -> bool:
         # `measured` (tests/test_axis_unmeasurable.py). Checked BEFORE the
         # red-axis exclusion for exactly that reason. Rare by construction —
         # measured, 1 of 46 final axes that ran — so this blocks almost never.
+        if _axis_timed_out(a):
+            continue
         if a.get("ran") and not _axis_measured(a):
             return False
         if a.get("ran") and not a.get("passed") and axis not in red:
@@ -48696,6 +48748,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # The branch this conformer must leave its tree on (I1).
     sub_branch = _compute_subtask_branch(st.run_id, sid)
     last_res: dict | None = None
+    last_pre: dict | None = None
     blt_feedback: str | None = None
     # Read once, not per-round: the baseline is captured before the first
     # wave and never changes during a run. Passed to `_conformance_clean`
@@ -48758,6 +48811,17 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # (pre, post) can attribute a regression to this round. On an
         # unchanged tree the memo makes this free.
         pre = await _measure("pre")
+        last_pre = pre
+        # An unmeasured (timed-out) axis is no work for a conformer: with
+        # nothing else asking for a round, none starts (same predicate as
+        # the final pass; a green control still runs its round).
+        if (not blt_feedback and not risk_challenge
+                and not _conformance_round_needed(pre, baseline)):
+            warnings.append(
+                f"conformer round {c_round}: skipped — "
+                f"{', '.join(_timed_out_axes(pre))} unmeasured (timed out) "
+                "and nothing else needs a round")
+            break
         try:
             last_res = await _run_conformer(
                 sid, leerie_dir, worktree, caps, st, models, efforts,
@@ -49034,6 +49098,11 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             blocked_reason = (
                 "strict-conformer: conformer reverted/deleted "
                 f"implementer-owned file(s): {clobbered_files}")
+        elif _timed_out_axes(last_res if last_res is not None else last_pre):
+            blocked_reason = (
+                "strict-conformer: unmeasured (timed out), not passed: "
+                + ", ".join(_timed_out_axes(
+                    last_res if last_res is not None else last_pre)))
         elif last_res is not None and not _conformance_clean(last_res, baseline):
             residuals = _summarize_residuals(last_res)
             blocked_reason = (
@@ -49730,9 +49799,16 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                 "command": cmd, "skip_kind": "forbidden_by_task",
                 "summary": f"not run: {ex}"}
     except subprocess.TimeoutExpired:
-        return {"ran": True, "measured": True, "passed": False,
-                "command": cmd,
-                "summary": f"timed out after {int(timeout)}s"}
+        # No verdict (DESIGN §8): the command never finished, so it is
+        # neither red nor green. The typed fields are what readers use;
+        # `summary` is display only.
+        rec = {"ran": True, "measured": False, "passed": None,
+               "command": cmd, "unmeasured_reason": "timed_out",
+               "timeout_sec": int(timeout),
+               "summary": f"timed out after {int(timeout)}s"}
+        if peak is not None:
+            rec["peak"] = peak
+        return rec
     except Exception as ex:
         return {"ran": False, "measured": False, "passed": None,
                 "command": cmd,
@@ -51098,8 +51174,7 @@ def _read_axis_report(st: "State", tree: str, res: dict,
         data = _read_beneath(own, report, limit=READ_LIMIT_LARGE)
     with contextlib.suppress(OSError):
         _unlink_beneath(own, report)
-    if (not res.get("ran") or not res.get("measured")
-            or str(res.get("summary", "")).startswith("timed out after")):
+    if not res.get("ran") or not res.get("measured"):
         return None
     ids = _runner_report_failing_ids(kind, data or None, str(tree))
     cases = _runner_report_cases(kind, data or None, str(tree))
@@ -51374,6 +51449,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         tree = str(view)
     tree_sha = await _worktree_tree_sha(tree) if memo else None
     store = st.data.setdefault("blt_results", {}) if memo else {}
+    timeouts = st.data.setdefault("blt_timeouts", {}) if memo else {}
     installed = False
     deps_ok = True
     dirty = False
@@ -51474,6 +51550,22 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             st.save()
             continue
         run_cmd = selection["command"] if selection is not None else cmd
+        budget = float(caps.get("worker_timeout_sec")
+                       or DEFAULT_CAPS["worker_timeout_sec"])
+        to_key = hashlib.sha256(
+            f"{axis}\x00{run_cmd}\x00{tree_sha}\x00{int(budget)}".encode()
+        ).hexdigest()[:32]
+        if memo and tree_sha and deps_ok and to_key in timeouts:
+            res = dict(timeouts[to_key])
+            if replacement is not None:
+                res["scoped_replacement"] = replacement
+            if selection is not None:
+                res["whole_command"] = whole_cmd
+                res["carried"] = selection["carried"]
+            results[axis] = res
+            log(f"  {log_prefix}: {axis} timed out on this tree under the "
+                f"same {int(budget)}s budget — not re-running")
+            continue
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}")
                    if axis in failing_ids_axes else None)
@@ -51529,10 +51621,14 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
 
         if not (memo and tree_sha) or not deps_ok:
             continue
+        if res.get("unmeasured_reason") == "timed_out":
+            # No verdict, but remembered: the same command on the same tree
+            # under the same budget would time out again.
+            timeouts[to_key] = dict(res)
+            st.save()
+            continue
         if not res.get("ran") or not res.get("measured"):
             continue                      # crashed, or runner absent
-        if str(res.get("summary", "")).startswith("timed out after"):
-            continue                      # never reached a verdict
         if near is None:
             store[_blt_memo_key(axis, whole_cmd, tree_sha)] = dict(res)
         if carry and axis == "tests":
@@ -53461,8 +53557,6 @@ async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
     if res.get("passed"):
         res["failing_ids"], res["failing_id_files"] = [], {}
         return True
-    if str(res.get("summary", "")).startswith("timed out after"):
-        return False
     got = await _capture_failing_test_ids(
         tree, cmd, st, caps, label=label, log_path=log_path,
         timeout=float(caps.get("worker_timeout_sec")
@@ -53542,7 +53636,10 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     green = [a for a in ("build", "lint", "tests")
              if _measured(a) and (axes.get(a) or {}).get("passed")]
     unmeasured = [a for a in ("build", "lint", "tests")
-                  if (axes.get(a) or {}).get("ran") and not _measured(a)]
+                  if (axes.get(a) or {}).get("ran") and not _measured(a)
+                  and not _axis_timed_out(axes.get(a))]
+    timed_out = [a for a in ("build", "lint", "tests")
+                 if _axis_timed_out(axes.get(a))]
 
     lines = ["", "BASELINE:"]
     # Only claim GREEN when an axis was *actually* measured and passed —
@@ -53582,6 +53679,12 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
             "are in `git diff DIFF_BASE..HEAD`. Do NOT check out or reset "
             "the tree to another ref to re-derive the base — that destroys "
             "the implementer's committed work.")
+    if timed_out:
+        lines.append(
+            "  The following axis/axes were UNMEASURED on the base tree "
+            "(timed out within the budget): " + ", ".join(timed_out)
+            + ". There is no verdict for them; they are not yours to run, "
+            "measure or attribute.")
     return "\n".join(lines)
 
 
@@ -53601,6 +53704,9 @@ def _format_baseline_green_message(baseline: dict) -> str:
     if not measured:
         why = ("the dependency install failed"
                if _any_deps_failed(axes) else
+               "every one timed out within its budget"
+               if unmeasured and all(_axis_timed_out(axes.get(a))
+                                     for a in unmeasured) else
                "no runner was available for any of them")
         return ("phase 4: base tree health could not be measured on any "
                 f"axis (build/lint/tests) — {why}. Failures on these "
@@ -53610,6 +53716,8 @@ def _format_baseline_green_message(baseline: dict) -> str:
     if unmeasured:
         why = ("the dependency install failed"
                if _any_deps_failed({a: axes.get(a) for a in unmeasured})
+               else "timed out within its budget"
+               if all(_axis_timed_out(axes.get(a)) for a in unmeasured)
                else "no runner was available")
         msg += (f" ({'/'.join(unmeasured)} could not be measured — {why}; "
                 "failures on these axes will not be attributed to this "
@@ -53622,6 +53730,8 @@ def _unmeasured_why(axes: dict, unmeasured: list[str]) -> str:
     the install that failed in the tree (`deps_failed`), else the runner."""
     if _any_deps_failed({a: axes.get(a) for a in unmeasured}):
         return "the dependency install failed in the base tree"
+    if unmeasured and all(_axis_timed_out(axes.get(a)) for a in unmeasured):
+        return "the command timed out within its budget"
     return "the runner was not available"
 
 
@@ -77170,6 +77280,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # §8 *A final-conformer round that turns a passing held-out case failing
     # is rolled back*).
     round_starts: list[str] = []
+    skipped_round = False
     # The last round's result that reached the end of its round: valid, its
     # set-asides adjudicated. A later round that breaks first (malformed, or
     # rolled back) does not discard its open defects (DESIGN §9 *An unfixed
@@ -77190,6 +77301,22 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                else await _measure_final(c_round, "pre"))
         near_rejected = None
         pre_tree = await _view_tree_sha(st, staging)
+
+        # An unmeasured (timed-out) axis is no work for a conformer: with
+        # nothing else asking for a round, none starts (the shared
+        # predicate is True when no axis timed out, so a green control
+        # still runs r0).
+        if (not unmet_required_items
+                and not (_contract_gate.get("verdict") == "unmet")
+                and not shown_findings
+                and not defect_feedback and not blt_feedback
+                and not _conformance_round_needed(pre, clean_baseline)):
+            skipped_round = True
+            warnings.append(
+                f"final conformer round {c_round}: skipped — "
+                f"{', '.join(_timed_out_axes(pre))} unmeasured (timed out) "
+                "and nothing else needs a round")
+            break
 
         # Delivery-gate routing (DESIGN §8 *The delivery gate*): the
         # confirmed-unmet required items ride the existing fix loop
@@ -77471,9 +77598,14 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             f"re-drive: [{d.get('kind')}] {(d.get('where') or '').strip()}: "
             f"{(d.get('concrete_case') or '').strip()}")
 
+    # Zero rounds ran: the last measurement stands in for the result.
+    if last_res is None and skipped_round and pre is not None:
+        last_res = {ax: dict(pre[ax]) for ax in ("build", "lint", "tests")
+                    if isinstance(pre.get(ax), dict)}
+    timed_out_final = _timed_out_axes(last_res)
     final_blocked = bool(
         caps.get("strict_conformer")
-        and (clobbered_files
+        and (clobbered_files or timed_out_final
              or (last_res is not None
                  and not _conformance_clean(last_res, clean_baseline))))
 
@@ -77485,6 +77617,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         "round_starts": round_starts,
         "end_sha": await _branch_head_sha(str(staging)),
     }
+    if timed_out_final:
+        final_rec["unmeasured_axes"] = timed_out_final
     if final_defects:
         final_rec["residual_defects"] = [
             {k: str(d.get(k) or "").strip()
@@ -77499,7 +77633,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # Kept: `--strict-conformer` is the operator asking for this stop
         # (DESIGN §9 *A stop after execution begins*).
         why = (f"conformer reverted/deleted integrated file(s): "
-               f"{clobbered_files}" if clobbered_files else "has residuals")
+               f"{clobbered_files}" if clobbered_files else
+               f"left {', '.join(timed_out_final)} unmeasured (timed out)"
+               if timed_out_final else "has residuals")
         die(f"strict-conformer: final-tree conformance {why}; "
             "run blocked. Fix and resume.")
 

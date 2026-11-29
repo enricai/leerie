@@ -9124,3 +9124,11 @@ memoised for the next build.
 in the view, and `tests/test_acceptance_unmeasured_pr.py` pins that
 `phase_acceptance_write` records infrastructure-failed sets apart from
 discarded ones.
+
+## A measurement timeout is no verdict
+
+`tests/test_measurement_timeout_no_verdict.py` pins five bars. A sleeping
+tests command is driven through final conformance and is recorded unmeasured
+with a typed reason, not as a failure. No code matches a timeout on summary
+text. The recorded loop is replayed. A real failure still reaches repair. A
+timed-out required axis never becomes a pass.
