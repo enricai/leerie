@@ -39861,9 +39861,14 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
 
     unresolved = _compute_unresolved_requires(plans)
     if not unresolved:
-        # Common-case short-circuit: every `requires` already has a
-        # producer. No worker call needed.
-        return plans
+        # Short-circuit only when every `requires` has a producer AND the
+        # combined depends_on + requires->provides graph is acyclic. A
+        # planner-authored cycle with no unresolved requires still enters
+        # the cycle-resolution flow below.
+        if not _plan_cycle_sccs(plans)[1]:
+            return plans
+        log("phase 2½: no unresolved requires but the plan graph has a "
+            "cycle — entering cycle resolution")
 
     log(f"phase 2½: reconciling {len(unresolved)} cross-domain "
         f"capability-tag mismatch(es)")
@@ -40158,13 +40163,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         pre_plans_snapshot = copy.deepcopy(plans)
 
     # Build the post-mutation subtasks dict for the cycle gate.
-    post_subtasks = _flatten_plans_to_subtasks(plans)
-    preds, _provs, edge_sources = _build_predecessor_graph(post_subtasks)
-    succ: dict[str, set[str]] = {sid: set() for sid in post_subtasks}
-    for tgt, src_set in preds.items():
-        for src in src_set:
-            succ[src].add(tgt)
-    sccs = _tarjan_sccs(set(post_subtasks), succ)
+    post_subtasks, sccs, succ, edge_sources = _plan_cycle_sccs(plans)
 
     if sccs:
         # Cycle detected on attempt 1 — log the diagnostic, compute
@@ -40218,13 +40217,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         _record_conditional_drops(output2)
 
         # Re-run the gate on attempt 2's output.
-        post2_subtasks = _flatten_plans_to_subtasks(plans)
-        preds2, _p2, edge_sources2 = _build_predecessor_graph(post2_subtasks)
-        succ2: dict[str, set[str]] = {sid: set() for sid in post2_subtasks}
-        for tgt, src_set in preds2.items():
-            for src in src_set:
-                succ2[src].add(tgt)
-        sccs2 = _tarjan_sccs(set(post2_subtasks), succ2)
+        post2_subtasks, sccs2, succ2, edge_sources2 = _plan_cycle_sccs(plans)
         if sccs2:
             diag2 = _format_cycle_diagnostic(
                 sccs2, succ2, edge_sources2, output2, post2_subtasks)
@@ -40375,13 +40368,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         # Re-run the cycle gate on attempt-2's output — the revised
         # output could plausibly introduce a new cycle (e.g., a rename
         # that closes a loop with an existing edge).
-        post3_subtasks = _flatten_plans_to_subtasks(plans)
-        preds3, _p3, edge_sources3 = _build_predecessor_graph(post3_subtasks)
-        succ3: dict[str, set[str]] = {sid: set() for sid in post3_subtasks}
-        for tgt, src_set in preds3.items():
-            for src in src_set:
-                succ3[src].add(tgt)
-        sccs3 = _tarjan_sccs(set(post3_subtasks), succ3)
+        post3_subtasks, sccs3, succ3, edge_sources3 = _plan_cycle_sccs(plans)
         if sccs3:
             diag3 = _format_cycle_diagnostic(
                 sccs3, succ3, edge_sources3, output3, post3_subtasks)
@@ -40418,6 +40405,18 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         f"{len(output.get('added_provides', []))} added_provides, "
         f"{len(output.get('added_subtasks', []))} new subtask(s))")
     return plans
+
+
+def _plan_cycle_sccs(plans: list[dict]):
+    """Return (subtasks, sccs, succ, edge_sources) for the plans' merged
+    depends_on + requires->provides graph (the phase 2½ acyclicity gate)."""
+    subtasks = _flatten_plans_to_subtasks(plans)
+    preds, _provs, edge_sources = _build_predecessor_graph(subtasks)
+    succ: dict[str, set[str]] = {sid: set() for sid in subtasks}
+    for tgt, src_set in preds.items():
+        for src in src_set:
+            succ[src].add(tgt)
+    return subtasks, _tarjan_sccs(set(subtasks), succ), succ, edge_sources
 
 
 def _tarjan_sccs(
@@ -42202,6 +42201,25 @@ def _apply_overlap_merge(plans: list[dict], a_sid: str, b_sid: str,
     return into_id
 
 
+def _cyclic_edges(subtasks: dict) -> tuple[set, list, dict, dict]:
+    """(cyclic_edges, sccs, succ, edge_sources) for a subtask map: the
+    (pred, succ) pairs lying inside a non-trivial SCC."""
+    preds, _provs, esrc = _build_predecessor_graph(subtasks)
+    succ: dict[str, set[str]] = {sid: set() for sid in subtasks}
+    for tgt, src_set in preds.items():
+        for src in src_set:
+            succ[src].add(tgt)
+    sccs = _tarjan_sccs(set(subtasks), succ)
+    edges = set()
+    for comp in sccs:
+        members = set(comp)
+        for a in members:
+            for b in succ.get(a, ()):
+                if b in members:
+                    edges.add((a, b))
+    return edges, sccs, succ, esrc
+
+
 def _would_cycle_after(
     plans: list[dict], apply_fn: Callable[[list[dict]], None]
 ) -> bool:
@@ -42227,12 +42245,12 @@ def _would_cycle_after(
     trial_subtasks = {
         s["id"]: s for plan in trial for s in plan.get("subtasks", [])
     }
-    preds, _provs, _esrc = _build_predecessor_graph(trial_subtasks)
-    succ: dict[str, set[str]] = {sid: set() for sid in trial_subtasks}
-    for tgt, src_set in preds.items():
-        for src in src_set:
-            succ[src].add(tgt)
-    return bool(_tarjan_sccs(set(trial_subtasks), succ))
+    # Judge against the entry baseline: a cycle already present in `plans`
+    # neither vetoes every resolution nor counts as introduced by one; only
+    # a cyclic edge absent from the baseline does.
+    base_edges, _, _, _ = _cyclic_edges(_flatten_plans_to_subtasks(plans))
+    trial_edges, _, _, _ = _cyclic_edges(trial_subtasks)
+    return bool(trial_edges - base_edges)
 
 
 def _live_wiring_defects(judge_result: dict) -> list[dict]:
@@ -44088,6 +44106,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         return await phase_overlap_judge(plans, task, st, caps, models,
                                          efforts)
 
+    entry_cycle_edges = _cyclic_edges(_flatten_plans_to_subtasks(plans))[0]
     # Apply merges and drops in input order via the pure helper.
     applied = _apply_overlap_collisions(plans, collisions)
 
@@ -44100,25 +44119,39 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
     # task-shape problem. Retained as defense-in-depth against future drift,
     # mirroring `_apply_overlap_merge`'s defensive missing-sid die().
     post_merge_subtasks = _flatten_plans_to_subtasks(plans)
-    pm_preds, _pm_provs, pm_edge_sources = _build_predecessor_graph(
+    pm_edges, pm_sccs, pm_succ, pm_edge_sources = _cyclic_edges(
         post_merge_subtasks)
-    pm_succ: dict[str, set[str]] = {sid: set() for sid in post_merge_subtasks}
-    for tgt, src_set in pm_preds.items():
-        for src in src_set:
-            pm_succ[src].add(tgt)
-    pm_sccs = _tarjan_sccs(set(post_merge_subtasks), pm_succ)
     if pm_sccs:
         diag = _format_cycle_diagnostic(
             pm_sccs, pm_succ, pm_edge_sources, {}, post_merge_subtasks)
+        new_edges = pm_edges - entry_cycle_edges
+        if new_edges:
+            die(
+                f"phase 2¾: post-merge acyclicity backstop found "
+                f"{len(pm_sccs)} dependency cycle(s) that per-resolution "
+                f"cycle avoidance should have skipped:\n{diag}\n"
+                "This is an orchestrator logic bug — `_would_cycle_after` "
+                "and the real `_apply_overlap_collisions` apply path "
+                "disagreed. Re-run with --skip-overlap-judge to bypass "
+                "phase 2¾ entirely, and please report this run (the "
+                "tentative cycle check missed a cycle the real apply "
+                "produced)."
+            )
+        def _src(e):
+            srcs = pm_edge_sources.get(e) or pm_edge_sources.get(
+                (e[1], e[0])) or "depends_on"
+            if isinstance(srcs, (set, list, tuple, frozenset)):
+                srcs = ", ".join(sorted(str(x) for x in srcs))
+            return f"{e[0]} -> {e[1]} ({srcs})"
+        edge_lines = "\n".join(
+            "  " + _src(e) for e in sorted(pm_edges))
         die(
-            f"phase 2¾: post-merge acyclicity backstop found "
-            f"{len(pm_sccs)} dependency cycle(s) that per-resolution cycle "
-            f"avoidance should have skipped:\n{diag}\n"
-            "This is an orchestrator logic bug — `_would_cycle_after` and "
-            "the real `_apply_overlap_collisions` apply path disagreed. "
-            "Re-run with --skip-overlap-judge to bypass phase 2¾ entirely, "
-            "and please report this run (the tentative cycle check missed a "
-            "cycle the real apply produced)."
+            f"phase 2¾: the plan already contained {len(pm_sccs)} "
+            "dependency cycle(s) on entry, and phase 2¾ added no cycle "
+            f"edge:\n{diag}\nCycle edges and their source "
+            f"(depends_on or requires:<tag>):\n{edge_lines}\n"
+            "This is a plan cycle written by the planner; fix the "
+            "depends_on / requires edges named above and re-plan."
         )
 
     st.data["plan_overlap_applied"] = applied

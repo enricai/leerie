@@ -3290,3 +3290,80 @@ def test_cycle_retry_logs_check_reconciler_output_warnings(
     assert "not-a-valid-prefix-connector" in by_id, (
         "the added_subtask still lands in the plan; check_reconciler_"
         "output's warning is advisory-only")
+
+
+# ===========================================================================
+# Real-path: phase_reconcile rejects a planner-authored cycle; gate and
+# _schedule share one edge builder (synthetic ids/tags only)
+# ===========================================================================
+
+def _rp_state(leerie, tmp_path):
+    root = tmp_path / ".leerie"
+    run_id = "test-realpath-aaa111"
+    (root / "runs" / run_id).mkdir(parents=True)
+    st = leerie.State(root, run_id)
+    st.data = {"task": "test", "worker_count": 0}
+    st.save()
+    return st
+
+
+def _rp_cycle_plans():
+    # x-001 depends_on y-001; y-001 requires a tag x-001 provides.
+    # Every requires is resolved, so `unresolved` is empty.
+    return [
+        _plan("feature-implementation",
+              _subtask("x-001", provides=["cap-q"], depends_on=["y-001"])),
+        _plan("testing", _subtask("y-001", requires=["cap-q"])),
+    ]
+
+
+def test_phase_reconcile_rejects_cycle_with_no_unresolved_requires(
+        leerie, monkeypatch, tmp_path):
+    plans = _rp_cycle_plans()
+    assert leerie._compute_unresolved_requires(plans) == []
+    calls = []
+
+    async def fake_claude_p(**kw):
+        calls.append(kw)
+        return {"renames": [], "tag_ops": [], "added_requires": [],
+                "added_subtasks": [], "dependency_edges": [],
+                "merged_subtasks": [],
+                "confidence": {"reconciliation": 9.5, "basis": "t",
+                               "falsifiers_tested": [],
+                               "contradictions_reconciled": [],
+                               "gap_to_close": {}}}
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie.phase_reconcile(
+            plans, "task", _rp_state(leerie, tmp_path),
+            dict(leerie.DEFAULT_CAPS), {"reconciler": "opus"},
+            {"reconciler": "high"}))
+    assert calls, "the cycle must reach the reconciler, not short-circuit"
+
+
+def test_gate_and_schedule_both_use_build_predecessor_graph(
+        leerie, monkeypatch):
+    real = leerie._build_predecessor_graph
+    seen = []
+
+    def spy(subtasks, *a, **k):
+        seen.append(sorted(subtasks))
+        return real(subtasks, *a, **k)
+
+    monkeypatch.setattr(leerie, "_build_predecessor_graph", spy)
+    plans = [
+        _plan("feature-implementation",
+              _subtask("x-001", provides=["cap-q"])),
+        _plan("testing", _subtask("y-001", requires=["cap-q"])),
+    ]
+    leerie._plan_cycle_sccs(plans)
+    n_gate = len(seen)
+    assert n_gate >= 1
+    leerie._schedule(plans)
+    assert len(seen) > n_gate, "_schedule must call the same edge builder"
+    # And the gate's edge set is exactly the builder's.
+    sub, _sccs, succ, _es = leerie._plan_cycle_sccs(plans)
+    preds = real(sub)[0]
+    assert {(s, t) for t, ss in preds.items() for s in ss} == \
+        {(s, t) for s, ts in succ.items() for t in ts}
