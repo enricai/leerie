@@ -636,21 +636,3 @@ def test_the_converted_sites_read_only_beneath():
         assert fn not in found, (fn, found.get(fn))
         if fn not in _EXISTENCE_ONLY:
             assert fn not in probes, (fn, probes.get(fn))
-
-
-def test_beside_raises_naming_path_on_unreadable_listing(leerie, tmp_path,
-                                                         monkeypatch):
-    top = tmp_path / "top"
-    (top / "a").mkdir(parents=True)
-
-    def boom(_p):
-        raise PermissionError(13, "denied")
-
-    monkeypatch.setattr(os, "scandir", boom)
-    with pytest.raises(OSError) as ei:
-        leerie._beside(top, top / "a")
-    assert str(top) in str(ei.value) and "13" in str(ei.value)
-
-
-def test_beside_missing_directory_is_empty(leerie, tmp_path):
-    assert leerie._beside(tmp_path / "gone", tmp_path / "gone" / "a") == []

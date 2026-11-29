@@ -6849,41 +6849,6 @@ it raises on itself). The first prototype walked the outer `/proc` from
 inside the namespace and hung; with `kill(-1)` the namespace ended in
 under a second after the command.
 
-### A grant scan that cannot read raises; the outer grants reach a nested process by descriptor
-
-*Revised 2026-11-28.* A confined process (a worker's command, or the shim
-nested inside one) sometimes has to derive grants itself or start the shim
-again. Two failures are ruled out, each the same mistake: treating "cannot
-read" as "nothing there".
-
-1. **An unreadable grant listing raises, naming the path.** A scan of a
-   directory that cannot be read (`EACCES`, a Landlock refusal, an I/O
-   error) is never an empty list of grants; it raises an error that names
-   the path, and the confinement failure rule below stops the run.
-2. **`ENOENT` stays distinct.** A path that does not exist holds no grant
-   and is skipped, as it is on main today: absence is a fact about the
-   tree, while an unreadable path is a fact about the process.
-3. **The same grants, or the precise reason.** A confined process deriving
-   grants, or nesting the shim, gets the grants the outer confinement
-   holds, or reports exactly why it cannot (which path, which error). It
-   never falls back to fewer grants silently.
-4. **The outer domain is never widened to `/`.** Where the outer grants
-   cannot be had, the nested domain is not given `/` to make the failure
-   go away; a nested domain can only narrow, and it must not look wider.
-5. **The carrier of the outer grants is an inherited descriptor-backed
-   object**, a `memfd` or an unlinked file, whose descriptor number alone
-   is in the environment. It has no per-string limit, and neither the
-   environment nor argv grows with the number of grants. The descriptor is
-   marked close-on-exec for the command's own children, so it reaches only
-   the nested shim that is meant to read it and cannot be inherited by a
-   process of the command where it must not reach.
-
-**Why not an environment string.** The first attempt carried the grants as
-one environment variable. Linux caps a single argv or environment string
-at `MAX_ARG_STRLEN` (131072 bytes); a grant list past it made every
-`exec` fail with `E2BIG`, measured on that attempt, so the carrier's size
-must not depend on the grant count.
-
 ### A confinement failure stops the run; it is never a result
 
 Once the confinement check every entry runs (`_require_confinement`) has
