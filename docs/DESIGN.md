@@ -5403,6 +5403,29 @@ No leerie code removes a failed install's leftovers: mise removes them
 under its own lock, and with the lock shared no other install can see
 the gap.
 
+**The host toolchain cache is not run state: every entry that measures
+makes sure its toolchains are installed.** The cache
+(`~/.cache/leerie/toolchains`) belongs to the host, not to a run, so
+nothing a run persists (`provision.recipe`, `mise_versions`, `bin_paths`,
+the baseline sentinel) says anything about whether it still holds the
+installs those records name. It may be empty on a new host, pruned, or
+replaced by an image upgrade. Every entry that takes a measurement (a
+fresh run, a resume into planning, a resume into execution) therefore runs
+one idempotent step, `_ensure_toolchain_installed`, before its first
+measurement. It installs exactly the versions the run's provisioning
+resolved and recorded (`provision.mise_versions`: `mise install
+<tool>@<version> …`), under the toolchain grant (the one that holds a
+writable `MISE_DATA_DIR`) and the host install lock above, in an empty
+directory of the run's own. The run's state is its whole input: no
+checkout of the base commit and no run repository, so an entry that has
+lost either still installs, and what a resumed run measures with is what
+it measured with before, never a re-resolution. A complete install is a
+no-op for mise. The step is independent of the
+`provision.recipe` checkpoint and of the baseline sentinel: a persisted
+recipe, or a skipped baseline, never lets it be skipped. Provisioning's
+detection and its checkpoint stay one-time (*Resumable planning*); only
+the install is per-entry.
+
 **A worker's temp directory is short and private too.** *Designed
 2026-11-03 (the live 0.43.0 barnacle runs).* A worker's `TMPDIR` was
 `<run-dir>/workers/<wid>/tmp/`, at the run directory's depth —
@@ -7437,6 +7460,12 @@ output — reusing the persisted `plans` as that phase's input rather than
 re-deriving it. A phase that already ran is never billed again; only the
 phases still needed to reach `_schedule()`/`_write_plan()` spend further
 budget.
+
+*The host's toolchain installs are not a checkpoint.* A phase skipped
+because its output is persisted still leaves the host toolchain cache to be
+checked: `provision.recipe`'s presence skips detection, never the install
+(*The host toolchain cache is not run state*). A resume, into planning or
+into execution, ensures the installs before its first measurement.
 
 *The first phase is a phase like any other.* The one input `resume` needs
 is the run's `task`; everything else it re-derives by running the phases
