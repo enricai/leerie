@@ -3830,8 +3830,9 @@ they are confined.
   record the one before it wrote and reuses its image. `image.lock`
   (`<host dir>/image.lock`) is narrowed to the steps that mutate the
   worker namespace's shared state: the sweep of an earlier leerie's
-  images, the reap of old workers and the frontend's pull. Only steps that
-  mutate the same shared state wait on each other. Every step checks
+  images, the reap of older images in the worker namespaces and the
+  frontend's pull. Only steps that mutate the same shared state wait on
+  each other. Every step checks
   before it takes its lock as well as under it: a launch whose base is
   present, in `leerie` and in the worker's namespace, takes no lock for the
   build or the copy, and a base build whose frontend every worker

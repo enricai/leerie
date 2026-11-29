@@ -451,14 +451,6 @@ EOF_CANDS
   return 0
 }
 
-# ensure_frontend_in_worker_ns — pulls the pinned frontend into each
-# containerd namespace BuildKit's workers read (leerie_buildkit_resolve),
-# where an image outlives a prune of BuildKit's cache: a later build then
-# needs no network for its frontend, while a frontend BuildKit pulled itself
-# is gone after a prune (measured; DESIGN §6 *Residuals*). With the
-# operator's Docker config: the frontend is leerie's choice, not a
-# repository's. Best-effort: without it BuildKit resolves the frontend
-# itself, as it did a `# syntax=` line's. Needs remote_log.
 # leerie_frontend_in_worker_ns — returns 0 when BuildKit's worker namespaces
 # are known and every one already holds $LEERIE_DOCKERFILE_FRONTEND, else 1.
 # Read without a lock, so a launch whose frontend is present takes no lock to
@@ -475,6 +467,14 @@ leerie_frontend_in_worker_ns() {
   return 0
 }
 
+# ensure_frontend_in_worker_ns — pulls the pinned frontend into each
+# containerd namespace BuildKit's workers read (leerie_buildkit_resolve),
+# where an image outlives a prune of BuildKit's cache: a later build then
+# needs no network for its frontend, while a frontend BuildKit pulled itself
+# is gone after a prune (measured; DESIGN §6 *Residuals*). With the
+# operator's Docker config: the frontend is leerie's choice, not a
+# repository's. Best-effort: without it BuildKit resolves the frontend
+# itself, as it did a `# syntax=` line's. Needs remote_log.
 ensure_frontend_in_worker_ns() {
   local _w
   if ! leerie_buildkit_resolve; then

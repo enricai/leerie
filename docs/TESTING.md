@@ -8319,7 +8319,7 @@ sample's probe never counts for the next.
   All 13 opt-in cases and the 9 under bash 3.2 passed on this tree
   (measured 2026-11-04, BuildKit 0.31.2, rootless nerdctl 2.3.5,
   containerd 2.2.2).
-- `tests/test_image_steps_run_once.py` (5 functions) — a host-wide image
+- `tests/test_image_steps_run_once.py` (11 functions) — a host-wide image
   step runs once, under a lock of its step and subject (DESIGN §6 *A
   host-wide image step runs once, under a lock of its step and subject*;
   the operator's live 0.44.0 launches: five
