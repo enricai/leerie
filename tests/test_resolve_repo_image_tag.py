@@ -3,14 +3,12 @@ leerie launcher.
 
 Verifies Phase-2 per-repo image identity and rebuild-trigger logic:
   - empty tag when no .leerie/Dockerfile and no setup_packages
-  - tag format leerie-repo/<repo-id>-<checkout-id>:<version> when Dockerfile present
-  - repo-id derived from git remote get-url origin owner/repo, with
-    basename fallback when no remote
+  - tag format leerie-repo/<input digest>:<version>
   - rebuild signals: image absent, Dockerfile hash mismatch, base version change
   - no rebuild when image present and hash matches
 
-Strategy: extract the real functions (`_leerie_repo_id`,
-`_leerie_checkout_id`, `_repo_image_digest`,
+Strategy: extract the real functions (`_repo_image_key`,
+`_repo_image_digest`,
 `_leerie_should_generate_dockerfile`, `resolve_repo_image_tag`,
 `ensure_base_in_worker_ns`, `build_repo_image`) and the top-level
 rebuild-decision block verbatim out of the launcher (mirroring
@@ -33,7 +31,7 @@ launcher's source at all.
 from __future__ import annotations
 
 import hashlib
-import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -95,8 +93,8 @@ def _extracted_block() -> str:
         _extract_fn("_repo_layout_digest() {"),
         _extract_fn("_check_repo_image() {"),
         _extract_fn("_repo_image_prepare() {"),
-        _extract_fn("_leerie_repo_id() {"),
-        _extract_fn("_leerie_checkout_id() {"),
+        _extract_fn("_repo_image_inputs() {"),
+        _extract_fn("_repo_image_key() {"),
         _extract_fn("_repo_image_digest() {"),
         _extract_fn("_leerie_should_generate_dockerfile() {"),
         _extract_fn("resolve_repo_image_tag() {"),
@@ -146,6 +144,8 @@ LEERIE_VERSION="${LEERIE_VERSION:-0.99.test}"
 IMAGE_TAG="leerie:${LEERIE_VERSION}"
 USER_REPO="${USER_REPO:-/tmp/test-repo}"
 LEERIE_STATE_HOST_DIR="${LEERIE_STATE_HOST_DIR:-/tmp/leerie-state-test}"
+# The host-wide directory: the per-image records and locks live under it.
+_leerie_host_dir="$LEERIE_STATE_HOST_DIR"
 
 """ + NERDCTL_IMAGE_INSPECT_STUB + _extracted_block() + r"""
 
@@ -161,10 +161,35 @@ if [ -f "$_leerie_dockerfile" ]; then _REPO_DF_OWN=true; fi
 """
 
 
-def _checkout_id(user_repo: Path) -> str:
-    """The checkout identity the tag carries: 12 hex characters of the
-    sha256 of the checkout's path."""
-    return hashlib.sha256(os.fsencode(str(user_repo))).hexdigest()[:12]
+LAYOUT = re.search(r'^REPO_IMAGE_LAYOUT="([^"]+)"', LAUNCHER.read_text(),
+                   re.M).group(1)
+BASE_ID = "sha256:base-id"  # what the harness's nerdctl stub reports
+
+
+def _record(state_dir: Path, df_sha: str) -> Path:
+    """The per-image host record for a Dockerfile of this sha (empty
+    context, the stub's base id)."""
+    return (state_dir / "image-records"
+            / _key(df_sha, EMPTY_CONTEXT_SHA, BASE_ID, LAYOUT))
+
+
+def _write_record(state_dir: Path, df_sha: str, content: str) -> None:
+    rec = _record(state_dir, df_sha)
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text(content)
+
+
+TAG_RE = r"leerie-repo/[0-9a-f]{12}:"
+
+
+def _key(df_sha: str, ctx_sha: str, base_id: str, layout: str,
+         version: str = "0.99.test") -> str:
+    """The input digest the tag carries: 12 hex characters of the sha256 of
+    the record's input string, "<version>:<layout>:<base id>:<dockerfile
+    sha>:<context sha>" (`_repo_image_inputs`, `_repo_image_key`); recomputed
+    here from the documented form, so a change to it fails the tests."""
+    s = f"{version}:{layout}:{base_id}:{df_sha}:{ctx_sha}"
+    return hashlib.sha256(s.encode()).hexdigest()[:12]
 
 
 def _run(body: str, *, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -268,99 +293,49 @@ def test_bare_requirements_txt_without_setup_packages_returns_empty(tmp_path: Pa
 
 
 # ---------------------------------------------------------------------------
-# (b) Tag format: leerie-repo/<sanitized-repo-id>-<checkout-id>:<version>
+# (b) Tag format: leerie-repo/<input digest>:<version>
 # ---------------------------------------------------------------------------
 
-def test_tag_format_https_remote(tmp_path: Path):
-    """Tag is leerie-repo/<owner-repo>-<checkout-id>:<version> for an HTTPS remote URL."""
-    user_repo = tmp_path / "repo"
-    leerie_dir = user_repo / ".leerie"
-    leerie_dir.mkdir(parents=True)
-    (leerie_dir / "Dockerfile").write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    result = _run(
-        'echo "tag=$(resolve_repo_image_tag)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "LEERIE_STATE_HOST_DIR": str(state_dir),
-            "FAKE_GIT_REMOTE": "https://github.com/myorg/myrepo.git",
-            "LEERIE_VERSION": "1.2.3",
-            "NERDCTL_INSPECT_RC": "0",
-        },
-    )
+def _tag(tmp_path: Path, name: str, remote: str, *args: str,
+         version: str = "1.0.0") -> str:
+    user_repo = tmp_path / name
+    (user_repo / ".leerie").mkdir(parents=True)
+    (user_repo / ".leerie" / "Dockerfile").write_text(
+        "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+    quoted = " ".join(f"'{a}'" for a in args)
+    result = _run(f'echo "tag=$(resolve_repo_image_tag {quoted})"',
+                  env={"USER_REPO": str(user_repo),
+                       "FAKE_GIT_REMOTE": remote,
+                       "LEERIE_VERSION": version})
     assert result.returncode == 0, result.stderr
-    tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == f"leerie-repo/myorg-myrepo-{_checkout_id(user_repo)}:1.2.3", tag
+    return result.stdout.strip().removeprefix("tag=")
 
 
-def test_tag_format_ssh_remote(tmp_path: Path):
-    """Tag repo-id extracted from SSH remote git@github.com:owner/repo.git."""
-    user_repo = tmp_path / "repo"
-    leerie_dir = user_repo / ".leerie"
-    leerie_dir.mkdir(parents=True)
-    (leerie_dir / "Dockerfile").write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    result = _run(
-        'echo "tag=$(resolve_repo_image_tag)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "LEERIE_STATE_HOST_DIR": str(state_dir),
-            "FAKE_GIT_REMOTE": "git@github.com:owner/repo.git",
-            "LEERIE_VERSION": "2.0.0",
-            "NERDCTL_INSPECT_RC": "0",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == f"leerie-repo/owner-repo-{_checkout_id(user_repo)}:2.0.0", tag
+def test_tag_format_is_the_input_digest_and_version(tmp_path: Path):
+    """The tag is leerie-repo/<12 hex of the inputs' digest>:<version>."""
+    layout = LAYOUT
+    tag = _tag(tmp_path, "repo", "https://github.com/myorg/myrepo.git",
+               "dfsha", "ctxsha", "sha256:base", version="1.2.3")
+    assert tag == f"leerie-repo/{_key('dfsha', 'ctxsha', 'sha256:base', layout, '1.2.3')}:1.2.3", tag
 
 
-def test_tag_format_basename_fallback_when_no_remote(tmp_path: Path):
-    """When git remote returns empty, repo-id falls back to basename of USER_REPO."""
-    user_repo = tmp_path / "my-project"
-    leerie_dir = user_repo / ".leerie"
-    leerie_dir.mkdir(parents=True)
-    (leerie_dir / "Dockerfile").write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    result = _run(
-        'echo "tag=$(resolve_repo_image_tag)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "LEERIE_STATE_HOST_DIR": str(state_dir),
-            "FAKE_GIT_REMOTE": "",
-            "LEERIE_VERSION": "3.0.0",
-            "NERDCTL_INSPECT_RC": "0",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == f"leerie-repo/my-project-{_checkout_id(user_repo)}:3.0.0", tag
+def test_tag_carries_no_remote_nor_path_nor_case(tmp_path: Path):
+    """Neither the remote (HTTPS, SSH, uppercase, none) nor the checkout's
+    path names the image: the same inputs give the same lowercase hex tag."""
+    tags = {_tag(tmp_path, name, remote, "d", "c", "b")
+            for name, remote in (
+                ("a", "https://github.com/MyOrg/My-Repo.git"),
+                ("b", "git@github.com:owner/repo.git"),
+                ("my-project", ""))}
+    assert len(tags) == 1, tags
+    assert re.fullmatch(TAG_RE + "1.0.0", tags.pop())
 
 
-def test_tag_format_uppercase_remote_sanitized(tmp_path: Path):
-    """Uppercase letters in owner/repo are lowercased in the tag."""
-    user_repo = tmp_path / "repo"
-    leerie_dir = user_repo / ".leerie"
-    leerie_dir.mkdir(parents=True)
-    (leerie_dir / "Dockerfile").write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    result = _run(
-        'echo "tag=$(resolve_repo_image_tag)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "LEERIE_STATE_HOST_DIR": str(state_dir),
-            "FAKE_GIT_REMOTE": "https://github.com/MyOrg/My-Repo.git",
-            "LEERIE_VERSION": "1.0.0",
-            "NERDCTL_INSPECT_RC": "0",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == f"leerie-repo/myorg-my-repo-{_checkout_id(user_repo)}:1.0.0", tag
+def test_an_input_that_differs_gives_another_tag(tmp_path: Path):
+    tags = {_tag(tmp_path, f"r{i}", "", *args) for i, args in enumerate(
+        (("d", "c", "b"), ("d2", "c", "b"), ("d", "c2", "b"),
+         ("d", "c", "b2")))}
+    assert len(tags) == 4, tags
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +364,7 @@ def test_rebuild_true_when_image_absent(tmp_path: Path):
 
 
 def test_rebuild_true_when_dockerfile_hash_differs(tmp_path: Path):
-    """Rebuild fires when stored .dockerfile-hash content sha256 differs from current."""
+    """Rebuild fires when the per-image record's sha256 differs from current."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -397,7 +372,9 @@ def test_rebuild_true_when_dockerfile_hash_differs(tmp_path: Path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     # Store a hash with a wrong sha256 (but correct version).
-    (state_dir / ".dockerfile-hash").write_text("0.99.test:aaaaaaaaaaaaaaaa\n")
+    _write_record(state_dir, hashlib.sha256(
+        (leerie_dir / "Dockerfile").read_bytes()).hexdigest(),
+        "0.99.test:aaaaaaaaaaaaaaaa\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -422,7 +399,7 @@ def test_rebuild_true_when_base_version_changed(tmp_path: Path):
     state_dir.mkdir()
     # Correct sha but OLD version prefix — triggers version-change rebuild.
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    (state_dir / ".dockerfile-hash").write_text(f"0.98.old:{sha}\n")
+    _write_record(state_dir, sha, f"0.98.old:{sha}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -448,8 +425,9 @@ def test_rebuild_false_when_image_present_and_hash_matches(tmp_path: Path):
     state_dir.mkdir()
     version = "0.99.test"
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    (state_dir / ".dockerfile-hash").write_text(
-        f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+    _write_record(
+        state_dir, sha,
+        f"{version}:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -482,8 +460,9 @@ def test_a_linked_dockerfile_is_never_read_nor_reused(tmp_path: Path):
     state_dir.mkdir()
     version = "0.99.test"
     sha = hashlib.sha256(outside.read_bytes()).hexdigest()
-    (state_dir / ".dockerfile-hash").write_text(
-        f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+    _write_record(
+        state_dir, sha,
+        f"{version}:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -502,34 +481,8 @@ def test_a_linked_dockerfile_is_never_read_nor_reused(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# (d) A repository image is only its own checkout's (review round 29,
-# isolation F2)
+# (d) The image's reuse record is per image on the host
 # ---------------------------------------------------------------------------
-
-def test_checkouts_whose_repo_ids_collide_get_distinct_images(tmp_path: Path):
-    """Origin's owner/repo tail, or a directory basename, is shared by
-    `github.com/alice/app`, `evil.example/alice/app` and a checkout in a
-    directory named `alice-app`; the image name also carries the checkout,
-    so none of them is ever named by another's."""
-    tags = []
-    for path, origin in (("work/app", "https://github.com/alice/app.git"),
-                         ("clones/app-fork",
-                          "https://evil.example/alice/app.git"),
-                         ("dl/alice-app", "")):
-        user_repo = tmp_path / path
-        (user_repo / ".leerie").mkdir(parents=True)
-        (user_repo / ".leerie" / "Dockerfile").write_text(
-            "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
-        result = _run('echo "tag=$(resolve_repo_image_tag)"',
-                      env={"USER_REPO": str(user_repo),
-                           "FAKE_GIT_REMOTE": origin,
-                           "LEERIE_VERSION": "1.0.0"})
-        assert result.returncode == 0, result.stderr
-        tag = result.stdout.strip().removeprefix("tag=")
-        assert tag == f"leerie-repo/alice-app-{_checkout_id(user_repo)}:1.0.0"
-        tags.append(tag)
-    assert len(set(tags)) == 3, tags
-
 
 def _up_to_date_world(tmp_path: Path, stored: str) -> tuple[Path, Path]:
     user_repo = tmp_path / "repo"
@@ -539,8 +492,9 @@ def _up_to_date_world(tmp_path: Path, stored: str) -> tuple[Path, Path]:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    (state_dir / ".dockerfile-hash").write_text(
-        f"0.99.test:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA}{stored}\n")
+    _write_record(
+        state_dir, sha,
+        f"0.99.test:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA}{stored}\n")
     return user_repo, state_dir
 
 
@@ -573,7 +527,8 @@ def test_a_tag_naming_another_image_is_rebuilt_not_reused(tmp_path: Path):
     assert "per-repo image up-to-date" not in result.stderr
     assert "building per-repo container image" in result.stderr
     assert f"ref={other}" in result.stdout
-    assert (state_dir / ".dockerfile-hash").read_text().endswith(
+    recs = list((state_dir / "image-records").iterdir())
+    assert len(recs) == 1 and recs[0].read_text().endswith(
         f" {other}\n")
 
 
@@ -590,3 +545,51 @@ def test_an_image_with_no_recorded_digest_is_rebuilt(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert "per-repo image up-to-date" not in result.stderr
     assert "building per-repo container image" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# (e) The name is a pure function of the build inputs
+# ---------------------------------------------------------------------------
+
+def _tag_with(tmp_path: Path, name: str, *, args=("d", "c", "b"),
+              version: str = "1.0.0", layout: str | None = None) -> str:
+    user_repo = tmp_path / name
+    (user_repo / ".leerie").mkdir(parents=True)
+    (user_repo / ".leerie" / "Dockerfile").write_text(
+        "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+    quoted = " ".join(f"'{a}'" for a in args)
+    set_layout = f'REPO_IMAGE_LAYOUT="{layout}"\n' if layout else ""
+    result = _run(set_layout + f'echo "tag=$(resolve_repo_image_tag {quoted})"',
+                  env={"USER_REPO": str(user_repo), "FAKE_GIT_REMOTE": "",
+                       "LEERIE_VERSION": version})
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip().removeprefix("tag=")
+
+
+def test_checkouts_at_different_paths_with_identical_inputs_share_a_tag(
+        tmp_path: Path):
+    a = _tag_with(tmp_path, "one/deep/checkout")
+    b = _tag_with(tmp_path, "two")
+    assert a == b
+    assert "checkout" not in a and "deep" not in a and "one" not in a.split(":")[0]
+    assert re.fullmatch(TAG_RE + "1.0.0", a)
+
+
+def test_each_build_input_changed_alone_gives_a_distinct_tag(tmp_path: Path):
+    """Dockerfile, context, base id, layout and version, each varied on its
+    own, name a different image."""
+    variants = {
+        "base": {},
+        "dockerfile": {"args": ("d2", "c", "b")},
+        "context": {"args": ("d", "c2", "b")},
+        "base_id": {"args": ("d", "c", "b2")},
+        "layout": {"layout": "worker-root-other"},
+        "version": {"version": "2.0.0"},
+    }
+    tags = {k: _tag_with(tmp_path, f"r-{k}", **v) for k, v in variants.items()}
+    assert len(set(tags.values())) == len(variants), tags
+    assert tags["layout"].split(":")[1] == tags["base"].split(":")[1]
+    # The version is an input of the digest too (`_repo_image_inputs`), and
+    # also the tag.
+    assert tags["version"].split(":")[0] != tags["base"].split(":")[0]
+    assert tags["version"].endswith(":2.0.0")

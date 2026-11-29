@@ -26010,7 +26010,7 @@ def _require_worker_view() -> None:
             f"confined command did not run in it (exit {r.returncode}"
             f"{': ' + err if err else ''}). Rebuild the repository image "
             "(remove it with `nerdctl --namespace leerie image rm "
-            "leerie-repo/<repo>-<checkout>:<version>`"
+            "leerie-repo/<input-digest>:<version>`"
             " and launch again). Leerie runs the repository's commands only "
             "in the repository's root, and its own only in its own (DESIGN "
             "§6 *The orchestrator's root is leerie's; a repository's root is "

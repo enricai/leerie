@@ -3527,8 +3527,8 @@ they are confined.
   - *The image store.* A `FROM`, or a `RUN --mount=…,from=`, naming an
     image the registry refuses is resolved from the image store of the
     containerd namespace BuildKit's worker reads, by its name alone. A
-    repository image's name, `leerie-repo/<repo-id>-<checkout-id>:<version>`,
-    is no secret: each part is guessable. So one repository's Dockerfile
+    repository image's name, `leerie-repo/<input-digest>:<version>`, is
+    no secret: the digest is of inputs a repository's own files determine. So one repository's Dockerfile
     read another's whole worker root by naming it, with no race (below).
 
   Every build leerie runs is given `--no-cache`: the base, both builds of a
@@ -3814,7 +3814,7 @@ they are confined.
   image, its copy in the namespace BuildKit's worker reads, the frontend
   pulled there and the sweep of an earlier leerie's images are each one
   per host and version, whatever launch asks for them; a repository image
-  is one per checkout. Each such step runs under a lock and checks again,
+  is one per set of build inputs. Each such step runs under a lock and checks again,
   once it holds the lock, whether the step is still needed. The lock is
   keyed to the step and its subject: the base build under a lock per base
   tag (`<host dir>/image-build.<key>.lock`, in the host-wide directory of
@@ -3825,9 +3825,13 @@ they are confined.
   where the presence check (does the
   worker's namespace already hold the base's id?) is repeated under the
   lock and the copy skipped when it does; and a repository image's
-  decision and build under its checkout's lock
-  (`<state root>/.image-build.lock`), where a launch that waited reads the
-  record the one before it wrote and reuses its image. `image.lock`
+  decision and build under that image's lock
+  (`<host dir>/image-builds/<input-digest>.lock`), taken after the inputs
+  are prepared and the name is computed, where a launch that waited reads
+  again the record the one before it wrote (the image's reuse record, key
+  and digest, on the host) and reuses its image. Checkouts with identical
+  inputs share one image, built once per host; different inputs get
+  distinct images and distinct locks. `image.lock`
   (`<host dir>/image.lock`) is narrowed to the steps that mutate the
   worker namespace's shared state: the sweep of an earlier leerie's
   images, the reap of older images in the worker namespaces and the
@@ -3911,7 +3915,7 @@ they are confined.
 - *An image no launch can use any more is removed by leerie.* Every image
   leerie makes in its own namespace is named for the version that made it:
   its base `leerie:<version>`, each repository image
-  `leerie-repo/<repo-id>-<checkout-id>:<version>`. A launch uses only its
+  `leerie-repo/<input-digest>:<version>`. A launch uses only its
   own version's (`IMAGE_TAG`, `resolve_repo_image_tag`), a `resume`
   included: a run started on an older version resumes on the installed
   version's images, and nothing reads the version a run started on to
@@ -4083,13 +4087,13 @@ never becomes a build input.
 
 **Cost.** `COPY --from=<worker stage> /` copies the whole worker root, which
 is the base's filesystem plus the repository's layers: about 2.4 GB more
-unpacked per repository image (one per checkout and leerie version), and
+unpacked per repository image (one per set of build inputs and leerie version, shared by every checkout with them), and
 the copy's time on each rebuild. Locally the first build's image is also
 written out once as an OCI layout in the build directory, about 1 GB and
 49 s for an image on leerie's base (measured 2026-11-03), removed with the
 directory; on Fly it is pushed under its own tag. A rebuild happens only when the
 Dockerfile, what it reads from the committed tree, leerie's version or the
-base image change (`.dockerfile-hash` records all four and
+base image change (the image's reuse record on the host, `<host dir>/image-records/<input-digest>`, records them and
 `REPO_IMAGE_LAYOUT`). A Dockerfile that copies the whole tree (`COPY .`)
 is rebuilt on every commit. A rebuild runs every step of the repository's
 file, since no build reuses BuildKit's cache (*No build consumes what
@@ -12950,9 +12954,11 @@ hook runs as the unprivileged `leerie` user. A repo that needs such
 packages either declares them in `.leerie/config.toml` (`setup_packages`),
 or writes and commits a `.leerie/Dockerfile` of its own that extends the
 base image with `ARG BASE_IMAGE` / `FROM $BASE_IMAGE`. The launcher builds an image
-tagged `leerie-repo/<repo-id>-<checkout-id>:<version>` (where `<repo-id>`
-is derived from the git remote URL, sanitized to tag chars, and
-`<checkout-id>` from the checkout's path), in leerie's containerd namespace
+tagged `leerie-repo/<input-digest>:<version>` (where `<input-digest>`
+is a sha256 of the leerie version, `REPO_IMAGE_LAYOUT`, the base image id,
+the Dockerfile's sha and the committed context's sha; the version is also
+the tag, and no
+repo id, origin or checkout path enters the name), in leerie's containerd namespace
 `leerie` (§6 *No build consumes what another build left in BuildKit*), and
 uses it for all subsequent `nerdctl run` invocations. When the checkout
 holds no Dockerfile of the repository's own and `.leerie/config.toml`
@@ -13021,7 +13027,7 @@ defect); building the regenerated file with a warning and going on (an
 image without the lines an operator wrote, for a run that does not stop).
 
 *Upgrade.* An image built from a committed stale file is keyed on that
-file's bytes (`.dockerfile-hash`, the Fly tag's hash); the file the launch
+file's bytes (the image's host record, the Fly tag's hash); the file the launch
 generates has other bytes, so once the operator removes the copy the next
 launch rebuilds, locally and on Fly. `REPO_IMAGE_LAYOUT` does not change:
 the image's layout is the same, and only which bytes the first build reads
@@ -13040,22 +13046,27 @@ orchestrator's root is leerie's; a repository's root is only a confined
 process's*). The build context is the committed tree at `HEAD`, never the
 checkout directory.
 
-**An image is reused only when it is the one built for this checkout.**
+**An image is identified by its build inputs, and reused only when its tag still names the digest recorded for it.**
 A repository image's root is the root of every command its checkout's
-workers run, so an image another checkout built must never be run for
-this one. `<repo-id>` alone does not tell checkouts apart: origin's
-`owner/repo` tail is the same for `github.com/alice/app` and
-`evil.example/alice/app`, and the basename fallback is the same for any
-two directories of one name. Before review round 29 (isolation F2) the
-name was `leerie-repo/<repo-id>:<version>` and reuse was decided by a hash
-file in each checkout's own state directory and by the tag's presence, so
-when a second checkout with a colliding id built and retagged the shared
-name, the first checkout's next launch found its own hash unchanged and ran
-the other checkout's image. The name now carries the checkout, the hash
-file records the digest of the image this checkout built, and the image is
-reused only when its tag still names that digest. The container runs the
-digest, not the tag, so a tag moved between the check and the run changes
-nothing.
+workers run, so an image must never be run unless it is what those inputs
+build. The name is a digest of the inputs (Dockerfile sha, committed-context
+sha, base image id, `REPO_IMAGE_LAYOUT` and leerie's version, which is also
+the tag), and that digest is of the very string the image's reuse record
+stores, so the name and the staleness check are one computation and cannot
+disagree about which image is current. So two
+checkouts whose inputs are identical resolve to one image and share it
+safely: the same inputs build the same root, whatever origin or path asked.
+Different inputs get distinct names. Before review round 29 (isolation F2)
+the name was `leerie-repo/<repo-id>:<version>` and reuse was decided by a
+hash file in each checkout's state directory and by the tag's presence, so
+a colliding `<repo-id>` let one checkout run another's retagged image; a
+later name carried the checkout, which kept that guarantee but built one
+copy of an identical image per checkout (about 2.4 GB each). Now the guarantee
+rests on the record, kept per image on the host, which holds the key and the
+digest of the image built; the image is reused only when its tag still names
+that digest. The decision and the build run under the image's host lock and
+the record is read again once it is held. The container runs the digest,
+not the tag, so a tag moved between the check and the run changes nothing.
 
 Rebuild is triggered by any of: the image is absent, the sha256 of the
 Dockerfile changed, what it reads from the committed tree changed (the
@@ -13063,7 +13074,7 @@ build context's digest, §6 *A repository image is the one built from what
 it reads*), the base image changed, leerie's version or the image's
 layout (`REPO_IMAGE_LAYOUT`) changed — stored as
 `<version>:<layout>:<base image id>:<sha256>:<context sha256>` at
-`$LEERIE_STATE_HOST_DIR/.dockerfile-hash`, followed by the digest of the
+`<host dir>/image-records/<input-digest>`, followed by the digest of the
 image built — or the tag names an image other than that digest. A second
 run with an unchanged Dockerfile and unchanged inputs skips the build
 entirely.

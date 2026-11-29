@@ -1,7 +1,7 @@
 """Tests for per-repo derived image resolve/build in the leerie launcher.
 
 Covers the bash functions added near the base-build block:
-  _leerie_repo_id, resolve_repo_image_tag, build_repo_image,
+  _repo_image_inputs, _repo_image_key, resolve_repo_image_tag, build_repo_image,
   the rebuild-decision block, and setup_packages auto-generation.
 
 Uses the same bash-harness subprocess pattern as
@@ -10,6 +10,7 @@ test_launcher_base_image_build_error.py and test_ensure_image.py.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -102,10 +103,33 @@ LEERIE_VERSION="${LEERIE_VERSION:-0.99.test}"
 USER_REPO="${USER_REPO:-/tmp/test-user-repo}"
 IMAGE_TAG="${IMAGE_TAG:-leerie:${LEERIE_VERSION}}"
 LEERIE_STATE_HOST_DIR="${LEERIE_STATE_HOST_DIR:-/tmp/leerie-state-test}"
+# The launcher's per-image records and locks live under the host dir.
+_leerie_host_dir="$LEERIE_STATE_HOST_DIR/host"
 
 """
 _HARNESS_PREFIX = (LOG_SH_SOURCE + FRONTEND_SH_SOURCE + BUILDCTL_STUB
                    + _HARNESS_PREFIX)
+
+
+def _image_key(dockerfile: bytes, base_id: str = "sha256:base-id",
+               ctx: str = EMPTY_CONTEXT_SHA, layout: str = "worker-root-2",
+               version: str = "0.99.test") -> str:
+    """The input digest `_repo_image_key` names the image by: the sha256 of
+    the record's input string (`_repo_image_inputs`)."""
+    import hashlib
+    s = (f"{version}:{layout}:{base_id}:"
+         f"{hashlib.sha256(dockerfile).hexdigest()}:{ctx}")
+    return hashlib.sha256(s.encode()).hexdigest()[:12]
+
+
+def _seed_record(state_dir: Path, dockerfile: bytes, content: str) -> Path:
+    """Write the image's per-image host record, where the launcher reads it
+    (`$_leerie_host_dir/image-records/<key>`; the harness's host dir is
+    `<state dir>/host`)."""
+    rec = state_dir / "host" / "image-records" / _image_key(dockerfile)
+    rec.parent.mkdir(parents=True)
+    rec.write_text(content)
+    return rec
 
 
 def _run_harness(body: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -165,7 +189,7 @@ def test_resolve_repo_image_tag_with_dockerfile(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     result = _run_harness(
-        'echo "tag=$(resolve_repo_image_tag)"',
+        'echo "tag=$(resolve_repo_image_tag dfsha ctxsha baseid)"',
         env={
             "USER_REPO": str(user_repo),
             "LEERIE_STATE_HOST_DIR": str(state_dir),
@@ -179,8 +203,8 @@ def test_resolve_repo_image_tag_with_dockerfile(tmp_path):
     tag = result.stdout.strip().removeprefix("tag=")
     assert tag.startswith("leerie-repo/")
     assert tag.endswith(":1.2.3")
-    # repo-id should be sanitized from owner/myrepo
-    assert "owner" in tag or "myrepo" in tag
+    # named by the input digest, never by the remote
+    assert re.fullmatch(r"leerie-repo/[0-9a-f]{12}:1\.2\.3", tag), tag
 
 
 def test_resolve_repo_image_tag_with_setup_packages_only(tmp_path):
@@ -192,7 +216,7 @@ def test_resolve_repo_image_tag_with_setup_packages_only(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     result = _run_harness(
-        'echo "tag=$(resolve_repo_image_tag)"',
+        'echo "tag=$(resolve_repo_image_tag dfsha ctxsha baseid)"',
         env={
             "USER_REPO": str(user_repo),
             "LEERIE_STATE_HOST_DIR": str(state_dir),
@@ -209,50 +233,41 @@ def test_resolve_repo_image_tag_with_setup_packages_only(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# _leerie_repo_id
+# The image's name: the input digest, not the checkout's identity
 # ---------------------------------------------------------------------------
 
-def test_repo_id_from_https_remote(tmp_path):
-    user_repo = tmp_path / "repo"
-    user_repo.mkdir()
+def _tag_for(user_repo, remote, args="dfsha ctxsha baseid"):
+    (user_repo / ".leerie").mkdir(parents=True, exist_ok=True)
+    (user_repo / ".leerie" / "Dockerfile").write_text("FROM x\n")
     result = _run_harness(
-        'echo "id=$(_leerie_repo_id)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "FAKE_GIT_REMOTE": "https://github.com/MyOrg/My-Repo.git",
-        },
+        f'echo "tag=$(resolve_repo_image_tag {args})"',
+        env={"USER_REPO": str(user_repo), "FAKE_GIT_REMOTE": remote,
+             "LEERIE_VERSION": "1.2.3"},
     )
     assert result.returncode == 0, result.stderr
-    repo_id = result.stdout.strip().removeprefix("id=")
-    # Should be lowercase, no dots-from-.git, slashes replaced with -
-    assert repo_id == "myorg-my-repo", repo_id
+    return result.stdout.strip().removeprefix("tag=")
 
 
-def test_repo_id_from_ssh_remote(tmp_path):
-    user_repo = tmp_path / "repo"
-    user_repo.mkdir()
-    result = _run_harness(
-        'echo "id=$(_leerie_repo_id)"',
-        env={
-            "USER_REPO": str(user_repo),
-            "FAKE_GIT_REMOTE": "git@github.com:owner/repo.git",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    repo_id = result.stdout.strip().removeprefix("id=")
-    assert repo_id == "owner-repo", repo_id
+def test_tag_ignores_remote_and_checkout_name(tmp_path):
+    """Checkouts with identical inputs share one image name, whatever their
+    remote or directory name."""
+    a = tmp_path / "a" / "my-project"
+    b = tmp_path / "b" / "other"
+    a.mkdir(parents=True)
+    b.mkdir(parents=True)
+    tag = _tag_for(a, "https://github.com/MyOrg/My-Repo.git")
+    assert tag == _tag_for(b, "git@github.com:owner/repo.git")
+    assert tag == _tag_for(b, "")
+    assert "myorg" not in tag and "my-project" not in tag
 
 
-def test_repo_id_basename_fallback(tmp_path):
-    user_repo = tmp_path / "my-project"
-    user_repo.mkdir()
-    result = _run_harness(
-        'echo "id=$(_leerie_repo_id)"',
-        env={"USER_REPO": str(user_repo), "FAKE_GIT_REMOTE": ""},
-    )
-    assert result.returncode == 0, result.stderr
-    repo_id = result.stdout.strip().removeprefix("id=")
-    assert repo_id == "my-project", repo_id
+def test_tag_changes_with_each_input(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    tags = {_tag_for(repo, "", args) for args in
+            ("dfsha ctxsha baseid", "df2 ctxsha baseid",
+             "dfsha ctx2 baseid", "dfsha ctxsha base2")}
+    assert len(tags) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +338,7 @@ def test_rebuild_skipped_when_image_present_and_hash_matches(tmp_path):
     import hashlib
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
-    (state_dir / ".dockerfile-hash").write_text(
+    _seed_record(state_dir, df.read_bytes(),
         f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
@@ -375,7 +390,8 @@ def test_rebuild_fires_when_hash_changed(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     # Store a stale hash
-    (state_dir / ".dockerfile-hash").write_text("0.99.test:aaaaaaaaaaaaaaaa\n")
+    _seed_record(state_dir, (leerie_dir / "Dockerfile").read_bytes(),
+                 "0.99.test:aaaaaaaaaaaaaaaa\n")
 
     result = _run_harness(
         'echo "done"',
@@ -404,7 +420,8 @@ def test_rebuild_fires_when_base_version_changed(tmp_path):
     # Store hash with OLD version but correct Dockerfile sha256
     import hashlib
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    (state_dir / ".dockerfile-hash").write_text(f"0.98.old:{sha}\n")
+    _seed_record(state_dir, df.read_bytes(),
+        f"0.98.old:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -553,7 +570,7 @@ def test_setup_packages_generate_only_the_apt_layer(tmp_path):
 def test_unrelated_file_change_no_rebuild(tmp_path):
     """An unrelated repo file change (not a lockfile) does not trigger a rebuild.
 
-    The .dockerfile-hash is derived from Dockerfile content.  When the
+    The image's host record is derived from Dockerfile content.  When the
     Dockerfile already exists and only a non-dep file (e.g. src/app.js)
     changes, the Dockerfile content is unchanged so the stored hash still
     matches and nerdctl build is NOT invoked.
@@ -570,7 +587,7 @@ def test_unrelated_file_change_no_rebuild(tmp_path):
     # Store hash matching current Dockerfile.
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
-    (state_dir / ".dockerfile-hash").write_text(
+    _seed_record(state_dir, df.read_bytes(),
         f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     # Mutate an unrelated source file — not a lockfile.
@@ -862,3 +879,34 @@ def test_a_submodules_generated_dockerfile_stops_the_launch(tmp_path):
     assert "REACHED-THE-END" not in result.stdout
     assert ".leerie/Dockerfile is committed" in result.stderr, result.stderr
     assert (user_repo / ".leerie" / "Dockerfile").read_text() == committed
+
+
+# ---------------------------------------------------------------------------
+# Checkouts with identical build inputs: one image, one build, one record
+# ---------------------------------------------------------------------------
+
+def test_two_checkouts_with_identical_inputs_build_once_and_share_a_record(
+        tmp_path):
+    """Two checkouts at different paths, separate state roots, one host dir:
+    the first builds and records the image; the second finds that record and
+    reuses the image without building."""
+    state = tmp_path / "state"
+    state.mkdir()
+    repos = []
+    for name in ("alpha/one", "beta"):
+        r = tmp_path / name
+        (r / ".leerie").mkdir(parents=True)
+        (r / ".leerie" / "Dockerfile").write_text(
+            "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+        repos.append(r)
+    first = _launch(repos[0], state, 'echo "ref=$REPO_IMAGE_REF"',
+                    FIRST_BUILD_OUT=str(tmp_path / "first-build.Dockerfile"))
+    assert first.returncode == 0, first.stderr
+    assert "building per-repo container image" in first.stderr
+    second = _launch(repos[1], state, 'echo "ref=$REPO_IMAGE_REF"',
+                     NERDCTL_INSPECT_RC="0", NERDCTL_BUILD_RC="1")
+    assert second.returncode == 0, second.stderr
+    assert "per-repo image up-to-date" in second.stderr
+    assert "building per-repo container image" not in second.stderr
+    assert first.stdout == second.stdout
+    assert len(list((state / "host" / "image-records").iterdir())) == 1

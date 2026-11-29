@@ -92,7 +92,7 @@ _stub_image_inspect() {
       if [ "$_tag" = "${IMAGE_TAG:-}" ]; then echo '["sha256:b"]'
       else echo '["sha256:b","sha256:w"]'; fi ;;
     *Config*) echo '{"Entrypoint":["/e"],"Image":"'"$_tag"'"}' ;;
-    *.Id*) echo 'sha256:base-id' ;;
+    *.Id*) echo "${STUB_BASE_ID:-sha256:base-id}" ;;
     *) return 1 ;;
   esac
 }
@@ -101,10 +101,10 @@ _stub_image_inspect() {
 
 def repo_build_functions(launcher: str) -> str:
     """The launcher's repository-image build helpers, verbatim:
-    `REPO_IMAGE_LAYOUT`, `_repo_build_dir`/`_prepare`/`_done`/`_fail`,
-    `_repo_image_dockerfile`, `_repo_image_wrap`, `_repo_layout_digest`,
-    `_check_repo_image` and `_repo_image_prepare` (everything from the block's first comment up to
-    `build_repo_image`)."""
+    `REPO_IMAGE_LAYOUT` and the helpers around it (`_repo_build_dir`,
+    `_repo_image_digest`, `resolve_repo_image_tag`, `_repo_image_key`,
+    `_check_repo_image`, `_repo_image_prepare`…): everything from the
+    block's first comment up to `build_repo_image`."""
     return extract_block(launcher, "# The repository image (DESIGN §6",
                          "# Build the repository image in its two builds")
 

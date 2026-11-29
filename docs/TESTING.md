@@ -285,8 +285,7 @@ override is `LEERIE_STATE_DIR`, **not** `LEERIE_STATE_HOST_DIR` — setting
 the latter silently resolves to the real `~/.leerie/...` and the test
 asserts nothing.
 
-The local per-repo image surface — `resolve_repo_image_tag`,
-`_leerie_repo_id`, `build_repo_image`, and `ensure_base_in_worker_ns`
+The local per-repo image surface — `resolve_repo_image_tag`, `build_repo_image`, and `ensure_base_in_worker_ns`
 (copies the base from leerie's containerd namespace into the one BuildKit's
 worker reads, `default` in the harness's `buildctl` stub, before the derived
 build so `FROM $BASE_IMAGE` resolves locally; `tests/test_build_repo_image.py`
@@ -322,7 +321,11 @@ rebuilds nothing (`test_a_lockfile_change_rebuilds_nothing`); a generated
 file whose build fails stops the launch after one build, with no fallback
 (`test_a_generated_image_that_does_not_build_stops_the_launch`).
 `tests/test_resolve_repo_image_tag.py::test_lockfiles_without_setup_packages_resolve_no_tag`
-checks the tag side. `tests/test_dockerfile_bake_from_capture.py`: a
+checks the tag side.
+`tests/test_repo_image_keyed_by_inputs.py` runs the launcher's decision block in real bash
+with real git checkouts and `leerie_lock`: identical inputs from two checkouts share one tag
+and one build; a differing Dockerfile, context, base id or layout gives another; the record
+and lock live under the host dir; a retagged digest is rebuilt. `tests/test_dockerfile_bake_from_capture.py`: a
 config.toml still holding `language_installs`/`bake_language_deps`
 generates the same bytes as one without them, and is noted once.
 `tests/test_launcher_cache_mounts.py` runs the launcher's cache-mount
@@ -372,11 +375,10 @@ carries the linked file's digest. In a full launch `_checkout_config_links`
 refuses a linked `.leerie/Dockerfile` first; these pin the sites
 themselves.
 
-A repository image is only its own checkout's (review round 29, isolation
-F2; `tests/test_resolve_repo_image_tag.py`): checkouts whose `<repo-id>`
-collide (`github.com/alice/app`, `evil.example/alice/app`, a directory
-named `alice-app`) get three distinct names; an image reused is run by the
-digest recorded when this checkout built it (`REPO_IMAGE_REF`); a tag that
+A repository image is named by its build inputs (review round 29, isolation
+F2, kept by the per-image record): checkouts with identical inputs share one
+name and one build under the host lock, and different inputs get distinct names; an image reused is run by the
+digest recorded when it was built from these inputs (`REPO_IMAGE_REF`); a tag that
 names another digest is rebuilt and the new digest recorded and run; a hash
 file that records no digest reuses nothing. The shared `nerdctl` stub
 (`tests/repo_image_block_extract.py`) answers the repository image's
@@ -3953,7 +3955,7 @@ ref, which on a never-fetched install is exactly as stale as the checkout — so
 a fetch-free guard stays silent through precisely the failure it exists to
 catch (`test_warns_when_the_cached_ref_is_stale`, falsified live: removing the
 fetch fails 4 tests). Bounded at `timeout 5`, throttled to once per 24h via an
-mtime stamp in the state dir (same convention as `.dockerfile-hash`), and
+mtime stamp in the state dir, and
 warn-only — a detached HEAD, no upstream, a non-git prefix, or an unreachable
 remote must all stay silent and never fail a run. Its harness (the file
 has 18 functions, 18 cases) sources the

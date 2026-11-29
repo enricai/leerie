@@ -7600,27 +7600,6 @@ trap '_repo_build_done; [ -z "${_code_snapshot:-}" ] || rm -rf "$_code_snapshot"
 # reuse the cached image; a rebuild fires only when the base version
 # or the Dockerfile content changes.
 
-# Compute a sanitized repo identifier from the git remote URL (or
-# basename fallback) for use in the image tag. Tag chars: [a-z0-9._-].
-_leerie_repo_id() {
-  local raw sanitized
-  raw="$(git -C "$USER_REPO" remote get-url origin 2>/dev/null || true)"
-  if [ -z "$raw" ]; then
-    raw="$(basename "$USER_REPO")"
-  else
-    # Extract owner/repo from HTTPS or SSH URLs, strip .git suffix.
-    # https://github.com/owner/repo.git → owner/repo
-    # git@github.com:owner/repo.git    → owner/repo
-    raw="${raw%.git}"
-    raw="$(printf '%s' "$raw" | sed -E 's|.*[:/]([^/:]+/[^/:]+)$|\1|')"
-  fi
-  # Lowercase and replace non-tag chars with '-'.
-  sanitized="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed 's|[^a-z0-9._/]|-|g')"
-  # Replace '/' with '-' to keep the tag a single-component path element.
-  sanitized="$(printf '%s' "$sanitized" | tr '/' '-')"
-  printf '%s' "$sanitized"
-}
-
 # Shared gating check (IMPLEMENTATION.md §0.5 "Auto-generation triggers"):
 # true when a Dockerfile should be auto-generated, which is when
 # .leerie/config.toml declares setup_packages. The image holds the apt
@@ -7636,15 +7615,6 @@ _leerie_should_generate_dockerfile() {
   [ -n "$2" ]
 }
 
-# _leerie_checkout_id — 12 hex characters of the sha256 of $USER_REPO, the
-# checkout's path as `.owner` records it. Two checkouts whose
-# _leerie_repo_id collide (one origin's owner/repo tail, or one directory
-# basename) never share an image name.
-_leerie_checkout_id() {
-  python3 -I -c 'import hashlib, os, sys
-print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest()[:12])' "$USER_REPO"
-}
-
 # _repo_image_digest <tag> — the digest of the image <tag> names
 # (`sha256:<hex>`, which `nerdctl run` takes), or nothing.
 _repo_image_digest() {
@@ -7656,10 +7626,15 @@ _repo_image_digest() {
   esac
 }
 
-# Returns the per-repo image tag when a .leerie/Dockerfile is present
-# (real or auto-generated); empty string otherwise. The name carries this
-# checkout's identity (_leerie_checkout_id): a repository image is only
-# ever its own checkout's (DESIGN §6½ *Per-repo container image*).
+# resolve_repo_image_tag <dockerfile sha> <context sha> <base image id> —
+# the per-repo image tag when a .leerie/Dockerfile is present (real or
+# auto-generated); empty string otherwise. Called after _repo_image_prepare.
+# The name is `leerie-repo/<input digest>:<version>`, the digest that of
+# the inputs the image is built from (_repo_image_inputs: leerie's version,
+# REPO_IMAGE_LAYOUT, the base image's id, the Dockerfile's sha and the
+# context's), never of the checkout that asked: checkouts with identical
+# inputs share one image, and an input that differs gives another name
+# (DESIGN §6½ *Per-repo container image*).
 resolve_repo_image_tag() {
   local dockerfile="$USER_REPO/.leerie/Dockerfile"
   if [ ! -f "$dockerfile" ]; then
@@ -7680,10 +7655,26 @@ resolve_repo_image_tag() {
     fi
     # Something to bake; a Dockerfile will be auto-generated (see below).
   fi
-  local repo_id checkout_id
-  repo_id="$(_leerie_repo_id)"
-  checkout_id="$(_leerie_checkout_id)"
-  echo "leerie-repo/${repo_id}-${checkout_id}:${LEERIE_VERSION}"
+  local key
+  key="$(_repo_image_key "$1" "$2" "$3")" || return 1
+  echo "leerie-repo/${key}:${LEERIE_VERSION}"
+}
+
+# _repo_image_inputs <dockerfile sha> <context sha> <base image id> — the
+# image's inputs as one string, "<version>:<layout>:<base id>:<dockerfile
+# sha>:<context sha>": what its reuse record stores, and what its name is the
+# digest of (_repo_image_key). The one computation of both, so the name and
+# the staleness check cannot disagree (DESIGN §6½ *Per-repo container image*).
+_repo_image_inputs() {
+  printf '%s:%s:%s:%s:%s' "$LEERIE_VERSION" "$REPO_IMAGE_LAYOUT" "$3" "$1" "$2"
+}
+
+# _repo_image_key <dockerfile sha> <context sha> <base image id> — the input
+# digest: 12 hex characters of the sha256 of _repo_image_inputs.
+_repo_image_key() {
+  _repo_image_inputs "$1" "$2" "$3" \
+    | python3 -I -S -c 'import hashlib, sys
+print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 }
 
 # Make the base image resolvable by BuildKit for the derived `FROM $BASE_IMAGE`.
@@ -8733,7 +8724,7 @@ build_repo_image() {
 }
 
 # Determine whether a per-repo image build is needed and run it.
-# REPO_IMAGE_REF is the digest of the image this checkout built, which the
+# REPO_IMAGE_REF is the digest of the image a launch built from these inputs, which the
 # container runs: a tag another checkout moved since is never run.
 REPO_IMAGE_TAG=""
 REPO_IMAGE_REF=""
@@ -8829,7 +8820,7 @@ PY
 # froze the image at the configuration it was generated from, and leerie
 # cannot tell a stale copy from lines the operator wrote under the mark); an
 # untracked one, which an earlier leerie rewrote on every launch, is left
-# where it is, with a warning. The .dockerfile-hash check below still skips
+# where it is, with a warning. The image's record below still skips
 # the build when the generated bytes are the ones last built.
 LEERIE_GENERATED_SENTINEL="# leerie-generated: do not edit (regenerated from .leerie/config.toml)"
 _REPO_DF_OWN=false
@@ -8927,31 +8918,38 @@ unset _sp _leerie_config_toml _leerie_do_gen LEERIE_GENERATED_SENTINEL
 # Only proceed when there is a Dockerfile to build: the repository's own, or
 # the one this launch generated.
 if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
-  REPO_IMAGE_TAG="$(resolve_repo_image_tag)"
+  # Inputs first, name second, lock third, record fourth: the image is
+  # named by what it is built from, so nothing of it is decided before the
+  # inputs are. The digest of the repository's Dockerfile bytes the build is
+  # given, never of the path (DESIGN §6 *Leerie never reads through a link a
+  # repository holds*), and the base image's id too: the repository image is
+  # built on exactly it (_check_repo_image), so a rebuilt base is another
+  # image.
+  _repo_image_prepare
+  _base_id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null || true)"
+  REPO_IMAGE_TAG="$(resolve_repo_image_tag "$_REPO_DF_SHA" "$_REPO_CTX_SHA" "$_base_id")" \
+    || _repo_build_fail "could not key the repository image"
   if [ -n "$REPO_IMAGE_TAG" ]; then
-    # Hash file stores "<version>:<layout>:<base id>:<dockerfile sha256>:
-    # <context sha256> <image digest>": any input changing triggers a
-    # rebuild — the context is what the Dockerfile's instructions read, so a
-    # COPY of a file that changed rebuilds and nothing else does — and an image
-    # is reused only when it is the one this checkout built — the digest
-    # its tag names now is the digest recorded when it was built.
-    _hash_file="$LEERIE_STATE_HOST_DIR/.dockerfile-hash"
-    # One decision and build at a time per checkout: a launch that waited
-    # reads the record the one before it wrote, and reuses its image
-    # (DESIGN §6 *A host-wide image step runs once, under a lock of its step and subject*).
-    leerie_lock "$LEERIE_STATE_HOST_DIR/.image-build.lock" \
+    # The image's reuse record, per image on the host, stores "<version>:
+    # <layout>:<base id>:<dockerfile sha256>:<context sha256> <image digest>":
+    # an image is reused only when it is the one built from these inputs — the
+    # digest its tag names now is the digest recorded when it was built.
+    _image_key="${REPO_IMAGE_TAG#leerie-repo/}"
+    _image_key="${_image_key%%:*}"
+    # Both under the host-wide directory, when there is one: the launcher
+    # always defines it, and a caller of this block that does not (as
+    # `${_leerie_host_dir:+…}` reads it) gets no lock and no record, so it
+    # rebuilds and never reuses (an extra build, never a wrong image).
+    _hash_file="${_leerie_host_dir:+$_leerie_host_dir/image-records/$_image_key}"
+    # One decision and build at a time per image on the host: a launch that
+    # waited, from any checkout, reads the record the one before it wrote,
+    # and reuses its image (DESIGN §6 *A host-wide image step runs once,
+    # under a lock of its step and subject*).
+    leerie_lock "${_leerie_host_dir:+$_leerie_host_dir/image-builds/$_image_key.lock}" \
       "another launch's build of $(_terminal_safe "$REPO_IMAGE_TAG")" \
-      || _repo_build_fail "could not take the checkout's image lock"
+      || _repo_build_fail "could not take the image's host lock"
     _repo_lock_holder="$LEERIE_LOCK_HOLDER"
-    # The digest of the repository's Dockerfile bytes the build is given,
-    # never of the path (DESIGN §6 *Leerie never reads through a link a
-    # repository holds*).
-    _repo_image_prepare
-    _cur_df_sha="$_REPO_DF_SHA"
-    # The base image's id too: the repository image is built on exactly it
-    # (_check_repo_image), so a rebuilt base rebuilds it.
-    _base_id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null || true)"
-    _cur_hash="${LEERIE_VERSION}:${REPO_IMAGE_LAYOUT}:${_base_id}:${_cur_df_sha}:${_REPO_CTX_SHA}"
+    _cur_hash="$(_repo_image_inputs "$_REPO_DF_SHA" "$_REPO_CTX_SHA" "$_base_id")"
     _stored_hash="" _stored_ref=""
     if [ -f "$_hash_file" ]; then
       read -r _stored_hash _stored_ref _ < "$_hash_file" || true
@@ -8998,13 +8996,16 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       build_repo_image "$REPO_IMAGE_TAG"
       _cur_ref="$(_repo_image_digest "$REPO_IMAGE_TAG")"
       [ -n "$_cur_ref" ] || _repo_build_fail "the repository image $REPO_IMAGE_TAG has no digest"
-      printf '%s %s\n' "$_cur_hash" "$_cur_ref" > "$_hash_file"
+      if [ -n "$_hash_file" ]; then
+        mkdir -p "${_hash_file%/*}" || _repo_build_fail "could not make $(_terminal_safe "${_hash_file%/*}")"
+        printf '%s %s\n' "$_cur_hash" "$_cur_ref" > "$_hash_file"
+      fi
     else
       remote_log "per-repo image up-to-date ($(_terminal_safe "$REPO_IMAGE_TAG")); skipping build"
     fi
     leerie_unlock "$_repo_lock_holder"
     REPO_IMAGE_REF="$_cur_ref"
-    unset _repo_lock_holder _hash_file _cur_df_sha _cur_hash _stored_hash _stored_ref _cur_ref _need_build _base_id
+    unset _repo_lock_holder _image_key _hash_file _cur_hash _stored_hash _stored_ref _cur_ref _need_build _base_id
   fi
 fi
 _repo_build_done

@@ -170,7 +170,8 @@ def test_concurrent_launches_on_one_checkout_copy_and_build_once(tmp_path):
     commit_tree(repo)
     state = tmp_path / "state"
     state.mkdir()
-    body = (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+    body = (f'_leerie_host_dir="{tmp_path}/host"\n'
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block(_launcher(), *REPO_BLOCK)
@@ -268,7 +269,8 @@ def test_concurrent_launches_on_different_checkouts_copy_the_base_once(
     loads and pulls)."""
     _setup(tmp_path)
     (tmp_path / "store" / "base").touch()
-    body = (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+    body = (f'_leerie_host_dir="{tmp_path}/host"\n'
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block(_launcher(), *REPO_BLOCK))
@@ -305,7 +307,8 @@ def _holder(lock: Path, seconds: float, after: str = "") -> subprocess.Popen:
 
 
 def _repo_body(tmp_path: Path) -> str:
-    return (f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+    return (f'_leerie_host_dir="{tmp_path}/host"\n'
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
             'USER_REPO="$STUB_REPO"\n'
             + extract_block(_launcher(), *REPO_BLOCK))
@@ -487,3 +490,87 @@ def test_a_base_build_whose_frontend_is_absent_still_pulls_under_the_image_lock(
     assert steps.count("pull") == 1, steps
     assert steps.count("base-build") == 1, steps
     assert "waiting for another launch" in err, err[-800:]
+
+
+def test_concurrent_launches_on_identical_checkouts_build_one_image(tmp_path):
+    """N launches at once on N checkouts at different paths whose build
+    inputs are identical: they serialise on the host lock, the first builds
+    the image once and records it, and every other launch reuses it."""
+    _setup(tmp_path)
+    (tmp_path / "store" / "base").touch()
+    body = (f'_leerie_host_dir="{tmp_path}/host"\n'
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
+            'USER_REPO="$STUB_REPO"\n'
+            + extract_block(_launcher(), *REPO_BLOCK)
+            + '\necho "REF=$REPO_IMAGE_REF"\n')
+    procs = []
+    for i in range(N):
+        repo = tmp_path / f"repo{i}"
+        (repo / ".leerie").mkdir(parents=True)
+        (repo / ".leerie" / "Dockerfile").write_text(
+            "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+        commit_tree(repo)
+        state = tmp_path / f"state{i}"
+        state.mkdir()
+        procs.append(_launch(tmp_path, body, {
+            "STUB_REPO": str(repo), "LEERIE_STATE_HOST_DIR": str(state)}))
+    outs = [p.communicate(timeout=120) for p in procs]
+    for p, (out, err) in zip(procs, outs):
+        assert p.returncode == 0, err[-3000:]
+        assert out.strip().endswith("REF=sha256:" + "a" * 64), (out, err[-2000:])
+    steps = _steps(tmp_path)
+    assert steps.count("repo-build") == 1, steps
+    assert len(list((tmp_path / "host" / "image-records").iterdir())) == 1
+    assert sum("waiting for another launch" in e for _, e in outs) >= 1
+
+
+def test_identical_inputs_build_once_under_host_locks_and_different_inputs_build_again(
+        tmp_path):
+    """Three checkouts at different paths on one host, real lock files and
+    bash, only the image store stubbed. Two with identical inputs: one
+    build, one record, the second reuses it. A third with a different
+    Dockerfile builds its own image and record. Locks live in the host dir;
+    no checkout gets an .image-build.lock or .dockerfile-hash."""
+    _setup(tmp_path)
+    (tmp_path / "store" / "base").touch()
+    body = (f'_leerie_host_dir="{tmp_path}/host"\n'
+            f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
+            f'_leerie_image_copy_lock="{tmp_path}/host/image-copy.lock"\n'
+            'USER_REPO="$STUB_REPO"\n'
+            + extract_block(_launcher(), *REPO_BLOCK)
+            + '\necho "REF=$REPO_IMAGE_REF"\n')
+    repos = []
+    for name, extra in (("a", ""), ("b/c", ""), ("d", "RUN true\n")):
+        repo = tmp_path / name
+        (repo / ".leerie").mkdir(parents=True)
+        (repo / ".leerie" / "Dockerfile").write_text(
+            "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n" + extra)
+        commit_tree(repo)
+        repos.append(repo)
+
+    def run(repo: Path, i: int) -> str:
+        state = tmp_path / f"state{i}"
+        state.mkdir()
+        p = _launch(tmp_path, body, {"STUB_REPO": str(repo),
+                                     "LEERIE_STATE_HOST_DIR": str(state)})
+        out, err = p.communicate(timeout=120)
+        assert p.returncode == 0, err[-3000:]
+        return err
+
+    run(repos[0], 0)
+    assert _steps(tmp_path).count("repo-build") == 1
+    run(repos[1], 1)
+    assert _steps(tmp_path).count("repo-build") == 1, _steps(tmp_path)
+    assert len(list((tmp_path / "host" / "image-records").iterdir())) == 1
+    run(repos[2], 2)
+    assert _steps(tmp_path).count("repo-build") == 2, _steps(tmp_path)
+    host = tmp_path / "host"
+    assert len(list((host / "image-records").iterdir())) == 2
+    assert len(list((host / "image-builds").glob("*.lock"))) == 2
+    for repo in repos:
+        assert not list(repo.rglob(".image-build.lock"))
+        assert not list(repo.rglob(".dockerfile-hash"))
+    for st in tmp_path.glob("state*"):
+        assert not list(st.rglob(".image-build.lock"))
+        assert not list(st.rglob(".dockerfile-hash"))

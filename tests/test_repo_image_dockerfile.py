@@ -489,9 +489,21 @@ def test_the_key_moves_with_what_the_image_reads_and_nothing_else(tmp_path):
 
 
 def test_the_local_key_and_the_fly_tag_carry_the_context():
+    # The local name and its reuse record are one computation
+    # (`_repo_image_inputs`, DESIGN §6½ *Per-repo container image*): run the
+    # launcher's own functions, and the context sha is in the record and
+    # moves the name.
+    from tests import test_resolve_repo_image_tag as T
+    r = T._run('echo "I=$(_repo_image_inputs dfsha ctx-one b)"\n'
+               'echo "K1=$(_repo_image_key dfsha ctx-one b)"\n'
+               'echo "K2=$(_repo_image_key dfsha ctx-two b)"')
+    assert r.returncode == 0, r.stderr
+    out = dict(l.split("=", 1) for l in r.stdout.split())
+    assert out["I"].endswith(":dfsha:ctx-one"), out
+    assert out["K1"] != out["K2"], out
     text = LAUNCHER.read_text()
-    assert ('_cur_hash="${LEERIE_VERSION}:${REPO_IMAGE_LAYOUT}:${_base_id}:'
-            '${_cur_df_sha}:${_REPO_CTX_SHA}"') in text
+    assert ('_cur_hash="$(_repo_image_inputs "$_REPO_DF_SHA" "$_REPO_CTX_SHA"'
+            ' "$_base_id")"') in text
     fly = text[text.index("_set_fly_per_repo_image() {"):]
     fly = fly[:fly.index("\n}\n")]
     assert '"$_REPO_DF_SHA:$_REPO_CTX_SHA"' in fly
