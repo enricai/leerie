@@ -21590,6 +21590,24 @@ never ran at all, its unmeasurability swallowed by the same `red_axes`
 exclusion meant for the baseline (tests/test_axis_unmeasurable.py). This
 is rare by construction, so treating it as unresolved costs almost nothing.
 
+Why an axis carries no verdict is a typed fact, and each base axis that gave
+none is reported by its own: its install failed, it timed out within its
+budget (named), the task forbids it (`scoped_at_final` included: a test
+command forbidden before the baseline, which has no change yet to scope a
+replacement to), it
+has no command, the container's limits killed it, or its runner is missing.
+The phase-4 line names every such axis, one with no command beside measured
+ones too. The conformer's `BASELINE:` section names the same axes by the same
+reasons, a timeout with its seconds, but one with no command: that axis has
+no failure to attribute and nothing to run, so naming it to the worker would
+only add an instruction about nothing. The two causes an exit code
+hides (a missing runner and a resource kill) are told apart from the
+command's whole output when it is measured, not from its kept tail. A
+message that names one cause for every unmeasured axis misleads the
+operator about which to fix: the phase-4 line used to say "no runner was
+available for any of them" for a forbidden command, an axis with no
+command, and a timeout beside a resource kill alike (#518).
+
 The baseline was already handed to the *worker* as prose in a `BASELINE:`
 block, but the orchestrator's own predicate never read it, so the guarantee
 lived in a prompt while the code that could enforce it looked away. §12
@@ -23236,7 +23254,27 @@ a verdict differs between callers:
      <files>" (CI parity: the check ids), an item typed `test_id_diff`
      reads unknown with the same words (§8 *A test outcome is the
      failing-test-ID diff's to settle*), and it never makes the run
-     `unconverged`. In a re-drive group it never rolls the group back
+     `unconverged` — **except with no base side at all** (*A diff with no
+     base side*, below).
+
+   - *A diff with no base side.* When the base tree's own failing IDs are
+     unknown — no report on it, a timeout, a failed install, a skipped
+     baseline — every final failure is a candidate, as for a scoped
+     command, and B\*'s base reruns alone decide it. There the candidate
+     list carries no evidence at all: an unsettled candidate (sized out,
+     cut short by the budget, or left with reruns that disagreed) is as
+     likely the run's break as a failure the base shared, so the tree that
+     ships is **not measured** for it and the run is never `done` on it;
+     the reason names how many, why, and the budget in seconds. The why is
+     what happened, not a guess: when the budget ran out or fewer pairs ran
+     than required, the budget cut short every candidate it left unsettled,
+     whatever the finished pairs said; resource pressure is named only when
+     the pressure gate fired. A quiet host whose budget ran out is not under
+     pressure, and saying so sends the operator to the wrong fix (#518). Measured (#518): on a
+     real repository and suite, a change that broke a test only through a
+     data file it reads, with the base IDs unknown, ended `done`: no final
+     failure was a candidate, and no discovery file imported the change. With a base side,
+     an unsettled candidate stays the test outcome's `unknown` as above. In a re-drive group it never rolls the group back
      (the ratchet records the group's execution-shaped items unchecked):
      an unsettled candidate is not a confirmed regression, and rolling a
      group back on one would undo work on the strength of a load flake as
