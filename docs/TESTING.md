@@ -4248,6 +4248,33 @@ unconditionally passes every negative case. Anti-vacuity is a canary injected
 into the **real** module rather than a synthetic snippet, so a refactor that
 quietly stops analysing `leerie.py` fails.
 
+
+## Call-arity static scan
+
+`tests/test_call_arity.py` is the next class past the undefined-name scan: a
+call whose callee exists but which omits a required argument parses, names
+only bound symbols, and raises `TypeError` only when its line runs. #520
+shipped one — `--phase heal` called `phase_judge` without `efforts`, so the
+heal entry died on every run with no judge `INDEX.json` (the existing heal
+test in `tests/test_phase_single_state.py` seeds one, skipping the call).
+Over `orchestrator/leerie.py`'s AST, every call by plain name that resolves to
+a module-level `def` — bound once at module scope, undecorated or under a
+stdlib decorator that keeps the signature (`contextmanager`,
+`asynccontextmanager`, `lru_cache`, `cache`), and read as the global by
+`symtable` in the calling scope (a parameter, local, closure, comprehension
+target or lambda parameter of the same name is not resolved) — must bind
+every required positional and keyword-only parameter, give no surplus
+positionals or unknown/duplicate keywords, nor a positional-only one unless
+a `**kwargs` takes it. A module-scope rebinding in any form (assignment,
+import, `except ... as`, a `match` capture, a walrus in a module-level
+comprehension, `global` in a function) unresolves the name. A call spreading
+`*x`/`**x` is skipped and the count printed. Its rule table is checked against
+the interpreter itself (`exec` + call), and two mutations of the real module
+— #520's own call and the first exact-arity call to the most-called other
+function — must each produce exactly one finding. The real-path partner is
+`tests/test_phase_heal_runs_judge_first.py`, driving real `main()` with
+`--phase heal` and only `claude_p` stubbed.
+
 ## Tool-containment scan: source-slicing blind spot
 
 **A test that source-slices one function cannot observe a property it asserts
