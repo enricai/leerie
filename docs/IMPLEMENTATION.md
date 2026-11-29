@@ -9607,11 +9607,13 @@ than re-running once.
   candidates, id_files, label, log_path, worktree, deps_label, deps_log,
   run_prefix, confirm_label, intermittent=(), files_default=None,
   replace=(), remove_base=(), remove_final=(), messages=None,
-  say_unavailable=False, reuse=False) -> dict` — the side-A worktree around
+  say_unavailable=False, reuse=False, memoize=True, base_reports=None,
+  final_observed=None) -> dict` — the side-A worktree around
   one paired test confirm, shared by the final diff
   (`worktree="confirm-base"`, `reuse=True`), the re-drive
-  (`"redrive-base"`, `reuse=True`) and the base form
-  (`"base-form-base"`, `reuse=True`): it
+  (`"redrive-base"`, `reuse=True`), the base form
+  (`"base-form-base"`, `reuse=True`) and the run-written cases' base status
+  (`"cases-base"`, `reuse=True`, `memoize=False`): it
   removes what an earlier one left at `_helper_worktree_path(st,
   worktree)`, adds it detached at `base_sha` (none when `base_sha` is
   empty) and installs its deps (`_ensure_worktree_deps(label_prefix=
@@ -9642,8 +9644,9 @@ than re-running once.
   labelled `confirm_label`, `"pair"`, `intermittent` passed through. With
   `reuse=False` the worktree is removed on every exit; with `reuse=True`
   (the `confirm-base` caller, the `redrive-base` caller
-  `_redrive_new_failures`, and the `base-form-base` caller
-  `_base_form_regressions`) it is instead kept for the run and moved to
+  `_redrive_new_failures`, the `base-form-base` caller
+  `_base_form_regressions`, and the `cases-base` caller
+  `_run_written_case_base_status`) it is instead kept for the run and moved to
   `base_sha` via `_reuse_or_rebuild_kept_tree` (§8 *kept tree*), so the base
   install is reinstalled only when the install key at `base_sha` differs. For
   `confirm-base` the base commit is fixed for a confirm key, so only the first
@@ -9685,7 +9688,15 @@ than re-running once.
   (passed) or `"a"` (absent from the report), and each candidate's
   `consumed` goes up by one. `consumed` is one dict per `_confirm_against_base`
   call, shared by every sized pass and resume, so no kept rerun serves one
-  confirm twice. The final side is never served.
+  confirm twice. The final side is never served. With `memoize=False`
+  neither the memo nor the kept rerun history is read or written (no
+  `_base_rerun_served`, no `_record_base_rerun`): every base rerun is
+  real and has its report. `base_reports`, a
+  list, gets `(units, cases, case_files)` appended by every base rerun that
+  produced a report (`units` the files it ran as a tuple, None for
+  `files_default`; `cases`/`case_files` from `_capture_failing_test_ids`).
+  `final_observed`, a `_SideResult`, is returned by the final side's runner
+  in place of a rerun (no `_capture_failing_test_ids` on `final_tree`).
 - `_RerunCut(failing: frozenset[str], measured: frozenset[str])` — what a
   B\* runner returns for a rerun the budget cut short partway: the
   candidates it gave a verdict for and those it failed. Never a run.
@@ -9721,10 +9732,11 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   when the serial form produced no report — inside what is left of
   `timeout` after the serial run (`max(1.0, …)` floor; under 1 s left, no
   retry and None). Returns `{ids, files, kind, messages, durations,
-  passed, wall_sec, cases}` or None (`passed` the case IDs the report records as
+  passed, wall_sec, cases, case_files}` or None (`passed` the case IDs the report records as
   passed, which `_redrive_probe_flips` reads for a pass on a group's start;
   `cases` every case ID the report records with its status, which
-  `_redrive_dropped_cases` reads; `durations` per file, merged into
+  `_redrive_dropped_cases` reads; `case_files` each recorded case's file as
+  the report names it, which `_run_written_case_base_status` reads; `durations` per file, merged into
   `test_file_durations`, which B\* sizing reads; `wall_sec` the returned
   attempt's own run time, slot waits and the view's install excluded).
   When the serial form was the first attempt and it returned a report over
@@ -10515,7 +10527,21 @@ which the first round uses in place of its own. The pre-round commit
   headers of `git diff <run_branch>..HEAD` (`_changed_line_numbers`).
   Executable lines = statement start lines of `coverage-final.json` from a
   run of the empty `_COV_BASELINE_TEST` (written into the tree and removed
-  in a `finally`) unioned with the own-test run. `_vitest_cover` counts
+  in a `finally`) unioned with the own-test run. Only an own test case
+  that fails on `base_ref` counts (DESIGN §8 *A run-written case counts as
+  evidence only if it fails on the base*): `_run_written_case_base_status
+  (st, caps, tree, base_ref, label="coverage-<sid>")` (below) is recorded as
+  `base_status`; an own file all of whose measured cases are `fails` runs
+  whole, one with some runs only those (`_vitest_cover(name_pattern=)`,
+  `_vitest_case_pattern(case_ids)`: vitest's `-t` with
+  `^(?:<escaped full name>)$` per case, joined by `|`, anchored at both
+  ends since `-t` is a search and an unanchored pattern also selects a
+  case whose name merely ends with this one's; the full name is the case
+  ID after ` :: `), and one with none runs not at
+  all here and is listed in `own_uncounted{file: [status]}`, which
+  `_coverage_note` names ("count for nothing here … write a test that fails
+  without your change"). An unmeasured base status, or a file it has no
+  case status for, runs whole as before. `_vitest_cover` counts
   coverage only from test files that pass: a failing file is re-run once
   without coverage, and a file failing twice is dropped and the coverage
   run repeated without it. For files with lines left unexecuted,
@@ -10524,12 +10550,52 @@ which the first round uses in place of its own. The pre-round commit
   count) supplies up to `_COV_SETTLE_TESTS_PER_FILE` (30) other test files,
   and the lines they execute are settled. Returns `{measured, prods,
   own_tests, own_failed_twice, exec_changed{file: n}, uncovered{file:
-  [line]}, settled{file: [test]}, settle_failed_twice, share}`. Each vitest
+  [line]}, settled{file: [test]}, settle_failed_twice, share, base_status,
+  own_uncounted}`. Each vitest
   run (`_vitest_run`: `--reporter=json --outputFile`, `--coverage.provider=v8
   --coverage.reporter=json --coverage.include=<file>…`, reports under
   the measured tree's `<measure-dir>/coverage/<sid>/`) goes through `_cov_contained`: spawn-held
   in a broker cgroup at the worker caps, holding a host build slot
   (`_build_class_slot`), the tracked tree reset if the run dirtied it.
+- `_run_written_case_base_status(st, caps, tree, base_ref, *, label,
+  log_path) -> dict` (DESIGN §8 *A run-written case counts as evidence only
+  if it fails on the base*; never raises but a BaseException): the test
+  files `tree` changed against `base_ref` (`_changed_files`) —
+  `_is_test_case_file` ones measured, every `_is_test_file` /
+  `_is_test_case_file` one laid over. `_cases_base_commit(st, tree,
+  base_sha, files) -> (commit, {file: blob})` makes, in the run's
+  repository, a commit of `base_sha`'s tree with each such file (a regular
+  file at HEAD) at `tree`'s HEAD blob, through a throwaway
+  `GIT_INDEX_FILE` (`<run-dir>/.cases-base-index`), `_SYNTHETIC_GIT_ENV`
+  and `_CASES_BASE_GIT_DATE` (a fixed date, so the same inputs are the same
+  commit), kept under `refs/leerie/cases-base` (`_CASES_BASE_REF`). The
+  repository's `test` command, only when `resolve_test_files_scoped`; the
+  tree's own run (`_capture_failing_test_ids(serial=True,
+  files=<test-case files>)`) names the cases (`case_files` within those
+  files, no `load_error` pseudo-case) and is side B (`final_observed`, a
+  `_SideResult` of its failing and passed cases, never rerun); side A is
+  `_confirm_against_base(base_sha=<commit>, worktree="cases-base",
+  reuse=True, memoize=False, base_reports=..., say_unavailable=True)`,
+  under `_cases_base_lock()` (one per event loop: every measurement moves
+  the one kept tree). Each case's status is `_case_status_over_reruns`
+  over the base reruns whose units held its file (`CASE_BASE_STATUSES`:
+  `fails` failed in every one, `passes` passed in every one, `not_run`
+  neither in every one — absent, skipped or its file's `load_error`,
+  `flaky` otherwise); a case with fewer reruns than `pairs_required` gets
+  none. When a rerun's report has a `load_error` of one of the files run,
+  the other files whose every case read `not_run` are confirmed again
+  without the broken ones (a runner that stops at a collection error).
+  Returns `{measured, why?, base, commit, files: {file: {blob, cases:
+  {case id: status}}}}`; `measured` False (with `why`) for no scoped test
+  command, no report from the tree's run, a base `base_unavailable`, or an
+  exception. Memoised in `run_written_base_status.memo` under the hex
+  SHA-256 of `{commit, cmd, files}`. `async
+  _refresh_delivery_case_status(leerie_dir, st, caps)` measures staging
+  against `_diff_base(st)` (label `delivery-cases`) into
+  `run_written_base_status.delivery`; `_run_delivery_prejudge`,
+  `_run_delivery_recheck` and `_run_delivery_detection` call it before
+  `_delivery_record`, which hands its `files` (when `measured`) to the
+  citation check as `_ExecutedRecord.base_status`.
 - `_settle_typed_gaps(sid, tree, st, caps, *, redrive_changed) ->
   list[dict]`: the subtask's unaddressed `test_missing` / `test_weak`
   register entries with a verified `where_paths`, each `{detail, gap,
@@ -11319,7 +11385,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   both (`_delivery_cite_norm`) — DESIGN §8 *A citation is anchored on its
   file, its lines and its content*), in one of the record's
   orchestrator entries (`RECORD` → `record_ok` when the quote is in
-  `record.own` — `_ExecutedRecord(text, own, workers)`, `own` built by
+  `record.own` — `_ExecutedRecord(text, own, workers, base_status)`, `own` built by
   `_delivery_record` from `_orchestrator_results_digest` alone, so no
   worker text can enter it; a plain `str` record has no `own` and verifies
   nothing; review round 12 claims H1, round 13 H1. `_executed_commands_digest` joins a
@@ -11336,14 +11402,33 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   — but only when no other part of the verdict is a mechanical unmet
   (`_part_is_mechanical_unmet`: a met part with a citation that verifies
   to a status outside `_DELIVERY_CITE_OK | {record_worker} |
-  _ABSENT_UNCHECKED`, i.e. a fabricated or wrong citation a check refutes
-  on the tree); such a part's unmet vote stands against the cut, while a
+  _ABSENT_UNCHECKED | _DELIVERY_CITE_NOT_BASE_FAILING`, i.e. a fabricated
+  or wrong citation a check refutes on the tree); such a part's unmet vote stands against the cut, while a
   part held only by a `record_worker` citation does not and rides to human
   verification with the cut (round 3 B: otherwise a cut absence beside a
   worker-only part flips `record_worker_only` into a re-drive);
   each ABSENT status is memoised in the gate's cite cache by regex and
   pathspec; every such `git grep` is `_delivery_grep(tree, *args)`, None
-  when cut) — otherwise the verdict
+  when cut). A file citation that would be `ok` / `drift` into a file
+  `record.base_status` measured (DESIGN §8 *A run-written case counts as
+  evidence only if it fails on the base*), when HEAD's blob of the file
+  (`git rev-parse HEAD:<path>`, memoised as `("BLOB", path)`) is the one
+  measured, keeps its status only when the case its quote lies in is
+  `fails`: the quote's line (`_quote_line`: its first line's normalised
+  start, in the cited window first, then the whole file), the case
+  declarations of the file (`_case_declarations(cases, lines) -> {line:
+  [status]}`, memoised as `("CASES", path)`: each case on every line holding
+  the longest of its `_case_name_tails` — the case ID's name after ` :: `,
+  a trailing `[...]` dropped, cut at a space, `.`, `::`, `/`, ` > ` or
+  ` › `, at least 3 characters — found at identifier bounds,
+  `_contains_at_bounds`), and `_case_base_status_at(decl, line)`, the
+  nearest declaration at or above (`fails` only when every case declared
+  there is). Otherwise it is `_DELIVERY_CITE_ON_BASE[status]` —
+  `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`, or
+  `test_outside_case` for no declaration above
+  (`_DELIVERY_CITE_NOT_BASE_FAILING`): outside `_DELIVERY_CITE_OK`, kept as
+  a lead by `_delivery_unmet_parts`, never a mechanical unmet. A file whose
+  blob differs from the one measured is checked as before — otherwise the verdict
   becomes `met: false, rejected: <no_parts | part_not_met | part_uncited>`.
   Then (DESIGN §8 *Execution-shaped items are judged from the run's own
   records*; review round 12 L3, round 14) each screened sample goes,
@@ -15728,7 +15813,7 @@ names the pre-prefix layout no real run has (the coverage re-drive did, and
 found "no worktree" for every subtask — pinned by
 `tests/test_subtask_worktree_path_sites.py`).
 The orchestrator's helper worktrees (`confirm-base`, `acceptance-eval`,
-`acceptance-audit`, `redrive-base`, `ci-<name>`, `integ-<sid>-<side>`, and
+`acceptance-audit`, `redrive-base`, `cases-base`, `ci-<name>`, `integ-<sid>-<side>`, and
 the `acceptance-<k>`/`acceptance-<k>-view`/`acceptance-rewrite-<k>`/
 `acceptance-rewrite-<k>-view`/`acceptance-surrogate`/`acceptance-surrogate-view`/`falsifier-*`
 checkouts) live
@@ -16500,6 +16585,7 @@ command line overrides it.
 | `discovery_memo` | dict[str, dict] | run-level memo of completed intermittent discoveries that failed nothing (DESIGN §9 *A tree already discovered is not discovered again*): `{_discovery_memo_key(tree, base_sha, cmd, reps, budget): <discovery result without _runs/gate>}`. Written by `_record_discovery`, read by `_intermittent_discovery`. Absent on a run saved before the memo existed, or with no such discovery — then every discovery runs as before. |
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
 | `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
+| `run_written_base_status` | dict | the run-written test cases' status on their base (DESIGN §8 *A run-written case counts as evidence only if it fails on the base*): `memo` `{key: measurement}` — each `_run_written_case_base_status` result `{measured, why?, base, commit, files: {file: {blob, cases: {case id: fails | passes | not_run | flaky}}}}`, keyed by the hex SHA-256 of `{commit, cmd, files}` — and `delivery`, the measurement of staging's HEAD against `base_sha` that `_refresh_delivery_case_status` last made, which `_delivery_record` hands the citation check. |
 | `subtask_status` | dict[str, str] | per-subtask terminal status |
 | `accepted_blocked` | dict[str, dict] | one entry per subtask waived via `leerie accept-blocked`, written by the LAUNCHER mutator rather than by the orchestrator: `{at, previous_status, blocker, forced}`. The `die()` that sends an operator to that verb says "See ... |
 | `blocked` | dict[str, str] | per-subtask blocker reason when a wave aborts |

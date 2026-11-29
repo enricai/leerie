@@ -9668,3 +9668,23 @@ within one file); a line blamed to a pre-run or conformer commit is shown to
 no group; and a note routed only by a probe's owners carries no location,
 the case the 2026-11-29 measurement of #480 found handed to a subtask that
 never wrote it.
+
+## A run-written case counts as evidence only if it fails on the base
+
+`tests/test_run_written_case_base_status.py` drives the real
+`_run_written_case_base_status` over a real git repository and a real pytest,
+confined as a measurement is: the run's own test files laid over the base's
+code in a commit of the run's repository, rerun under B* in the kept
+`cases-base` tree, give `fails` / `passes` / `not_run` per case (a file that
+fails to load there is `not_run`, and does not silence the other files), with
+every base rerun read and the same test content memoised. It pins that the
+delivery check's `_verify_delivery_cite` verifies a run-written test citation
+only through a case that fails on the base (`test_passes_on_base`,
+`test_not_run_on_base`, `test_outside_case` otherwise), that such a citation
+leaves a met unverified but is no mechanical unmet, and — on the coverage
+detector's stand-in vitest, given per-case results — that only a base-failing
+case's lines count as covered and a file with none is named in the note.
+Where a real vitest is installed (`LEERIE_TEST_VITEST_DIR`) it also pins, on
+two case names one ending the other, that the base status tells them apart
+and `_vitest_case_pattern` selects the base-failing one alone (the same
+pattern unanchored selects both).

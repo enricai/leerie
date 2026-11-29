@@ -22221,6 +22221,75 @@ Two further disciplines sit at the §12 axis:
   feeding the fix — also fails: instrumented, the defective branch executed
   under the defective fixture too, so the gate passes while the defect
   stands.
+
+  **A run-written case counts as evidence only if it fails on the base.**
+  What the refused gate got right is the question, not the gate: a test the
+  run wrote that passes on the base code too shows nothing about the change
+  (#488), and leerie counted such tests as evidence twice — as covering the
+  changed lines and as a delivery judge's verified test citation. So a
+  test case the run added or changed (every case of a test-case file its
+  diff added or modified) is evidence of the change only when, on the base
+  the change is measured against, it loaded, ran and failed. Measured, never
+  read from the test, and per case, never per file:
+
+  - **The run's own test against the base's code.** Leerie makes a commit
+    in the run's own repository: the base's tree with every test-shaped
+    file the diff added or changed (helpers too) laid over it, at the
+    run's version — the base's code, the run's tests, nothing else. A
+    bare checkout of the base runs the base's *old* copy of a changed file
+    and finds none of an added one, so no run-written case could ever read
+    `fails` there; and a checkout with no install fails to load every file.
+    The commit is measured like any base: B\*'s side A (§9 *Which failures
+    are new*), in a kept base tree (`cases-base`, the kept-tree mechanism
+    of §9 *The base confirm worktree is kept across the run's confirms*),
+    installed from the run's stores, through the repository's own scoped
+    test command — no new runner, so any language whose runner leerie
+    reads a report from. Side B is the tree's own run of the same files,
+    which the question does not need rerun: it asks only how the base
+    reads each case.
+  - **Four statuses, from every base rerun's report.** `fails`: it ran and
+    failed in every rerun. `passes`: it ran and passed in every rerun.
+    `not_run`: in no rerun did it run — its file failed to load or the
+    runner never collected it; a load error is never `fails`. `flaky`: the
+    reruns disagree. Only `fails` is evidence.
+  - **The base is the change's.** For the coverage detector, the run
+    branch the subtask was cut from (its diff's base); for the delivery
+    judge's citations, the run's base (`base_sha`).
+  - **Coverage.** An own test file all of whose cases fail on the base
+    runs as before; one with some runs only those, selected by name; one
+    with none counts for nothing — its lines stay unexecuted, and the
+    re-drive note names it and asks for a test that fails without the
+    change (§9 *Changed lines no test executes are re-driven*).
+  - **Citations.** A judge's citation into a run-written test file keeps
+    `ok` / `drift` only when the case the quote lies in fails on the base.
+    The case a line lies in is the nearest line at or above it that
+    declares a case — the line holding the longest trailing part of the
+    case's runner name found in the file, a mechanical match of leerie's
+    own case ID against the file; several cases declared on one line count
+    only if every one fails. A line in no case (an import, a helper above
+    the first case) is no case's evidence. Any other citation is one of
+    `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`,
+    `test_outside_case`: it verifies nothing, so a met part resting only on
+    it is unverified — and it is never a refutation either (the test is
+    real; only a fabricated quote refutes), and it stays a lead. The status
+    is of the file's blob measured: a file changed since is measured again
+    at the next judge, and until then is as before.
+  - **Unmeasured is no verdict.** No scoped test command, no report from
+    the tree's own run, no base checkout or install, or fewer base reruns
+    than B\* requires: nothing is excluded, exactly as before the rule — a
+    measurement that did not happen says nothing about the test (§9 *A
+    failed install is no measurement*). A case whose report names no file
+    is tied to no file, so neither consumer reads it.
+  - **Once per test content.** The measurement is memoised per commit,
+    command and file set: the same test files on the same base are not
+    measured again, at any judge.
+
+  Nothing is gated and no test is deleted: a case that passes on the base
+  may be a deliberate preservation case and keeps running in every suite;
+  it is only not counted as evidence that the change did something. That
+  is the difference from the refused gate, which required new tests to fail
+  on the base before a run could ship and was worthless because a test of
+  code that does not exist yet trivially fails: this rule blocks nothing.
 - **Self-reported risk is routed, not read.** The evidence contract above
   makes a worker *record* "I could not make this fire here" — but a recorded
   caveat that nothing consumes is still silence one hop downstream. Measured
@@ -22359,7 +22428,10 @@ Two further disciplines sit at the §12 axis:
   test files — the test-shaped files its diff changed — with line coverage
   restricted to its changed production files, and reads which changed
   executable lines ran. Coverage counts only from a test file that passed
-  (one that fails is re-run once; failing twice, it contributes nothing).
+  (one that fails is re-run once; failing twice, it contributes nothing),
+  and only from its cases that fail on the base (§8 *A run-written case
+  counts as evidence only if it fails on the base*): a file none of whose
+  cases fails there counts for nothing, and the note names it.
   For a file with lines still unexecuted, every other test file that
   imports it (at most 30 per file, a module it mocks does not count) runs
   the same way, and the lines it executes are settled. A test-path helper

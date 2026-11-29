@@ -1027,6 +1027,11 @@ STATE_FIELDS = (
     # "fpa..."}}, one status per base rerun that produced a report. Absent
     # until a base rerun is kept.
     "base_rerun_memo",
+    # run_written_base_status: the run-written test cases' status on their
+    # base (DESIGN §8 *A run-written case counts as evidence only if it
+    # fails on the base*): `memo` {key: measurement}, `delivery` the
+    # measurement of staging's HEAD the citation check reads.
+    "run_written_base_status",
     # Run-level memo of completed intermittent discoveries that failed
     # nothing (DESIGN §9 *A tree already discovered is not discovered
     # again*): {_discovery_memo_key(tree, base, cmd, reps, budget): result}.
@@ -54713,8 +54718,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     ) -> dict | None:
     """Run `cmd` (its scoped form over `files` when given and renderable)
     once in `tree` with a structured report requested, and return
-    `{ids, files, kind, passed}` (`passed`: the cases the report records
-    as passed) — or None when the runner has no known report or
+    `{ids, files, kind, passed, case_files, cases}` (`passed`: the cases
+    the report records as passed; `case_files`: each case's file; `cases`:
+    each case's status) — or None when the runner has no known report or
     none was written. A separate run on purpose: the axis verdict
     `_measure_blt` records is never measured with altered flags. With
     `serial`, the runner's `_SERIAL_RUNNER_FLAGS` are appended first; a
@@ -54897,6 +54903,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                     "messages": messages, "durations": durations,
                     "passed": sorted({c["id"] for c in cases
                                       if c.get("status") == "passed"}),
+                    # Each case's file, as the report names it.
+                    "case_files": {c["id"]: c.get("file") for c in cases},
                     "wall_sec": round(run_wall, 3),
                     # Every case the report records, with its status: what
                     # a check that a case still exists reads.
@@ -55047,7 +55055,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 remove_final: tuple[str, ...] = (),
                                 messages: dict[str, list[str]] | None = None,
                                 say_unavailable: bool = False,
-                                reuse: bool = False) -> dict:
+                                reuse: bool = False,
+                                memoize: bool = True,
+                                base_reports: list | None = None,
+                                final_observed: "_SideResult | None" = None
+                                ) -> dict:
     """One base-paired test confirm (DESIGN §9 *Which failures are new*):
     `candidates`, failing on `final_tree`, rerun against a worktree at
     `base_sha` (`_helper_worktree_path(st, worktree)`), its dependencies
@@ -55083,7 +55095,18 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     base rerun is served from that history instead when every candidate's
     kept reruns agree and one is still unused in this confirm
     (`_base_rerun_served`; DESIGN §9 *A base rerun's outcome is kept, and a
-    history that agrees is reused*). The final side is never served."""
+    history that agrees is reused*). The final side is never served.
+
+    A caller asking only how the base reads its candidates (the run-written
+    cases' base status, `_run_written_case_base_status`; DESIGN §8 *A
+    run-written case counts as evidence only if it fails on the base*)
+    passes `memoize` False — neither the memo nor the kept rerun history is
+    read or written, so every candidate gets real base reruns, each with
+    its report — `base_reports`, a list each base rerun appends `(units,
+    cases, case_files)` to (the files it ran, None for all; every case its
+    report recorded with its status, and each one's file), and
+    `final_observed`, what the final tree's own run reported: side B is
+    that observation, never rerun."""
     wt = _helper_worktree_path(st, worktree)
 
     def _teardown() -> None:
@@ -55145,11 +55168,15 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
             def _runner(tree: str, side: str, units: list[str] | None,
                         gone: tuple[str, ...], cs: list[str]):
                 async def _run(timeout: float) -> _SideResult | None:
+                    if side == "final" and final_observed is not None:
+                        return final_observed
                     files = list(units or files_default or [])
                     if side == "base":
-                        kept = _base_rerun_served(st, memo_key, cs, consumed)
-                        if kept is not None:
-                            return kept
+                        if memoize:
+                            kept = _base_rerun_served(st, memo_key, cs,
+                                                      consumed)
+                            if kept is not None:
+                                return kept
                         # Only the files the base holds: one the run added
                         # is absent there by construction, never a runner
                         # error that unsettles the pass (DESIGN §9 *Which
@@ -55177,9 +55204,14 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     if side == "final" and messages is not None:
                         for cid, msg in (got.get("messages") or {}).items():
                             messages.setdefault(cid, []).append(msg)
+                    if side == "base" and base_reports is not None:
+                        base_reports.append(
+                            (tuple(units) if units else None,
+                             dict(got.get("cases") or {}),
+                             dict(got.get("case_files") or {})))
                     result = _SideResult(frozenset(got["ids"]),
                                          frozenset(got.get("passed") or ()))
-                    if side == "base":
+                    if side == "base" and memoize:
                         _record_base_rerun(st, memo_key, cs, result)
                         for c in cs:
                             consumed[c] = consumed.get(c, 0) + 1
@@ -55217,7 +55249,8 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                 _teardown()
 
     all_cands = sorted(set(candidates))
-    memoed = {c for c in all_cands if _base_verdict_cached(st, memo_key, c)}
+    memoed = ({c for c in all_cands if _base_verdict_cached(st, memo_key, c)}
+              if memoize else set())
     rest = [c for c in all_cands if c not in memoed]
     if memoed:
         log(f"  B* {confirm_label}: {len(memoed)} candidate(s) already "
@@ -55233,7 +55266,8 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     if memoed:
         verdict["pre_existing"] = sorted(
             set(verdict.get("pre_existing") or []) | memoed)
-    _record_base_verdict(st, memo_key, verdict.get("pre_existing") or [])
+    if memoize:
+        _record_base_verdict(st, memo_key, verdict.get("pre_existing") or [])
     return verdict
 
 
@@ -58688,13 +58722,20 @@ class _ExecutedRecord(str):
     # `(entry text, command)` of each worker entry: which commands a met
     # resting only on a worker's run names (`_mark_worker_only`).
     workers: tuple[tuple[str, str], ...]
+    # The run-written test files' cases and their base status, `{file:
+    # {blob, cases: {case id: status}}}` (`_run_written_case_base_status`
+    # of the tree judged, from state alone): which test citations are
+    # evidence (`_verify_delivery_cite`).
+    base_status: dict
 
     def __new__(cls, text: str, own: str = "",
-                workers: Iterable[tuple[str, str]] = ()
+                workers: Iterable[tuple[str, str]] = (),
+                base_status: dict | None = None
                 ) -> "_ExecutedRecord":
         obj = super().__new__(cls, text)
         obj.own = own
         obj.workers = tuple(workers)
+        obj.base_status = dict(base_status or {})
         return obj
 
 
@@ -58753,7 +58794,14 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     alone holds back is not inspected (`_delivery_screen_sample`), never
     an unmet vote. Substring checks after NFC/whitespace normalisation
     with backslashes removed from both sides (`_delivery_cite_norm`) —
-    never a parse of the judge's prose."""
+    never a parse of the judge's prose.
+
+    A citation of a test file the run wrote, whose cases' base status
+    `record.base_status` carries for the blob HEAD has (DESIGN §8 *A
+    run-written case counts as evidence only if it fails on the base*),
+    keeps `ok` / `drift` only when the case the quote lies in fails on the
+    base (`_case_declarations`, `_case_base_status_at`); otherwise it is
+    one of `_DELIVERY_CITE_NOT_BASE_FAILING`, which verifies nothing."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
@@ -58797,16 +58845,143 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     # Anchored on file, lines and content: a quote that is the whole text
     # of exactly its cited lines cannot match by accident, however short
     # (a decision on a short line is citable). A short quote that is not
-    # those lines stays `short`.
+    # those lines stays `short`. `lo`-`hi` is the span the quote matched in.
     if ranged and q == _delivery_cite_norm("\n".join(lines[ls - 1:le])):
-        return "ok"
-    if short:
+        status, lo, hi = "ok", ls - 1, le
+    elif short:
         return "short"
-    if ranged:
-        window = "\n".join(lines[max(0, ls - 4):le + 3])
-        if q in _delivery_cite_norm(window):
-            return "ok"
-    return "drift" if q in _delivery_cite_norm(text) else "absent"
+    elif ranged and q in _delivery_cite_norm(
+            "\n".join(lines[max(0, ls - 4):le + 3])):
+        status, lo, hi = "ok", max(0, ls - 4), le + 3
+    elif q in _delivery_cite_norm(text):
+        status, lo, hi = "drift", 0, len(lines)
+    else:
+        return "absent"
+    memo = cache if cache is not None else {}
+    entry = (getattr(record, "base_status", None) or {}).get(rel)
+    if isinstance(entry, dict) and entry.get("cases"):
+        # A test file the run wrote: the cite is evidence only through a
+        # case that fails on the base (DESIGN §8 *A run-written case counts
+        # as evidence only if it fails on the base*) — when the file is the
+        # one measured.
+        bkey = ("BLOB", rel)
+        if bkey not in memo:
+            b = subprocess.run(["git", *_tree_git_args(tree), "rev-parse",
+                                f"HEAD:{rel}"], capture_output=True,
+                               text=True, check=False)
+            memo[bkey] = b.stdout.strip() if b.returncode == 0 else ""
+        if memo[bkey] and memo[bkey] == entry.get("blob"):
+            dkey = ("CASES", rel)
+            if dkey not in memo:
+                memo[dkey] = _case_declarations(entry["cases"], lines)
+            got = _case_base_status_at(memo[dkey],
+                                       _quote_line(lines, q, lo, hi))
+            if got != "fails":
+                return _DELIVERY_CITE_ON_BASE[got]
+    return status
+
+
+# A citation of a run-written test case that is no evidence of the change
+# (DESIGN §8 *A run-written case counts as evidence only if it fails on the
+# base*): the case passes on the base, never ran there, its reruns there
+# disagree, or the cited line is in no case. It verifies nothing, and it is
+# no refutation either — the test is real.
+_DELIVERY_CITE_ON_BASE = {"passes": "test_passes_on_base",
+                          "not_run": "test_not_run_on_base",
+                          "flaky": "test_flaky_on_base",
+                          None: "test_outside_case"}
+_DELIVERY_CITE_NOT_BASE_FAILING = frozenset(_DELIVERY_CITE_ON_BASE.values())
+
+
+def _quote_line(lines: list[str], q: str, lo: int, hi: int) -> int:
+    """The 0-based line the normalised quote `q` starts on, searched within
+    `lines[lo:hi]` first, then the whole file; `lo` when no single line
+    holds its first line. Each line is normalised as a citation's quote is
+    (`_delivery_cite_norm`), so a quote matches the line it matched in."""
+    first = next((x for x in q.split("\n") if x.strip()), q)
+    head = _delivery_cite_norm(first)[:80]
+    for a, b in ((lo, min(hi, len(lines))), (0, len(lines))):
+        for i in range(a, b):
+            if head and head in _delivery_cite_norm(lines[i]):
+                return i
+    return lo
+
+
+def _case_name_tails(cid: str) -> list[str]:
+    """The trailing parts of a case ID's name, longest first, each starting
+    at a separator of the name (a space, `.`, `::`, `/`, ` > `): the forms
+    in which a runner's case name can stand on the line that declares it.
+    A trailing parameter group (`[...]`) is dropped. Mechanical: a case ID
+    is leerie's own string, `<file> :: <name>` (`_runner_report_cases`)."""
+    name = cid.partition(" :: ")[2] or cid
+    if name.endswith("]") and "[" in name:
+        name = name[:name.rindex("[")]
+    name = name.strip()
+    cuts = {0}
+    for sep in (" ", ".", "::", "/", " > ", " › "):
+        start = 0
+        while True:
+            j = name.find(sep, start)
+            if j < 0:
+                break
+            cuts.add(j + len(sep))
+            start = j + 1
+    tails = {name[c:].strip() for c in cuts}
+    return sorted((t for t in tails if len(t) >= 3), key=len, reverse=True)
+
+
+def _contains_at_bounds(line: str, part: str) -> bool:
+    """`part` in `line`, not inside a longer identifier at either end."""
+    def ident(ch: str) -> bool:
+        return ch.isalnum() or ch == "_"
+    start = 0
+    while True:
+        j = line.find(part, start)
+        if j < 0:
+            return False
+        before = line[j - 1] if j else ""
+        after = line[j + len(part)] if j + len(part) < len(line) else ""
+        if not ((before and ident(before) and ident(part[0]))
+                or (after and ident(after) and ident(part[-1]))):
+            return True
+        start = j + 1
+
+
+def _case_declarations(cases: dict[str, str],
+                       lines: list[str]) -> dict[int, list[str]]:
+    """`{0-based line: [base status]}`: each case is declared on the lines
+    holding the longest trailing part of its name found in the file
+    (`_case_name_tails`), at identifier bounds; a line two cases' parts are
+    found on declares the one whose part there is longer (`runs once more`
+    over `runs once`), both when they are as long."""
+    norm = [_scope_norm(ln) for ln in lines]
+    found: dict[int, list[tuple[int, str]]] = {}
+    for cid, status in cases.items():
+        for tail in _case_name_tails(cid):
+            t = _scope_norm(tail)
+            hits = [i for i, ln in enumerate(norm)
+                    if t and _contains_at_bounds(ln, t)]
+            if hits:
+                for i in hits:
+                    found.setdefault(i, []).append((len(t), status))
+                break
+    return {i: [v for n, v in got if n == max(m for m, _ in got)]
+            for i, got in found.items()}
+
+
+def _case_base_status_at(decl: dict[int, list[str]], at: int) -> str | None:
+    """The base status of the case line `at` (0-based) lies in: the nearest
+    declaration at or above it (`_case_declarations`). Several cases
+    declared on that line give `fails` only when every one fails there,
+    else the first other status. None when no declaration is at or above
+    the line (an import, a helper above the first case)."""
+    above = [i for i in decl if i <= at]
+    if not above:
+        return None
+    got = decl[max(above)]
+    if all(v == "fails" for v in got):
+        return "fails"
+    return next(v for v in CASE_BASE_STATUSES if v in got and v != "fails")
 
 
 def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
@@ -58859,15 +59034,17 @@ def _delivery_unmet_parts(v: dict, tree: str | Path, record: str,
     """The parts a verdict typed `unmet`, each keeping only its citations
     that verify (a fabricated one is dropped) — the falsifier's probe
     targets (bench Q2 F+ lead 3). A quote of a worker's record entry
-    (`record_worker`) is real and stays as a lead: it verifies nothing,
-    but a lead is not a verdict."""
+    (`record_worker`) or of a run-written case that does not fail on the
+    base (`_DELIVERY_CITE_NOT_BASE_FAILING`) is real and stays as a lead:
+    it verifies nothing, but a lead is not a verdict."""
     out = []
     for p in v.get("parts") or []:
         if not isinstance(p, dict) or p.get("status") != "unmet":
             continue
         cites = [c for c in (p.get("cites") or []) if isinstance(c, dict)
                  and _verify_delivery_cite(c, tree, record, cache)
-                 in _DELIVERY_CITE_OK | {"record_worker"}]
+                 in _DELIVERY_CITE_OK | {"record_worker"}
+                 | _DELIVERY_CITE_NOT_BASE_FAILING]
         out.append({"requirement": str(p.get("requirement") or "")[:500],
                     "kind": p.get("kind"),
                     "cites": [{k: c.get(k) for k in
@@ -58950,12 +59127,15 @@ def _part_is_mechanical_unmet(p: dict, tree: str | Path, record: str,
     verifies to a status outside success, a worker's record and an absence
     no search checked — a fabricated quote or a wrong line. Its unmet vote
     is a real refutation a cut elsewhere must not hide; a `record_worker`
-    citation (leerie cannot re-run the worker) and an `_ABSENT_UNCHECKED`
+    citation (leerie cannot re-run the worker), an `_ABSENT_UNCHECKED`
     one (the bound cut the search, or `git grep -E` could not read the
-    regex) are not, so a part resting only on those is no refutation."""
+    regex) and a run-written case that does not fail on the base
+    (`_DELIVERY_CITE_NOT_BASE_FAILING`: a real test, only no evidence) are
+    not, so a part resting only on those is no refutation."""
     if not isinstance(p, dict) or p.get("status") != "met":
         return False
-    soft = _DELIVERY_CITE_OK | {"record_worker"} | _ABSENT_UNCHECKED
+    soft = (_DELIVERY_CITE_OK | {"record_worker"} | _ABSENT_UNCHECKED
+            | _DELIVERY_CITE_NOT_BASE_FAILING)
     return any(isinstance(c, dict)
                and _verify_delivery_cite(c, tree, record, cache) not in soft
                for c in p.get("cites") or [])
@@ -59830,8 +60010,36 @@ def _delivery_record(leerie_dir: Path, st: "State",
     workers = _executed_commands_digest(entries)
     own = _orchestrator_results_digest(st,
                                        leerie_dir / "worktrees" / "staging")
+    bs = (st.data.get("run_written_base_status") or {}).get("delivery")
+    files = (bs.get("files") if isinstance(bs, dict) and bs.get("measured")
+             else None)
     return _ExecutedRecord("\n".join(x for x in (workers, own) if x), own,
-                           entries)
+                           entries, files if isinstance(files, dict) else None)
+
+
+async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
+                                        caps: dict) -> None:
+    """The run-written cases' base status of staging's HEAD against the
+    run's base (`_run_written_case_base_status`), into
+    `run_written_base_status.delivery`, which `_delivery_record` hands the
+    citation check (DESIGN §8 *A run-written case counts as evidence only if
+    it fails on the base*). Memoised: the same test files on the same base
+    are not measured again. Never raises but a BaseException."""
+    try:
+        staging = (Path(leerie_dir) / "worktrees" / "staging").resolve()
+        base = _diff_base(st)
+        got: dict = {"measured": False, "files": {}}
+        if not staging.is_dir() or not base:
+            got["why"] = "no staging tree or no recorded base"
+        else:
+            got = await _run_written_case_base_status(
+                st, caps, str(staging), base, label="delivery-cases",
+                log_path=Path(st.run_dir) / "logs" / "delivery-cases.log")
+        st.data.setdefault("run_written_base_status", {})["delivery"] = got
+        st.save()
+    except Exception as e:
+        log(f"  delivery-cases: base status not recorded "
+            f"({type(e).__name__}: {_brief_worker_exc(e)})")
 
 
 def _test_id_diff_item(it: object) -> bool:
@@ -69544,6 +69752,10 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
         # may have staged an input mid-run.
         ground_truth = _check_ground_truth_inputs(
             ds.get("ground_truth"), log_missing=False)
+    # The run-written cases' base status of the tree judged: which
+    # test citations are evidence (DESIGN §8 *A run-written case counts
+    # as evidence only if it fails on the base*).
+    await _refresh_delivery_case_status(leerie_dir, st, caps)
     # The record is an optional add-on: a torn log or stat race must
     # degrade, never take the whole gate down (review round 1).
     exec_digest = _delivery_record(
@@ -69648,6 +69860,10 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
                         "sites": ds.get("sites") or []}
         ground_truth = _check_ground_truth_inputs(
             ds.get("ground_truth"), log_missing=False)
+    # The run-written cases' base status of the tree judged: which
+    # test citations are evidence (DESIGN §8 *A run-written case counts
+    # as evidence only if it fails on the base*).
+    await _refresh_delivery_case_status(leerie_dir, st, caps)
     exec_digest = _delivery_record(
         leerie_dir, st, (ground_truth or {}).get("repro_command"))
     routing: dict = {}
@@ -72834,6 +73050,10 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     if not (isinstance(progress, dict) and progress.get("sha") == sha):
         progress = {"sha": sha, "items": {}}
     ds = st.data.get("defect_scope") or {}
+    # The run-written cases' base status of the tree judged: which
+    # test citations are evidence (DESIGN §8 *A run-written case counts
+    # as evidence only if it fails on the base*).
+    await _refresh_delivery_case_status(leerie_dir, st, caps)
     record = _delivery_record(
         leerie_dir, st, ((ds.get("ground_truth") or {}).get("repro_command")
                          if isinstance(ds.get("ground_truth"), dict)
@@ -83774,6 +83994,249 @@ def _is_test_case_file(path: str, globs: list[str] | None = None) -> bool:
     return any(fnmatch.fnmatch(base, g) for g in _TEST_BASENAME_GLOBS)
 
 
+# The run-written cases' base status (DESIGN §8 *A run-written case counts as
+# evidence only if it fails on the base*): one measurement at a time per
+# event loop, since every one moves the one kept `cases-base` tree. Created
+# lazily for the same cross-loop reason as `_CONFIRM_LOCKS`.
+_CASES_BASE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary())
+# A case's status on the base: it ran and failed in every rerun, ran and
+# passed in every rerun, never ran in any (absent, skipped, or its file did
+# not load), or the reruns disagree. Only `fails` is evidence.
+CASE_BASE_STATUSES = ("fails", "passes", "not_run", "flaky")
+# The synthetic commit's fixed date (beside `_SYNTHETIC_GIT_ENV`'s
+# identity), so the same base and the same test files are the same commit,
+# and the same memo key, every time.
+_CASES_BASE_GIT_DATE = {"GIT_AUTHOR_DATE": "@0 +0000",
+                        "GIT_COMMITTER_DATE": "@0 +0000"}
+_CASES_BASE_REF = "refs/leerie/cases-base"
+
+
+def _cases_base_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _CASES_BASE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CASES_BASE_LOCKS[loop] = lock
+    return lock
+
+
+def _case_status_over_reruns(seen: list[str | None]) -> str:
+    """One case's base status from what each base rerun's report recorded
+    for it (`passed`, `failed`, anything else or None: it did not run)."""
+    marks = {"F" if v == "failed" else "P" if v == "passed" else "N"
+             for v in seen}
+    if marks == {"F"}:
+        return "fails"
+    if marks == {"P"}:
+        return "passes"
+    if marks == {"N"}:
+        return "not_run"
+    return "flaky"
+
+
+def _cases_base_commit(st: "State", tree: str, base_sha: str,
+                       files: list[str]) -> tuple[str, dict[str, str]]:
+    """The commit, in the run's repository, of `base_sha`'s tree with each
+    of `files` as `tree`'s HEAD has it (a regular file only): the run's own
+    test files laid over the base's code. Returns `(commit, {file: blob})`;
+    raises `RuntimeError` when git cannot make it."""
+    repo = _run_repo(st)
+    ls = subprocess.run(
+        ["git", "--literal-pathspecs", *_tree_git_args(tree), "ls-tree",
+         "-z", "HEAD", "--", *files],
+        capture_output=True, check=False, timeout=300)
+    if ls.returncode != 0:
+        raise RuntimeError("git ls-tree of the run's test files failed")
+    entries: list[tuple[str, str, str]] = []
+    for row in ls.stdout.split(b"\0"):
+        if not row:
+            continue
+        meta, _, path = row.partition(b"\t")
+        mode, kind, sha = meta.decode().split()
+        if kind == "blob" and mode in ("100644", "100755"):
+            entries.append((mode, sha, os.fsdecode(path)))
+    blobs: dict[str, str] = {}
+    for mode, sha, rel in entries:
+        data = subprocess.run(
+            ["git", *_tree_git_args(tree), "cat-file", "blob", sha],
+            capture_output=True, check=False, timeout=300)
+        if data.returncode != 0:
+            raise RuntimeError(f"git cat-file of {rel} failed")
+        put = _git_bytes(repo, "hash-object", "-w", "--stdin", data=data.stdout)
+        if put.returncode != 0 or put.stdout.decode().strip() != sha:
+            raise RuntimeError(f"git hash-object of {rel} failed")
+        blobs[rel] = sha
+    idx = Path(st.run_dir) / ".cases-base-index"
+    env = {**os.environ, **_SYNTHETIC_GIT_ENV, **_CASES_BASE_GIT_DATE,
+           "GIT_INDEX_FILE": str(idx)}
+    try:
+        if _git_bytes(repo, "read-tree", base_sha, env=env).returncode != 0:
+            raise RuntimeError(f"git read-tree {base_sha[:12]} failed")
+        info = b"".join(f"{m} {sha}\t".encode() + os.fsencode(rel) + b"\0"
+                        for m, sha, rel in entries)
+        if entries and _git_bytes(repo, "update-index", "-z", "--index-info",
+                                  env=env, data=info).returncode != 0:
+            raise RuntimeError("git update-index failed")
+        tree_sha = _git_bytes(repo, "write-tree", env=env)
+        if tree_sha.returncode != 0:
+            raise RuntimeError("git write-tree failed")
+        made = _git_bytes(repo, "-c", "commit.gpgSign=false", "commit-tree",
+                          tree_sha.stdout.decode().strip(), "-p", base_sha,
+                          "-m", "leerie: the run's test files on its base",
+                          env=env)
+        if made.returncode != 0:
+            raise RuntimeError("git commit-tree failed")
+    finally:
+        with contextlib.suppress(OSError):
+            _unlink_beneath(Path(st.run_dir), idx)
+    commit = made.stdout.decode().strip()
+    # Held by a ref, so nothing collects it while the kept tree sits there.
+    _git_bytes(repo, "update-ref", _CASES_BASE_REF, commit)
+    return commit, blobs
+
+
+async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
+                                        base_ref: str, *, label: str,
+                                        log_path: Path) -> dict:
+    """Each case of the test files `tree` added or changed against
+    `base_ref` -> its status on that base (`CASE_BASE_STATUSES`; DESIGN §8
+    *A run-written case counts as evidence only if it fails on the base*):
+    the run's own version of each test run against the base's code. Every
+    test-shaped file the diff added or changed (`_is_test_file`, helpers
+    too) is laid over the base's tree in a commit leerie makes in the run's
+    repository (`_cases_base_commit`), and that commit is B*'s side A
+    (`_confirm_against_base`, the kept `cases-base` tree installed from the
+    run's stores), the repository's scoped test command over the test-case
+    files (`_is_test_case_file`); side B is the tree's own run of the same
+    files, not rerun. A case's status is read from every base rerun's
+    report (`_case_status_over_reruns`): a load error or a case the base
+    never collected is `not_run`, never `fails`. A file that failed to load
+    there can stop the runner for every file (pytest's collection error):
+    the files that then never ran are measured again without it.
+
+    Returns `{measured, why?, base, commit, files: {file: {blob, cases:
+    {case id: status}}}}`; a case with fewer base reruns than B* required
+    has no status. Unmeasured (`measured` False, `why` the reason) when no
+    scoped test command resolves, the tree's own run gives no report, or
+    the base has no checkout or install: nothing is excluded on an
+    unmeasured base. Memoised per commit, command and file set in state
+    (`run_written_base_status.memo`). Never raises but a BaseException."""
+    out: dict = {"measured": False, "files": {}}
+    try:
+        globs = resolve_test_file_globs(st.repo_root)
+        changed = await _changed_files(tree, base_ref)
+        over = sorted(f for f in changed if _is_test_file(f, globs)
+                      or _is_test_case_file(f, globs))
+        files = sorted(f for f in over if _is_test_case_file(f, globs)
+                       and (Path(tree) / f).is_file())
+        if not files:
+            out.update(measured=True, why="no run-written test-case file")
+            return out
+        cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
+               or "").strip()
+        if not cmd or not resolve_test_files_scoped(st.repo_root):
+            out["why"] = "no scoped test command resolves"
+            return out
+        rev = _git_bytes(_run_repo(st), "rev-parse", "--verify", "-q",
+                         f"{base_ref}^{{commit}}")
+        base_sha = rev.stdout.decode().strip() if rev.returncode == 0 else ""
+        if not base_sha:
+            out["why"] = f"the base {base_ref} is not in the run's repository"
+            return out
+        async with _cases_base_lock():
+            commit, blobs = await asyncio.to_thread(
+                _cases_base_commit, st, tree, base_sha, over)
+            out.update(base=base_sha, commit=commit)
+            key = hashlib.sha256(json.dumps(
+                {"commit": commit, "cmd": cmd, "files": files},
+                sort_keys=True).encode()).hexdigest()
+            memo = st.data.setdefault("run_written_base_status",
+                                      {}).setdefault("memo", {})
+            if isinstance(memo.get(key), dict):
+                log(f"  {label}: run-written cases' base status reused "
+                    f"(the same test files on {base_sha[:12]})")
+                return memo[key]
+            timeout = float(caps.get("worker_timeout_sec",
+                                     DEFAULT_CAPS["worker_timeout_sec"]))
+            got = await _capture_failing_test_ids(
+                tree, cmd, st, caps, label=f"{label}-cases",
+                log_path=log_path, timeout=timeout, serial=True, files=files)
+            if got is None:
+                out["why"] = "the tree's own run of its test files gave no report"
+                return out
+            keep = set(files)
+            file_of = {c: os.path.normpath(f) for c, f in
+                       (got.get("case_files") or {}).items()
+                       if f and os.path.normpath(f) in keep}
+            seen = {c: v for c, v in (got.get("cases") or {}).items()
+                    if c in file_of and v != "load_error"}
+            if not seen:
+                out.update(measured=True, why="no case of those files ran on "
+                           "the tree")
+                return out
+            failing = frozenset(c for c, v in seen.items() if v == "failed")
+            passed = frozenset(c for c, v in seen.items() if v == "passed")
+            res: dict[str, dict] = {
+                f: {"blob": blobs.get(f, ""), "cases": {}} for f in files}
+            todo = sorted(seen)
+            while todo:
+                run_files = sorted({file_of[c] for c in todo})
+                reports: list = []
+                verdict = await _confirm_against_base(
+                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
+                    candidates=todo, id_files={c: file_of[c] for c in todo},
+                    label=label, log_path=log_path, worktree="cases-base",
+                    deps_label=f"{label}-base", deps_log="cases base",
+                    run_prefix=f"{label}-cases",
+                    confirm_label=f"{label} cases", files_default=run_files,
+                    say_unavailable=True, reuse=True, memoize=False,
+                    base_reports=reports,
+                    final_observed=_SideResult(failing, passed))
+                if verdict.get("base_unavailable"):
+                    out["why"] = ("the base's dependency install failed"
+                                  if verdict.get("base_install_failed") else
+                                  "no checkout of the base")
+                    return out
+                need = int(verdict.get("pairs_required") or 0)
+                for c in todo:
+                    f = file_of[c]
+                    runs = [cases.get(c) for units, cases, _f in reports
+                            if units is None or f in units]
+                    if need and len(runs) >= need:
+                        res[f]["cases"][c] = _case_status_over_reruns(runs)
+                # A file that failed to load on the base can end the whole
+                # run there (a runner that stops at a collection error): the
+                # files that then never ran are measured again without it.
+                broken = {os.path.normpath(cf.get(cid) or cid.partition(
+                              " :: ")[0])
+                          for _u, cases, cf in reports
+                          for cid, v in cases.items() if v == "load_error"}
+                if not broken & set(run_files):
+                    break
+                silent = {f for f in run_files if f not in broken and all(
+                    v == "not_run" for c, v in res[f]["cases"].items())
+                    and res[f]["cases"]}
+                todo = sorted(c for c in todo if file_of[c] in silent)
+            out.update(measured=True, files=res)
+            n = {k: 0 for k in CASE_BASE_STATUSES}
+            for r in res.values():
+                for v in r["cases"].values():
+                    n[v] += 1
+            log(f"  {label}: run-written cases on the base {base_sha[:12]}: "
+                + ", ".join(f"{n[k]} {k}" for k in CASE_BASE_STATUSES)
+                + " — only a case that fails there is evidence")
+            memo[key] = out
+            st.save()
+            return out
+    except Exception as e:
+        log(f"  {label}: run-written cases' base status unmeasured "
+            f"({type(e).__name__}: {_brief_worker_exc(e)})")
+        out["measured"] = False
+        out["why"] = f"measurement error ({type(e).__name__})"
+        return out
+
+
 def _vitest_coverage_bin(tree: Path) -> Path | None:
     """The worktree's own vitest, when its v8 coverage provider is installed
     beside it; None otherwise (nothing is measured)."""
@@ -83852,13 +84315,15 @@ def _coverage_install_log(st: "State", sid: str) -> Path:
 
 async def _vitest_run(exe: Path, tree: Path, tests: list[str],
                       include: list[str], *, st: "State", caps: dict,
-                      sid: str, tag: str, coverage: bool = True
+                      sid: str, tag: str, coverage: bool = True,
+                      name_pattern: str | None = None
                       ) -> tuple[dict[str, bool], dict[str, dict[int, int]]]:
     """One vitest run of `tests`: `({test: passed}, {file: {line: hits}})`.
     Pass status comes from vitest's JSON reporter, hits from the v8
     `coverage-final.json` restricted to `include` (a statement's start line
     carries its count; the line's count is the max over its statements).
-    `tree` is the subtask's measured tree (`_measure_subtask_coverage`)."""
+    `tree` is the subtask's measured tree (`_measure_subtask_coverage`).
+    `name_pattern`: only the cases whose full name it matches run (`-t`)."""
     # The coverage output is the run's: in the tree's measurement directory.
     work = (_measure_dir(st, tree) / "coverage"
             / _CGROUP_NAME_UNSAFE_RE.sub("-", sid))
@@ -83882,6 +84347,8 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
                  *[f"--coverage.include={f}" for f in include]]
     else:
         argv.append("--coverage.enabled=false")
+    if name_pattern:
+        argv += ["-t", name_pattern]
     await _cov_contained([*argv, *tests], tree=tree, st=st, caps=caps,
                          sid=sid, tag=tag)
     real = os.path.realpath(tree)
@@ -83911,30 +84378,35 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
 
 async def _vitest_cover(exe: Path, tree: Path, tests: list[str],
                         include: list[str], *, st: "State", caps: dict,
-                        sid: str, tag: str
+                        sid: str, tag: str,
+                        name_pattern: str | None = None
                         ) -> tuple[dict[str, dict[int, int]], list[str],
                                    list[str]]:
     """Coverage counted only from test files that pass: a failing file is
     re-run once (B*: one failure is not yet a verdict), and a file failing
     twice contributes nothing — the run is repeated without it. Returns
-    `(hits, passed, failed_twice)`."""
+    `(hits, passed, failed_twice)`. `name_pattern` is every run's
+    (`_vitest_run`)."""
     tests = [t for t in tests if (tree / t).is_file()]
     if not tests or not include:
         return {}, [], []
     st1, hits = await _vitest_run(exe, tree, tests, include, st=st,
-                                  caps=caps, sid=sid, tag=f"{tag}-1")
+                                  caps=caps, sid=sid, tag=f"{tag}-1",
+                                  name_pattern=name_pattern)
     failing = [t for t, ok in st1.items() if not ok]
     failed_twice: list[str] = []
     if failing:
         st2, _ = await _vitest_run(exe, tree, failing, include, st=st,
                                    caps=caps, sid=sid, tag=f"{tag}-2",
-                                   coverage=False)
+                                   coverage=False,
+                                   name_pattern=name_pattern)
         failed_twice = [t for t in failing if not st2.get(t)]
         if failed_twice:
             keep = [t for t in tests if t not in failed_twice]
             hits = ((await _vitest_run(exe, tree, keep, include, st=st,
                                        caps=caps, sid=sid,
-                                       tag=f"{tag}-3"))[1]
+                                       tag=f"{tag}-3",
+                                       name_pattern=name_pattern))[1]
                     if keep else {})
     return hits, [t for t in tests if t not in failed_twice], failed_twice
 
@@ -83957,6 +84429,15 @@ def _js_test_importers(graph: dict, prod: str,
     return out
 
 
+def _vitest_case_pattern(case_ids: list[str]) -> str:
+    """vitest's `-t` pattern selecting exactly these cases, by the full name
+    that ends each case ID (after ` :: `). `-t` is a search over a case's
+    full name, so each is anchored at both ends: unanchored, the pattern for
+    `parse handles empty input` also selects `reparse handles empty input`."""
+    return "|".join(f"^(?:{re.escape(c.partition(' :: ')[2] or c)})$"
+                    for c in sorted(case_ids))
+
+
 async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
                                     st: "State", caps: dict) -> dict:
     """The coverage detector (bench Q7/G v7 + v8) for one subtask's
@@ -83964,10 +84445,20 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     its own tests execute, then which of the rest another importing test
     executes. Returns `{measured, why?, prods, own_tests, own_failed_twice,
     exec_changed{file: n}, uncovered{file: [line]}, settled{file: [test]},
-    settle_failed_twice, share}`; `share` is unexecuted / executable over
-    the subtask's changed files. Never raises. Measured in the subtask's
-    committed view, installed there (`_measured_tree`; DESIGN §8 *Every
-    measurement reads the committed view*)."""
+    settle_failed_twice, share, base_status, own_uncounted}`; `share` is
+    unexecuted / executable over the subtask's changed files. Never raises.
+    Measured in the subtask's committed view, installed there
+    (`_measured_tree`; DESIGN §8 *Every measurement reads the committed
+    view*).
+
+    Only an own test case that fails on `base_ref` executes anything here
+    (DESIGN §8 *A run-written case counts as evidence only if it fails on
+    the base*; `_run_written_case_base_status`, recorded as `base_status`):
+    an own file all of whose measured cases fail there runs whole, one with
+    some runs only those cases (by name), and one with none counts for
+    nothing — listed in `own_uncounted{file: [status]}` with the statuses
+    its cases had. An unmeasured base (`base_status.measured` False), or a
+    file it has no case status for, counts as before."""
     rec: dict = {"measured": False}
     tree = Path(await _measured_tree(
         st, tree, caps, label=f"coverage-{sid}",
@@ -83989,7 +84480,8 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     prods = [p for p in prods if lines[p]]
     rec.update(measured=True, prods=prods, own_tests=own,
                own_failed_twice=[], exec_changed={}, uncovered={},
-               settled={}, settle_failed_twice=[], share=0.0)
+               settled={}, settle_failed_twice=[], share=0.0,
+               own_uncounted={})
     if not prods:
         rec["why"] = "no changed JS/TS production lines"
         return rec
@@ -84002,8 +84494,35 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     finally:
         with contextlib.suppress(OSError):
             _unlink_beneath(tree, baseline)
-    h1, _passed, ft1 = await _vitest_cover(exe, tree, own, prods, st=st,
+    bs = await _run_written_case_base_status(
+        st, caps, str(tree), base_ref, label=f"coverage-{sid}",
+        log_path=_coverage_install_log(st, sid))
+    rec["base_status"] = bs
+    whole: list[str] = []
+    by_name: dict[str, str] = {}
+    for t in own:
+        cases = ((bs.get("files") or {}).get(t) or {}).get("cases") or {}
+        if not bs.get("measured") or not cases:
+            whole.append(t)
+            continue
+        fails = [c for c, v in cases.items() if v == "fails"]
+        if len(fails) == len(cases):
+            whole.append(t)
+        elif fails:
+            by_name[t] = _vitest_case_pattern(fails)
+        else:
+            rec["own_uncounted"][t] = sorted(set(cases.values()))
+    h1, _passed, ft1 = await _vitest_cover(exe, tree, whole, prods, st=st,
                                            caps=caps, sid=sid, tag="own")
+    for i, (t, pattern) in enumerate(sorted(by_name.items())):
+        hm, _pm, ftm = await _vitest_cover(
+            exe, tree, [t], prods, st=st, caps=caps, sid=sid,
+            tag=f"own-cases{i}", name_pattern=pattern)
+        ft1 = [*ft1, *ftm]
+        for f, d in hm.items():
+            cur = h1.setdefault(f, {})
+            for ln, k in d.items():
+                cur[ln] = max(cur.get(ln, 0), k)
     rec["own_failed_twice"] = ft1
     unc: dict[str, set[int]] = {}
     for p in prods:
@@ -84172,6 +84691,18 @@ def _coverage_note(rec: dict, round_no: int, cap: int,
                      + lines_of(rec["uncovered"]) + ". Write or extend a "
                      "test that executes them through their real call path "
                      "and asserts their behaviour; run it and commit it.")
+    uncounted = rec.get("own_uncounted") or {}
+    if uncounted:
+        # DESIGN §8 *A run-written case counts as evidence only if it fails
+        # on the base*: the test still runs; it is only not evidence.
+        parts.append("These test files you wrote count for nothing here: no "
+                     "case in them fails on the code before your change "
+                     "(each was run there), so they show nothing about it — "
+                     + "; ".join(f"{f} ({', '.join(v)})"
+                                 for f, v in sorted(uncounted.items()))
+                     + ". Keep them if they guard behaviour, and write a "
+                     "test that fails without your change and passes with "
+                     "it.")
     open_gaps = [g for g in rec.get("gaps") or []
                  if g.get("checkable") and not g.get("settled")]
     if open_gaps:
