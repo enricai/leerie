@@ -35400,7 +35400,8 @@ async def _mise_install_lock(st: "State") -> AsyncIterator[None]:
 
 
 async def _run_mise_install(repo_root: Path, log_dir: Path,
-                            st: "State") -> None:
+                            st: "State",
+                            tools: list[str] | None = None) -> None:
     """Invoke `mise install` at the repo root: the repository's own pins,
     and beneath them the run's tools file (`MISE_GLOBAL_CONFIG_FILE`,
     `_discover_tools`).
@@ -35417,6 +35418,11 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     discovers*). With nothing pinned, `mise install` installs nothing and
     exits 0 ("all tools are installed", measured on mise 2026.5.4), and
     `mise ls --current --json` records `{}`.
+
+    `tools` (`<tool>@<version>`, `_ensure_toolchain_installed`): install
+    exactly those, under the same grant and lock, and record nothing: the
+    versions are the run's record already, and `repo_root` is then an empty
+    directory whose `mise ls` would see none of the repository's pins.
     """
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / "provision.log"
@@ -35447,7 +35453,7 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     async with _mise_install_lock(st):
         try:
             rc, tail = await _run_streaming(
-                ["mise", "install"],
+                ["mise", "install", *(tools or [])],
                 grants=grants,
                 cwd=str(repo_root),
                 env=env,
@@ -35462,6 +35468,8 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
             die(f"mise install failed (exit {rc})\n(see {log_path})\n{tail}")
         await _enable_corepack_shims(grants, env, str(repo_root), log_path,
                                      verbosity)
+    if tools is not None:
+        return
 
     # Capture resolved versions. `mise ls --current --json` is the
     # documented machine-readable view; `mise current --json` does NOT
@@ -37484,6 +37492,44 @@ async def _provision_hook_and_toolchain(tree: Path, log_dir: Path,
 
     # 3. mise install + version capture.
     await _run_mise_install(tree, log_dir, st)
+
+
+def _recorded_mise_tools(prov: dict) -> list[str]:
+    """`<tool>@<version>` for every version the run's provisioning resolved
+    (`provision.mise_versions`, the `mise ls --current --json` blob
+    `_run_mise_install` recorded), sorted and without duplicates: what this
+    run measured with, read from its own state."""
+    out: set[str] = set()
+    for name, entries in (prov.get("mise_versions") or {}).items():
+        for e in entries if isinstance(entries, list) else []:
+            if isinstance(e, dict) and isinstance(e.get("version"), str) \
+                    and e["version"]:
+                out.add(f"{name}@{e['version']}")
+    return sorted(out)
+
+
+async def _ensure_toolchain_installed(st: State) -> None:
+    """Make sure the toolchain versions this run measured with are
+    installed on this host, on every entry that continues a run (resume,
+    `--phase`): the host's toolchain cache is not run state, so a persisted
+    `provision` says nothing about it (DESIGN §6 *The host toolchain cache
+    is not run state*).
+
+    Installs exactly the versions the run recorded
+    (`_recorded_mise_tools`), so it reads no checkout and no repository:
+    the run's state is its whole input. `mise install <tool>@<version>` is
+    idempotent, installing nothing when every version is present. It runs
+    in an empty directory of the run's own (`<run-dir>/toolchain/`), under
+    the toolchain grant and the host install lock (`_run_mise_install`).
+    A run that recorded no version (none provisioned yet, or nothing
+    pinned) installs nothing; `phase_provision` does a fresh run's install.
+    Fails closed, like `_run_mise_install`."""
+    tools = _recorded_mise_tools(st.data.get("provision") or {})
+    if not tools:
+        return
+    cwd = st.run_dir / "toolchain"
+    _mkdir_private(cwd, st.run_dir)
+    await _run_mise_install(cwd, st.run_dir / "logs", st, tools=tools)
 
 
 async def phase_provision(repo_root: Path, st: State, caps: dict,
@@ -53786,7 +53832,9 @@ async def _capture_conformance_baseline(
     capture is logged and the run proceeds with no baseline (the conformer
     then falls back to its prior self-judgment). Idempotent: the presence
     of `st.data["conformance"]["_baseline"]` is the completion sentinel, so
-    `resume` does not re-run it.
+    `resume` does not re-run it. Skipping the capture says nothing about
+    the toolchains: `_ensure_toolchain_installed` has already run on this
+    entry, so they are installed whether or not the baseline is captured.
 
     A RED base is surfaced loudly (a `log()` warning + a
     `run.json.health.base_suite` record) because it usually means leerie's
@@ -85193,6 +85241,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # before any tree a worker gets: every one hangs off it. Idempotent, so
     # a resume re-establishes it at whichever phase it re-enters.
     await _ensure_run_repo_or_die(st)
+    # The toolchains are the host's, not run state: every entry makes sure
+    # they are installed (idempotent), outside the `waves` and recipe
+    # guards, before any phase that measures.
+    await _ensure_toolchain_installed(st)
     if "waves" not in st.data:
         # DESIGN §12 *Judgment-worker isolation*. Deliberately here — inside
         # the `waves` guard (a run resumed into execution spawns no judgment
@@ -85334,10 +85386,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # §6 *Resumable planning*).
         # Provision per-repo deps (DESIGN §6½), for every task whatever its
         # categories: every measurement installs from the recipe. Guarded
-        # on presence of the "recipe" key rather than unconditional: `mise
-        # install` (inside phase_provision) is real subprocess work, not
-        # idempotent, and a resume that already has a recipe persisted
-        # must not redo it. Key-presence, not truthiness — a repo with
+        # on presence of the "recipe" key rather than unconditional: detection
+        # and the setup hook are one-time work a resume must not redo. The
+        # toolchain install is NOT part of that skip: `mise install` is
+        # idempotent and `_ensure_toolchain_installed` (above) re-runs it
+        # on every entry. Key-presence, not truthiness — a repo with
         # no recognized lockfile and no install commands needed is a
         # legitimate `recipe: []` completed state (mirrors
         # plans_after_classify's `[]` marker above), and truthiness
@@ -87033,6 +87086,9 @@ def main() -> int | None:
         # The phase's workers spawn with a token this entry chose from the
         # list configured now, never the run's persisted one as is.
         asyncio.run(_select_active_oauth_token(st, caps))
+        # Every entry makes sure the run's toolchains are installed.
+        _resume_provision_env(st, os.environ)
+        asyncio.run(_ensure_toolchain_installed(st))
         phase_run_dir = st.run_dir
         judge_out_dir = phase_run_dir / args.judge_dir
         heal_out_dir = phase_run_dir / args.heal_dir
