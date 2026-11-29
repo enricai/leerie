@@ -5410,7 +5410,8 @@ nothing a run persists (`provision.recipe`, `mise_versions`, `bin_paths`,
 the baseline sentinel) says anything about whether it still holds the
 installs those records name. It may be empty on a new host, pruned, or
 replaced by an image upgrade. Every entry that takes a measurement (a
-fresh run, a resume into planning, a resume into execution) therefore runs
+fresh run, a resume into planning, a resume into execution, a single
+`--phase`) therefore runs
 one idempotent step, `_ensure_toolchain_installed`, before its first
 measurement. It installs exactly the versions the run's provisioning
 resolved and recorded (`provision.mise_versions`: `mise install

@@ -13078,7 +13078,9 @@ branch, after the `_write_run_json(...)` block and before
    holds nothing; no checkout and no run repository is read. `_run_phases`
    calls it on every
    entry that measures (fresh, resume into planning, resume into execution)
-   before the first measurement, outside the `provision.recipe` and
+   before the first measurement, and `main()`'s `--phase` branch, which never
+   reaches `_run_phases`, calls it after `_resume_provision_env` and before
+   the phase's first worker; both outside the `provision.recipe` and
    baseline-sentinel checkpoints (DESIGN §6 *The host toolchain cache is
    not run state*). `_provision_hook_and_toolchain` still calls
    `_run_mise_install` in the one-time phase 1½.
