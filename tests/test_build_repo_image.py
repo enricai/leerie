@@ -4,7 +4,7 @@ Focuses on three checkable conditions not fully covered by
 test_launcher_per_repo_image.py:
   (a) exact nerdctl argv on success: build, --build-arg BASE_IMAGE=<base>,
       -f <repo>/.leerie/Dockerfile, -t <repo-tag>, and <repo> as context.
-  (b) .dockerfile-hash written with <version>:<sha256> <digest> on success; NOT
+  (b) the image's host record written with <version>:<sha256> <digest> on success; NOT
       updated when nerdctl build fails.
   (c) Coupling: base-image build error guard (Fix 1) sentinel present in
       launcher (the live behaviour is covered by test_launcher_base_image_build_error.py).
@@ -176,8 +176,28 @@ LEERIE_VERSION="${{LEERIE_VERSION:-0.99.test}}"
 IMAGE_TAG="${{IMAGE_TAG:-leerie:${{LEERIE_VERSION}}}}"
 USER_REPO="${{USER_REPO:-/tmp/test-user-repo}}"
 LEERIE_STATE_HOST_DIR="${{LEERIE_STATE_HOST_DIR:-/tmp/leerie-state-test}}"
+# The host-wide directory (the launcher's `$HOME/.leerie/.host`) holds the
+# per-image reuse records and locks, beside the state dir under tmp_path.
+_leerie_host_dir="{tmp_path}/host"
+_leerie_image_lock="$_leerie_host_dir/image.lock"
 
 """
+
+
+def _records(tmp_path: Path) -> list[Path]:
+    """Every per-image reuse record a launch wrote anywhere under the test's
+    tree (`image-records/<input digest>`, under the harness's host dir or
+    anywhere else it might have landed)."""
+    return sorted(p for p in tmp_path.rglob("*")
+                  if p.parent.name == "image-records" and p.is_file())
+
+
+def _record(tmp_path: Path) -> Path:
+    """The one per-image reuse record a launch wrote, under the host dir."""
+    found = _records(tmp_path)
+    assert len(found) == 1, found
+    assert found[0].parent == tmp_path / "host" / "image-records", found
+    return found[0]
 
 
 def _run_harness(
@@ -492,8 +512,9 @@ def test_hash_file_written_on_success(tmp_path):
     )
     assert result.returncode == 0, result.stderr
 
-    hash_file = state_dir / ".dockerfile-hash"
-    assert hash_file.exists(), ".dockerfile-hash was not created"
+    hash_file = _record(tmp_path)
+    assert hash_file.exists(), "the image's host record was not created"
+    assert not (state_dir / ".dockerfile-hash").exists()
 
     stored = hash_file.read_text().strip()
     expected_sha = hashlib.sha256(df.read_bytes()).hexdigest()
@@ -519,8 +540,15 @@ def test_hash_file_not_written_on_failure(tmp_path):
     df.write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    # Pre-existing stale hash (must stay unchanged).
-    hash_file = state_dir / ".dockerfile-hash"
+    # Pre-existing stale record (must stay unchanged): a first launch
+    # writes the image's record, which is then made stale.
+    ok = _run_harness(tmp_path, "", env={
+        "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(state_dir),
+        "NERDCTL_INSPECT_RC": "1", "NERDCTL_BUILD_RC": "0",
+        "FAKE_GIT_REMOTE": "", "LEERIE_VERSION": "1.2.3"})
+    assert ok.returncode == 0, ok.stderr
+    hash_file = _record(tmp_path)
     original_content = "0.98.old:stale\n"
     hash_file.write_text(original_content)
 
@@ -569,7 +597,7 @@ def test_hash_file_absent_when_build_fails_from_scratch(tmp_path):
         },
     )
     assert result.returncode == 1
-    assert not (state_dir / ".dockerfile-hash").exists(), (
+    assert _records(tmp_path) == [], (
         "hash file must not exist when build failed"
     )
 
@@ -697,7 +725,7 @@ def test_lockfiles_and_setup_packages_generate_only_the_apt_layer(tmp_path):
         "    jq \\\n"
         "    && rm -rf /var/lib/apt/lists/*\n"), df
     assert len(_take_builds(tmp_path)) == 2, r.stderr
-    key = (state_dir / ".dockerfile-hash").read_text()
+    key = _record(tmp_path).read_text()
     assert re.fullmatch(r"\S+ sha256:\S+\n", key), key
 
 
@@ -711,7 +739,7 @@ def test_lockfiles_without_setup_packages_build_no_image(tmp_path):
     assert r.returncode == 0, r.stderr
     assert not _built(tmp_path).exists()
     assert _take_builds(tmp_path) == []
-    assert not (state_dir / ".dockerfile-hash").exists()
+    assert _records(tmp_path) == []
 
 
 def test_a_lockfile_change_rebuilds_nothing(tmp_path):
@@ -722,7 +750,7 @@ def test_a_lockfile_change_rebuilds_nothing(tmp_path):
     user_repo, state_dir = _lockfile_repo(tmp_path, "jq")
     r = _generate_dockerfile(tmp_path, user_repo, state_dir)
     assert r.returncode == 0, r.stderr
-    key = (state_dir / ".dockerfile-hash").read_text()
+    key = _record(tmp_path).read_text()
     _take_builds(tmp_path)
     for name in ("Gemfile.lock", "Cargo.lock", "go.sum", "pnpm-lock.yaml"):
         (user_repo / name).write_text(_LOCKFILES[name] + "# bumped\n")
@@ -730,7 +758,7 @@ def test_a_lockfile_change_rebuilds_nothing(tmp_path):
                              {"NERDCTL_INSPECT_RC": "0"})
     assert r.returncode == 0, r.stderr
     assert _take_builds(tmp_path) == [], r.stderr
-    assert (state_dir / ".dockerfile-hash").read_text() == key
+    assert _record(tmp_path).read_text() == key
 
 
 def test_a_generated_image_that_does_not_build_stops_the_launch(tmp_path):
@@ -745,7 +773,7 @@ def test_a_generated_image_that_does_not_build_stops_the_launch(tmp_path):
     assert "per-repo container image build failed" in r.stderr, r.stderr
     assert "apt-only" not in r.stderr, r.stderr
     assert len(_take_builds(tmp_path)) == 1, r.stderr
-    assert not (state_dir / ".dockerfile-hash").exists()
+    assert _records(tmp_path) == []
 
 
 def test_gating_fix_bare_requirements_txt_does_not_trigger(tmp_path):
@@ -839,7 +867,7 @@ def test_an_up_to_date_generated_image_runs_no_build(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "apt-get install" in _built(tmp_path).read_text()
     assert len(_take_builds(tmp_path)) == 2, r.stderr
-    key = (state_dir / ".dockerfile-hash").read_text()
+    key = _record(tmp_path).read_text()
     assert re.fullmatch(r"\S+ sha256:\S+\n", key), key
     r = _generate_dockerfile(tmp_path, user_repo, state_dir,
                              {"NERDCTL_INSPECT_RC": "0"})
