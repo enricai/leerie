@@ -13,9 +13,9 @@ The Fly recovery integrator (`scripts/remote/collect-subtrees.sh`) builds its
 own `claude` argv in bash, after the orchestrator has exited. It takes the
 deny rules, notices, PreToolUse hook and script-shell environment from the
 same construction every orchestrator-spawned worker gets
-(`_worker_guard` in orchestrator/leerie.py, imported from the sibling
-`orchestrator/` directory as `forbidden-command-hook.py` does), so it is not
-the one worker without them (DESIGN §9 *A worker never kills a process by
+(`_worker_guard` in orchestrator/leerie.py, loaded from the sibling
+`orchestrator/` directory by the loader `forbidden-command-hook.py` uses), so
+it is not the one worker without them (DESIGN §9 *A worker never kills a process by
 name*). Output: shell assignments for `eval` —
   guard_disallowed  DISALLOWED_TOOLS plus the guard's deny rules
   guard_notice      each notice as a "\\nNOTE FROM ORCHESTRATOR: ..." line,
@@ -33,10 +33,24 @@ name*). Output: shell assignments for `eval` —
                     it is granted*), to prefix the `claude` command with
 Exits non-zero on any error, or when the kernel cannot confine a worker;
 the caller then skips the branch — never runs it unconfined."""
+import importlib.util
 import json
 import os
 import shlex
 import sys
+
+
+def _loader():
+    """`forbidden-command-hook.py` beside this file, loaded by path: the one
+    loader of leerie for a script (DESIGN §9 *A script that imports the
+    orchestrator never compiles it*)."""
+    spec = importlib.util.spec_from_file_location(
+        "leerie_loader", os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "forbidden-command-hook.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def main(argv: list[str]) -> int:
@@ -54,10 +68,7 @@ def main(argv: list[str]) -> int:
             # No run state (collection after a crash before the first save):
             # the guard then carries no task-specific forbidden commands.
             state = {}
-    sys.path.insert(0, os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "orchestrator"))
-    import leerie
+    leerie = _loader().load_leerie()
     guard = leerie._worker_guard(allowed_tools, repo_root, state,
                                  worker="integrator")
     lk = leerie._landlock()

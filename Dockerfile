@@ -490,6 +490,16 @@ COPY scripts/ /opt/leerie-image/scripts/
 COPY prompts/ /opt/leerie-image/prompts/
 COPY .claude-plugin/ /opt/leerie-image/.claude-plugin/
 RUN chown -R leerie:"${HOST_GID}" /opt/leerie-image
+# The orchestrator's bytecode, for the scripts that import it: the hook runs
+# before every Bash call of every acting worker, and none of them can write
+# bytecode beside the read-only code (DESIGN §9 *A script that imports the
+# orchestrator never compiles it*). Empty here: the orchestrator fills it at
+# run time with its own interpreter (`_ensure_orchestrator_bytecode`). Beside
+# /opt/leerie-image, not in it, since a local run mounts its code over that.
+# Root-owned, never chowned to leerie here: rootless maps outer root to the
+# orchestrator's inner leerie, and leerie's image uid to nobody. The rootful
+# guard in container-entry.sh chowns it to leerie at run time.
+RUN mkdir -m 0755 /opt/leerie-bytecode
 # /work must be writable by leerie for the orchestrator to create
 # /work/.leerie on remote (Fly Machine) runs. Local runs bind-mount
 # $(pwd):/work which masks the image's /work permission; remote runs

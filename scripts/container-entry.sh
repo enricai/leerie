@@ -281,6 +281,13 @@ if [ "$ROOTLESS" != "true" ] && getent passwd leerie >/dev/null 2>&1; then
   if [ -d /leerie-host ]; then
     chown leerie: /leerie-host 2>/dev/null || true
   fi
+  # The orchestrator's bytecode directory (DESIGN §9 *A script that imports
+  # the orchestrator never compiles it*), root-owned in the image for
+  # rootless: the orchestrator writes it, and runuser is a real uid switch.
+  # The dir only, never -R: a file in it is replaced, never written in place.
+  if [ -d /opt/leerie-bytecode ]; then
+    chown leerie: /opt/leerie-bytecode 2>/dev/null || true
+  fi
 fi
 
 # Fly path: idle as PID 1 so the machine stays up. The orchestrator is

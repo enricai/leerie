@@ -179,6 +179,10 @@ while read -r _ src dest; do
 done < <(grep '^COPY ' "$DOCKERFILE")
 [ "$copied" -gt 0 ] || { log "no COPY into /opt/leerie-image found"; exit 1; }
 chown -R "leerie:$LEERIE_GID" /opt/leerie-image
+# The orchestrator's bytecode, beside its code (DESIGN §9 *A script that
+# imports the orchestrator never compiles it*): the orchestrator runs as the
+# real leerie user here, as under rootful, so it owns the directory it fills.
+install -d -m 0755 -o leerie -g "$LEERIE_GID" /opt/leerie-bytecode
 
 mkdir -p /work
 chown "leerie:$LEERIE_GID" /work
