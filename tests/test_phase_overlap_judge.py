@@ -1447,6 +1447,17 @@ def test_would_cycle_helper_is_side_effect_free(leerie):
     assert plans == before  # ...but plans is untouched
 
 
+def test_would_cycle_after_judges_against_entry_baseline(leerie):
+    """A cycle already in `plans` is not 'introduced' by a no-op apply."""
+    def st(i, deps):
+        return {"id": i, "title": i, "intent": i, "provides": [],
+                "requires": [], "depends_on": deps,
+                "files_likely_touched": [i], "success_criteria_seed": i}
+    plans = [{"domain": "d", "subtasks": [
+        st("a-1", ["a-2"]), st("a-2", ["a-1"])]}]
+    assert leerie._would_cycle_after(plans, lambda tr: None) is False
+
+
 def test_backstop_die_on_logic_bug(leerie, monkeypatch, capsys):
     """If `_would_cycle_after` is (bug) forced to report no cycle, a
     cycle-inducing merge gets applied and the post-merge backstop must
@@ -3184,3 +3195,78 @@ def test_no_collisions_found_returns_plans_unmutated(leerie, monkeypatch,
     assert out == before
     out_captured = capsys.readouterr().out
     assert "no surface collisions found" in out_captured
+
+
+# --------------------------------------------------------------------- #
+# Backstop attribution by edge origin (entry cycle vs added edge)
+# --------------------------------------------------------------------- #
+
+def _bs_st(sid, files, depends_on=()):
+    return {"id": sid, "title": sid, "intent": sid, "provides": [],
+            "requires": [], "depends_on": list(depends_on),
+            "files_likely_touched": list(files),
+            "success_criteria_seed": sid}
+
+
+def _bs_run(leerie, monkeypatch, plans, collisions):
+    class _St:
+        def __init__(self):
+            self.data = {"planning_worktree": "/tmp/leerie-test-wt"}
+
+        def save(self):
+            pass
+
+    async def _fake_loop(**kwargs):
+        return ({"collisions": collisions}, [])
+
+    monkeypatch.setattr(leerie, "_run_checked_loop", _fake_loop)
+    monkeypatch.setattr(leerie, "check_overlap_judge_output",
+                        lambda *a, **k: [])
+    return asyncio.run(leerie.phase_overlap_judge(
+        plans, "task", _St(), {"judgment_check_rounds": 1}, {}, {}))
+
+
+def _bs_entry_cycle_plans():
+    # q-001 <-> q-002 is a cycle on entry; m-001/n-001 merely share a file.
+    return [
+        {"domain": "feature-implementation", "subtasks": [
+            _bs_st("q-001", ["q1.ts"], ["q-002"]),
+            _bs_st("q-002", ["q2.ts"], ["q-001"]),
+            _bs_st("m-001", ["shared.ts"])]},
+        {"domain": "bug-fixing", "subtasks": [
+            _bs_st("n-001", ["shared.ts"])]},
+    ]
+
+
+def _bs_merge(a, b):
+    return [{"a_sid": a, "b_sid": b, "artifact": "shared.ts",
+             "resolution": "merge", "merge_feasibility": "mf",
+             "reason": "overlap"}]
+
+
+def test_backstop_entry_cycle_no_added_edge_gets_plan_cycle_message(
+        leerie, monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        _bs_run(leerie, monkeypatch, _bs_entry_cycle_plans(),
+                _bs_merge("m-001", "n-001"))
+    err = capsys.readouterr().err
+    assert "already contained" in err
+    assert "q-001" in err and "q-002" in err
+    assert "logic bug" not in err
+    assert "--skip-overlap-judge" not in err
+
+
+def test_backstop_entry_cycle_plus_added_edge_keeps_logic_bug_message(
+        leerie, monkeypatch, capsys):
+    monkeypatch.setattr(leerie, "_would_cycle_after", lambda *a, **k: False)
+    plans = _bs_entry_cycle_plans()
+    # Merging n-002 (depends on m-002) with m-002's dependant closes a NEW
+    # cycle on top of the entry one.
+    plans[0]["subtasks"] += [_bs_st("m-002", ["s2.ts"], ["n-002"])]
+    plans[1]["subtasks"] += [_bs_st("n-002", ["s2.ts"])]
+    plans[1]["subtasks"].append(_bs_st("n-003", ["s2.ts"], ["m-002"]))
+    with pytest.raises(SystemExit):
+        _bs_run(leerie, monkeypatch, plans, _bs_merge("n-002", "n-003"))
+    err = capsys.readouterr().err
+    assert "orchestrator logic bug" in err
+    assert "--skip-overlap-judge" in err

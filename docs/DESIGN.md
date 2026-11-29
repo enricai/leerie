@@ -1196,6 +1196,25 @@ affects both `merge` and `drop_*` resolutions, since `_apply_overlap_drop`
 likewise unions the dropped subtask's `provides` into the survivor and
 rewrites downstream `depends_on`.
 
+Three rules govern the plan-time gate and this backstop:
+
+1. **The phase 2½ gate always runs.** It runs on every reconciled plan,
+   including one with no unresolved `requires` to fix, so a planner-authored
+   dependency cycle is caught and resolved at plan time rather than surfacing
+   later.
+2. **One edge graph, shared with the scheduler.** The gate checks the same
+   single graph the scheduler uses: `depends_on` edges plus `in_plan`
+   `requires`→`provides` edges. It never checks a narrower graph than the
+   one that will be executed.
+3. **The backstop blames phase 2¾ only for edges it added.** When the
+   post-merge check finds a cycle, it attributes the cycle to phase 2¾ only if
+   at least one cycle edge was added by its own resolutions. Otherwise it
+   reports an upstream plan cycle, naming each edge's source (`depends_on` or
+   a `requires`→`provides` pair), and gives no logic-bug or
+   `--skip-overlap-judge` advice. Per-resolution trials judge against the
+   entry baseline (the graph as phase 2¾ received it), so a cycle already
+   present on entry is not charged to any resolution.
+
 **Id-vanishing operations must rewrite inbound references.** The rewriting above is
 not a merge-specific courtesy; it is an invariant every operation that removes a
 subtask id from the plan owes. Merge, drop, the phase-3 soft-drop filters
