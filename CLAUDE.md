@@ -555,9 +555,11 @@ inventory itself.
   its own exception, not merely catch it
   (`test_survives_a_save_that_is_still_failing`,
   `tests/test_disk_preflight.py`); a timeout is infrastructure, not a leerie
-  bug, and must be classified alongside `WorkerError` in every
+  bug, and a measurement timeout is no verdict (unmeasured with a typed
+  reason and its budget, never recorded as a failure, never re-run unchanged with the same budget, never a conformer round;
+  DESIGN §9), and it must be classified alongside `WorkerError` in every
   retry/escalation path, never interpolated into a message verbatim
-  (`tests/test_checked_loop.py`); and ablate a pattern against its corpus
+  (`tests/test_checked_loop.py`, `tests/test_measurement_timeout_no_verdict.py`); and ablate a pattern against its corpus
   instead of adding alternatives — unreachable alternatives are false-positive
   surface, not defense in depth (`_host_finalize_is_auth_or_network_push_error`).
   Derivation guards are one-directional unless you write the converse: a test

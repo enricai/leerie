@@ -79,11 +79,22 @@ def test_runner_missing_is_unmeasurable_not_red(leerie, streaming):
     assert (ax["ran"], ax["measured"], ax["passed"]) == (True, False, None)
 
 
-def test_timeout_is_measured_and_failed(leerie, streaming):
+def test_timeout_is_unmeasured_with_typed_reason(leerie, streaming):
     streaming(subprocess.TimeoutExpired(cmd="pytest", timeout=60))
     ax = _call(leerie, timeout=60.0)
-    assert (ax["ran"], ax["measured"], ax["passed"]) == (True, True, False)
-    assert ax["summary"] == "timed out after 60s"
+    assert (ax["ran"], ax["measured"], ax["passed"]) == (True, False, None)
+    assert ax["unmeasured_reason"] == "timed_out"
+    assert ax["timeout_sec"] == 60
+
+
+def test_measure_peak_timeout_is_unmeasured_with_typed_reason(leerie, monkeypatch):
+    async def _fake(argv, **kw):
+        return {"rc": None, "tail": "", "timed_out": True, "peak": None}
+    monkeypatch.setattr(leerie, "_run_contained", _fake)
+    ax = _call(leerie, timeout=60.0, measure_peak=True, run_id="r")
+    assert (ax["ran"], ax["measured"], ax["passed"]) == (True, False, None)
+    assert ax["unmeasured_reason"] == "timed_out"
+    assert ax["timeout_sec"] == 60
 
 
 def test_unexpected_exception_did_not_run(leerie, streaming):
