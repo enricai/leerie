@@ -4917,6 +4917,52 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   when it is a directory, else None) the same way — no grant covers
   either whole; `_reads_outside`'s paths, which never do, are not passed
   through it.
+- **Scan errors** (DESIGN §6 *A grant scan that cannot read raises*).
+  `_beside` lists each directory with `os.scandir`; `FileNotFoundError`
+  (`ENOENT`) keeps its behaviour — the path holds no grant and is skipped —
+  but any other `OSError` (`EACCES`, a Landlock refusal, `EIO`) is
+  re-raised as `GrantScanError(OSError)` whose message names the directory
+  and the errno; it is never an empty listing. `_reads_outside`, `_around`
+  and `_apart` call `_beside` and let it propagate; none catches it.
+  `_worker_grants`, `_measurement_grants` and `_heldout_grants`, when
+  `LEERIE_ISOLATED` is set (they run inside a confined process), do not
+  scan: they read the outer grants from the carrier below
+  (`_carried_grants() -> WorkerGrants`) and raise `GrantScanError` stating
+  why when the carrier is absent, unreadable or malformed. They never
+  return fewer grants and never add `/`.
+- **The carrier** (DESIGN §6 item 5). Environment variable
+  `GRANTS_FD_ENV = "LEERIE_GRANTS_FD"`, whose value is a decimal file
+  descriptor number only. The descriptor is a `memfd_create` file
+  (`MFD_CLOEXEC`; an unlinked `tempfile` on a kernel without it) holding
+  one UTF-8 JSON object `{"rw": [...], "ro": [...], "env": [[name, value],
+  ...], "egress": bool}` — the `WorkerGrants` fields, paths as strings —
+  rewound to offset 0. Writer: `landlock_exec.main`, from the `--rw`/`--ro`
+  /egress arguments it parsed, before it applies the ruleset and execs
+  (`publish_carrier(grants) -> int`); it sets `LEERIE_GRANTS_FD` in the
+  command's environment. Readers: `leerie.py`'s derivation
+  (`_carried_grants`, which `os.pread`s the descriptor from offset 0, so
+  repeat reads are safe) and the nested shim (`landlock_exec.main` of the
+  nested call, which reads the same variable, takes the carried grants
+  as its outer set, and republishes for its own child). Size is
+  independent of the grant count: argv and environment hold only the
+  number, so no string nears `MAX_ARG_STRLEN` (131072) and `exec` cannot
+  fail with `E2BIG`.
+- **The nested shim's argument.** `_confined_argv`, called in an isolated
+  process, adds no grant arguments from a rescan; it passes
+  `--grants-fd <n>` (the number in `LEERIE_GRANTS_FD`), and `main` uses
+  the carrier for the outer set and the call's own `--rw`/`--ro` as the
+  narrowing. A call with neither the carrier nor explicit grants exits
+  with the `IsolationError` message, not with a wider domain.
+- **Descriptor retention across `nest()`.** The command's own children
+  must not inherit the carrier, so the descriptor stays close-on-exec in
+  the command. `scripts/worker-shell.py` is exec'd by the CLI as the
+  shell prefix: `main` clears `FD_CLOEXEC` on the carrier only for the
+  exec of the shim chain (`os.set_inheritable(fd, True)` immediately
+  before `execv` of `worker-shell.py`), and `worker-shell.py` reads it
+  before `nest()`, then sets it non-inheritable again (`set_inheritable(fd,
+  False)`) before its `execv("/bin/bash", ...)`, so bash and every process
+  of the command never hold it. `nest()` itself opens and closes no
+  descriptor, so the fd survives it.
 - `_beside(top, root)` — at each directory from `top` down to `root`'s
   parent, every entry except the one on the way to `root` and except a
   symlink resolving onto that path or beneath `root`. `_reads_outside(root,
@@ -5467,7 +5513,7 @@ before any verb but `version`, exits 1 when `_checkout_config_links`
 names a link among `leerie.toml`, `.leerie`, `.leerie/config.toml`,
 `.leerie/Dockerfile`, `.claude`, `.claude/settings.json` and
 `.claude/settings.local.json` in `$USER_REPO` (the last three are read by
-`detect_bedrock_mode` and `bedrock_preflight`). Tests: `tests/test_leerie_reads_never_follow_links.py` (the
+`detect_bedrock_mode` and `bedrock_preflight`). Tests: `tests/test_leerie_reads_never_follow_links.py` (a raw `os.scandir`/`os.listdir` call that swallows an `OSError` other than `ENOENT` is a new class in its raw-read classification: `_beside` is the only classified site and must re-raise `GrantScanError`; the
 primitives; review round 26 I1's proof inverted, the credentials file and
 `/proc/self/environ`; the converted readers; the rule that every function
 calling a raw read primitive is classified, and the converted functions
@@ -5622,6 +5668,12 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   CLONE_NEWNET)` (step `unshare(mount/IPC/net)`), plus `CLONE_NEWUTS |
   CLONE_NEWPID` with `sandbox` (`unshare(mount/IPC/net/UTS/PID)`). Then
   `loopback_up()`, for both.
+- `pivot_to_owned_root` and `build_worker_view` raise `IsolationError`
+  (never a silent skip, never a fall back to binding `/`): when the old
+  root's entries cannot be listed the message names `/` and the errno;
+  `build_worker_view` names each path it could not read or bind. `main`
+  publishes the carrier (see *The carrier* under `_beside`) before
+  `pivot_to_owned_root`, since the view hides the original arguments.
 - `pivot_to_owned_root(carry_ro, carry_rw, *, sandbox) -> list[str]` —
   `/` made `rprivate`; a tmpfs (mode 0755, `nosuid,nodev`) mounted on
   `/tmp` as the new root, holding, for each entry of the old root, a

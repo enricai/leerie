@@ -1014,6 +1014,39 @@ test existence. Without that second part three converted functions
 reverting `_copy_task_references`' anchored copy, or
 `_existing_mise_toml_path`'s `_regular_file_beneath`, now turns it red.
 
+The same file's last two tests pin the read classification for the grant
+scan (issue #509): `test_beside_raises_naming_path_on_unreadable_listing`
+(`_beside` raises an `OSError` naming the directory and the errno when its
+`os.scandir` fails) and `test_beside_missing_directory_is_empty` (a missing
+directory, ENOENT, stays an empty list). The scan's raw `os.scandir` reads
+are classified among the listings that follow no link.
+
+`tests/test_grant_scan_unreadable.py` (11 tests; DESIGN §6, issue #509): a
+grant scan that cannot read raises and names the path instead of returning an
+empty grant, which denied every nested exec. Bar 1: `_beside`, `_around`,
+`_apart`, `_reads_outside` (naming `/`) and `pivot_to_owned_root` (the
+landlock shim's listing of `/`) each raise naming the path and errno when
+`os.scandir` / `os.listdir` is denied with EACCES, while ENOENT stays the
+empty list (`test_unreadable_listing_raises_naming_the_path`,
+`test_enoent_listing_is_not_an_unreadable_one`,
+`test_reads_outside_unreadable_root_raises`,
+`test_around_unreadable_names_the_path`,
+`test_pivot_to_owned_root_unreadable_root_names_slash`,
+`test_listing_names_path_and_errno`). Bar 2: a nested shim receives the
+outer grants through the grant carrier (`publish_carrier` /
+`read_carrier`, a descriptor named by one short `GRANTS_FD_ENV` variable)
+rather than one environment string, which past `MAX_ARG_STRLEN` (131072
+bytes) made every exec fail with E2BIG: the carrier round-trips an entry
+longer than that limit and 3000 grants each way with the environment growing
+by only that variable (`test_carrier_round_trips_huge_entries_and_many_grants`,
+`test_confined_argv_carries_no_scaling_env`), says why when the descriptor
+is not carried (`test_carrier_error_says_why`,
+`test_nested_outer_reads_report_why_unavailable`), and
+`test_nested_outer_reads_with_2000_siblings_from_carrier` puts the state
+root in a directory of 2000 siblings (the case that broke the first
+attempt), publishes `_beside`'s 2000 grants, and requires `_outer_reads` to
+return them from the carrier without scanning `/`.
+
 Review round 27's host findings (DESIGN §6 *The host never runs a program
 the checkout chose*), each proof inverted and live-falsified:
 - `tests/test_host_worker_starts_outside_the_tree.py` (4 tests, I1): the real
