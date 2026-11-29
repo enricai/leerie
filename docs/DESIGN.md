@@ -15152,9 +15152,14 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   compiler version does not matter to them, and any TypeScript with the
   JS compiler API reads them the same. The facts script therefore uses
   the tree's own `typescript` when that package has the compiler API,
-  and otherwise a pinned 5.x the image ships for exactly this: a
+  and otherwise a pinned 5.x the image ships for exactly this. The
+  tree's own is the package in the tree's own `node_modules`, never one
+  Node's lookup finds above the tree or in a global folder: such a
+  package is neither the tree's code nor leerie's, and loading it made
+  the check available where neither copy was (#525: a `typescript` in
+  the operator's home loaded for a tree that had none). A
   repository on the TypeScript 7 native port, whose package exports a
-  version string and no compiler API, would else leave the falsifier
+  version string and no compiler API, would without that copy leave the falsifier
   able to run but structurally unable to confirm anything. Availability
   is tested as the compiler API being loadable, never as a package name
   resolving; inside the image it always is. Where it is not (a host run
