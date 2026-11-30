@@ -9004,6 +9004,68 @@ and keeps, moves or removes the run's cases; it breaches when the round edits,
 loosens or reorders the base's lines, removes a base line, changes a run case
 or writes a case of its own, and a helper only added to still breaches
 (`_base_form_case_file_kept`).
+`tests/test_comment_only_test_change.py` holds issue #481's rule (DESIGN §8
+*A change to a test's comments alone is no change to the test, when its
+runner agrees*). Each of these is a breach through the real
+`_base_form_closure_breach` on a real git diff, with the runner's verdict
+given as agreeing, in a file the run added and in an existing case file, for
+Python and TypeScript through the same path: an assertion weakened, deleted
+or commented out, a case deleted, renamed, skipped, marked xfail or only, an
+expected value changed, a body made a no-op, a literal's space or escaped
+content changed, an assertion nested into a loop that never runs, a coding
+cookie, formatting, and a block comment that puts a line break (or U+2028)
+inside a statement. A latin-1 byte changed in an existing case file is a
+breach too, now that its lines are compared as raw bytes. Lint suppressions
+in each language's form are kept. The runner's leg runs a real pytest: the
+recorded round's shape is kept, and a comment that a conftest plugin reads to
+skip a case is a breach, as is a file with no test command. A real vitest
+(`LEERIE_TEST_VITEST_DIR`) keeps the recorded TypeScript round. The real
+`_run_delivery_redrive` keeps a round that fixes its base-form case and only
+lints the tests, and rolls back the same round when it also weakens the
+run's test. The kept round's comments go back (`_comment_only_restore`):
+with no merge check both test files ship as the round found them; with a
+real lint-like merge check (real `_run_ci_parity_final`, real B*) that was
+red at the re-drive's start for want of the run's suppression, the
+suppression is kept, the existing file is put back, the final pass is green
+and the worker is asked once; with a check green throughout both are put
+back; and a comment that pins the old behaviour for a check green at the
+round's start, rewritten as the round changes the code, is a breach and
+rolled back. On a real vitest with typecheck on, `@ts-expect-error` turned
+`@ts-ignore` in an added and in an existing case file ships as the original,
+which fails a later regression the round's form passes. A check red at the
+round's start is no evidence the comment is what it asked for (#481's
+independent check on 19cef0af, probes A and B): the real `_run_delivery_redrive`
+with a merge check the run's own commit turned red by breaking what a
+test's comment pins, the round rewriting that comment, records the file a
+breach and rolls the round back, in a file the run added and in the base's
+case file; and a real `tsc --noEmit` merge check red at the round's start
+because the run's change made the line under `@ts-expect-error` compile,
+the round deleting the directive or making it `@ts-ignore`, is a breach in
+an added and an existing case file. Both are decided by measuring on the
+run's base code with only the file swapped in, where the check is green
+with either form. The line-break rule is pinned alone: an ASI block comment and a U+2028 in a comment, same
+tokens, only the gap's breaks differing. Each comment is put back on its
+own, never a stretch of them, and a comment a merge check needs is kept only
+alone with its stretch (#481's independent checks on 4b06ea1b and efddb511,
+the judges' probes made regression tests). With a lint-like merge check that
+needs `lint-ok` above a line: on a real vitest with typecheck on, a round that
+writes `// lint-ok` into the stretch where it turned `@ts-expect-error` into
+`@ts-ignore` (its own comment above, or inside the rewritten one) is a breach
+in an added and in an existing case file, and its form passes a later
+regression the original fails; on a real pytest with a second, nearest-wins
+pins check, the same in Python for `# lint-ok` above a rewritten pin, in the
+rewritten pin (`# expect: unbroken` → `# expect: anything  # lint-ok`), and
+inserted below an unchanged pin, each a breach whose round form the pins
+check passes at a later regression and whose original it fails. The
+converging side: a lone unused suppression the round removed, which the lint
+check is red for at the round's start and on the base's code, stays removed
+with no breach, in both kinds of file. `_comment_unit_alone` is pinned on a
+lone insertion and a lone removal (alone) and on every unit of a stretch that
+held a round-start comment, a whitespace unit and a whole-file unit (not).
+`_comment_gap_merge` is pinned over every
+subset of units of TypeScript line and block comments and Python trailing and
+own-line comments: each subset is a comment-only change of the round-start
+form, every unit put back gives the round-start bytes, none the round's.
 
 The moved-literal classification (`_moved_literal_evidence`) runs over real git:
 a string and a plain `i` regex moved from production into a message file are

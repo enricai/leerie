@@ -19259,9 +19259,9 @@ case back, never change or remove one — and may write no line that neither
 the base's file nor the round's start had: it may undo the run's changes to
 the file or remove the run's own lines, never write test content of its own
 (`_base_form_case_file_kept`). Writing the file back exactly is one such
-round. A test file the run added may not be changed or deleted at all
-(`_base_form_closure_breach`). A round that does otherwise is void and
-rolled back. The rule needs no attribution: in
+round. A test file the run added may not be deleted, and may be changed
+only in its comments, as the rule below allows (`_base_form_closure_breach`).
+A round that does otherwise is void and rolled back. The rule needs no attribution: in
 T9 bench 4 the two harmful kept rounds changed the test's support (e0d101e3:
 the global message mock rewritten so old literal assertions pass, and a
 test the run added changed) and would have been rolled back by it, which a
@@ -19275,6 +19275,146 @@ selfcheck, and both rounds were rolled back because the file was not the
 base's blob. Writing the blob back would have deleted the run's passing
 cases, which the next rule voids, so no round could pass: a run that adds
 cases to the file of a base case it broke could only end unconverged.
+
+**A change to a test's comments alone is no change to the test, when its
+runner agrees.** *Issue #481.* A round made its item's probe pass, fixed three
+regressions and broke nothing, and was rolled back only because it added lint
+suppressions (`// biome-ignore …`) to two tests the run had written, which
+leerie's own lint check had asked for, and removed two unused ones from an
+existing test. The rules above judge a test file by its bytes, and a comment
+is bytes. A test-case file the round changed (`_base_form_case`, whether the
+run added it or the base had it) is therefore no breach when both of these
+hold (`_comment_only_change`, `_comment_only_verdicts`):
+
+- **The change is to comments alone, read from the file's parse tree** (the
+  grammar pack leerie already parses with: one code path for every language,
+  no table). Both forms parse without error, and they have the same non-comment
+  nodes, nested the same way, with every token's bytes the same. Between two
+  consecutive tokens the bytes are either identical, or they differ only in
+  comments and the whitespace around them and hold the same kinds of line
+  break. A comment that adds or removes a line break between two tokens can
+  change how the code tokenizes: `return /*⏎*/ 42` returns nothing in
+  JavaScript. The file's first two lines are the same, since an encoding or
+  interpreter declaration lives there. Everything is compared as raw bytes,
+  never decoded text. A string's content is token bytes, or bytes between
+  tokens with no comment beside them, so a changed space or escape in a
+  literal is never comment-only.
+- **The runner reports the same cases with the same outcomes.** The
+  repository's runner runs the file's round-start form in place of its
+  round-end form on the round's commit, then the round-end form itself. Both
+  runs must report at least one case, and the same case IDs with the same
+  outcomes. A comment can be read by the runner: Go's `// Output:`, a build
+  constraint, a docblock's `@test` or `@requires`, an environment pragma. No
+  list of such names can be complete, and the runner is the authority on
+  what it collects and runs. A file the runner cannot report on is unmeasured,
+  and stays a breach.
+
+Anything else stays a breach as above. That includes formatting (whitespace
+between tokens with no comment in it) and a closure file that is not a
+test-case file (a helper, a mock, a configuration), which has no cases of its
+own for the runner to compare.
+
+**And the round's comments go back, unless a merge check needs them.**
+*Issue #481, its independent check.* The runner agreeing says the two forms
+run the same on the round's commit, nothing about a later one. A comment can
+be an assertion about the code: TypeScript's `// @ts-expect-error` fails the
+typecheck once the line under it compiles, Go's `// Output:` is an example's
+expected output. A round that turns `@ts-expect-error` into `@ts-ignore`
+changes no case's outcome on its own commit, and a later regression of the
+code under test then fails the original form and passes the kept one. No
+measurement at a finite set of commits tells the two apart, so no comment
+change to a test is kept for the runner's sake. Once the runner agrees,
+leerie commits the round-start form of each such file back over the round's
+commit (`_comment_only_restore`), and that commit is the round: it keeps
+the round's production change, and its tests are as the round found them.
+
+A comment can also be what a merge check asks for. In #481 the suppressions
+were the lint fix, for a check that was red at the round's start because of
+the run's own tests and that leerie had handed the round as a `ci_check`
+note. Putting them back would leave that check red, the same note would be
+handed back every round, and the run would never converge. So the putting
+back is measured against the repository's merge checks
+(`_ci_round_regressions`, under B*):
+
+- Every such file is put back at once, measured against the round's commit.
+  When that turns no check red, it is the commit kept. When no check gates,
+  nothing is measured and everything is put back.
+- Otherwise each comment the round changed is put back on its own, in turn,
+  and stays put back when that turns no check red. A comment the round
+  removed or rewrote is put back where it stood; one it added is taken out.
+  Within a stretch between two tokens (a gap of the parse tree, the same in
+  both forms) the round-start comments and the round's are matched by their
+  text, and only the ones that differ are units: a comment the round left as
+  it was is no unit. *#481's independent check, on this rule's third form:*
+  the unit was the whole stretch. A round that added the lint suppression a
+  merge check needs (`// lint-ok`) and turned the `// @ts-expect-error` on the
+  next line into `// @ts-ignore` changed one stretch, and putting that stretch
+  back turned the lint check red, on the round's commit and on the base's
+  code alike. So the whole stretch kept the round's form and the weakened
+  directive shipped with no breach, on the strength of the comment next to
+  it.
+- A comment a check needs keeps the round's form only when it is alone with
+  its stretch: a comment the round wrote where the stretch held no comment
+  at the round's start, or the stretch's only round-start comment taken out
+  with none written in its place. Any other comment a check needs makes the
+  file a breach, whatever the measurements below say. *#481's independent
+  check, on this rule's fourth form:* units were single comments, and a
+  needed comment kept its form while the round-start comments of its stretch
+  went back beside it. When one comment held both the suppression a check
+  needed and the weakened pin (`# expect: unbroken` became
+  `# expect: anything  # lint-ok`), the original went back above the
+  rewritten one; and a needed comment inserted below an unchanged pin did the
+  same without rewriting anything. A reader that takes the nearest comment
+  (a pins check, a directive read for the line under it) read the round's
+  text, and a later regression the original catches passed. A check can say
+  that it needs a comment, never what that comment does to the comments
+  around it, and in one stretch they are read together. So a needed comment
+  never shares its stretch with a round-start one: no comment is kept beside
+  one the round found there, and no comment is kept on the strength of
+  another one.
+- A comment whose putting back turns a check red keeps the round's form only
+  when the check's red comes from the test file itself, not from the code it
+  tests. A check green at the round's start and red with the comment put
+  back means the round's code broke what the comment pins, and the comment
+  change hid it: the file is a breach, and the round is rolled back.
+- A check red at the round's start is no evidence either way. *#481's
+  independent check, on this rule's first form:* it was red at the start
+  because the run's own code broke what the comment pins (a production
+  change that makes the line under a test's `@ts-expect-error` compile, so
+  the typecheck reports the directive unused), and the round turned it green
+  by deleting the directive or making it `@ts-ignore`, in a test the run
+  added or in the base's own. So the comment is measured once more, on the
+  run's base code: the base with only that file swapped in, in its form so
+  far, and again with that one comment put back. The round's form is kept
+  only when putting the comment back there breaks every check it broke on
+  the round's commit, and when none of those checks was green at the round's
+  start. Otherwise the file is a breach. On the base's code no change the
+  run made can make the comment wrong, so a check red there with the
+  comment put back is red because of the file. A lint finding is that; an
+  assertion about the code is not.
+- A file left with any comment in the round's form is run again by the
+  runner in that form, against its round-start form, as above.
+
+Whatever cannot be measured (a check with no verdict, no commit made,
+staging not moved, no base recorded, a base-code commit not made) puts the
+file back, or leaves it a breach. That is where putting a test back costs
+convergence rather than correctness: a comment a check needs only because of
+code the run added (a run-added test whose imports the base lacks) is a
+breach, not kept, and so is a needed comment beside a round-start one (a
+suppression added above a line that already carries an explanatory comment).
+What the rule leaves open is named. Every stretch that held a round-start
+comment ships with every one of them exactly as the round found it and no
+comment of the round's, unless that comment was the stretch's only one and
+putting it back, with the file in its form so far, turns a check red on the
+base's code: then what it said fails there, on the base's code with the
+run's test file, so the run's code did not make it wrong. A comment the round
+added is kept only in a stretch that held none, and only when taking that one
+comment out turns a check red there. Such a kept comment can still stop
+guarding a later change: a suppression covers whatever its line reports
+later, not only the finding it was added for, and a comment read by a
+reader that looks past the code around it (a whole-file directive) is read
+whatever stretch it sits in. And a round-start directive that was already
+unused on the base's code, alone in its stretch, is not put back.
 
 **And it may not drop a case that still holds.** A round may remove the
 run's own cases from a base-form case file, and putting the original file
