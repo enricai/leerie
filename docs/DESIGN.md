@@ -17067,6 +17067,106 @@ not. A forbidden command stays forbidden: the whole command there is its scoped
 replacement, the narrowed form passes the same gate, and a narrowing the task
 forbids is no narrowing.
 
+**A measurement over named test files runs as shards, and two groupings must
+agree.** *Designed 2026-11-30 (#490: one pass of leerie's own 820-file
+replacement took 55 minutes as one process, and 2.5–5 hours on a 32-core host
+at a load of about 5, so the cores sat idle).* A `tests` measurement that runs
+the scoped command over a list of test files leerie named itself (a forbidden
+command's scoped replacement, a carried selection, a near stage) is split by
+whole files into concurrent invocations of that same scoped command, each one
+confined and in the same committed view as the single invocation would be.
+The whole command is never split: the files it covers are its runner's to
+decide (a doctest in a source module, a helper it imports, a conftest), and
+nothing short of running it says what they are, so a split of it would rest on
+a guess.
+
+- *Two groupings, and only an exact agreement is a verdict.* A file's cases can
+  depend on what ran before them in the same process (a test that leaves global
+  state behind, one that needs another's): a split can turn such a red into a
+  pass, or a pass into a red. So the files are cut twice, both times in the
+  single invocation's own order and by whole files, never by case: grouping A
+  into contiguous shards of about equal measured cost, grouping B cut at the
+  middle of each of A's shards. Every two neighbouring files therefore share a
+  process in at least one grouping, and a case that depends on any file less
+  than half a shard before it gets its single-invocation context in one of them.
+  The verdict is the shards' only when the two groupings report the same case
+  IDs with the same status, each shard's exit agrees with its own report (a
+  non-zero exit has a failing case, a zero exit has none), no ID is reported
+  twice, and every shard both measured and left a readable report. Anything
+  else is measured again as the one invocation, with its own budget, and that
+  run's result is the verdict, exactly as it was before shards existed. A
+  disagreement is logged with the cases it was on. So a split never turns into
+  a verdict the single invocation would not give for a case whose dependency is
+  that near, and never gives no verdict where the single invocation gives one.
+  A shard that hits the budget is a timeout of the measurement: the budget is
+  the measurement's, shared by every shard, so the single invocation could not
+  finish inside it either.
+- *Sized to the CPUs the measurement may use, and to what the runner already
+  uses.* The measurement's CPU width is the run's CPUs over its concurrent
+  measurements (`blt_parallel`), and A has that many shards. A runner that
+  already runs its files side by side shows it in its own reports: its files'
+  reported durations add up to more than the process's wall time. Such a runner
+  is never cut, since every shard would spread over every CPU again (measured on
+  a vitest repository at a host load of about 150: 684 s in two groupings of
+  four and five shards against 270 s as one invocation).
+  Before the run has measured any tests process, the shortest shard of two
+  files or more runs alone first, and once any shard's report shows files side
+  by side no further shard starts and the single invocation decides. Each tests process with a readable
+  report records its files, wall time and reported time, fitted into a start-up
+  and a per-file cost as B\*'s reruns are (§9 *A rerun's cost is measured, not
+  assumed*), and shards are cut only when the two groupings, start-ups
+  included, are estimated to finish sooner over the processes available than
+  the single invocation would.
+- *Each further process takes its own host build slot, without waiting.* The
+  shards run in lanes, one process at a time each, and every lane is one
+  build in one slot of its own (§6 *A host-wide build semaphore*: a slot
+  holder takes no second slot). The first lane takes the measurement's slot
+  as every measurement does, waiting for it under the run's execution lock.
+  A further lane starts only on a slot it takes without waiting, before it
+  holds anything, and only once the first lane holds its slot; with none free
+  no lane starts until a shard ends. So a measurement starts with what is
+  free, grows as slots free up, never holds some slots while it waits for
+  others, and nothing holding a slot takes another. The free slots the plan
+  counts on are counted without taking any. Inside a held-out evaluation's
+  exclusive hold, and for a run that measures its build peak, nothing is
+  split.
+- *A shard's command fits one argument.* Each shard's command, report request
+  included, is one `bash -c` argument, so a shard whose command would exceed
+  Linux's `MAX_ARG_STRLEN` is cut again before anything runs. A command that
+  cannot be started at all (the single invocation over too many files, a spawn
+  that fails) has no verdict, typed `not_started`, and is read as not clean,
+  never as an axis that was not run.
+
+**B\*'s reruns over named test files run as shards too, by the same rule.**
+*Designed 2026-11-30 (pre-registration 490c, amendment 1, the maintainer's
+decision: #510's B\* base reruns over a scoped replacement measured about
+7,566 s serially against a 1,800 s confirm budget, so no serial confirm could
+settle them).* A B\* rerun (§9 *Which failures are new*, step 2), on the base
+and on the final tree alike, runs its runner's serial form over the files it
+names. When it names enough files to cut, it is cut exactly as a measurement
+is: two groupings of whole files in the rerun's own order, every shard the
+same serial form over its files, each a process of its own in a host build
+slot of its own, under the rerun's one timeout. Each shard is serial inside, so
+the processes side by side are the only parallelism, and a runner with no
+serial form is never cut. The rerun's result is the shards' only on the exact
+agreement a measurement needs (the same case IDs with the same status in both
+groupings, every exit agreeing with its own report, no ID twice, every report
+readable); anything else is no verdict from the shards, and the rerun runs
+once, serially, as before, in what is left of its timeout. With nothing left
+the rerun has no verdict: a rerun the confirm did not get, never a pass and
+never a fail, which step 4 already reads that way. So a sharded confirm gives
+every candidate the verdict the serial confirm would, and a break the serial
+confirm finds is never lost to the split: a case whose result the split could
+change shows up as a disagreement, and the serial rerun decides it. The
+pairing, `k`, the budget and the gate are unchanged.
+
+Sizing (step 2) costs a rerun as it will run: the files' serial cost when it
+will not be cut, and the two groupings' estimated wall time over the slots
+free when it will, by the same estimate that decides the cut. The per-file
+durations a shard reports enter `test_file_durations`, and each shard, a
+serial process over named files, is a sample of the rerun cost (§9 *A rerun's
+cost is measured, not assumed*).
+
 **A change's reach is never guessed.** `_change_reach` walks the import graph
 (through test helpers too, which the coupling for a forbidden command does not),
 and adds any test file or helper whose text names a changed file's basename (a
@@ -23380,7 +23480,9 @@ a verdict differs between callers:
    is the host's (the benches found it readable as `leerie` on rootless and
    rootful). An unreadable file is treated as a gate timeout, loudly.
 2. *Pairs.* Rerun serially (`--runInBand` / `--no-file-parallelism
-   --maxWorkers=1` / `-p no:xdist`), only the files that contain a
+   --maxWorkers=1` / `-p no:xdist`; over enough files, as serial shards that
+   must agree, §8 *B\*'s reruns over named test files run as shards too*),
+   only the files that contain a
    candidate, as interleaved base/final pairs — base, final, base, final … —
    `confirm_pairs` (3) of them, or `confirm_pairs_escalated` (5) when the
    gate timed out. One confirm runs at a time, and its reruns are bounded
@@ -23411,7 +23513,9 @@ a verdict differs between callers:
    twice what was left and the 2102 s was not a bound.
 
    *Sized before the reruns start.* One rerun runs every candidate file
-   serially, so its cost is the sum of those files' times: it grows with
+   serially, so its cost is the sum of those files' times (one cut into
+   shards costs the two groupings' estimated wall time instead, §8 *B\*'s
+   reruns over named test files run as shards too*): it grows with
    how many tests failed, and both grow with host load. Without sizing, a
    single long file decided how many pairs every other candidate got. So
    the candidate files are sized first, from the per-file durations every

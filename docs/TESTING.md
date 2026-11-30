@@ -8806,6 +8806,39 @@ bound, both measured on the first full local run under `--timeout=600`:
   `tests/test_bstar_confirm.py::test_conftest_makes_the_default_read_a_quiet_host`
   pins it.
 
+## Sharded measurement
+
+`tests/test_sharded_measurement.py` (DESIGN §8 *A measurement over named test
+files runs as shards, and two groupings must agree*). Real git, a real pytest
+run confined as a measurement is; only the CPUs the host is read to have
+(`_host_cpu_list`) are set, so the shard count is the test's, not the machine's.
+A forbidden whole command makes the scoped replacement the measurement, which is
+a list of files leerie named. Each verdict is compared with the same repository
+measured on one CPU (the single invocation), never asserted alone: an earlier
+attempt's tests used fixtures with no helper or conftest file and asserted only
+the sharded side, and passed while the real path turned a red suite green. The
+two order-dependence shapes (a file that leaves state behind for a later one, and
+a file that needs it) are parametrized over three CPU counts so the cut between
+the two files falls in A for one count and in B for another.
+With one of four host build slots held elsewhere, three shards run at once
+where the CPUs would allow six (read from the processes' own spans), and the result still matches the
+single invocation: every process runs in a slot of its own, and
+`tests/test_exec_lock.py::test_nothing_inside_a_build_slot_takes_another_gate`
+holds over the lanes.
+
+`tests/test_sharded_bstar_reruns.py` (DESIGN §8 *B\*'s reruns over named test
+files run as shards too*; 490c amendment 1): the real
+`_capture_failing_test_ids` and `_confirm_against_base` over the same
+fixture, each sharded result compared with the same rerun on one CPU. Every
+file runs once in each grouping, each shard in the runner's serial form; the
+leak and need shapes over three CPU counts give the serial rerun's verdict
+(agreeing shards, or the serial rerun after a disagreement); a shard past the
+rerun's timeout is no verdict with no serial rerun after it; sizing costs a
+sharded rerun by its sharded estimate (12 files of 100 s fit a 1,800 s pair
+where 9 fit serially); and a paired confirm gives a break made on the run
+branch `new` and one the base shares `pre_existing`, sharded exactly as
+serially.
+
 ## One measurement per change
 
 `tests/test_one_measurement_per_change.py` (DESIGN §8 *What ships is what was

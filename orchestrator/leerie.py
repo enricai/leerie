@@ -1033,6 +1033,10 @@ STATE_FIELDS = (
     # assumed*): `{files, wall_sec, reported_sec}` per serial rerun over
     # named files, newest last, that `_rerun_cost` fits.
     "test_run_overhead",
+    # A tests measurement's own processes (DESIGN §8 *A measurement over
+    # named test files runs as shards*): `{files, wall_sec, reported_sec}`
+    # per process with a readable report, newest last, that sizes its shards.
+    "test_measure_cost",
     # Settle by execution (DESIGN §8): per-sid record of every execution of
     # a subtask's `verify` argvs, whatever the verdict.
     "settled_by_execution",
@@ -48885,7 +48889,9 @@ def _conformance_clean(conf_res: dict, baseline: dict | None = None) -> bool:
         # measured, 1 of 46 final axes that ran — so this blocks almost never.
         if _axis_timed_out(a):
             continue
-        if a.get("ran") and not _axis_measured(a):
+        if ((a.get("ran") or a.get("unmeasured_reason"))
+                and not _axis_measured(a)):
+            # A command that could not be started has no verdict either.
             return False
         if a.get("ran") and not a.get("passed") and axis not in red:
             return False
@@ -50017,14 +50023,17 @@ def _build_sem_dir(st: "State") -> Path:
 
 async def _acquire_build_slot(
         st: "State", *, label: str,
-        sleep: Callable[[float], Awaitable[None]] | None = None
-        ) -> tuple[int | None, int | None, int]:
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+        wait: bool = True) -> tuple[int | None, int | None, int]:
     """Block until one of the host's build slots is free; return `(fd,
     slot, slots)`. `fd` None means the semaphore is unusable here (no
     writable directory) and the caller runs ungated — logged, never fatal.
     The slot is held by an open `flock`, which the kernel drops when the
     holder exits, even on SIGKILL. Opened read-only: `flock` needs no write
-    access, so a slot file another identity created still locks."""
+    access, so a slot file another identity created still locks. With
+    `wait` False it never waits: `(None, None, 0)` when every slot is held
+    (DESIGN §8 *Each further process takes its own host build slot, without
+    waiting*)."""
     sleep = sleep or asyncio.sleep
     if getattr(st, "run_dir", None) is None:
         # A caller with no run (a bare measurement in a test harness) has
@@ -50064,21 +50073,30 @@ async def _acquire_build_slot(
             log(f"  build semaphore unusable (no slot file in {d} could be "
                 f"opened); {label} runs ungated")
             return None, None, n
+        if not wait:
+            return None, None, 0
         await sleep(_BUILD_SEM_POLL_SEC)
 
 
 @contextlib.asynccontextmanager
 async def _host_build_slot(st: "State", *, label: str,
-                           take: bool = True) -> AsyncIterator[int | None]:
+                           take: bool = True, wait: bool = True
+                           ) -> AsyncIterator[int | None | bool]:
     """Hold one of the host's build slots (`_acquire_build_slot`) for the
     body; yields its index, None when ungated or when `take` is False.
-    Taken only by a holder of the run's execution lock (`_build_class_slot`
-    shared, `_held_out_section` exclusive): the order is the lock, then the
-    slot (DESIGN §6 *Inside an evaluation every concurrency gate is already
-    the holder's*)."""
+    With `wait` False it never waits, and yields False when every slot is
+    held, so the body runs holding none (DESIGN §8 *Each further process
+    takes its own host build slot, without waiting*). Taken only by a
+    holder of the run's execution lock (`_build_class_slot` shared,
+    `_held_out_section` exclusive): the order is the lock, then the slot
+    (DESIGN §6 *Inside an evaluation every concurrency gate is already the
+    holder's*)."""
     fd, slot = None, None
     if take:
-        fd, slot, _n = await _acquire_build_slot(st, label=label)
+        fd, slot, n = await _acquire_build_slot(st, label=label, wait=wait)
+        if fd is None and n == 0:
+            yield False
+            return
     try:
         yield slot
     finally:
@@ -50086,8 +50104,9 @@ async def _host_build_slot(st: "State", *, label: str,
 
 
 @contextlib.asynccontextmanager
-async def _build_class_slot(st: "State", *,
-                            label: str) -> AsyncIterator[int | None]:
+async def _build_class_slot(st: "State", *, label: str,
+                            wait: bool = True
+                            ) -> AsyncIterator[int | None | bool]:
     """Hold the run's execution lock shared and then one host build slot
     around a build/test command (DESIGN §6 *A host-wide build semaphore*,
     *Inside an evaluation every concurrency gate is already the holder's*).
@@ -50096,12 +50115,13 @@ async def _build_class_slot(st: "State", *,
     lock comes first: a command waiting for a slot holds no slot, and an
     evaluation, which takes its slot only once it holds the lock exclusive
     and no command of its run holds one, never holds a slot while it waits
-    for its run's shared holders."""
+    for its run's shared holders. With `wait` False the slot is taken only
+    if one is free now: False when none is (`_host_build_slot`)."""
     if _EXEC_EXCLUSIVE.get():
         yield None
         return
     async with _exec_lock().shared(), \
-            _host_build_slot(st, label=label) as slot:
+            _host_build_slot(st, label=label, wait=wait) as slot:
         yield slot
 
 
@@ -50300,8 +50320,12 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             rec["peak"] = peak
         return rec
     except Exception as ex:
+        # Started, or tried to be, and gave no verdict (an argument past
+        # MAX_ARG_STRLEN, a spawn that failed): typed, so no reader takes it
+        # for an axis that was never asked to run (DESIGN §8 *A shard's
+        # command fits one argument*).
         return {"ran": False, "measured": False, "passed": None,
-                "command": cmd,
+                "command": cmd, "unmeasured_reason": "not_started",
                 "summary": f"{type(ex).__name__}: {ex}"}
 
 
@@ -51647,7 +51671,9 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
 
 
 def _read_axis_report(st: "State", tree: str, res: dict,
-                      request: dict | None) -> list[dict] | None:
+                      request: dict | None, *,
+                      durations: dict[str, float] | None = None
+                      ) -> list[dict] | None:
     """Take a measured axis's own report (`_axis_report_request`) into its
     result: `failing_ids` / `failing_id_files`, `failing_messages`, and the
     file durations B* sizes by, and remove the file, which is the command's
@@ -51655,7 +51681,8 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     never writes through a path confined code shaped*). The report's cases,
     or None with `res` untouched: no request, no verdict (a timeout, a
     crash), or no readable report, which the caller then captures the old
-    way."""
+    way. `durations`, when given, receives the report's per-file durations
+    (what a process's own cost is read from, `_record_measure_cost`)."""
     if request is None:
         return None
     own, report, kind = request["own"], request["report"], request["kind"]
@@ -51670,14 +51697,23 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     cases = _runner_report_cases(kind, data or None, str(tree))
     if ids is None or cases is None:
         return None
-    _record_test_durations(st, _runner_report_file_durations(
-        kind, data or None, str(tree)))
+    file_sec = _runner_report_file_durations(kind, data or None, str(tree))
+    _record_test_durations(st, file_sec)
+    if durations is not None:
+        durations.update(file_sec)
+    _set_failing_ids(res, ids, cases)
+    return cases
+
+
+def _set_failing_ids(res: dict, ids: dict[str, str | None],
+                     cases: list[dict]) -> None:
+    """`failing_ids`, `failing_id_files` and `failing_messages` (each
+    message's first 400 characters) on a measured result, from its cases."""
     res["failing_ids"], res["failing_id_files"] = sorted(ids), ids
     if ids:
         res["failing_messages"] = {
             c["id"]: str(c.get("message") or "")[:400]
             for c in cases if c["id"] in ids}
-    return cases
 
 
 def _test_ledger(st: "State") -> dict[str, dict]:
@@ -51871,6 +51907,636 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
             "carried": {"files": 0, "from_trees": {}, "ran": len(files)}}
 
 
+# --- a measurement over named test files runs as shards (DESIGN §8 *A
+# measurement over named test files runs as shards, and two groupings must
+# agree*) ----------------------------------------------------------------
+
+# Linux's per-argument limit (MAX_ARG_STRLEN, 32 pages less the NUL): a
+# shard's command is one `bash -c` argument.
+_MAX_ARG_STRLEN = 131071
+# The newest tests-measurement processes `_record_measure_cost` keeps.
+_MEASURE_COST_SAMPLES = 32
+
+
+def _measurement_cpu_width(caps: dict) -> int:
+    """The CPUs one measurement may use: this process's CPUs over the run's
+    concurrent measurements (`blt_parallel`), never fewer than one."""
+    par = max(1, int(caps.get("blt_parallel")
+                     or DEFAULT_CAPS["blt_parallel"]))
+    return max(1, len(_host_cpu_list()) // par)
+
+
+def _record_measure_cost(st: "State", files: int, wall_sec: float,
+                         reported_sec: float) -> None:
+    """Append one tests-measurement process's `{files, wall_sec,
+    reported_sec}` to `test_measure_cost`, keeping the newest
+    `_MEASURE_COST_SAMPLES`. Separate from B*'s serial `test_run_overhead`:
+    a measurement runs the command as written, which may already be
+    parallel."""
+    data = getattr(st, "data", None)
+    if files <= 0 or wall_sec <= 0 or not isinstance(data, dict):
+        return
+    cur = data.get("test_measure_cost")
+    cur = [x for x in cur if isinstance(x, dict)] \
+        if isinstance(cur, list) else []
+    cur.append({"files": int(files), "wall_sec": round(wall_sec, 3),
+                "reported_sec": round(max(reported_sec, 0.0), 3)})
+    st.data["test_measure_cost"] = cur[-_MEASURE_COST_SAMPLES:]
+    save = getattr(st, "save", None)
+    if callable(save):
+        save()
+
+
+def _runs_files_side_by_side(samples: object) -> bool:
+    """Whether the runner runs its files side by side, from its own reports:
+    a process whose files' reported durations add up to more than its wall
+    time, which one file at a time never gives. Pure."""
+    return any(isinstance(x, dict)
+               and isinstance(x.get("wall_sec"), (int, float))
+               and isinstance(x.get("reported_sec"), (int, float))
+               and float(x["reported_sec"]) > float(x["wall_sec"])
+               for x in (samples if isinstance(samples, list) else []))
+
+
+def _shard_cuts(costs: list[float], k: int) -> tuple[list[int], list[int]]:
+    """Where groupings A and B cut a list of files with these `costs`, as
+    start indices after the first (DESIGN §8 *Two groupings*): A into `k`
+    contiguous groups of about equal cost, each of at least two files
+    (`k <= len(costs) // 2`); B at the middle, by cost, of each of A's
+    groups, strictly inside it, so no cut of B is a cut of A. Pure."""
+    n = len(costs)
+    pre = [0.0]
+    for c in costs:
+        pre.append(pre[-1] + c)
+    total = pre[-1]
+    a: list[int] = []
+    for j in range(1, k):
+        want = total * j / k
+        i = next((x for x in range(1, n) if pre[x] >= want), n - 1)
+        lo = (a[-1] if a else 0) + 2
+        hi = n - 2 * (k - j)
+        a.append(min(max(i, lo), hi))
+    b: list[int] = []
+    for s_, e_ in zip([0, *a], [*a, n]):
+        want = (pre[s_] + pre[e_]) / 2
+        m = next((x for x in range(s_ + 1, e_) if pre[x] >= want), e_ - 1)
+        b.append(min(max(m, s_ + 1), e_ - 1))
+    return a, b
+
+
+def _split_at(files: list[str], cuts: list[int]) -> list[list[str]]:
+    """`files` cut at the start indices `cuts`."""
+    edges = [0, *cuts, len(files)]
+    return [files[x:y] for x, y in zip(edges, edges[1:]) if y > x]
+
+
+def _shard_plan(files: list[str], durations: dict, cost: dict | None,
+                k: int, processes: int
+                ) -> tuple[list[list[str]], list[list[str]], float, float]:
+    """Groupings A (`k` groups, `2 <= k <= len(files) // 2`) and B for
+    `files`, and the estimated wall times `(serial, sharded)` of the single
+    invocation and of both groupings over `processes` processes. A file's
+    cost is its recorded duration (the mean recorded one when it has none,
+    one second when none is), plus the fitted per-file overhead; every
+    process pays the fitted start-up (`_rerun_cost` over
+    `test_measure_cost`), none before anything is measured. Pure."""
+    known = [float(durations[f]) for f in files
+             if isinstance(durations.get(f), (int, float))]
+    mean = sum(known) / len(known) if known else 1.0
+    per_file = float((cost or {}).get("per_file_sec") or 0.0)
+    startup = float((cost or {}).get("startup_sec") or 0.0)
+    costs = [(float(durations[f]) if isinstance(durations.get(f),
+                                                  (int, float)) else mean)
+             + per_file for f in files]
+    a, b = _shard_cuts(costs, k)
+    total = sum(costs)
+    shards = 2 * k + 1
+    serial = startup + total
+    sharded = (2 * total + shards * startup) / max(1, min(processes, shards))
+    return _split_at(files, a), _split_at(files, b), serial, sharded
+
+
+def _shard_verdict(cmd: str, outs: dict[str, list[tuple[dict, list | None]]]
+                   ) -> tuple[dict, list[dict]] | str:
+    """The measurement's result and cases from both groupings' shards
+    (`outs["A"]`, `outs["B"]`: each shard's result and report cases), or why
+    they are no verdict and the single invocation decides (DESIGN §8 *Two
+    groupings, and only an exact agreement is a verdict*): a shard with no
+    verdict or no readable report, a shard whose exit disagrees with its own
+    report, an ID reported twice in one grouping, or any case the two
+    groupings report differently, or one reports and the other does not.
+    Pure."""
+    seen: dict[str, dict[str, str]] = {}
+    for g in ("A", "B"):
+        statuses: dict[str, str] = {}
+        for res, cases in outs[g]:
+            if not _axis_measured(res):
+                return ("a shard gave no verdict ("
+                        + _unmeasured_reason_text(res) + ")")
+            if cases is None:
+                return "a shard left no readable report"
+            failing = any(c.get("status") in ("failed", "load_error")
+                          for c in cases)
+            if failing == bool(res.get("passed")):
+                return "a shard's exit disagrees with its own report"
+            for c in cases:
+                if c["id"] in statuses:
+                    return f"case `{c['id']}` is reported twice"
+                statuses[c["id"]] = str(c.get("status"))
+        seen[g] = statuses
+    a, b = seen["A"], seen["B"]
+    differ = sorted(i for i in set(a) | set(b) if a.get(i) != b.get(i))
+    if differ:
+        return (f"the two groupings disagree on {len(differ)} case(s): "
+                + ", ".join(f"`{i}` {a.get(i, 'absent')} in A, "
+                            f"{b.get(i, 'absent')} in B"
+                            for i in differ[:5]))
+    cases = [c for _res, cs in outs["A"] for c in (cs or [])]
+    ids = {c["id"]: c.get("file") for c in cases
+           if c.get("status") in ("failed", "load_error")}
+    passed = all(bool(res.get("passed")) for res, _cs in outs["A"])
+    red = next((res for res, _cs in outs["A"] if not res.get("passed")),
+               outs["A"][-1][0])
+    res = {"ran": True, "measured": True, "passed": passed, "command": cmd,
+           "summary": str(red.get("summary") or "")}
+    _set_failing_ids(res, ids, cases)
+    return res, cases
+
+
+def _free_build_slots(st: "State") -> int | None:
+    """How many of the host's build slots are free now, holding none of them
+    and creating nothing: each slot file is tried and let go at once, and
+    one never created is free, so this is a count, never a hold. None where
+    the semaphore is unusable (no run, no slot file that opens or is
+    missing) and commands run ungated."""
+    if getattr(st, "run_dir", None) is None:
+        return None
+    peak = (getattr(st, "data", None) or {}).get("blt_peak") or {}
+    n = int(peak.get("slots") or 0) or _build_sem_slots(
+        _WORKER_BUILD_PEAK_BYTES)
+    d = _build_sem_dir(st)
+    if not d.is_dir():
+        # Nothing has taken a slot yet: every one is free.
+        return n
+    opened, free = False, 0
+    for i in range(n):
+        try:
+            fd = os.open(str(d / f"slot-{i}"), os.O_RDONLY)
+        except FileNotFoundError:
+            # Never created, so never held.
+            opened, free = True, free + 1
+            continue
+        except OSError:
+            continue
+        opened = True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free += 1
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return free if opened else None
+
+
+async def _measure_sharded(axis: str, cmd: str, files: list[str], tree: str,
+                           st: "State", caps: dict, *, log_path: Path,
+                           verbosity: str, label_prefix: str,
+                           log_prefix: str, forbidden: list[str | dict]
+                           ) -> tuple[dict, list[dict] | None] | str | None:
+    """Measure `cmd`, the scoped command over `files`, as shards of the same
+    scoped command (DESIGN §8 *A measurement over named test files runs as
+    shards, and two groupings must agree*). `(result, cases)` when the two
+    groupings agree, or `(timed-out result, None)` when a shard hit the
+    measurement's budget; None when it is not cut (a runner whose reports
+    show it runs files side by side, too few files or free slots, no gain
+    estimated); the reason as a string when shards ran and are no verdict,
+    and the caller then runs `cmd` once. Called outside any build slot:
+    each process of it holds its own (`_run_shard_groupings`)."""
+    samples = st.data.get("test_measure_cost")
+    if _runs_files_side_by_side(samples):
+        return None
+    limit = min(_measurement_cpu_width(caps), len(files) // 2)
+    if limit < 2:
+        return None
+    durations = st.data.get("test_file_durations")
+    durations = durations if isinstance(durations, dict) else {}
+    cost = _rerun_cost(samples)
+    free = _free_build_slots(st)
+    capacity = limit if free is None else max(1, min(limit, free))
+    a, b, serial, sharded = _shard_plan(files, durations, cost, limit,
+                                        capacity)
+    if sharded >= serial:
+        return None
+    return await _run_shard_groupings(
+        axis, cmd, len(files), [("A", g) for g in a]
+        + [("B", g) for g in b], tree, st, caps, limit,
+        durations=durations, log_path=log_path, verbosity=verbosity,
+        label_prefix=label_prefix, log_prefix=log_prefix,
+        forbidden=forbidden)
+
+
+async def _run_in_lanes(st: "State", order: list[int],
+                        run_one: Callable[[int], Awaitable[None]], *,
+                        limit: int, label: str, alone_first: bool,
+                        stop: Callable[[], bool]) -> int:
+    """Run the jobs `order` names (popped from its head) on up to `limit`
+    lanes, each one job at a time in one host build slot of its own (DESIGN
+    §6 *one build, one slot*; §8 *Each further process takes its own host
+    build slot, without waiting*): the first lane waits for its slot as any
+    command does, and each further lane, started only once the first holds
+    its slot, takes one only if one is free now (`_build_class_slot(...,
+    wait=False)`); with none free no lane starts until a job ends. Nothing
+    holding a slot ever takes another. `alone_first`: the first job runs
+    alone. `stop()` true: no further job starts. Every lane's slot is
+    released when the lane ends; an exception from a job cancels the rest
+    and propagates. Returns the most lanes that ran at once."""
+    flags = {"active": 0, "peak": 0, "first_done": not alone_first}
+    progressed = asyncio.Event()
+
+    async def _drain() -> None:
+        flags["active"] += 1
+        flags["peak"] = max(flags["peak"], flags["active"])
+        progressed.set()
+        try:
+            while order and not stop():
+                await run_one(order.pop(0))
+                flags["first_done"] = True
+                progressed.set()
+        finally:
+            flags["active"] -= 1
+
+    async def _first_lane() -> None:
+        async with _build_class_slot(st, label=label):
+            await _drain()
+
+    async def _further_lane(got: asyncio.Future) -> None:
+        async with _build_class_slot(st, label=label, wait=False) as slot:
+            got.set_result(slot is not False)
+            if slot is not False:
+                await _drain()
+
+    lanes: set[asyncio.Future] = set()
+    try:
+        # The lock first, as `_build_class_slot` takes it: every lane's slot
+        # is taken inside this one shared hold, and the lanes' commands pass
+        # through it.
+        async with _exec_lock().shared():
+            lanes.add(asyncio.ensure_future(_first_lane()))
+            while lanes:
+                if flags["active"] and flags["first_done"] and not stop():
+                    while order and len(lanes) < limit:
+                        got: asyncio.Future = (
+                            asyncio.get_running_loop().create_future())
+                        lane = asyncio.ensure_future(_further_lane(got))
+                        lanes.add(lane)
+                        await asyncio.wait({got, lane},
+                                           return_when=asyncio.FIRST_COMPLETED)
+                        if not (got.done() and got.result()):
+                            break
+                progressed.clear()
+                tick = asyncio.ensure_future(progressed.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        list(lanes) + [tick],
+                        return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    tick.cancel()
+                for fut in done:
+                    if fut in lanes:
+                        lanes.discard(fut)
+                        fut.result()
+    finally:
+        for fut in lanes:
+            fut.cancel()
+        if lanes:
+            await asyncio.gather(*lanes, return_exceptions=True)
+    return flags["peak"]
+
+
+def _split_to_fit(groups: list[tuple[str, list[str]]],
+                  render: Callable[[list[str]], str | None]
+                  ) -> list[tuple[str, list[str], str]] | str:
+    """Each `(grouping, files)` with its rendered command, a group whose
+    command would not fit one argument halved first (DESIGN §8 *A shard's
+    command fits one argument*); why not, as a string, when a group renders
+    to nothing or one file's command alone does not fit."""
+    jobs: list[tuple[str, list[str], str]] = []
+    todo = list(groups)
+    while todo:
+        g, chunk = todo.pop(0)
+        c = render(chunk)
+        if c is None:
+            return "a shard has no scoped command with a report"
+        if len(c.encode()) >= _MAX_ARG_STRLEN:
+            if len(chunk) < 2:
+                return "one test file's command does not fit one argument"
+            half = len(chunk) // 2
+            todo[:0] = [(g, chunk[:half]), (g, chunk[half:])]
+            continue
+        jobs.append((g, chunk, c))
+    return jobs
+
+
+async def _run_shard_groupings(axis: str, cmd: str, n_files: int,
+                               groups: list[tuple[str, list[str]]], tree: str,
+                               st: "State", caps: dict, limit: int,
+                               *, durations: dict, log_path: Path,
+                               verbosity: str, label_prefix: str,
+                               log_prefix: str, forbidden: list[str | dict]
+                               ) -> tuple[dict, list[dict] | None] | str:
+    """Run every shard of both groupings, longest first, on up to `limit`
+    lanes (`_run_in_lanes`), each confined in `tree` with its own report,
+    under the measurement's one budget; then `_shard_verdict`. A shard
+    whose command would not fit one argument is cut in two first
+    (`_split_to_fit`). With no tests process of this run measured yet, the
+    shortest shard runs alone first; once any shard's report shows the
+    runner running files side by side (`_runs_files_side_by_side`), no
+    further shard starts and the single invocation decides (DESIGN §8
+    *Sized to the CPUs the measurement may use, and to what the runner
+    already uses*)."""
+    probe = not st.data.get("test_measure_cost")
+    budget = float(caps.get("worker_timeout_sec")
+                   or DEFAULT_CAPS["worker_timeout_sec"])
+    reqs: dict[tuple[str, ...], dict] = {}
+
+    def _render(chunk: list[str]) -> str | None:
+        c = _acceptance_cmd(st, chunk, tree)
+        req = (_axis_report_request(
+            st, tree, c, f"{label_prefix}-{axis}-shard{len(reqs)}")
+            if c else None)
+        if req is None:
+            return None
+        reqs[tuple(chunk)] = {"cmd": c, "req": req}
+        return str(req["run_cmd"])
+    split = _split_to_fit(groups, _render)
+    if isinstance(split, str):
+        return split
+    jobs = [(g, chunk, reqs[tuple(chunk)]["cmd"], reqs[tuple(chunk)]["req"])
+            for g, chunk, _c in split]
+    order = sorted(range(len(jobs)), key=lambda i: -sum(
+        float(durations.get(f) or 0.0) for f in jobs[i][1]))
+    if probe:
+        # The shortest shard of two files or more: one file cannot show
+        # files side by side.
+        two = [i for i in order if len(jobs[i][1]) >= 2]
+        if two:
+            order.remove(two[-1])
+            order.insert(0, two[-1])
+    outs: list[tuple[dict, list | None] | None] = [None] * len(jobs)
+    deadline = time.monotonic() + budget
+    grants = _measurement_grants(st, tree)
+    flags = {"timed_out": False, "parallel": False}
+
+    async def _one(i: int) -> None:
+        _g, chunk, c, req = jobs[i]
+        t0 = time.monotonic()
+        res = await _measure_blt(
+            axis, c, tree, grants=grants,
+            timeout=max(1.0, deadline - time.monotonic()),
+            log_path=log_path, verbosity=verbosity,
+            label_prefix=f"{label_prefix}-shard{i}",
+            run_id=getattr(st, "run_id", None), forbidden=forbidden,
+            report=req)
+        wall = time.monotonic() - t0
+        durs: dict[str, float] = {}
+        cases = _read_axis_report(st, tree, res, req, durations=durs)
+        if cases is not None:
+            _record_measure_cost(st, len(chunk), wall, sum(durs.values()))
+        outs[i] = (res, cases)
+        flags["timed_out"] = flags["timed_out"] or _axis_timed_out(res)
+        flags["parallel"] = flags["parallel"] or _runs_files_side_by_side(
+            st.data.get("test_measure_cost"))
+
+    peak = await _run_in_lanes(
+        st, order, _one, limit=limit, label=f"{label_prefix}-{axis}",
+        alone_first=probe,
+        stop=lambda: flags["timed_out"] or flags["parallel"])
+    if flags["timed_out"]:
+        log(f"  {log_prefix}: {axis} timed out — a shard hit the "
+            f"measurement's {int(budget)}s budget")
+        return ({"ran": True, "measured": False, "passed": None,
+                 "command": cmd, "unmeasured_reason": "timed_out",
+                 "timeout_sec": int(budget),
+                 "summary": f"timed out after {int(budget)}s"}, None)
+    if flags["parallel"] and any(o is None for o in outs):
+        return ("the runner runs its files side by side itself (its "
+                "reports' durations add up to more than its wall time)")
+    got = _shard_verdict(cmd, {
+        g: [o for (gg, *_r), o in zip(jobs, outs) if gg == g and o]
+        for g in ("A", "B")})
+    if isinstance(got, str):
+        return got
+    res, cases = got
+    n_a = sum(1 for j in jobs if j[0] == "A")
+    res["sharded"] = {"files": n_files, "shards": [n_a, len(jobs) - n_a],
+                      "processes": peak}
+    log(f"  {log_prefix}: {axis} sharded — {n_files} test file(s) in two "
+        f"groupings of {n_a} and {len(jobs) - n_a} shard(s), up to {peak} at "
+        "once; they agree on every case")
+    return res, cases
+
+
+def _serial_rerun_plan(st: "State", caps: dict, files: list[str], *,
+                       free: int | None | bool = False
+                       ) -> tuple[list[list[str]], list[list[str]], float,
+                                  float] | None:
+    """The two groupings a B* rerun over `files` is cut into, with the
+    serial and the sharded estimate (`_shard_plan` over the serial-rerun
+    cost samples `test_run_overhead` and the slots free now), or None when
+    it is not cut: fewer than two shards' worth of files or CPUs, or no
+    gain estimated (DESIGN §8 *B\\*'s reruns over named test files run as
+    shards too*). `free`: the slots free, when the caller already counted
+    them (`_free_build_slots`); counted here otherwise."""
+    limit = min(_measurement_cpu_width(caps), len(files) // 2)
+    if limit < 2:
+        return None
+    durations = st.data.get("test_file_durations")
+    durations = durations if isinstance(durations, dict) else {}
+    if free is False:
+        free = _free_build_slots(st)
+    capacity = limit if free is None else max(1, min(limit, free))
+    a, b, serial, sharded = _shard_plan(
+        files, durations, _rerun_cost(st.data.get("test_run_overhead")),
+        limit, capacity)
+    if sharded >= serial:
+        return None
+    return a, b, serial, sharded
+
+
+def _serial_rerun_sec(st: "State", caps: dict, files: list[str], *,
+                      shardable: bool, free: int | None) -> float:
+    """What one B* rerun over `files` is estimated to take as it will run:
+    sharded when it can be (`shardable`: its runner has a serial form and
+    it runs outside a sandbox) and `_serial_rerun_plan` cuts it with `free`
+    slots, else serially (DESIGN §9 *Which failures are new*, step 2,
+    *Sized before the reruns start*)."""
+    plan = (_serial_rerun_plan(st, caps, files, free=free)
+            if shardable else None)
+    if plan is not None:
+        return plan[3]
+    durations = st.data.get("test_file_durations")
+    durations = durations if isinstance(durations, dict) else {}
+    startup, per_file = _rerun_cost_or_default(st)
+    return startup + sum(float(durations.get(f) or 0.0) + per_file
+                         for f in files)
+
+
+def _serial_runner(st: "State", cmd: str, tree: str,
+                   files: list[str]) -> str | None:
+    """The runner `cmd`'s scoped form over `files` runs in `tree`, resolved
+    as `_capture_failing_test_ids` resolves it, when it has a serial form
+    (`_SERIAL_RUNNER_FLAGS`); None otherwise. Only such a rerun is cut."""
+    scoped = _acceptance_cmd(st, files, tree) if files else None
+    c, _env = _runner_command(scoped or cmd, tree, _RUNNER_REPORTS, files)
+    runner = _acceptance_runner(c, _RUNNER_REPORTS, files)
+    return runner if runner in _SERIAL_RUNNER_FLAGS else None
+
+
+async def _capture_sharded(tree: str, st: "State", caps: dict, *,
+                           runner: str, files: list[str], label: str,
+                           log_path: Path, timeout: float,
+                           forbidden: list[str | dict]
+                           ) -> dict | str | bool | None:
+    """One B* serial rerun over `files` as serial shards in two groupings
+    (DESIGN §8 *B\\*'s reruns over named test files run as shards too*):
+    `_capture_failing_test_ids`'s result when they agree (`_shard_verdict`),
+    the reason as a string when they are no verdict and the caller reruns
+    once serially in what is left of `timeout`, False when a shard hit
+    `timeout` (the rerun has no verdict), None when it is not cut
+    (`_serial_rerun_plan`). Each shard is `runner`'s serial form over its
+    files with its own report, confined as the serial rerun is."""
+    plan = _serial_rerun_plan(st, caps, files)
+    if plan is None:
+        return None
+    a, b, _serial, _sharded = plan
+    own = _measure_dir(st, tree)
+    reports = own / "reports"
+    specs: dict[tuple[str, ...], tuple] = {}
+    refused: list[str] = []
+
+    def _render(chunk: list[str]) -> str | None:
+        written = _acceptance_cmd(st, chunk, tree)
+        if not written:
+            return None
+        c, path_env = _runner_command(written, tree, _RUNNER_REPORTS, chunk)
+        flagged = _append_runner_flags(c, runner, chunk,
+                                       _SERIAL_RUNNER_FLAGS[runner])
+        report = reports / f"{label}-s{len(specs)}-{uuid.uuid4().hex[:8]}"
+        spec = (_acceptance_report_spec(flagged, report, chunk)
+                if flagged is not None else None)
+        if spec is None:
+            return None
+        run_cmd, env, kind = spec
+        try:
+            if written != c:
+                _blt_shell_argv(written, forbidden)
+            _blt_shell_argv(run_cmd, forbidden, source=c)
+        except ForbiddenByTask as e:
+            refused.append(str(e))
+            return None
+        if path_env:
+            env = {**(env if env is not None else os.environ), **path_env}
+        specs[tuple(chunk)] = (c, env, kind, report, run_cmd)
+        return run_cmd
+    split = _split_to_fit([("A", g) for g in a] + [("B", g) for g in b],
+                          _render)
+    if refused:
+        return f"a shard's command is one the task forbids ({refused[0]})"
+    if isinstance(split, str):
+        return split
+    jobs = [(g, chunk, specs[tuple(chunk)]) for g, chunk, _c in split]
+    durations_all = st.data.get("test_file_durations")
+    durations_all = (durations_all if isinstance(durations_all, dict)
+                     else {})
+    order = sorted(range(len(jobs)), key=lambda i: -sum(
+        float(durations_all.get(f) or 0.0) for f in jobs[i][1]))
+    grants = _measurement_grants(st, tree)
+    deadline = time.monotonic() + float(timeout)
+    outs: list[dict | None] = [None] * len(jobs)
+    flags = {"timed_out": False}
+    _mkdir_private(reports, own)
+
+    async def _one(i: int) -> None:
+        _g, chunk, (c, env, kind, report, run_cmd) = jobs[i]
+        # Gated where it is launched, as every repository command is.
+        argv = _blt_shell_argv(run_cmd, forbidden, source=c)
+        _unlink_beneath(own, report)
+        t0 = time.monotonic()
+        try:
+            rc, _tail = await _run_streaming(
+                argv, grants=grants, cwd=str(tree), env=env,
+                timeout=max(1.0, deadline - time.monotonic()),
+                log_path=log_path, label=f"{label}-ids-shard{i}: {run_cmd}",
+                verbosity="quiet")
+        except subprocess.TimeoutExpired:
+            flags["timed_out"] = True
+            with contextlib.suppress(OSError):
+                _unlink_beneath(own, report)
+            return
+        wall = time.monotonic() - t0
+        data: bytes | None = None
+        with contextlib.suppress(OSError):
+            data = _read_beneath(own, report, limit=READ_LIMIT_LARGE)
+        with contextlib.suppress(OSError):
+            _unlink_beneath(own, report)
+        ids = _runner_report_failing_ids(kind, data or None, str(tree))
+        durs = _runner_report_file_durations(kind, data or None, str(tree))
+        _record_test_durations(st, durs)
+        if ids is not None:
+            _record_rerun_cost(st, len(chunk), wall,
+                               sum(durs.get(f, 0.0) for f in chunk))
+        cases = (_runner_report_cases(kind, data or None, str(tree))
+                 if ids is not None else None)
+        outs[i] = {"res": {"ran": True, "measured": True, "passed": rc == 0},
+                   "cases": cases, "ids": ids, "kind": kind,
+                   "durations": durs, "wall": wall}
+
+    t_all = time.monotonic()
+    try:
+        await _run_in_lanes(st, order, _one, limit=len(a),
+                            label=f"{label}-ids", alone_first=False,
+                            stop=lambda: flags["timed_out"])
+    except Exception as e:
+        # A shard that could not be started: no verdict from the shards;
+        # the serial rerun decides, as with any other disagreement.
+        return (f"a shard could not be started ({type(e).__name__}: "
+                f"{_brief_worker_exc(e)})")
+    if flags["timed_out"]:
+        log(f"  {label}: test IDs not captured — a shard hit the rerun's "
+            f"{int(timeout)}s timeout")
+        return False
+    got = _shard_verdict(label, {
+        g: [(o["res"], o["cases"]) for (gg, *_r), o in zip(jobs, outs)
+            if gg == g and o is not None]
+        for g in ("A", "B")})
+    if isinstance(got, str):
+        return got
+    _res, cases = got
+    shards_a = [o for (gg, *_r), o in zip(jobs, outs)
+                if gg == "A" and o is not None]
+    ids: dict = {}
+    for o in shards_a:
+        ids.update(o["ids"])
+    durations: dict[str, float] = {}
+    for o in outs:
+        durations.update((o or {}).get("durations") or {})
+    messages = {c["id"]: c.get("message", "") for c in cases
+                if c["id"] in ids}
+    n_a = len(shards_a)
+    log(f"  {label}: serial rerun sharded — {len(files)} test file(s) in two "
+        f"groupings of {n_a} and {len(jobs) - n_a} shard(s); they agree on "
+        "every case")
+    return {"ids": sorted(ids), "files": ids, "kind": shards_a[0]["kind"],
+            "messages": messages, "durations": durations,
+            "passed": sorted({c["id"] for c in cases
+                              if c.get("status") == "passed"}),
+            "wall_sec": round(time.monotonic() - t_all, 3),
+            "cases": {c["id"]: c["status"] for c in cases},
+            "sharded": {"files": len(files), "shards": [n_a,
+                                                        len(jobs) - n_a]}}
+
+
 async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         caps: dict, *, log_path: Path, verbosity: str,
                         label_prefix: str = "baseline",
@@ -52059,23 +52725,60 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}")
                    if axis in failing_ids_axes else None)
+        # The test files leerie named itself, which the run can be cut by
+        # (DESIGN §8 *A measurement over named test files runs as shards*):
+        # never the whole command's, which are its runner's to decide.
+        named = (list(selection["files"]) if selection is not None
+                 else list((replacement or {}).get("files") or ())
+                 if replacement is not None else [])
+        shard_out: tuple[dict, list[dict] | None] | str | None = None
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
         # installs would throttle the very worktrees waiting to be measured.
         async with _blt_slot(caps), \
                 _leaves_tree_as_found(tree, axis, log_prefix):
+            if (axis == "tests" and request is not None and named
+                    and deps_ok and not measure_peak
+                    and not _EXEC_EXCLUSIVE.get()):
+                # Outside the measurement's build slot: each of its processes
+                # holds its own (DESIGN §6 *one build, one slot*).
+                shard_out = await _measure_sharded(
+                    axis, run_cmd, named, tree, st, caps,
+                    log_path=log_path, verbosity=verbosity,
+                    label_prefix=label_prefix, log_prefix=log_prefix,
+                    forbidden=forbidden)
+            if isinstance(shard_out, str):
+                log(f"  {log_prefix}: {axis} measured as one invocation "
+                    f"— its shards are no verdict: {shard_out}")
             async with (_build_class_slot(st, label=f"{label_prefix}-{axis}")
                         if axis in _BUILD_CLASS_AXES
+                        and not isinstance(shard_out, tuple)
                         else contextlib.nullcontext()):
-                res = await _measure_blt(
-                    axis, run_cmd, tree, grants=_measurement_grants(st, tree),
-                    timeout=float(caps.get("worker_timeout_sec")
-                                  or DEFAULT_CAPS["worker_timeout_sec"]),
-                    log_path=log_path, verbosity=verbosity,
-                    label_prefix=label_prefix, measure_peak=measure_peak,
-                    run_id=getattr(st, "run_id", None), forbidden=forbidden,
-                    report=request)
-        cases = _read_axis_report(st, tree, res, request)
+                if not isinstance(shard_out, tuple):
+                    t_run = time.monotonic()
+                    res = await _measure_blt(
+                        axis, run_cmd, tree,
+                        grants=_measurement_grants(st, tree),
+                        timeout=float(caps.get("worker_timeout_sec")
+                                      or DEFAULT_CAPS["worker_timeout_sec"]),
+                        log_path=log_path, verbosity=verbosity,
+                        label_prefix=label_prefix, measure_peak=measure_peak,
+                        run_id=getattr(st, "run_id", None),
+                        forbidden=forbidden, report=request)
+                    t_run = time.monotonic() - t_run
+        if isinstance(shard_out, tuple):
+            res, cases = shard_out
+        else:
+            run_sec: dict[str, float] = {}
+            cases = _read_axis_report(st, tree, res, request,
+                                      durations=run_sec)
+            if axis == "tests" and cases is not None:
+                _record_measure_cost(
+                    st, len(named) or len({c.get("file") for c in cases
+                                           if c.get("file")}),
+                    t_run, sum(run_sec.values()))
+            if isinstance(shard_out, str):
+                res["shard_fallback"] = shard_out
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
             # about the tree, on any axis (DESIGN §9 *A failed install is no
@@ -52422,7 +53125,9 @@ _CONFIRM_NO_BUDGET_GATE: dict = {"waited_sec": 0.0, "timed_out": False,
 def _confirm_select(units: list[str], durations: dict[str, float], *,
                     rank: dict[str, int], reps: int, budget: float,
                     overhead: float, first_always: bool = True,
-                    per_file: float = 0.0) -> dict:
+                    per_file: float = 0.0,
+                    rerun_sec: Callable[[list[str]], float] | None = None
+                    ) -> dict:
     """Which of a B* confirm's rerun `units` (test files, CI checks) to
     rerun, sized before the reruns start (DESIGN §9 *Which failures are
     new*, step 2): ranked by `rank` (lower is more informative — a unit
@@ -52433,7 +53138,9 @@ def _confirm_select(units: list[str], durations: dict[str, float], *,
     base/final pair), the first always unless `first_always` is False (it
     may still finish a pair). Each unit also costs `per_file` (its import
     and collection, `_rerun_cost`); an unmeasured unit costs that and
-    `overhead` alone. Pure. `{chosen, sized_out}`."""
+    `overhead` alone. With `rerun_sec`, one rerun of the units taken costs
+    what it says instead (a rerun cut into shards, `_serial_rerun_sec`).
+    Pure when `rerun_sec` is. `{chosen, sized_out}`."""
     order = sorted(units, key=lambda u: (rank.get(u, 0),
                                          durations.get(u, float("inf")), u))
     chosen: list[str] = []
@@ -52441,8 +53148,9 @@ def _confirm_select(units: list[str], durations: dict[str, float], *,
     total = 0.0
     for u in order:
         d = float(durations.get(u) or 0.0) + per_file
-        if ((first_always and not chosen)
-                or (total + d + overhead) * reps <= budget):
+        one = (rerun_sec(chosen + [u]) if rerun_sec is not None
+               else total + d + overhead)
+        if (first_always and not chosen) or one * reps <= budget:
             chosen.append(u)
             total += d
         else:
@@ -52812,7 +53520,8 @@ async def _confirm_sized(
         cand_unit: dict[str, str], durations: dict[str, float], *,
         rank: dict[str, int], caps: dict, overhead: float, label: str,
         confirm: Callable[..., Awaitable[dict]],
-        per_file: float = 0.0) -> dict:
+        per_file: float = 0.0,
+        rerun_sec: Callable[[list[str]], float] | None = None) -> dict:
     """A base-paired B* confirm over candidates grouped in rerun units (test
     files, CI checks), sized to `confirm_budget_sec` (DESIGN §9 *Which
     failures are new*, step 2). The first pass reruns the units
@@ -52830,7 +53539,8 @@ async def _confirm_sized(
     gate, so no later pass waits again; `pairs`: its `max_pairs` /
     `resume`). A unit never rerun is sized out: its candidates are
     `budget_short_unsettled` and listed in `sized_out` (the units in
-    `sized_out_units`)."""
+    `sized_out_units`). `rerun_sec`: one rerun's cost as it will run,
+    passed to `_confirm_select`."""
     budget = float(caps.get("confirm_budget_sec",
                             DEFAULT_CAPS["confirm_budget_sec"]))
 
@@ -52839,7 +53549,8 @@ async def _confirm_sized(
         return [c for c in sorted(cand_unit) if cand_unit[c] in keep]
     sel = _confirm_select(sorted(set(cand_unit.values())), durations,
                           rank=rank, reps=2, budget=budget,
-                          overhead=overhead, per_file=per_file)
+                          overhead=overhead, per_file=per_file,
+                          rerun_sec=rerun_sec)
     # Breadth first only when a unit waits: a first pass that holds every
     # unit spends its whole budget on its own pairs, as before.
     one = {"max_pairs": 1} if sel["sized_out"] else {}
@@ -52853,7 +53564,8 @@ async def _confirm_sized(
         left = budget - used
         sel = _confirm_select(left_units, durations, rank=rank, reps=2,
                               budget=left, overhead=overhead,
-                              first_always=False, per_file=per_file)
+                              first_always=False, per_file=per_file,
+                              rerun_sec=rerun_sec)
         if not sel["chosen"]:
             break
         log(f"  B* {label}: {round(left)}s of the confirm budget left — "
@@ -53136,6 +53848,29 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     # Only the serial form's own wall time is a rerun's serial cost.
     serial_first = len(attempts) == 1
     attempts.append(cmd)
+    forbidden = _forbidden_specs(getattr(st, "data", None))
+    # Run time spent by earlier attempts: charged to the retry's timeout.
+    spent = 0.0
+    if (serial_first and run_files and not sandboxed and not db
+            and suite is None and not _EXEC_EXCLUSIVE.get()):
+        # Cut into serial shards that must agree (DESIGN §8 *B\*'s reruns
+        # over named test files run as shards too*); shards that are no
+        # verdict leave the serial rerun what is left of the timeout.
+        t_sh = time.monotonic()
+        async with _blt_slot(caps), \
+                _leaves_tree_as_found(tree, "test run", label):
+            sharded = await _capture_sharded(
+                tree, st, caps, runner=runner, files=run_files, label=label,
+                log_path=log_path, timeout=float(timeout),
+                forbidden=forbidden)
+        if isinstance(sharded, dict):
+            return sharded
+        if sharded is False:
+            return None
+        if isinstance(sharded, str):
+            spent = time.monotonic() - t_sh
+            log(f"  {label}: rerun run once serially — its shards are no "
+                f"verdict: {sharded}")
     # The report is the command's output: beside its tree, in the tree's own
     # measurement directory (DESIGN §6 *Leerie's runs of the repository's
     # commands are confined too*).
@@ -53143,9 +53878,6 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
               else _measurement_grants(st, tree))
     own = _measure_dir(st, tree)
     reports = own / "reports"
-    forbidden = _forbidden_specs(getattr(st, "data", None))
-    # Run time spent by earlier attempts: charged to the retry's timeout.
-    spent = 0.0
     for i, attempt in enumerate(attempts):
         report = reports / f"{label}-{i}-{uuid.uuid4().hex[:8]}"
         spec = _acceptance_report_spec(attempt, report, run_files)
@@ -53460,13 +54192,24 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                 for c in cands:
                     f = str(id_files[c])
                     rank[f] = min(rank.get(f, 1), 1 if c in weak else 0)
+                # Each rerun costed as it will run: cut into serial shards
+                # where it can be (DESIGN §8 *B\*'s reruns over named test
+                # files run as shards too*).
+                shardable = (not (replace or remove_base or remove_final)
+                             and _serial_runner(
+                                 st, cmd, final_tree,
+                                 sorted({str(id_files[c]) for c in cands}))
+                             is not None)
+                free = _free_build_slots(st)
                 return await _confirm_sized(
                     {c: str(id_files[c]) for c in cands},
                     dict(st.data.get("test_file_durations") or {}),
                     rank=rank, caps=caps,
                     overhead=_rerun_cost_or_default(st)[0],
                     label=confirm_label,
-                    confirm=_pass, per_file=_rerun_cost_or_default(st)[1])
+                    confirm=_pass, per_file=_rerun_cost_or_default(st)[1],
+                    rerun_sec=lambda units: _serial_rerun_sec(
+                        st, caps, units, shardable=shardable, free=free))
             return await _pass(None, list(cands), caps, None)
         finally:
             # A kept base worktree (`reuse`) persists for the run and is
