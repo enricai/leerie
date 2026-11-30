@@ -30,9 +30,35 @@ SCOPED_LIST = [
     "subprocess.run(['pytest','tests/test_a.py'])\"",
     "node -e 'require(\"child_process\").spawnSync(\"pytest\","
     "[\"tests/test_a.py\"])'",
-    "perl -e 'system(\"pytest\", \"tests/test_a.py\")'",
     "python3 -c \"import subprocess,sys; subprocess.run("
     "[sys.executable,'-m','pytest','tests/test_a.py'])\"",
+    # A list bracket makes the command an element: a call's whole argument,
+    # or the list after the command (amendment 2, B9).
+    "python3 -c \"import subprocess; subprocess.run(['pytest','x'])\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.run(('pytest','tests/a.py'))\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.run(['pytest','tests/a.py'], cwd='.')\"",
+    "node -e 'require(\"child_process\").spawnSync(\"pytest\", "
+    "[\"tests/a.py\"])'",
+]
+
+# Amendment 2, B8: whole-suite runs a call's bare arguments or a list of
+# command names carry. Each was allowed on 6866e760, where any literal after
+# the command joined it into one argv; main denies each.
+COMMAND_NOT_ELEMENT = [
+    # A command and a mode or an encoding, not an argv.
+    "python3 -c \"import os; print(os.popen('pytest', 'r').read())\"",
+    "ruby -e 'IO.popen(\"pytest\", \"r\") { |f| puts f.read }'",
+    "node -e 'require(\"child_process\").execSync(\"pytest\", \"utf8\")'",
+    # A list of command names, run one by one: not a call's whole argument.
+    "python3 -c \"import os; [os.system(c) for c in ['pytest', 'ruff']]\"",
+    "node -e '[\"pytest\", \"ruff\"].forEach("
+    "c => require(\"child_process\").execSync(c))'",
+    "python3 -c \"import os; [os.system(c) for c in ('pytest', 'ruff')]\"",
+    "python3 -c \"import os; list(map(os.system, ['pytest','ruff']))\"",
+    "node -e 'Promise.all([\"pytest\",\"ruff\"].map("
+    "c=>require(\"child_process\").execSync(c)))'",
 ]
 
 # B6: a whole-suite run with an options object of quoted keys. With `{` as
@@ -70,6 +96,13 @@ BARE = [
     # An options object is not a list: its quoted key never joins the
     # command before it (amendment 1, B6).
     *OPTIONS_OBJECT,
+    *COMMAND_NOT_ELEMENT,
+    # A call's bare arguments: nothing in their shape tells this argv from
+    # `popen`'s command and mode, so the command is read alone, as on main
+    # (amendment 2, named residue 2).
+    "perl -e 'system(\"pytest\", \"tests/test_a.py\")'",
+    # A list of one literal is still that literal read as a command.
+    "python3 -c \"import subprocess; subprocess.run(['pytest'])\"",
 ]
 
 # B5: the issue's table rows that were already right.
@@ -100,8 +133,8 @@ def test_literal_runs_group_a_list_and_split_at_anything_else(leerie):
     runs = leerie._forbidden_literal_runs(
         'c.spawnSync("python3",["-m","pytest","tests/a.py"],'
         '{stdio:"inherit"}); c.execSync("ls -l")')
-    assert runs == [["python3", "-m", "pytest", "tests/a.py"],
-                    ["inherit"], ["ls -l"]]
+    assert runs == [(["python3", "-m", "pytest", "tests/a.py"], True),
+                    (["inherit"], False), (["ls -l"], False)]
 
 
 def test_an_options_object_ends_the_run(leerie):
@@ -110,10 +143,32 @@ def test_an_options_object_ends_the_run(leerie):
     # still group among themselves, which only adds readings.
     runs = leerie._forbidden_literal_runs(
         'c.execSync("pytest", {"stdio": "inherit", "cwd": "."})')
-    assert runs == [["pytest"], ["stdio"], ["inherit", "cwd"], ["."]]
+    assert runs == [(["pytest"], False), (["stdio"], False),
+                    (["inherit", "cwd"], False), (["."], False)]
     runs = leerie._forbidden_literal_runs(
         'c.spawnSync("pytest", ["tests/a.py"], {"stdio": "inherit"})')
-    assert runs[0] == ["pytest", "tests/a.py"]
+    assert runs[0] == (["pytest", "tests/a.py"], True)
+
+
+@pytest.mark.parametrize("code, expected", [
+    # The list after the command: a `[` between the first two literals.
+    ('spawnSync("pytest", ["tests/a.py"])', (["pytest", "tests/a.py"], True)),
+    # A call's whole argument, a list or a tuple, with more arguments after.
+    ("run(['pytest', 'x'])", (["pytest", "x"], True)),
+    ("run(('pytest', 'x'))", (["pytest", "x"], True)),
+    ("run(['pytest', 'x',], cwd=d)", (["pytest", "x"], True)),
+    # A call's bare arguments: no bracket makes the command an element.
+    ("os.popen('pytest', 'r')", (["pytest", "r"], False)),
+    ('system("pytest", "a")', (["pytest", "a"], False)),
+    # A list that is not a call's whole argument.
+    ("for c in ['pytest', 'ruff']: x(c)", (["pytest", "ruff"], False)),
+    ("map(f, ['pytest', 'ruff'])", (["pytest", "ruff"], False)),
+    ("all(['pytest', 'ruff'].map(f))", (["pytest", "ruff"], False)),
+    ('["pytest", "ruff"].forEach(f)', (["pytest", "ruff"], False)),
+])
+def test_only_a_list_bracket_makes_the_command_an_element(
+        leerie, code, expected):
+    assert leerie._forbidden_literal_runs(code)[0] == expected
 
 
 def test_the_list_is_read_as_its_argv(leerie):
@@ -161,5 +216,13 @@ def test_the_real_hook_allows_the_issue_command_and_denies_a_bare_one(
 
 def test_the_real_hook_denies_a_bare_run_with_an_options_object(leerie):
     out = json.loads(_hook(leerie, OPTIONS_OBJECT[0]))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "pytest tests/" in out["permissionDecisionReason"]
+
+
+def test_the_real_hook_denies_a_command_with_a_mode(leerie):
+    # os.popen's second argument is a mode, not an operand of `pytest`.
+    out = json.loads(_hook(leerie, COMMAND_NOT_ELEMENT[0]))[
+        "hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
     assert "pytest tests/" in out["permissionDecisionReason"]

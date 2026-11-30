@@ -30965,13 +30965,23 @@ _FORBID_INTERP_EVAL: dict[str, frozenset[str]] = {
 # program text, a mechanical string, never prose).
 _FORBID_STR_LIT = re.compile(
     r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
-# What may stand between two string literals of one argument list: blanks,
-# commas and an opening `[` or `(`. A closing bracket, an operator or a name
-# ends the list, and so does `{`: it opens an options object, whose key is
-# not a list element — joined, `execSync("pytest", {"stdio": …})` read as
-# `pytest stdio`, a scoped run (DESIGN §9 *A list of string literals in
-# inline code is one argv*).
+# What may stand between two string literals of one run: blanks, commas and
+# an opening `[` or `(`. A closing bracket, an operator or a name ends the
+# run, and so does `{`: it opens an options object, whose keys and values are
+# not list elements (DESIGN §9 *A list of string literals in inline code is
+# one argv*).
 _FORBID_LIST_SEP = re.compile(r"[\s,\[(]*")
+# A run is a list — its first literal an element, not a command — only when
+# a list bracket says so: one between its first two literals
+# (`_FORBID_LIST_OPEN`), or one opening it as a call's whole argument,
+# directly after the call's `(` (`_FORBID_LIST_ARG_OPEN`, on the text before
+# the run) and closed before the call's `,` or `)` (`_FORBID_LIST_ARG_CLOSE`,
+# after it). A call's bare arguments are no list: `os.popen('pytest', 'r')`
+# passes a command and a mode, and nothing in its shape tells it from
+# `system("pytest", "a")`.
+_FORBID_LIST_OPEN = re.compile(r"[\[(]")
+_FORBID_LIST_ARG_OPEN = re.compile(r"\(\s*[\[(]\s*$")
+_FORBID_LIST_ARG_CLOSE = re.compile(r"[\s,]*[\])]\s*[,)]")
 _FORBID_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The token a pnpm `--filter` value travels as beside a run's environment.
 _FORBID_PNPM_FILTER = "pnpm --filter "
@@ -31206,24 +31216,34 @@ def _forbidden_interp_head(word: str) -> str:
     return "python3" if re.fullmatch(r"python[0-9.]*", head) else head
 
 
-def _forbidden_literal_runs(code: str) -> list[list[str]]:
-    """The string literals of interpreter code, grouped into runs: literals
-    with only `_FORBID_LIST_SEP` text between them are one run, the argument
-    list a process-spawning call takes in any language
-    (`spawnSync("pytest", ["tests/a.py"])` → `["pytest", "tests/a.py"]`).
-    An element of a list is a word, not a command: read alone, `"pytest"`
-    was a runner with no operands — a whole-suite run (DESIGN §9 *A list of
-    string literals in inline code is one argv*)."""
-    runs: list[list[str]] = []
+def _forbidden_literal_runs(code: str) -> list[tuple[list[str], bool]]:
+    """The string literals of interpreter code, grouped into runs, each with
+    whether it is a list. Literals with only `_FORBID_LIST_SEP` text between
+    them are one run (`spawnSync("pytest", ["tests/a.py"])` →
+    `["pytest", "tests/a.py"]`). A run is a list when a `[`/`(` stands
+    between its first two literals, or opens it as a call's whole argument
+    (`subprocess.run(['pytest', 'tests/a.py'])`); then its first literal is
+    an element, a word of the argv. Otherwise it is still a command:
+    `os.popen('pytest', 'r')` and `for c in ['pytest', 'ruff']` run
+    `pytest` alone (DESIGN §9 *A list of string literals in inline code is
+    one argv*)."""
+    runs: list[tuple[list[str], bool, bool, int]] = []
     end = 0
     for m in _FORBID_STR_LIT.finditer(code):
         lit = next(g for g in m.groups() if g is not None)
-        if runs and _FORBID_LIST_SEP.fullmatch(code[end:m.start()]):
-            runs[-1].append(lit)
+        gap = code[end:m.start()]
+        if runs and _FORBID_LIST_SEP.fullmatch(gap):
+            lits, between, opened, _ = runs[-1]
+            between = between or (len(lits) == 1
+                                  and bool(_FORBID_LIST_OPEN.search(gap)))
+            runs[-1] = (lits + [lit], between, opened, m.end())
         else:
-            runs.append([lit])
+            runs.append(([lit], False,
+                         bool(_FORBID_LIST_ARG_OPEN.search(gap)), m.end()))
         end = m.end()
-    return runs
+    return [(lits, between or (opened and bool(
+                _FORBID_LIST_ARG_CLOSE.match(code, stop))))
+            for lits, between, opened, stop in runs]
 
 
 def _forbidden_normalize(argv: list[str], depth: int,
@@ -31329,12 +31349,13 @@ def _forbidden_normalize(argv: list[str], depth: int,
                     fenv = frozenset(env)
                     out = _forbidden_argvs_env(code, depth + 1, keep_xargs,
                                                fenv)
-                    for run in _forbidden_literal_runs(code):
-                        if len(run) == 1:
+                    for run, listed in _forbidden_literal_runs(code):
+                        if len(run) == 1 or not listed:
                             out.extend(_forbidden_argvs_env(
                                 run[0], depth + 1, keep_xargs, fenv))
+                        if len(run) == 1:
                             continue
-                        for lit in run:
+                        for lit in run[0 if listed else 1:]:
                             if any(ch.isspace() for ch in lit):
                                 out.extend(_forbidden_argvs_env(
                                     lit, depth + 1, keep_xargs, fenv))
