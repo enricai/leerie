@@ -2443,6 +2443,21 @@ conformance or the re-drive, none on resume; a settled verdict answers only
 the same finding (by content, across renumbering) set aside for the same
 reason.
 
+`tests/test_shipped_review_findings_are_never_scoped_out.py` pins the same
+section's scope rule on the same real path and `World`: the met-item scope
+applies to the first review's findings (`pr-<k>`, bench F2) only, never to
+the shipped tree's review's own (`prs-<k>`). Paths covered: a verified
+shipped-only finding on an item final detection calls met is shown
+(`pr-1`, `prs-0`) while the first review's finding on that same met item
+stays scoped out in the same round, and the outcome is `unconverged` on it
+(judge 535 P1b); the same finding set aside with no settled verdict is a
+`set_aside_unsettled` defect, with no intent question asked, and the outcome
+is `unconverged`; with `_PR_REVIEW_SHOWN` first-review findings on the met
+item, the scope drops them before the display bound, so the shipped review's
+finding is still shown and counted; the standing-defects note asks for an answer to every
+`defect-<j>` and says an unanswered one leaves once its code changed, which
+is what a silent re-judge of #495's two fixed defects then does (`done`).
+
 ### Delivery verdict is of the tree that ships
 
 `tests/test_delivery_verdict_tree.py` pins DESIGN §6 *Every statement

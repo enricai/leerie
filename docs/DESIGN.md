@@ -22952,29 +22952,32 @@ conformer sets aside is a defect here as it is in the pass. The intent
 verdicts that adjudication rests on were settled by the pass and are reused,
 **never asked again** — the re-decision runs after the last point the run
 stops to ask, so it may open no question: a set-aside the pass settled is
-reused, and one it did not is skipped. Skipping it is not a silent
-false-done. The only findings the re-decision shows are on an item still
-unmet on the shipping tree (below), and an item still unmet there is already
-a veto of `done` in its own right (§8 *Delivery detection*: "N required
-item(s) still unmet", over the very same `_delivery_latest_verdict` set the
-scope below reads). So a new set-aside the re-decision drops names an item
-the run is already `unconverged` for; the cases not covered are a finding
-tied to no required item index — an item-less finding, or the defect-contract
-finding the scope keeps unconditionally — tracked residuals. Executable defects
-are thus re-measured on the shipped tree and the intent ones re-derived from
-it.
+reused, and one it did not is **unresolved** — it cannot be answered here,
+so it is never a `done`. When its finding's item is still unmet on the
+shipping tree, that item is already a veto of `done` in its own right (§8
+*Delivery detection*: "N required item(s) still unmet", over the very same
+`_delivery_latest_verdict` set the scope below reads), and the set-aside adds
+nothing to it. Any other — a finding of the review of the tree that ships on
+an item that verdict calls met, the defect-contract finding, or any finding
+when no item verdict of the shipping tree exists — is an unfixed solution
+defect of its own (`set_aside_unsettled`). Executable defects are thus
+re-measured on the shipped tree and the intent ones re-derived from it.
 
-Which findings are shown is itself a fact about the tree. The re-decision
-shows the conformer only the findings on an item **still unmet on the
-shipped tree** — the latest delivery verdict there, final detection's
-`unmet_final`. A finding the re-drive has since met is not re-raised: were
-it shown, the conformer, unable to confirm a live-site finding is now
-satisfied, would set it aside and the pass's settled "the task requires it"
-would refuse it — a stale veto of exactly the kind this removes. A finding
-tied to no item stays shown, as it is in the pass (a residual gap: an
-unlinked finding the re-drive met could still be re-raised; unmeasured,
-tracked). This scope is a set comparison on item indices against a verdict
-the final detection already recorded — no new measurement, no new judgment.
+Which findings are shown is itself a fact about the tree. Of the first
+review's findings, made on an earlier tree, the re-decision shows the
+conformer only those on an item **still unmet on the shipped tree** — the
+latest delivery verdict there, final detection's `unmet_final`. A finding
+the re-drive has since met is not re-raised: were it shown, the conformer,
+unable to confirm a live-site finding is now satisfied, would set it aside
+and the pass's settled "the task requires it" would refuse it — a stale veto
+of exactly the kind this removes. A finding tied to no item stays shown, as
+it is in the pass (a residual gap: an unlinked finding the re-drive met
+could still be re-raised; unmeasured, tracked). The scope is applied before
+the bound on how many findings one round is shown, so first-review findings
+it drops never take a place from the shipped review's own — which the bound
+would otherwise drop unseen. This scope is a set comparison on item indices
+against a verdict the final detection already recorded — no new measurement,
+no new judgment.
 
 The round runs on the run branch's head, in a throwaway checkout. Every
 actionable defect it reports is of the tree that ships, whatever its `fixed`
@@ -22992,7 +22995,11 @@ conformer as typed rows with ids (`defect-<j>`), never filtered by an item
 the delivery verdict calls met — a defect still in the code on a met item
 is still a defect. Second, the review findings: the first review's, scoped
 as above, and the verified findings of the review of the tree that ships
-that the first review did not make (`prs-<k>`), scoped the same way. To
+that the first review did not make (`prs-<k>`), **never scoped**. The
+scope exists for a finding made on an earlier tree, which the re-drive may
+since have met (bench F2); a finding the review of the tree that ships makes
+is of that very tree, so an item the delivery verdict calls met says nothing
+against it — two readings of one tree that disagree keep the defect. To
 have them, the re-decision makes the shipped tree's review itself before its
 round (`_run_shipping_pr_review`, idempotent), so that review is in before
 the decision, not after it. A finding of either review is judged as the pass
@@ -23014,7 +23021,12 @@ defect, not reporting it. A defect whose code is unchanged and that the
 round leaves unanswered stays: two readings of one tree that disagree keep
 the defect. The gap: a still-present defect in a file that changed elsewhere,
 with no review quote at its location, leaves when the round omits it — as it
-did before on every moved tree.
+did before on every moved tree. The note that shows the round its standing
+defects says exactly this, not more: it asks for an answer to every one, and
+says an unanswered one stays only while the code it was found on is still in
+the tree — a prompt that promised an unanswered defect always stays would
+teach the round that omitting one it is unsure of is safe, when here it is
+how the defect leaves.
 
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and
@@ -23022,7 +23034,8 @@ text, never its id `pr-<k>`, which each review numbers afresh) and by the
 reason the conformer set it aside, which the question names. A settled
 "the task requires it" answers a set-aside as `larger_change`; it does not
 answer one as `incorrect`, a claim about the tree, not about the task. A
-set-aside no settled verdict answers is skipped, exactly as a new one is.
+set-aside no settled verdict answers is unresolved, exactly as a new one is
+(above).
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that

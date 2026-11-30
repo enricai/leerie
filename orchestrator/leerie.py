@@ -68194,36 +68194,50 @@ def _stop_for_intent_questions(st: "State") -> None:
     st.save()
 
 
-# The `kind` of a refused set-aside, as the residual-defect channel carries
-# it (it is never a conformer-reported kind).
+# The `kind` of a refused set-aside, and of one the shipping-tree
+# re-decision cannot settle (`_unsettled_set_aside_defect`), as the
+# residual-defect channel carries them (never conformer-reported kinds).
 SET_ASIDE_REFUSED_KIND = "set_aside_refused"
+SET_ASIDE_UNSETTLED_KIND = "set_aside_unsettled"
 
 
 def _set_aside_findings(st: "State", unmet: list[dict] | None,
                         contract_unmet: dict | None,
-                        extra: list[tuple[str, dict]] | None = None
+                        extra: list[tuple[str, dict]] | None = None,
+                        scope_items: set[int] | None = None
                         ) -> dict[str, dict]:
     """The findings the final conformer is shown, by `finding_id`:
     `pr-<k>` per shown verified review finding (and, for the re-decision on
     the shipped tree, each `extra` `(prs-<k>, finding)`), `unmet-<i>` per
     confirmed-unmet item, `unmet-contract` for the confirmed-unmet defect
     contract. Each `{finding_id, kind, item (index, "contract" or None),
-    where, text}`."""
+    where, text}`. `scope_items` (the re-decision, the items still unmet on
+    the shipped tree) drops a `pr-<k>` on an item index not in it BEFORE the
+    `_PR_REVIEW_SHOWN` cap, so a scoped-out finding takes no slot from an
+    `extra` one; an `extra` finding is never scoped (DESIGN §9)."""
     out: dict[str, dict] = {}
     items = st.data.get("required_items") or []
     rec = st.data.get("pr_review") or {}
-    shown = [(f"pr-{k}", f) for k, f in enumerate(rec.get("findings") or [])
-             if isinstance(f, dict) and f.get("verified")]
-    shown = (shown + [(fid, f) for fid, f in extra or []
-                      if isinstance(f, dict) and f.get("verified")]
-             )[:_PR_REVIEW_SHOWN]
-    for fid, f in shown:
+
+    def item_of(f: dict) -> int | str | None:
         nid = f.get("item_id_norm")
         item: int | str | None = None
         if f.get("item_known") and isinstance(nid, str):
             item = int(nid) if nid.isdigit() else nid
             if isinstance(item, int) and not 0 <= item < len(items):
                 item = None
+        return item
+
+    shown = [(f"pr-{k}", f) for k, f in enumerate(rec.get("findings") or [])
+             if isinstance(f, dict) and f.get("verified")]
+    if scope_items is not None:
+        shown = [(fid, f) for fid, f in shown
+                 if not isinstance(i := item_of(f), int) or i in scope_items]
+    shown = (shown + [(fid, f) for fid, f in extra or []
+                      if isinstance(f, dict) and f.get("verified")]
+             )[:_PR_REVIEW_SHOWN]
+    for fid, f in shown:
+        item = item_of(f)
         out[fid] = {
             "finding_id": fid, "kind": f.get("kind"), "item": item,
             "where": f"{f.get('path')}:{f.get('line_start')}-"
@@ -68276,7 +68290,9 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  findings: dict[str, dict], caps: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None],
-                                 reuse_only: bool = False) -> None:
+                                 reuse_only: bool = False,
+                                 vetoed_items: set[int] | None = None
+                                 ) -> None:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
     `yes` (the task requires it resolved) refuses the set-aside — an unfixed
@@ -68291,14 +68307,15 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     numbers afresh), set aside for the same reason, which the question names
     (`_settled_set_aside_question`); never register or ask a new one, so the
     re-decision opens no question at outcome time — it re-decides the pass's
-    verdict, it does not reach a new one. A new/unsettled set-aside
-    is skipped, never a silent false-done: an item-linked finding is shown
-    only because its item is still unmet on the shipping tree
-    (`_delivery_latest_verdict`), exactly the set `_decide_outcome` already
-    vetoes `done` on (`N required item(s) still unmet`). (A finding tied to no
-    required item index — an item-less finding, or the defect-contract
-    finding, which the scope keeps unconditionally — is not tied to that veto;
-    a tracked residual.) DESIGN §9."""
+    verdict, it does not reach a new one. A set-aside no settled verdict
+    answers is unresolved, never a `done`: when its finding's item is in
+    `vetoed_items` (the items still unmet on the shipping tree,
+    `_delivery_latest_verdict`, which `_decide_outcome` already vetoes `done`
+    on: `N required item(s) still unmet`) it adds nothing to that veto;
+    otherwise — a finding of the review of the tree that ships on a met
+    item, the defect-contract finding, or any finding with no item verdict
+    of that tree — it is an unfixed solution defect
+    (`_unsettled_set_aside_defect`). DESIGN §9."""
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
             continue
@@ -68308,7 +68325,18 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             continue
         if reuse_only:
             qid = _settled_set_aside_question(st, finding, entry)
-            if qid is None or _intent_decision(st, qid) != "yes":
+            if qid is None:
+                item = finding["item"]
+                if isinstance(item, int) and item in (vetoed_items or set()):
+                    continue
+                res["solution_defects"] = [
+                    *(res.get("solution_defects") or []),
+                    _unsettled_set_aside_defect(finding, entry)]
+                log(f"  intent: set-aside of {fid} unresolved — no settled "
+                    "verdict answers it and none is asked after the last "
+                    "stop; it stays open")
+                continue
+            if _intent_decision(st, qid) != "yes":
                 continue
             res["solution_defects"] = [
                 *(res.get("solution_defects") or []),
@@ -68364,6 +68392,21 @@ def _settled_set_aside_question(st: "State", finding: dict,
                 and _set_aside_finding_content(ctx.get("finding")) == want):
             return qid
     return None
+
+
+def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
+    """A set-aside the shipping-tree re-decision cannot settle — no settled
+    verdict answers it and it may ask none — as an unfixed solution defect
+    (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*)."""
+    return {"fixed": False, "kind": SET_ASIDE_UNSETTLED_KIND,
+            "where": str(finding.get("where") or ""),
+            "concrete_case": f"[{finding.get('finding_id')}] "
+                             f"{finding.get('text', '')}",
+            "why_ships_a_defect": "set aside as "
+                                  f"`{entry.get('reason_kind')}` on a "
+                                  "required item, and no settled verdict "
+                                  "says the task does not require it"}
 
 
 def _refused_set_aside_defect(st: "State", qid: str,
@@ -78519,8 +78562,12 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "in solution_defects. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             "`reason_kind` `incorrect`, and as `quote` the exact code, in "
-            "the file its `where` names, that shows it does not hold. One "
-            "you leave unanswered stays a defect.\n"
+            "the file its `where` names, that shows it does not hold. Answer "
+            "every one explicitly. One you leave unanswered stays a defect "
+            "while the code it was found on is still in this tree — the "
+            "review's quoted code at its location, or, when no review quoted "
+            "it, the whole file its `where` names unchanged since it was "
+            "found; once that code has changed, an unanswered one leaves.\n"
             + json.dumps(rows, indent=1))
 
 
@@ -78613,10 +78660,11 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     built with the pass's own inputs (the confirmed-unmet items and verified
     review findings, `_set_aside_findings`), plus the shipped review's new
     findings (`prs-<k>`) and every standing defect as a typed note
-    (`_format_standing_defects_note`) — the findings scoped to the items
-    still unmet on the shipped tree (`_delivery_latest_verdict`, final
-    detection's `unmet_final`), so a finding the re-drive closed is not
-    re-raised, the standing defects never scoped — the same model, effort and
+    (`_format_standing_defects_note`) — the first review's findings scoped
+    to the items still unmet on the shipped tree (`_delivery_latest_verdict`,
+    final detection's `unmet_final`), so a finding the re-drive closed is not
+    re-raised, the shipped review's own findings and the standing defects
+    never scoped — the same model, effort and
     tools, the shipped tree's measured axes, and the pass's set-aside
     adjudication (`_adjudicate_set_asides(reuse_only=True)`) re-run on the
     result — on the run branch's head, in a ref-less clone of its own
@@ -78708,14 +78756,17 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # ships*: re-measure the executable axes, re-derive the intent ones).
         gate = st.data.get("delivery_gate") or {}
         # Of those inputs, which findings are shown is a fact ABOUT THE TREE:
-        # show only findings on an item still unmet on the shipped tree
-        # (final delivery detection's `unmet_final`). A finding the re-drive
+        # of the first review's findings, made on an earlier tree, show only
+        # those on an item still unmet on the shipped tree (final delivery
+        # detection's `unmet_final`). A finding the re-drive
         # closed is not re-raised — else the conformer, unable to verify a
         # live-site finding is fixed, sets it aside and the settled intent
         # verdict refuses it, a stale veto of the very kind this fixes. An
         # item-less finding (`item_known` false) stays shown (status quo;
         # OPEN-ISSUES residual: an unlinked finding on a fixed tree). When no
-        # shipped-tree item verdict exists, no scope is applied. The standing
+        # shipped-tree item verdict exists, no scope is applied. The shipped
+        # review's own findings (`prs-*`) are never scoped: made on the tree
+        # that ships, a met item says nothing against them. The standing
         # defects are never scoped: a defect on a met item is still a defect.
         latest = _delivery_latest_verdict(gate)
         still_unmet: set[int] | None = None
@@ -78731,13 +78782,11 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         contract_unmet = (contract_before
                           if contract_before.get("verdict") == "unmet"
                           else None)
+        # The scope is applied before the display cap, so first-review
+        # findings it drops never take a slot from the shipped review's.
         shown_findings = _set_aside_findings(st, unmet, contract_unmet,
-                                             new_findings)
-        if still_unmet is not None:
-            shown_findings = {
-                fid: f for fid, f in shown_findings.items()
-                if not isinstance(f.get("item"), int)
-                or f["item"] in still_unmet}
+                                             new_findings,
+                                             scope_items=still_unmet)
         keep_pr_ids = {fid for fid in shown_findings
                        if fid.startswith(("pr-", "prs-"))}
         up = _final_conformer_prompt(
@@ -78766,12 +78815,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # from the verdict the pass already settled for that same finding and
         # reason (`_settled_set_aside_question`). It asks nothing new
         # (`reuse_only`), so this re-decision — which runs after the last
-        # intent stop — opens no question at outcome time. A new/unsettled
-        # set-aside is skipped, not silently dropped: its finding is shown
-        # only because its item is still unmet on the shipping tree, which
-        # `_decide_outcome` already vetoes.
+        # intent stop — opens no question at outcome time. A set-aside no
+        # settled verdict answers is unresolved: on an item still unmet on the
+        # shipping tree, which `_decide_outcome` already vetoes, it adds
+        # nothing; any other is an unfixed defect, never a `done`.
         await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts, reuse_only=True)
+                                     efforts, reuse_only=True,
+                                     vetoed_items=still_unmet or set())
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
