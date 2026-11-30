@@ -230,13 +230,14 @@ def test_memoised_confirm_is_identical_and_skips_the_settled_file(
     assert set(v2["candidates"]) == set(v1["candidates"])
     assert v2["resource_affected"] == v1["resource_affected"]
     assert v2["no_verdict"] == v1["no_verdict"]
-    # Faster: the settled file is not rerun on the base side; the real
-    # regression's file still is, so strictly less base-side work.
+    # Faster: the settled file is not rerun on the base side, and the real
+    # regression's base side is served from its kept base reruns (DESIGN §9
+    # *A base rerun's outcome is kept, and a history that agrees is
+    # reused*), so no base-side work at all.
     work_2 = sum(len(c["files"]) for c in base_calls)
-    files_reran_2 = {f for c in base_calls for f in c["files"]}
-    assert work_2 < work_1
-    assert not any("test_a.py" in f for f in files_reran_2)
-    assert any("test_b.py" in f for f in files_reran_2)
+    assert work_1 > 0
+    assert work_2 == 0
+    assert leerie._base_rerun_served(st, key, [regressed], {}) is not None
 
 
 @needs_landlock
