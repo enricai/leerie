@@ -735,6 +735,9 @@ SHM = "/dev/shm"
 PTS = "/dev/pts"
 # The private mounts the shim makes and grants itself.
 PRIVATE = (TMP, SHM, PTS)
+# Names the grants record (`--grants-record`) to the command; leerie's
+# `GRANTS_RECORD_ENV` is the same name.
+GRANTS_RECORD_ENV = "LEERIE_GRANTS_RECORD"
 # A confined process's `/dev` is its own and holds only these (DESIGN §6
 # *No confined process holds or can open the operator's terminal*): the
 # device nodes bound from the container's `/dev`, its own `devpts` and
@@ -889,7 +892,17 @@ def _skeleton(src: str, dst: str) -> None:
     """`dst` made with every directory beneath `src`, no file: a held-out
     run's fresh copy of a write grant under `/tmp` (its `run/` included)."""
     os.makedirs(dst, mode=0o700, exist_ok=True)
-    for top, dirs, _files in os.walk(src):
+
+    def unreadable(e: OSError) -> None:
+        # A directory left out of the copy would be one the command finds
+        # missing: never a listing that could not be made taken as empty.
+        # One removed while this runs has nothing to copy.
+        if e.errno == errno.ENOENT:
+            return
+        raise IsolationError(f"list {e.filename} to copy {src} "
+                             f"({e.strerror})", e.errno or 0)
+
+    for top, dirs, _files in os.walk(src, onerror=unreadable):
         rel = os.path.relpath(top, src)
         for d in dirs:
             os.makedirs(os.path.join(dst, rel, d), mode=0o700, exist_ok=True)
@@ -911,7 +924,14 @@ def pivot_to_owned_root(carry_ro: list[str], carry_rw: list[str], *,
     _must("tmpfs new root", _mount("tmpfs", new, "tmpfs",
                                    MS_NOSUID | MS_NODEV, "mode=0755"))
     try:
-        for name in sorted(os.listdir("/")):
+        names = sorted(os.listdir("/"))
+    except OSError as e:
+        # Never an empty root in its place (DESIGN §6 *A grant scan that
+        # cannot read is never "nothing there"*).
+        raise IsolationError(f"list / to stage the new root ({e.strerror})",
+                             e.errno or 0) from None
+    try:
+        for name in names:
             src, dst = "/" + name, new + "/" + name
             if name in ("tmp", "dev"):
                 os.mkdir(dst)
@@ -2158,7 +2178,7 @@ def _parse(argv: list[str]) -> dict | str:
     usage = ("usage: landlock_exec.py [--isolate [--egress SOCK] "
              "[--forward PORT=SOCK]... [--link-root DIR] | --sandbox --view TREE "
              "[--place SRC REL]... [--replace SRC REL]... [--remove REL]... "
-             "[--report PATH --report-fd N]] "
+             "[--report PATH --report-fd N]] [--grants-record PATH] "
              "[--rw PATH]... [--ro PATH]... -- CMD")
     o: dict = {"rw": [], "ro": [], "isolate": False, "sandbox": False,
                "view": None, "place": [], "replace": [], "remove": [],
@@ -2166,7 +2186,7 @@ def _parse(argv: list[str]) -> dict | str:
                "report_fd": None, "egress": None, "forward": [],
                "worker_root": None, "cli": False, "refusal_fd": None,
                "taken_fd": None, "link_root": None,
-               "overlays": [], "cmd": None}
+               "grants_record": None, "overlays": [], "cmd": None}
     opts = argv
     i = 0
     while i < len(opts):
@@ -2191,7 +2211,7 @@ def _parse(argv: list[str]) -> dict | str:
                      "--report-fd", "--egress", "--forward",
                      "--worker-root", "--refusal-fd", "--taken-fd",
                      "--link-root", "--home", "--base", "--overlay", "--lower",
-                     "--upper") \
+                     "--upper", "--grants-record") \
                 or i + 1 >= len(opts):
             return f"landlock_exec.py: bad option {k!r}"
         v = opts[i + 1]
@@ -2215,6 +2235,10 @@ def _parse(argv: list[str]) -> dict | str:
             if not os.path.isabs(v) or os.path.normpath(v) in ("/", "//"):
                 return f"landlock_exec.py: bad --link-root {v!r}"
             o["link_root"] = os.path.normpath(v)
+        elif k == "--grants-record":
+            if not os.path.isabs(v) or os.path.normpath(v) in ("/", "//"):
+                return f"landlock_exec.py: bad --grants-record {v!r}"
+            o["grants_record"] = os.path.normpath(v)
         elif k == "--base":
             if not o["overlays"] or not o["overlays"][-1]["home"] \
                     or o["overlays"][-1].get("base") is not None \
@@ -2320,6 +2344,13 @@ def main(argv: list[str]) -> int:
             "*No confined process holds or can open the operator's "
             "terminal*)")
     rw, ro, cmd = o["rw"], o["ro"], o["cmd"]
+    if o["grants_record"] is not None:
+        # The record of these grants, which the unconfined spawner wrote
+        # where no grant writes: read, never written, and named to the
+        # command and all it starts (DESIGN §6 *A grant scan that cannot
+        # read is never "nothing there"*). Nothing here reads it.
+        ro = ro + [o["grants_record"]]
+        os.environ[GRANTS_RECORD_ENV] = o["grants_record"]
     wr = o["worker_root"]
     if o["sandbox"]:
         return run_sandbox(cmd, rw, ro, o["view"], o["place"], o["report"],
