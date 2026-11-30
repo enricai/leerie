@@ -22366,8 +22366,8 @@ Three layers follow, each derived from that one list:
   on `Bash` that runs leerie's own matcher in a separate process: it
   splits the command with the same quote-aware scan as the whole-suite
   rules, unwraps wrappers, shells, `eval`, runner proxies and
-  interpreter eval flags (each string literal in the code is read as a
-  command too), normalises package-manager spellings — each manager's OWN global options
+  interpreter eval flags (the code's string literals are read as
+  commands too, a list of them as one argv), normalises package-manager spellings — each manager's OWN global options
   (one table for all of them listed `-w` as taking a value, which is npm's
   `--workspace <name>` but pnpm's flag `--workspace-root`, so `pnpm -w
   test` ran past a forbidden `pnpm test`), checked against the real pnpm,
@@ -22380,6 +22380,31 @@ Three layers follow, each derived from that one list:
   option's value is part of the flag, read from pytest's own option table,
   so `pytest -p no:cacheprovider` is still a whole-suite run, not a run of
   a file named `no:cacheprovider`.
+
+  *A list of string literals in inline code is one argv.* An
+  interpreter's eval code (`node -e`, `python3 -c`, `perl -e`, …: every
+  eval flag, one rule, no table of languages) is not shell, so the matcher
+  reads its string literals. A literal standing alone is a command string
+  (`execSync("pytest tests/a.py")`, `os.system('…')`). But literals that
+  follow one another with only list punctuation between them — whitespace,
+  `,` and an opening bracket — are the argument list every language's
+  process-spawning call takes (`spawnSync("pytest", ["tests/a.py"])`,
+  `subprocess.run(['pytest', 'tests/a.py'])`, `system("pytest", "a")`),
+  and an element of that list is a word, not a command. Read alone, the
+  element `"pytest"` was a runner with no operands, a whole-suite run, and
+  a task's own prescribed scoped check was denied 9 times in one run
+  (#536). So a run of two or more literals is read as argvs: every tail of
+  it, since the list's head may be an expression the matcher cannot read
+  (`[sys.executable, '-m', 'pytest']`) and a tail never drops a trailing
+  operand; plus each element holding a blank as a command string, so a
+  list of command strings (`['pytest tests/', 'ruff .']`) is still read.
+  A bare runner stays denied: `spawnSync("pytest")`, a list of flags or
+  test roots, and `spawnSync("pytest", [], {…})`, where the `]` ends the
+  run. The list read whole also matches a forbidden command of several
+  words that no element alone could: `spawnSync("pnpm", ["run", "test"])`
+  ran past a forbidden `pnpm run test` before. What the rule cannot see is what no reading of inline code can: a
+  list of bare program names the code later runs one by one reads as one
+  argv, as a string assembled at run time reads as nothing.
 
   *pnpm's binary fallback reads no option values.* pnpm reads a global
   option's value only on the way to one of its own commands or a script.

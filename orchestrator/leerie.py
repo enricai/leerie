@@ -30965,6 +30965,11 @@ _FORBID_INTERP_EVAL: dict[str, frozenset[str]] = {
 # program text, a mechanical string, never prose).
 _FORBID_STR_LIT = re.compile(
     r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
+# What may stand between two string literals of one argument list: blanks,
+# commas and an opening bracket. A closing bracket, an operator or a name
+# ends the list (DESIGN §9 *A list of string literals in inline code is one
+# argv*).
+_FORBID_LIST_SEP = re.compile(r"[\s,\[({]*")
 _FORBID_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The token a pnpm `--filter` value travels as beside a run's environment.
 _FORBID_PNPM_FILTER = "pnpm --filter "
@@ -31199,6 +31204,26 @@ def _forbidden_interp_head(word: str) -> str:
     return "python3" if re.fullmatch(r"python[0-9.]*", head) else head
 
 
+def _forbidden_literal_runs(code: str) -> list[list[str]]:
+    """The string literals of interpreter code, grouped into runs: literals
+    with only `_FORBID_LIST_SEP` text between them are one run, the argument
+    list a process-spawning call takes in any language
+    (`spawnSync("pytest", ["tests/a.py"])` → `["pytest", "tests/a.py"]`).
+    An element of a list is a word, not a command: read alone, `"pytest"`
+    was a runner with no operands — a whole-suite run (DESIGN §9 *A list of
+    string literals in inline code is one argv*)."""
+    runs: list[list[str]] = []
+    end = 0
+    for m in _FORBID_STR_LIT.finditer(code):
+        lit = next(g for g in m.groups() if g is not None)
+        if runs and _FORBID_LIST_SEP.fullmatch(code[end:m.start()]):
+            runs[-1].append(lit)
+        else:
+            runs.append([lit])
+        end = m.end()
+    return runs
+
+
 def _forbidden_normalize(argv: list[str], depth: int,
                          keep_xargs: bool = False,
                          env: frozenset[str] = frozenset()
@@ -31302,10 +31327,18 @@ def _forbidden_normalize(argv: list[str], depth: int,
                     fenv = frozenset(env)
                     out = _forbidden_argvs_env(code, depth + 1, keep_xargs,
                                                fenv)
-                    for m in _FORBID_STR_LIT.finditer(code):
-                        lit = next(g for g in m.groups() if g is not None)
-                        out.extend(_forbidden_argvs_env(
-                            lit, depth + 1, keep_xargs, fenv))
+                    for run in _forbidden_literal_runs(code):
+                        if len(run) == 1:
+                            out.extend(_forbidden_argvs_env(
+                                run[0], depth + 1, keep_xargs, fenv))
+                            continue
+                        for lit in run:
+                            if any(ch.isspace() for ch in lit):
+                                out.extend(_forbidden_argvs_env(
+                                    lit, depth + 1, keep_xargs, fenv))
+                        for i in range(len(run)):
+                            out.extend(_forbidden_normalize(
+                                run[i:], depth + 1, keep_xargs, fenv))
                     return out
         break
     if not a:
