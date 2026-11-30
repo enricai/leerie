@@ -356,6 +356,13 @@ DEFAULT_CAPS = {
     # measurement, so one registry blip at the first install does not
     # unmeasure the tree for the rest of the run.
     "deps_install_retries": 2,
+    # The wait before the first retry of a held-out tree build, doubled
+    # before each later one (`_tree_build_with_backoff`; DESIGN §8 *A
+    # validity tree that could not be built is a measurement failure*): with
+    # two retries the attempts span 90 s, longer than the same-minute
+    # host-wide events (disk, pids, memory) a failed build was measured to
+    # come from. Back to back, all three fell inside one such event.
+    "tree_build_backoff_sec": 30,
     # CRITIC-pattern mechanical-feedback re-invocation caps. Each worker
     # type gets code-enforced structural checks (file existence, graph
     # cycles, lockfile consistency, etc.) and the orchestrator re-invokes
@@ -60874,25 +60881,37 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     # A crashed attempt's validity tree goes with its checkout, whether or
     # not this attempt opens one.
     _remove_acceptance_checkout(st, _helper_worktree_path(st, f"{name}-view"))
-    made = await asyncio.to_thread(_acceptance_writer_checkout, st, wt, base,
-                                   writer="acceptance_writer")
-    if made.startswith("failed"):
-        # A tree that could not be built is a measurement failure, not a
-        # verdict: unmeasured, never a discard.
-        out["infrastructure"] = made
-        return out
-    try:
+    refs: list[str] = []
+
+    async def _build() -> str:
+        # The writer's checkout and its install are one tree build, retried
+        # with backoff like the validity tree's (DESIGN §8 *A validity tree
+        # that could not be built is a measurement failure*).
+        nonlocal refs
+        await asyncio.to_thread(_remove_acceptance_checkout, st, wt)
+        _forget_installs(wt)
+        made = await asyncio.to_thread(_acceptance_writer_checkout, st, wt,
+                                       base, writer="acceptance_writer")
+        if made.startswith("failed"):
+            return made
         # The report is usually an untracked file in the user's checkout,
         # absent from a fresh worktree: copy what the task names.
         _copied, refs = _copy_task_references(st, wt, task)
-        if not await _ensure_worktree_deps(
+        if await _ensure_worktree_deps(
                 str(wt), st, caps, log_path=log_path,
                 verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
                 label_prefix=name, log_prefix="acceptance"):
-            # Validated without its dependencies, a defect file "fails" on
-            # the base for the wrong reason and could never pass anywhere.
-            out["infrastructure"] = (
-                "dependency install failed in the writer worktree")
+            return ""
+        # Validated without its dependencies, a defect file "fails" on the
+        # base for the wrong reason and could never pass anywhere.
+        return "dependency install failed in the writer worktree"
+    try:
+        error, _n = await _tree_build_with_backoff(
+            caps, f"acceptance writer checkout {name}", _build)
+        if error:
+            # A tree that could not be built is a measurement failure, not
+            # a verdict: unmeasured, never a discard.
+            out["infrastructure"] = error
             return out
         # The writer is promised a database only when one comes up here,
         # and its session then requires its own (`claude_p(db_required=)`):
@@ -61585,13 +61604,39 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
     n = int(caps.get("acceptance_sets", DEFAULT_CAPS["acceptance_sets"]))
     log(f"phase 2: writing {n} held-out acceptance set(s) against the "
         f"run's own start {base[:12]} (DESIGN §8)")
+    sets, unmeasured, discarded = await _acceptance_write_indices(
+        task, st, caps, models, efforts, base, list(range(1, n + 1)))
+    await _acceptance_scope_judge_sets(task, st, caps, models, efforts, sets)
+    report_base = _acceptance_report_base(st)
+    await _record_report_reproduced(st, caps, sets, base, report_base)
+    # The task's settled bar, re-run here at the own start before any
+    # planning or no-work settle (DESIGN §8 *Done is a fixed bar per task*).
+    bar = await _settled_bar_at_own_start(key, st, caps, sets, base,
+                                          written=n)
+    return {"validity_base": base, "report_base": report_base,
+            "sets": sets, "written": n, "discarded": discarded,
+            **({"unmeasured": unmeasured} if unmeasured else {}),
+            **({"settled_bar_key": key} if key else {}),
+            **({"settled_bar": bar} if bar else {})}
+
+
+async def _acceptance_write_indices(task: str, st: "State", caps: dict,
+                                    models: dict, efforts: dict, base: str,
+                                    indices: list[int]
+                                    ) -> tuple[list[dict], list[dict],
+                                               list[dict]]:
+    """Write and validate the held-out sets `indices` at `base`, each by its
+    own `acceptance_writer` (`_write_acceptance_set`) under `max_parallel`:
+    `(valid sets, unmeasured [{index, error}], discarded [{index,
+    reason}])`. Budget exhaustion propagates (`_gather_or_cancel` cancels
+    the other writers)."""
     sem = asyncio.Semaphore(max(1, int(caps.get("max_parallel", 1))))
 
     async def _one(k: int) -> dict:
         async with sem:
             return await _write_acceptance_set(k, task, st, caps, models,
                                                efforts, base)
-    results = await _gather_or_cancel(*[_one(k) for k in range(1, n + 1)])
+    results = await _gather_or_cancel(*[_one(k) for k in indices])
     for r in results:
         r.pop("declared_defect", None)
     sets = [r for r in results if r.get("valid")]
@@ -61612,19 +61657,86 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
                  if not r.get("valid") and not r.get("infrastructure")]
     for d in discarded:
         log(f"  acceptance set {d['index']} discarded: {d['reason']}")
-    log(f"  acceptance: {len(sets)} of {n} set(s) valid")
-    await _acceptance_scope_judge_sets(task, st, caps, models, efforts, sets)
-    report_base = _acceptance_report_base(st)
-    await _record_report_reproduced(st, caps, sets, base, report_base)
-    # The task's settled bar, re-run here at the own start before any
-    # planning or no-work settle (DESIGN §8 *Done is a fixed bar per task*).
-    bar = await _settled_bar_at_own_start(key, st, caps, sets, base,
-                                          written=n)
-    return {"validity_base": base, "report_base": report_base,
-            "sets": sets, "written": n, "discarded": discarded,
-            **({"unmeasured": unmeasured} if unmeasured else {}),
-            **({"settled_bar_key": key} if key else {}),
-            **({"settled_bar": bar} if bar else {})}
+    log(f"  acceptance: {len(sets)} of {len(indices)} set(s) valid")
+    return sets, unmeasured, discarded
+
+
+def _acceptance_unfinished(acc: object) -> bool:
+    """Whether a saved held-out record is unfinished: it lists sets left
+    unmeasured (DESIGN §8 *An unmeasured held-out set is unfinished work,
+    and resume measures it*). By content, never by the key's presence or a
+    later checkpoint."""
+    return (isinstance(acc, dict) and not acc.get("skipped")
+            and isinstance(acc.get("unmeasured"), list)
+            and any(isinstance(u, dict) for u in acc["unmeasured"]))
+
+
+async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
+                                         models: dict, efforts: dict
+                                         ) -> list[dict]:
+    """Write and validate again, at the run's own start, exactly the sets
+    the saved record left unmeasured (DESIGN §8 *An unmeasured held-out set
+    is unfinished work, and resume measures it*), and save the record:
+    a set that validates joins `sets`, one discarded by its own verdict
+    joins `discarded`, one whose tree still cannot be built stays in
+    `unmeasured` with its new error. Nothing else of the record changes —
+    a set already measured is never re-written or re-validated, and the
+    settled bar taken at the own start stands (one that holds withdraws the
+    new sets' counted failures, as it did the first ones'). With the check
+    switched off, or no scoped test command, nothing is measured and the
+    record is kept exactly as it is: its unmeasured sets still keep the run
+    from `done`. Returns the sets that became valid. Budget exhaustion
+    propagates; any other exception keeps the record as it was."""
+    acc = st.data.get("acceptance")
+    if not _acceptance_unfinished(acc):
+        return []
+    todo = sorted({int(u["index"]) for u in acc["unmeasured"]
+                   if isinstance(u, dict) and str(u.get("index")).isdigit()})
+    base = acc.get("validity_base") or _acceptance_own_start(st)
+    why = ("--skip-acceptance-check" if st.data.get("skip_acceptance_check")
+           else "no scoped test command"
+           if not resolve_test_files_scoped(st.repo_root)
+           else "no validity base" if not base or not todo else "")
+    if why:
+        log(f"  acceptance: {len(acc['unmeasured'])} held-out set(s) left "
+            f"unmeasured are not measured again ({why}); the record stands")
+        return []
+    log(f"phase 2: measuring again the {len(todo)} held-out acceptance "
+        f"set(s) left unmeasured {todo}, at the run's own start "
+        f"{base[:12]} (DESIGN §8)")
+    try:
+        sets, unmeasured, discarded = await _acceptance_write_indices(
+            task, st, caps, models, efforts, base, todo)
+        await _acceptance_scope_judge_sets(task, st, caps, models, efforts,
+                                           sets)
+        await _record_report_reproduced(st, caps, sets, base,
+                                        acc.get("report_base"))
+    except WorkerError:
+        raise
+    except Exception as e:
+        log(f"  acceptance: measuring the unmeasured sets raised "
+            f"{type(e).__name__}: {e} — the record stands")
+        return []
+    if (acc.get("settled_bar") or {}).get("status") == "holds":
+        _settled_bar_withdraw(sets)
+    # New entries only: what the record already holds is not touched.
+    acc["sets"] = sorted([*(acc.get("sets") or []), *sets],
+                         key=lambda s_: int(s_.get("index") or 0))
+    acc["discarded"] = [*(acc.get("discarded") or []), *discarded]
+    if unmeasured:
+        acc["unmeasured"] = unmeasured
+    else:
+        acc.pop("unmeasured", None)
+    gate = acc.get("gate")
+    if sets and isinstance(gate, dict) and isinstance(gate.get("final"), list):
+        # The gate's verdict was taken without these sets: it is not
+        # finished until they are measured too (`_acceptance_final_cover`).
+        gate["final_lacks"] = sorted(
+            {*(gate.get("final_lacks") or []),
+             *(s_.get("index") for s_ in sets)})
+    st.data["acceptance"] = acc
+    st.save()
+    return sets
 
 
 def _acceptance_own_start(st: "State") -> str | None:
@@ -62389,7 +62501,9 @@ def _acceptance_unmeasured_lines(state: dict) -> list[str]:
     unmeasured is never silent*): one per unmeasured `gate.final` result,
     naming its files and why each gave no verdict; one when valid sets have
     no final verdict at all; one when the final verdict is of an earlier
-    commit because re-measuring the shipping one measured nothing. A set
+    commit because re-measuring the shipping one measured nothing; one for
+    the valid sets the final verdict was taken without (`gate.final_lacks`,
+    `_acceptance_final_missing`). A set
     typed broken, or a variant set (bounded, no counted file), is never
     work and is skipped. Pure; malformed shapes give no line."""
     acc = state.get("acceptance") if isinstance(state, dict) else None
@@ -62428,6 +62542,20 @@ def _acceptance_unmeasured_lines(state: dict) -> list[str]:
                 + ", ".join(_pr_code(f) for k in idx for f in files(sets[k]))
                 + " by hand")
         return out
+    # A set that joined the valid sets after the verdict was taken (a
+    # resume measured it, DESIGN §8 *An unmeasured held-out set is
+    # unfinished work*) and that nothing measured since.
+    lacking = [k for k in (s_.get("index") for s_ in
+                           _acceptance_final_missing(acc))
+               if k in sets and counts(sets[k])]
+    if lacking:
+        out.append(
+            "- [ ] held-out set(s) "
+            + ", ".join(_pr_entry(str(k)) for k in lacking)
+            + ": no verdict on the final tree — measured after the "
+            "acceptance gate's verdict was taken, and not since; run "
+            + ", ".join(_pr_code(f) for k in lacking for f in files(sets[k]))
+            + " by hand")
     for r in final:
         if not isinstance(r, dict) or r.get("unmeasured") is not True:
             continue
@@ -63238,28 +63366,23 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         _DEPS_INSTALLED.discard(real)
         _DEPS_FAILED.pop(real, None)
         _DEPS_FAIL_REASON.pop(real, None)
-    attempts = 1 + max(0, int(caps.get(
-        "deps_install_retries", DEFAULT_CAPS["deps_install_retries"])))
+
+    async def _build() -> str:
+        _teardown()
+        add = await _worktree_add_detached_async(st, wt, rev)
+        if add.returncode != 0:
+            return (f"git worktree add exited {add.returncode}: "
+                    f"{(add.stderr or '').strip()}")
+        if await _ensure_worktree_deps(
+                str(wt), st, caps, log_path=log_path,
+                verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                label_prefix=f"acceptance-{label}", log_prefix="acceptance"):
+            return ""
+        return _DEPS_FAIL_REASON.get(os.path.realpath(wt),
+                                     "dependency install failed")
     try:
-        error = ""
-        for attempt in range(1, attempts + 1):
-            _teardown()
-            add = await _worktree_add_detached_async(st, wt, rev)
-            if add.returncode != 0:
-                error = (f"git worktree add exited {add.returncode}: "
-                         f"{(add.stderr or '').strip()}")
-            elif await _ensure_worktree_deps(
-                    str(wt), st, caps, log_path=log_path,
-                    verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
-                    label_prefix=f"acceptance-{label}",
-                    log_prefix="acceptance"):
-                error = ""
-                break
-            else:
-                error = _DEPS_FAIL_REASON.get(
-                    os.path.realpath(wt), "dependency install failed")
-            log(f"  acceptance tree {name}: attempt {attempt} of "
-                f"{attempts} failed — {error}")
+        error, attempts = await _tree_build_with_backoff(
+            caps, f"acceptance tree {name}", _build)
         if error:
             raise AcceptanceTreeError(
                 f"acceptance tree {name} (rev {rev}) not built after "
@@ -63267,6 +63390,36 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         yield wt
     finally:
         _teardown()
+
+
+async def _tree_build_with_backoff(
+        caps: dict, what: str, build: Callable[[], Awaitable[str]]
+        ) -> tuple[str, int]:
+    """Run `build` — one attempt at a held-out tree build, "" on success,
+    else its error — up to `1 + deps_install_retries` times, never back to
+    back: the first retry waits `tree_build_backoff_sec`, each later one
+    twice the last (DESIGN §8 *A validity tree that could not be built is a
+    measurement failure*). A failure is a host event far more often than a
+    property of the tree, and the events measured were up to a minute
+    long. Returns the last error ("" when an attempt built the tree) and
+    the attempts made."""
+    attempts = 1 + max(0, int(caps.get(
+        "deps_install_retries", DEFAULT_CAPS["deps_install_retries"])))
+    wait = max(0.0, float(caps.get(
+        "tree_build_backoff_sec", DEFAULT_CAPS["tree_build_backoff_sec"])))
+    error = ""
+    for attempt in range(1, attempts + 1):
+        error = await build()
+        if not error:
+            return "", attempt
+        if attempt == attempts:
+            log(f"  {what}: attempt {attempt} of {attempts} failed — {error}")
+            break
+        log(f"  {what}: attempt {attempt} of {attempts} failed — {error}; "
+            f"retrying in {wait:g} s")
+        await asyncio.sleep(wait)
+        wait *= 2
+    return error, attempts
 
 
 async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
@@ -64464,16 +64617,45 @@ async def _run_acceptance_gate(leerie_dir: Path, st: "State", caps: dict,
 
 async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
                                       sets: list[dict], sha: str,
-                                      label: str) -> bool:
+                                      label: str, *,
+                                      only: list[dict] | None = None) -> bool:
     """Measure every set on `sha` (staging's HEAD) and make that the gate's
     `final` verdict, keyed `final_sha`, with its residual recomputed — no
     repair round. False, the record left as it was, when no set could be
     measured: the last measured verdict stands (DESIGN §8 *Held-out
-    acceptance tests*)."""
-    res = await _evaluate_acceptance_sets(st, caps, staging, sets, label,
-                                          rev=sha)
+    acceptance tests*). With `only` (sets the `final` verdict of `sha`
+    holds no result for), only those are measured and their results added
+    to that verdict, measured or not: the results it holds stay as they
+    are (DESIGN §8 *An unmeasured held-out set is unfinished work*)."""
+    res = await _evaluate_acceptance_sets(st, caps, staging,
+                                          sets if only is None else only,
+                                          label, rev=sha)
     acc = st.data.get("acceptance") or {}
     g = dict(acc.get("gate") or {})
+    if only is not None:
+        added = {r.get("index") for r in res}
+        g["final"] = sorted(
+            [r for r in g.get("final") or []
+             if isinstance(r, dict) and r.get("index") not in added] + res,
+            key=lambda r: int(r.get("index") or 0))
+        g["final_sha"] = sha
+        left = sorted(set(g.get("final_lacks") or []) - added)
+        if left:
+            g["final_lacks"] = left
+        else:
+            g.pop("final_lacks", None)
+        if _acceptance_any_fails(res):
+            # With no residual, nothing of the verdict failed: the merged
+            # verdict's residual is the new sets' failures over every set.
+            g["residual"] = (
+                _acceptance_residual_add(g["residual"],
+                                         _acceptance_residual_of(res, sets))
+                if isinstance(g.get("residual"), dict) and g["residual"]
+                else _acceptance_residual_of(g["final"], sets))
+        acc["gate"] = g
+        st.data["acceptance"] = acc
+        st.save()
+        return bool(_acceptance_measured(res))
     if not _acceptance_measured(res):
         # `final` now describes another commit than the one that ships: the
         # PR must say so (DESIGN §8 *A held-out set the final tree leaves
@@ -64484,6 +64666,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
         st.save()
         return False
     g.pop("final_unremeasured", None)
+    g.pop("final_lacks", None)
     g["final"] = res
     g["final_sha"] = sha
     keep_rb = (g.get("residual") or {}).get("rollback_failed")
@@ -64500,6 +64683,52 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
     acc["gate"] = g
     st.data["acceptance"] = acc
     st.save()
+    return True
+
+
+def _acceptance_final_missing(acc: dict) -> list[dict]:
+    """The valid sets the gate's `final` verdict was taken without — sets a
+    resume measured after the verdict, named in `gate.final_lacks` when it
+    did (DESIGN §8 *An unmeasured held-out set is unfinished work*), and
+    not measured since. Every valid set when there is no `final` list."""
+    sets = [s_ for s_ in acc.get("sets") or [] if isinstance(s_, dict)]
+    gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+    if not isinstance(gate.get("final"), list):
+        return sets
+    lacks = gate.get("final_lacks")
+    lacks = set(lacks) if isinstance(lacks, list) else set()
+    return [s_ for s_ in sets if s_.get("index") in lacks]
+
+
+async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
+                                  sha: str, label: str) -> bool:
+    """Make the gate's `final` verdict one of `sha` that holds every valid
+    set, with no repair round (DESIGN §8 *A finished verdict is reused only
+    on the commit it was measured on*): nothing to do when it already is;
+    when it is of `sha` but was taken without sets (`gate.final_lacks`),
+    those alone are measured on `sha`
+    and added; otherwise (another commit, or no verdict) every set is
+    measured there. `tree` is any git directory holding `sha`. True when
+    anything was measured."""
+    acc = st.data.get("acceptance") or {}
+    sets = [s_ for s_ in acc.get("sets") or [] if isinstance(s_, dict)]
+    gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+    if not sets:
+        return False
+    missing = _acceptance_final_missing(acc)
+    if (isinstance(gate.get("final"), list) and gate.get("final_sha") == sha):
+        if not missing:
+            return False
+        log(f"phase 5: acceptance gate — the recorded verdict of {sha[:12]} "
+            f"holds no result for set(s) "
+            f"{[s_.get('index') for s_ in missing]}; measuring them there")
+        await _acceptance_remeasure_final(st, caps, tree, sets, sha, label,
+                                          only=missing)
+        return True
+    log("phase 5: acceptance gate — the recorded verdict is of "
+        f"{str(gate.get('final_sha') or '(none)')[:12]}, not {sha[:12]}; "
+        "measuring the sets there")
+    await _acceptance_remeasure_final(st, caps, tree, sets, sha, label)
     return True
 
 
@@ -64615,19 +64844,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
     done = acc.get("gate") or {}
     if done.get("final") is not None:
         # A finished gate's verdict is reused only on the commit it was
-        # measured on (DESIGN §8 *A finished verdict is reused only on the
-        # commit it was measured on*); on another HEAD the sets are measured
-        # again there, without a repair round — the repair budget was spent
-        # on the tree it repaired.
+        # measured on, and only for the sets it holds (DESIGN §8 *A finished
+        # verdict is reused only on the commit it was measured on*); the
+        # rest is measured there, without a repair round — the repair budget
+        # was spent on the tree it repaired.
         head = await _branch_head_sha(str(staging))
-        if head and done.get("final_sha") == head:
-            return
         if head:
-            log("phase 5: acceptance gate — the recorded verdict is of "
-                f"{str(done.get('final_sha') or '(unknown)')[:12]}, not "
-                f"staging's HEAD {head[:12]}; re-measuring the sets there")
-            await _acceptance_remeasure_final(st, caps, str(staging), sets,
-                                              head, "gate-final-resume")
+            await _acceptance_final_cover(st, caps, str(staging), head,
+                                          "gate-final-resume")
         return
     st.data["current_phase"] = "phase 5: acceptance gate"
     st.save()
@@ -65248,6 +65472,25 @@ def _acceptance_round_kept(entry: dict) -> bool:
     """A repair round whose commits stand: none was decided rolled back
     (`rollback_reason`) — its verdict then no longer describes the tree."""
     return not entry.get("rollback_reason")
+
+
+def _acceptance_residual_add(old: object, new: dict) -> dict:
+    """The residual `old` with the failing sets of `new` (an
+    `_acceptance_residual_of` of sets `old` holds nothing of) added: what
+    `old` records is kept as it is, its flags (`unmeasured_final`,
+    `rollback_failed`) included (DESIGN §8 *An unmeasured held-out set is
+    unfinished work*)."""
+    out = dict(old) if isinstance(old, dict) else {}
+    for k in ("failing_sets", "held_back_failing_sets", "total_sets"):
+        out[k] = int(old.get(k) or 0) + int(new.get(k) or 0)
+    for k in ("sets", "intermittent"):
+        merged = [*(old.get(k) or []), *(new.get(k) or [])]
+        if merged:
+            out[k] = merged
+    for k in ("cases_by_set", "files_by_set", "failing_cases_by_set"):
+        out[k] = {**(old.get(k) or {}), **(new.get(k) or {})}
+    out["cases"] = [*(old.get("cases") or []), *(new.get("cases") or [])][:20]
+    return out
 
 
 def _acceptance_residual_of(basis: list[dict], sets: list[dict]) -> dict:
@@ -84369,13 +84612,15 @@ async def _compose_pr_via_llm(st: "State",
             "launcher will use deterministic fallback")
 
 
-def _redecide_after_operator_acceptance(st: "State") -> None:
+def _redecide_finished_run(st: "State", cause: str) -> None:
     """A finished run's outcome, decided again after the operator accepted
     held-out cases (DESIGN §8 *An operator accepts a held-out case the task
-    does not require*, §6 *An open PR follows its run's re-decided
-    outcome*): on the record alone — no phase runs and no worker is called
-    — `_decide_outcome`, the unmet evidence and the PR's end-state section
-    again, then `run.json`. The end state the PR was opened with is kept as
+    does not require*) or a resume measured the held-out sets it had left
+    unmeasured (*An unmeasured held-out set is unfinished work, and resume
+    measures it*), `cause` saying which for the log (§6 *An open PR follows
+    its run's re-decided outcome*): on the record alone — no phase runs and
+    no worker is called — `_decide_outcome`, the unmet evidence and the
+    PR's end-state section again, then `run.json`. The end state the PR was opened with is kept as
     `pr_refresh.end_state_was` when the run is already pushed with a PR, so
     the host can replace that text in the open PR's body; a refresh still
     waiting keeps the text the PR still holds. Only a run that finalized
@@ -84398,10 +84643,40 @@ def _redecide_after_operator_acceptance(st: "State") -> None:
             was = pending["end_state_was"]
         fields["pr_refresh"] = {"end_state_was": was, "outcome": outcome}
     _write_run_json(st.run_dir, **fields)
-    log(f"resume: the operator accepted held-out case(s) since the outcome "
-        f"was decided; outcome {before} -> {outcome}"
+    log(f"resume: {cause} since the outcome was decided; outcome "
+        f"{before} -> {outcome}"
         + ("; the host will update the open PR"
            if "pr_refresh" in fields else ""))
+
+
+async def _remeasure_finished_run(task: str, st: "State", caps: dict,
+                                  models: dict, efforts: dict) -> None:
+    """The resume of a finalized run whose held-out record is unfinished
+    (DESIGN §8 *An unmeasured held-out set is unfinished work, and resume
+    measures it*): the unmeasured sets are written and validated again at
+    the run's own start (`_acceptance_measure_unmeasured`); the gate's final
+    verdict is made, when any set became valid, one of the commit the run
+    ships that holds every valid set (`_acceptance_final_cover`, no repair
+    round); and the outcome is decided again from the record
+    (`_redecide_finished_run`). No phase runs again; the run stays
+    finalized."""
+    phase, finished = st.data.get("current_phase"), st.data.get("finished_at")
+    before = copy.deepcopy(st.data.get("acceptance"))
+    if await _acceptance_measure_unmeasured(task, st, caps, models, efforts):
+        sha = _shipping_commit(st)
+        if sha:
+            await _acceptance_final_cover(st, caps, str(_run_repo(st)), sha,
+                                          "resume-final")
+        else:
+            # The PR says so: a valid set with no final verdict is listed.
+            log("  acceptance: the commit the run ships cannot be read — "
+                "the sets measured again have no verdict on it")
+    st.data["current_phase"], st.data["finished_at"] = phase, finished
+    st.save()
+    if st.data.get("acceptance") != before or _acceptance_operator_pending(
+            st.data):
+        _redecide_finished_run(
+            st, "held-out set(s) the run left unmeasured were measured again")
 
 
 async def _compose_pr_for_a_push_chosen_after_finalize(
@@ -85119,6 +85394,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # exists so there is nothing left to protect, and what this path
             # is about to do is start the work for the first time.
             await _preflight_repo()
+    remeasure_finished = False
     if args.resume:
         if not st.load():
             die(f"nothing to resume — no state.json at {_operator_path(st.path)}")
@@ -85140,10 +85416,21 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # finished_at (for fetch_branch discovery) but leaves current_phase
         # at whatever phase died — those runs ARE resumable and must fall
         # through.
+        # A finalized run whose held-out record is unfinished is measured
+        # and decided again, after the setup below every resume that
+        # measures does, and no phase of it runs again (DESIGN §8 *An
+        # unmeasured held-out set is unfinished work, and resume measures
+        # it*).
+        remeasure_finished = (
+            _run_has_nothing_left(st.data)
+            and not st.data.get("no_work_required")
+            and _acceptance_unfinished(st.data.get("acceptance")))
         if (_run_has_nothing_left(st.data)
-                and not st.data.get("no_work_required")):
+                and not st.data.get("no_work_required")
+                and not remeasure_finished):
             if _acceptance_operator_pending(st.data):
-                _redecide_after_operator_acceptance(st)
+                _redecide_finished_run(
+                    st, "the operator accepted held-out case(s)")
             log(f"run already completed at {st.data['finished_at']} — "
                 "nothing to resume (host launcher will push + open PR)")
             await _compose_pr_for_a_push_chosen_after_finalize(
@@ -85424,6 +85711,22 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # they are installed (idempotent), outside the `waves` and recipe
     # guards, before any phase that measures.
     await _ensure_toolchain_installed(st)
+    # A held-out record is finished by its content: the sets it left
+    # unmeasured are measured on every resume, whatever later checkpoint
+    # exists — before planning, past it, past scheduling — and a gate that
+    # already has a verdict measures the new sets when it is reached (DESIGN
+    # §8 *An unmeasured held-out set is unfinished work, and resume measures
+    # it*). A finalized run is measured and decided again, and no phase of
+    # it runs.
+    if args.resume and remeasure_finished:
+        await _remeasure_finished_run(task, st, caps, models, efforts)
+        await _compose_pr_for_a_push_chosen_after_finalize(
+            st, no_push=getattr(args, "no_push", False),
+            caps=caps, models=models, efforts=efforts,
+            pr_template_override=getattr(args, "pr_template", None))
+        return
+    if args.resume and _acceptance_unfinished(st.data.get("acceptance")):
+        await _acceptance_measure_unmeasured(task, st, caps, models, efforts)
     if "waves" not in st.data:
         # DESIGN §12 *Judgment-worker isolation*. Deliberately here — inside
         # the `waves` guard (a run resumed into execution spawns no judgment

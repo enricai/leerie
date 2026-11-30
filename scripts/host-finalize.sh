@@ -645,8 +645,9 @@ _host_finalize_rebase_repo() {
 # _host_finalize_refresh_pr <run-json> — bring an open PR up to its run's
 # re-decided outcome (DESIGN §6 *An open PR follows its run's re-decided
 # outcome*). Acts only when `pr_refresh` is an object, which `resume` writes
-# (`_redecide_after_operator_acceptance`) after the operator accepted
-# held-out cases of a finished, pushed run: the PR body's end-state section
+# (`_redecide_finished_run`) after the operator accepted held-out cases of a
+# finished, pushed run, or after it measured held-out sets the run had left
+# unmeasured: the PR body's end-state section
 # as the PR was opened (`end_state_was`) is replaced with run.json's
 # `pr_end_state` (appended when the body no longer holds the old text), and
 # a draft is marked ready when the outcome is no longer `unconverged`. The
