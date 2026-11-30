@@ -803,7 +803,14 @@ def test_a_slow_red_gate_is_confirmed_inside_the_budget(leerie, env,
             if e.get("source") == leerie.CONFIRM_BUDGET_GAP_SOURCE]
     assert [g["site"] for g in gaps] == ["CI parity"]
     assert "could not confirm within the budget: build" in gaps[0]["detail"]
-    assert leerie._decide_outcome(env["st"], any_commits=True) == "done"
+    # Unsettled on the tree that ships: not measured there, so the run is
+    # not `done` on it (DESIGN §9 step 4, #532).
+    assert leerie._decide_outcome(env["st"], any_commits=True) \
+        == "unconverged"
+    assert env["st"].data["outcome_reasons"] == [
+        "1 of the repository's own merge check(s) red on the tree that ships "
+        "were not settled against the base within the B* budget: build "
+        "(1 cut short by the budget; B* budget 1s)"]
 
 
 def _fake_ci(leerie, monkeypatch, tmp_path, durations, fails):

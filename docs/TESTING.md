@@ -6595,6 +6595,34 @@ no rerun, `_confirm_select`'s ranking and sizing, both empty-base-list
 callers of the final diff (a scoped command, unknown baseline IDs — review
 round 6 D-H3), a file sized out of the final diff, and the as-written retry
 bounded by what is left (review round 6 C1).
+
+#532 (a failure the budget left unsettled on the tree that ships is never
+`done`, base side or not; DESIGN §9 step 4):
+`tests/test_budget_unsettled_is_never_done.py` drives the real measurement,
+`_confirm_final_test_failures` / `_run_ci_parity_final` →
+`_unmeasured_on_shipping_tree` → `_decide_outcome` on real git and pytest:
+- a real break slower than the budget, with the base IDs known and with a
+  scoped command, ends `unconverged` with its typed reason (main: `done`);
+- with a budget that fits, the same break is `new`; failures the base shares
+  still end `done`;
+- CI parity's final confirm leaving a red check unsettled ends `unconverged`;
+- a CI record of another tree is not the shipping tree's.
+
+`tests/test_base_form_unsettled_is_never_done.py` does the same for a
+base-form case (`existing_behaviour.unsettled`) through the real
+`_check_existing_behaviour`. Mutation: restoring the base-unknown gate fails
+the two crowded-break tests; dropping the CI line fails the CI test; dropping
+the CI line's other-tree guard fails the other-tree test; dropping the
+base-form line fails the base-form test.
+The same file pins the edge: a case a required item's probe contradicts
+(task-required) is the task's change whichever way B\* settles it, so it is
+moved out of `unsettled` into `task_required` by
+`_existing_behaviour_task_required` and the run is `done` — with a 1 s budget
+(cut) and with a 120 s one (control, settled `new`), and on the reused path
+(the verdict arriving after the record), where the "Not verified" line is
+refreshed too. Mutation: no longer moving `unsettled` ids fails the cut and
+reused tests; not refreshing the gap on reuse fails the reused test.
+
 `tests/test_discovery_memo.py` (DESIGN §9 *A tree already discovered is not
 discovered again*) drives the real `_intermittent_discovery` over
 `test_discovery_budget.py`'s `hub` fixture with only the tree identity

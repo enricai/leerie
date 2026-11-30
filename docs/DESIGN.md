@@ -9331,13 +9331,25 @@ the PR's "Needs human verification" listing it as before:
   is not measured. `_refresh_test_id_diff` records why it could not take
   one (`shipping_tests_gap`), and the decider names it. Failing tests that
   the base could not be rerun against (`no_verdict`) leave the diff's
-  answer unknown for them, so they count too. A test command the task
+  answer unknown for them, so they count too, and so do failing tests the
+  B\* budget left unsettled (`budget_short_unsettled`: sized out, or no
+  base/final pair finished), with the base IDs known or not (§9 *Which
+  failures are new*, step 4; #532). A test command the task
   forbids is the task's own constraint, listed by its own gap, and does
   not count.
+- *The merge checks:* a red check CI parity's final confirm left
+  `budget_short_unsettled` on the tree that ships, for the same reason.
+  None of these, nor a base-form case the budget left unsettled (below),
+  is a new check whose verdict vetoes `done` (R1, §6 *The run
+  outcome is decided once*): no verdict is read from it. It is this
+  invariant applied to a measurement the budget did not finish, as
+  `no_verdict` already was and as #518 applied it with no base side.
 - *The held-out sets:* every set the final tree left unmeasured, the same
   sets `_acceptance_unmeasured_lines` lists for the PR.
 - *The existing tests' base forms:* a base-form check of another tree, one
-  that raised, or a file it gave no verdict for.
+  that raised, a file it gave no verdict for, or a case its B\* budget left
+  unsettled, unless the task requires changing what that case pins (§8
+  *What an existing test pins on the base holds on the tree that ships*).
 
 The rule is in the decider, read from what the measurements recorded, so
 any future cause of an unmeasured tree ends the same way, whatever it is.
@@ -18958,7 +18970,20 @@ outcome, every file, against the run's base. There a failing case makes the run
 and the PR's `## Existing tests changed by this run` lists it first under its
 file. A check that could not run (no report, a taken path, another tree than
 the one that ships, a raise) is unmeasured, which `done` does not rest on (§6
-*`done` rests on measurements that ran*).
+*`done` rests on measurements that ran*). So is a case its B\* confirm left
+`budget_short_unsettled` on the tree that ships (§9 *Which failures are new*,
+step 4; #532): never counted as changed, and named, with why and the budget
+in seconds, as not measured there. Unless the task requires changing what the
+case pins (a required item's probe contradicts it, *Delivery re-drive* rule
+4): then it is the task's change whichever way B\* would have settled it, as
+a failing one is. Settled `new`, it would be task-required; settled
+pre-existing, it would be nothing the run changed; neither stops `done`. So
+it leaves `unsettled` the same way a failing one leaves `changed`, into
+`task_required`, on a fresh measurement and on a reused one alike, and the
+outcome, the "Not verified" line and the PR list all read that one record.
+Left unsettled, a case the task asked to change would end the run
+`unconverged` though either B\* answer ends it `done` (#532, its judge's
+reproduction: a 300 s budget gave `done`, 1 s gave `unconverged`).
 
 **Measured: the replay.** Every recorded run (barnacle and `web`) whose run
 branch modified or deleted a test-case file its base had: 41 runs, 157 files.
@@ -19690,8 +19715,9 @@ would be an unbenched constant. And round 6 measured the failing reading
 directly: a file confirmed failing on a timeout alone sends repair
 rounds at a failure with no case to name and ends the run `unconverged`.
 This is the same trade §9 *Which failures are new* (step 4) makes for a
-base-paired candidate too slow for one pair: unsettled, `done`, named for
-a human. What this rule adds is that the human always sees it, with a
+base-paired candidate too slow for one pair: unsettled, never new, named
+for a human, and the tree that ships not measured for it, so never `done`
+on it (#532). What this rule adds is that the human always sees it, with a
 timeout called out as the hang it may be.
 
 **A held case that fails again is a failure, not a flake.** A set's
@@ -23480,9 +23506,32 @@ a verdict differs between callers:
      "Needs human verification" as "could not confirm within the budget:
      <files>" (CI parity: the check ids), an item typed `test_id_diff`
      reads unknown with the same words (§8 *A test outcome is the
-     failing-test-ID diff's to settle*), and it never makes the run
-     `unconverged` — **except with no base side at all** (*A diff with no
-     base side*, below).
+     failing-test-ID diff's to settle*). On the tree that ships it is also
+     **not measured**, whether or not the base side is known
+     (§6 *`done` rests on measurements that ran*). A candidate the budget
+     left unsettled is a test failing on the tree that ships with no
+     evidence either way, and the base list does not settle it: that the
+     recorded base run passed it once is equally true of a flake and of the
+     run's break. So the run is never `done` on it. The reason names how
+     many, why ("never rerun within the budget" for a sized-out one, "cut
+     short by the budget" otherwise, "under resource pressure" added only
+     when the pressure gate fired), and the budget in seconds. A red merge
+     check CI parity's final confirm left unsettled is the same, named by
+     its check id. It is still never new: a load flake the budget cut ends
+     the run `unconverged` with that reason, never with a confirmed
+     regression, and a re-drive group never rolls back on it (below).
+     Measured (#532): three slow failures the base shared and one slow real
+     break through a data file, with the base IDs known and a budget too
+     small for one pair, left the break `budget_short_unsettled` and the
+     run ended `done` with no reason; with a budget that fit, the same
+     break was new. A scoped final command and a CI parity check the budget
+     cut ended `done` the same way. With a base side, reruns that finished
+     and disagreed (`resource_affected`) are a verdict, the flake label,
+     not a gap; only with no base side are they unmeasured too (*A diff
+     with no base side*, below). A case of the existing tests' base-form
+     check the task requires changing is not counted here either way: it
+     is the task's change, settled or not (§8 *What an existing test pins
+     on the base holds on the tree that ships*).
 
    - *A diff with no base side.* When the base tree's own failing IDs are
      unknown — no report on it, a timeout, a failed install, a skipped
@@ -23501,7 +23550,8 @@ a verdict differs between callers:
      real repository and suite, a change that broke a test only through a
      data file it reads, with the base IDs unknown, ended `done`: no final
      failure was a candidate, and no discovery file imported the change. With a base side,
-     an unsettled candidate stays the test outcome's `unknown` as above. In a re-drive group it never rolls the group back
+     a candidate the budget left unsettled is unmeasured as above, and one
+     whose finished reruns disagreed stays `resource_affected`. In a re-drive group an unsettled candidate never rolls the group back
      (the ratchet records the group's execution-shaped items unchecked):
      an unsettled candidate is not a confirmed regression, and rolling a
      group back on one would undo work on the strength of a load flake as
@@ -23603,11 +23653,13 @@ a verdict differs between callers:
    that time grows with load: more flakes surface and each file runs
    slower. Sizing moves it from "every candidate" to "the files that do
    not fit". A real regression in a file too slow for one pair is
-   reported as unsettled, not new: the run ends `done` with the file
-   named under "Needs human verification", rather than `unconverged`.
-   The verdict records `budget_short_unsettled` (and
+   reported as unsettled, not new: the file is named under "Needs human
+   verification", and the tree that ships is not measured for it, so the
+   run ends `unconverged` with the reason above, never `done` (#532; it
+   ended `done` before). The verdict records `budget_short_unsettled` (and
    `budget_short_unsettled_files`, `sized_out`, `sized_out_files`, and
-   `passes` when the confirm ran in more than one), and when a shortfall did
+   `passes` when the confirm ran in more than one, and `budget_sec` when a
+   candidate is left unsettled or the base IDs are unknown), and when a shortfall did
    make a candidate new, the outcome reason says how many rested on fewer
    than every pair. `confirm_budget_sec` is not an operator setting (no
    flag, environment variable or `leerie.toml` key); a budget of 0 or less
