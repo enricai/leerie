@@ -9183,3 +9183,24 @@ runs it and cannot write the directory; and the image makes
 `/opt/leerie-bytecode` root-owned while the entry's rootful guard chowns it.
 `tests/test_ec2_bake.py::test_bytecode_dir_is_made_leerie_owned_beside_the_image_copy`
 pins the EC2 bake making it leerie-owned, beside the `/opt/leerie-image` copy.
+
+## A kill is no verdict wherever the output reports it
+
+`tests/test_resource_kill_anywhere_in_output.py` (#533) runs real bash under
+real confinement through the real `_run_streaming`, whose tail is the last 40
+lines. A command prints the container's kill signature (`bash: fork: retry:
+Resource temporarily unavailable`) and then 200 more lines. It pins: the
+baseline (`_capture_conformance_baseline`, the `measure_peak` path through
+`_run_contained`) and a later `_measure_axes` (the `_run_streaming` path) record
+the axis `measured: False`, `resource_killed`, not in `red_axes`; a held-out
+file (`_run_acceptance_file`) is no verdict (`None`); the parse probe
+(`_acceptance_parse_probe_run`) gives "killed by the container's limits"; and a
+flood of 10,000 kill lines keeps one line in `kill_lines`. Each of the four
+paths' kill-then-tail case has a control with the same 200 lines and no
+kill, which stays a measured red (or `False`, or "failed before reaching the
+parse check"). The baseline also pins a kill within the tail, still
+`resource_killed`, and an output that names a missing file early on, still
+red: the missing runner is still read on the tail. Against origin/main's
+`leerie.py` the five kill cases that a tail loses (the four kill-then-tail
+cases and the flood) fail and the six others pass; with the per-line
+collection disabled the same five fail.

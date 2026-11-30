@@ -19458,8 +19458,10 @@ a change, so the checkout reinstalls, as before. Reuse is never wrong
 there, only rarer.
 
 Judging a fix, the verdict is the exit code: a command the shell could
-not run, one the container's limits killed (a fork-exhaustion message in
-the output's tail), or any set run where a dependency install failed is
+not run, one the container's limits killed (a fork-exhaustion message
+anywhere in its output, not only in its tail: a killed run still prints
+its runner's epilogue, which can push the kill out of any tail), or any
+set run where a dependency install failed is
 no verdict (a failing build step is not: a fix that breaks the build is
 evidence against it — at the cost that a transient build failure reads as
 the fix failing). Every other non-zero exit fails, including a
@@ -23098,6 +23100,19 @@ adjudicated it in prose — measured across a run corpus, 37 worker calls
 reasoned about `os error 11` and decided for themselves it was
 environmental (tests/test_axis_unmeasurable.py). §12 says that decision
 belongs in code.
+
+**A kill is no verdict wherever the output reports it.** A process the
+kernel or the cgroup killed gave no verdict on the code, but the command
+around it keeps printing: a build prints its own epilogue, a suite the rest
+of its run. So the kill's message is read on every line the command
+printed, never on a tail of it — a tail is what a long run pushed the kill
+out of, and the command was then recorded measured RED (#533). The two
+causes are not read alike. Only the kill's signature, a fixed string the
+system prints, is read over the whole output. A missing runner is still
+read on the tail: it fails before anything else runs, so its message ends
+a short output, and its phrase ("No such file or directory") is also
+ordinary text in a genuine failure, so reading the whole output for it
+would turn real failures into no verdict.
 
 A RED base is surfaced loudly (`log()` warning plus `run.json.health.base_suite`)
 rather than silently absorbed, since it usually means leerie could not make
