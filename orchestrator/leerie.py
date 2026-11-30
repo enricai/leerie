@@ -26282,6 +26282,10 @@ def _require_heldout_sandbox(run_dir: Path) -> None:
             "alone*).")
     _require_egress_relay()
     os.environ[ISOLATE_ENV] = "1"
+    # From now on every confined spawn's grants are recorded for it
+    # (`_publish_grants_record`); the probes above ran without one.
+    global _GRANTS_RECORD_RUN
+    _GRANTS_RECORD_RUN = Path(run_dir)
 
 
 def _sandbox_probe_failures(got: dict, placed_on_disk: bool) -> list[str]:
@@ -26868,20 +26872,175 @@ def _checkpoint_path(leerie_dir: str | Path, sid: str) -> Path:
     return _notes_dir(leerie_dir, sid) / "checkpoint.md"
 
 
+# DESIGN §6 *A grant scan that cannot read is never "nothing there"*: the
+# grants a confined spawn runs with, recorded by the unconfined process that
+# spawns it, in `<run-dir>/grants/<sha256>.json`, which no grant names for
+# writing; the shim grants the one record read and names it to the command
+# in `GRANTS_RECORD_ENV`.
+GRANTS_RECORD_ENV = "LEERIE_GRANTS_RECORD"
+GRANTS_RECORD_DIRNAME = "grants"
+# The run directory the records go in: set by the entry once it has turned
+# isolation on (`_require_heldout_sandbox`), so neither a test nor any process
+# leerie confined (a fresh module, and its writes refused) ever writes one.
+_GRANTS_RECORD_RUN: Path | None = None
+# A record is a few kilobytes; one larger is no record leerie wrote.
+_GRANTS_RECORD_LIMIT = 4 * 1024 * 1024
+
+
+class GrantScanError(OSError):
+    """A listing a grant is derived from could not be made, and no record a
+    process of this domain could not have forged stands in for it. It names
+    the path and the reason; a grant is never derived from an empty listing
+    in its place (DESIGN §6 *A grant scan that cannot read is never "nothing
+    there"*)."""
+
+
+def _read_grants_record(path: Path) -> tuple[list[str], list[str]]:
+    """`(rw, ro)` of the grants record at `path`, once it is shown to be one
+    no process of the reader's domain could have written: it cannot be
+    opened for writing (`EACCES`, `EROFS`), and not only because of a mode
+    such a process could have set; its name is the SHA-256 of its bytes;
+    and it lies in the grants directory of the run it names. Raises
+    `GrantScanError` naming `path` and the reason otherwise."""
+    def refuse(code: int, why: str) -> NoReturn:
+        raise GrantScanError(code, f"the grants record {path} {why}",
+                             str(path))
+
+    if not path.is_absolute():
+        refuse(errno.EINVAL, "is not an absolute path")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+                     | os.O_NONBLOCK)
+    except OSError as e:
+        refuse(e.errno or errno.EIO, f"cannot be read ({e.strerror})")
+    try:
+        st_ = os.fstat(fd)
+        if not stat.S_ISREG(st_.st_mode):
+            refuse(errno.EINVAL, "is not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, 65536):
+            size += len(chunk)
+            if size > _GRANTS_RECORD_LIMIT:
+                refuse(errno.EFBIG, "is larger than any record leerie writes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    try:
+        wfd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+                      | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EROFS):
+            refuse(e.errno or errno.EIO,
+                   f"cannot be checked for writing ({e.strerror})")
+        if (e.errno == errno.EACCES and st_.st_uid == os.geteuid()
+                and not st_.st_mode & stat.S_IWUSR):
+            refuse(errno.EPERM, "is kept from this process only by its own "
+                   "mode, which a process of its domain could have set")
+    else:
+        os.close(wfd)
+        refuse(errno.EPERM, "is writable by this process, so a process of "
+               "its domain could have written it")
+    digest = hashlib.sha256(data).hexdigest()
+    if path.name != f"{digest}.json":
+        refuse(errno.EINVAL, f"does not hold what its name says (its bytes' "
+               f"sha256 is {digest})")
+    try:
+        rec = json.loads(data)
+    except ValueError:
+        refuse(errno.EINVAL, "is not JSON")
+    if (not isinstance(rec, dict) or set(rec) != {"run", "rw", "ro"}
+            or not isinstance(rec["run"], str)
+            or not all(isinstance(v, list)
+                       and all(isinstance(p, str) for p in v)
+                       for v in (rec["rw"], rec["ro"]))):
+        refuse(errno.EINVAL, "is not a grants record")
+    if (path.parent.name != GRANTS_RECORD_DIRNAME
+            or path.parent.parent.name != rec["run"]):
+        refuse(errno.EINVAL, f"is not in the grants directory of the run it "
+               f"names ({rec['run']})")
+    return rec["rw"], rec["ro"]
+
+
+def _recorded_entries(cur: Path, err: OSError) -> list[tuple[str, bool]]:
+    """`(name, is a link)` of each entry of `cur`, a directory this process
+    may not list (`err`), that its grants reach: the first name beneath
+    `cur` of every grant in the record `GRANTS_RECORD_ENV` names (beneath
+    one, or on the way to one). What a grant derived from it names is then
+    what this process can reach, which Landlock bounds whatever a nested
+    grant names (DESIGN §6 *A grant scan that cannot read is never "nothing
+    there"*). Raises `GrantScanError` naming `cur` and the reason when no
+    record is named or it is not one (`_read_grants_record`)."""
+    value = os.environ.get(GRANTS_RECORD_ENV, "")
+    if not value:
+        raise GrantScanError(
+            err.errno, f"cannot list {cur} for a grant ({err.strerror}), and "
+            f"no grants record ({GRANTS_RECORD_ENV}) says what this process "
+            "may reach", str(cur))
+    try:
+        rw, ro = _read_grants_record(Path(value))
+    except GrantScanError as e:
+        raise GrantScanError(
+            e.errno, f"cannot list {cur} for a grant ({err.strerror}): "
+            f"{e.strerror}", str(cur)) from None
+    names = set()
+    for p in (*rw, *ro):
+        q = Path(p)
+        if q != cur and q.is_relative_to(cur):
+            names.add(q.relative_to(cur).parts[0])
+    return sorted((n, os.path.islink(cur / n)) for n in names)
+
+
+def _publish_grants_record(rw: list[str], ro: list[str]) -> str | None:
+    """The path of the record of `(rw, ro)`, the grants a confined spawn
+    runs with, written when missing to `<run-dir>/grants/` (no grant names
+    it for writing) before the spawn; None where the entry has not turned
+    isolation on (`_GRANTS_RECORD_RUN`, `_isolated()`): a test, a host
+    harness, a process leerie confined (DESIGN §6 *A grant scan that cannot
+    read is never "nothing there"*)."""
+    run_dir = _GRANTS_RECORD_RUN
+    if run_dir is None or not _isolated():
+        return None
+    data = json.dumps({"run": run_dir.name, "rw": list(rw), "ro": list(ro)},
+                      sort_keys=True, separators=(",", ":")).encode()
+    path = (run_dir / GRANTS_RECORD_DIRNAME
+            / f"{hashlib.sha256(data).hexdigest()}.json")
+    try:
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            return str(path)
+    except FileNotFoundError:
+        pass
+    _write_beneath(run_dir, path, data, mode=0o644)
+    return str(path)
+
+
 def _beside(top: Path, root: Path) -> list[str]:
     """Every path a grant must name so that everything beneath `top` but
     outside `root` (which is beneath `top`) is granted and nothing beneath
     `root` is: at each directory from `top` down to `root`'s parent, every
     entry but the one on the way to `root`. Landlock grants beneath a path,
-    so `top` itself cannot be granted."""
+    so `top` itself cannot be granted. A directory this process may not
+    list (a confined one's `/`) is listed from its grants record
+    (`_recorded_entries`); one that cannot be listed otherwise raises
+    `GrantScanError` naming it, never an empty listing; one that does not
+    exist has no entries."""
     out: list[str] = []
     cur = top
     for part in root.parts[len(top.parts):]:
         try:
             with os.scandir(cur) as it:
                 entries = sorted((e.name, e.is_symlink()) for e in it)
-        except OSError:
+        except FileNotFoundError:
+            # Nothing is there to grant: a directory that does not exist
+            # hides no entry, and neither does any beneath it.
             entries = []
+        except PermissionError as e:
+            entries = _recorded_entries(cur, e)
+        except OSError as e:
+            raise GrantScanError(
+                e.errno, f"cannot list {cur} for a grant ({e.strerror})",
+                str(cur)) from None
         for e, link in entries:
             if e == part:
                 continue
@@ -27360,6 +27519,16 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
         if grants.link:
             argv += ["--link-root", grants.link]
         argv += _overlay_argv(grants)
+    # The record of the grants as the shim applies them: with its own `/tmp`
+    # and `/dev/shm`, since a record is published only where it builds a
+    # world (and, in a sandbox, its view). The shim is loaded only then: a
+    # spawn that publishes nothing never imports it.
+    if _GRANTS_RECORD_RUN is not None and _isolated():
+        rw = list(grants.rw) + ([sandbox.view] if sandbox is not None else [])
+        record = _publish_grants_record(rw + list(_landlock().PRIVATE),
+                                        list(grants.ro))
+        if record is not None:
+            argv += ["--grants-record", record]
     for p in grants.rw:
         argv += ["--rw", p]
     for p in grants.ro:

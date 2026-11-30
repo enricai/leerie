@@ -2753,7 +2753,8 @@ process a `/tmp` and a `/dev/shm` of its own and makes every other mount
 read-only to it (§6 *Every confined process has its own `/tmp`,
 `/dev/shm` and IPC*).
 `/` itself cannot be granted without granting everything beneath it, so a
-worker cannot list `/`. Lane B measured no overhead on a warm install and
+worker cannot list `/` (a grant it derives lists `/` from its grants
+record: §6 *A grant scan that cannot read is never "nothing there"*). Lane B measured no overhead on a warm install and
 about 83 ms per spawn.
 
 **Fail closed, on every runtime.** The shim needs Landlock ABI 3 or later
@@ -3257,6 +3258,56 @@ mount but the grants read-only to every confined process (§6 *Every
 confined process has its own `/tmp`, `/dev/shm` and IPC*), which closes
 the metadata writes. Names read by path walk outside a grant stay
 readable; they are names, not contents.
+
+### A grant scan that cannot read is never "nothing there"
+
+*Designed 2026-11-29 (#509).* Grants are derived from listings: the read
+grant outside the state root is every entry of `/`, and of each directory
+down to the state root's parent, but the one on the way (`_beside`). A
+confined process cannot list `/` (above), and a repository whose own tests
+derive grants or nest the shim (leerie itself) does exactly that inside a
+measurement or a worker's Bash. The scan failed there, the failure was taken
+as an empty directory, the nested read grant came back empty — no `/usr`, no
+`/bin` — and every nested `exec` failed with `EACCES` (exit 127): a failure
+the change under test never caused, which a conformer was then sent at.
+
+**Rule.** A listing a grant is derived from is made, or the derivation
+raises naming the path and why (`GrantScanError`; in the shim,
+`IsolationError`: the root pivot's listing of `/`, the sandbox's copy of a
+write grant). An unreadable directory is never an empty one. A directory
+that does not exist is: it hides nothing, so nothing is lost.
+
+**A confined process reads its own grants instead.** What a process may
+reach beneath a directory it cannot list is exactly what its grants name
+there, so that is the listing a nested derivation uses: the first name
+beneath the directory of each grant that lies beneath it or on the way to
+one. Landlock bounds a nested domain by its outer one whatever a nested
+grant names, so a listing made this way can misname, never widen; and it
+never names `/` (no listing yields its own top).
+
+- **The record is written once, by the unconfined spawner, before the
+  spawn.** Once the entry has turned isolation on, `_confined_argv` writes
+  the grants the shim will apply (with its own `/tmp` and `/dev/shm`) as
+  canonical JSON to `<run-dir>/grants/<sha256>.json` when no such file
+  exists. No grant names that directory for writing, so no confined
+  process writes it, the startup probes need no writable directory, and a
+  measured tree is never written. The shim grants the one file read and
+  names it in `LEERIE_GRANTS_RECORD`; a nested shim, which is passed no
+  record, publishes nothing and the variable reaches its command unchanged.
+  It is a path, not a descriptor, so it survives every exec, every closed
+  descriptor and every reused number (Node `child_process`, Python
+  `subprocess`, xdist workers), which the earlier descriptor carriers did
+  not.
+- **No process can stand in a record of its own.** The reader accepts a
+  record only when it cannot open it for writing (`EACCES`, `EROFS`), and
+  not merely because of a mode its own user could have set; when its name
+  is the SHA-256 of its bytes; and when it lies in the grants directory of
+  the run it names. A record a confined process wrote is in a place it can
+  write, so it is refused; another run's is in a run directory no grant
+  reads. The record is read only when a listing fails, so an unconfined
+  orchestrator never reads one, and its grants are what they were.
+- **Its use depends only on its presence**, never on `LEERIE_ISOLATED` or
+  any variable a repository's test harness may clear.
 
 ### The orchestrator's root is leerie's; a repository's root is only a confined process's
 

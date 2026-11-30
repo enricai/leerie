@@ -1207,15 +1207,21 @@ def _no_real_heldout_sandbox(request, monkeypatch):
     # The real gate sets the variable in `os.environ` itself, which
     # monkeypatch would not undo: cleared before and after every test.
     os.environ.pop("LEERIE_ISOLATED", None)
+    # Every loaded copy of the orchestrator: the session fixture's, and one a
+    # test imports itself (`import leerie` off sys.path, or its own spec), so
+    # a test driving `preflight()` through any of them is covered.
+    mods = [request.getfixturevalue("leerie")] + [
+        m for m in list(sys.modules.values())
+        if getattr(m, "__file__", None)
+        and os.path.realpath(m.__file__) == os.path.realpath(LEERIE_PY)]
+    for mod in {id(m): m for m in mods}.values():
+        # The real gate also names the run whose grants records it writes
+        # (`_GRANTS_RECORD_RUN`, a module global set with `global`): put back
+        # after every test, as the variable is, so one test's run is never
+        # where a later test's spawn publishes.
+        if hasattr(mod, "_GRANTS_RECORD_RUN"):
+            monkeypatch.setattr(mod, "_GRANTS_RECORD_RUN", None)
     if not request.node.get_closest_marker("real_heldout_sandbox"):
-        # Every loaded copy of the orchestrator: the session fixture's, and
-        # one a test imports itself (`import leerie` off sys.path, or its own
-        # spec), so a test driving `preflight()` through any of them is
-        # covered.
-        mods = [request.getfixturevalue("leerie")] + [
-            m for m in list(sys.modules.values())
-            if getattr(m, "__file__", None)
-            and os.path.realpath(m.__file__) == os.path.realpath(LEERIE_PY)]
         for mod in {id(m): m for m in mods}.values():
             if hasattr(mod, "_require_heldout_sandbox"):
                 monkeypatch.setattr(mod, "_require_heldout_sandbox",

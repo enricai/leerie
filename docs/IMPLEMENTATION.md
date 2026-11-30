@@ -4938,11 +4938,54 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   the only paths of `/dev` a grant names; no pseudo-terminal (`/dev/ptmx`,
   `/dev/pts`), which the shim grants with an isolated process's own
   `devpts` (`PRIVATE`). `_measurement_grants` ends the same way (`_apart`).
+- **Listings a grant is derived from** (DESIGN §6 *A grant scan that cannot
+  read is never "nothing there"*). `_beside` lists each directory with
+  `os.scandir`: `FileNotFoundError` is no entries; `PermissionError` is
+  `_recorded_entries(cur, err)`; any other `OSError` raises
+  `GrantScanError(errno, "cannot list <cur> for a grant (<strerror>)",
+  "<cur>")`. `class GrantScanError(OSError)`.
+  - `GRANTS_RECORD_ENV = "LEERIE_GRANTS_RECORD"` (the shim's
+    `GRANTS_RECORD_ENV` is the same name); `GRANTS_RECORD_DIRNAME =
+    "grants"`; `_GRANTS_RECORD_RUN: Path | None`, set to `run_dir` by
+    `_require_heldout_sandbox` right after it sets `ISOLATE_ENV`.
+  - `_publish_grants_record(rw: list[str], ro: list[str]) -> str | None` —
+    None unless `_GRANTS_RECORD_RUN` is set and `_isolated()`. Else the
+    bytes `json.dumps({"run": <run_dir.name>, "rw": rw, "ro": ro},
+    sort_keys=True, separators=(",", ":"))` (UTF-8), at
+    `<run_dir>/grants/<sha256 hex of the bytes>.json`: returned as is when
+    a regular file is there (`lstat`), else written first
+    (`_write_beneath(run_dir, path, data, mode=0o644)`).
+  - `_confined_argv`, only when `_GRANTS_RECORD_RUN` is set and
+    `_isolated()` (so a spawn that publishes nothing never loads the shim
+    module), calls it with `grants.rw` plus, with `sandbox`, `sandbox.view`,
+    plus the shim's `PRIVATE` (`/tmp`, `/dev/shm`, `/dev/pts`); and
+    `grants.ro`. A path returned is passed as `--grants-record <path>`,
+    before the `--rw`s. `tests/conftest.py`'s `_no_real_heldout_sandbox`
+    puts `_GRANTS_RECORD_RUN` back to None around every test, as it clears
+    `ISOLATE_ENV`.
+  - `_read_grants_record(path: Path) -> tuple[list[str], list[str]]` —
+    `(rw, ro)`, or `GrantScanError` naming `path` and why: not absolute;
+    cannot be opened `O_RDONLY|O_NOFOLLOW` (the errno); not a regular file;
+    over `_GRANTS_RECORD_LIMIT` (4 MiB); opened `O_WRONLY|O_NOFOLLOW`
+    successfully (`EPERM`: a process of the reader's domain could have
+    written it); that open failing with anything but `EACCES` or `EROFS`;
+    `EACCES` on a file the reader's euid owns whose mode lacks `S_IWUSR`
+    (`EPERM`: a mode it could have set itself); a name other than
+    `<sha256 of its bytes>.json`; not a JSON object with exactly `run`
+    (str), `rw` and `ro` (lists of str); or a parent not named `grants`
+    whose own parent is not named the record's `run`.
+  - `_recorded_entries(cur: Path, err: OSError) -> list[tuple[str, bool]]`
+    — with `GRANTS_RECORD_ENV` unset or empty, `GrantScanError(err.errno,
+    …)` naming `cur`, `err` and the variable; else the record read with
+    `_read_grants_record` (its `GrantScanError` re-raised naming `cur`),
+    and, sorted, `(name, os.path.islink(cur / name))` for each distinct
+    first component beneath `cur` of a path of `rw` or `ro` that lies
+    beneath `cur` and is not `cur`. No other variable is read.
 - `_confined_argv(grants, cmd, *, sandbox=None, report_fd=None, cli=False,
   worker_root=True)` — `[sys.executable, "-I", "-S", LANDLOCK_SCRIPT,
-  <--isolate | --sandbox …>, --rw…, --ro…, "--", *cmd]` (§ *Isolation and
-  the held-out sandbox (I3)* below); with `--isolate`, `--link-root
-  <grants.link>` when `grants.link` is set.
+  <--isolate | --sandbox …>, [--grants-record PATH], --rw…, --ro…, "--",
+  *cmd]` (§ *Isolation and the held-out sandbox (I3)* below); with
+  `--isolate`, `--link-root <grants.link>` when `grants.link` is set.
 - `WORKER_ROOT = Path("/opt/leerie-worker-root")`; `_worker_root() -> str |
   None` — its path when it is a directory (`lstat`, not a link), else
   None (DESIGN §6 *The orchestrator's root is leerie's; a repository's
@@ -5623,7 +5666,9 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   `loopback_up()`, for both.
 - `pivot_to_owned_root(carry_ro, carry_rw, *, sandbox) -> list[str]` —
   `/` made `rprivate`; a tmpfs (mode 0755, `nosuid,nodev`) mounted on
-  `/tmp` as the new root, holding, for each entry of the old root, a
+  `/tmp` as the new root; the old root listed (`os.listdir("/")`; when it
+  cannot be, `IsolationError("list / to stage the new root (<strerror>)",
+  errno)`, never an empty root), the new root holding, for each entry, a
   directory with the entry `rbind`-mounted (a directory), an empty file
   with it bound (a file), the same symlink (a symlink), or an empty
   directory (`tmp` and `dev`: the container's `/dev` is never bound into
@@ -5632,7 +5677,9 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   bound from `/.oldroot<path>` onto the same path in the new `/tmp` —
   except, in a sandbox, a write grant, which becomes an empty copy of its
   subdirectories (`_skeleton`: a held-out run gets a fresh private temp
-  directory, `run/` included); then `/.oldroot` detached
+  directory, `run/` included; a directory beneath it that cannot be listed
+  raises `IsolationError("list <dir> to copy <src> (<strerror>)", errno)`,
+  one gone meanwhile (`ENOENT`) is skipped); then `/.oldroot` detached
   (`umount2(MNT_DETACH)`) and removed, and `chdir` back. Returns the
   carried write grants' mount points.
 - `private_mounts(old_dev: str) -> None` — tmpfs on `/tmp` (`mode=1777`,
@@ -5892,7 +5939,12 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   SOCK` (absolute) and `--forward PORT=SOCK` (1–65535, absolute) need
   `--isolate`, `--worker-root DIR` (absolute, not `/`; normalized) needs
   `--isolate` or `--sandbox`, `--cli` needs `--isolate` and
-  `--worker-root`.
+  `--worker-root`, `--grants-record PATH` (absolute, not `/`; normalized)
+  with any mode. `main` appends a `--grants-record` path to `ro` and sets
+  `os.environ[GRANTS_RECORD_ENV]` to it before anything else is built;
+  without one it neither sets nor clears the variable, and it never reads
+  the record (DESIGN §6 *A grant scan that cannot read is never "nothing
+  there"*).
 - **The relay** (`--isolate` with `--egress` or `--forward`): after
   `isolate` and `join_session_keyring`, one `relay_listener(port) ->
   socket` per target on the namespace's `127.0.0.1:<port>`
@@ -5941,7 +5993,8 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   `worker_root` True and `_worker_root()` a path, `--worker-root <path>`
   (after the sandbox options, or after the isolation ones when isolated;
   plus `--cli` when `cli`); `_overlay_argv(grants)` (sandboxed or isolated);
-  then `--rw`/`--ro` from `grants` and `-- cmd`.
+  `--grants-record <path>` when `_publish_grants_record` returns one; then
+  `--rw`/`--ro` from `grants` and `-- cmd`.
   `_invoke` passes `cli=True` (it starts a worker's CLI), and so does
   `scripts/worker-guard.py`'s `guard_confine`; `_require_heldout_sandbox`'s
   probe passes `worker_root=False` (it checks the shim's own machinery, in

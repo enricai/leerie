@@ -7364,6 +7364,18 @@ sample's probe never counts for the next.
   pnpm 10.28.2 install with `EACCES … symlink …
   pnpm-store/v10/projects/<hash>` (container proof, DESIGN §6 *corepack
   never floats*).
+- `tests/test_grant_scan_never_empty.py` (16 tests, DESIGN §6 *A grant scan
+  that cannot read is never "nothing there"*; #509): real children the real
+  shim confines (plain Landlock, so a host that cannot build `--isolate`
+  runs them). Without a record a confined `_reads_outside` raises
+  `GrantScanError` naming `/`; with the record `_publish_grants_record`
+  wrote it derives exactly the unconfined derivation less the state root,
+  through a `close_fds` subprocess, a Node `child_process` and two xdist
+  workers, and a grant it derives runs `bash` nested (#509's exit 127). A
+  record the process could write, one kept only by its own mode, another
+  run's and one whose bytes are not its name are refused; an unconfined
+  derivation never reads one. With `_beside`'s `except OSError: entries = []`
+  restored, 10 of the 16 fail.
 - `tests/test_worker_confinement.py` (23 test functions, 27 cases, DESIGN
   §6 *A worker writes only where it is granted (I5)*): a real child confined by
   `scripts/landlock_exec.py` with the grants `_worker_grants` derives, on
