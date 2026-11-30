@@ -9065,6 +9065,22 @@ session starts; and the two helpers (`_redrive_charge_handed`,
 `_redrive_refund_handed`) refund once per draw and never un-hand a key
 handed before the charge. All six fail on the pre-fix code, where the kill
 loop runs five sessions, one per resume (#544).
+`tests/test_round_charge_refund.py` drives every round-charged repair loop
+for real (DESIGN §13 *A round a crash interrupted hands its charge back,
+once*) — the wave-end blocked and coverage re-drives, the completeness
+re-drive (alone and nested in a blocked round), the delivery re-drive, the integration repair round and the held-out rewrite —
+each interrupted by a real SIGKILL in a forked child and resumed from a
+fresh `State` loaded from disk: one kill hands the round back and reruns it,
+a kill every time runs each count at most twice and ends, and a kill after
+the verdict keeps the charge; a guard derives the round counters from the
+code's own cap checks and fails on a draw that records no charge (#505).
+Its delivery group undone in process
+(`test_a_delivery_group_undone_in_process_hands_back_its_round_and_keys`)
+pins that the real `_resolve_in_flight_redrive` hands back both of the
+group's charges, its round (`in_flight.charge`) and its evidence keys
+(`in_flight.handed`, #544), each once: dropping either call fails it
+(`redrive_rounds` reads `{'s1': 2}`, or `evidence_handed` keeps `0:judge`),
+and it fails on the code before #505, which has no `_charge_round`.
 
 ## Every confined process has its own home
 
