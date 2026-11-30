@@ -44623,6 +44623,21 @@ def _delivery_latest_verdict(delivery: object
     return None
 
 
+def _latest_contract_verdict(gate: object) -> dict:
+    """The latest verdict on the defect contract `delivery_gate` holds: the
+    recheck's (`contract_after`, its only writer) when it reached one, else
+    the pre-pass's (`contract_before`), else {}. No judge reads the contract
+    after the recheck, so a pre-pass verdict never outranks it (DESIGN §9
+    *The final conformance's verdict is of the tree that ships*)."""
+    if not isinstance(gate, dict):
+        return {}
+    after = gate.get("contract_after")
+    if isinstance(after, dict) and after.get("verdict"):
+        return after
+    before = gate.get("contract_before")
+    return before if isinstance(before, dict) else {}
+
+
 def _required_items_read_on_shipping_tree(st: "State") -> bool:
     """Whether final delivery detection read the required items on the tree
     that ships: its verdict is the latest, of that tree, its judge did not
@@ -56460,7 +56475,6 @@ def _prior_delivery_residual(st: "State") -> dict | None:
         unmet_after = ((gate.get("unmet_final") if "unmet_final" in gate
                         else gate.get("unmet_after")) or [])
         contract_after = gate.get("contract_after") or {}
-        contract_before = gate.get("contract_before") or {}
         residual: dict = {}
         acc_residual = _acceptance_residual_unbroken(
             acc_residual, (data.get("acceptance") or {}).get("sets") or [])
@@ -56526,8 +56540,7 @@ def _prior_delivery_residual(st: "State") -> dict | None:
         if contract_after.get("verdict") == "unmet":
             residual["contract_unmet"] = {
                 "evidence": (contract_after.get("evidence") or "")[:400]}
-        c = (contract_after if contract_after.get("verdict")
-             else contract_before)
+        c = _latest_contract_verdict(gate)
         if c.get("verdict") == "conflict":
             residual["contract_conflict"] = {
                 "conflicting_contracts": [
@@ -67423,7 +67436,9 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
     commits: when the run branch's tree is not the tree of the commit
     `pr_review` read, the same review (`_pr_review_record`) of the run
     branch's head. Persists `pr_review_shipped` and returns it; read by
-    nothing but `_record_pr_review_shown` — no fixer, gate or decision.
+    `_record_pr_review_shown` and by the final conformance's re-decision on
+    that tree (`_redecide_final_defects`, which calls this first, through
+    `_shipped_review_new_findings`) — never by a fixer or a gate.
 
     None, with nothing run, when there was no first review, the run
     branch cannot be read, or the first review read the tree that ships.
@@ -67585,20 +67600,55 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     return record
 
 
+def _review_finding_content(f: dict) -> tuple[str, ...]:
+    """A review finding's identity by content: kind, location, quote and
+    explanation. Each review numbers its findings afresh, so `pr-<k>` names
+    different findings in two reviews (DESIGN §9 *The final conformance's
+    verdict is of the tree that ships*)."""
+    return tuple(str(f.get(k) or "") for k in (
+        "kind", "path", "line_start", "line_end", "quote", "explanation"))
+
+
+def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
+    """The verified findings of the review of the tree that ships
+    (`pr_review_shipped`, when it did not crash and is of that tree) that the
+    first review (`pr_review`) did not make, by content, as
+    `(prs-<k>, finding)`. Read only by the final conformance's re-decision
+    on that tree (`_redecide_final_defects`); the pass's own rounds never see
+    them (DESIGN §9)."""
+    rec = st.data.get("pr_review_shipped")
+    tree = _shipping_tree(st)
+    if (not isinstance(rec, dict) or "error" in rec or not tree
+            or not _of_shipping(_commit_tree(st, rec.get("head")), tree)):
+        return []
+    first = {_review_finding_content(f)
+             for f in (st.data.get("pr_review") or {}).get("findings") or []
+             if isinstance(f, dict) and f.get("verified")}
+    return [(f"prs-{k}", f) for k, f in enumerate(rec.get("findings") or [])
+            if isinstance(f, dict) and f.get("verified")
+            and _review_finding_content(f) not in first]
+
+
 def _format_pr_review_section(st: "State",
-                              keep_pr_ids: set[str] | None = None) -> str | None:
+                              keep_pr_ids: set[str] | None = None,
+                              extra: list[tuple[str, dict]] | None = None
+                              ) -> str | None:
     """The final conformer's ADVISORY WHOLE-PR REVIEW section: the verified
     findings only, or None. `keep_pr_ids` (the re-decision on the shipped
-    tree) restricts to those finding ids — `pr-<k>` keyed as
+    tree) restricts to those finding ids — `pr-<k>`/`prs-<k>` keyed as
     `_set_aside_findings` keys them, so the two stay in step — dropping
     findings on an item the re-drive has since met; None shows every verified
-    finding (the pass's own rounds)."""
+    finding (the pass's own rounds). `extra` (the re-decision only,
+    `_shipped_review_new_findings`) is shown after `pr_review`'s findings,
+    under its own ids."""
     rec = st.data.get("pr_review") or {}
-    shown = [{"finding_id": f"pr-{k}",
+    shown = [{"finding_id": fid,
               **{key: f.get(key) for key in ("kind", "item_id", "path",
                                              "line_start", "line_end",
                                              "quote", "explanation")}}
-             for k, f in enumerate(rec.get("findings") or [])
+             for fid, f in [(f"pr-{k}", f) for k, f in
+                            enumerate(rec.get("findings") or [])]
+             + list(extra or [])
              if f.get("verified")]
     if keep_pr_ids is not None:
         shown = [s for s in shown if s["finding_id"] in keep_pr_ids]
@@ -68157,32 +68207,52 @@ def _stop_for_intent_questions(st: "State") -> None:
     st.save()
 
 
-# The `kind` of a refused set-aside, as the residual-defect channel carries
-# it (it is never a conformer-reported kind).
+# The `kind` of a refused set-aside, and of one the shipping-tree
+# re-decision cannot settle (`_unsettled_set_aside_defect`), as the
+# residual-defect channel carries them (never conformer-reported kinds).
 SET_ASIDE_REFUSED_KIND = "set_aside_refused"
+SET_ASIDE_UNSETTLED_KIND = "set_aside_unsettled"
 
 
 def _set_aside_findings(st: "State", unmet: list[dict] | None,
-                        contract_unmet: dict | None) -> dict[str, dict]:
+                        contract_unmet: dict | None,
+                        extra: list[tuple[str, dict]] | None = None,
+                        scope_items: set[int] | None = None
+                        ) -> dict[str, dict]:
     """The findings the final conformer is shown, by `finding_id`:
-    `pr-<k>` per shown verified review finding, `unmet-<i>` per
+    `pr-<k>` per shown verified review finding (and, for the re-decision on
+    the shipped tree, each `extra` `(prs-<k>, finding)`), `unmet-<i>` per
     confirmed-unmet item, `unmet-contract` for the confirmed-unmet defect
     contract. Each `{finding_id, kind, item (index, "contract" or None),
-    where, text}`."""
+    where, text}`. `scope_items` (the re-decision, the items still unmet on
+    the shipped tree) drops a `pr-<k>` on an item index not in it BEFORE the
+    `_PR_REVIEW_SHOWN` cap, so a scoped-out finding takes no slot from an
+    `extra` one; an `extra` finding is never scoped (DESIGN §9)."""
     out: dict[str, dict] = {}
     items = st.data.get("required_items") or []
     rec = st.data.get("pr_review") or {}
-    shown = [(k, f) for k, f in enumerate(rec.get("findings") or [])
-             if isinstance(f, dict) and f.get("verified")][:_PR_REVIEW_SHOWN]
-    for k, f in shown:
+
+    def item_of(f: dict) -> int | str | None:
         nid = f.get("item_id_norm")
         item: int | str | None = None
         if f.get("item_known") and isinstance(nid, str):
             item = int(nid) if nid.isdigit() else nid
             if isinstance(item, int) and not 0 <= item < len(items):
                 item = None
-        out[f"pr-{k}"] = {
-            "finding_id": f"pr-{k}", "kind": f.get("kind"), "item": item,
+        return item
+
+    shown = [(f"pr-{k}", f) for k, f in enumerate(rec.get("findings") or [])
+             if isinstance(f, dict) and f.get("verified")]
+    if scope_items is not None:
+        shown = [(fid, f) for fid, f in shown
+                 if not isinstance(i := item_of(f), int) or i in scope_items]
+    shown = (shown + [(fid, f) for fid, f in extra or []
+                      if isinstance(f, dict) and f.get("verified")]
+             )[:_PR_REVIEW_SHOWN]
+    for fid, f in shown:
+        item = item_of(f)
+        out[fid] = {
+            "finding_id": fid, "kind": f.get("kind"), "item": item,
             "where": f"{f.get('path')}:{f.get('line_start')}-"
                      f"{f.get('line_end')}",
             "quote": f.get("quote") or "",
@@ -68233,7 +68303,9 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  findings: dict[str, dict], caps: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None],
-                                 reuse_only: bool = False) -> None:
+                                 reuse_only: bool = False,
+                                 vetoed_items: set[int] | None = None
+                                 ) -> None:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
     `yes` (the task requires it resolved) refuses the set-aside — an unfixed
@@ -68242,17 +68314,22 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     no required item stays the conformer's (the review is advisory).
 
     `reuse_only` (the shipping-tree re-decision, `_redecide_final_defects`,
-    which runs AFTER the last intent stop): act only on a set-aside whose
-    intent question the pass already settled; never register or ask a new
-    one, so the re-decision opens no question at outcome time — it re-decides
-    the pass's verdict, it does not reach a new one. A new/unsettled set-aside
-    is skipped, never a silent false-done: an item-linked finding is shown
-    only because its item is still unmet on the shipping tree
-    (`_delivery_latest_verdict`), exactly the set `_decide_outcome` already
-    vetoes `done` on (`N required item(s) still unmet`). (A finding tied to no
-    required item index — an item-less finding, or the defect-contract
-    finding, which the scope keeps unconditionally — is not tied to that veto;
-    a tracked residual.) DESIGN §9."""
+    which runs AFTER the last intent stop): act only on a set-aside a
+    settled intent verdict answers — the same finding, matched by content
+    (`_set_aside_finding_content`, never by its id, which each review
+    numbers afresh), set aside for the same reason, which the question names
+    (`_settled_set_aside_question`); never register or ask a new one, so the
+    re-decision opens no question at outcome time — it re-decides the pass's
+    verdict, it does not reach a new one. A set-aside no settled verdict
+    answers is unresolved, never a `done`: when its finding's item is in
+    `vetoed_items` (the items still unmet on the shipping tree,
+    `_delivery_latest_verdict`, which `_decide_outcome` already vetoes `done`
+    on: `N required item(s) still unmet`) it adds nothing to that veto;
+    otherwise — a finding of the review of the tree that ships on a met
+    item, the defect-contract finding (shown only while the latest contract
+    verdict calls it unmet), or any finding with no item verdict of that
+    tree — it is an unfixed solution defect
+    (`_unsettled_set_aside_defect`). DESIGN §9."""
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
             continue
@@ -68260,9 +68337,30 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         finding = findings.get(fid)
         if finding is None or finding["item"] is None:
             continue
-        qid = f"intent-finding-{fid}"
-        if reuse_only and _intent_decision(st, qid) is None:
+        if reuse_only:
+            qid = _settled_set_aside_question(st, finding, entry)
+            if qid is None:
+                item = finding["item"]
+                if isinstance(item, int) and item in (vetoed_items or set()):
+                    continue
+                res["solution_defects"] = [
+                    *(res.get("solution_defects") or []),
+                    _unsettled_set_aside_defect(finding, entry)]
+                log(f"  intent: set-aside of {fid} unresolved — no settled "
+                    "verdict answers it and none is asked after the last "
+                    "stop; it stays open")
+                continue
+            if _intent_decision(st, qid) != "yes":
+                continue
+            res["solution_defects"] = [
+                *(res.get("solution_defects") or []),
+                _refused_set_aside_defect(st, qid, finding)]
+            st.data["intent_questions"][qid]["driven"] = True
+            st.save()
+            log(f"  intent: set-aside of {fid} refused — the task requires "
+                f"it ({qid}); it stays open")
             continue
+        qid = f"intent-finding-{fid}"
         q = _register_intent_question(
             st, qid, "set_aside", _set_aside_question(finding, entry, st),
             {"finding": finding,
@@ -68281,10 +68379,57 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                 "it; it stays open")
 
 
-def _refused_set_aside_defect(st: "State", qid: str) -> dict:
-    """A refused set-aside as an unfixed solution defect."""
+def _set_aside_finding_content(f: object) -> tuple[str, ...] | None:
+    """A shown finding's (`_set_aside_findings` entry) identity by content:
+    kind, location, quote and text — never its `finding_id`."""
+    if not isinstance(f, dict):
+        return None
+    return tuple(str(f.get(k) or "") for k in ("kind", "where", "quote",
+                                               "text"))
+
+
+def _settled_set_aside_question(st: "State", finding: dict,
+                                entry: dict) -> str | None:
+    """The settled `set_aside` intent question that answers this set-aside:
+    its finding the same by content and its `reason_kind` the same — the
+    question names the reason (`_set_aside_question`), so a verdict on a
+    set-aside as `larger_change` does not answer one as `incorrect`. None
+    when there is none (DESIGN §9 *The final conformance's verdict is of the
+    tree that ships*)."""
+    want = _set_aside_finding_content(finding)
+    reason = str(entry.get("reason_kind") or "")
+    for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
+        ctx = q.get("context") if isinstance(q, dict) else None
+        if (isinstance(ctx, dict) and q.get("source") == "set_aside"
+                and _intent_decision(st, qid) is not None
+                and str(ctx.get("reason_kind") or "") == reason
+                and _set_aside_finding_content(ctx.get("finding")) == want):
+            return qid
+    return None
+
+
+def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
+    """A set-aside the shipping-tree re-decision cannot settle — no settled
+    verdict answers it and it may ask none — as an unfixed solution defect
+    (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*)."""
+    return {"fixed": False, "kind": SET_ASIDE_UNSETTLED_KIND,
+            "where": str(finding.get("where") or ""),
+            "concrete_case": f"[{finding.get('finding_id')}] "
+                             f"{finding.get('text', '')}",
+            "why_ships_a_defect": "set aside as "
+                                  f"`{entry.get('reason_kind')}` on a "
+                                  "required item, and no settled verdict "
+                                  "says the task does not require it"}
+
+
+def _refused_set_aside_defect(st: "State", qid: str,
+                              finding: dict | None = None) -> dict:
+    """A refused set-aside as an unfixed solution defect; `finding` (the
+    re-decision's, the same by content as the question's) names it by its id
+    in that round."""
     q = st.data["intent_questions"][qid]
-    f = (q.get("context") or {}).get("finding") or {}
+    f = finding or (q.get("context") or {}).get("finding") or {}
     v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
     why = (v.get("decision") if _intent_decided_by(st, qid) == "resolver"
            else "the user answered that the task requires it")
@@ -77798,7 +77943,9 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             contract_unmet: dict | None,
                             blt_feedback: str | None,
                             defect_feedback: str | None,
-                            keep_pr_ids: set[str] | None = None) -> list[str]:
+                            keep_pr_ids: set[str] | None = None,
+                            extra_findings: list[tuple[str, dict]] | None
+                            = None) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
     on the tree that ships (`_redecide_final_defects`) build it here, so the
@@ -77826,8 +77973,9 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
             unmet_required_items, contract_unmet))
     # The advisory whole-PR review (DESIGN §9): verified findings only. The
     # re-decision on the shipped tree passes `keep_pr_ids` to show only
-    # findings on an item still unmet there (`_redecide_final_defects`).
-    pr_section = _format_pr_review_section(st, keep_pr_ids)
+    # findings on an item still unmet there, and `extra_findings`, the
+    # shipped tree's review's new ones (`_redecide_final_defects`).
+    pr_section = _format_pr_review_section(st, keep_pr_ids, extra_findings)
     if pr_section:
         up.append(pr_section)
     _append_conformer_context_sections(up, pre or {}, "full", st)
@@ -78394,10 +78542,14 @@ def _residual_defects_reason(st: "State") -> str | None:
                       f"{str(d.get('concrete_case') or '')[:200]}"
                       for d in rows[:3])
     more = f" (+{len(rows) - 3} more)" if len(rows) > 3 else ""
-    if rec is (st.data.get("conformance") or {}).get("_shipped"):
+    conf = st.data.get("conformance") or {}
+    if rec is conf.get("_shipped"):
+        fin = conf.get("_final") if isinstance(conf.get("_final"), dict) else {}
+        after = (" after a later step moved the run branch"
+                 if fin.get("tree_sha") != rec.get("tree") else "")
         return (f"{len(rows)} solution defect(s) on the tree that ships, "
-                "found by the final conformance decided again there after a "
-                f"later step moved the run branch: {shown}{more}")
+                f"found by the final conformance decided again there{after}: "
+                f"{shown}{more}")
     rd = st.data.get("delivery_redrive")
     driven = set((rd or {}).get("defects_driven") or []
                  if isinstance(rd, dict) else [])
@@ -78408,47 +78560,163 @@ def _residual_defects_reason(st: "State") -> str | None:
             f"delivery re-drive, none re-verified): {shown}{more}")
 
 
+def _format_standing_defects_note(defects: list[dict]) -> str:
+    """The re-decision's note on the pass's standing solution defects
+    (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*): each typed, with its id `defect-<j>`, to be judged on this
+    tree."""
+    rows = [{"defect_id": f"defect-{j}",
+             **{k: str(d.get(k) or "").strip()
+                for k in ("kind", "where", "concrete_case",
+                          "why_ships_a_defect")}}
+            for j, d in enumerate(defects)]
+    return ("UNFIXED SOLUTION DEFECTS: an earlier look at this run's change "
+            "reported these solution_defects and the run did not fix them "
+            "then. Judge each on THIS tree. One that still holds: report it "
+            "in solution_defects. One that does not hold on this tree: list "
+            "it in `set_aside` with its `defect_id` as `finding_id`, "
+            "`reason_kind` `incorrect`, and as `quote` the exact code, in "
+            "the file its `where` names, that shows it does not hold. Answer "
+            "every one explicitly. One you leave unanswered stays a defect "
+            "while the code it was found on is still in this tree — the "
+            "review's quoted code at its location, or, when no review quoted "
+            "it, the whole file its `where` names unchanged since it was "
+            "found; once that code has changed, an unanswered one leaves.\n"
+            + json.dumps(rows, indent=1))
+
+
+def _defect_location(where: object) -> tuple[str, int | None, int | None]:
+    """The file and line range a solution defect's `where` names
+    (`file:line`, `file:a-b` or a function, per the conformer's schema): a
+    mechanical split of a path string, the lines None when not given."""
+    w = str(where or "").strip()
+    while w.startswith("./"):
+        w = w[2:]
+    path, _, rest = w.partition(":")
+    m = re.match(r"\s*(\d+)(?:\s*-\s*(\d+))?", rest)
+    if not m:
+        return path.strip(), None, None
+    lo = int(m.group(1))
+    return path.strip(), lo, int(m.group(2) or lo)
+
+
+def _blob_at(st: "State", rev: str, path: str) -> str | None:
+    """`path`'s content at `rev` (a commit or tree) in the run's own
+    repository, or None when it has no such file."""
+    if not rev or not path:
+        return None
+    r = subprocess.run(["git", *_git_at(_run_repo(st)), "show",
+                        f"{rev}:{path}"],
+                       capture_output=True, text=True, errors="replace",
+                       check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
+                             pass_tree: str, commit: str) -> str | None:
+    """Why standing defect `j` (`d`, of `_final.residual_defects`) the
+    re-decision's round shown it did not report again leaves the outcome,
+    or None: it stays (DESIGN §9 *The final conformance's verdict is of the
+    tree that ships*). It leaves only on evidence about the tree that ships
+    (`commit`): set aside as `incorrect` with a quote that is in the file its
+    `where` names there; or the code it was found on gone from it — every
+    verified review quote at its location no longer in that file, or, with
+    no review quote there, that file not the one on the pass's own tree
+    (`pass_tree`). Silence alone never removes it."""
+    path, lo, hi = _defect_location(d.get("where"))
+    if not path:
+        return None
+    shipped = _blob_at(st, commit, path)
+    for e in res.get("set_aside") or []:
+        if (isinstance(e, dict)
+                and str(e.get("finding_id") or "").strip() == f"defect-{j}"
+                and e.get("reason_kind") == "incorrect" and shipped is not None
+                and _ws_norm(str(e.get("quote") or ""))
+                and _ws_norm(str(e.get("quote"))) in _ws_norm(shipped)):
+            return "set aside as `incorrect`, its quote in the shipped file"
+    reviews = [st.data.get("pr_review"), st.data.get("pr_review_shipped")]
+    quotes = [f for r in reviews if isinstance(r, dict) and "error" not in r
+              for f in r.get("findings") or []
+              if isinstance(f, dict) and f.get("verified")
+              and _ws_norm(str(f.get("quote") or ""))
+              and _pr_finding_path(f) == path
+              and (lo is None or not (
+                  int(f.get("line_end") or f.get("line_start") or 0) < lo
+                  or int(f.get("line_start") or 0) > (hi or lo)))]
+    if quotes:
+        if all(not _pr_quote_check(f, shipped)[0] for f in quotes):
+            return ("not reported again, and every review quote at "
+                    f"{path} it was found on is gone from the shipped file")
+        return None
+    if _blob_at(st, pass_tree, path) != shipped:
+        return (f"not reported again, and {path} is not the file the pass "
+                "found it in")
+    return None
+
+
 async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                   models: dict[str, str],
                                   efforts: dict[str, str | None]
                                   ) -> dict | None:
     """The final conformance's verdict decided again on the tree that ships
     (DESIGN §9 *The final conformance's verdict is of the tree that
-    ships*), after the last step that commits: when `_final` left residual
-    solution defects and its stamp (`tree_sha`) is not the tree that ships,
-    one final-conformer round — the SAME derivation as the pass, differing
+    ships*), after the last step that commits. It first makes the review of
+    the tree that ships (`_run_shipping_pr_review`, idempotent; a raise is
+    logged), so that review's findings are in before the decision. It runs
+    when `_final` (stamped `tree_sha`) left residual solution defects and
+    either that stamp is not the tree that ships or the delivery re-drive was
+    handed one of them (`delivery_redrive.defects_driven`), whatever that
+    round committed; or when the review of the tree that ships has a verified
+    finding the first review did not make (`_shipped_review_new_findings`).
+
+    One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)
     built with the pass's own inputs (the confirmed-unmet items and verified
-    review findings, `_set_aside_findings`) — but scoped to the items still
-    unmet on the shipped tree (`_delivery_latest_verdict`, final detection's
-    `unmet_final`), so a finding the re-drive closed is not re-raised — the
-    same model, effort and
-    tools, the shipped tree's measured axes, and the pass's set-aside
-    adjudication (`_adjudicate_set_asides`) re-run on the result — on the run
-    branch's head, in a ref-less clone of its own (`_ref_less_clone`)
-    removed afterwards, so nothing it commits ships. Executable defects are
-    re-measured on the shipped tree; intent/set-aside defects are re-derived
-    from the already-settled intent verdicts (which are reused, not re-asked,
-    so this stays a re-decision), so a task-required finding still unmet on
-    the shipped tree is a defect and one the re-drive fixed is not. Every
-    actionable defect it reports, `fixed` or not, is of the tree that ships:
-    its fixes do not ship. Persists `conformance._shipped` `{sha, tree,
-    result, residual_defects, error?}` and returns it; `_final_defects_record`
-    reads it for the outcome.
+    review findings, `_set_aside_findings`), plus the shipped review's new
+    findings (`prs-<k>`) and every standing defect as a typed note
+    (`_format_standing_defects_note`) — the first review's findings scoped
+    to the items still unmet on the shipped tree (`_delivery_latest_verdict`,
+    final detection's `unmet_final`), so a finding the re-drive closed is not
+    re-raised, and the defect-contract finding shown only while
+    `_latest_contract_verdict` still calls it unmet; the shipped review's
+    own findings and the standing defects never scoped — the same model,
+    effort and tools, the shipped tree's measured axes, and the pass's
+    set-aside adjudication (`_adjudicate_set_asides(reuse_only=True)`) re-run
+    on the result — on the run branch's head, in a ref-less clone of its own
+    (`_ref_less_clone`) removed afterwards, so nothing it commits ships.
+    Every actionable defect it reports, `fixed` or not, is of the tree that
+    ships. A standing defect it does not report again stays unless
+    `_standing_defect_cleared` names evidence about the tree that ships.
+    Persists `conformance._shipped` `{sha, tree, result, residual_defects,
+    error?}` and returns it; `_final_defects_record` reads it for the outcome.
 
-    None, with nothing run, when `_final` has no residual defects or no
-    stamp, the run branch cannot be read, or `_final` is of the tree that
-    ships. A resume returns the record while it is of that tree. A crash is
-    the record's `error`: the outcome then reads `_final`, worded as of its
-    own tree."""
+    None, with nothing run, when none of the three holds, `_final` has no
+    stamp, the run branch cannot be read, or the base or staging is absent. A
+    resume returns the record while it is of that tree. A crash is the
+    record's `error`: the outcome then reads `_final`, worded as of its own
+    tree."""
     conf = st.data.get("conformance") or {}
     fin = conf.get("_final")
-    if not isinstance(fin, dict) or not fin.get("tree_sha") or not [
-            d for d in fin.get("residual_defects") or []
-            if isinstance(d, dict)]:
+    if not isinstance(fin, dict) or not fin.get("tree_sha"):
         return None
     commit, tree = _shipping_commit(st), _shipping_tree(st)
-    if not commit or not tree or fin["tree_sha"] == tree:
+    if not commit or not tree:
+        return None
+    try:
+        await _run_shipping_pr_review(leerie_dir, st, caps, models, efforts)
+    except Exception as e:
+        log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
+            "— the re-decision judges without it")
+    standing = [d for d in fin.get("residual_defects") or []
+                if isinstance(d, dict)]
+    rd = st.data.get("delivery_redrive")
+    driven = set((rd or {}).get("defects_driven") or []
+                 if isinstance(rd, dict) else [])
+    handed = any(_solution_defect_key(j) in driven
+                 for j in range(len(standing)))
+    moved = fin["tree_sha"] != tree
+    new_findings = _shipped_review_new_findings(st)
+    if not ((standing and (moved or handed)) or new_findings):
         return None
     prev = conf.get("_shipped")
     if isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree):
@@ -78457,9 +78725,12 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     staging = (leerie_dir / "worktrees" / "staging").resolve()
     if not working_branch or not staging.is_dir():
         return None
+    why_now = ("the run branch ships " + tree[:12] if moved else
+               "the re-drive was handed its defects" if standing and handed
+               else "the review of that tree has new findings")
     log(f"phase 5: final conformance decided again on the tree that ships — "
-        f"its verdict is of tree {str(fin['tree_sha'])[:12]}, the run branch "
-        f"ships {tree[:12]} (DESIGN §9)")
+        f"its verdict is of tree {str(fin['tree_sha'])[:12]}, {why_now} "
+        "(DESIGN §9)")
     st.data["current_phase"] = "phase 5: final conformance on the shipping tree"
     st.save()
     record: dict = {**_stamp(st, commit)}
@@ -78500,14 +78771,18 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # ships*: re-measure the executable axes, re-derive the intent ones).
         gate = st.data.get("delivery_gate") or {}
         # Of those inputs, which findings are shown is a fact ABOUT THE TREE:
-        # show only findings on an item still unmet on the shipped tree
-        # (final delivery detection's `unmet_final`). A finding the re-drive
+        # of the first review's findings, made on an earlier tree, show only
+        # those on an item still unmet on the shipped tree (final delivery
+        # detection's `unmet_final`). A finding the re-drive
         # closed is not re-raised — else the conformer, unable to verify a
         # live-site finding is fixed, sets it aside and the settled intent
         # verdict refuses it, a stale veto of the very kind this fixes. An
         # item-less finding (`item_known` false) stays shown (status quo;
         # OPEN-ISSUES residual: an unlinked finding on a fixed tree). When no
-        # shipped-tree item verdict exists, no scope is applied.
+        # shipped-tree item verdict exists, no scope is applied. The shipped
+        # review's own findings (`prs-*`) are never scoped: made on the tree
+        # that ships, a met item says nothing against them. The standing
+        # defects are never scoped: a defect on a met item is still a defect.
         latest = _delivery_latest_verdict(gate)
         still_unmet: set[int] | None = None
         if latest is not None and _of_shipping(latest[1], tree):
@@ -78518,23 +78793,35 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         if still_unmet is not None:
             unmet = [u for u in unmet
                      if u.get("item_index") in still_unmet]
+        # The defect-contract finding is scoped the same way, by the latest
+        # contract verdict (`_latest_contract_verdict`: the recheck's when it
+        # reached one). It is the pass's own finding, with the pass's own
+        # text, so a settled verdict for it is still reused. It is shown only
+        # while that latest verdict still calls the contract unmet. A
+        # contract the recheck met, if shown, would be correctly set aside,
+        # nothing settled would answer that set-aside, and it would become a
+        # stale `set_aside_unsettled` veto (DESIGN §9).
         contract_before = gate.get("contract_before") or {}
         contract_unmet = (contract_before
                           if contract_before.get("verdict") == "unmet"
+                          and _latest_contract_verdict(gate).get("verdict")
+                          == "unmet"
                           else None)
-        shown_findings = _set_aside_findings(st, unmet, contract_unmet)
-        if still_unmet is not None:
-            shown_findings = {
-                fid: f for fid, f in shown_findings.items()
-                if not isinstance(f.get("item"), int)
-                or f["item"] in still_unmet}
-        keep_pr_ids = {fid for fid in shown_findings if fid.startswith("pr-")}
+        # The scope is applied before the display cap, so first-review
+        # findings it drops never take a slot from the shipped review's.
+        shown_findings = _set_aside_findings(st, unmet, contract_unmet,
+                                             new_findings,
+                                             scope_items=still_unmet)
+        keep_pr_ids = {fid for fid in shown_findings
+                       if fid.startswith(("pr-", "prs-"))}
         up = _final_conformer_prompt(
             st, leerie_dir, working_branch,
             _format_rules_paths(_discover_rules_files(st.repo_root),
                                 st.repo_root),
-            pre, unmet, contract_unmet, None, None,
-            keep_pr_ids=None if still_unmet is None else keep_pr_ids)
+            pre, unmet, contract_unmet, None,
+            _format_standing_defects_note(standing) if standing else None,
+            keep_pr_ids=None if still_unmet is None else keep_pr_ids,
+            extra_findings=new_findings)
         st.bump_workers(caps)
         res = await claude_p(
             user_prompt="\n".join(up),
@@ -78550,25 +78837,43 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             raise WorkerError(f"malformed result: {err}")
         # The pass's set-aside adjudication, re-run here but REUSE-ONLY: a
         # set-aside of a task-required finding is an unfixed defect, decided
-        # from the verdict the pass already settled. It asks nothing new
+        # from the verdict the pass already settled for that same finding and
+        # reason (`_settled_set_aside_question`). It asks nothing new
         # (`reuse_only`), so this re-decision — which runs after the last
-        # intent stop — opens no question at outcome time. A new/unsettled
-        # set-aside is skipped, not silently dropped: its finding is shown
-        # only because its item is still unmet on the shipping tree, which
-        # `_decide_outcome` already vetoes.
+        # intent stop — opens no question at outcome time. A set-aside no
+        # settled verdict answers is unresolved: on an item still unmet on the
+        # shipping tree, which `_decide_outcome` already vetoes, it adds
+        # nothing; any other is an unfixed defect, never a `done`.
         await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts, reuse_only=True)
+                                     efforts, reuse_only=True,
+                                     vetoed_items=still_unmet or set())
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
         record["result"] = res
-        record["residual_defects"] = [
-            {k: str(d.get(k) or "").strip()
-             for k in ("kind", "where", "concrete_case",
-                       "why_ships_a_defect")}
-            for d in (res.get("solution_defects") or [])
-            if isinstance(d, dict) and str(d.get("where") or "").strip()
-            and str(d.get("concrete_case") or "").strip()]
+        rows = [{k: str(d.get(k) or "").strip()
+                 for k in ("kind", "where", "concrete_case",
+                           "why_ships_a_defect")}
+                for d in (res.get("solution_defects") or [])
+                if isinstance(d, dict) and str(d.get("where") or "").strip()
+                and str(d.get("concrete_case") or "").strip()]
+        again = {_defect_identity(d) for d in rows}
+        for j, d in enumerate(standing):
+            if _defect_identity(d) in again:
+                continue
+            gone = _standing_defect_cleared(st, j, d, res, fin["tree_sha"],
+                                            commit)
+            if gone:
+                log(f"  final conformance (shipping tree): defect-{j} "
+                    f"[{d.get('kind')}] {d.get('where')} left — {gone}")
+                continue
+            rows.append({k: str(d.get(k) or "").strip()
+                         for k in ("kind", "where", "concrete_case",
+                                   "why_ships_a_defect")})
+            log(f"  final conformance (shipping tree): defect-{j} "
+                f"[{d.get('kind')}] {d.get('where')} stays — not reported "
+                "again, and nothing shows it does not hold on this tree")
+        record["residual_defects"] = rows
     finally:
         _remove_acceptance_checkout(st, wt)
     st.data.setdefault("conformance", {})["_shipped"] = record
@@ -86692,7 +86997,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     _stop_for_intent_questions(st)
     # The final conformance's residual defects are of the tree that ships
     # (DESIGN §9): decided again there when a step after the pass moved the
-    # run branch. Nothing after this commits.
+    # run branch, when the re-drive was handed one, or when the review of
+    # that tree, which it makes first, has new findings. Nothing after this
+    # commits.
     try:
         await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
     except Exception as e:
@@ -86700,8 +87007,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             f"{type(e).__name__}: {e} — the outcome reads the pass's own "
             "verdict, of its own tree")
     # The review the PR shows is of the tree that ships (DESIGN §9): made
-    # again when a step after it moved the run branch. Nothing after this
-    # commits, and nothing that fixes or decides reads it.
+    # again when a step after it moved the run branch — by the re-decision
+    # above when it ran, so this returns its record. Nothing after this
+    # commits, and nothing that fixes reads it.
     try:
         await _run_shipping_pr_review(leerie_dir, st, caps, models, efforts)
     except Exception as e:

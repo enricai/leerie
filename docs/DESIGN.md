@@ -22933,9 +22933,17 @@ readable. Every other stamped input matched the shipped tree in 169 of its
 re-drive had moved the tree in 22 and the repair rounds in 8. Of the five
 finished runs whose residual defects vetoed and whose shipped tree is
 readable, four vetoed on a tree that does not ship (35999e65, 7fc42529,
-2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So, after the last step that commits, when `_final` left residual defects
-and its stamp is not the tree that ships, the verdict is decided again
-there. It is **the pass's own derivation, re-run on the tree that ships**:
+2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So, after the last step that commits, the verdict is decided again
+on the tree that ships when any of three holds: `_final` left residual
+defects and its stamp is not the tree that ships; `_final` left residual
+defects and the delivery re-drive was handed one of them, whatever that
+round committed; or the review of the tree that ships (below) has a
+verified finding the first review did not. The second is #495: the
+re-drive's implementer reported both handed defects already fixed and
+committed nothing, nothing judged them again, and the run ended
+`unconverged` on two defects an independent review found fixed on that
+very tree. A worker's report that a defect is fixed is never its verdict;
+the tree is. It is **the pass's own derivation, re-run on the tree that ships**:
 the same final conformer runs one round, with the same model, effort and
 tools and the shipped tree's measured axes, and the same inputs the pass's
 rounds get — the confirmed-unmet items and the verified review findings —
@@ -22944,29 +22952,54 @@ conformer sets aside is a defect here as it is in the pass. The intent
 verdicts that adjudication rests on were settled by the pass and are reused,
 **never asked again** — the re-decision runs after the last point the run
 stops to ask, so it may open no question: a set-aside the pass settled is
-reused, and one it did not is skipped. Skipping it is not a silent
-false-done. The only findings the re-decision shows are on an item still
-unmet on the shipping tree (below), and an item still unmet there is already
-a veto of `done` in its own right (§8 *Delivery detection*: "N required
-item(s) still unmet", over the very same `_delivery_latest_verdict` set the
-scope below reads). So a new set-aside the re-decision drops names an item
-the run is already `unconverged` for; the cases not covered are a finding
-tied to no required item index — an item-less finding, or the defect-contract
-finding the scope keeps unconditionally — tracked residuals. Executable defects
-are thus re-measured on the shipped tree and the intent ones re-derived from
-it.
+reused, and one it did not is **unresolved** — it cannot be answered here,
+so it is never a `done`. When its finding's item is still unmet on the
+shipping tree, that item is already a veto of `done` in its own right (§8
+*Delivery detection*: "N required item(s) still unmet", over the very same
+`_delivery_latest_verdict` set the scope below reads), and the set-aside adds
+nothing to it. Any other — a finding of the review of the tree that ships on
+an item that verdict calls met, the defect-contract finding (shown only
+while the latest contract verdict still calls it unmet, below), or any finding
+when no item verdict of the shipping tree exists — is an unfixed solution
+defect of its own (`set_aside_unsettled`). Executable defects are thus
+re-measured on the shipped tree and the intent ones re-derived from it.
 
-Which findings are shown is itself a fact about the tree. The re-decision
-shows the conformer only the findings on an item **still unmet on the
-shipped tree** — the latest delivery verdict there, final detection's
-`unmet_final`. A finding the re-drive has since met is not re-raised: were
-it shown, the conformer, unable to confirm a live-site finding is now
-satisfied, would set it aside and the pass's settled "the task requires it"
-would refuse it — a stale veto of exactly the kind this removes. A finding
-tied to no item stays shown, as it is in the pass (a residual gap: an
-unlinked finding the re-drive met could still be re-raised; unmeasured,
-tracked). This scope is a set comparison on item indices against a verdict
-the final detection already recorded — no new measurement, no new judgment.
+Which findings are shown is itself a fact about the tree. Of the first
+review's findings, made on an earlier tree, the re-decision shows the
+conformer only those on an item **still unmet on the shipped tree** — the
+latest delivery verdict there, final detection's `unmet_final`. A finding
+the re-drive has since met is not re-raised: were it shown, the conformer,
+unable to confirm a live-site finding is now satisfied, would set it aside
+and the pass's settled "the task requires it" would refuse it — a stale veto
+of exactly the kind this removes. A finding tied to no item stays shown, as
+it is in the pass (a residual gap: an unlinked finding the re-drive met
+could still be re-raised; unmeasured, tracked). The scope is applied before
+the bound on how many findings one round is shown, so first-review findings
+it drops never take a place from the shipped review's own — which the bound
+would otherwise drop unseen. This scope is a set comparison on item indices
+against a verdict the final detection already recorded — no new measurement,
+no new judgment.
+
+The defect-contract finding is scoped the same way, by the latest verdict on
+the contract. The pass is shown the pre-pass verdict, the finding of an
+earlier tree. The re-decision shows that same finding only while the latest
+contract verdict still calls it unmet. That verdict is the recheck's when the
+recheck reached one, and otherwise the pre-pass verdict, by the same
+after-supersedes-before rule the next run's residual reads. A contract the
+recheck met is not re-raised, and neither is one it found in conflict or
+could not verify: only `unmet` keeps it shown, as only an item still listed
+unmet keeps its findings, and the next run's residual carries those two
+verdicts. Were it shown, the conformer would correctly
+set it aside, no settled verdict would answer that set-aside, and the
+outcome would be `unconverged` on a contract the latest reading calls met:
+bench F2's stale veto, moved from the items to the contract. One the
+recheck still calls unmet stays shown with the pass's own text, so a
+verdict the pass settled for it is still reused, and a set-aside nothing
+settles is not a `done`. No judge reads the contract after the recheck, so
+the recheck's verdict is the latest there is. A later step that moves the
+tree is not read for the contract again, as before this rule (a residual
+gap). This is a comparison of two recorded verdicts, again with no new
+measurement.
 
 The round runs on the run branch's head, in a throwaway checkout. Every
 actionable defect it reports is of the tree that ships, whatever its `fixed`
@@ -22974,8 +23007,57 @@ says, because nothing it commits ships. The outcome reads that record,
 stamped with the shipped commit. A re-decision that crashes leaves the
 outcome on the pass's own record, worded as of its own tree (§6 *A verdict
 of another tree states no failure of the tree that ships*). A clean pass on
-a moved tree is not decided again: it vetoes nothing and states nothing of
-the tree that ships.
+a moved tree, with no new finding of the shipped tree's review, is not
+decided again: it vetoes nothing and states nothing of the tree that ships.
+
+*What the re-decision judges, and how a defect leaves it* (#495). It judges
+the union of two sets, in its one round. First, the pass's standing
+defects, every one, whatever its item's verdict: they are shown to the
+conformer as typed rows with ids (`defect-<j>`), never filtered by an item
+the delivery verdict calls met — a defect still in the code on a met item
+is still a defect. Second, the review findings: the first review's, scoped
+as above, and the verified findings of the review of the tree that ships
+that the first review did not make (`prs-<k>`), **never scoped**. The
+scope exists for a finding made on an earlier tree, which the re-drive may
+since have met (bench F2); a finding the review of the tree that ships makes
+is of that very tree, so an item the delivery verdict calls met says nothing
+against it — two readings of one tree that disagree keep the defect. To
+have them, the re-decision makes the shipped tree's review itself before its
+round (`_run_shipping_pr_review`, idempotent), so that review is in before
+the decision, not after it. A finding of either review is judged as the pass
+judges one: reported, it is a defect; set aside on a required item, the
+adjudication below; set aside on no item, the conformer's call.
+
+A standing defect leaves the outcome only through evidence about the tree
+that ships, never through silence alone and never through a worker's report.
+It stays unless one of these holds: the round reports it again (it is then
+the round's defect); the round sets it aside as `incorrect` quoting code
+that is in the shipped file its `where` names; or the round, shown it, does
+not report it and the code it was found on is gone from the shipped tree —
+every verified review quote at its location is no longer in that file or,
+when no review quote is at its location, the file it names differs from the
+file on the pass's own tree. The last is mechanical, on file paths and
+quotes; the quoted code changing is not by itself evidence a defect went
+away (below), which is why it counts only with the round, shown that very
+defect, not reporting it. A defect whose code is unchanged and that the
+round leaves unanswered stays: two readings of one tree that disagree keep
+the defect. The gap: a still-present defect in a file that changed elsewhere,
+with no review quote at its location, leaves when the round omits it — as it
+did before on every moved tree. The note that shows the round its standing
+defects says exactly this, not more: it asks for an answer to every one, and
+says an unanswered one stays only while the code it was found on is still in
+the tree — a prompt that promised an unanswered defect always stays would
+teach the round that omitting one it is unsure of is safe, when here it is
+how the defect leaves.
+
+A settled intent verdict is reused only for the same finding and the same
+question: matched by the finding's content (its kind, location, quote and
+text, never its id `pr-<k>`, which each review numbers afresh) and by the
+reason the conformer set it aside, which the question names. A settled
+"the task requires it" answers a set-aside as `larger_change`; it does not
+answer one as `incorrect`, a claim about the tree, not about the task. A
+set-aside no settled verdict answers is unresolved, exactly as a new one is
+(above).
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
@@ -23017,7 +23099,7 @@ names, and drives it once from their shared budget. Nothing mechanical can
 re-verify a defect the conformer found, so a residual defect makes the run
 `unconverged` (§6 *The run outcome is decided once*), its reason naming
 each defect's kind, location and case; a residual defect is one of the
-tree that ships, decided there again when the tree moved (above) — the PR is a draft that says what
+tree that ships, decided there again when the tree moved or a re-drive round was handed it (above) — the PR is a draft that says what
 is open, never a run that stopped with the work on a branch nobody opens.
 `--skip-completeness-check` still demotes the defects to warnings, and
 `--strict-conformer` still stops the run on its own axes (clobbered files,
@@ -23095,10 +23177,13 @@ tree that ships*), and code enforces it in two steps:
   branch's tree is not the tree of the commit the review read, the same
   `pr_reviewer` — same prompt, model, effort, tools and quote check —
   reviews the run branch's head, in its own checkout. Its record
-  (`pr_review_shipped`) is for the PR alone: nothing that fixes, gates or
-  decides reads it, and no step after it commits, so a finding it makes
-  is never handed to a fixer; the first review still feeds the final
-  conformer exactly as before. A resume does not make it again while its
+  (`pr_review_shipped`) is for the PR and for the final conformance's
+  re-decision on the tree that ships, which makes it first and judges its
+  new findings (*The final conformance's verdict is of the tree that
+  ships*); nothing that fixes or gates reads it, and no step after it
+  commits — the re-decision's round commits only in a throwaway checkout —
+  so a finding it makes is never handed to a fixer; the first review still
+  feeds the final conformer's own rounds exactly as before. A resume does not make it again while its
   record is of the tree the run branch holds, and it is never made when
   the first review read that tree.
 - *Every finding the PR lists is checked against the tree that ships when
