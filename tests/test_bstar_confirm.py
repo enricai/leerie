@@ -1302,7 +1302,8 @@ def test_scoped_diff_with_no_base_evidence_is_never_new(
     empty base list, so `test_pre_existing` — failing on the base too — is
     a candidate. The budget cuts the first base rerun: before, it was
     `new` with no base evidence and the run `unconverged`; now it is
-    unsettled and the run `done` with the gap listed."""
+    unsettled, never new, with the gap listed, and the tree that ships is
+    not measured for it, so the run is not `done` (#532)."""
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     st, staging = e3_repo["st"], e3_repo["staging"]
     pre = "tests/test_suite.py :: tests.test_suite.test_pre_existing"
@@ -1322,7 +1323,11 @@ def test_scoped_diff_with_no_base_evidence_is_never_new(
     assert v["budget_short_unsettled"] == [pre]
     assert v["budget_short_unsettled_files"] == ["tests/test_suite.py"]
     st.data["subtask_status"] = {}
-    assert leerie._decide_outcome(st, any_commits=True) == "done"
+    assert leerie._decide_outcome(st, any_commits=True) == "unconverged"
+    assert st.data["outcome_reasons"] == [
+        "1 test(s) failing on the tree that ships were not settled against "
+        "the base within the B* budget, so whether the run made them fail "
+        "is unknown (1 cut short by the budget; B* budget 1s)"]
     gap = [e for e in st.data["needs_human_verification"]
            if e.get("source") == leerie.CONFIRM_BUDGET_GAP_SOURCE]
     assert "could not confirm within the budget: tests/test_suite.py" \

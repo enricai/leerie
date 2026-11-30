@@ -95,8 +95,15 @@ def test_a_one_off_flake_the_budget_cut_is_unsettled_not_new(
     out = leerie._decide_outcome(st, any_commits=True)
     gaps = [e for e in st.data.get("needs_human_verification") or []
             if e.get("source") == leerie.CONFIRM_BUDGET_GAP_SOURCE]
-    assert v["new"] == [] and out == "done"
-    assert st.data["outcome_reasons"] == []
+    assert v["new"] == []
+    # Cut, it is unsettled: never new, but the tree that ships is not
+    # measured for it, so the run is not `done` (#532).
+    assert out == ("unconverged" if cut else "done")
+    assert st.data["outcome_reasons"] == ([
+        "1 test(s) failing on the tree that ships were not settled against "
+        "the base within the B* budget, so whether the run made them fail "
+        "is unknown (1 cut short by the budget; B* budget 2s)"]
+        if cut else [])
     if cut:
         assert v["pairs_run"] == 0 and v["budget_short"] == []
         assert v["budget_short_unsettled"] == flaky

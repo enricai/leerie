@@ -44750,14 +44750,52 @@ def _diff_base(st: "State") -> str | None:
     return st.data.get("base_sha") or None
 
 
+def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
+    """Why B* left each of `unsettled` (IDs or check ids of `verdict`)
+    unsettled, and the budget in seconds, for an unmeasured reason
+    (`_unmeasured_on_shipping_tree`). What happened, not a guess:
+    `sized_out` ones are "never rerun within the budget"; when the budget
+    ran out (`budget_exhausted`) or fewer pairs ran than required, every
+    other one is "cut short by the budget", whatever the finished pairs
+    said; otherwise a `resource_affected` one is "whose reruns disagreed",
+    or "rerun only under resource pressure" when the pressure gate fired
+    (timed out on a pressure it could read), and the rest are "cut short by
+    the budget", with " under resource pressure" when both the gate fired
+    and the budget cut (DESIGN §9 step 4, *A diff with no base side*)."""
+    u = set(unsettled)
+    sized = len(u & {str(x) for x in verdict.get("sized_out") or []})
+    cut = bool(verdict.get("budget_exhausted")) or int(
+        verdict.get("pairs_run") or 0) < int(
+        verdict.get("pairs_required") or 0)
+    gate = verdict.get("gate")
+    gate = gate if isinstance(gate, dict) else {}
+    pressure = bool(gate.get("timed_out") and gate.get("readable"))
+    res = 0 if cut else len(u & {
+        str(x) for x in verdict.get("resource_affected") or []})
+    short = len(u) - sized - res
+    parts = ([f"{sized} never rerun within the budget"] if sized else []) + (
+        [f"{res} rerun only under resource pressure" if pressure
+         else f"{res} whose reruns disagreed"] if res else []) + (
+        [f"{short} cut short by the budget"
+         + (" under resource pressure" if pressure and cut else "")]
+        if short > 0 else [])
+    budget = verdict.get("budget_sec")
+    return "; ".join(parts + ([f"B* budget {int(budget)}s"] if budget
+                              else []))
+
+
 def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     """What `done` rests on that was not measured on the tree that ships
     (DESIGN §6 *The run outcome is decided once*, "`done` rests on
     measurements that ran"), one reason each, from what the measurements
     recorded: the tests, when the repository has a test command, unless
     the failing-test-ID diff is of that tree (and every failing test it
-    names was rerun on the base); the held-out sets the final tree left
-    unmeasured (`_acceptance_unmeasured_lines`). A test command the task
+    names was rerun on the base and settled within the B* budget, the base
+    IDs known or not, #532); the merge checks CI parity's final confirm
+    left unsettled within the budget; the held-out sets the final tree left
+    unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
+    forms the base-form check did not measure there, or whose cases its
+    budget left unsettled. A test command the task
     forbids is the task's own constraint, not a gap here."""
     out: list[str] = []
     data = st.data
@@ -44785,52 +44823,26 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                 out.append("the failing tests on the tree that ships were "
                            "not compared with the base (one side's failing "
                            "test IDs were unknown, so there is no diff)")
-            if diff.get("base_ids_unknown"):
-                # With no base side, B*'s base reruns are the only evidence
-                # a failure is not the run's: one they did not settle is
-                # unmeasured, whatever left it so (DESIGN §9 *A diff with no
-                # base side*).
-                unsettled = sorted(
-                    {str(x) for k in ("resource_affected",
-                                      "budget_short_unsettled")
-                     for x in diff.get(k) or []} - set(nv))
-                if unsettled:
-                    u = set(unsettled)
-                    sized = len(u & {str(x) for x in diff.get("sized_out")
-                                     or []})
-                    # The budget ran out, or fewer pairs ran than required:
-                    # the budget cut every candidate it left short, whatever
-                    # the reruns that did finish said. Resource pressure is
-                    # named only when the pressure gate fired (timed out on
-                    # a pressure it could read); otherwise a mixed verdict is
-                    # reruns that disagreed.
-                    cut = bool(diff.get("budget_exhausted")) or int(
-                        diff.get("pairs_run") or 0) < int(
-                        diff.get("pairs_required") or 0)
-                    gate = diff.get("gate")
-                    gate = gate if isinstance(gate, dict) else {}
-                    pressure = bool(gate.get("timed_out")
-                                    and gate.get("readable"))
-                    res = 0 if cut else len(u & {
-                        str(x) for x in diff.get("resource_affected") or []})
-                    short = len(u) - sized - res
-                    parts = ([f"{sized} never rerun within the budget"]
-                             if sized else []) + (
-                        [f"{res} rerun only under resource pressure"
-                         if pressure else f"{res} whose reruns disagreed"]
-                        if res else []) + (
-                        [f"{short} cut short by the budget"
-                         + (" under resource pressure"
-                            if pressure and cut else "")]
-                        if short > 0 else [])
-                    budget = diff.get("budget_sec")
-                    out.append(
-                        f"{len(u)} test(s) failing on the tree that ships "
-                        "were not settled against the base, whose own "
-                        "failing tests were unknown, so whether the run made "
-                        "them fail is unknown (" + "; ".join(parts)
-                        + (f"; B* budget {int(budget)}s" if budget else "")
-                        + ")")
+            no_base = bool(diff.get("base_ids_unknown"))
+            # A candidate the B* budget left unsettled is unmeasured, with
+            # the base side known or not: the base list does not settle it
+            # (DESIGN §9 *Which failures are new*, step 4; #532). With no
+            # base side, B*'s base reruns are the only evidence a failure is
+            # not the run's, so one whose reruns disagreed is unmeasured too
+            # (*A diff with no base side*); with one, that is the flake
+            # verdict.
+            unsettled = sorted(
+                {str(x) for k in (("resource_affected",) if no_base
+                                  else ()) + ("budget_short_unsettled",)
+                 for x in diff.get(k) or []} - set(nv))
+            if unsettled:
+                out.append(
+                    f"{len(unsettled)} test(s) failing on the tree that ships "
+                    "were not settled against the base"
+                    + (", whose own failing tests were unknown," if no_base
+                       else " within the B* budget,")
+                    + " so whether the run made them fail is unknown ("
+                    + _budget_unsettled_why(diff, unsettled) + ")")
         elif not (_of_shipping(gap.get("tree_sha"), shipping) and str(
                 gap.get("skip_kind") or "").startswith("forbidden_")):
             why = (gap.get("why") if _of_shipping(gap.get("tree_sha"),
@@ -44840,6 +44852,24 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                           " (no failing-test-ID diff was taken of it)"
                           if shipping else
                           " (the tree that ships could not be read)"))
+    ci = data.get("ci_parity")
+    final = ci.get("final") if isinstance(ci, dict) else None
+    final = final if isinstance(final, dict) else {}
+    # A red merge check CI parity's final confirm left unsettled is the same
+    # gap (DESIGN §9 step 4, #532). A record of another tree is not of the
+    # tree that ships, and `_decide_outcome` keys its red checks to that tree.
+    checks = [str(x) for x in final.get("budget_short_unsettled") or []]
+    if checks and _of_shipping(_commit_tree(st, final.get("sha")),
+                               _shipping_tree(st)) is not False:
+        b_star = final.get("b_star")
+        b_star = b_star if isinstance(b_star, dict) else {}
+        out.append(
+            f"{len(checks)} of the repository's own merge check(s) red on "
+            "the tree that ships were not settled against the base within "
+            "the B* budget: " + ", ".join(checks) + " ("
+            + _budget_unsettled_why(
+                {**b_star, "sized_out": final.get("sized_out") or [],
+                 "budget_sec": final.get("budget_sec")}, checks) + ")")
     sets = _acceptance_unmeasured_lines(data)
     if sets:
         out.append(f"{len(sets)} held-out acceptance check(s) gave no "
@@ -44867,6 +44897,23 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                        "tree that ships: " + ", ".join(missed[:5])
                        + (f" (+{len(missed) - 5} more)"
                           if len(missed) > 5 else ""))
+        unsettled = [str(x) for x in behaviour.get("unsettled") or []]
+        if unsettled and not behaviour.get("error") and _of_shipping(
+                behaviour.get("tree_sha"), shipping) is not False:
+            # A case its B* confirm left unsettled on the tree that ships is
+            # not measured there (DESIGN §9 step 4, #532).
+            verdict = behaviour.get("verdict")
+            verdict = verdict if isinstance(verdict, dict) else {}
+            out.append(
+                f"{len(unsettled)} case(s) of the existing tests the run "
+                "changed were not settled against the base in their base "
+                "form on the tree that ships within the B* budget: "
+                + ", ".join(unsettled[:5])
+                + (f" (+{len(unsettled) - 5} more)"
+                   if len(unsettled) > 5 else "") + " ("
+                + _budget_unsettled_why(
+                    {**verdict, "budget_sec": behaviour.get("budget_sec")},
+                    unsettled) + ")")
     return out
 
 
@@ -53463,10 +53510,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     (`ids_unknown`). When the base's are unknown (and the command is not a
     scoped replacement, which already has no base side), every final
     failure is a candidate that B*'s base reruns decide — a diff, so not
-    `ids_unknown` — the verdict says `base_ids_unknown` with the
-    `budget_sec` it had, and
+    `ids_unknown` — the verdict says `base_ids_unknown`, and
     a candidate they leave unsettled is unmeasured on the tree that ships
     (`_unmeasured_on_shipping_tree`; DESIGN §9 *A diff with no base side*).
+    With a base side too, a candidate the budget leaves
+    `budget_short_unsettled` is unmeasured there (DESIGN §9 step 4, #532);
+    the verdict carries the `budget_sec` it had whenever it is
+    `base_ids_unknown` or leaves such a candidate.
     Discovery runs either way: it needs only the coupled files and the
     base commit (DESIGN §9 *An intermittent failure the run introduced is
     evidence*), and B*'s base reruns alone decide whether the base failed
@@ -53609,9 +53659,10 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         sized_out=verdict.get("sized_out_files") or [])
     verdict["final_candidates"] = cand
     verdict["tree_sha"] = tree_sha
-    if base_unknown:
-        # Named in the shipping tree's unmeasured reason; a diff with a base
-        # side is recorded as before.
+    if base_unknown or unsettled:
+        # Named in the shipping tree's unmeasured reason (#518, #532); a diff
+        # that settled every candidate with a base side is recorded as
+        # before.
         verdict["budget_sec"] = float(caps.get(
             "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
     # Each new failure's file: the base-form check runs a file the run left
@@ -55524,6 +55575,10 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         final["pre_existing"] = list(
             verdict.get("pre_existing") or [])
         final["no_verdict"] = list(verdict.get("no_verdict") or [])
+        if final["budget_short_unsettled"]:
+            # Named in the shipping tree's unmeasured reason (#532).
+            final["budget_sec"] = float(caps.get(
+                "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
         by_id = {x["id"]: x for x in recs}
         for cid in verdict.get("new") or []:
             rr = by_id[cid]
@@ -73648,7 +73703,8 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     out["verdict"] = {k: verdict.get(k) for k in (
         "candidates", "new", "pre_existing", "no_verdict",
         "resource_affected", "budget_short", "budget_short_unsettled",
-        "pairs_required", "pairs_run", "budget_exhausted")}
+        "sized_out", "pairs_required", "pairs_run", "budget_exhausted",
+        "gate")}
 
     def _row(cid: str) -> dict:
         # A JUnit report may name a file only by its dotted module.
@@ -73662,6 +73718,10 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
         _row(c)["file"] for c in verdict.get("no_verdict") or []})
     out["unsettled"] = [_row(c)["id"] for c in
                         verdict.get("budget_short_unsettled") or []]
+    if out["unsettled"]:
+        # Named in the shipping tree's unmeasured reason (#532).
+        out["budget_sec"] = float(caps.get(
+            "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
     if out["changed"]:
         log(f"  WARNING: {label}: {len(out['changed'])} case(s) an existing "
             "test pinned on the base fail in their base form: "
@@ -74772,7 +74832,9 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
             and prior.get("tree_sha") == tree_sha and not prior.get("error")):
         # Reused: an answer given since (a resume with answers) applies now.
         _apply_base_form_rulings(st, prior)
-        _existing_behaviour_task_required(st, prior)
+        if _existing_behaviour_task_required(st, prior):
+            # A case moved out of `unsettled` leaves "Not verified" too.
+            _set_base_form_gap(st, prior)
         prior["literal_restored"] = _base_form_literals_restored(st, prior)
         st.save()
         return
@@ -74812,29 +74874,50 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
 
 
 def _existing_behaviour_task_required(st: "State", rec: dict) -> bool:
-    """Move each case of `rec["changed"]` a required item's probe
-    contradicts (`_redrive_task_required_cases`) to `rec["task_required"]`,
-    with the item, the probe and its verified assertion quote: a change the
-    task asked for, which the PR lists and the outcome does not count
-    (DESIGN §8 *Delivery re-drive* rule 4). Whether any moved."""
+    """Move each case of `rec["changed"]`, and each id of `rec["unsettled"]`,
+    a required item's probe contradicts (`_redrive_task_required_cases`) to
+    `rec["task_required"]`, with the item, the probe and its verified
+    assertion quote: a change the task asked for, which the PR lists and the
+    outcome does not count (DESIGN §8 *Delivery re-drive* rule 4). A case
+    the B* budget left unsettled is the task's change whichever way B* would
+    settle it, so it is no more unmeasured than a failing one is changed
+    (DESIGN §8 *What an existing test pins on the base holds on the tree
+    that ships*, #532). Whether any moved."""
     settled = _redrive_task_required_cases(st.data.get("delivery_redrive"))
-    rows = rec.get("changed")
-    if not settled or not isinstance(rows, list):
+    if not settled:
         return False
-    keep: list = []
     moved = list(rec.get("task_required") or [])
-    for r in rows:
-        v = settled.get(str(r.get("id"))) if isinstance(r, dict) else None
-        if v is None:
-            keep.append(r)
-            continue
-        moved.append({**r, "item_index": v.get("item_index"),
-                      "probe_test_file": v.get("probe_test_file"),
-                      "quote": str((v.get("quotes") or {}).get(
-                          "independent") or "")})
-    if len(keep) == len(rows):
+    before = len(moved)
+
+    def _task(r: dict, v: dict) -> dict:
+        return {**r, "item_index": v.get("item_index"),
+                "probe_test_file": v.get("probe_test_file"),
+                "quote": str((v.get("quotes") or {}).get(
+                    "independent") or "")}
+    rows = rec.get("changed")
+    if isinstance(rows, list):
+        keep: list = []
+        for r in rows:
+            v = settled.get(str(r.get("id"))) if isinstance(r, dict) else None
+            if v is None:
+                keep.append(r)
+            else:
+                moved.append(_task(r, v))
+        rec["changed"] = keep
+    ids = rec.get("unsettled")
+    if isinstance(ids, list):
+        left: list = []
+        for c in ids:
+            v = settled.get(str(c))
+            if v is None:
+                left.append(c)
+            else:
+                moved.append(_task({"id": str(c),
+                                    "file": str(v.get("file") or ""),
+                                    "message": ""}, v))
+        rec["unsettled"] = left
+    if len(moved) == before:
         return False
-    rec["changed"] = keep
     rec["task_required"] = moved
     return True
 
