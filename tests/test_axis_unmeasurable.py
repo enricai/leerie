@@ -84,9 +84,9 @@ def test_measure_blt_classifies_on_full_output_not_the_display_summary(leerie):
     truncated summary would miss it exactly when the output is long.
     """
     src = _code_only(inspect.getsource(leerie._measure_blt))
-    assert "_axis_unmeasurable(full)" in src, (
+    assert "_axis_unmeasurable(full, ran)" in src, (
         "classification must read the full output, not `summary`:\n" + src)
-    assert "_axis_unmeasurable(summary)" not in src
+    assert "_axis_unmeasurable(summary" not in src
 
 
 class TestConformanceCleanReadsMeasured:

@@ -19547,7 +19547,9 @@ a change, so the checkout reinstalls, as before. Reuse is never wrong
 there, only rarer.
 
 Judging a fix, the verdict is the exit code: a command the shell could
-not run, one the container's limits killed (a fork-exhaustion message
+not run, one the container's limits killed (read from the kill counters of
+the cgroup the run had to itself, §9 *A kill is read from the cgroup's kill
+counters*; only where none could be read, a fork-exhaustion message
 anywhere in its output, not only in its tail: a killed run still prints
 its runner's epilogue, which can push the kill out of any tail), or any
 set run where a dependency install failed is
@@ -23288,6 +23290,42 @@ read on the tail: it fails before anything else runs, so its message ends
 a short output, and its phrase ("No such file or directory") is also
 ordinary text in a genuine failure, so reading the whole output for it
 would turn real failures into no verdict.
+
+**A kill is read from the cgroup's kill counters, not from what the command
+printed.** The kill's signature is no better a witness than the missing
+runner's: "Resource temporarily unavailable" and "Cannot allocate memory"
+are also what a genuine failure prints (EAGAIN from a non-blocking read,
+ENOMEM from an allocation the code under test got wrong), and read over the
+whole output they turn more of those real failures into no verdict — runs
+that never converge, and held-out sets for an EAGAIN defect thrown out at
+their base (#549). The kernel keeps the fact itself: every process it kills
+for memory is counted in its own cgroup's `oom_kill`, and every fork a pids
+limit denies is counted. So every command whose kill decides a verdict — a
+BLT measurement, a held-out file, the parse probe — runs in a cgroup of its
+own (uncapped: it adds no limit of its own, it only makes the counters the
+command's; like every contained command it sits under `leerie.slice`, so the
+slice's aggregate ceiling bounds it, and a kill by that ceiling is counted
+in its `oom_kill` too), and the broker's `kills` verb reads them: that cgroup's `oom_kill`, its
+`pids.events` `max`, and the `pids.events.local` `max` of every cgroup above
+it. The last is needed because where a fork denial is counted depends on the
+kernel. Before 6.13, on cgroup v1, and under `pids_localevents`, it is
+counted in the cgroup the fork came from — the command's own. From 6.13 on
+v2 it is counted only at the cgroup whose limit was hit and above, never at
+the forking cgroup — measured: a limit hit at a parent leaves its uncapped
+child's `pids.events` and `pids.events.local` at 0 — so a rootless run whose
+user slice ran out of tasks would show nothing in the command's own file.
+A limit above the command that was hit while it ran bounded the command too,
+so its rise counts. A counter that rose is a kill, whatever the output says;
+counters that all read and none rose are not, whatever the output says. The
+signature in the output decides only when a counter could not be read (no
+broker, a file the kernel does not offer), and then as before, on every line.
+Counters are the command's only when the command ran in their cgroup: when
+the broker refuses to enroll it, it runs where it was spawned, uncounted, and
+its own cgroup's counters stay at zero whatever killed it — so a refused
+enrollment is an uncontained run: nothing its cgroup reports (kill counters,
+peak) is read as the command's, and the text decides the kill. All
+three readers decide a kill at one point, so a kill is never read two ways.
+The rule names no tool: the counters are the kernel's.
 
 A RED base is surfaced loudly (`log()` warning plus `run.json.health.base_suite`)
 rather than silently absorbed, since it usually means leerie could not make
