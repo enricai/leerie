@@ -463,7 +463,9 @@ inventory itself.
   every process carrying the test's `PYTEST_LEERIE_TEST_ID` (it survives a
   new process group, `setsid` and reparenting), and `_quiet_host_pressure`
   makes the B* confirm gate's default read a quiet host (opt out:
-  `@pytest.mark.real_host_pressure`). See `docs/TESTING.md` *CI time*.
+  `@pytest.mark.real_host_pressure`); `_no_tree_build_backoff` likewise
+  drops the 30 s/60 s held-out tree-build backoff waits (opt out:
+  `@pytest.mark.real_tree_build_backoff`). See `docs/TESTING.md` *CI time*.
 - `shellcheck` runs in CI but isn't on every dev host, and catches things
   `bash -n` cannot (SC1007 on a bare `LANGUAGE=` prefix; see
   `tests/test_launcher_integrity.py`).

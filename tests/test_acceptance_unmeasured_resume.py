@@ -459,6 +459,7 @@ def _one_set(leerie, tmp_path, monkeypatch):
     return st, head
 
 
+@pytest.mark.real_tree_build_backoff
 @pytest.mark.parametrize("path_part", ["acceptance-1-view", "acceptance-1"])
 def test_a_build_failing_for_its_first_50_seconds_is_retried_to_a_valid_set(
         leerie, tmp_path, monkeypatch, path_part):
@@ -501,6 +502,7 @@ def test_a_build_failing_for_its_first_50_seconds_is_retried_to_a_valid_set(
     assert took >= 89
 
 
+@pytest.mark.real_tree_build_backoff
 def test_back_to_back_retries_would_spend_every_attempt_inside_the_event(
         leerie, tmp_path, monkeypatch):
     """Control for the test above: the same 50 s event with no backoff
@@ -517,6 +519,7 @@ def test_back_to_back_retries_would_spend_every_attempt_inside_the_event(
     assert failed[-1][0] - failed[0][0] < 10
 
 
+@pytest.mark.real_tree_build_backoff
 def test_the_backoff_doubles_between_attempts(leerie, monkeypatch):
     waits: list = []
 

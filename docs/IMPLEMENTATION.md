@@ -12984,7 +12984,10 @@ it*; *A validity tree that could not be built is a measurement failure*.
   checkout (`_remove_acceptance_checkout`, `_forget_installs`,
   `_acceptance_writer_checkout`, `_copy_task_references`,
   `_ensure_worktree_deps`), whose last error is the set's `infrastructure`.
-- **Tests:** `tests/test_acceptance_unmeasured_resume.py`.
+- **Tests:** `tests/test_acceptance_unmeasured_resume.py`. In the test suite
+  conftest's autouse `_no_tree_build_backoff` runs the function with no wait
+  for any test whose subject is not the spacing; those that are carry
+  `@pytest.mark.real_tree_build_backoff` (`tests/test_tree_build_backoff_in_tests.py`).
 
 ---
 

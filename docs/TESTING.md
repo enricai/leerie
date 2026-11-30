@@ -8805,6 +8805,16 @@ bound, both measured on the first full local run under `--timeout=600`:
   tests opt out with `@pytest.mark.real_host_pressure`.
   `tests/test_bstar_confirm.py::test_conftest_makes_the_default_read_a_quiet_host`
   pins it.
+- `_no_tree_build_backoff` (#541). `_tree_build_with_backoff` waits
+  `tree_build_backoff_sec` (30 s), then 60 s, between held-out tree-build
+  attempts. Tests not about that spacing slept it:
+  `tests/test_acceptance_tree_build_failure.py` went from 31.7 s to 184 s
+  when it landed (#540). For a test that uses the `leerie` fixture the real
+  function runs with no wait — the attempts, the teardown between them, the
+  log lines and the error are unchanged; the spacing's own tests in
+  `tests/test_acceptance_unmeasured_resume.py` opt out with
+  `@pytest.mark.real_tree_build_backoff` and still wait the real 30 s and
+  60 s. `tests/test_tree_build_backoff_in_tests.py` pins both sides.
 
 ## One measurement per change
 
