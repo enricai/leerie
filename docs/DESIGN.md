@@ -16055,7 +16055,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    run in its base form: §8 *What an existing test pins on the base
    holds on the tree that ships*), or a confirmed new failure in a test
    file the run's base had and the commit leaves as the base had it, whose
-   base form is itself (`_redrive_pinned_breaks`). When the probe now
+   base form is itself (`_redrive_pinned_breaks`) — or a confirmed new
+   failure in a test file the run itself added or changed before the
+   group started (a *run-written* case, *A test the run wrote is judged
+   too*, below). When the probe now
    passes and any such case fails, satisfying the probe is measured to
    break what an existing test pins: the group is rolled back, and the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
@@ -16208,6 +16211,77 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    redirect code, two observation times in one render, and a service whose
    state is persisted in a store both cases reach — gave 0 false `exclusive`
    of 24.
+
+   *A test the run wrote is judged too, and changed in the same round when
+   the item wins.* A test case the run itself wrote in an earlier wave is
+   the run's own work, not evidence of the repository's behaviour, and it
+   never outranks a required item. Measured on a target repository's run
+   (leerie 0.104.3, issue #502): a keep-both swing made the probes of three
+   items pass and kept all six base-pinned cases green, and was rolled back
+   for one case of a test the run had written, which asserted the
+   behaviour the item says must not happen. Nothing adjudicated it: the old rule read a new failure in a
+   file the run added or changed as "the run wrote what it pins", an
+   ordinary new failure; the swing was spent; the next round's identical
+   break contested the probes; and the run ended `unconverged` with two of
+   those items unmet. So a confirmed new failure in a test file the run
+   added or changed before the group started — its file at the group's
+   start differs from the base's, or the base has none — is a pinned case
+   too, read in that form: `_redrive_pinned_breaks` returns it with `rev`
+   the group's start (`pre_sha`) and `form: run`, and the contradiction
+   judge is given the file as the run wrote it at `rev` (never the group's
+   rewrite of it), with the production modules both tests reach at `rev`.
+   A case in a file the group itself added is the group's own new failure,
+   not one. A case whose base form the base-form check already reports is
+   that base case, judged at the base as before; a base case keeps exactly
+   the handling above.
+
+   Which of two contradicting tests the task requires is the one question
+   the judge does not answer, and for a run-written case it matters: the
+   base's test pins behaviour from before the task, so an item that
+   contradicts it wins on the judge's `exclusive` alone, but both the
+   run's test and the item's probe were written from the task, and either
+   can be the one that misread it — the run's test may carry out this
+   item, or another required item, while the probe is wrong. So a
+   run-written case's verdict, `exclusive` or `unsettled` from a judge
+   that answered, goes to the intent resolver (§11 source (c)) with the
+   run's test, the probe and every required item in its words: does the
+   task require the behaviour the probe asserts, so the run's test case
+   must change? Only its `yes` makes the case task-required
+   (`_contradiction_rule`); `no`, an open question asked and answered
+   `no`, `both_can_hold` and a failed judge leave the case a regression,
+   and the conflict rule above stands (rolled back, the probe contested,
+   or first a keep-both swing). Verdicts are keyed by case **and form**: a
+   run-written verdict's key is over the text it judged, so it is reused
+   while that text is unchanged and never stands for another form, and a
+   verdict on the run's form never makes the case's base form
+   task-required on the tree that ships (`_redrive_task_required_cases`
+   reads base-form verdicts only). The judge-call cap is the same
+   `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
+   together. In a keep-both swing (whose notes are `keep_both_case`, not
+   `unmet_item`), a run-written case is judged against the swing's probes
+   too; a base case is judged against `unmet_item` probes only, as before.
+
+   When the item wins, the run's test is changed, in the same round, and
+   measured before the round is kept; the case is never dropped from the
+   round's failures. When every confirmed new failure of the group is a
+   task-required run-written case (and nothing else voids it: no base-form
+   change, no held-out material committed), the group's implementer is
+   driven once more on its own commit with a note naming each case, its
+   file, the item, the probe and its quoted assertion: change these test
+   cases to what the item requires, keep the production change, change no
+   other test file. Its commit is then measured from the start like the
+   first — sets, probes, near tests, the closure, the base-form check, the
+   ratchet — so a far test the near stage never ran is measured before
+   anything is kept (scenario D: a near rejection on the run's test alone
+   is no answer about the rest). A follow-up that changes a test file
+   holding none of the named cases, or leaves its tree unclean, voids the
+   round. At most one follow-up per group: a case still failing after it
+   is a new failure, the group rolls back as worse, and the next group's
+   note says the item contradicts this test the run wrote and that it must
+   change. A run-written test that guards another required item is never
+   changed on this rule's say alone: the resolver is asked with every
+   item's words, and on the follow-up's commit the ratchet re-verifies
+   every met item, so a met item the change unmeets rolls the round back.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -25365,7 +25439,14 @@ the evidence, and its answer is applied by code:
      6/6). A `yes` makes the case task-required as an `exclusive` verdict
      does; `no` keeps the conflict rule; an open question stops the run
      there (a resume rolls the in-flight group back, and the answer decides
-     the same verdict the next time it is read).
+     the same verdict the next time it is read). For a case of a test the
+     run itself wrote (§8 *A test the run wrote is judged too*), an
+     `exclusive` verdict is asked too, since both sides were written from
+     the task: the question names the run's test, the probe and every
+     required item, and asks whether the task requires the behaviour the
+     probe asserts, so the run's test case must change — `no` when that
+     test carries out this or another required item. Only `yes` makes it
+     task-required.
    - **(d) A base-form cause** (§8 *A broken base-form case whose cause is
      a change the run made is a question first*). One question per cause
      of a run's broken base-form cases — the text it moved into the message

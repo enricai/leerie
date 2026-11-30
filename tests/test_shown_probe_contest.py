@@ -142,14 +142,15 @@ class World:
     `s1` owning `calc.py`; one shown held-out set, passing; required item
     0 unmet on a confirmed falsifier probe from shown-only leads,
     `add(2, 3) == 5`. With `pin_added_by_run`, the pinning test is not on
-    the base: the run's own subtask added it. With `via_suite`, the probe
+    the base: the run's own subtask added it. With `pinned` false, there
+    is no pinning test at all. With `via_suite`, the probe
     is a spec the falsifier confirmed through the repository's browser
     suite (`SUITE_RUNNER`), which the plain test command cannot run; with
     `channel` false, the run has no browser channel."""
 
     def __init__(self, leerie, tmp_path: Path, *,
                  pin_added_by_run: bool = False, via_suite: bool = False,
-                 channel: bool = True):
+                 channel: bool = True, pinned: bool = True):
         self.L = leerie
         repo = tmp_path / "repo"
         (repo / "tests").mkdir(parents=True)
@@ -161,7 +162,7 @@ class World:
             "import sys, pathlib\n"
             "sys.path.insert(0, str(pathlib.Path(__file__).parent))\n")
         (repo / KEPT_REL).write_text(KEPT_SRC)
-        if not pin_added_by_run:
+        if pinned and not pin_added_by_run:
             (repo / PIN_REL).write_text(PIN_SRC)
         (repo / "bin").mkdir()
         for rel, text in ((SUITE_RUNNER_REL, SUITE_RUNNER),
@@ -181,7 +182,7 @@ class World:
         # The run's subtask: a commit on its branch, integrated.
         _git(repo, "checkout", "-q", "-b", "sub-s1", base)
         (repo / "calc.py").write_text(BUGGY + "# s1 work\n")
-        if pin_added_by_run:
+        if pinned and pin_added_by_run:
             (repo / PIN_REL).write_text(PIN_SRC)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "s1 work")
@@ -270,6 +271,7 @@ class World:
 
     def commit(self, files: dict[str, str], msg: str = "fix") -> None:
         for rel, text in files.items():
+            (self.staging / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.staging / rel).write_text(text)
         _git(self.staging, "add", "-A")
         _git(self.staging, "commit", "-qm", msg)
@@ -398,21 +400,31 @@ def test_a_probe_still_failing_is_no_conflict_whatever_broke(
     assert len(w.calls) == 2
 
 
-def test_breaking_a_test_the_run_added_is_no_contest(
+def test_breaking_a_test_the_run_added_is_a_pinned_case_too(
         leerie, tmp_path, monkeypatch):
-    """A test the run itself added pins what the run wrote, not the
-    repository's behaviour: the group is rolled back as worse, and the
-    probe goes to the next round."""
+    """A test the run itself added is the run's own work, and never outranks
+    a required item (DESIGN §8 *A test the run wrote is judged too*, #502):
+    its broken case is a pinned case, read in the form the run wrote at the
+    group's start, and goes to the contradiction judge like a base case.
+    Here nothing settles it (a pytest file's facts cannot be read, so the
+    verdict is `unsettled`, and no resolver answers), so the conflict rule
+    stands: rolled back, the probe contested, not driven again. The rule's
+    other outcomes are `tests/test_redrive_run_written_contradiction.py`."""
     w = World(leerie, tmp_path, pin_added_by_run=True)
     w.edits = [lambda w: w.commit({"calc.py": HONEST}),
                lambda w: w.commit({"calc.py": HONEST + "# again\n"})]
     rec = w.run(monkeypatch)
-    g1 = _groups(rec)[0]
-    assert g1["probes_after"] == {"0": "pass"}
-    assert any(PIN_ID in x for x in g1["new_failures"])
-    assert g1["rolled_back"] is True and "probe_conflict" not in g1
-    assert rec["contested_probes"] == []
-    assert len(w.calls) == 2
+    [g] = _groups(rec)
+    assert g["probes_after"] == {"0": "pass"}
+    assert any(PIN_ID in x for x in g["new_failures"])
+    assert g["rolled_back"] is True
+    [t] = g["probe_conflict"]["tests"]
+    assert (t["file"], t["form"], t["rev"]) == (PIN_REL, "run", w.head)
+    [v] = rec["contradiction_verdicts"]
+    assert (v["form"], v["rev"], v["status"]) == ("run", w.head, "unsettled")
+    assert [c["item_index"] for c in rec["contested_probes"]] == [0]
+    assert len(w.calls) == 1
+    assert _git(w.staging, "rev-parse", "HEAD") == w.head
 
 
 def test_a_probe_made_to_pass_without_a_conflict_is_kept(

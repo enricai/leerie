@@ -9,10 +9,14 @@ granted no further swing once the owner's rounds were spent, and no later
 note told a fixer the fix had worked and why it was undone.
 
 These drive the real `_run_delivery_redrive` over `test_shown_probe_contest`'s
-World with the run's own subtask having added the pinning test, so breaking
-it is a new failure, not a conflict with what the repository pins. Only
-`claude_p` is stubbed. The owner has one round (`subtask_redrive_rounds = 1`),
-so any second drive is rule 8's swing.
+World with no pinning test, and the harm is a group's commit holding a
+shown held-out set's path (DESIGN §8 *A held-out set never enters a tree a
+worker commits from*), so the rollback is no conflict with what an existing
+test pins. (These once broke a test the run's own subtask had added; since
+#502 that case is a pinned case, judged by the contradiction judge, so it is
+no longer a plain rollback: DESIGN §8 *A test the run wrote is judged too*.)
+Only `claude_p` is stubbed. The owner has one round
+(`subtask_redrive_rounds = 1`), so any second drive is rule 8's swing.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from tests.conftest import run_git_out as _git
 from tests.test_shown_probe_contest import (  # noqa: F401  (fixture import)
     FITTED,
     HONEST,
+    SET_REL,
     TIDIED,
     World,
     _groups,
@@ -35,10 +40,14 @@ def _world(leerie, tmp_path, monkeypatch, **kw) -> World:
     return w
 
 
+# The harm: the group's commit holds the shown set's path.
+STAGED = {SET_REL: "def test_d():\n    pass\n"}
+
+
 def test_a_probe_passing_rollback_is_driven_again_with_its_commit(
         leerie, tmp_path, monkeypatch):
-    w = _world(leerie, tmp_path, monkeypatch, pin_added_by_run=True)
-    w.edits = [lambda w: w.commit({"calc.py": HONEST}),
+    w = _world(leerie, tmp_path, monkeypatch, pinned=False)
+    w.edits = [lambda w: w.commit({"calc.py": HONEST, **STAGED}),
                lambda w: w.commit({"calc.py": FITTED})]
     rec = w.run(monkeypatch)
     g1, g2 = _groups(rec)
@@ -65,9 +74,10 @@ def test_a_probe_passing_rollback_is_driven_again_with_its_commit(
 
 def test_a_second_probe_passing_rollback_spends_the_key(
         leerie, tmp_path, monkeypatch):
-    w = _world(leerie, tmp_path, monkeypatch, pin_added_by_run=True)
-    w.edits = [lambda w: w.commit({"calc.py": HONEST}),
-               lambda w: w.commit({"calc.py": HONEST + "# again\n"}),
+    w = _world(leerie, tmp_path, monkeypatch, pinned=False)
+    w.edits = [lambda w: w.commit({"calc.py": HONEST, **STAGED}),
+               lambda w: w.commit({"calc.py": HONEST + "# again\n",
+                                   **STAGED}),
                lambda w: w.commit({"calc.py": FITTED})]
     rec = w.run(monkeypatch)
     assert len(w.calls) == 2
