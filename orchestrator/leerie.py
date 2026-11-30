@@ -53824,7 +53824,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     place: tuple[tuple[str, str], ...] = (),
                                     replace: tuple[tuple[str, str], ...] = (),
                                     remove: tuple[str, ...] = (),
-                                    suite: dict | None = None
+                                    suite: dict | None = None,
+                                    why: dict | None = None
                                     ) -> dict | None:
     """Run `cmd` (its scoped form over `files` when given and renderable)
     once in `tree` with a structured report requested, and return
@@ -53851,7 +53852,13 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     DESIGN §8 *Every measurement reads the committed view*). With `suite`
     (the run's browser channel, `_browser_suite`), `files` run through the
     suite's own command in the environment its CI declares (DESIGN §8 *A
-    repository's browser suite is a channel the run provisions*)."""
+    repository's browser suite is a channel the run provisions*). With
+    `why` (a dict), a None result says why in it, typed (DESIGN §9 *A
+    timeout is no verdict*): `{reason: "timed_out", budget_sec}` when the
+    run hit its budget, else `{reason: "no_runner_verdict"}`."""
+    if why is not None:
+        why.clear()
+        why["reason"] = "no_runner_verdict"
     tree = await _measured_tree(st, tree, caps, log_path=log_path,
                                 label=label)
     run_files = list(files or [])
@@ -53979,6 +53986,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                 f"{type(e).__name__}: {_brief_worker_exc(e)}")
             with contextlib.suppress(OSError):
                 _unlink_beneath(own, report)
+            if why is not None and isinstance(e, subprocess.TimeoutExpired):
+                why.update(reason="timed_out",
+                           budget_sec=int(max(1.0, left)))
             return None
         data: bytes | None = bytes(got) if sandboxed else None
         if not sandboxed:
@@ -73848,54 +73858,79 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
                              post_sha: str, *, label: str) -> dict:
     """Re-run every watched probe (`_ratchet_watch`) on `pre_sha` and
     `post_sha` as the flip check runs it (`_redrive_probe_flips`):
-    `{watch: [{item_index, case_id, pre, post, flip, accepted,
-    unchecked}], watch_flipped: [i], watch_unchecked: [i]}`. A flip (pass
-    on the start, new on the commit under B*) is a regression of the item
-    whatever the judge says; a side with no verdict, a case B* left
-    unsettled, or a raise is `unchecked` — the repair is not kept on it
-    (DESIGN §8 *An item's confirmed probe that a kept repair made pass is
-    watched from that repair on*). A start measured failing drops the item
-    from the set: its probe no longer describes a passing item there."""
-    out: dict = {"watch": [], "watch_flipped": [], "watch_unchecked": []}
+    `{watch: [{item_index, case_id, probe_saved, pre, post, flip,
+    pre_unmeasured?, post_unmeasured?, accepted, unchecked}], watch_flipped:
+    [i], watch_unchecked: [i], watch_unmeasured: [i]}` (DESIGN §8 *An item's
+    confirmed probe that a kept repair made pass is watched from that repair
+    on*). A flip (pass on the start, new on the commit under B*) is a
+    regression of the item whatever the judge says. A check that raises is
+    `unchecked`: leerie did not run its own check, so the repair is not kept
+    on it (*A watch that raises keeps nothing*). A side with no verdict, or
+    a case B* left unsettled, is `unmeasured` with its typed reason and
+    decides nothing (*A probe that gives no verdict decides nothing*); the
+    row is not `accepted`, so the read of the tree that ships still tries
+    the repair. A start measured failing drops the item from the set,
+    whatever its commit read: its probe no longer describes a passing item
+    there."""
+    out: dict = {"watch": [], "watch_flipped": [], "watch_unchecked": [],
+                 "watch_unmeasured": []}
+    budget = float(caps.get("confirm_budget_sec",
+                            DEFAULT_CAPS["confirm_budget_sec"]))
     stale: list[int] = []
     for i, e in sorted(_ratchet_watch(st).items()):
         smp = e["sample"]
         row: dict = {"item_index": i, "case_id": str(smp.get("case_id")),
+                     "probe_saved": dict(smp.get("probe_saved") or {}),
                      "pre": "unmeasured", "post": "unmeasured",
                      "flip": False}
+        unchecked = False
         try:
             got = await _redrive_probe_flips(st, caps, smp, pre_sha,
                                              post_sha,
                                              label=f"{label}-watch-i{i}")
             row.update(pre=got.get("pre"), post=got.get("post"),
                        flip=bool(got.get("flip")))
+            for k in ("pre_unmeasured", "post_unmeasured"):
+                if isinstance(got.get(k), dict):
+                    row[k] = dict(got[k])
             bs = got.get("b_star") or {}
             if bs:
                 row["b_star"] = bs
             unsettled = row["case_id"] in (
                 {str(x) for x in bs.get("no_verdict") or []}
                 | {str(x) for x in bs.get("budget_short_unsettled") or []})
-            unchecked = (not row["flip"]
-                         and (row["post"] == "unmeasured"
-                              or (row["post"] == "fail"
-                                  and row["pre"] == "unmeasured")
-                              or unsettled))
+            if unsettled and not row["flip"]:
+                row["post_unmeasured"] = {"reason": "b_star_unsettled",
+                                          "budget_sec": int(budget)}
+            unmeasured = not row["flip"] and (
+                "unmeasured" in (row["pre"], row["post"]) or unsettled)
         except Exception as ex:
             row["error"] = f"{type(ex).__name__}: {ex}"[:300]
-            unchecked = True
+            unchecked, unmeasured = True, False
         row["unchecked"] = unchecked
-        row["accepted"] = not (unchecked or row["flip"])
+        row["unmeasured"] = unmeasured
+        row["accepted"] = not (unchecked or unmeasured or row["flip"])
         out["watch"].append(row)
         if row["flip"]:
             out["watch_flipped"].append(i)
         elif unchecked:
             out["watch_unchecked"].append(i)
-        elif row["pre"] == "fail":
+        elif unmeasured:
+            out["watch_unmeasured"].append(i)
+        if not row["flip"] and row["pre"] == "fail":
             stale.append(i)
+        why = "; ".join(
+            f"{side} {row[k]['reason']}"
+            + (f" ({row[k]['budget_sec']}s)" if row[k].get("budget_sec")
+               else "")
+            for side, k in (("start", "pre_unmeasured"),
+                            ("commit", "post_unmeasured")) if k in row)
         log(f"  delivery ratchet {label}: watched item {i}'s probe "
             f"{row['pre']} on its start, {row['post']} on its commit"
             + (" — flipped under B*" if row["flip"] else
-               " — could not be checked" if unchecked else ""))
+               " — could not be checked" if unchecked else
+               f" — no verdict ({why or 'unmeasured'}), decides nothing"
+               if unmeasured else ""))
     if stale:
         _ratchet_watch_drop(st, stale)
     return out
@@ -76758,6 +76793,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                     if isinstance(s_, dict) and s_.get("probe_saved")), {})
         saved = smp.get("probe_saved")
         still = True
+        v = "unmeasured"
         if isinstance(saved, dict) and saved.get("file"):
             # Through the channel that confirmed it (DESIGN §8 *A probe is
             # re-run through the channel that confirmed it*).
@@ -76775,10 +76811,14 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             still = bool(r.get("unmeasured") or (
                 v == "fail" and not r.get("passed")))
         cur = out.setdefault(i, {"unmet": False, "by": [], "evidence": ""})
-        if not still and _redrive_flip_probe({"falsifier": fi}) is not None:
-            # Measured passing: what the watched set joins on, if the
-            # verdict stays met (`_redrive_apply_read`).
-            cur["probe_pass"] = _redrive_flip_probe({"falsifier": fi})
+        ran = _redrive_flip_probe({"falsifier": {"samples": [smp]}})
+        if v == "pass" and ran is not None:
+            # Measured passing — `pass`, never a run that failed only
+            # outside its quoted assertion (`unmeasured`, which leaves the
+            # item met here): the sample whose probe ran is what the
+            # watched set joins on, if the verdict stays met
+            # (`_redrive_apply_read`).
+            cur["probe_pass"] = ran
         if still:
             p_ = prior.get(i) or {}
             eb = p_.get("evidence_by")
@@ -76926,12 +76966,25 @@ def _redrive_flip_probe(row: dict | None) -> dict | None:
     return None
 
 
+def _flip_probe_timeout_key(probe: bytes, case_id: str, channel: str,
+                            sha: str, budget: float) -> str:
+    """The `blt_timeouts` key of one saved-probe run `_redrive_probe_flips`
+    makes (DESIGN §9 *A timeout is no verdict*: keyed by axis, command, tree
+    and budget): axis `flip-probe`, the probe's bytes and case, the channel
+    it runs through, the commit and the whole-second budget. A changed
+    probe, commit or budget is another key and measures again."""
+    return hashlib.sha256("\x00".join((
+        "flip-probe", hashlib.sha256(probe).hexdigest(), case_id, channel,
+        sha, str(int(budget)))).encode()).hexdigest()[:32]
+
+
 async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                                pre_sha: str, post_sha: str, *,
                                label: str) -> dict:
     """Whether one kept group turned a confirmed probe from passing to
     failing (DESIGN §8 *A kept group that turns a met item's confirmed probe
-    from passing to failing is rolled back*): `{flip, pre, post, b_star?}`.
+    from passing to failing is rolled back*): `{flip, pre, post, b_star?,
+    pre_unmeasured?, post_unmeasured?}`.
     The probe runs as the falsifier's gates ran it — placed in a held-out
     sandbox over a pristine installed checkout of each commit, never on
     disk, through the channel that confirmed it — once on `post_sha`, then
@@ -76939,44 +76992,78 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     its start goes to B* (`_confirm_new_failures`, the start as the base
     side). A start where the case did not run and pass (a probe that does
     not load there, a skip) is not a pass. `flip` only when B* calls the
-    case new."""
+    case new. A side that gives no verdict says why, typed, in
+    `<side>_unmeasured` `{reason, budget_sec?}` (DESIGN §8 *A probe that
+    gives no verdict decides nothing*); a side whose run timed out is
+    recorded in `blt_timeouts` and, on the same commit under the same
+    budget, served from there and never run again (DESIGN §9 *A timeout is
+    no verdict*)."""
     saved = smp["probe_saved"]
     rel, cid = str(saved["file"]), str(smp["case_id"])
     out: dict = {"flip": False, "pre": "unmeasured", "post": "unmeasured"}
+
+    def unmeasured(sides: Iterable[str], reason: str,
+                   budget: float | None = None) -> dict:
+        for side in sides:
+            if out[side] == "unmeasured" and f"{side}_unmeasured" not in out:
+                out[f"{side}_unmeasured"] = {
+                    "reason": reason,
+                    **({"budget_sec": int(budget)} if budget else {})}
+        return out
     suite = _browser_suite(st) if smp.get("via_browser_suite") else None
     if smp.get("via_browser_suite") and suite is None:
-        return out
+        return unmeasured(("post", "pre"), "no_browser_suite")
     try:
         src_bytes = _read_beneath(Path(saved["dir"]),
                                   Path(saved["dir"]) / rel,
                                   limit=READ_LIMIT_TEXT)
     except OSError:
+        return unmeasured(("post", "pre"), "placement_failed")
+    timeout = float(caps.get("worker_timeout_sec")
+                    or DEFAULT_CAPS["worker_timeout_sec"])
+    channel = "browser_suite" if suite is not None else "tests"
+    timeouts = st.data.setdefault("blt_timeouts", {})
+    to_keys = {side: _flip_probe_timeout_key(src_bytes, cid, channel, sha,
+                                             timeout)
+               for side, sha in (("post", post_sha), ("pre", pre_sha))}
+    served = {side for side, k in to_keys.items() if k in timeouts}
+    for side in sorted(served):
+        log(f"  re-drive flip {label}: the probe timed out on "
+            f"{(post_sha if side == 'post' else pre_sha)[:12]} under the "
+            f"same {int(timeout)}s budget — not re-running")
+        unmeasured((side,), "timed_out", timeout)
+    if served == {"post", "pre"}:
         return out
     fd, src = tempfile.mkstemp(prefix="leerie-flip-", suffix=Path(rel).suffix)
     os.close(fd)
     Path(src).write_bytes(src_bytes)
     log_path = _held_out_logs(st.run_dir) / f"flip-{label}.log"
-    timeout = float(caps.get("worker_timeout_sec")
-                    or DEFAULT_CAPS["worker_timeout_sec"])
     trees: dict[str, Path] = {}
     post_msgs: dict[str, str] = {}
     try:
         for side, sha in (("post", post_sha), ("pre", pre_sha)):
+            if side in served:
+                continue
             wt = await asyncio.to_thread(_falsifier_checkout, st,
                                          f"flip-{side}", sha, writer=None)
             if wt is None:
-                return out
+                unmeasured((side,), "worktree_failed")
+                continue
             trees[side] = wt
             if not await _ensure_worktree_deps(
                     str(wt), st, caps, log_path=log_path, verbosity="quiet",
-                    label_prefix=f"flip-{side}", log_prefix="re-drive flip"):
-                return out
+                    label_prefix=f"flip-{label}-{side}",
+                    log_prefix="re-drive flip"):
+                # An outage is no fact about the tree: never recorded as one
+                # (DESIGN §9 *A failed install is no measurement*).
+                unmeasured((side,), "deps_failed")
+                continue
             if suite is not None:
                 await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
                                   f"flip-{side}")
         place = ((src, rel),)
 
-        def runner(side: str):
+        def runner(side: str, why: dict | None = None):
             tree = trees[side]
             cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
                    else _acceptance_cmd(st, [rel], str(tree),
@@ -76989,7 +77076,7 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     str(tree), cmd, st, caps, label=f"flip-{label}-{side}",
                     log_path=log_path, timeout=min(left, timeout),
                     serial=True, files=[rel], db=True, place=place,
-                    suite=suite)
+                    suite=suite, why=why)
                 if got is None:
                     return None
                 if side == "post":
@@ -76999,14 +77086,33 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     frozenset(str(x) for x in got.get("ids") or []),
                     frozenset(str(x) for x in got.get("passed") or ()))
             return _run
+        # Each side measured is measured whatever the other gave: a start
+        # measured failing settles the watch's item on its own.
+        ready = {side for side in ("post", "pre")
+                 if side not in served and f"{side}_unmeasured" not in out}
+        if not ready:
+            return out
         async with _held_out_section(st):
             for side in ("post", "pre"):
+                if side not in ready:
+                    continue
+                why: dict = {}
                 # A start where the case did not run and pass is not a pass
                 # (DESIGN §9 *Which failures are new*: absent on side A).
-                got = _side_failing(await runner(side)(timeout), [cid],
+                got = _side_failing(await runner(side, why)(timeout), [cid],
                                     "fail" if side == "pre" else "pass")
                 out[side] = ("unmeasured" if got is None
                              else "fail" if cid in got else "pass")
+                if got is None:
+                    reason = str(why.get("reason") or "no_runner_verdict")
+                    unmeasured((side,), reason, why.get("budget_sec"))
+                    if reason == "timed_out":
+                        timeouts[to_keys[side]] = {
+                            "unmeasured_reason": "timed_out",
+                            "timeout_sec": int(timeout),
+                            "axis": "flip-probe", "case_id": cid,
+                            "sha": post_sha if side == "post" else pre_sha}
+                        st.save()
                 if side == "post" and out[side] == "fail":
                     # Failing only in its own setup or teardown is not a
                     # pass-to-fail flip: the shared verdict, unmeasured.
@@ -77016,6 +77122,7 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                         {cid: [post_msgs.get(cid, "")]})
                     if v != "fail":
                         out[side] = "unmeasured"
+                        unmeasured((side,), "outside_assertion")
             if out["post"] != "fail" or out["pre"] != "pass":
                 return out
             # The case was seen failing on the commit just above.
@@ -77072,18 +77179,40 @@ async def _redrive_flip_culprit(st: "State", caps: dict, rec: dict,
         st, caps, [({"round": rnd, "group": gi}, f"r{rnd}g{gi}",
                     ge["pre_sha"], ge["post_sha"])
                    for rnd, gi, ge in _redrive_kept_groups(rec)
-                   if item_index not in _ratchet_watch_accepted(
-                       ge.get("ratchet"))],
+                   if (item_index, str(smp["case_id"])) not in
+                   _ratchet_watch_accepted(ge.get("ratchet"))],
         item_index, smp, where="delivery re-drive")
 
 
-def _ratchet_watch_accepted(rat: object) -> set[int]:
-    """The items a kept repair's watch measured and accepted (DESIGN §8 *An
-    item's confirmed probe that a kept repair made pass is watched from that
-    repair on*: no double protection) — the read of the tree that ships
-    never rolls that repair back for one of them."""
+def _redrive_handed_sample(row: dict | None,
+                           probe: dict | None) -> dict | None:
+    """The confirmed saved sample of an item's `delivery_gate.items` row
+    whose probe is the one a group was handed (`_redrive_probe_sets`: same
+    `dir` and file), or None — the sample a measured `pass` of that probe
+    joins the watched set with (DESIGN §8 *An item's confirmed probe that a
+    kept repair made pass is watched from that repair on*)."""
+    if not isinstance(probe, dict):
+        return None
+    fi = row.get("falsifier") if isinstance(row, dict) else None
+    for s_ in (fi or {}).get("samples") or [] if isinstance(fi, dict) else []:
+        saved = s_.get("probe_saved") if isinstance(s_, dict) else None
+        if (isinstance(saved, dict)
+                and str(saved.get("dir")) == str(probe.get("dir"))
+                and [str(saved.get("file"))] == [
+                    str(f) for f in probe.get("defect_files") or []]):
+            return _redrive_flip_probe({"falsifier": {"samples": [s_]}})
+    return None
+
+
+def _ratchet_watch_accepted(rat: object) -> set[tuple[int, str]]:
+    """`(item_index, case_id)` of every probe a kept repair's watch measured
+    and accepted (DESIGN §8 *An item's confirmed probe that a kept repair
+    made pass is watched from that repair on*: no double protection) — the
+    read of the tree that ships never rolls that repair back for that
+    item's probe; another probe of the same item still tries it."""
     rows = rat.get("watch") if isinstance(rat, dict) else None
-    return {w["item_index"] for w in rows or []
+    return {(w["item_index"], str(w.get("case_id")))
+            for w in rows or []
             if isinstance(w, dict) and w.get("accepted")
             and isinstance(w.get("item_index"), int)}
 
@@ -77186,8 +77315,9 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
                     continue
                 c = await _probe_flip_culprit(
                     st, caps, [s_[:4] for s_ in steps
-                               if row["item_index"] not in
-                               _ratchet_watch_accepted(s_[4].get("ratchet"))],
+                               if (row["item_index"], str(smp["case_id"]))
+                               not in _ratchet_watch_accepted(
+                                   s_[4].get("ratchet"))],
                     row["item_index"], smp,
                     where="acceptance gate (repair rounds)")
                 if c is not None:
@@ -78747,10 +78877,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             ge["ratchet_regressed"] = list(rat["regressed"])
                             void = True
                         if rat.get("watch_unchecked"):
-                            # Not kept unchecked against a measured pass.
+                            # The watch raised: not kept unchecked against a
+                            # measured pass.
                             ge["watch_unchecked"] = list(
                                 rat["watch_unchecked"])
                             void = True
+                        if rat.get("watch_unmeasured"):
+                            # No verdict decides nothing (DESIGN §8 *A probe
+                            # that gives no verdict decides nothing*).
+                            ge["watch_unmeasured"] = list(
+                                rat["watch_unmeasured"])
                         if rat.get("merge_checks_broke"):
                             ge["merge_checks_broke"] = [
                                 b["id"] for b in rat["merge_checks_broke"]]
@@ -78845,10 +78981,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         rows_ = {r.get("item_index"): r for r in (
                             st.data.get("delivery_gate") or {}).get("items")
                             or [] if isinstance(r, dict)}
+                        handed = {p_["item_index"]: p_
+                                  for p_ in probe_sets}
                         _ratchet_watch_join(st, {
                             i: smp for i, x in probes_after.items()
-                            if x == "pass" for smp in [
-                                _redrive_flip_probe(rows_.get(i))] if smp},
+                            if x == "pass" for smp in [_redrive_handed_sample(
+                                rows_.get(i), handed.get(i))] if smp},
                             post_sha, f"re-drive group r{rnd}g{gi}")
                         if rat:
                             _ratchet_mark_unverified(

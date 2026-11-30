@@ -20400,8 +20400,11 @@ item index to the confirmed probe sample, and the commit it was measured
 passing on. An item joins it from the kept repair at which its probe is
 measured passing: a kept re-drive group whose re-run of the probe it was
 handed reads `pass` on the group's commit, or a re-check whose re-run of
-the item's saved probe passed and whose verdict is met. Only a measured
-pass joins: a re-run that is unmeasured or timed out, and a verdict that is
+the item's saved probe reads `pass` and whose verdict is met. The sample
+that joins is the one whose probe ran, and only if it is a confirmed saved
+probe. Only a measured pass joins: a re-run that is unmeasured, timed out
+or failed only outside its quoted assertion (the shared verdict reads it
+`unmeasured` even though the run itself measured), and a verdict that is
 unknown, crashed or unmet, is no evidence the probe holds, so the item does
 not join (a watch of a probe that was never seen passing would read every
 failure as a flip). After every later repair that survives its own rules,
@@ -20413,30 +20416,61 @@ start passes and the commit fails). A flip adds the item to the ratchet's
 re-drive, the item goes to the next groups as the flip's `met-item-<i>`
 note naming the probe's case. A probe the start measures failing no longer
 describes a passing item there: it leaves the watched set until a later
-repair measures it passing again.
+repair measures it passing again, whatever its commit read — a commit that
+gives no verdict does not keep it in.
 
-*A watch that cannot complete keeps nothing.* A watched probe whose start
-or commit gives no verdict (no report, the probe does not load, B\* left
-the case unsettled), a watch that raises, and a ratchet that raises while
-the watched set is not empty (the watch then never ran) leave the repair
-unchecked against work that was measured to hold. The repair is rolled
-back with the reason named (`watch_unchecked`, *A rollback says why*), and
-the loop goes on with its remaining budget: the re-drive with its next
-group, the acceptance gate with its next round. No exception reaches the
-advisory caller and no commit no watch read stays on staging. A ratchet
-that raises with an empty watched set is unchanged (*A repair that
-regresses met work is rolled back*): there was no measured pass to lose.
+*A probe that gives no verdict decides nothing.* A watched probe whose start
+or commit gives no verdict — its run timed out, the install before it
+failed, the checkout or the browser suite could not be had, the probe could
+not be placed, the runner gave no report, it failed only outside its quoted
+assertion, or B\* left the case unsettled — has measured nothing about the
+repair, and an outage is no fact about the tree (§9 *A timeout is no
+verdict*, *A failed install is no measurement*). The row records that side
+unmeasured with its typed reason and, for a timeout or an unsettled B\*,
+the budget it spent (`watch_unmeasured`), and the repair is decided as if
+the item were not watched: kept or rolled back by every other rule as
+before. The row is not `accepted`, so the read of the tree that ships,
+which re-falsifies every met item on that tree (*Every item the tree that
+ships reports met passed detection's bar on it*), still tries that repair
+for the item: that read is the net for this case only. A run that timed out
+is never re-run unchanged: the same probe on the same commit under the same
+budget is served from the timeout record (`blt_timeouts`), so the next
+repair's watch, whose start is that commit, and the culprit search do not
+spend it again; a changed commit or a larger budget measures again. A
+failed install is not remembered for good: the next checkout installs
+again, up to `deps_install_retries`, as every measurement's does. So a
+probe that keeps giving no verdict rolls nothing back, and the loop
+converges whether or not it ever measures again.
+
+*A watch that raises keeps nothing.* A watched probe's check that raises,
+and a ratchet that raises while the watched set is not empty (the watch
+then never ran), are leerie failing to run its own check, not a measurement
+of the repair: the repair is unchecked against work that was measured to
+hold, so it is rolled back with the reason named (`watch_unchecked`, *A
+rollback says why*), and the loop goes on with its remaining budget: the
+re-drive with its next group, the acceptance gate with its next round. No
+exception reaches the advisory caller and no commit no watch read stays on
+staging. A ratchet that raises with an empty watched set is unchanged (*A
+repair that regresses met work is rolled back*): there was no measured
+pass to lose.
 
 *No double protection.* The read of the tree that ships still tries every
 kept repair for an item it confirms unmet, but not one whose watch already
-measured that item (its record `ratchet.watch[]` with `accepted`): the
-per-repair check settled that repair for that item, on both of its commits,
-and rolling it back again would discard work a measurement kept.
+measured that item's probe (its record `ratchet.watch[]` with `accepted`,
+for the same case the read confirms unmet): the per-repair check settled
+that repair for that probe, on both of its commits, and rolling it back
+again would discard work a measurement kept. A read that confirms the item
+unmet with another probe still tries every kept repair: the watch measured
+nothing about that one.
 
-*What it costs.* A repair that breaks nothing decides as before: a watched
-probe that passes on its commit is no flip, and an empty watched set runs
-nothing. Each kept repair after an item joins pays one probe run on each
-side per watched item, plus B\* when the start passes and the commit fails.
+*What it costs.* A repair that breaks nothing decides as before whenever
+leerie's own check of it runs: a watched probe that passes on its commit is
+no flip, one that gives no verdict decides nothing, and an empty watched set
+runs nothing. Only a raise with an item watched — leerie failing to run its
+check, never a measurement — keeps nothing. Each kept repair after an item
+joins pays one probe run on each side per watched item (none for a side
+served from the timeout record), plus B\* when the start passes and the
+commit fails.
 
 **A kept repair keeps the repository's merge checks green.** *Built
 2026-11-10 (lane CK, barnacle 87580f62).* **Invariant:** a kept repair

@@ -16,7 +16,7 @@ gate over real repositories — routing, the groups' real commits, the
 ratchet, the re-checks, the falsifier's real gates and the watch's real B*
 reruns on pristine checkouts of each commit — with only `claude_p` stubbed
 and the TS AST facts (the probes are Python). Where a test needs a check to
-fail or time out, that one function is replaced, and the test says so.
+fail or time out, only the functions its docstring names are replaced.
 Synthetic text."""
 from __future__ import annotations
 
@@ -275,6 +275,160 @@ def test_a_probe_whose_reruns_time_out_never_joins_the_watch(
     assert row1["verdict"] != "met"
 
 
+
+def test_a_recheck_rerun_failing_outside_its_assertion_never_joins_the_watch(
+        leerie, tmp_path, monkeypatch):
+    """Bar 3 on the re-check route: every re-run of item 1's saved probe
+    after a group ran and failed only outside its quoted assertion — the run
+    reads `unmeasured: False`, the shared verdict `unmeasured`
+    (`_evaluate_acceptance_sets` and `_rerun_probe_verdict` replaced, the
+    judge's probe shape). That is
+    no measured pass: item 1 never joins the watch, and round 2 runs no
+    watch at all."""
+    r = _replay(leerie, tmp_path, monkeypatch, [FIX_MUL, FIX_ADD_KEEP_MUL])
+    real = leerie._evaluate_acceptance_sets
+    seen: list[tuple[str, object, object]] = []
+
+    async def evaluate(st, caps, tree, subset, label, **kw):
+        if all(isinstance(s_.get("index"), int)
+               and s_["index"] >= 1_000_000 for s_ in subset):
+            out = []
+            for s_ in subset:
+                got = (await real(st, caps, tree, [s_], label, **kw))[0]
+                seen.append((label, got.get("passed"), got.get("unmeasured")))
+                out.append({**got, "passed": False, "unmeasured": False,
+                            "failing_run_messages": {
+                                PROBE1_REL: {r.sample["case_id"]: [
+                                    "fixture 'db' not found"]}}})
+            return out
+        return await real(st, caps, tree, subset, label, **kw)
+
+    async def setup_failure(*a, **kw):
+        return "broken"
+    monkeypatch.setattr(leerie, "_evaluate_acceptance_sets", evaluate)
+    monkeypatch.setattr(leerie, "_rerun_probe_verdict", setup_failure)
+    r.run()
+    g1, g2 = _groups(r)
+    # The re-runs measured: the probe itself passed on round 1's commit.
+    assert ("redrive-probe-i1", True, False) in seen
+    assert g1["probes_after"] == {"1": "unmeasured"}
+    assert "watch" not in (r.st.data.get("delivery_ratchet") or {})
+    assert all("watch" not in (g.get("ratchet") or {}) for g in (g1, g2))
+    assert not g1.get("rolled_back") and not g2.get("rolled_back")
+
+
+def _fault_on(leerie, monkeypatch, fault: str, hit):
+    """Make a probe run of item 1's flip check give no verdict wherever
+    `hit(<label>-<side>)` holds (`<label>` the check's own label, e.g.
+    `redrive-r2g0-watch-i1`) — `timed_out`: its process hits its budget
+    (`_run_streaming` raises as on a timeout); `deps_failed`: the install
+    before it fails. Everything else runs for real. Returns the labels of
+    the probe runs and installs that did run."""
+    ran: list[str] = []
+    real_run, real_deps = leerie._run_streaming, leerie._ensure_worktree_deps
+
+    async def run_streaming(argv, *a, **kw):
+        lab = str(kw.get("label") or "")
+        if lab.startswith("flip-") and "-ids: " in lab:
+            key = lab[len("flip-"):].split("-ids: ", 1)[0]
+            ran.append(key)
+            if fault == "timed_out" and hit(key):
+                raise leerie.subprocess.TimeoutExpired(argv, kw["timeout"])
+        return await real_run(argv, *a, **kw)
+
+    async def deps(tree, st, caps, **kw):
+        lab = str(kw.get("label_prefix") or "")
+        if lab.startswith("flip-"):
+            key = lab[len("flip-"):]
+            ran.append("install " + key)
+            if fault == "deps_failed" and hit(key):
+                return False
+        return await real_deps(tree, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_run_streaming", run_streaming)
+    monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
+    return ran
+
+
+@pytest.mark.parametrize("fault", ["timed_out", "deps_failed"])
+def test_a_watched_probe_with_no_verdict_rolls_back_no_clean_round(
+        leerie, tmp_path, monkeypatch, fault):
+    """Bar 4 / DESIGN *A probe that gives no verdict decides nothing*: round
+    2 breaks nothing, and the watch of item 1's probe gets no verdict on its
+    commit (its run times out, or the install before it fails;
+    `_run_streaming` and `_ensure_worktree_deps` wrapped by `_fault_on`).
+    Round 2 is
+    kept, as without the watch; its row records the typed reason (with the
+    budget for a timeout) and is not accepted, so the read of the tree that
+    ships could still try it. The same probe on the same commit under the
+    same budget — as the culprit search would run it — is served from the
+    timeout record and never run again; after a failed install it installs
+    again and measures."""
+    r = _replay(leerie, tmp_path, monkeypatch, [FIX_MUL, FIX_ADD_KEEP_MUL])
+    budget = int(r.caps["worker_timeout_sec"])
+    ran = _fault_on(leerie, monkeypatch, fault,
+                    lambda k: k == "redrive-r2g0-watch-i1-post")
+    r.run()
+    g1, g2 = _groups(r)
+    assert not g1.get("rolled_back") and not g2.get("rolled_back")
+    (w2,) = g2["ratchet"]["watch"]
+    assert (w2["pre"], w2["post"], w2["flip"]) == ("pass", "unmeasured",
+                                                   False)
+    assert w2["post_unmeasured"] == (
+        {"reason": "timed_out", "budget_sec": budget}
+        if fault == "timed_out" else {"reason": "deps_failed"})
+    assert (w2["accepted"], w2["unchecked"], w2["unmeasured"]) == (
+        False, False, True)
+    assert leerie._ratchet_watch_accepted(g2["ratchet"]) == set()
+    assert g2["watch_unmeasured"] == [1] and "watch_unchecked" not in g2
+    assert g2["ratchet"]["regressed"] == []
+    assert sorted(r.st.data["delivery_ratchet"]["watch"]) == ["1"]
+    assert _git(r.staging, "rev-parse", "HEAD") == g2["post_sha"]
+    assert r.st.data["delivery_gate"]["unmet_final"] == []
+    recs = [v for v in (r.st.data.get("blt_timeouts") or {}).values()
+            if v.get("axis") == "flip-probe"]
+    again = asyncio.run(leerie._redrive_probe_flips(
+        r.st, r.caps, r.sample, g2["pre_sha"], g2["post_sha"],
+        label="again"))
+    if fault == "timed_out":
+        assert [(v["sha"], v["timeout_sec"]) for v in recs] == [
+            (g2["post_sha"], budget)]
+        assert again["post_unmeasured"] == {"reason": "timed_out",
+                                            "budget_sec": budget}
+        assert "again-post" not in ran and "again-pre" in ran
+        assert "install again-post" not in ran
+    else:
+        assert recs == []
+        assert "install again-post" in ran and "again-post" in ran
+        assert (again["pre"], again["post"]) == ("pass", "pass")
+
+
+def test_a_probe_that_never_gives_a_verdict_again_pins_no_group(
+        leerie, tmp_path, monkeypatch):
+    """What a fix must do 2: once item 1 is watched, its probe times out on
+    the commit of every later group (`_run_streaming` wrapped by
+    `_fault_on`). Round 2, which fixes item 0 and breaks
+    nothing, is kept and the re-drive ends with every item met — no group
+    is rolled back for a probe that gives no verdict, so the rounds left are
+    never spent re-doing the same clean work."""
+    r = _replay(leerie, tmp_path, monkeypatch,
+                [FIX_MUL, FIX_ADD_KEEP_MUL, FIX_ADD_KEEP_MUL,
+                 FIX_ADD_KEEP_MUL])
+    _fault_on(leerie, monkeypatch, "timed_out",
+              lambda k: "-watch-i1-" in k and k.endswith("-post"))
+    r.run()
+    gs = _groups(r)
+    assert [g.get("rolled_back") for g in gs] == [None, None]
+    assert gs[1]["watch_unmeasured"] == [1]
+    assert gs[1]["ratchet"]["watch"][0]["post_unmeasured"]["reason"] == \
+        "timed_out"
+    assert _git(r.staging, "rev-parse", "HEAD") == gs[1]["post_sha"]
+    assert (r.staging / "calc.py").read_text() == \
+        FIXED_ADD + "\n\n" + FIXED_MUL
+    assert r.st.data["delivery_gate"]["unmet_final"] == []
+    assert "round_rollbacks" not in r.st.data or not [
+        x for x in r.st.data["round_rollbacks"] if x["label"].startswith("r")]
+
+
 # --- units -------------------------------------------------------------------
 
 SAMPLE = {"confirmed": True, "case_id": "p.py :: test_p",
@@ -314,15 +468,20 @@ def test_only_a_measured_met_with_a_confirmed_probe_joins(leerie, tmp_path):
 def test_the_ratchet_runs_the_watch_before_an_empty_prior_exit(
         leerie, tmp_path, monkeypatch):
     """A watched item is re-run whatever the judge's prior set holds: with no
-    prior met item, a flip still regresses it; an unmeasured side is
-    unchecked; a start measured failing drops the item from the watch."""
+    prior met item, a flip still regresses it; a side with no verdict is
+    unmeasured and decides nothing; a start measured failing drops the item
+    from the watch whatever its commit read (item 3: no verdict there)."""
     st = _state(leerie, tmp_path)
     leerie._ratchet_watch_join(st, {0: SAMPLE, 1: {**SAMPLE, "case_id": "q"},
-                                    2: {**SAMPLE, "case_id": "z"}}, "S", "s")
+                                    2: {**SAMPLE, "case_id": "z"},
+                                    3: {**SAMPLE, "case_id": "y"}}, "S", "s")
     got = {0: {"flip": True, "pre": "pass", "post": "fail",
                "b_star": {"new": ["p.py :: test_p"]}},
-           1: {"flip": False, "pre": "unmeasured", "post": "fail"},
-           2: {"flip": False, "pre": "fail", "post": "fail"}}
+           1: {"flip": False, "pre": "unmeasured", "post": "fail",
+               "pre_unmeasured": {"reason": "timed_out", "budget_sec": 9}},
+           2: {"flip": False, "pre": "fail", "post": "fail"},
+           3: {"flip": False, "pre": "fail", "post": "unmeasured",
+               "post_unmeasured": {"reason": "deps_failed"}}}
 
     async def flips(st_, caps, smp, pre, post, *, label):
         return got[int(label.rsplit("-i", 1)[1])]
@@ -335,11 +494,19 @@ def test_the_ratchet_runs_the_watch_before_an_empty_prior_exit(
         st, {}, {}, {}, tmp_path, "A", "B", exec_result={}, label="t"))
     assert rat["prior_met"] == []
     assert rat["regressed"] == [0] and rat["watch_flipped"] == [0]
-    assert rat["watch_unchecked"] == [1]
-    assert [w["accepted"] for w in rat["watch"]] == [False, False, True]
+    assert rat["watch_unchecked"] == []
+    assert rat["watch_unmeasured"] == [1, 3]
+    assert [w["accepted"] for w in rat["watch"]] == [False, False, True,
+                                                     False]
+    w1, w3 = rat["watch"][1], rat["watch"][3]
+    assert w1["pre_unmeasured"] == {"reason": "timed_out", "budget_sec": 9}
+    assert w3["post_unmeasured"] == {"reason": "deps_failed"}
     assert sorted(leerie._ratchet_watch(st)) == [0, 1]
     assert "watched confirmed probe" in leerie._ratchet_rollback_reason(rat)
-    assert leerie._ratchet_watch_accepted(rat) == {2}
+    assert leerie._ratchet_watch_accepted(rat) == {(2, "z")}
+    # Without the flip, the unmeasured rows decide nothing.
+    assert leerie._ratchet_rollback_reason(
+        {**rat, "regressed": [], "watch_flipped": []}) is None
 
 
 def test_a_new_failure_already_rejects_the_repair_and_runs_no_watch(
@@ -376,8 +543,12 @@ def test_the_end_of_pass_never_rolls_back_a_group_its_watch_accepted(
     group whose watch already measured and accepted the item; another
     item's search still walks them all."""
     st = _state(leerie, tmp_path)
-    accepted = {"watch": [{"item_index": 1, "accepted": True},
-                          {"item_index": 2, "accepted": False}]}
+    accepted = {"watch": [{"item_index": 1, "case_id": SAMPLE["case_id"],
+                           "accepted": True},
+                          {"item_index": 2, "case_id": SAMPLE["case_id"],
+                           "accepted": False},
+                          {"item_index": 3, "case_id": "other :: probe",
+                           "accepted": True}]}
     rec = {"rounds": [
         {"round": 1, "groups": [{"group": 0, "pre_sha": "a",
                                  "post_sha": "b"}]},
@@ -398,6 +569,12 @@ def test_the_end_of_pass_never_rolls_back_a_group_its_watch_accepted(
     c2 = asyncio.run(leerie._redrive_flip_culprit(st, {}, rec, 2, SAMPLE))
     assert (c2["round"], c2["group"]) == (2, 0)
     assert seen == [(2, "a"), (2, "b")]
+    # Item 3's watch accepted another probe: the one the read confirms is
+    # searched across every kept group.
+    seen.clear()
+    c3 = asyncio.run(leerie._redrive_flip_culprit(st, {}, rec, 3, SAMPLE))
+    assert (c3["round"], c3["group"]) == (2, 0)
+    assert seen == [(3, "a"), (3, "b")]
 
 
 # --- the acceptance gate ------------------------------------------------------

@@ -8994,17 +8994,34 @@ time out (named in its docstring).
   Only item 1 is watched; item 0, met by the judge alone, never is.
 - Rounds that break nothing: the watch reads pass on both sides and every
   group is kept, as before it.
+- A probe that gives no verdict decides nothing: the watch's run of item 1's
+  probe on round 2's commit times out (`_run_streaming` raises as on a
+  timeout) or the install before it fails (`_ensure_worktree_deps` False).
+  Round 2 is kept, its row records the typed reason (`timed_out` with the
+  `worker_timeout_sec` budget, or `deps_failed`) and is not accepted; the
+  same probe on the same commit is then served from the `flip-probe` timeout
+  record and never run again, while a failed install installs again. With
+  the commit side timing out on every later group, no group is rolled back
+  and the re-drive ends with every item met.
 - A watch whose probe run raises, and a ratchet that raises with a watched
   item, roll the group back with the reason named and the next round goes
   on; on the acceptance path a raising ratchet keeps its round only with
   nothing watched.
-- A probe whose re-runs time out never joins; a crashed, unknown or unmet
-  re-check never joins; the end-of-pass culprit search skips a group whose
-  watch accepted the item.
+- A probe whose re-runs time out never joins; a re-check re-run that failed
+  only outside its quoted assertion (`unmeasured: False`, shared verdict
+  `unmeasured`) never joins; a crashed, unknown or unmet re-check never
+  joins; a start measured failing drops the item whatever its commit read;
+  the end-of-pass culprit search skips a group whose watch accepted the
+  item's probe, and only that probe.
 
-Falsified by two mutations: the watch never run (5 tests red); the culprit
-search not skipping accepted groups, together with a raised ratchet not
-marking its watch unchecked (5 tests red).
+Falsified, on this file's first version, by two mutations: the watch never
+run (5 tests red); the culprit search not skipping accepted groups, together
+with a raised ratchet not marking its watch unchecked (5 tests red). On the
+current file, by four more, one per rule
+of the no-verdict and join fixes, each run over the tests that target it: the re-check joining on any re-run that
+did not fail (1 red); a side with no verdict rolling the group back as
+unchecked (4 red); the stale drop skipped behind an unmeasured side (1 red);
+no timeout record (1 red).
 
 ## A fix that keeps both, on opus when sonnet could not
 
