@@ -1,0 +1,858 @@
+"""A round a crash interrupted hands its charge back, once (DESIGN §13 *A
+round a crash interrupted hands its charge back, once*; issue #505).
+
+Every round-charged repair loop draws its charge before its work. Each loop
+is driven here for real — real git, the real loop and its real undo, the
+real `State` written to and read back from disk — with only the workers
+stubbed, and each interruption is a real SIGKILL: a forked child runs the
+loop and kills itself mid-round after committing half-done work. Every
+resume is a fresh `State` loaded from what the child left on disk.
+
+For each loop:
+
+- one kill: the counter reads its pre-round value after the resume's load,
+  and the round runs again from the rolled-back tree;
+- kills every time: the same round's second interruption counts it spent,
+  so each count runs at most twice and the loop ends;
+- a kill after the round's verdict keeps the charge.
+
+The last part derives every round counter from the code's own cap checks
+and fails on any draw of one that does not record its charge.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import REPO_ROOT
+
+SRC = REPO_ROOT / "orchestrator" / "leerie.py"
+
+
+# --- the process boundary -----------------------------------------------------
+
+def _die() -> None:
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def _forked(fn) -> str | int:
+    """Run `fn` in a forked child: "killed" when it died by SIGKILL, else
+    its exit code (0: `fn` returned)."""
+    pid = os.fork()
+    if pid == 0:   # pragma: no cover - the child never returns to pytest
+        code = 0
+        try:
+            fn()
+        except BaseException:
+            code = 4
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
+        return "killed"
+    return os.WEXITSTATUS(status)
+
+
+def _disk(st) -> dict:
+    """The state as the killed process left it, before any load."""
+    return json.loads(st.path.read_text())
+
+
+def _lines(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+# --- the mechanism ------------------------------------------------------------
+
+def _state(leerie, tmp_path, data):
+    st = leerie.State(tmp_path / "state", "run-charge")
+    st.data = data
+    st.save()
+    return st
+
+
+def _reload(leerie, st):
+    # As the resumed process's `main()` makes it, with the run's repository:
+    # without it no test template resolves and a held-out file is
+    # unmeasurable.
+    st.release_lock()
+    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+                       repo_root=st.repo_root)
+    assert st2.load()
+    return st2
+
+
+def test_an_open_charge_is_handed_back_once_by_the_load(leerie, tmp_path):
+    st = _state(leerie, tmp_path, {"acceptance": {"sets": [{"index": 3}]}})
+    path = ["acceptance", "sets", {"index": 3}, "rewrite_rounds"]
+    ident = leerie._charge_round(st, [path])
+    assert _disk(st)["acceptance"]["sets"][0]["rewrite_rounds"] == 1
+    assert ident in _disk(st)["round_charges"]
+    st = _reload(leerie, st)
+    assert st.data["acceptance"]["sets"][0]["rewrite_rounds"] == 0
+    assert "round_charges" not in st.data
+    # The redo draws the same count: the same round.
+    assert leerie._charge_round(st, [path]) == ident
+    assert leerie._round_draw_refunded(st, path, 1)
+    st = _reload(leerie, st)
+    assert st.data["acceptance"]["sets"][0]["rewrite_rounds"] == 1
+    # The next count is a new round, handed back once in its turn.
+    leerie._charge_round(st, [path])
+    st = _reload(leerie, st)
+    assert st.data["acceptance"]["sets"][0]["rewrite_rounds"] == 1
+    st.release_lock()
+
+
+def test_a_closed_charge_is_never_handed_back(leerie, tmp_path):
+    st = _state(leerie, tmp_path, {})
+    ident = leerie._charge_round(st, [["redrive_rounds", "a"]])
+    leerie._close_round_charge(st, ident)
+    st.save()
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 1}
+    assert "round_refunds" not in st.data
+    st.release_lock()
+
+
+def test_two_groups_each_have_their_own_record_and_their_own_once(
+        leerie, tmp_path):
+    st = _state(leerie, tmp_path, {})
+    g0 = leerie._charge_round(st, [["redrive_rounds", "a"],
+                                   ["redrive_rounds", "b"]])
+    g1 = leerie._charge_round(st, [["redrive_rounds", "c"]])
+    assert g0 != g1 and set(st.data["round_charges"]) == {g0, g1}
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 0, "b": 0, "c": 0}
+    # Group 1 is redone and cut off again; group 0 is redone and decided.
+    g0b = leerie._charge_round(st, [["redrive_rounds", "a"],
+                                    ["redrive_rounds", "b"]])
+    g1b = leerie._charge_round(st, [["redrive_rounds", "c"]])
+    assert (g0b, g1b) == (g0, g1)
+    leerie._close_round_charge(st, g0b)
+    st.save()
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 1, "b": 1, "c": 1}
+    st.release_lock()
+
+
+def test_a_counter_a_later_draw_moved_is_spent(leerie, tmp_path):
+    st = _state(leerie, tmp_path, {})
+    leerie._charge_round(st, [["redrive_rounds", "a"]])
+    st.data["redrive_rounds"]["a"] = 2
+    st.save()
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 2}
+    st.release_lock()
+
+
+def test_an_undecided_record_is_decided_by_its_state(leerie, tmp_path):
+    st = _state(leerie, tmp_path, {"subtask_status": {"a": "in_progress"}})
+    ident = leerie._charge_round(st, [["redrive_rounds", "a"]])
+    st.data["round_charges"][ident]["undecided"] = {
+        "path": ["subtask_status", "a"], "equals": "in_progress"}
+    st.data["subtask_status"]["a"] = "complete"
+    st.save()
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 1}
+    assert "round_charges" not in st.data
+    st.release_lock()
+
+
+# --- the wave-end re-drives (blocked, coverage) -------------------------------
+
+def _wave(leerie, tmp_path, monkeypatch, kill_sid):
+    from tests import test_resume_interrupted_redrive as W
+    repo, root, st = W._setup(leerie, tmp_path, monkeypatch)
+    W._patch(leerie, monkeypatch, repo, st.run_dir)
+    scripted = leerie._settle_subtask
+    ctl = {"kill": True, "after": False}
+    log = tmp_path / "sessions.log"
+
+    async def settle(sid, leerie_dir, caps, st_, models, efforts,
+                     redrive_note=None):
+        if sid == kill_sid and redrive_note is not None:
+            with log.open("a") as f:   # the count this session drew
+                f.write(f"{st_.data['redrive_rounds'][sid]}\n")
+            if ctl["kill"]:
+                W._commit(repo, sid, f"{sid}-redrive.txt", W.HALF)
+                st_.save()
+                _die()
+        return await scripted(sid, leerie_dir, caps, st_, models, efforts,
+                              redrive_note)
+    monkeypatch.setattr(leerie, "_settle_subtask", settle)
+    return W, repo, root, st, ctl, log
+
+
+@pytest.mark.parametrize("sid,kind", [("b", "blocked"), ("a", "coverage")])
+def test_a_wave_end_round_killed_once_is_handed_back_and_rerun(
+        leerie, tmp_path, monkeypatch, sid, kind):
+    W, repo, root, st, ctl, log = _wave(leerie, tmp_path, monkeypatch, sid)
+    assert _forked(lambda: W._run(leerie, st, None, [])) == "killed"
+    st.release_lock()
+    left = _disk(st)
+    assert left["redrive_rounds"][sid] == 1
+    mark = left["redrive_in_flight"][sid]
+    assert mark["kind"] == kind
+    st2 = W._resume(leerie, root, repo)
+    assert st2.data["redrive_rounds"][sid] == 0
+    ctl["kill"] = False
+    W._run(leerie, st2, None, [])
+    # The redo is the same round, run from the rolled-back tree: one
+    # half-done line, not the killed round's on top of it.
+    assert _lines(log) == ["1", "1"]
+    assert W._run_branch_file(repo, f"{sid}-redrive.txt") == W.HALF + W.DONE
+    (row,) = [r for r in st2.data["round_rollbacks"]
+              if r["worker"] == f"{kind} re-drive"]
+    assert row["pre_sha"] == mark["pre_sha"] and row["rolled_back"] is True
+    assert st2.data["redrive_rounds"][sid] == 1
+    assert st2.data["subtask_status"][sid] == "complete"
+    assert not st2.data.get("round_charges")
+    st2.release_lock()
+
+
+@pytest.mark.parametrize("sid", ["b", "a"])
+def test_a_wave_end_round_killed_every_time_ends(leerie, tmp_path,
+                                                 monkeypatch, sid):
+    W, repo, root, st, ctl, log = _wave(leerie, tmp_path, monkeypatch, sid)
+    cap = int(leerie.DEFAULT_CAPS["subtask_redrive_rounds"])
+    outcomes = []
+    for _ in range(4 * cap):
+        outcomes.append(_forked(lambda: W._run(leerie, st, None, [])))
+        st.release_lock()
+        st = W._resume(leerie, root, repo)
+        if outcomes[-1] != "killed":
+            break
+    # Each count runs twice — the kill, then its one handed-back redo —
+    # then the cap ends the loop.
+    assert outcomes == ["killed"] * (2 * cap) + [0]
+    assert _lines(log) == [str(n) for n in range(1, cap + 1)
+                           for _twice in (1, 2)]
+    assert st.data["redrive_rounds"][sid] == cap
+    assert sorted(st.data["round_refunds"]) == [
+        leerie._redrive_draw_id(sid, n) for n in range(1, cap + 1)]
+    st.release_lock()
+
+
+def test_a_kill_after_a_wave_end_round_is_decided_keeps_its_charge(
+        leerie, tmp_path, monkeypatch):
+    W, repo, root, st, ctl, log = _wave(leerie, tmp_path, monkeypatch, "b")
+    ctl["kill"] = False
+    real_save = type(st).save
+
+    def save(self):
+        real_save(self)
+        if (self.data.get("redrive_rounds") or {}).get("b") == 1 and \
+                "b" not in (self.data.get("redrive_in_flight") or {}) \
+                and not self.data.get("round_charges"):
+            _die()   # the save that recorded the round's outcome
+    monkeypatch.setattr(type(st), "save", save)
+    assert _forked(lambda: W._run(leerie, st, None, [])) == "killed"
+    monkeypatch.setattr(type(st), "save", real_save)
+    st.release_lock()
+    st2 = W._resume(leerie, root, repo)
+    assert st2.data["redrive_rounds"]["b"] == 1
+    assert not st2.data.get("round_refunds")
+    st2.release_lock()
+
+
+# --- the completeness re-drive ------------------------------------------------
+
+_DEFECT = {"kind": "unhandled_input", "concrete_case": "an empty list",
+           "where": "src.py:1", "why_ships_a_defect": "it crashes"}
+
+
+def _completeness(leerie, env, monkeypatch, tmp_path):
+    """The real `_settle_subtask` with the implementer and the conformance
+    phase stubbed: the conformer's first review in each process finds a
+    defect, the next is clean. A re-drive (a continuation) commits half its
+    work and, while `ctl["kill"]`, dies."""
+    wt = env["worktree"]
+    ctl = {"kill": True}
+    log = tmp_path / "sessions.log"
+
+    def commit(name: str) -> None:
+        (wt / name).write_text(f"{uuid.uuid4()}\n")
+        subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", name], cwd=wt,
+                       check=True)
+
+    async def implementer(sid_, leerie_dir, caps, st, models, efforts,
+                          continuation=False, note=""):
+        if note and "an empty list" in note:
+            with log.open("a") as f:
+                f.write(f"{st.data['redrive_rounds'][sid_]}\n")
+            commit("half.txt")
+            if ctl["kill"]:
+                _die()
+        else:
+            commit("work.txt")
+        return {"subtask_id": sid_, "status": "complete", "summary": "ok",
+                "criteria_results": [],
+                "production_evidence": {"exercised": False,
+                                        "unexercisable_reason": "stub"}}
+    reviews = {"n": 0}
+
+    async def conformance(sid_, leerie_dir, worktree, subtask, caps, st,
+                          models, efforts, impl_res=None):
+        reviews["n"] += 1
+        return ({"subtask_id": sid_,
+                 "solution_defects": [_DEFECT] if reviews["n"] == 1 else [],
+                 "confidence": {"conformance": 9.0},
+                 "production_evidence": {"exercised": False,
+                                         "unexercisable_reason": "stub"}},
+                [], None)
+    monkeypatch.setattr(leerie, "_run_implementer", implementer)
+    monkeypatch.setattr(leerie, "_run_conformance_phase", conformance)
+    return ctl, log, reviews
+
+
+def _settle(leerie, env, st, *, resume: bool, clear: bool = True):
+    async def go():
+        if resume:
+            # What `phase_execute` does at the top of the wave.
+            await leerie._undo_interrupted_redrives(st, env["run_dir"],
+                                                    [env["sid"]])
+        res = await leerie._settle_subtask(
+            env["sid"], env["run_dir"], env["caps"], st, env["models"],
+            env["efforts"])
+        if clear:
+            # What `phase_execute`'s `settle_one` does once the attempt
+            # returns: its completeness re-drive is decided.
+            leerie._clear_redrive_in_flight(st, env["sid"])
+            st.save()
+        return res
+    return asyncio.run(go())
+
+
+def _head(wt: Path) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def _has(wt: Path, sha: str, name: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{sha}:{name}"],
+                          cwd=wt, capture_output=True).returncode == 0
+
+
+from tests.test_oom_naming import env  # noqa: E402,F401  (pytest fixture)
+
+
+def test_a_completeness_round_killed_once_is_handed_back_and_rerun(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    ctl, log, reviews = _completeness(leerie, env, monkeypatch, tmp_path)
+    st, sid, wt = env["st"], env["sid"], env["worktree"]
+    assert _forked(lambda: _settle(leerie, env, st, resume=False)) \
+        == "killed"
+    st.release_lock()
+    left = _disk(st)
+    assert left["redrive_rounds"][sid] == 1
+    mark = left["redrive_in_flight"][sid]
+    assert mark["kind"] == "completeness" and _has(wt, mark["pre_sha"],
+                                                   "work.txt")
+    assert _has(wt, _head(wt), "half.txt")
+    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+                       repo_root=st.repo_root)
+    assert st2.load()
+    assert st2.data["redrive_rounds"][sid] == 0
+    ctl["kill"] = False
+    res = _settle(leerie, env, st2, resume=True)
+    assert res["status"] == "complete"
+    # Rolled back to the commit the re-drive started from; the redo, the
+    # same round, then committed its own half on it.
+    assert _lines(log) == ["1", "1"]
+    log_ = subprocess.run(["git", "log", "--format=%s", "-n", "4"], cwd=wt,
+                          capture_output=True, text=True).stdout.split()
+    assert log_.count("half.txt") == 1
+    assert st2.data["redrive_rounds"][sid] == 1
+    assert not st2.data.get("round_charges")
+    st2.release_lock()
+
+
+def test_a_completeness_round_killed_every_time_ends(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    ctl, log, reviews = _completeness(leerie, env, monkeypatch, tmp_path)
+    st, sid = env["st"], env["sid"]
+    cap = int(leerie.DEFAULT_CAPS["subtask_redrive_rounds"])
+    outcomes, resume = [], False
+    for _ in range(4 * cap):
+        outcomes.append(_forked(
+            lambda: _settle(leerie, env, st, resume=resume)))
+        resume = True
+        st.release_lock()
+        st = leerie.State(st.run_dir.parent.parent, st.run_id,
+                          repo_root=st.repo_root)
+        assert st.load()
+        if outcomes[-1] != "killed":
+            break
+    assert outcomes == ["killed"] * (2 * cap) + [0]
+    # The draw each session made: every count twice, then the cap.
+    assert _lines(log) == [str(n) for n in range(1, cap + 1)
+                           for _twice in (1, 2)]
+    assert st.data["redrive_rounds"][sid] == cap
+    assert st.data["subtask_status"][sid] == "blocked"
+    st.release_lock()
+
+
+def test_a_completeness_round_whose_attempt_was_decided_keeps_its_charge(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    """The state a kill leaves between the attempt's terminal status and
+    the marker's clear: nothing is handed back, nothing rolled back."""
+    ctl, log, reviews = _completeness(leerie, env, monkeypatch, tmp_path)
+    ctl["kill"] = False
+    st, sid, wt = env["st"], env["sid"], env["worktree"]
+    assert _settle(leerie, env, st, resume=False,
+                   clear=False)["status"] == "complete"
+    head = _head(wt)
+    assert _disk(st)["redrive_in_flight"][sid]["kind"] == "completeness"
+    st.release_lock()
+    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+                       repo_root=st.repo_root)
+    assert st2.load()
+    assert st2.data["redrive_rounds"][sid] == 1
+    asyncio.run(leerie._undo_interrupted_redrives(st2, env["run_dir"], [sid]))
+    assert _head(wt) == head
+    assert st2.data["subtask_status"][sid] == "complete"
+    assert not st2.data.get("redrive_in_flight")
+    assert not st2.data.get("round_refunds")
+    st2.release_lock()
+
+
+# --- the delivery re-drive ----------------------------------------------------
+
+def _delivery(leerie, tmp_path, monkeypatch):
+    from tests.test_delivery_redrive import World
+    w = World(leerie, tmp_path)
+    w.install(monkeypatch)
+    log = tmp_path / "sessions.log"
+
+    def killed(w_):
+        with log.open("a") as f:
+            f.write(f"{w_.st.data['redrive_rounds']['s1']}\n")
+        w_.write("export const a = 1; // half done\n", "half")
+        _die()
+    return w, log, killed
+
+
+def _reload_world(leerie, w, tmp_path):
+    w.st.release_lock()
+    w.st = leerie.State(tmp_path / "state", "run-r", repo_root=w.repo)
+    assert w.st.load()
+
+
+def test_a_delivery_group_killed_once_is_handed_back_and_rerun(
+        leerie, tmp_path, monkeypatch):
+    w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
+    pre = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
+                         capture_output=True, text=True).stdout.strip()
+    w.edits = [killed]
+    assert _forked(w.run) == "killed"
+    left = _disk(w.st)
+    assert left["redrive_rounds"] == {"s1": 1}
+    assert left["delivery_redrive"]["in_flight"]["pre_sha"] == pre
+    half = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
+                          capture_output=True, text=True).stdout.strip()
+    _reload_world(leerie, w, tmp_path)
+    assert w.st.data["redrive_rounds"] == {"s1": 0}
+    w.edits = [lambda w_: w_.write("export const a = 1; // FIXED\n")]
+    w.run()
+    rec = w.st.data["delivery_redrive"]
+    assert "in_flight" not in rec and rec["done"]
+    assert subprocess.run(["git", "-C", str(w.staging), "merge-base",
+                           "--is-ancestor", half, "HEAD"]).returncode == 1
+    assert subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=w.staging,
+                          capture_output=True, text=True
+                          ).stdout.strip() == pre
+    assert w.st.data["redrive_rounds"] == {"s1": 1}
+    assert len(w.calls) == 1 and "FIXED" in w.a_text("HEAD")
+    w.st.release_lock()
+
+
+def test_two_interruptions_of_one_delivery_round_leave_one_round(
+        leerie, tmp_path, monkeypatch):
+    """The measured run's shape (issue #505): one group, the same member
+    and starting commit, cut off twice with no verdict between — the same
+    round. Its second interruption counts it spent: 1 round of 2 left,
+    where keeping both charges left 0."""
+    w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
+    cap = int(w.caps["subtask_redrive_rounds"])
+    for _ in range(2):
+        w.edits = [killed]
+        assert _forked(w.run) == "killed"
+        _reload_world(leerie, w, tmp_path)
+    assert _lines(log) == ["1", "1"]   # both drew the same count
+    rounds = w.st.data["delivery_redrive"]["rounds"]
+    assert [g["members"] for r in rounds for g in r["groups"]] \
+        == [["s1"], ["s1"]]
+    assert len({g["pre_sha"] for r in rounds for g in r["groups"]}) == 1
+    assert cap - w.st.data["redrive_rounds"]["s1"] == 1
+    w.st.release_lock()
+
+
+def test_a_delivery_group_killed_every_time_ends(leerie, tmp_path,
+                                                 monkeypatch):
+    w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
+    cap = int(w.caps["subtask_redrive_rounds"])
+    outcomes = []
+    for _ in range(4 * cap):
+        w.edits = [killed] * 8
+        outcomes.append(_forked(w.run))
+        _reload_world(leerie, w, tmp_path)
+        if outcomes[-1] != "killed":
+            break
+    assert outcomes == ["killed"] * (2 * cap) + [0]
+    assert _lines(log) == [str(n) for n in range(1, cap + 1)
+                           for _twice in (1, 2)]
+    assert w.st.data["redrive_rounds"] == {"s1": cap}
+    assert w.st.data["delivery_redrive"]["done"]
+    w.st.release_lock()
+
+
+def test_a_kill_after_a_delivery_group_is_decided_keeps_its_charge(
+        leerie, tmp_path, monkeypatch):
+    w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
+    w.edits = [lambda w_: w_.write("export const a = 1; // FIXED\n")]
+    real_save = type(w.st).save
+
+    def save(self):
+        real_save(self)
+        rec = self.data.get("delivery_redrive") or {}
+        if (self.data.get("redrive_rounds") or {}).get("s1") == 1 \
+                and rec.get("rounds") and "in_flight" not in rec:
+            _die()   # the save that recorded the group's verdict
+    monkeypatch.setattr(type(w.st), "save", save)
+    assert _forked(w.run) == "killed"
+    monkeypatch.setattr(type(w.st), "save", real_save)
+    _reload_world(leerie, w, tmp_path)
+    assert w.st.data["redrive_rounds"] == {"s1": 1}
+    assert not w.st.data.get("round_refunds")
+    w.st.release_lock()
+
+
+# --- the integration repair round ---------------------------------------------
+
+def _integration(leerie, tmp_path):
+    from tests import test_integration_repair_loop as I
+    st, staging, p1, merge = I._setup(leerie, tmp_path)
+    log = tmp_path / "sessions.log"
+
+    class Killing(I._Workers):
+        async def __call__(self, **kw):
+            if kw["schema_key"] == "integration_judge":
+                self.calls.append(kw)
+                return {"merge_reviewed": True, "defects": [I.DEFECT],
+                        "rationale": "r"}
+            with log.open("a") as f:
+                f.write(f"{kw['sid']}\n")
+            (self.staging / "app.py").write_text("half-written\n")
+            subprocess.run(["git", "commit", "-q", "-am", "half"],
+                           cwd=self.staging, check=True)
+            _die()
+    return I, st, staging, p1, merge, log, Killing
+
+
+def _gate(I, leerie, st, staging, monkeypatch, workers):
+    with monkeypatch.context() as m:
+        return I._run(leerie, st, staging, m, workers)
+
+
+def test_an_integration_round_killed_once_is_handed_back_and_rerun(
+        leerie, tmp_path, monkeypatch):
+    I, st, staging, p1, merge, log, Killing = _integration(leerie, tmp_path)
+    assert _forked(lambda: _gate(I, leerie, st, staging, monkeypatch,
+                                 Killing(staging, []))) == "killed"
+    left = _disk(st)["integration_gate"][I.SID]
+    assert left["repair_rounds"] == 1 and left["in_round"]["pre"] == merge
+    st = _reload(leerie, st)
+    assert st.data["integration_gate"][I.SID]["repair_rounds"] == 0
+    w = I._Workers(staging, [[I.DEFECT], []])
+    assert _gate(I, leerie, st, staging, monkeypatch, w) is True
+    rec = st.data["integration_gate"][I.SID]
+    assert rec["outcome"] == "repaired" and rec["repair_rounds"] == 1
+    assert rec["refunded_round"] == 1
+    # The redo ran from the merge, not the killed round's half commit.
+    assert subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=staging,
+                          capture_output=True, text=True
+                          ).stdout.strip() == merge
+    st.release_lock()
+
+
+def test_an_integration_round_killed_every_time_ends(leerie, tmp_path,
+                                                     monkeypatch):
+    I, st, staging, p1, merge, log, Killing = _integration(leerie, tmp_path)
+    cap = int(leerie.DEFAULT_CAPS["integration_repair_rounds"])
+    outcomes = []
+    for _ in range(4 * cap):
+        outcomes.append(_forked(lambda: _gate(
+            I, leerie, st, staging, monkeypatch, Killing(staging, []))))
+        st = _reload(leerie, st)
+        if outcomes[-1] != "killed":
+            break
+    assert outcomes == ["killed"] * (2 * cap) + [0]
+    assert len(_lines(log)) == 2 * cap
+    rec = st.data["integration_gate"][I.SID]
+    assert rec["outcome"] == "backed_out" and rec["repair_rounds"] == cap
+    st.release_lock()
+
+
+# --- the held-out set's rewrite -----------------------------------------------
+
+def _rewrite(leerie, tmp_path, monkeypatch):
+    from tests import test_acceptance_set_audit as A
+    repo, head, st, staging, sha = A._setup(leerie, tmp_path, A.OVERSPECIFIED)
+    log = tmp_path / "sessions.log"
+
+    def killed(kw):
+        with log.open("a") as f:
+            f.write("rewrite\n")
+        _die()
+    return A, st, staging, sha, log, killed
+
+
+def _rewrite_run(A, leerie, st, staging, sha, monkeypatch, rewrite):
+    with monkeypatch.context() as m:
+        return A._run(leerie, st, staging, sha,
+                      A.Workers(audit=lambda kw, n: A._typed(kw),
+                                rewrite=rewrite), m)
+
+
+def test_a_rewrite_killed_once_is_handed_back_and_rerun(leerie, tmp_path,
+                                                        monkeypatch):
+    A, st, staging, sha, log, killed = _rewrite(leerie, tmp_path,
+                                                monkeypatch)
+    assert _forked(lambda: _rewrite_run(A, leerie, st, staging, sha,
+                                        monkeypatch, killed)) == "killed"
+    left = _disk(st)["acceptance"]["sets"][0]
+    assert left["rewrite_rounds"] == 1 and "outcome" not in left["rewrite"]
+    st = _reload(leerie, st)
+    assert st.data["acceptance"]["sets"][0]["rewrite_rounds"] == 0
+    _rewrite_run(A, leerie, st, staging, sha, monkeypatch, A._good_rewrite)
+    s = st.data["acceptance"]["sets"][0]
+    assert s["rewrite"]["outcome"] == "replaced"
+    assert s["rewrite_rounds"] == 1
+    assert not st.data.get("round_charges")
+    st.release_lock()
+
+
+def test_a_rewrite_killed_every_time_ends(leerie, tmp_path, monkeypatch):
+    A, st, staging, sha, log, killed = _rewrite(leerie, tmp_path,
+                                                monkeypatch)
+    cap = int(leerie.DEFAULT_CAPS["acceptance_rewrite_rounds"])
+    outcomes = []
+    for _ in range(4 * cap):
+        outcomes.append(_forked(lambda: _rewrite_run(
+            A, leerie, st, staging, sha, monkeypatch, killed)))
+        st = _reload(leerie, st)
+        if outcomes[-1] != "killed":
+            break
+    assert outcomes == ["killed"] * (2 * cap) + [0]
+    assert len(_lines(log)) == 2 * cap
+    assert st.data["acceptance"]["sets"][0]["rewrite_rounds"] == cap
+    st.release_lock()
+
+
+# --- the guard: every round counter's draw records its charge -----------------
+#
+# A round counter is derived, never named: a count kept in the state and
+# compared against a value read from `caps`, per owner (a subtask, a merge,
+# a set — its path in the state goes through a key that is not a constant).
+# A draw of one is a `+ 1` written to it. Each draw must sit in a function
+# that records the draw in `round_charges`, the record the load and every
+# loop's undo hand back; a loop that keeps a counter of its own and raises
+# it any other way is a write-ahead charge no crash hands back.
+
+def _funcs(tree):
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield n
+
+
+def _assigns(fn) -> dict[str, list[ast.expr]]:
+    env: dict[str, list[ast.expr]] = {}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    env.setdefault(t.id, []).append(n.value)
+    return env
+
+
+def _consts(e, env, depth=2) -> set[str]:
+    out: set[str] = set()
+    for n in ast.walk(e):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) \
+                and n.value:
+            out.add(n.value)
+        elif isinstance(n, ast.Name) and depth and n.id in env:
+            for v in env[n.id]:
+                out |= _consts(v, env, depth - 1)
+    return out
+
+
+def _reads_caps(e, env, depth=2) -> bool:
+    for n in ast.walk(e):
+        if isinstance(n, ast.Name):
+            if n.id in ("caps", "DEFAULT_CAPS"):
+                return True
+            if depth and any(_reads_caps(v, env, depth - 1)
+                             for v in env.get(n.id, [])):
+                return True
+        if isinstance(n, ast.Attribute) and n.attr == "caps":
+            return True
+    return False
+
+
+def _capped_keys(tree) -> set[str]:
+    """Every state key a cap check compares."""
+    keys: set[str] = set()
+    for fn in _funcs(tree):
+        env = _assigns(fn)
+        for n in ast.walk(fn):
+            if not (isinstance(n, ast.Compare) and len(n.ops) == 1
+                    and isinstance(n.ops[0], (ast.Lt, ast.LtE, ast.Gt,
+                                              ast.GtE))):
+                continue
+            for a, b in ((n.left, n.comparators[0]),
+                         (n.comparators[0], n.left)):
+                if _reads_caps(b, env) and not _reads_caps(a, env):
+                    keys |= _consts(a, env)
+    return keys
+
+
+def _is_plus_one(v) -> bool:
+    return any(isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add)
+               and isinstance(n.right, ast.Constant) and n.right.value == 1
+               for n in ast.walk(v))
+
+
+def _target_path(t, env) -> tuple[set[str], bool]:
+    """The constant keys on a store target's path, and whether the path
+    goes through a key that is not a constant (a per-owner count)."""
+    keys, owner = set(), False
+    while isinstance(t, ast.Subscript):
+        if isinstance(t.slice, ast.Constant) and isinstance(t.slice.value,
+                                                            str):
+            keys.add(t.slice.value)
+        else:
+            owner = True
+        t = t.value
+    if isinstance(t, ast.Name):
+        for v in env.get(t.id, []):
+            keys |= _consts(v, env, 1)
+            for n in ast.walk(v):
+                if isinstance(n, ast.Subscript) \
+                        and not isinstance(n.slice, ast.Constant):
+                    owner = True
+                if (isinstance(n, ast.Call)
+                        and isinstance(n.func, ast.Attribute)
+                        and n.func.attr in ("get", "setdefault") and n.args
+                        and not isinstance(n.args[0], ast.Constant)):
+                    owner = True
+    return keys, owner
+
+
+def _records_charge(fn) -> bool:
+    return any(isinstance(n, ast.Constant) and n.value == "round_charges"
+               for n in ast.walk(fn))
+
+
+def _draws(tree) -> list[tuple[str, int, str, bool]]:
+    """Every `+ 1` written to a round counter: (function, line, key,
+    whether that function records the draw)."""
+    counters = _capped_keys(tree)
+    out = []
+    for fn in _funcs(tree):
+        env = _assigns(fn)
+        for n in ast.walk(fn):
+            if (isinstance(n, ast.Assign) and len(n.targets) == 1
+                    and isinstance(n.targets[0], ast.Subscript)
+                    and _is_plus_one(n.value)):
+                t = n.targets[0]
+            elif (isinstance(n, ast.AugAssign) and isinstance(n.op, ast.Add)
+                  and isinstance(n.target, ast.Subscript)
+                  and isinstance(n.value, ast.Constant)
+                  and n.value.value == 1):
+                t = n.target
+            else:
+                continue
+            keys, owner = _target_path(t, env)
+            for k in sorted(keys & counters):
+                if owner:
+                    out.append((fn.name, n.lineno, k, _records_charge(fn)))
+    return out
+
+
+def _charged_counters(tree) -> set[str]:
+    """The round counters drawn through a function that records the draw:
+    a call of one whose arguments name the counter's key."""
+    counters = _capped_keys(tree)
+    recorders = {fn.name for fn in _funcs(tree) if _records_charge(fn)}
+    out: set[str] = set()
+    for fn in _funcs(tree):
+        env = _assigns(fn)
+        for n in ast.walk(fn):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id in recorders):
+                for a in n.args:
+                    out |= _consts(a, env) & counters
+    return out
+
+
+def _callers(tree, name: str) -> list[str]:
+    return sorted({fn.name for fn in _funcs(tree) for n in ast.walk(fn)
+                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                   and n.func.id == name})
+
+
+_TREE = ast.parse(SRC.read_text())
+
+
+def test_every_round_counter_draw_records_its_charge():
+    bad = [f"{fn}:{line} raises `{key}` (reached from "
+           f"{', '.join(_callers(_TREE, fn)) or 'nowhere'})"
+           for fn, line, key, recorded in _draws(_TREE) if not recorded]
+    assert not bad, (
+        "a round counter drawn ahead of its round without a charge record "
+        "— a crash would spend it for good (draw through `_charge_round`):\n"
+        + "\n".join(bad))
+
+
+def test_the_guard_finds_the_round_counters_it_guards():
+    """Not vacuous: the counters are derived from the code, and each one
+    a loop draws from is drawn through the charge record — the shared
+    re-drive counter, the integration repair counter and the rewrite
+    counter among them, which the derivation must find unnamed."""
+    drawn = _charged_counters(_TREE)
+    assert len(drawn) >= 3, drawn
+    assert drawn <= _capped_keys(_TREE)
+    assert {k for _f, _l, k, _r in _draws(_TREE)} <= drawn
+
+
+_FAKE = '''
+async def _fake_loop(st, caps, sid):
+    rec = st.data.setdefault("fake", {}).setdefault(sid, {})
+    done = int(rec.get("fake_rounds") or 0)
+    if done >= caps["fake_cap"]:
+        return
+    rec["fake_rounds"] = done + 1
+    _mark_redrive_in_flight(st, sid, "fake", "", done + 1, None)
+    st.save()
+    await work()
+'''
+
+
+def test_the_guard_catches_a_loop_it_was_never_told_about():
+    """A new loop with its own counter, charged ahead of its work with a
+    marker but no charge record, is found by its cap check alone."""
+    tree = ast.parse(SRC.read_text() + _FAKE)
+    bad = [(fn, key) for fn, _l, key, recorded in _draws(tree)
+           if not recorded]
+    assert {fn for fn, _k in bad} == {"_fake_loop"}
+    assert "fake_rounds" in {k for _fn, k in bad}

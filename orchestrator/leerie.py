@@ -1060,10 +1060,17 @@ STATE_FIELDS = (
     # that ships*): {tree_sha, base, files, changed[], unmeasured[],
     # unsupported[], unsettled[], verdict}, phase 5's last measurement.
     "existing_behaviour",
-    # Write-ahead marker of a wave-end re-drive round on a subtask's branch
-    # (DESIGN §6 *A re-drive interrupted mid-round is undone, never
-    # integrated*): per-sid {kind, pre_sha, round, status}.
+    # Write-ahead marker of a re-drive round on a subtask's branch (DESIGN
+    # §6 *A re-drive interrupted mid-round is undone, never integrated*):
+    # per-sid {kind, pre_sha, round, status, charges}.
     "redrive_in_flight",
+    # Round charges (DESIGN §13 *A round a crash interrupted hands its
+    # charge back, once*): the open draw of every round-charged round, one
+    # record per group, {cells: [{path, n}], undecided?}, by draw ids.
+    "round_charges",
+    # The draws handed back once: draw id → when; a second interruption of
+    # the same draw leaves it spent.
+    "round_refunds",
     # Settled heads (DESIGN §6 *Integrated means the settled commit is on the
     # run branch*): per-sid worktree HEAD at the moment it settled complete.
     "settled_heads",
@@ -34317,6 +34324,10 @@ class State:
             # (DESIGN §8 *A case has one name in every tree*).
             self.data = _acceptance_case_ids_relative(
                 json.loads(self.path.read_text()))
+            # A round charge left open was cut off before its verdict: it is
+            # handed back once (DESIGN §13 *A round a crash interrupted
+            # hands its charge back, once*).
+            _refund_open_round_charges(self)
             return True
         return False
 
@@ -63842,9 +63853,16 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     by_index = {s_["index"]: s_ for s_ in sets}
     results = {r["index"]: r for r in final}
     for s_ in sets:
-        done = (s_.get("rewrite") or {}).get("result")
+        rw_ = s_.get("rewrite") or {}
+        done = rw_.get("result")
         if isinstance(done, dict):
             results[s_["index"]] = done
+        elif "outcome" not in rw_ and rw_.get("charge"):
+            # A rewrite cut off before its outcome: its charge is handed
+            # back once (a no-op when the load that found it open already
+            # did), so the set is rewritten again (DESIGN §13 *A round a
+            # crash interrupted hands its charge back, once*).
+            _refund_round_charge(st, rw_["charge"])
     cap = int(caps.get("acceptance_rewrite_rounds",
                        DEFAULT_CAPS["acceptance_rewrite_rounds"]))
     own = acc.get("validity_base") or _acceptance_own_start(st)
@@ -63942,8 +63960,12 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                             "unsatisfiable_cases": sur_audit["findings"]})
             if not triggers:
                 continue
-            s_["rewrite_rounds"] = int(s_.get("rewrite_rounds") or 0) + 1
             s_["rewrite"] = {"triggers": [t["kind"] for t in triggers]}
+            st.data["acceptance"] = acc
+            # The draw and its record in one save; the outcome closes it.
+            s_["rewrite"]["charge"] = _charge_round(
+                st, [["acceptance", "sets", {"index": idx},
+                      "rewrite_rounds"]])
             _save()
             log(f"  acceptance set {idx}: still failing after repair; "
                 f"rewriting once at the own start "
@@ -63953,6 +63975,8 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 _rewrite_note(triggers))
             rw = s_["rewrite"]
             rw["retried_empty"] = bool(new.get("retried_empty"))
+            # The rewrite's outcome is its verdict: saved with it below.
+            _close_round_charge(st, rw.get("charge"))
             if new.get("valid"):
                 rw["outcome"] = "replaced"
                 rw["original"] = {k: s_.get(k) for k in _SET_FIELDS}
@@ -76742,7 +76766,11 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
             reason="interrupted before it reached a verdict",
             where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
+    # No verdict: the group's evidence keys are handed back once per draw
+    # (#544), and its round charge once (a no-op when the load that found it
+    # open already did; #505). Each bounds a different budget; both apply.
     _redrive_refund_handed(rec, flight.get("handed"))
+    _refund_round_charge(st, flight.get("charge"))
     rec.pop("in_flight", None)
     st.data["delivery_redrive"] = rec
     st.save()
@@ -77382,8 +77410,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                     "handed": _redrive_charge_handed(rec, live)}
                 drove_this_pass = True   # a drive is committed; it charges time
                 if not escalation_group:
-                    for m in members:
-                        _consume_redrive(st, m)
+                    # The group's one charge record, its members' draws in
+                    # the same save (DESIGN §13 *A round a crash interrupted
+                    # hands its charge back, once*); the verdict closes it.
+                    rec["in_flight"]["charge"] = _charge_round(
+                        st, [["redrive_rounds", m] for m in members])
                 bf_live = [n for n in live if n["kind"] == "base_form_case"]
                 round_bf |= {n["key"] for n in bf_live}
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
@@ -77515,7 +77546,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     prior_members += [m for m in members
                                       if m not in prior_members]
                     _charge_redrive_time(st, time.monotonic() - t0)
-                    rec.pop("in_flight", None)
+                    _close_round_charge(
+                        st, (rec.pop("in_flight", None) or {}).get("charge"))
                     if not ok:
                         ge["rollback_failed"] = True
                         rec["rollback_failed"] = True
@@ -77809,7 +77841,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             log("  WARNING: delivery re-drive: stopping with the "
                                 "group's commits on staging")
                             rec["rollback_failed"] = True
-                            rec.pop("in_flight", None)
+                            _close_round_charge(st, (rec.pop(
+                                "in_flight", None) or {}).get("charge"))
                             _charge_redrive_time(st, time.monotonic() - t0)
                             _save()
                             break
@@ -77908,7 +77941,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     rec["defects_driven"] += [
                         k for k in handed if k not in rec["defects_driven"]]
                 _charge_redrive_time(st, time.monotonic() - t0)
-                rec.pop("in_flight", None)
+                _close_round_charge(
+                    st, (rec.pop("in_flight", None) or {}).get("charge"))
                 _save()
                 if rec.get("conflict"):
                     break
@@ -79128,38 +79162,194 @@ def _redrive_allowed(st: "State", caps: dict, sid: str) -> bool:
 
 
 def _consume_redrive(st: "State", sid: str) -> int:
-    """Draw one round from `sid`'s shared counter, persisted at once so a
-    resume cannot hand the round back."""
-    rounds = st.data.setdefault("redrive_rounds", {})
-    rounds[sid] = int(rounds.get(sid, 0)) + 1
+    """Draw one round from `sid`'s shared counter through `_charge_round`,
+    persisted at once with the draw's record, so a crash before the round's
+    verdict hands it back once and never twice (DESIGN §13 *A round a crash
+    interrupted hands its charge back, once*). Returns the count drawn."""
+    _charge_round(st, [["redrive_rounds", sid]])
+    return int(st.data["redrive_rounds"][sid])
+
+
+# --- Round charges (DESIGN §13 *A round a crash interrupted hands its charge
+# back, once*) ----------------------------------------------------------------
+#
+# A counter is named by its path in `st.data`: dict keys, and for a list a
+# `{field: value}` step that selects the element carrying that field (an
+# acceptance set by its `index`).
+
+def _round_counter_box(data: dict, path: list,
+                       create: bool = False) -> tuple[dict, str] | None:
+    """The dict holding the counter `path` names and its key; None when the
+    path does not resolve (a missing dict is made with `create`)."""
+    box = data
+    for step in path[:-1]:
+        if isinstance(step, dict):
+            if not isinstance(box, list):
+                return None
+            box = next((e for e in box if isinstance(e, dict) and all(
+                e.get(k) == v for k, v in step.items())), None)
+        elif isinstance(box, dict):
+            if create and box.get(step) is None:
+                box[step] = {}
+            box = box.get(step)
+        else:
+            return None
+        if box is None:
+            return None
+    return (box, str(path[-1])) if isinstance(box, dict) else None
+
+
+def _round_draw_id(path: list, n: int) -> str:
+    """A round's identity: the counter it drew from and the count it drew.
+    The redo of a round handed back draws the same count again, so it is
+    the same round, whatever ordinal its loop gives it."""
+    return json.dumps(path, sort_keys=True, separators=(",", ":")) + f"@{n}"
+
+
+def _redrive_draw_id(sid: str, n: int) -> str:
+    return _round_draw_id(["redrive_rounds", sid], n)
+
+
+def _charge_round(st: "State", paths: list[list]) -> str | None:
+    """Draw one round from each counter in `paths` — one group's charge —
+    and record the draw in `round_charges`, both in one save: no state on
+    disk has the one without the other. Returns the record's id (its draws'
+    ids), which the round closes on its verdict (`_close_round_charge`);
+    None, charging nothing, for no paths."""
+    if not paths:
+        return None
+    cells = []
+    for path in paths:
+        box, key = _round_counter_box(st.data, list(path), create=True)
+        box[key] = int(box.get(key) or 0) + 1
+        cells.append({"path": list(path), "n": box[key]})
+    ident = "+".join(sorted(_round_draw_id(c["path"], c["n"])
+                            for c in cells))
+    st.data.setdefault("round_charges", {})[ident] = {"cells": cells}
     st.save()
-    return rounds[sid]
+    return ident
+
+
+def _close_round_charge(st: "State", ident: str | None) -> None:
+    """The round reached its verdict: its draw stays spent. The caller's
+    save of the verdict writes the close with it."""
+    charges = st.data.get("round_charges")
+    if ident and isinstance(charges, dict):
+        charges.pop(ident, None)
+        if not charges:
+            st.data.pop("round_charges", None)
+
+
+def _round_draw_refunded(st: "State", path: list, n: int) -> bool:
+    """Whether the draw of count `n` from `path` was handed back once."""
+    return _round_draw_id(path, n) in (st.data.get("round_refunds") or {})
+
+
+def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
+    """Hand back the charge of a round a crash interrupted before its
+    verdict — the one refund path of every round-charged loop. Each draw is
+    handed back once: a draw already handed back (`round_refunds`), or whose
+    counter a later draw moved, stays spent. A record whose `undecided`
+    (`{path, equals}`: the state value that stands for its round having no
+    verdict yet) no longer holds was decided, and is closed spent.
+    Idempotent: a record already settled is gone. Returns the draws handed
+    back; the caller saves."""
+    charges = st.data.get("round_charges")
+    rec = charges.get(ident) if ident and isinstance(charges, dict) else None
+    if not isinstance(rec, dict):
+        return []
+    _close_round_charge(st, ident)
+    und = rec.get("undecided")
+    if isinstance(und, dict):
+        got = _round_counter_box(st.data, list(und.get("path") or []))
+        if got is None or got[0].get(got[1]) != und.get("equals"):
+            return []
+    refunds = st.data.setdefault("round_refunds", {})
+    back: list[str] = []
+    for c in rec.get("cells") or []:
+        did = _round_draw_id(c["path"], int(c["n"]))
+        got = _round_counter_box(st.data, list(c["path"]))
+        if did in refunds:
+            log(f"  round {did} was interrupted again — its charge stays "
+                "spent")
+            continue
+        if got is None or int(got[0].get(got[1]) or 0) != int(c["n"]):
+            continue    # a later draw moved the counter: this one is spent
+        got[0][got[1]] = int(c["n"]) - 1
+        refunds[did] = now()
+        back.append(did)
+        log(f"  round {did} was interrupted before it reached a verdict — "
+            "its charge is handed back")
+    if not refunds:
+        st.data.pop("round_refunds", None)
+    return back
+
+
+def _refund_open_round_charges(st: "State") -> None:
+    """At load: the run's state has one owner (DESIGN §6 *Single owner per
+    run dir*), so a round charge still open on disk belongs to a process
+    that is gone, its round cut off before its verdict. Each is handed back
+    once; the next save writes it."""
+    for ident in list(st.data.get("round_charges") or {}):
+        _refund_round_charge(st, ident)
 
 
 def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
                             rnd: int, status: str | None) -> None:
-    """Write-ahead for a wave-end re-drive round on `sid`'s branch (DESIGN
-    §6 *A re-drive interrupted mid-round is undone, never integrated*): the
-    commit and status the round started from. The caller saves it before
-    any settle runs."""
+    """Write-ahead for a re-drive round on `sid`'s branch (DESIGN §6 *A
+    re-drive interrupted mid-round is undone, never integrated*): the commit
+    and status the round started from, and `charges`, the round's draw
+    (`rnd` on the shared counter) plus any a completeness re-drive inside
+    it adds. The caller saves it before any settle runs."""
     st.data.setdefault("redrive_in_flight", {})[sid] = {
         "kind": kind, "pre_sha": pre_sha or "", "round": rnd,
-        "status": status}
+        "status": status, "charges": [_redrive_draw_id(sid, rnd)]}
 
 
 def _clear_redrive_in_flight(st: "State", sid: str) -> None:
+    """The round on `sid` is decided: its marker and its charges close."""
     reg = st.data.get("redrive_in_flight")
     if isinstance(reg, dict):
-        reg.pop(sid, None)
+        m = reg.pop(sid, None)
+        for ident in (m or {}).get("charges") or []:
+            _close_round_charge(st, ident)
         if not reg:
             st.data.pop("redrive_in_flight", None)
+
+
+def _open_completeness_flight(st: "State", sid: str, pre_sha: str,
+                              n: int) -> None:
+    """A completeness re-drive just drew count `n` on `sid` (DESIGN §6 *A
+    re-drive interrupted mid-round is undone, never integrated*). Inside a
+    wave-end round its draw joins that round's marker, undone with it. On
+    its own, the attempt's marker starts at `pre_sha`, the commit the
+    re-drive starts from: a previous completeness re-drive of this attempt
+    reached its verdict (the gate ran again), so its charge closes. Its
+    record is undecided only while `sid` is still `in_progress`."""
+    ident = _redrive_draw_id(sid, n)
+    m = (st.data.get("redrive_in_flight") or {}).get(sid)
+    if isinstance(m, dict) and m.get("kind") != "completeness":
+        m.setdefault("charges", []).append(ident)
+        return
+    if isinstance(m, dict):
+        for old in m.get("charges") or []:
+            _close_round_charge(st, old)
+    rec = (st.data.get("round_charges") or {}).get(ident)
+    if isinstance(rec, dict):
+        rec["undecided"] = {"path": ["subtask_status", sid],
+                            "equals": "in_progress"}
+    _mark_redrive_in_flight(st, sid, "completeness", pre_sha, n,
+                            "in_progress")
 
 
 async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                                      wave: list[str]) -> None:
     """Take back every re-drive round of `wave` a crash interrupted: the
     subtask's branch reset to the round's start, its status restored, a
-    coverage record re-opened. The round's commits were never decided —
+    coverage record re-opened, its charges handed back once (DESIGN §13 *A
+    round a crash interrupted hands its charge back, once*). A completeness
+    marker whose attempt already wrote its verdict is only cleared. The
+    round's commits were never decided —
     with the status still `complete`, the resume merged them unverified
     (review round 2 M2). A branch that cannot be put back is not trusted
     as finished either: its status becomes `in_progress`, so the attempt
@@ -79169,6 +79359,14 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
         return
     for sid in [s for s in wave if isinstance(reg.get(s), dict)]:
         m = reg[sid]
+        if m.get("kind") == "completeness" and (
+                st.data.get("subtask_status") or {}).get(sid) \
+                != "in_progress":
+            # Its settle wrote the attempt's verdict; only the clear was
+            # lost. Decided: nothing is undone, its charge stays spent.
+            _clear_redrive_in_flight(st, sid)
+            st.save()
+            continue
         pre = str(m.get("pre_sha") or "")
         tree = _subtask_worktree_path(leerie_dir, sid)
         ok = False
@@ -79204,6 +79402,10 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 rec.pop("final", None)
                 if rec.get("rounds"):
                     rec["rounds"][-1]["interrupted"] = True
+        # No verdict: the round's charges are handed back once (a no-op
+        # when the load that found them open already did).
+        for ident in m.get("charges") or []:
+            _refund_round_charge(st, ident)
         if pre:
             # Either way of putting the branch back, or a failure of both.
             _record_round_rollback(
@@ -82302,19 +82504,25 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                         "diff — re-driving the implementer with them as "
                         "mandatory criteria")
                     completeness_retries += 1
-                    _consume_redrive(st, sid)
-                    _open_redrive_clock(st, sid)
-                    continuation = True
-                    note = _format_solution_defects(solution_defects)
                     # Record the in-flight attempt before looping (mirrors the
                     # mechanical-check retry above): the status write below is
                     # unreachable from here, so a subtask that commits real
                     # work and then loops on the completeness gate must not be
                     # invisible to state.json — a mid-continuation death would
                     # otherwise resume as if this subtask never ran while its
-                    # branch still carries the commits.
+                    # branch still carries the commits. Written before the
+                    # draw, so the draw's save carries it.
                     st.data.setdefault("subtask_status", {})[sid] = \
                         "in_progress"
+                    pre_retry = await _branch_head_sha(worktree)
+                    n_retry = _consume_redrive(st, sid)
+                    # Written ahead like a wave-end round: a crash in it is
+                    # rolled back to `pre_retry` and its draw handed back
+                    # once (DESIGN §6, §13).
+                    _open_completeness_flight(st, sid, pre_retry, n_retry)
+                    _open_redrive_clock(st, sid)
+                    continuation = True
+                    note = _format_solution_defects(solution_defects)
                     st.save()
                     continue
                 # Budget exhausted: the gap is real and unfixed after the
@@ -83335,8 +83543,15 @@ async def _run_integration_judge_gate(
         # machine, not the merge (review round 2 M1). Handed back once per
         # round: a crash the round causes every time (an OOM kill skips the
         # time charge too) would otherwise redo it forever (round-3 L2).
+        # The count goes back through the one refund every round-charged
+        # loop shares (DESIGN §13 *A round a crash interrupted hands its
+        # charge back, once*): at the load that found the round's charge
+        # open, else here.
         n = int(flight.get("round") or 1)
-        again = bool(flight.get("refunded"))
+        gates[sid] = rec
+        _refund_round_charge(st, _round_draw_id(
+            ["integration_gate", sid, "repair_rounds"], n))
+        again = int(rec.get("repair_rounds") or 0) >= n
         log(f"  integration gate for {sid}: repair round {n} was "
             f"interrupted{' again — counted as spent' if again else ''} "
             f"(reset to {str(flight['pre'])[:12]})")
@@ -83345,10 +83560,7 @@ async def _run_integration_judge_gate(
             label=f"{sid} round {n}",
             reason="interrupted before it reached a verdict",
             where=f"integration gate for {sid} (resume)", branch=run_branch)
-        if again:
-            rec["repair_rounds"] = max(int(rec.get("repair_rounds") or 0), n)
-        else:
-            rec["repair_rounds"] = max(0, n - 1)
+        if not again:
             rec["refunded_round"] = n
         rounds = rec.get("rounds") or []
         if rounds and not rounds[-1].get("verdict"):
@@ -83488,12 +83700,16 @@ async def _run_integration_judge_gate(
         done = int(rec.get("repair_rounds") or 0)
         if done >= cap or not _redrive_time_left(st, caps):
             return await _back_out(f"not repaired within {done} round(s)")
-        rec["repair_rounds"] = done + 1
-        rec["in_round"] = {
-            "round": done + 1,
-            "pre": (await _git_text(staging, "rev-parse", "HEAD")
-                    or "").strip()}
-        if rec.get("refunded_round") == done + 1:
+        round_pre = (await _git_text(staging, "rev-parse", "HEAD")
+                     or "").strip()
+        # The draw and its record in one save (DESIGN §13 *A round a crash
+        # interrupted hands its charge back, once*); `rec` is the gate's
+        # live record from here on.
+        gates[sid] = rec
+        counter = ["integration_gate", sid, "repair_rounds"]
+        charge = _charge_round(st, [counter])
+        rec["in_round"] = {"round": done + 1, "pre": round_pre}
+        if _round_draw_refunded(st, counter, done + 1):
             rec["in_round"]["refunded"] = True
         _persist()
         t0 = time.monotonic()
@@ -83506,6 +83722,7 @@ async def _run_integration_judge_gate(
         finally:
             _charge_redrive_time(st, time.monotonic() - t0)
         rec.pop("in_round", None)
+        _close_round_charge(st, charge)
         _persist()
         if outcome["verdict"] in ("design-conflict", "failed"):
             return await _back_out(
@@ -84402,6 +84619,12 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                     elapsed = _close_redrive_clock(st, sid)
                     if note is None:
                         inner_redrive_sec[sid] = elapsed
+                # The attempt returned: its completeness re-drive is decided
+                # (inside a wave-end round, that round's clear decides it).
+                if ((st.data.get("redrive_in_flight") or {}).get(sid)
+                        or {}).get("kind") == "completeness":
+                    _clear_redrive_in_flight(st, sid)
+                    st.save()
                 if r.get("status") == "complete":
                     await _record_settled_head(st, leerie_dir, sid)
                     # The coverage re-drive's first evaluation, made now in

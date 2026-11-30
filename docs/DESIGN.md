@@ -7396,9 +7396,9 @@ decided. A resume that finds one rolls the work back to that commit,
 restores the status the round started from, and treats the round as not
 done — a coverage record is evaluated again — and the "complete but not
 yet integrated" path refuses any subtask still carrying the marker. The
-round's draw on the shared re-drive budget stays spent (§13). The
-re-drives that work under a status they did not earn, and how each is
-covered:
+round reached no verdict, so its charge is handed back, once (§13 *A round
+a crash interrupted hands its charge back, once*). The re-drives that work
+under a status they did not earn, and how each is covered:
 
 - the *coverage re-drive* (§9) — `complete` throughout; marker on the
   subtask, rollback of its branch;
@@ -7415,9 +7415,15 @@ covered:
   subtask settled; its saved round start, the round measured and rolled
   back by verdict before it is kept.
 
-The completeness re-drive inside a subtask's own attempt is not on the
-list: it sets the status back to `in_progress` before it loops, so a
-resume re-runs the attempt and every gate after it.
+The completeness re-drive inside a subtask's own attempt sets the status
+back to `in_progress` before it loops, so a resume re-runs the attempt and
+every gate after it. It is written ahead too, from the commit the re-drive
+starts at: without that, the re-run attempt started from the half-done
+commit of the re-drive the crash cut off, and its draw stayed spent. Inside
+a wave-end round its draw joins that round's marker and is undone with it;
+on its own, a resume that finds the marker rolls the subtask's branch back
+to that commit — unless the attempt already wrote its terminal status, in
+which case the re-drive was decided and only the marker is cleared.
 
 A merge a hard kill interrupted is not resumed; it is gone before the
 resume reads staging. A SIGKILL, an OOM or a container death while an
@@ -8365,8 +8371,10 @@ re-drive time is spent. A round a crash interrupted reached no verdict, so
 the resume that redoes it from its starting commit takes its count back
 with it; kept spent, a crash in the last round would back the subtask out
 for a failure of the machine, not of the merge. It takes it back once per
-round: the redone round is marked refunded, and when that round is
-interrupted again its count stays spent. Without the bound, a crash the
+round, by the rule every round-charged loop shares (§13 *A round a crash
+interrupted hands its charge back, once*): the redone round is marked
+refunded, and when that round is interrupted again its count stays spent.
+Without the bound, a crash the
 round itself causes every time (an OOM kill or SIGKILL the integrator
 session reliably triggers, which also skips the re-drive time charge) was
 redone on every resume with neither the round counter nor the time budget
@@ -25552,6 +25560,60 @@ wave therefore ends terminal and `completed_waves` advances. Benched as the
 P7 replay (90 historical runs, 2000 trials each): the 95th-percentile
 re-drive time fit the budget in 90 of 90 runs, no subtask exceeded 2 rounds,
 and every wave's subtasks ended terminal.
+
+### A round a crash interrupted hands its charge back, once
+
+Every round-charged repair loop draws its charge before its work: a
+completeness, blocked, coverage or delivery re-drive from the shared
+counter above, an integration repair round from its gate record, a held-out
+set's rewrite from the set. Drawn ahead, a crash cannot run a round
+uncounted. Kept spent, a crash spends the run's repair budget for a failure
+of the machine: in one measured run the only unmet item belonged to a
+subtask whose two rounds were both cut off by host events (a reboot, then a
+state save on a full disk), each rolled back with no verdict; the next
+round skipped the subtask as out of budget, and the run ended
+`unconverged` with no round of its own having judged its repair. The
+integration gate already handed its count back; the other loops did not.
+
+So, for every such loop: **a round a crash interrupted reached no verdict,
+and its charge is handed back — once per round; a second interruption of
+the same round counts it as spent.**
+
+- **One mechanism.** A draw goes through one function, which raises the
+  counters and records the draw in the same save — one record per group, so
+  two groups of one round never share a field. A round that reaches its
+  verdict closes its record in the save that records the verdict; a
+  record still open names a round that never reached one. No state on disk
+  has the counter raised without the record.
+- **One refund.** The run's state has one owner (§6 *Single owner per run
+  dir*), so a record still open when the owner loads the state belongs to a
+  process that is gone: the load hands it back. A loop's own undo of the
+  round (its rollback, §6 *A re-drive interrupted mid-round is undone,
+  never integrated*) asks for the same refund, which is a no-op once handed
+  back — so a round cut off by an exception the run survives is handed back
+  the same way. No loop refunds on its own, and a loop that draws through
+  the mechanism cannot lack a refund.
+- **A round's identity is the count it draws.** The redo of a round handed
+  back draws the same count from the same counter again — the same round,
+  whatever ordinal its loop gives the redo. A second interruption finds
+  that count handed back once already and leaves it spent. Each count is
+  handed back at most once, so a crash the round causes every time costs at
+  most two sessions per count and the loop still reaches its cap. A count a
+  later draw moved past is spent too.
+- **A round that reached its verdict is never handed back.** Its record
+  closed with the verdict. A completeness re-drive's verdict is the status
+  its attempt writes, so its record counts as undecided only while the
+  subtask is still `in_progress`.
+
+Replayed on the measured run's state, the rule leaves that subtask 1 round
+of 2 after its two interruptions — both hit the same round, one group with
+the same member and starting commit and no verdict between them — where
+keeping both charges left 0.
+
+A round counter is a persisted count of an owner (a subtask, a merge, a
+set) that a cap bounds. Nothing raises one but the mechanism, and a guard
+derives the counters from the cap checks themselves, so a new loop with its
+own counter is found without being named.
 
 ### A blocked implementer says why, as a type
 
