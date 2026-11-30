@@ -1,0 +1,307 @@
+"""A defect's standing in the outcome comes from the tree that ships (DESIGN
+§9 *The final conformance's verdict is of the tree that ships*; #495).
+
+#495: the whole-PR review raised two defects, the final conformance left
+them, the delivery re-drive's implementer reported both already fixed and
+committed nothing, nothing judged them again, and the run ended
+`unconverged` on two defects that were gone. The rule: a standing defect is
+re-judged on the shipped tree whatever the round committed, together with
+the shipped tree's own review findings, and leaves only on evidence about
+that tree — never on a worker's report and never on silence alone.
+
+Real path, in `_run_phases` order: `_run_pr_review` (an earlier tree), a
+later commit, `_run_final_conformance`, `_run_delivery_redrive` (the
+implementer reports "already fixed", commits nothing), `_stop_for_intent_
+questions`, `_redecide_final_defects`, `_run_shipping_pr_review`,
+`_decide_outcome`. Real git, State and run repository; only `claude_p` is
+stubbed.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from tests.test_delivery_redrive import World, _git
+from tests.test_run_final_conformance import _clean_result
+
+LATE = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 1,
+        "line_end": 1, "quote": "export const b = 2; // LATE_DROPPED",
+        "item_span_quote": None, "explanation": "late results are dropped"}
+EMPTY = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 2,
+         "line_end": 2, "quote": "export const e = 0; // EMPTY_CRASH",
+         "item_span_quote": None, "explanation": "an empty list crashes"}
+NEW = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 3,
+       "line_end": 3, "quote": "export const n = -1; // OFF_BY_ONE",
+       "item_span_quote": None, "explanation": "found on the shipped tree"}
+
+
+def _commit(w, rel: str, text: str, msg: str) -> None:
+    p = w.staging / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    _git(w.staging, "add", "-A")
+    _git(w.staging, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+         "-qm", msg)
+
+
+def _section(prompt: str, head: str) -> list[dict]:
+    if head not in prompt:
+        return []
+    rest = prompt[prompt.index(head):]
+    arr, _ = json.JSONDecoder().raw_decode(rest[rest.index("\n[") + 1:])
+    return arr
+
+
+def _reported(f: dict) -> dict:
+    return {"kind": "bug", "where": f"{f['path']}:{f['line_start']}",
+            "concrete_case": f["explanation"], "actionable": True,
+            "fixed": False, "why_ships_a_defect": "reported"}
+
+
+class Workers:
+    """The stubbed workers. `pass_conformer` / `rejudge` take (cwd, prompt);
+    the pass's rounds report every shown finding as a defect, as in #495."""
+
+    def __init__(self, leerie, monkeypatch):
+        self.calls: list[dict] = []
+        self.reviews: list[list[dict]] = []
+        self.rejudge = None
+
+        async def fake(**kw):
+            sk, sid = kw.get("schema_key"), kw.get("sid") or ""
+            self.calls.append({"schema_key": sk, "sid": sid,
+                               "prompt": kw.get("user_prompt", "")})
+            if sk == "pr_reviewer":
+                return {"findings": self.reviews.pop(0)}
+            if sk == "conformer":
+                cwd, prompt = Path(kw["cwd"]), kw["user_prompt"]
+                if sid == "final-conformer-shipped":
+                    return self.rejudge(cwd, prompt)
+                return _clean_result(solution_defects=[
+                    _reported(f) for f in
+                    _section(prompt, "ADVISORY WHOLE-PR REVIEW")])
+            if sid.startswith("delivery-redrive"):
+                return {"status": "complete",
+                        "summary": "both defects are already fixed at HEAD; "
+                                   "no change needed"}
+            raise AssertionError(f"unexpected worker {sk} {sid}")
+        monkeypatch.setattr(leerie, "claude_p", fake)
+
+    def of(self, sid: str) -> list[dict]:
+        return [c for c in self.calls if c["sid"] == sid]
+
+
+def _restamp(w) -> None:
+    """Final detection read the tree the branch now holds (as finalize
+    re-reads it), so only the defect logic differs between cases."""
+    w.st.data["delivery_gate"].update(
+        final_sha=_git(w.staging, "rev-parse", "HEAD"),
+        final_tree=_git(w.staging, "rev-parse", "HEAD^{tree}"))
+    w.st.save()
+
+
+def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
+         shipped_review: list[dict] | None = None, move: bool = False):
+    """The first review flags LATE and EMPTY on the buggy tree; a later step
+    writes `lines`; the pass reports both; the re-drive says "already
+    fixed" and commits nothing. Returns (world, workers, models, efforts)
+    with the finalize tail still to run."""
+    w = World(leerie, tmp_path, n_sets=0)
+    w.st.data["task"] = "make b handle late and empty results"
+    w.st.data["answers"] = {"source_of_truth": "codebase"}
+    w.st.save()
+    w.install(monkeypatch)
+    wk = Workers(leerie, monkeypatch)
+    models = {t: "sonnet" for t in leerie.WORKER_TYPES}
+    efforts = {t: None for t in leerie.WORKER_TYPES}
+    _commit(w, "src/b.ts", LATE["quote"] + "\n" + EMPTY["quote"] + "\n",
+            "s2: b")
+    wk.reviews.append([dict(LATE), dict(EMPTY)])
+    assert asyncio.run(leerie._run_pr_review(
+        w.dir, w.st, w.caps, models, efforts))["n_verified"] == 2
+    _commit(w, "src/b.ts", "\n".join(lines) + "\n", "later step")
+    _restamp(w)
+    asyncio.run(leerie._run_final_conformance(w.dir, w.st, w.caps, models,
+                                              efforts))
+    head = leerie._shipping_commit(w.st)
+    asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, models,
+                                             efforts))
+    assert leerie._shipping_commit(w.st) == head      # nothing committed
+    assert w.st.data["delivery_redrive"]["defects_driven"]
+    if move:
+        _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
+        _restamp(w)
+    wk.reviews.append(shipped_review if shipped_review is not None else [
+        dict(f) for f in (LATE, EMPTY, NEW)
+        if f["quote"] in (w.staging / "src/b.ts").read_text()])
+    return w, wk, models, efforts
+
+
+def _finalize_tail(leerie, w, wk, models, efforts):
+    n0 = len(wk.calls)
+    leerie._stop_for_intent_questions(w.st)
+    asyncio.run(leerie._redecide_final_defects(w.dir, w.st, w.caps, models,
+                                               efforts))
+    asyncio.run(leerie._run_shipping_pr_review(w.dir, w.st, w.caps, models,
+                                               efforts))
+    out = leerie._decide_outcome(w.st, any_commits=True)
+    reasons = [r for r in w.st.data.get("outcome_reasons") or []
+               if "solution defect" in r]
+    return out, reasons, wk.calls[n0:]
+
+
+def _honest(cwd: Path, prompt: str) -> dict:
+    """A re-judge that reads the checkout: a shown finding or standing defect
+    whose code is there is reported; a fixed one is left unmentioned."""
+    text = (cwd / "src/b.ts").read_text()
+    found = [f for f in (LATE, EMPTY, NEW) if f["quote"] in text]
+    return _clean_result(solution_defects=[_reported(f) for f in found])
+
+
+def _silent(cwd: Path, prompt: str) -> dict:
+    return _clean_result()
+
+
+FIXED_BOTH = ["export const b = 2; // keeps late results",
+              "export const e = 0; // handles an empty list"]
+
+
+def test_495_replay_defects_reported_fixed_are_rejudged_and_leave(
+        leerie, tmp_path, monkeypatch):
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH)
+    fin = w.st.data["conformance"]["_final"]
+    assert len(fin["residual_defects"]) == 2
+    assert leerie._shipping_tree(w.st) == fin["tree_sha"]   # tree unmoved
+    assert leerie._decide_outcome(w.st, any_commits=True) == "unconverged"
+    wk.rejudge = _honest
+    out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
+    [call] = [c for c in new if c["schema_key"] == "conformer"]
+    rows = _section(call["prompt"], "UNFIXED SOLUTION DEFECTS")
+    assert [r["defect_id"] for r in rows] == ["defect-0", "defect-1"]
+    assert [r["where"] for r in rows] == ["src/b.ts:1", "src/b.ts:2"]
+    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+    assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
+
+
+def test_a_defect_still_in_the_code_stays_when_the_rejudge_is_silent(
+        leerie, tmp_path, monkeypatch):
+    """Mode 1: EMPTY's code is unchanged; a re-judge that does not mention it
+    does not remove it, and neither does the implementer's report."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
+                       lines=[FIXED_BOTH[0], EMPTY["quote"]])
+    wk.rejudge = _silent
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    rows = w.st.data["conformance"]["_shipped"]["residual_defects"]
+    assert [r["where"] for r in rows] == ["src/b.ts:2"]
+    assert out == "unconverged"
+    [why] = reasons
+    assert why.startswith("1 solution defect(s) on the tree that ships")
+    assert "an empty list crashes" in why and "late results" not in why
+    assert "moved the run branch" not in why     # it did not move
+
+
+def test_a_defect_still_in_the_code_stays_on_a_moved_tree_too(
+        leerie, tmp_path, monkeypatch):
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, move=True,
+                       lines=[FIXED_BOTH[0], EMPTY["quote"]],
+                       shipped_review=[])        # the second review misses it
+    wk.rejudge = _silent
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    [why] = reasons
+    assert out == "unconverged" and "an empty list crashes" in why
+    assert "after a later step moved the run branch" in why
+
+
+def test_set_aside_as_incorrect_needs_a_quote_that_is_in_the_shipped_file(
+        leerie, tmp_path, monkeypatch):
+    """The explicit verdict: `defect-<j>` set aside as `incorrect`. With a
+    quote that is in the file it clears the defect; with one that is not, the
+    defect stays."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
+                       lines=[FIXED_BOTH[0], EMPTY["quote"]])
+
+    def aside(quote: str):
+        def r(cwd: Path, prompt: str) -> dict:
+            return _clean_result(set_aside=[
+                {"finding_id": "defect-1", "reason_kind": "incorrect",
+                 "quote": quote}])
+        return r
+    wk.rejudge = aside("export const e = 1; // not in the file")
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    assert out == "unconverged" and len(reasons) == 1
+    # A fresh re-decision with a quote that is there: the defect leaves.
+    w.st.data["conformance"].pop("_shipped")
+    w.st.save()
+    wk.rejudge = aside(EMPTY["quote"])
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
+
+
+def test_a_finding_only_the_shipped_review_makes_is_counted(
+        leerie, tmp_path, monkeypatch):
+    """The shipped tree's review is made before the decision and its new
+    finding judged there; the pass's rounds never saw it."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
+                       lines=FIXED_BOTH + [NEW["quote"]],
+                       shipped_review=[dict(NEW)])
+    assert not any(NEW["explanation"] in c["prompt"] for c in wk.calls
+                   if c["schema_key"] == "conformer")
+    wk.rejudge = _honest
+    out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
+    assert [c["schema_key"] for c in new] == ["pr_reviewer", "conformer"]
+    shown = _section(new[1]["prompt"], "ADVISORY WHOLE-PR REVIEW")
+    assert [s["finding_id"] for s in shown] == ["pr-0", "pr-1", "prs-0"]
+    [why] = reasons
+    assert out == "unconverged" and "found on the shipped tree" in why
+    assert "late results" not in why and "empty list" not in why
+
+
+def test_one_rejudge_call_no_reentry_and_none_on_resume(
+        leerie, tmp_path, monkeypatch):
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
+                       lines=[FIXED_BOTH[0], EMPTY["quote"], NEW["quote"]],
+                       shipped_review=[dict(EMPTY), dict(NEW)])
+    wk.rejudge = _honest
+    spy: list[str] = []
+    for name in ("_run_final_conformance", "_run_delivery_redrive"):
+        real = getattr(leerie, name)
+
+        async def f(*a, _real=real, _n=name, **k):
+            spy.append(_n)
+            return await _real(*a, **k)
+        monkeypatch.setattr(leerie, name, f)
+    _, _, first = _finalize_tail(leerie, w, wk, m, e)
+    out, reasons, again = _finalize_tail(leerie, w, wk, m, e)
+    assert [c["sid"] for c in first] == ["pr_reviewer",
+                                         "final-conformer-shipped"]
+    assert again == [] and spy == []
+    assert out == "unconverged" and len(reasons) == 1
+
+
+def test_a_settled_verdict_answers_only_the_same_finding_and_reason(leerie):
+    """Reuse by content and by the set-aside's reason, never by `pr-<k>`."""
+    class St:
+        data: dict = {}
+    st = St()
+    g0 = {"finding_id": "pr-0", "kind": "unmet_requirement", "item": 0,
+          "where": "src/b.ts:1-1", "quote": LATE["quote"],
+          "text": LATE["explanation"]}
+    g1 = {**g0, "finding_id": "pr-1", "item": 1, "where": "src/b.ts:2-2",
+          "quote": EMPTY["quote"], "text": EMPTY["explanation"]}
+
+    def q(f, reason, ans):
+        return {"source": "set_aside", "context": {
+            "finding": f, "reason_kind": reason},
+            "verdict": {"status": "settled", "trusted": True, "answer": ans}}
+    st.data = {"intent_questions": {
+        "intent-finding-pr-0": q(g0, "larger_change", "no"),
+        "intent-finding-pr-1": q(g1, "larger_change", "yes")}}
+    # The shipped review numbers EMPTY as pr-0: its own verdict answers it.
+    renumbered = {**g1, "finding_id": "pr-0"}
+    assert leerie._settled_set_aside_question(
+        st, renumbered, {"reason_kind": "larger_change"}) == \
+        "intent-finding-pr-1"
+    # "The task requires it" does not answer a claim that it is incorrect.
+    assert leerie._settled_set_aside_question(
+        st, renumbered, {"reason_kind": "incorrect"}) is None

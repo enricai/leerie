@@ -2422,6 +2422,27 @@ PATH additions (mise's shims dir) — a source pin, an argv-capture pin,
 and a regression control reproducing the PATH-loss mechanism against
 real subprocesses.
 
+### A defect's standing comes from the tree that ships (#495)
+
+`tests/test_defect_standing_from_shipped_tree.py` pins DESIGN §9 *The final
+conformance's verdict is of the tree that ships* for #495: the real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive` (the
+implementer reports the handed defects already fixed and commits nothing),
+`_stop_for_intent_questions`, `_redecide_final_defects`,
+`_run_shipping_pr_review` and `_decide_outcome`, on the
+`tests/test_delivery_redrive.py` `World` (real git, State and run
+repository); only `claude_p` is stubbed. Paths covered: the #495 replay on
+an unmoved tree (both standing defects shown as `defect-<j>`, re-judged,
+gone, outcome `done`); a still-present defect a silent re-judge leaves
+unmentioned stays, on an unmoved and on a moved tree (where the second
+review misses it too); an explicit `defect-<j>` set-aside as `incorrect`
+clears only with a quote that is in the shipped file; a finding only the
+shipped tree's review makes is judged (`prs-0`) and counted, and the pass's
+rounds never saw it; one re-judge call, no re-entry into the final
+conformance or the re-drive, none on resume; a settled verdict answers only
+the same finding (by content, across renumbering) set aside for the same
+reason.
+
 ### Delivery verdict is of the tree that ships
 
 `tests/test_delivery_verdict_tree.py` pins DESIGN §6 *Every statement
