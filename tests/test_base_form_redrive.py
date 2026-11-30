@@ -48,7 +48,10 @@ def _world(leerie, tmp_path, monkeypatch, cases=(CASE_A,)):
         # it newly broke; against the base, a case fails until its marker.
         fails = [] if kw.get("reach_of") else [
             c for c in cases if "PINNED" not in text and marks[c] not in text]
+        # Every case the run did not fail passed, as the real check's
+        # report records it (`passed`): the evidence a case is restored.
         return {"files": [PIN], "unmeasured": [], "unsettled": [],
+                "passed": [c for c in cases if c not in fails],
                 "changed": [{"id": c, "file": PIN,
                              "message": "expected 2 to be 5"}
                             for c in fails]}

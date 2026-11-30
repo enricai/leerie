@@ -413,7 +413,9 @@ def test_a_redrive_group_that_changes_pinned_behaviour_is_rolled_back(
     w.caps["subtask_redrive_rounds"] = 1
     w.run()
     ge = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
-    assert ge["fixed_cases"] and not ge["worse"]
+    # A base-form change is a break of the verdict's count now (DESIGN §8 rule
+    # 4, #483), worse with no restored regression; still rolled back.
+    assert ge["fixed_cases"] and ge["worse"]
     assert seen == [start]                      # measured against its start
     assert ge["base_form_changed"] == ["src/pin.test.ts :: pins the budget"]
     assert ge["rolled_back"] is True

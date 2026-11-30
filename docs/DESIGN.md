@@ -16829,7 +16829,80 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    progress: any set case that passed before the group and fails after it
    — a newly failing case in a file that was already failing, or any case
    of a set file that passed before — or a control newly failing, or a
-   test newly failing, each confirmed under B\*. Counted in files, a group
+   test newly failing, each confirmed under B\*, or a case an existing test
+   pins changing from its base form. **One kind of progress pays for those:
+   a restored regression.** A group that makes cases pass again in their
+   base form that the run had confirmed broken — existing tests the run had
+   regressed — is kept when every case it breaks, of any kind above,
+   counted once, is strictly fewer than those it restored. Nothing else
+   pays: a fixed set case, held-back case or passing probe never offsets a
+   break, so a round that fixes three set cases and confirms two new test
+   failures is still worse, and a run never trades an existing test's
+   confirmed regression for the task's own cases. Measured on one run:
+   three rounds each restored 31 confirmed regressions and broke one
+   held-out case, each was rolled back as worse, and the run shipped all 31
+   — the only rule that keeps such a round is one where a restored
+   regression is progress against the very failures that made the round
+   worse, and the only safe one is where nothing weaker is. A group that
+   restores no regression is judged exactly as before: any break is worse.
+   A held-back control that breaks is worse whatever was restored, and a
+   held-back round that restored regressions has not "fixed none" (below).
+   A case is restored only when it was measured failing in its base form
+   on the group's start and is measured passing on its commit. Passing on
+   the commit alone is not enough: absent from the failures — its file no
+   longer loads, or B\* left it unsettled, `resource_affected` or
+   `pre_existing` — is not a pass, and counting one as restored kept a round
+   that made a test file unloadable (31 "restored", independent check of
+   #483); and a case an earlier change already made pass is no progress of
+   this group's, but crediting it kept a group whose only measured effect
+   was a broken control (independent check of #483). The start's base form
+   is the existing-behaviour check's record for the tree the re-drive
+   starts from, or the base-form run of a group's commit when the next
+   group starts from it, or else a base-form run on the start itself before
+   the group's worker runs: each a measurement of that one commit. A group
+   that may be kept with breaks is measured as a kept group is: it runs the
+   repository's merge checks (*A kept repair keeps the repository's merge
+   checks green*), its closure and its discovery, never stopping at its
+   near tests (*A round's near tests are measured first* rejects only a
+   group nothing can keep). What it broke is handed on, as a rolled-back
+   group's breaks are: restored regressions paid for the break, they did
+   not make it right. A pinned case it changed is base-form work again,
+   with the base to read from (a bare test ID would name a case the run may
+   have edited, which no fixer can reproduce) — including a case an
+   earlier attempt had fixed, which is no longer fixed — within its file's
+   two attempts; past them it stays what it is, a case the base pinned that
+   fails on the tree, which the existing-behaviour check of the tree that
+   ships records and the outcome reads (never done). A new failure or
+   control rides along with later rounds; a pinned case a required item's
+   probe contradicts (task-required) rides along as what it is, a test
+   case to change to what the item requires, never one to make pass
+   again. Its breaks are weighed once, here. The delivery ratchet that
+   re-reads its met items after it (*A repair that regresses met work is
+   rolled back*) records an `execution` item those breaks touch but does
+   not read them a second time as that item's regression: the verdict
+   already counted them against what was restored, and the tree that
+   ships settles the item. Without that, a group restoring 31 regressions
+   and confirming one new failure was rolled back in any run with a met
+   execution-shaped item, its reason claiming it had made that item unmet.
+   When another rule rolls such a group back (a red merge check, a closure
+   breach, the ratchet), its reason names that rule, never a break its
+   restores paid for (*A rollback says why*). A keep-both swing and a
+   probe contest belong to a rolled-back group (*A keep-both swing before
+   a reconcilable probe is contested*): a kept group schedules no swing and
+   contests nothing, its broken pinned cases handed on as above. A break
+   that names a whole file is every case the file had passing, uncounted,
+   so no restored regression pays for it: a test the runner's own report
+   records as a load failure (its `load_error` status — a file that no
+   longer loads, a package that no longer builds, in any runner), or a set
+   or control file failing with no per-case record. It is read from the
+   runner's record, never from the shape of an id: a case id with no file
+   part (libtest, minitest) is a case, and a Go package that stopped
+   building is a whole file. Counted as one, a round that restored two
+   regressions and made a file of thirty passing cases unloadable was kept
+   (independent check of #483).
+   Each case is counted once, by its id, however many failure sets name it:
+   a pinned case broken is already a confirmed new failure or a base-form
+   change, and a control file's cases are its broken cases. Counted in files, a group
    that fixed one case of a failing file and broke three others in it read
    as progress and stood (review round 1 M4); and a group that fixed one
    set file by breaking another read as not worse, the file counts being
@@ -21038,10 +21111,16 @@ route:
   or `execution` (only running something shows it: "no regressions", "the
   suite passes"). An `execution` item is never judged by reading. It is
   flagged when the repair's failing-test-ID diff confirms a new failure
-  under B\* (§9 *Which failures are new*). The test axis therefore always
-  runs after a repair: its start is measured before the worker, its tree
-  after it. A command the task forbids is replaced by the scoped run of the
-  coupled tests, as at final. *A start with no report is an empty start.*
+  under B\* (§9 *Which failures are new*). A delivery re-drive group
+  reaches the ratchet only when its verdict found it not worse, so any new
+  failure or base-form change it carries is one its restored regressions
+  paid for (*Delivery re-drive* rule 4): the item is flagged (recorded) but
+  not regressed, since that break was weighed once already and is handed
+  on, and the tree that ships settles the item. The test axis therefore
+  always runs after a repair: its start is measured before the worker, its
+  tree after it. A command the task forbids is replaced by the scoped run
+  of the coupled tests, as at final. *A start with no report is an empty
+  start.*
   The start's failing IDs only narrow which of the commit's failures are
   candidates; the evidence is B\*, which reruns each candidate on the start
   and types one that fails there too `pre_existing`. So when the start gave

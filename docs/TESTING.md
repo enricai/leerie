@@ -9846,3 +9846,43 @@ given flip result or a raise (named in its docstring).
 - `_regression_hunks` diffs a renamed file as its old and new path, so only
   the edited lines are shown. A file name git cannot decode still reaches
   the hunks.
+
+## A restored regression is the one progress that pays for a break
+
+`tests/test_redrive_restored_regressions.py` pins DESIGN §8 *Delivery
+re-drive* rule 4 (#483): a re-drive group that restores regressions of
+existing tests (cases measured failing in their base form on its start and
+passing on its commit) is kept when every case it breaks, counted once by
+id, is strictly fewer than those it restored; nothing else pays. The pure
+rule runs through `_redrive_verdict`: no restore means any break is worse,
+set-case fixes never pay, a held-back control break and a whole-file break
+(the runner's `load_error` record, or a set or control file with no
+per-case record) are worse whatever was restored, and a case id with no
+file part (libtest, minitest) is a case. The keep and the rollback run
+through the real `_run_delivery_redrive`, on the base-form World
+(`tests/test_base_form_redrive.py`) and on `RealWorld` (real git, real
+confined pytest, real B\*), with only `claude_p` and, where a pinned case is
+judged, the contradiction judge (`_redrive_task_required`) stubbed:
+- a case restored only when it failed on the group's start and its own id
+  passed in a file that loaded; one an earlier group restored is not this
+  group's;
+- a group that may be kept runs its merge checks, closure and discovery and
+  is never stopped at its near tests; a red merge check rolls it back;
+- what a kept group broke is handed on: a pinned case as base-form work
+  again (`reopened` when an earlier attempt had fixed it), a new failure or
+  control as a pending control, a task-required case as one to change to
+  what the item requires;
+- a met execution-shaped item does not veto a break the restores paid for
+  (`_delivery_ratchet` records it in `exec_flagged`, not `regressed`);
+- a kept group records no probe contest and schedules no keep-both swing;
+  rolled back by another rule, its reason names that rule and no break its
+  restores paid for;
+- an untouched file that stops loading, or a Go package that stops
+  building, is never paid for.
+
+Mutation-checked, each undone alone (tests turned red): the whole-file
+rule without `load_errors` (4), the id-shape rule put back (5), no start
+measurement (1), `reopened` ignored (1), the near stage not skipped (1),
+discovery off for a restoring group (1), the ratchet regressing a paid-for
+execution item (1), the kept task-required note (1), paid breaks named in a
+rollback reason (2), and a keep-both swing scheduled for a kept group (1).
