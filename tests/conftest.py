@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -1614,6 +1614,36 @@ def _quiet_host_pressure(request, monkeypatch):
         return 0.0 if path is None else real(path)
 
     monkeypatch.setattr(mod, "_host_cpu_psi", quiet)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_tree_build_backoff(request, monkeypatch):
+    """`_tree_build_with_backoff` waits `tree_build_backoff_sec` (30 s), then
+    60 s, between held-out tree-build attempts — right in production, where
+    it outlasts a host-wide event (DESIGN §8 *A validity tree that could not
+    be built is a measurement failure*). A test whose subject is not that
+    spacing then slept it: tests/test_acceptance_tree_build_failure.py went
+    from 31.7 s to 184 s with it (#541). Here the real function runs with no
+    wait — the same attempts, teardown between them, log lines and returned
+    error. Opt out with `@pytest.mark.real_tree_build_backoff`.
+    """
+    if (request.node.get_closest_marker("real_tree_build_backoff")
+            or "leerie" not in request.fixturenames):
+        yield
+        return
+    mod = request.getfixturevalue("leerie")
+    real = getattr(mod, "_tree_build_with_backoff", None)
+    if real is None:
+        yield
+        return
+
+    async def no_wait(caps: dict, what: str,
+                      build: Callable[[], Awaitable[str]]
+                      ) -> tuple[str, int]:
+        return await real({**caps, "tree_build_backoff_sec": 0}, what, build)
+
+    monkeypatch.setattr(mod, "_tree_build_with_backoff", no_wait)
     yield
 
 
