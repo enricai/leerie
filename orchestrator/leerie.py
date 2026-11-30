@@ -30969,6 +30969,9 @@ _FORBID_STR_LIT = re.compile(
 # to something that runs it as an argv (DESIGN §9 *Every string literal in
 # inline code is a command, unless an argv list runs it with its operands*).
 _FORBID_CALL_OPEN = re.compile(r"[A-Za-z0-9_$]\(")
+# The word process APIs ask for a shell with (`shell=True`, `{shell: true}`),
+# written as code.
+_FORBID_SHELL_WORD = re.compile(r"(?<![A-Za-z0-9_$])shell(?![A-Za-z0-9_$])")
 _FORBID_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The token a pnpm `--filter` value travels as beside a run's environment.
 _FORBID_PNPM_FILTER = "pnpm --filter "
@@ -31308,6 +31311,22 @@ def _forbidden_literal_argv_lists(code: str
     return out
 
 
+def _forbidden_code_names_shell(code: str) -> bool:
+    """Whether interpreter code asks for a shell: the word `shell` written
+    as code (`shell=True`, `{shell: true}`, `dict(shell=True)`), or a string
+    literal that is exactly `shell` (`**{'shell': True}`). A list run through
+    a shell is not exec'd as an argv — `sh -c` runs its first element alone —
+    so then no list exempts a literal from its reading alone. The whole code
+    is read, as the request can travel through a name (`run([...], **kw)`),
+    and the value is not, so `shell=False` keeps the safe side (DESIGN §9
+    *Every string literal in inline code is a command, unless an argv list
+    runs it with its operands*)."""
+    if any(next(g for g in m.groups() if g is not None) == "shell"
+           for m in _FORBID_STR_LIT.finditer(code)):
+        return True
+    return _FORBID_SHELL_WORD.search(_FORBID_STR_LIT.sub(" ", code)) is not None
+
+
 def _forbidden_reading_keys(readings: list[tuple[list[str], frozenset[str]]]
                             ) -> set[tuple[tuple[str, ...], frozenset[str]]]:
     """`readings` as a set, to compare what two readings run."""
@@ -31449,18 +31468,21 @@ def _forbidden_normalize(argv: list[str], depth: int,
                     # Every literal is a command string, but one an argv
                     # list runs with its operands (DESIGN §9 *Every string
                     # literal in inline code is a command, unless an argv
-                    # list runs it with its operands*).
+                    # list runs it with its operands*); none is, in code that
+                    # asks for a shell.
                     kept: set[int] = set()
+                    exempt = not _forbidden_code_names_shell(code)
                     for words, starts, head in _forbidden_literal_argv_lists(
                             code):
                         whole = _forbidden_normalize(words, depth + 1,
                                                      keep_xargs, fenv)
                         out.extend(whole)
-                        kept.update(
-                            starts[j] for j in range(len(words))
-                            if _forbidden_list_runs_it(
-                                words, j, head, whole, depth + 1,
-                                keep_xargs, fenv))
+                        if exempt:
+                            kept.update(
+                                starts[j] for j in range(len(words))
+                                if _forbidden_list_runs_it(
+                                    words, j, head, whole, depth + 1,
+                                    keep_xargs, fenv))
                     for m in _FORBID_STR_LIT.finditer(code):
                         if m.start() in kept:
                             continue

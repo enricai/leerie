@@ -22425,11 +22425,31 @@ Three layers follow, each derived from that one list:
   task's own prescribed scoped check was a runner with no operands, and
   the check was denied 9 times in one run (#536).
 
+  Code that asks for a shell exempts nothing. A list given with
+  `shell=True` is not exec'd as an argv: on POSIX it runs `sh -c` on its
+  first element alone, the rest becoming `$0`, `$1`, so
+  `subprocess.run(['pytest', 'tests/a.py'], shell=True)` runs the whole
+  suite. Where the code names a shell — the word `shell` written as code
+  (`shell=True`, `shell=1`, `{shell: true}`, `dict(shell=True)`), or a
+  string that is exactly `shell` (`**{'shell': True}`) — every literal
+  keeps its reading alone. The whole code is read, not only the call,
+  since the request can travel through a name (`run([...], **kw)`); the
+  value is not read, so `shell=False` is denied as before, the safe side.
+
   What the rule cannot see is what no lexical reading of code can: a list
   passed whole to a call that loops over it (the code's own function,
   `for c in(['pytest', 'ruff'])`) is shaped as the argv
   `subprocess.run(['pytest', 'ruff'])` is, as a string assembled at run
-  time reads as nothing. Everything else not recognised as such a list is
+  time reads as nothing. So is a list whose first element the callee
+  takes as argv0, not as an argument: `os.execvp('pytest',
+  ['tests/a.py'])` runs pytest with no operands, but has the tokens of
+  `spawnSync("pytest", ["tests/a.py"])`, the scoped check #536 allows,
+  and ruby's `system(["pytest", "tests/a.py"])` those of
+  `subprocess.run(['pytest', 'tests/a.py'])`. Only the callee's name or
+  the language tells them apart, and a table of either is no general
+  rule; reading such a literal as a runner with no operands whenever the
+  list does not repeat it would deny the scoped check itself.
+  Everything else not recognised as such a list is
   denied as it was: a tuple argv, a non-literal command, a call's bare
   arguments.
 

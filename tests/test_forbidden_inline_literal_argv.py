@@ -9,7 +9,9 @@ list argv, and the matcher read each string literal alone: the element
 scoped check was denied every round. Every literal is still read alone, as
 before; only a literal an argv list runs with its operands is not. Two
 earlier rules grouped literals by the punctuation between them instead, and
-each let whole-suite runs through (#552): those shapes are pinned here.
+each let whole-suite runs through (#552): those shapes are pinned here. A
+list in code that asks for a shell exempts nothing, since a shell runs its
+first element alone (amendment 4).
 """
 from __future__ import annotations
 
@@ -334,3 +336,63 @@ def test_the_real_hook_denies_each_family(leerie, cmd):
 
 def test_the_real_hook_allows_an_expression_head_scoped_list(leerie):
     assert _hook(leerie, EXPRESSION_HEAD_SCOPED) == ""
+
+
+# Amendment 4: a list given with a shell is not exec'd as an argv. On POSIX
+# `shell=True` runs `sh -c` on the list's first element alone, so these run the
+# whole suite (judge552d/probe5.py, allowed on 5a898df4). The request may travel
+# through a name or a dict, so the whole code is read.
+SHELL_LISTS = [
+    "python3 -c \"import subprocess; "
+    "subprocess.run(['pytest','tests/test_a.py'], shell=True)\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.Popen(['pytest', 'tests/test_a.py'], shell=True).wait()\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.check_call(['pytest','-q','tests/test_a.py'], shell=True)\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.run(['pytest','tests/a.py'],shell=1)\"",
+    "python3 -c \"import subprocess; kw=dict(shell=True); "
+    "subprocess.run(['pytest','tests/a.py'], **kw)\"",
+    "python3 -c \"import subprocess; "
+    "subprocess.run(['pytest','tests/a.py'], **{'shell': True})\"",
+    "node -e 'require(\"child_process\").spawnSync(\"pytest\","
+    "[\"tests/a.py\"],{shell:true})'",
+]
+
+
+@pytest.mark.parametrize("cmd", SHELL_LISTS)
+def test_a_list_given_with_a_shell_runs_its_first_element_alone(leerie, cmd):
+    assert leerie._forbidden_command_hit(cmd, FORBID) == "pytest tests/"
+
+
+def test_a_list_given_with_a_shell_reads_its_runner_alone(leerie):
+    argvs = leerie._forbidden_argvs(SHELL_LISTS[0])
+    assert ["pytest"] in argvs
+    assert ["pytest", "tests/test_a.py"] in argvs
+
+
+@pytest.mark.parametrize("code, expected", [
+    ("run(['pytest'], shell=True)", True),
+    ("spawnSync('pytest', [], {shell: true})", True),
+    ("spawnSync('pytest', [], {\"shell\": true})", True),
+    ("run(['pytest', 'x'], **{'shell': 1})", True),
+    ("run(['pytest', 'tests/shell/a.py'])", False),
+    ("run(['shellcheck', 'x.sh'])", False),
+    ("os.system('echo $SHELL')", False),
+    ("my_shell = 1; run(['pytest', 'x'])", False),
+    ("shellx = 1; run(['pytest', 'x'])", False),
+    ("$shell = 1", False),
+])
+def test_code_names_a_shell_only_by_the_word_shell(leerie, code, expected):
+    assert leerie._forbidden_code_names_shell(code) is expected
+
+
+def test_the_scoped_lists_stay_allowed_beside_the_shell_rule(leerie):
+    for cmd in SCOPED_LIST[:3]:
+        assert leerie._forbidden_command_hit(cmd, FORBID) is None
+
+
+def test_the_real_hook_denies_a_list_given_with_a_shell(leerie):
+    out = json.loads(_hook(leerie, SHELL_LISTS[0]))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "pytest tests/" in out["permissionDecisionReason"]
