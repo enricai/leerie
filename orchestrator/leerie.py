@@ -44589,6 +44589,59 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                 out.append(f"{len(nv)} test(s) failing on the tree that ships "
                            "could not be rerun on the base, so whether the "
                            "run made them fail is unknown")
+            if diff.get("ids_unknown"):
+                # No diff at all: the final side's failing IDs are unknown,
+                # or a diff saved before the base side's were made
+                # candidates (DESIGN §9 *A diff with no base side*).
+                out.append("the failing tests on the tree that ships were "
+                           "not compared with the base (one side's failing "
+                           "test IDs were unknown, so there is no diff)")
+            if diff.get("base_ids_unknown"):
+                # With no base side, B*'s base reruns are the only evidence
+                # a failure is not the run's: one they did not settle is
+                # unmeasured, whatever left it so (DESIGN §9 *A diff with no
+                # base side*).
+                unsettled = sorted(
+                    {str(x) for k in ("resource_affected",
+                                      "budget_short_unsettled")
+                     for x in diff.get(k) or []} - set(nv))
+                if unsettled:
+                    u = set(unsettled)
+                    sized = len(u & {str(x) for x in diff.get("sized_out")
+                                     or []})
+                    # The budget ran out, or fewer pairs ran than required:
+                    # the budget cut every candidate it left short, whatever
+                    # the reruns that did finish said. Resource pressure is
+                    # named only when the pressure gate fired (timed out on
+                    # a pressure it could read); otherwise a mixed verdict is
+                    # reruns that disagreed.
+                    cut = bool(diff.get("budget_exhausted")) or int(
+                        diff.get("pairs_run") or 0) < int(
+                        diff.get("pairs_required") or 0)
+                    gate = diff.get("gate")
+                    gate = gate if isinstance(gate, dict) else {}
+                    pressure = bool(gate.get("timed_out")
+                                    and gate.get("readable"))
+                    res = 0 if cut else len(u & {
+                        str(x) for x in diff.get("resource_affected") or []})
+                    short = len(u) - sized - res
+                    parts = ([f"{sized} never rerun within the budget"]
+                             if sized else []) + (
+                        [f"{res} rerun only under resource pressure"
+                         if pressure else f"{res} whose reruns disagreed"]
+                        if res else []) + (
+                        [f"{short} cut short by the budget"
+                         + (" under resource pressure"
+                            if pressure and cut else "")]
+                        if short > 0 else [])
+                    budget = diff.get("budget_sec")
+                    out.append(
+                        f"{len(u)} test(s) failing on the tree that ships "
+                        "were not settled against the base, whose own "
+                        "failing tests were unknown, so whether the run made "
+                        "them fail is unknown (" + "; ".join(parts)
+                        + (f"; B* budget {int(budget)}s" if budget else "")
+                        + ")")
         elif not (_of_shipping(gap.get("tree_sha"), shipping) and str(
                 gap.get("skip_kind") or "").startswith("forbidden_")):
             why = (gap.get("why") if _of_shipping(gap.get("tree_sha"),
@@ -48409,14 +48462,60 @@ def _conformance_round_needed(pre: dict | None,
 
 
 def _unmeasured_reason_text(ax: dict) -> str:
-    """Typed reason an axis that ran carries no verdict, for display."""
+    """Typed reason an axis carries no verdict, for display: its failed
+    install, its timeout with the budget, the task forbidding it (a
+    `forbidden_*` or `scoped_at_final` skip), no command,
+    the container's limits killing it, or its runner missing. A record from
+    before `unmeasured_reason` was typed is read by the same predicates
+    `_measure_blt` types it with, on what it kept (`summary`)."""
     if ax.get("deps_failed"):
         return "the dependency install failed"
     if _axis_timed_out(ax):
         t = ax.get("timeout_sec")
         return (f"timed out within the {int(t)}s budget" if t
                 else "timed out within the budget")
+    if _axis_forbidden(ax):
+        return "the task forbids it"
+    if not ax.get("ran") and not str(ax.get("command") or "").strip():
+        return "no command is configured"
+    kind = ax.get("unmeasured_reason") or _unmeasured_kind(
+        str(ax.get("summary") or ""))
+    if kind == "resource_killed":
+        return "the container's resource limits killed it"
+    if not ax.get("ran"):
+        return "it could not be started"
     return "runner not available"
+
+
+def _axis_forbidden(ax: dict | None) -> bool:
+    """True when the axis has no verdict because the task forbids its
+    command: a `forbidden_*` skip, or `scoped_at_final` — the test command
+    forbidden before the baseline, when there is no change yet to scope a
+    replacement to (`_scoped_test_replacement`)."""
+    skip = str((ax or {}).get("skip_kind") or "")
+    return skip.startswith("forbidden_") or skip == "scoped_at_final"
+
+
+def _unmeasured_kind(output: str) -> str:
+    """`runner_missing` or `resource_killed`: which of `_axis_unmeasurable`'s
+    two causes left a command with no verdict, from its output (a missing
+    runner first: it is what a killed spawn of an absent program prints
+    too)."""
+    return ("resource_killed"
+            if _is_fork_exhaustion(output) and not _runner_missing(output)
+            else "runner_missing")
+
+
+def _unmeasured_axes_why(axes: dict, names: list[str]) -> str:
+    """Why the axes `names` carry no verdict: their one typed reason when
+    they share it, else each axis with its own (DESIGN §9 *Base-tree health
+    baseline*). "runner not available" reads as "no runner was available"."""
+    texts = {a: _unmeasured_reason_text(axes.get(a) or {}) for a in names}
+    texts = {a: ("no runner was available" if v == "runner not available"
+                 else v) for a, v in texts.items()}
+    if len(set(texts.values())) == 1:
+        return next(iter(texts.values()))
+    return "; ".join(f"{a}: {v}" for a, v in texts.items())
 
 
 def _round_axis_regressions(pre: dict[str, dict],
@@ -49918,7 +50017,8 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             # <base> -- .). Mark it unmeasurable so red-axis logic and the
             # conformer prompt both skip it.
             return {"ran": True, "measured": False, "passed": None,
-                    "command": cmd, "summary": summary}
+                    "command": cmd, "summary": summary,
+                    "unmeasured_reason": _unmeasured_kind(full)}
         res = {
             "ran": True, "measured": True, "passed": rc == 0,
             "command": cmd,
@@ -53164,12 +53264,19 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     of a near stage (`near_stage`, DESIGN §8 *A round's near tests are
     measured first*) gets the confirm only, and is recorded only when it
     rejects the round, marked `near_stage`. None
-    when the axis was not measured. When either side's IDs are unknown
+    when the axis was not measured. When the final side's IDs are unknown
     there is no diff — the axis verdict stands, and the verdict says so
-    (`ids_unknown`) — but discovery still runs: it needs only the coupled
-    files and the base commit (DESIGN §9 *An intermittent failure the run
-    introduced is evidence*), and B*'s base reruns alone decide whether
-    the base failed what it finds. Records `final_failing_ids` and the
+    (`ids_unknown`). When the base's are unknown (and the command is not a
+    scoped replacement, which already has no base side), every final
+    failure is a candidate that B*'s base reruns decide — a diff, so not
+    `ids_unknown` — the verdict says `base_ids_unknown` with the
+    `budget_sec` it had, and
+    a candidate they leave unsettled is unmeasured on the tree that ships
+    (`_unmeasured_on_shipping_tree`; DESIGN §9 *A diff with no base side*).
+    Discovery runs either way: it needs only the coupled files and the
+    base commit (DESIGN §9 *An intermittent failure the run introduced is
+    evidence*), and B*'s base reruns alone decide whether the base failed
+    what it finds. Records `final_failing_ids` and the
     verdict (`test_id_diff`), stamped with `tree_sha` when the caller
     passes it, else with `_view_tree_sha(st, staging)`: the measurement ran
     in staging's committed view, so it is of the run branch's tree and the
@@ -53180,10 +53287,17 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     await _retry_failed_baseline(st, caps, log_path=log_path)
     base_ids = st.data.get("baseline_failing_ids")
     tests = (post or {}).get("tests") or {}
-    if tests.get("scoped_replacement"):
+    # The base's IDs unknown (no report on it, a timeout, a failed install,
+    # a skipped baseline) is not a reason to take no diff: every final
+    # failure is a candidate and B*'s base reruns decide it, exactly as for
+    # a scoped command the base never ran (DESIGN §9 *Which failures are
+    # new*, *A diff with no base side*).
+    base_unknown = base_ids is None and not tests.get("scoped_replacement")
+    if tests.get("scoped_replacement") or base_unknown:
         # The base never ran this scoped command (DESIGN §9 *A command the
-        # task forbids*): every final failure is a candidate, and B*'s base
-        # reruns keep one the base already had from being called new.
+        # task forbids*), or its IDs are unknown: every final failure is a
+        # candidate, and B*'s base reruns keep one the base already had
+        # from being called new.
         base_ids = []
     if tests.get("deps_failed"):
         # Every test may fail for want of its dependencies: no final side
@@ -53196,7 +53310,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         return None
     final_ids = tests.get("failing_ids")
     near = bool(tests.get("near_stage"))
-    ids_unknown = base_ids is None or final_ids is None
+    ids_unknown = final_ids is None
     if near and ids_unknown:
         return {"new": [], "near_stage": True}
     if final_ids is not None and not near:
@@ -53214,6 +53328,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     same = (tree_sha and prior.get("tree_sha") == tree_sha
             and not prior.get("base_install_failed")
             and bool(prior.get("ids_unknown")) == ids_unknown
+            and bool(prior.get("base_ids_unknown")) == base_unknown
             and bool(prior.get("near_stage")) == near
             and prior.get("final_candidates",
                           prior.get("candidates")) == cand)
@@ -53276,6 +53391,8 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         verdict.update(final_candidates=cand, tree_sha=tree_sha,
                        discovery=disc, intermittent_regression=[],
                        **({"ids_unknown": True} if ids_unknown else {}),
+                       **({"base_ids_unknown": True}
+                          if base_unknown else {}),
                        **({"discovery_deferred": True}
                           if disc.get("deferred") else {}))
         st.data["test_id_diff"] = verdict
@@ -53298,6 +53415,11 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         sized_out=verdict.get("sized_out_files") or [])
     verdict["final_candidates"] = cand
     verdict["tree_sha"] = tree_sha
+    if base_unknown:
+        # Named in the shipping tree's unmeasured reason; a diff with a base
+        # side is recorded as before.
+        verdict["budget_sec"] = float(caps.get(
+            "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
     # Each new failure's file: the base-form check runs a file the run left
     # unchanged that holds one (DESIGN §8 *A file the run left as the base
     # had it is its own base form*).
@@ -53306,6 +53428,9 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     verdict["discovery"] = disc
     if ids_unknown:
         verdict["ids_unknown"] = True
+    verdict.pop("base_ids_unknown", None)
+    if base_unknown:
+        verdict["base_ids_unknown"] = True
     verdict.pop("discovery_deferred", None)
     if disc.get("deferred"):
         verdict["discovery_deferred"] = True
@@ -53772,8 +53897,13 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     unmeasured = [a for a in ("build", "lint", "tests")
                   if (axes.get(a) or {}).get("ran") and not _measured(a)
                   and not _axis_timed_out(axes.get(a))]
+    # Not the conformer's to run: an axis that timed out, and one the task
+    # forbids, each named with its typed reason as the phase-4 line names it
+    # (the timeout with its seconds). An axis with no command is left out:
+    # it has no failure to attribute and nothing to run.
     timed_out = [a for a in ("build", "lint", "tests")
-                 if _axis_timed_out(axes.get(a))]
+                 if _axis_timed_out(axes.get(a))
+                 or (not _measured(a) and _axis_forbidden(axes.get(a)))]
 
     lines = ["", "BASELINE:"]
     # Only claim GREEN when an axis was *actually* measured and passed —
@@ -53816,7 +53946,8 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     if timed_out:
         lines.append(
             "  The following axis/axes were UNMEASURED on the base tree "
-            "(timed out within the budget): " + ", ".join(timed_out)
+            f"({_unmeasured_axes_why(axes, timed_out)}): "
+            + ", ".join(timed_out)
             + ". There is no verdict for them; they are not yours to run, "
             "measure or attribute.")
     return "\n".join(lines)
@@ -53832,41 +53963,34 @@ def _format_baseline_green_message(baseline: dict) -> str:
     axes = baseline.get("axes") or {}
     measured = [a for a in ("build", "lint", "tests")
                 if _axis_measured(axes.get(a))]
+    # Every recorded axis with no verdict, by its own typed reason: one the
+    # task forbids did not run, and one with no command has nothing to run,
+    # but each is still a base axis that gave none (DESIGN §9 *Base-tree
+    # health baseline*).
     unmeasured = [a for a in ("build", "lint", "tests")
-                  if (axes.get(a) or {}).get("ran")
+                  if isinstance(axes.get(a), dict)
                   and not _axis_measured(axes.get(a))]
     if not measured:
-        why = ("the dependency install failed"
-               if _any_deps_failed(axes) else
-               "every one timed out within its budget"
-               if unmeasured and all(_axis_timed_out(axes.get(a))
-                                     for a in unmeasured) else
-               "no runner was available for any of them")
+        why = _unmeasured_axes_why(axes, ["build", "lint", "tests"])
         return ("phase 4: base tree health could not be measured on any "
                 f"axis (build/lint/tests) — {why}. Failures on these "
                 "axes will not be attributed to this run.")
     msg = (f"phase 4: base tree is GREEN ({'/'.join(measured)}) — new "
            f"{'/'.join(measured)} failures will be attributed to this run.")
     if unmeasured:
-        why = ("the dependency install failed"
-               if _any_deps_failed({a: axes.get(a) for a in unmeasured})
-               else "timed out within its budget"
-               if all(_axis_timed_out(axes.get(a)) for a in unmeasured)
-               else "no runner was available")
-        msg += (f" ({'/'.join(unmeasured)} could not be measured — {why}; "
-                "failures on these axes will not be attributed to this "
-                "run.)")
+        msg += (f" ({'/'.join(unmeasured)} could not be measured — "
+                f"{_unmeasured_axes_why(axes, unmeasured)}; failures on "
+                "these axes will not be attributed to this run.)")
     return msg
 
 
 def _unmeasured_why(axes: dict, unmeasured: list[str]) -> str:
     """Why the base axes `unmeasured` carry no verdict, for the conformer:
-    the install that failed in the tree (`deps_failed`), else the runner."""
-    if _any_deps_failed({a: axes.get(a) for a in unmeasured}):
+    each by its own typed reason (`_unmeasured_axes_why`)."""
+    if unmeasured and all((axes.get(a) or {}).get("deps_failed")
+                          for a in unmeasured):
         return "the dependency install failed in the base tree"
-    if unmeasured and all(_axis_timed_out(axes.get(a)) for a in unmeasured):
-        return "the command timed out within its budget"
-    return "the runner was not available"
+    return _unmeasured_axes_why(axes, unmeasured)
 
 
 async def _capture_conformance_baseline(
