@@ -22958,7 +22958,8 @@ shipping tree, that item is already a veto of `done` in its own right (§8
 *Delivery detection*: "N required item(s) still unmet", over the very same
 `_delivery_latest_verdict` set the scope below reads), and the set-aside adds
 nothing to it. Any other — a finding of the review of the tree that ships on
-an item that verdict calls met, the defect-contract finding, or any finding
+an item that verdict calls met, the defect-contract finding (shown only
+while the latest contract verdict still calls it unmet, below), or any finding
 when no item verdict of the shipping tree exists — is an unfixed solution
 defect of its own (`set_aside_unsettled`). Executable defects are thus
 re-measured on the shipped tree and the intent ones re-derived from it.
@@ -22978,6 +22979,27 @@ it drops never take a place from the shipped review's own — which the bound
 would otherwise drop unseen. This scope is a set comparison on item indices
 against a verdict the final detection already recorded — no new measurement,
 no new judgment.
+
+The defect-contract finding is scoped the same way, by the latest verdict on
+the contract. The pass is shown the pre-pass verdict, the finding of an
+earlier tree. The re-decision shows that same finding only while the latest
+contract verdict still calls it unmet. That verdict is the recheck's when the
+recheck reached one, and otherwise the pre-pass verdict, by the same
+after-supersedes-before rule the next run's residual reads. A contract the
+recheck met is not re-raised, and neither is one it found in conflict or
+could not verify: only `unmet` keeps it shown, as only an item still listed
+unmet keeps its findings, and the next run's residual carries those two
+verdicts. Were it shown, the conformer would correctly
+set it aside, no settled verdict would answer that set-aside, and the
+outcome would be `unconverged` on a contract the latest reading calls met:
+bench F2's stale veto, moved from the items to the contract. One the
+recheck still calls unmet stays shown with the pass's own text, so a
+verdict the pass settled for it is still reused, and a set-aside nothing
+settles is not a `done`. No judge reads the contract after the recheck, so
+the recheck's verdict is the latest there is. A later step that moves the
+tree is not read for the contract again, as before this rule (a residual
+gap). This is a comparison of two recorded verdicts, again with no new
+measurement.
 
 The round runs on the run branch's head, in a throwaway checkout. Every
 actionable defect it reports is of the tree that ships, whatever its `fixed`

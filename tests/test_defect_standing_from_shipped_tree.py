@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from tests.test_delivery_redrive import World, _git
 from tests.test_run_final_conformance import _clean_result
@@ -102,11 +105,15 @@ def _restamp(w) -> None:
 
 
 def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
-         shipped_review: list[dict] | None = None, move: bool = False):
+         shipped_review: list[dict] | None = None, move: bool = False,
+         contract: tuple[dict, dict] | None = None):
     """The first review flags LATE and EMPTY on the buggy tree; a later step
     writes `lines`; the pass reports both; the re-drive says "already
-    fixed" and commits nothing. Returns (world, workers, models, efforts)
-    with the finalize tail still to run."""
+    fixed" and commits nothing. `contract` is the defect contract's
+    (pre-pass, recheck) verdicts, written where a run writes them: the
+    pre-pass one before the pass, the recheck's after it, stamped with the
+    tree it read. Returns (world, workers, models, efforts) with the
+    finalize tail still to run."""
     w = World(leerie, tmp_path, n_sets=0)
     w.st.data["task"] = "make b handle late and empty results"
     w.st.data["answers"] = {"source_of_truth": "codebase"}
@@ -122,8 +129,20 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
         w.dir, w.st, w.caps, models, efforts))["n_verified"] == 2
     _commit(w, "src/b.ts", "\n".join(lines) + "\n", "later step")
     _restamp(w)
+    if contract:
+        w.st.data["delivery_gate"]["contract_before"] = dict(contract[0])
+        w.st.save()
+    # The real caller always passes a list (`unmet_delivery`).
     asyncio.run(leerie._run_final_conformance(w.dir, w.st, w.caps, models,
-                                              efforts))
+                                              efforts,
+                                              unmet_required_items=[]))
+    if contract:
+        w.st.data["delivery_gate"].update(
+            contract_after=dict(contract[1]),
+            judged_after={"sha": _git(w.staging, "rev-parse", "HEAD"),
+                          "tree": _git(w.staging, "rev-parse", "HEAD^{tree}"),
+                          "unmet": [], "details": []})
+        w.st.save()
     head = leerie._shipping_commit(w.st)
     asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, models,
                                              efforts))
@@ -305,3 +324,88 @@ def test_a_settled_verdict_answers_only_the_same_finding_and_reason(leerie):
     # "The task requires it" does not answer a claim that it is incorrect.
     assert leerie._settled_set_aside_question(
         st, renumbered, {"reason_kind": "incorrect"}) is None
+
+
+# The defect contract (DESIGN §9 *The final conformance's verdict is of the
+# tree that ships*): the re-decision shows the pass's contract finding only
+# while the latest contract verdict, the recheck's, still calls it unmet.
+CONTRACT_UNMET = {"verdict": "unmet",
+                  "evidence": "b drops late results at its site"}
+CONTRACT_MET = {"verdict": "met", "evidence": "late results are kept"}
+CONTRACT_STILL = {"verdict": "unmet", "evidence": "late results still drop"}
+
+
+def _contract_aside(reason: str) -> Callable[[Path, str], dict]:
+    def r(cwd: Path, prompt: str) -> dict:
+        return _clean_result(set_aside=[
+            {"finding_id": "unmet-contract", "reason_kind": reason,
+             "quote": FIXED_BOTH[0]}])
+    return r
+
+
+def _pass_prompts(wk: Workers) -> list[str]:
+    return [c["prompt"] for c in wk.calls if c["schema_key"] == "conformer"
+            and c["sid"] != "final-conformer-shipped"]
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_a_contract_the_recheck_met_is_not_raised_again(
+        leerie, tmp_path, monkeypatch, move):
+    """Mode 2 (judge 535b): unmet before the pass, met by the recheck. The
+    re-decision does not show it, so the conformer's correct `incorrect`
+    set-aside of it is no `set_aside_unsettled` veto: the run is `done`."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH,
+                       move=move, shipped_review=[],
+                       contract=(CONTRACT_UNMET, CONTRACT_MET))
+    assert _pass_prompts(wk)
+    assert all("unmet-contract" in p for p in _pass_prompts(wk))
+    wk.rejudge = _contract_aside("incorrect")
+    out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
+    assert out == "done" and w.st.data["outcome_reasons"] == []
+    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+    [call] = [c for c in new if c["sid"] == "final-conformer-shipped"]
+    assert "unmet-contract" not in call["prompt"]
+    assert CONTRACT_UNMET["evidence"] not in call["prompt"]
+
+
+def test_a_contract_still_unmet_is_shown_and_an_unsettled_set_aside_is_not_done(
+        leerie, tmp_path, monkeypatch):
+    """Mode 1: the recheck still calls it unmet. It stays shown with the
+    pass's own text, and a set-aside nothing settles is a defect."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH,
+                       move=True, shipped_review=[],
+                       contract=(CONTRACT_UNMET, CONTRACT_STILL))
+    wk.rejudge = _contract_aside("incorrect")
+    out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
+    [call] = [c for c in new if c["sid"] == "final-conformer-shipped"]
+    assert "(finding_id unmet-contract)" in call["prompt"]
+    assert CONTRACT_UNMET["evidence"] in call["prompt"]
+    [row] = w.st.data["conformance"]["_shipped"]["residual_defects"]
+    assert row["kind"] == "set_aside_unsettled"
+    assert row["where"] == "the defect contract"
+    [why] = reasons
+    assert out == "unconverged"
+    assert ("[set_aside_unsettled] the defect contract: [unmet-contract] "
+            + CONTRACT_UNMET["evidence"]) in why
+
+
+def test_a_settled_verdict_on_a_still_unmet_contract_is_reused(
+        leerie, tmp_path, monkeypatch):
+    """The pass's own verdict for that set-aside answers it here: the
+    contract keeps the pass's text, so the content matches. The same
+    set-aside with nothing settled is `unconverged` (above)."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH,
+                       move=True, shipped_review=[],
+                       contract=(CONTRACT_UNMET, CONTRACT_STILL))
+    finding = leerie._set_aside_findings(
+        w.st, [], CONTRACT_UNMET)["unmet-contract"]
+    w.st.data.setdefault("intent_questions", {})[
+        "intent-finding-unmet-contract"] = {
+        "qid": "intent-finding-unmet-contract", "source": "set_aside",
+        "context": {"finding": finding, "reason_kind": "larger_change"},
+        "verdict": {"status": "settled", "trusted": True, "answer": "no"}}
+    w.st.save()
+    wk.rejudge = _contract_aside("larger_change")
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+    assert out == "done" and w.st.data["outcome_reasons"] == []

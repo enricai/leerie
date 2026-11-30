@@ -44623,6 +44623,21 @@ def _delivery_latest_verdict(delivery: object
     return None
 
 
+def _latest_contract_verdict(gate: object) -> dict:
+    """The latest verdict on the defect contract `delivery_gate` holds: the
+    recheck's (`contract_after`, its only writer) when it reached one, else
+    the pre-pass's (`contract_before`), else {}. No judge reads the contract
+    after the recheck, so a pre-pass verdict never outranks it (DESIGN §9
+    *The final conformance's verdict is of the tree that ships*)."""
+    if not isinstance(gate, dict):
+        return {}
+    after = gate.get("contract_after")
+    if isinstance(after, dict) and after.get("verdict"):
+        return after
+    before = gate.get("contract_before")
+    return before if isinstance(before, dict) else {}
+
+
 def _required_items_read_on_shipping_tree(st: "State") -> bool:
     """Whether final delivery detection read the required items on the tree
     that ships: its verdict is the latest, of that tree, its judge did not
@@ -56460,7 +56475,6 @@ def _prior_delivery_residual(st: "State") -> dict | None:
         unmet_after = ((gate.get("unmet_final") if "unmet_final" in gate
                         else gate.get("unmet_after")) or [])
         contract_after = gate.get("contract_after") or {}
-        contract_before = gate.get("contract_before") or {}
         residual: dict = {}
         acc_residual = _acceptance_residual_unbroken(
             acc_residual, (data.get("acceptance") or {}).get("sets") or [])
@@ -56526,8 +56540,7 @@ def _prior_delivery_residual(st: "State") -> dict | None:
         if contract_after.get("verdict") == "unmet":
             residual["contract_unmet"] = {
                 "evidence": (contract_after.get("evidence") or "")[:400]}
-        c = (contract_after if contract_after.get("verdict")
-             else contract_before)
+        c = _latest_contract_verdict(gate)
         if c.get("verdict") == "conflict":
             residual["contract_conflict"] = {
                 "conflicting_contracts": [
@@ -68313,8 +68326,9 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     `_delivery_latest_verdict`, which `_decide_outcome` already vetoes `done`
     on: `N required item(s) still unmet`) it adds nothing to that veto;
     otherwise — a finding of the review of the tree that ships on a met
-    item, the defect-contract finding, or any finding with no item verdict
-    of that tree — it is an unfixed solution defect
+    item, the defect-contract finding (shown only while the latest contract
+    verdict calls it unmet), or any finding with no item verdict of that
+    tree — it is an unfixed solution defect
     (`_unsettled_set_aside_defect`). DESIGN §9."""
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
@@ -78663,11 +78677,12 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     (`_format_standing_defects_note`) — the first review's findings scoped
     to the items still unmet on the shipped tree (`_delivery_latest_verdict`,
     final detection's `unmet_final`), so a finding the re-drive closed is not
-    re-raised, the shipped review's own findings and the standing defects
-    never scoped — the same model, effort and
-    tools, the shipped tree's measured axes, and the pass's set-aside
-    adjudication (`_adjudicate_set_asides(reuse_only=True)`) re-run on the
-    result — on the run branch's head, in a ref-less clone of its own
+    re-raised, and the defect-contract finding shown only while
+    `_latest_contract_verdict` still calls it unmet; the shipped review's
+    own findings and the standing defects never scoped — the same model,
+    effort and tools, the shipped tree's measured axes, and the pass's
+    set-aside adjudication (`_adjudicate_set_asides(reuse_only=True)`) re-run
+    on the result — on the run branch's head, in a ref-less clone of its own
     (`_ref_less_clone`) removed afterwards, so nothing it commits ships.
     Every actionable defect it reports, `fixed` or not, is of the tree that
     ships. A standing defect it does not report again stays unless
@@ -78778,9 +78793,19 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         if still_unmet is not None:
             unmet = [u for u in unmet
                      if u.get("item_index") in still_unmet]
+        # The defect-contract finding is scoped the same way, by the latest
+        # contract verdict (`_latest_contract_verdict`: the recheck's when it
+        # reached one). It is the pass's own finding, with the pass's own
+        # text, so a settled verdict for it is still reused. It is shown only
+        # while that latest verdict still calls the contract unmet. A
+        # contract the recheck met, if shown, would be correctly set aside,
+        # nothing settled would answer that set-aside, and it would become a
+        # stale `set_aside_unsettled` veto (DESIGN §9).
         contract_before = gate.get("contract_before") or {}
         contract_unmet = (contract_before
                           if contract_before.get("verdict") == "unmet"
+                          and _latest_contract_verdict(gate).get("verdict")
+                          == "unmet"
                           else None)
         # The scope is applied before the display cap, so first-review
         # findings it drops never take a slot from the shipped review's.

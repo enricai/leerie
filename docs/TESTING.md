@@ -2441,7 +2441,16 @@ shipped tree's review makes is judged (`prs-0`) and counted, and the pass's
 rounds never saw it; one re-judge call, no re-entry into the final
 conformance or the re-drive, none on resume; a settled verdict answers only
 the same finding (by content, across renumbering) set aside for the same
-reason.
+reason. The defect-contract finding is scoped by the latest contract verdict
+(judge 535b), checked on three paths:
+- A contract unmet before the pass and met by the recheck is shown to the
+  pass's rounds but not to the re-decision. A correct `incorrect` set-aside
+  of it is then no `set_aside_unsettled` veto, and the outcome is `done`, on
+  both an unmoved and a moved tree.
+- One the recheck still calls unmet stays shown with the pass's own text,
+  and the same set-aside, with nothing settled for it, is `unconverged`.
+- The pass's settled `no` for that set-aside is reused there, and the
+  outcome is `done`.
 
 `tests/test_shipped_review_findings_are_never_scoped_out.py` pins the same
 section's scope rule on the same real path and `World`: the met-item scope
