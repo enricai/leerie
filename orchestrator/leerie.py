@@ -32351,6 +32351,33 @@ class ForbiddenByTask(Exception):
         self.hit = hit
 
 
+def _argv_string_max() -> int:
+    """The kernel's bound on one argv string: `MAX_ARG_STRLEN`, 32 pages on
+    Linux, never more than the whole argument area (`SC_ARG_MAX`)."""
+    try:
+        page = int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        page = 4096
+    try:
+        whole = int(os.sysconf("SC_ARG_MAX"))
+    except (AttributeError, OSError, ValueError):
+        whole = 32 * page
+    return min(32 * page, whole if whole > 0 else 32 * page)
+
+
+_ARGV_STRING_MAX = _argv_string_max()
+
+# Runs a shell command passed in pieces as ONE shell (DESIGN §8 *A scoped
+# command's operands are never bounded by the kernel's argument limit, and a
+# command is never split into several runs*): the pieces joined, the
+# positional parameters cleared and the loader's own variables unset before
+# the text runs, so it sees what `bash -c <command>` would.
+_LONG_COMMAND_LOADER = (
+    "__leerie_cmd=; for __leerie_p; do __leerie_cmd+=$__leerie_p; done; "
+    "unset __leerie_p; set --; "
+    'eval "unset __leerie_cmd; $__leerie_cmd"')
+
+
 def _blt_shell_argv(cmd: str | list, forbidden: list[str | dict], *,
                     source: str | None = None) -> list[str]:
     """The argv for every orchestrator-side launch of a repository command
@@ -32361,14 +32388,31 @@ def _blt_shell_argv(cmd: str | list, forbidden: list[str | dict], *,
     raises `ForbiddenByTask` when `cmd` — or `source`, the command it was
     rendered from, whose shape report flags can disguise — runs what the
     task forbids. One helper, so a new runner cannot skip the check
-    (`tests/test_blt_forbidden_gate.py`)."""
+    (`tests/test_blt_forbidden_gate.py`).
+
+    A shell string longer than one argv string may be (`_ARGV_STRING_MAX`,
+    the kernel's `MAX_ARG_STRLEN`) is passed in pieces to
+    `_LONG_COMMAND_LOADER`, which runs it whole in one shell: the bound is
+    on each string, never on the command, and a runner is never split over
+    its files (DESIGN §8 *A scoped command's operands are never bounded by
+    the kernel's argument limit, and a command is never split into several
+    runs*). Past the whole argument area the launch fails `E2BIG`, a typed
+    launch failure."""
     argv = [str(a) for a in cmd] if isinstance(cmd, (list, tuple)) else None
     text = shlex.join(argv) if argv is not None else cmd
     for c in (text, source):
         hit = _forbidden_command_hit(c, forbidden) if c else None
         if hit:
             raise ForbiddenByTask(hit)
-    return argv if argv is not None else ["bash", "-c", cmd]
+    if argv is not None:
+        return argv
+    if len(os.fsencode(cmd)) + 1 <= _ARGV_STRING_MAX:
+        return ["bash", "-c", cmd]
+    # Characters, not bytes: a slice of `n` characters is at most `4 * n`
+    # bytes in UTF-8, so every piece fits whatever the text.
+    n = (_ARGV_STRING_MAX - 1) // 4
+    return ["bash", "-c", _LONG_COMMAND_LOADER, "bash",
+            *(cmd[i:i + n] for i in range(0, len(cmd), n))]
 
 
 def _process_constraints(result: dict, prescribed: dict | None,
@@ -48516,7 +48560,7 @@ def _summarize_residuals(conf_res: dict) -> list[str]:
         out.append(f"rule-residual: {rule!r} not fixed — {why}")
     for axis in ("build", "lint", "tests"):
         a = conf_res.get(axis) or {}
-        if a.get("ran") and not _axis_measured(a):
+        if _axis_attempted(a) and not _axis_measured(a):
             out.append(f"{axis}: not measured ({_unmeasured_reason_text(a)})")
             continue
         if a.get("ran") and not a.get("passed"):
@@ -48883,13 +48927,14 @@ def _format_blt_results_section(measured: dict[str, dict],
                          "proxy for this diff) — not measured here, and not "
                          "yours to run")
             continue
-        if not a.get("ran"):
+        if not _axis_attempted(a):
             lines.append(f"- {axis}: not applicable to this repo")
             continue
         if not _axis_measured(a):
             why = ("the dependency install failed in this worktree"
                    if a.get("deps_failed")
-                   else _unmeasured_reason_text(a) if _axis_timed_out(a)
+                   else _unmeasured_reason_text(a)
+                   if _axis_timed_out(a) or _axis_launch_failed(a)
                    else "its runner is not on PATH")
             if _axis_timed_out(a):
                 lines.append(f"- {axis}: UNMEASURED — `{a.get('command', '')}` "
@@ -48944,6 +48989,24 @@ def _axis_measured(ax: dict | None) -> bool:
                 and not ax.get("deps_failed"))
 
 
+def _axis_launch_failed(ax: dict | None) -> bool:
+    """True when leerie's own launch of the axis's command raised, so it
+    never ran (`unmeasured_reason == "launch_failed"`, DESIGN §9 *A command
+    that could not be started is no verdict*)."""
+    return bool(isinstance(ax, dict) and not ax.get("ran")
+                and ax.get("unmeasured_reason") == "launch_failed")
+
+
+def _axis_attempted(ax: dict | None) -> bool:
+    """True when leerie tried to run the axis's configured command: it ran,
+    or its launch failed. False only for an axis with nothing leerie meant
+    to run here (no command, a command the task forbids): the one reading of
+    "applicable" every reader that keeps an unmeasured axis neither red nor
+    green shares."""
+    return (bool(isinstance(ax, dict) and ax.get("ran"))
+            or _axis_launch_failed(ax))
+
+
 def _axis_timed_out(ax: dict | None) -> bool:
     """True when the axis ran but its command hit the measurement budget:
     no verdict, typed `unmeasured_reason == "timed_out"`. Distinct from a
@@ -48978,7 +49041,8 @@ def _unmeasured_reason_text(ax: dict) -> str:
     """Typed reason an axis carries no verdict, for display: its failed
     install, its timeout with the budget, the task forbidding it (a
     `forbidden_*` or `scoped_at_final` skip), no command,
-    the container's limits killing it, or its runner missing. A record from
+    the container's limits killing it, leerie's launch of it failing (with
+    why), or its runner missing. A record from
     before `unmeasured_reason` was typed is read by the same predicates
     `_measure_blt` types it with, on what it kept (`summary`)."""
     if ax.get("deps_failed"):
@@ -48995,6 +49059,10 @@ def _unmeasured_reason_text(ax: dict) -> str:
         str(ax.get("summary") or ""))
     if kind == "resource_killed":
         return "the container's resource limits killed it"
+    if _axis_launch_failed(ax):
+        why = str(ax.get("summary") or "").strip()[:160]
+        return ("the command could not be started"
+                + (f" ({why})" if why else ""))
     if not ax.get("ran"):
         return "it could not be started"
     return "runner not available"
@@ -49042,7 +49110,10 @@ def _round_axis_regressions(pre: dict[str, dict],
 
     Three refusals, each load-bearing:
     - an unmeasured side on either end yields nothing — no evidence is not
-      evidence of green;
+      evidence of green — but for an axis measured before and whose command
+      could not even be started after (`_axis_launch_failed`), which is
+      reported as such (DESIGN §9 *A command that could not be started is
+      no verdict*);
     - differing command strings are never compared, which is what stops a
       scoped `pre` being weighed against a canonical `post`;
     - red → red yields nothing. That is inherited debt, and re-driving the
@@ -49051,6 +49122,19 @@ def _round_axis_regressions(pre: dict[str, dict],
     for axis in ("build", "lint", "tests"):
         a = (pre or {}).get(axis) or {}
         b = (post or {}).get(axis) or {}
+        if _axis_measured(a) and _axis_launch_failed(b):
+            # Measured before, and after the round its command could not
+            # even start: no evidence is not evidence of green, so it is
+            # reported, whatever either command was (DESIGN §9 *A command
+            # that could not be started is no verdict*).
+            summary = (b.get("summary") or "").strip()[:300]
+            cmd = str(b.get("command") or "")
+            if len(cmd) > _RESIDUAL_COMMAND_CHARS:
+                cmd = cmd[:_RESIDUAL_COMMAND_CHARS] + "…"
+            out.append(f"{axis}: measured before your changes this round and "
+                       f"could not be started after them — `{cmd}`"
+                       + (f": {summary}" if summary else ""))
+            continue
         if not _axis_measured(a) or not _axis_measured(b):
             continue
         # A carried measurement ran part of the command it answers for.
@@ -49147,7 +49231,7 @@ def _conformance_clean(conf_res: dict, baseline: dict | None = None) -> bool:
         # measured, 1 of 46 final axes that ran — so this blocks almost never.
         if _axis_timed_out(a):
             continue
-        if a.get("ran") and not _axis_measured(a):
+        if _axis_attempted(a) and not _axis_measured(a):
             return False
         if a.get("ran") and not a.get("passed") and axis not in red:
             return False
@@ -51045,8 +51129,12 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             rec["peak"] = peak
         return rec
     except Exception as ex:
+        # Leerie's own launch failed (`E2BIG`, a working directory that is
+        # gone, a shim that cannot exec): nothing ran, so no verdict — typed,
+        # so no reader takes it for an axis with no command (DESIGN §9 *A
+        # command that could not be started is no verdict*).
         return {"ran": False, "measured": False, "passed": None,
-                "command": cmd,
+                "command": cmd, "unmeasured_reason": "launch_failed",
                 "summary": f"{type(ex).__name__}: {ex}"}
 
 
@@ -54905,7 +54993,7 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     green = [a for a in ("build", "lint", "tests")
              if _measured(a) and (axes.get(a) or {}).get("passed")]
     unmeasured = [a for a in ("build", "lint", "tests")
-                  if (axes.get(a) or {}).get("ran") and not _measured(a)
+                  if _axis_attempted(axes.get(a)) and not _measured(a)
                   and not _axis_timed_out(axes.get(a))]
     # Not the conformer's to run: an axis that timed out, and one the task
     # forbids, each named with its typed reason as the phase-4 line names it
@@ -77337,10 +77425,15 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
                    "measured, so its failing tests say nothing "
                    "about the change")
         elif got is None:
-            summ = str(((post or {}).get("tests") or {})
-                       .get("summary") or "").strip()
+            rec = (post or {}).get("tests") or {}
+            summ = str(rec.get("summary") or "").strip()
+            # A typed reason is said as itself, never as the bare tail
+            # (DESIGN §9 *A command that could not be started is no
+            # verdict*).
             why = ("the test command did not produce a measurement"
-                   + (f" ({summ[:200]})" if summ else ""))
+                   + (f": {_unmeasured_reason_text(rec)}"
+                      if _axis_launch_failed(rec) else
+                      f" ({summ[:200]})" if summ else ""))
     # Why the tree that ships has no diff, for the outcome (DESIGN §6 *The
     # run outcome is decided once*, "`done` rests on measurements that
     # ran"); cleared once it has one.

@@ -9416,3 +9416,30 @@ zeros overruled the text: a measured red, `False`, `killed` False) and with
 the refusal ignored in `_run_contained`; both converses pass on both. The
 text-only `_resource_killed` above fails the same 12 of the 40-test file.
 On origin/main a27c7419 the file gives 30 failed, 6 passed, 4 errors.
+
+## A scoped command's operands are never bounded, and a command is never split
+
+`tests/test_runner_operands_never_bounded.py` (#519, #558) runs on the real
+path (real git, real pytest, `_measure_axes` → `_measure_blt` →
+`_run_streaming`, confined) with only `claude_p` stubbed. `_blt_shell_argv`
+keeps `["bash", "-c", cmd]` for a command that fits one argv string; past it,
+real bash runs the loader form whole — `$0`, no positional parameters,
+quoting, multibyte text, a here-document and the exit status as `bash -c`
+gives them, none of the loader's names left — and the forbidden check still
+reads the whole text. A 3,000-file selection (45, 60 and 90 characters a
+path) is one launch, one report, its failing IDs and cases equal to a
+control over the root directory. The far-leak tests (1,600 files of 90
+characters, past 131,072 bytes) put state in the first file and read it in
+the last: pollution is red and dependency green in one direct invocation, and
+both `_measure_axes` and `_capture_failing_test_ids` give that same verdict
+and those failing IDs. Against origin/main the four far-leak cases fail with
+no verdict (`E2BIG`); against the batching attempt (`ac4dc732`) they fail
+with the opposite verdicts. A launch that raises (lifted bound, a missing
+working directory, a shim that cannot exec, a command past the whole
+`ARG_MAX`) is `launch_failed`, never clean, against a green or a red
+baseline; a capture past `ARG_MAX` is None and logs the `E2BIG`. The vitest
+case (`LEERIE_TEST_VITEST_DIR`) runs the runner's own binary, 300 files of
+450 characters, since `npx` fails past the same bound inside npm (#559).
+With the long form disabled, 9 of the 10 far-leak, large-selection,
+long-command and 2,700-file tests fail; the one that passes is the forbidden
+check, which runs before any launch.

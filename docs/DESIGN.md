@@ -21125,6 +21125,47 @@ matched on the rootful runtime. When no scoped runner applies — `npm test`,
 is not an integration test — the skip is typed (`no_scoped_runner`, with
 the command) and logged as a warning, never silent.
 
+**A scoped command's operands are never bounded by the kernel's argument
+limit, and a command is never split into several runs.** A scoped run names
+its files on the command line, and the coupled tests can be the whole suite:
+a test whose imports reach no production file is coupled to every change (§9
+*A command the task forbids*). What Linux bounds is not the operands but each
+single argv string: at most `MAX_ARG_STRLEN` (32 pages, 131,072 bytes), while
+the whole argument area may hold `ARG_MAX` (2 MiB here). Every repository
+command leerie runs is one such string, `bash -c <command>`, so the bound
+fell on the rendered command. Measured (#519): 3,000 coupled files of 60
+characters render 183,020 bytes, `execve` fails with `E2BIG`, and every
+forbidden-suite run on that repository ends `unconverged` however good its
+fix is. The rule is at the one place every launch passes
+(`_blt_shell_argv`): a command whose encoding fits one argv string is still
+`bash -c <command>`, exactly as before; a longer one is passed in
+consecutive pieces, each under the bound, to a fixed loader that joins them,
+clears its own arguments and evaluates the whole text in that one shell
+(`_LONG_COMMAND_LOADER`). The runner is started once, over every file, as
+it would be from a terminal; the task-forbidden check reads the whole text
+first, as it always has. It reads only bytes, never the runner, so it holds
+for every runner, every language and every shell command leerie launches —
+the axis measurement, B\*'s reruns and discovery
+(`_capture_failing_test_ids`), and any other string the gate is given. A
+command leerie launches as an exec argv (a CI check, a coverage run, a
+`verify` argv) already carries each operand as a string of its own. A
+command past the whole argument area still cannot start: the kernel's
+`E2BIG` is a launch failure, no verdict, typed (§9 *A command that could not
+be started is no verdict*). A wrapper that joins its own arguments into one
+string again before it starts the runner (npm's `exec`, behind `npx`, runs
+`sh -c` over them) meets the same per-string bound past leerie's launch;
+that is the wrapper's run failing before any test, not a bound leerie
+places (#559).
+
+Splitting the files over several runs of the runner would fit any limit, and
+it is never done, because it changes the verdict: tests in one process share
+its state. Measured (#558, real pytest under confinement, 1,000 files):
+where the first file sets state and the last fails when it is present, one
+run is red and the split runs read green; where the last file needs the
+first's state, one run is green and the split runs read red — on the base
+side, a real regression called pre-existing. A selection is measured as the
+one run the command names, or not at all.
+
 **Hidden from the fixers.** The sets live under the run's state root,
 and no fixer's grant (I5, §6 *A worker writes only where it is granted*)
 names that directory or any run-directory file that records them — the
@@ -23960,6 +24001,23 @@ consequences hold for every axis, in every tree and for every project:
   from the last measurement of each axis, not from the round's briefing;
 - a baseline axis that timed out is unmeasured, so it forgives nothing on
   the final tree, as with *A failed install is no measurement* below.
+
+**A command that could not be started is no verdict, and never reads as an
+axis the repository does not define.** When leerie's own launch of a
+configured command raises — `E2BIG`, a working directory that is gone, a
+confinement shim that cannot exec — nothing ran. The record is `ran: False`
+like an axis with no command, so it must say why: `unmeasured_reason:
+launch_failed`, with the exception in `summary`. Every reader that keeps an
+unmeasured axis neither red nor green treats it as an axis leerie tried to
+run (`_axis_attempted`), never as one with nothing to run: it is never
+clean (`_conformance_clean`), a round that leaves an axis measured before it
+unstartable after it reports that axis (`_round_axis_regressions`, since no
+evidence is not evidence of green), `BLT_RESULTS:` and the residuals say
+"could not be started", and the tree that ships names the reason when its
+tests have no diff. Measured (#519): before this rule the untyped record of
+an `E2BIG` made `_conformance_clean` return `True` against a green baseline
+and `_round_axis_regressions` return `[]`, so every conformer loop stopped
+"clean" over a test axis that never ran.
 
 **A failed install is no measurement.** Every side of the diff is a tree
 leerie installed into itself, and a suite run without its dependencies
