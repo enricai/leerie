@@ -703,6 +703,48 @@ def test_a_kill_after_a_delivery_group_is_decided_keeps_its_charge(
     w.st.release_lock()
 
 
+def test_a_delivery_group_undone_in_process_hands_back_its_round_and_keys(
+        leerie, tmp_path, monkeypatch):
+    """A delivery group carries two charges in `in_flight`: its owners'
+    round (`charge`, this issue) and its evidence keys (`handed`, #544).
+    The real undo, `_resolve_in_flight_redrive`, hands back both, each once.
+    No load runs between the draw and the undo — the in-process cut-off —
+    so only the undo's own calls can hand them back: dropping either one
+    from it turns this red."""
+    w, _log, _killed = _delivery(leerie, tmp_path, monkeypatch)
+    pre = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
+                         capture_output=True, text=True).stdout.strip()
+    rec = {"evidence_handed": ["1:other"]}
+    handed = leerie._redrive_charge_handed(rec, [
+        {"kind": "unmet_item", "item_index": 0, "evidence_keys": ["judge"]}])
+    assert handed == [{"key": "0:judge", "n": 1}]
+    rec["in_flight"] = {"pre_sha": pre, "round": 2, "group": 0,
+                        "handed": handed}
+    w.st.data["delivery_redrive"] = rec
+    w.st.data["redrive_rounds"] = {"s1": 1}   # an earlier round, decided
+    rec["in_flight"]["charge"] = leerie._charge_round(
+        w.st, [["redrive_rounds", "s1"]])
+    w.write("export const a = 1; // half done\n", "half")
+    assert w.st.data["redrive_rounds"] == {"s1": 2}
+
+    assert asyncio.run(leerie._resolve_in_flight_redrive(w.st, w.staging))
+
+    assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
+                          capture_output=True, text=True
+                          ).stdout.strip() == pre
+    for got in (w.st.data, _disk(w.st)):
+        assert got["redrive_rounds"] == {"s1": 1}
+        assert "round_charges" not in got
+        assert list(got["round_refunds"]) == [
+            leerie._round_draw_id(["redrive_rounds", "s1"], 2)]
+        dr = got["delivery_redrive"]
+        assert "in_flight" not in dr
+        assert dr["evidence_handed"] == ["1:other"]
+        assert dr["handed_draws"] == {"0:judge": 0}
+        assert dr["handed_refunds"] == ["0:judge@1"]
+    w.st.release_lock()
+
+
 # --- the integration repair round ---------------------------------------------
 
 def _integration(leerie, tmp_path):
