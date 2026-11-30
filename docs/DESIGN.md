@@ -22387,7 +22387,7 @@ Three layers follow, each derived from that one list:
   reads its string literals. A literal standing alone is a command string
   (`execSync("pytest tests/a.py")`, `os.system('…')`). But literals that
   follow one another with only list punctuation between them — whitespace,
-  `,` and an opening bracket — are the argument list every language's
+  `,` and an opening `[` or `(` — are the argument list every language's
   process-spawning call takes (`spawnSync("pytest", ["tests/a.py"])`,
   `subprocess.run(['pytest', 'tests/a.py'])`, `system("pytest", "a")`),
   and an element of that list is a word, not a command. Read alone, the
@@ -22402,7 +22402,12 @@ Three layers follow, each derived from that one list:
   test roots, and `spawnSync("pytest", [], {…})`, where the `]` ends the
   run. The list read whole also matches a forbidden command of several
   words that no element alone could: `spawnSync("pnpm", ["run", "test"])`
-  ran past a forbidden `pnpm run test` before. What the rule cannot see is what no reading of inline code can: a
+  ran past a forbidden `pnpm run test` before. A `{` is not list
+  punctuation: it opens an object, a dict or a hash, an options argument,
+  and an object's key or value is not a list element. Read as one, the key
+  joined the command before it — `execSync("pytest", {"stdio": "inherit"})`
+  read as `pytest stdio`, a scoped run — and a real whole-suite run was
+  allowed (#552). What the rule cannot see is what no reading of inline code can: a
   list of bare program names the code later runs one by one reads as one
   argv, as a string assembled at run time reads as nothing.
 

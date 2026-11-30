@@ -35,6 +35,20 @@ SCOPED_LIST = [
     "[sys.executable,'-m','pytest','tests/test_a.py'])\"",
 ]
 
+# B6: a whole-suite run with an options object of quoted keys. With `{` as
+# list punctuation, `"stdio"` joined `"pytest"` into `pytest stdio`, a scoped
+# run, and each was allowed.
+OPTIONS_OBJECT = [
+    "node -e 'require(\"child_process\").execSync(\"pytest\", "
+    "{\"stdio\": \"inherit\"})'",
+    "node -e 'require(\"child_process\").spawnSync(\"pytest\", "
+    "{\"shell\": true, \"stdio\": \"inherit\"})'",
+    "node -e \"require('child_process').execSync('pytest', "
+    "{'stdio': 'inherit'})\"",
+    "node -e 'require(\"child_process\").spawnSync(\"pytest\", "
+    "{\"cwd\": \".\"})'",
+]
+
 # B2: whole-suite runs launched from inline code.
 BARE = [
     "node -e 'require(\"child_process\").spawnSync(\"pytest\")'",
@@ -53,6 +67,9 @@ BARE = [
     "[os.system(c) for c in ['pytest tests/', 'ruff .']]\"",
     "perl -e 'system qw(pytest)'",
     "node -e 'require(\"child_process\").execSync(\"pytest\")'",
+    # An options object is not a list: its quoted key never joins the
+    # command before it (amendment 1, B6).
+    *OPTIONS_OBJECT,
 ]
 
 # B5: the issue's table rows that were already right.
@@ -85,6 +102,18 @@ def test_literal_runs_group_a_list_and_split_at_anything_else(leerie):
         '{stdio:"inherit"}); c.execSync("ls -l")')
     assert runs == [["python3", "-m", "pytest", "tests/a.py"],
                     ["inherit"], ["ls -l"]]
+
+
+def test_an_options_object_ends_the_run(leerie):
+    # An object's key or value is not a list element: `{` ends the run, so
+    # the command literal stays a run of its own. Literals inside the braces
+    # still group among themselves, which only adds readings.
+    runs = leerie._forbidden_literal_runs(
+        'c.execSync("pytest", {"stdio": "inherit", "cwd": "."})')
+    assert runs == [["pytest"], ["stdio"], ["inherit", "cwd"], ["."]]
+    runs = leerie._forbidden_literal_runs(
+        'c.spawnSync("pytest", ["tests/a.py"], {"stdio": "inherit"})')
+    assert runs[0] == ["pytest", "tests/a.py"]
 
 
 def test_the_list_is_read_as_its_argv(leerie):
@@ -126,5 +155,11 @@ def test_the_real_hook_allows_the_issue_command_and_denies_a_bare_one(
         leerie):
     assert _hook(leerie, ISSUE_CMD) == ""
     out = json.loads(_hook(leerie, BARE[0]))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "pytest tests/" in out["permissionDecisionReason"]
+
+
+def test_the_real_hook_denies_a_bare_run_with_an_options_object(leerie):
+    out = json.loads(_hook(leerie, OPTIONS_OBJECT[0]))["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
     assert "pytest tests/" in out["permissionDecisionReason"]

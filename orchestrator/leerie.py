@@ -30966,10 +30966,12 @@ _FORBID_INTERP_EVAL: dict[str, frozenset[str]] = {
 _FORBID_STR_LIT = re.compile(
     r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
 # What may stand between two string literals of one argument list: blanks,
-# commas and an opening bracket. A closing bracket, an operator or a name
-# ends the list (DESIGN §9 *A list of string literals in inline code is one
-# argv*).
-_FORBID_LIST_SEP = re.compile(r"[\s,\[({]*")
+# commas and an opening `[` or `(`. A closing bracket, an operator or a name
+# ends the list, and so does `{`: it opens an options object, whose key is
+# not a list element — joined, `execSync("pytest", {"stdio": …})` read as
+# `pytest stdio`, a scoped run (DESIGN §9 *A list of string literals in
+# inline code is one argv*).
+_FORBID_LIST_SEP = re.compile(r"[\s,\[(]*")
 _FORBID_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The token a pnpm `--filter` value travels as beside a run's environment.
 _FORBID_PNPM_FILTER = "pnpm --filter "
