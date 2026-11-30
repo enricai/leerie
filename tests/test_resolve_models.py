@@ -35,7 +35,8 @@ WORKERS = ("classifier", "planner", "reconciler", "plan_overlap_judge",
            "pr_reviewer",
            "contract_extractor", "falsifier", "verifiability_classifier",
            "delivery_ratchet", "forbidden_command_extractor",
-           "observability_judge", "contradiction_judge", "intent_resolver",
+           "observability_judge", "contradiction_judge",
+           "task_contradiction_judge", "intent_resolver",
            "plan_item_checker", "tool_discovery",
            "blt_discovery")
 
@@ -97,6 +98,10 @@ DEFAULTS = {
     # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4): the
     # second documented opus exception (DESIGN §12; lane B3).
     "contradiction_judge": "opus",
+    # The task-contradiction judge (DESIGN §8 *Every broken pinned case is
+    # judged against the task before anything restores it*): opus, as its
+    # one wrong answer is the contradiction judge's (DESIGN §12).
+    "task_contradiction_judge": "opus",
     # The intent-conflict workers (DESIGN §11 *Intent conflicts are settled
     # with evidence, else asked*): opus, as benched (B2, B1).
     "intent_resolver": "opus",
