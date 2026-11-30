@@ -70452,6 +70452,54 @@ def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str]
 
 
 
+def _redrive_charge_handed(rec: dict, live: Iterable[dict]) -> list[dict]:
+    """Charge a group's evidence keys handed as it is driven (DESIGN §8 rule
+    8): every `"<item_index>:<key>"` of its `unmet_item` notes not already in
+    `evidence_handed` joins it, and its draw ordinal in `handed_draws` rises
+    by one. What a worker was handed, by evidence key: an item whose later
+    evidence no group was handed reached no worker with it, whatever earlier
+    rounds drove. Returns the charge, `[{key, n}]`, which the caller saves in
+    `in_flight` with the keys, so no state on disk holds one without the
+    other."""
+    handed = set(rec.get("evidence_handed") or ())
+    keys = sorted({f"{n['item_index']}:{k}" for n in live
+                   if n.get("kind") == "unmet_item"
+                   for k in n.get("evidence_keys") or ()} - handed)
+    if not keys:
+        return []
+    draws = rec.setdefault("handed_draws", {})
+    charge = []
+    for hk in keys:
+        draws[hk] = int(draws.get(hk) or 0) + 1
+        charge.append({"key": hk, "n": draws[hk]})
+    rec["evidence_handed"] = sorted(handed | set(keys))
+    return charge
+
+
+def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None) -> None:
+    """Hand back the key charge of a group cut off before its verdict, once
+    per draw: a `"<key>@<n>"` already in `handed_refunds` (its draw was
+    interrupted before) stays spent. Without this bound a run killed on every
+    attempt is granted the same swing on every resume (#544)."""
+    if not charge:
+        return
+    refunds = rec.setdefault("handed_refunds", [])
+    handed = set(rec.get("evidence_handed") or ())
+    draws = rec.setdefault("handed_draws", {})
+    for c in charge:
+        did = f"{c['key']}@{int(c['n'])}"
+        if did in refunds:
+            log(f"  delivery re-drive: evidence {c['key']} was cut off before "
+                "a verdict again — it stays handed")
+            continue
+        handed.discard(c["key"])
+        draws[c["key"]] = int(c["n"]) - 1
+        refunds.append(did)
+        log(f"  delivery re-drive: evidence {c['key']} was cut off before a "
+            "verdict — handed back once")
+    rec["evidence_handed"] = sorted(handed)
+
+
 def _redrive_escalation_open(notes: Iterable[dict]) -> bool:
     """Whether any of `notes` is a scheduled escalation — a base-form file's
     opus attempt or an item's keep-both swing (`escalation: True`). The open
@@ -76466,6 +76514,7 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
             reason="interrupted before it reached a verdict",
             where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
+    _redrive_refund_handed(rec, flight.get("handed"))
     rec.pop("in_flight", None)
     st.data["delivery_redrive"] = rec
     st.save()
@@ -77072,8 +77121,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # only by the wall clock (DESIGN §8 rule 8). Without it the
                     # item is deferred to a whole new run when one more round
                     # could have attempted it. The swing draws past the cap
-                    # like any other round; the driven key then joins
-                    # `evidence_handed` and never re-grants a swing.
+                    # like any other round; the driven key joins
+                    # `evidence_handed` as the group is driven and never
+                    # re-grants a swing (a kill hands it back once per draw).
                     members = list(g["members"])
                     ge["extra_swing"] = True
                 if not members:
@@ -77096,7 +77146,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     ge["skipped"] = "head_unreadable"
                     break
                 ge["pre_sha"] = pre_sha
-                rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi}
+                # The group's evidence keys are charged handed now, in the
+                # save that records it in flight, never at its verdict: a
+                # group cut off before its verdict hands them back once per
+                # draw on resume (DESIGN §8 rule 8; #544).
+                rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi,
+                                    "handed": _redrive_charge_handed(rec, live)}
                 drove_this_pass = True   # a drive is committed; it charges time
                 if not escalation_group:
                     for m in members:
@@ -77180,14 +77235,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         note, effort=effort, label=label,
                         bin_dir=sc["bin"] if sc else None,
                         db=bool(shown or probe_sets))
-                    # What a worker was handed, by evidence key: an item whose
-                    # later evidence no group was handed reached no worker
-                    # with it, whatever earlier rounds drove.
-                    rec["evidence_handed"] = sorted(
-                        set(rec["evidence_handed"])
-                        | {f"{n['item_index']}:{k}" for n in live
-                           if n["kind"] == "unmet_item"
-                           for k in n.get("evidence_keys") or ()})
                     objs = _redrive_probe_objections(
                         ge["implementer"].pop("probe_objections", None),
                         probe_sets)
