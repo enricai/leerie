@@ -12244,6 +12244,7 @@ async def _run_streaming(
     cpu_share: bool = False,
     sandbox: HeldOutSandbox | None = None,
     report_into: bytearray | None = None,
+    kill_lines: list[str] | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -12305,6 +12306,15 @@ async def _run_streaming(
     leerie parses is one no other process wrote, and it is never put on
     disk, where the path it named lies in a directory confined code writes
     (DESIGN §6 *Leerie never writes through a path confined code shaped*).
+
+    `kill_lines`: gets the first line of the WHOLE output that carries the
+    container's kill signature (`_is_fork_exhaustion`), at most one. The
+    tail is the last `tail_lines`, and a killed command keeps printing (a
+    build's epilogue, the rest of a suite), so a reader deciding "the
+    container's limits killed it" from the tail alone records the kill as
+    a verdict (DESIGN §9 *A kill is no verdict wherever the output reports
+    it*). The signature is one line of fixed system text, so matching it per
+    line is matching the whole output, with nothing more kept.
     """
     # A command's output never lands in a worker's transcript, where a line
     # the code under measurement prints in the shape of a tool call would be
@@ -12419,6 +12429,9 @@ async def _run_streaming(
                 async for raw in proc.stdout:
                     line = raw.decode(errors="replace").rstrip("\r\n")
                     tail.append(line)
+                    if (kill_lines is not None and not kill_lines
+                            and _is_fork_exhaustion(line)):
+                        kill_lines.append(line)
                     if log_fh is not None:
                         try:
                             log_fh.write(line + "\n")
@@ -49670,7 +49683,8 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                          label: str, verbosity: str = "quiet",
                          env: dict[str, str] | None = None,
                          measure: bool = False,
-                         sandbox: HeldOutSandbox | None = None) -> dict:
+                         sandbox: HeldOutSandbox | None = None,
+                         kill_lines: list[str] | None = None) -> dict:
     """Run `argv` (exec'd directly — never through a shell unless `argv`
     itself is one) in its own broker cgroup, spawn-held (DESIGN §6
     *Enrollment holds the spawn*). Limits of 0 leave the cgroup uncapped
@@ -49680,7 +49694,8 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     `peak` is `{memory_bytes, pids}` when `measure` and the broker could
     read one, else None. Runs uncontained when containment is off — the
     run-level gate already decided that was acceptable. Always confined
-    (`grants`, `_run_streaming`), in `sandbox` when given."""
+    (`grants`, `_run_streaming`), in `sandbox` when given; `kill_lines` is
+    `_run_streaming`'s."""
     cg = await asyncio.to_thread(
         _cgroup_create, _cgroup_worker_sid(run_id, name),
         int(memory_max_bytes or 0), int(pids_max or 0))
@@ -49707,7 +49722,7 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                 argv, grants=grants, cwd=cwd, env=env, timeout=timeout,
                 log_path=log_path, label=label, verbosity=verbosity,
                 cgroup_sid=cg, cpu_share=bool(memory_max_bytes),
-                sandbox=sandbox)
+                sandbox=sandbox, kill_lines=kill_lines)
             out["rc"], out["tail"] = rc, tail
         except subprocess.TimeoutExpired as e:
             out["timed_out"] = True
@@ -49981,6 +49996,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         return {"ran": False, "measured": False, "passed": None,
                 "summary": "", "command": ""}
     peak = None
+    kill_lines: list[str] = []
     try:
         argv = _blt_shell_argv(cmd, forbidden)
         env: dict[str, str] | None = None
@@ -49996,7 +50012,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                 run_id=run_id, memory_max_bytes=0, pids_max=0,
                 timeout=timeout, log_path=log_path,
                 label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-                measure=True, env=env)
+                measure=True, env=env, kill_lines=kill_lines)
             peak = ran["peak"]
             if ran["timed_out"]:
                 raise subprocess.TimeoutExpired(cmd, timeout)
@@ -50005,14 +50021,16 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             rc, tail = await _run_streaming(
                 argv, grants=grants, cwd=str(tree), timeout=timeout,
                 log_path=log_path, label=f"{label_prefix}-{axis}: {cmd}",
-                verbosity=verbosity, env=env)
-        full = (tail or "").strip()
-        summary = full[-400:]
-        # Classification reads the FULL output; only the display summary is
-        # truncated. A resource kill can be reported well before the last 400
-        # characters — a build that dies spawning a thread still prints its
-        # own epilogue afterwards — so classifying on `summary` would miss it
-        # exactly when the output is long.
+                verbosity=verbosity, env=env, kill_lines=kill_lines)
+        shown = (tail or "").strip()
+        summary = shown[-400:]
+        # Classification reads the kill line from the WHOLE output beside the
+        # tail; only the display summary is the tail's. A resource kill can be
+        # reported well before the end — a build that dies spawning a thread
+        # still prints its own epilogue afterwards — so classifying on the
+        # tail alone recorded the kill as a measured RED (#533; DESIGN §9 *A
+        # kill is no verdict wherever the output reports it*).
+        full = "\n".join([*kill_lines, shown])
         if rc != 0 and _axis_unmeasurable(full):
             # The command didn't produce a verdict. Two causes, and leerie
             # authored the environment for both: its runner isn't on PATH
@@ -60418,6 +60436,7 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
     marker = _measure_dir(st, tree) / "reports" / (
         f"{label}-probe-{hashlib.sha256(test_rel.encode()).hexdigest()[:12]}")
     got = bytearray()
+    kill_lines: list[str] = []
     try:
         src.write_text(_PARSE_PROBE_SOURCE.format(
             targets=[str(Path(tree) / t) for t in targets],
@@ -60434,7 +60453,7 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
                 sandbox=HeldOutSandbox(view=str(tree),
                                        place=(*place, (str(src), probe)),
                                        report=str(marker)),
-                report_into=got)
+                report_into=got, kill_lines=kill_lines)
     except Exception as e:
         return None, f"the parse check could not run ({type(e).__name__})"
     state = bytes(got).decode(errors="replace")
@@ -60449,7 +60468,9 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
                        "parse under the project's interpreter")
     if rc in (126, 127):
         return None, f"the test command could not be run (exit {rc})"
-    if rc != 0 and _is_fork_exhaustion(out or ""):
+    # The kill anywhere in the output, not only in its tail (DESIGN §9 *A
+    # kill is no verdict wherever the output reports it*).
+    if rc != 0 and _is_fork_exhaustion("\n".join([*kill_lines, out or ""])):
         return None, "the test command was killed by the container's limits"
     runner = _acceptance_runner(cmd, _RUNNER_NOTHING_COLLECTED_EXIT, [probe])
     if rc == 0 or (runner and rc == _RUNNER_NOTHING_COLLECTED_EXIT[runner]):
@@ -60729,6 +60750,7 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     report = _measure_dir(st, tree) / "reports" / (
         f"{label}-{hashlib.sha256(rel.encode()).hexdigest()[:12]}")
     got_report = bytearray()
+    kill_lines: list[str] = []
     if validating or cases_out is not None:
         spec = _acceptance_report_spec(cmd, report, [rel])
         if spec is not None:
@@ -60760,7 +60782,8 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                 timeout=float(caps.get("worker_timeout_sec",
                                        DEFAULT_CAPS["worker_timeout_sec"])),
                 log_path=log_path, label=f"{label}-tests: {run_cmd}",
-                verbosity="quiet", sandbox=sandbox, report_into=got_report)
+                verbosity="quiet", sandbox=sandbox, report_into=got_report,
+                kill_lines=kill_lines)
         except subprocess.TimeoutExpired:
             # A timeout is a resource signature: the run is failing but
             # names no case evidence (DESIGN §8 *Delivery re-drive* rule 4).
@@ -60770,7 +60793,10 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
             return False
         except Exception:
             return None
-    if rc in (126, 127) or (rc != 0 and _is_fork_exhaustion(tail or "")):
+    # The kill anywhere in the output, not only in its tail (DESIGN §9 *A
+    # kill is no verdict wherever the output reports it*).
+    if rc in (126, 127) or (rc != 0 and _is_fork_exhaustion(
+            "\n".join([*kill_lines, tail or ""]))):
         return None
     if not validating:
         if cases_out is not None:
