@@ -25598,8 +25598,18 @@ the same round counts it as spent.**
   whatever ordinal its loop gives the redo. A second interruption finds
   that count handed back once already and leaves it spent. Each count is
   handed back at most once, so a crash the round causes every time costs at
-  most two sessions per count and the loop still reaches its cap. A count a
-  later draw moved past is spent too.
+  most two sessions per count and the loop still reaches its cap.
+- **Open draws are handed back newest first, as a stack.** A round can draw
+  again inside itself from the counter it drew from: a blocked or coverage
+  round's settle takes a completeness re-drive, so one crash leaves two open
+  draws on one counter, the outer count and the nested one above it. Every
+  refund — the load's, and a loop's own undo of a round — takes the open
+  draws in the reverse of the order they were drawn, so the nested draw goes
+  back first and the outer one then finds the counter at its own count: the
+  interrupted round returns to the count it started from, at any depth of
+  nesting. A count a later draw moved past stays spent only when that later
+  draw stays spent too — it reached its verdict, or was handed back once
+  already.
 - **A round that reached its verdict is never handed back.** Its record
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the

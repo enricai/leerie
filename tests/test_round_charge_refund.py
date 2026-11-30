@@ -27,6 +27,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -149,6 +150,39 @@ def test_a_counter_a_later_draw_moved_is_spent(leerie, tmp_path):
     st.save()
     st = _reload(leerie, st)
     assert st.data["redrive_rounds"] == {"a": 2}
+    st.release_lock()
+
+
+def test_open_draws_on_one_counter_are_handed_back_newest_first(
+        leerie, tmp_path):
+    """Two draws on one counter both cut off: the nested one (above) goes
+    back first, so the outer one finds the counter at its own count."""
+    st = _state(leerie, tmp_path, {})
+    outer = leerie._charge_round(st, [["redrive_rounds", "a"]])
+    inner = leerie._charge_round(st, [["redrive_rounds", "a"]])
+    assert _disk(st)["redrive_rounds"] == {"a": 2}
+    assert list(_disk(st)["round_charges"]) == [outer, inner]
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 0}
+    assert sorted(st.data["round_refunds"]) == sorted([outer, inner])
+    # In-process, given in draw order, the same: newest first.
+    o2 = leerie._charge_round(st, [["redrive_rounds", "b"]])
+    i2 = leerie._charge_round(st, [["redrive_rounds", "b"]])
+    assert leerie._refund_round_charges(st, [o2, i2]) == [i2, o2]
+    assert st.data["redrive_rounds"]["b"] == 0
+    st.release_lock()
+
+
+def test_a_later_draw_that_reached_its_verdict_keeps_an_earlier_spent(
+        leerie, tmp_path):
+    st = _state(leerie, tmp_path, {})
+    leerie._charge_round(st, [["redrive_rounds", "a"]])
+    later = leerie._charge_round(st, [["redrive_rounds", "a"]])
+    leerie._close_round_charge(st, later)
+    st.save()
+    st = _reload(leerie, st)
+    assert st.data["redrive_rounds"] == {"a": 2}
+    assert not st.data.get("round_refunds")
     st.release_lock()
 
 
@@ -423,6 +457,139 @@ def test_a_completeness_round_whose_attempt_was_decided_keeps_its_charge(
     assert not st2.data.get("redrive_in_flight")
     assert not st2.data.get("round_refunds")
     st2.release_lock()
+
+
+# --- a completeness re-drive nested inside a wave-end round ------------------
+#
+# The real wave-end loop (`_redrive_blocked_subtasks`) drives the real
+# `_settle_subtask`, whose completeness gate fires inside the round and
+# draws again from the same counter. The process dies in that nested draw's
+# session: two open draws on one counter.
+
+def _blocked_wave_end(leerie, env, st):
+    """What `phase_execute` does for a wave with `sid` blocked: undo a round
+    a crash interrupted, then the wave-end blocked re-drive."""
+    sid = env["sid"]
+
+    async def go():
+        await leerie._undo_interrupted_redrives(st, env["run_dir"], [sid])
+        results = {sid: {"subtask_id": sid, "status": "blocked",
+                         "blocker": "x", "blocker_kind": "other"}}
+
+        async def settle(s, note):
+            return await leerie._settle_subtask(
+                s, env["run_dir"], env["caps"], st, env["models"],
+                env["efforts"], redrive_note=note)
+        await leerie._redrive_blocked_subtasks(results, settle, st,
+                                               env["caps"], env["run_dir"])
+        return results
+    return asyncio.run(go())
+
+
+def _blocked_env(leerie, env, monkeypatch, tmp_path):
+    ctl, log, reviews = _completeness(leerie, env, monkeypatch, tmp_path)
+    st, wt = env["st"], env["worktree"]
+    st.data["subtask_status"] = {env["sid"]: "blocked"}
+    st.save()
+    return ctl, log, st, wt, _head(wt)
+
+
+def _resumed(leerie, st):
+    st.release_lock()
+    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+                       repo_root=st.repo_root)
+    assert st2.load()
+    return st2
+
+
+class _CutOff(Exception):
+    pass
+
+
+def _raise_cut_off() -> None:
+    raise _CutOff("cut off in-process")
+
+
+def test_a_blocked_round_killed_in_its_nested_completeness_redrive(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    ctl, log, st, wt, pre = _blocked_env(leerie, env, monkeypatch, tmp_path)
+    sid = env["sid"]
+    assert _forked(lambda: _blocked_wave_end(leerie, env, st)) == "killed"
+    left = _disk(st)
+    assert left["redrive_rounds"][sid] == 2      # the round's and the nested
+    assert left["redrive_in_flight"][sid]["charges"] == [
+        leerie._redrive_draw_id(sid, 1), leerie._redrive_draw_id(sid, 2)]
+    assert left["redrive_in_flight"][sid]["pre_sha"] == pre
+    assert _lines(log) == ["2"]
+    st2 = _resumed(leerie, st)
+    # Every draw of the interrupted round is handed back: the counter reads
+    # its pre-round value.
+    assert st2.data["redrive_rounds"][sid] == 0
+    assert sorted(st2.data["round_refunds"]) == [
+        leerie._redrive_draw_id(sid, n) for n in (1, 2)]
+    # The round is undone and re-runs from the rolled-back tree.
+    asyncio.run(leerie._undo_interrupted_redrives(st2, env["run_dir"], [sid]))
+    assert _head(wt) == pre
+    assert st2.data["subtask_status"][sid] == "blocked"
+    assert st2.data["redrive_rounds"][sid] == 0
+    ctl["kill"] = False
+    res = _blocked_wave_end(leerie, env, st2)
+    assert res[sid]["status"] == "complete"
+    # The redo is the same round: it drew the same counts again.
+    assert _lines(log) == ["2", "2"]
+    halves = subprocess.run(
+        ["git", "log", "--format=%s", f"{pre}..HEAD"], cwd=wt,
+        capture_output=True, text=True, check=True).stdout.split()
+    assert halves.count("half.txt") == 1
+    assert st2.data["redrive_rounds"][sid] == 2
+    assert not st2.data.get("round_charges")
+    assert not st2.data.get("redrive_in_flight")
+    st2.release_lock()
+
+
+def test_a_blocked_round_with_a_nested_redrive_killed_every_time_ends(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    ctl, log, st, wt, pre = _blocked_env(leerie, env, monkeypatch, tmp_path)
+    sid = env["sid"]
+    cap = int(env["caps"]["subtask_redrive_rounds"])
+    outcomes = []
+    for _ in range(4 * cap):
+        outcomes.append(_forked(lambda: _blocked_wave_end(leerie, env, st)))
+        st = _resumed(leerie, st)
+        if outcomes[-1] != "killed":
+            break
+    # The round (two counts: its own and the nested one) runs twice — the
+    # kill, then its one handed-back redo — then the cap ends the loop.
+    assert outcomes == ["killed", "killed", 0]
+    assert outcomes.count("killed") <= 2 * cap
+    assert _lines(log) == ["2", "2"]
+    assert st.data["redrive_rounds"][sid] == cap
+    assert sorted(st.data["round_refunds"]) == [
+        leerie._redrive_draw_id(sid, n) for n in (1, 2)]
+    assert st.data["subtask_status"][sid] == "blocked"
+    assert _head(wt) == pre
+    st.release_lock()
+
+
+def test_a_blocked_round_cut_off_in_process_is_handed_back_by_its_undo(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    """No reload: the round's own undo finds both draws still open and hands
+    them back newest first."""
+    ctl, log, st, wt, pre = _blocked_env(leerie, env, monkeypatch, tmp_path)
+    sid = env["sid"]
+    monkeypatch.setattr(sys.modules[__name__], "_die", _raise_cut_off)
+    with pytest.raises(_CutOff):
+        _blocked_wave_end(leerie, env, st)
+    assert set(st.data["round_charges"]) == {
+        leerie._redrive_draw_id(sid, n) for n in (1, 2)}
+    assert st.data["redrive_rounds"][sid] == 2
+    asyncio.run(leerie._undo_interrupted_redrives(st, env["run_dir"], [sid]))
+    assert st.data["redrive_rounds"][sid] == 0
+    assert _head(wt) == pre
+    assert st.data["subtask_status"][sid] == "blocked"
+    assert not st.data.get("round_charges")
+    assert _disk(st)["redrive_rounds"][sid] == 0
+    st.release_lock()
 
 
 # --- the delivery re-drive ----------------------------------------------------

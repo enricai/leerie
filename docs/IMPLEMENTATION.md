@@ -10305,15 +10305,28 @@ counter is named by its path in `st.data`: dict keys, and for a list a
   saves.
 - `_round_draw_refunded(st, path, n) -> bool` — the draw was handed back
   once.
+- `_refund_round_charges(st, ids) -> list[str]` — the refund of several
+  records at once, newest first: `ids` that are open are taken in the
+  reverse of their order in `round_charges` (the draw order: `_charge_round`
+  only appends, and the save keeps key order), each through
+  `_refund_round_charge`, so a draw nested inside a round on the same
+  counter goes back before the round's own and the counter returns to the
+  round's start (DESIGN §13, *Open draws are handed back newest first*).
+  Ids not open are skipped; the caller saves.
 - `_refund_open_round_charges(st)` — `State.load()` calls it after reading
-  `state.json`: every record still open is handed back (in memory; the
-  next save writes it). The loops' own undo paths (`_resolve_in_flight_redrive`,
-  `_undo_interrupted_redrives`, the integration gate's `in_round` entry,
-  `_acceptance_audit_and_rewrite`'s cut-off `rewrite`) call
-  `_refund_round_charge` too, for a round cut off in-process.
+  `state.json`: every record still open is handed back through
+  `_refund_round_charges` (in memory; the next save writes it). The loops'
+  own undo paths call the refund too, for a round cut off in-process:
+  `_undo_interrupted_redrives` passes the marker's `charges` (the round's
+  draw and any nested completeness draw) to `_refund_round_charges`;
+  `_resolve_in_flight_redrive`, the integration gate's `in_round` entry and
+  `_acceptance_audit_and_rewrite`'s cut-off `rewrite`, one record each,
+  call `_refund_round_charge`.
 
 `tests/test_round_charge_refund.py` drives each loop to a real SIGKILL
-mid-round and resumes from disk, replays the rule, and derives every round
+mid-round and resumes from disk — a blocked round killed inside its nested
+completeness re-drive too (once, every time, and cut off in-process) —
+replays the rule, and derives every round
 counter from the cap checks (a persisted per-owner count compared against a
 `caps` value) to fail on any `+ 1` of one outside a function that records
 the draw in `round_charges`.

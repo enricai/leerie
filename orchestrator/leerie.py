@@ -79274,7 +79274,9 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
                 "spent")
             continue
         if got is None or int(got[0].get(got[1]) or 0) != int(c["n"]):
-            continue    # a later draw moved the counter: this one is spent
+            # A later draw moved the counter and stays spent (refunds run
+            # newest first, `_refund_round_charges`): this one is spent.
+            continue
         got[0][got[1]] = int(c["n"]) - 1
         refunds[did] = now()
         back.append(did)
@@ -79285,13 +79287,32 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
     return back
 
 
+def _refund_round_charges(st: "State", idents: list[str]) -> list[str]:
+    """Hand back the open records among `idents`, newest first: the reverse
+    of their draw order, which is their order in `round_charges`
+    (`_charge_round` only appends; the save keeps key order). A round can
+    draw again inside itself from its own counter — a wave-end round's
+    settle takes a completeness re-drive — so a crash leaves the nested
+    draw above the round's: taken first, it lets the round's own draw find
+    the counter at its count, and the round returns to the count it started
+    from (DESIGN §13 *A round a crash interrupted hands its charge back,
+    once*). Ids not open are skipped. Returns the draws handed back; the
+    caller saves."""
+    order = list(st.data.get("round_charges") or {})
+    wanted = set(idents or ())
+    back: list[str] = []
+    for ident in reversed(order):
+        if ident in wanted:
+            back += _refund_round_charge(st, ident)
+    return back
+
+
 def _refund_open_round_charges(st: "State") -> None:
     """At load: the run's state has one owner (DESIGN §6 *Single owner per
     run dir*), so a round charge still open on disk belongs to a process
     that is gone, its round cut off before its verdict. Each is handed back
-    once; the next save writes it."""
-    for ident in list(st.data.get("round_charges") or {}):
-        _refund_round_charge(st, ident)
+    once, newest first; the next save writes it."""
+    _refund_round_charges(st, list(st.data.get("round_charges") or {}))
 
 
 def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
@@ -79402,10 +79423,10 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 rec.pop("final", None)
                 if rec.get("rounds"):
                     rec["rounds"][-1]["interrupted"] = True
-        # No verdict: the round's charges are handed back once (a no-op
+        # No verdict: the round's charges — its own draw and any nested
+        # completeness draw — are handed back once, newest first (a no-op
         # when the load that found them open already did).
-        for ident in m.get("charges") or []:
-            _refund_round_charge(st, ident)
+        _refund_round_charges(st, list(m.get("charges") or []))
         if pre:
             # Either way of putting the branch back, or a failure of both.
             _record_round_rollback(
