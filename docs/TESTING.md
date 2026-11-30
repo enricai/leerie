@@ -6770,14 +6770,44 @@ the only enrollment sites.
 
 `tests/test_build_peak_sizing.py` covers F1 sizing: the benched funeralworks
 peak (17.81 GiB / 2852 PIDs) yields the benched 22.56 GiB / 4278-PID caps;
-caps only rise; the slot count floors at one; slots are shared through the
-host directory, a slot held by another process makes the acquirer wait until
-that process is killed, a read-only slot file still locks; only the build and
+caps only rise; the host build budget is `MemTotal - 4 GiB`, 0 when
+unreadable or under the reserve, and no `slots` count is recorded; two claims
+that fit are both admitted through the host directory, an older release's
+holder of `slot-0` makes the acquirer wait until that process is killed, a
+read-only slot file still locks; only the build and
 tests axes take a slot; the baseline measures every axis uncapped and raises
 the caps, and a resumed baseline re-applies without re-measuring; and the
 environment-limit retry-then-unconverged. Its rootless-shape test (an
 `unshare --user --map-user` child locking a slot in the outer user's
 directory) skips where unprivileged user namespaces are disabled.
+`tests/test_host_build_budget.py` (19 test functions, 23 cases; DESIGN §6 *A
+host-wide build semaphore*, #504) drives real processes and real `flock`s:
+twelve runs of peaks 48 … 3 of a 48-unit budget, two holders SIGKILLed, never
+put more than the budget in flight by the holders' own accounting (kept apart
+from the lock files), every survivor finishes and the next whole-budget claim
+is admitted at once (2 seeds); the 0.113 per-run slot protocol, inline, over-
+commits on the same load (the anti-vacuity partner); six runs of each protocol
+never hold a build beside each other; a build larger than the budget runs
+alone and every build completes; a killed holder's claim file is removed by
+the next count, which does not poll; a claim waits only on claims before it;
+a cancelled wait leaves no claim; a maker stalled mid-claim (its claim file
+made and locked, nothing said in it) holds up no other claim's making or
+admission; a dead claim file goes, a live one's stays and is locked; a dead
+claim another probe holds shared counts for nothing. With the poll at 30 s,
+another process's release or SIGKILL admits the claim waiting on it within a
+second (2 cases); a build that arrived first but made its claim file after a
+later one is admitted first (its place is its arrival); a claim whose second
+count finds a later claim also holding is not admitted beside it, and is
+admitted within a second once that one goes back to queued; a holding claim
+whose second count finds an earlier build's claim queued (its file made late)
+goes back for it and wakes it, so that build is admitted within a second
+(two real claims; kept holding, the two counted each other forever); a live
+claim whose file fails to open (EMFILE) leaves the wait ungated and logged,
+never admitted beside it; and a process's
+second admission opens no slot file while the fence still holds all 64. An
+older release's holder of `slot-0`, `slot-7` or `slot-70` keeps a claim
+waiting at every count, while an admitted claim keeps an older run out of all
+64 slots it holds.
 `tests/test_host_dir_ownership.py` pins the `.host` mount: the launcher
 creates and mounts it after the `LEERIE_*` forward, and the real rootful
 guard, executed with `chown` faked, chowns `/leerie-host` (the directory
@@ -8585,8 +8615,8 @@ every GitHub leg that finished (run 41777003910: py3.11 and py3.12, `cap=4
 peaked at 1`) and passed on every developer host. The measurement it drives
 (`_measure_axes`, a `tests` axis) holds two gates, not one: `blt_parallel`
 (`_blt_slot`), its subject, and a host build slot (`_build_class_slot`), whose
-count with no measured peak is `(MemAvailable - 4 GiB) // 6.3 GiB`
-(`_build_sem_slots`, `_WORKER_BUILD_PEAK_BYTES`) — one slot on any host with
+count with no measured peak was `(MemAvailable - 4 GiB) // 6.3 GiB`
+(then `_build_sem_slots`, `_WORKER_BUILD_PEAK_BYTES`) — one slot on any host with
 under about 16.6 GiB available, which a 16 GB runner is. There the host gate
 serialised the six measurements whatever `blt_parallel` said; on a 56 GiB
 host it gives 8 slots and never binds. The code is right (one 6.3 GiB build
@@ -8597,7 +8627,10 @@ live under the test's own state root, and pins `_mem_available_bytes` to a
 14.5 GiB host, so removing the slot pin fails on every host, not only a small
 one. Falsified: with only the memory pin added the test fails here as on CI
 (`1 failed, 6 passed`); with the slot pin reverted it fails again; with both
-it passes, serial and under `-n 4`.
+it passes, serial and under `-n 4`. Since #504 the host gate is one budget
+(`MemTotal - 4 GiB`) each build claims its peak of, so the pins are a 1-byte
+measured peak and `_mem_total_bytes` pinned to a 16 GiB host: removing the
+peak pin makes each claim 6.3 GiB of a 12 GiB budget, one at a time.
 
 ## CI time: collection that re-split leerie.py, xdist and a per-test bound (2026-11-04)
 

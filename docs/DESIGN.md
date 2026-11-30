@@ -10801,7 +10801,7 @@ and the rootful capped run: peak 13.9 GiB, 2767 PIDs), where the
 constant-derived 9.85 GiB ceiling sat 8 GiB below the measured peak. The
 peak is persisted, so a resumed run re-applies it.
 
-**A host-wide build semaphore, not admission by reservation.** Two runs
+**A host-wide build semaphore, not admission by free memory.** Two runs
 each admitting three such builds at once took the host to global reclaim
 thrash: 0 of 6 finished in 1078 s and one was OOM-killed, because each
 admission check passes before the builds it admitted have ramped (bench
@@ -10810,20 +10810,135 @@ F4/P4 arm D). The same six builds through a flock semaphore finished 6 of
 runs — the orchestrator's own BLT measurements and B\* reruns, and a
 settle-by-execution command that is the repo's build or test command —
 take a slot, once they hold their run's execution lock (§6 *The run's
-execution lock, then a host build slot, everywhere*): `⌊(MemAvailable − 4 GiB) / peak⌋` slots, sized when the
-peak is measured and never fewer than one, so a build too large for the
-host still runs alone rather than deadlocking. Before a peak is known the
-measured-constant build peak sizes it. The slots are lock files in a host
+execution lock, then a host build slot, everywhere*). The semaphore is
+weighted: it is one memory budget for the whole host, and every build of
+every run counts against the same total. A build's admitted claim on it
+is the host build slot the rules above speak of.
+
+- *One budget, the same for every run.* The budget is `MemTotal − 4 GiB`,
+  a property of the host: every run on it reads the same figure, and load
+  never moves it. *Designed 2026-11-29 (#504).* Each run used to size its
+  own count, `⌊(MemAvailable − 4 GiB) / peak⌋`, from its own peak and the
+  free memory at the moment it measured, over one shared set of slot
+  files that every run tried from index 0. One slot file then meant a
+  different share of memory to each run. A run with a small count could
+  take only the lowest indices, which every run tries first and long
+  measurements hold for hours, so it waited 35 minutes and more with
+  higher slots free (observed: 21 runs on one host); and holders of a
+  large count's view and of a small count's view together exceeded the
+  memory the semaphore protects. A budget read from live free memory
+  fails both ways: a build admitted but not yet ramped is counted as held
+  and again in the free memory it has not yet taken (three admissions grew
+  the budget to 179 % of the real one), and one that has ramped is
+  counted as held and again as memory gone, so builds waited with the
+  budget free (judged attempts on #504).
+- *Each build claims its own peak.* A claim's size is its run's measured
+  build peak (*The repo's own build peak*), or the measured-constant build
+  peak before one is known. A claim is admitted when the claims ahead of
+  it in line and its own peak fit the budget, or when none is ahead of it:
+  a build larger than the whole budget still runs, alone, rather than
+  deadlocking. So the admitted claims' peaks never sum past the budget,
+  but for one build that alone exceeds it.
+- *In order of arrival.* A claim that fits waits only on claims that
+  arrived before it, never on a later one, so no size of build is last in
+  line: a large build behind a stream of small ones waits for the ones
+  ahead of it, and the small ones after it wait for it. A wait is logged
+  when it starts, with what it waits for, and when it ends.
+- *Memory used outside builds is the reserve's.* Admission accounts
+  builds against builds, which is what thrashed (F4/P4). The workers, the
+  orchestrators and the host's own processes are not claims: they live in
+  the 4 GiB reserve and are bounded on their own terms — every worker and
+  command under its cgroup memory ceiling, a worker's spawn waiting on the
+  slice's measured headroom (*Memory containment*). Admission never reads
+  free memory, so it cannot count a build twice, ramped or not.
+- *A claim is a lock file.* Each claim is a file in the host directory,
+  made when its build arrives and removed when it is released, held by an
+  open `flock` the kernel drops when its holder dies, even on SIGKILL. It
+  says whether the claim is queued or holding, its place in line and its
+  peak. A claim file nothing locks has no holder, and the next count
+  removes it, so a killed holder's share returns with no cleanup. A claim
+  whose waiting coroutine is cancelled is removed with it. A claim file is
+  probed with a shared lock, which only its holder's exclusive one
+  refuses, so one probe of a dead claim never makes it look held to
+  another.
+- *A claim's place is its arrival.* *Designed 2026-11-30 (#504, judged
+  on #545).* A build's place in line is the host's monotonic clock read
+  the moment it asks for a slot, before it makes anything, with a random
+  tag ordering equal readings; every container on the host reads the same
+  clock. A place taken from the directory (one past every claim already
+  there) is decided by whichever process lists first, and on a loaded host
+  a process can stall between asking and listing for longer than another
+  takes to ask, list and be admitted: the later build then stood ahead of
+  the earlier one (judged on #504). A place read from the clock is fixed
+  before any file exists, so making, listing or a stall afterwards cannot
+  reorder it.
+- *A claim counts what is held and what is ahead.* A claim counts every
+  holding claim, of any place, and every queued one placed before it. When
+  those and its own peak fit, or it counts none, it says it is holding and
+  counts again: it is admitted if it still fits. Two claims that each
+  counted before the other said it was holding then each count the other
+  on the second count, and of claims holding at once the last to say so
+  counted all the others; so the admitted claims never sum past the
+  budget. A claim that no longer fits goes back to queued when any claim
+  it counts is placed before it — holding, or queued: an earlier build
+  whose file appeared after its first count — and stays holding otherwise:
+  the later claims that saw it go back for it. So the earliest waiting
+  claim yields only to admitted ones; kept holding for an earlier queued
+  claim, it counted that claim and that claim counted it, and when the two
+  exceeded the budget neither was ever admitted. Its going back wakes the
+  claims waiting on it. A claim holding and not admitted waits only on
+  later claims holding, which count it and go back for it: it says it is
+  holding only when its first count fits, and any claim it then counts
+  that is placed before it sends it back. No step takes a lock another process can hold while it
+  is not running: on a loaded host that process can stay descheduled for a
+  second, and every build waiting on its lock waited with it, the budget
+  free or not (measured on #504 with every decision under one admission
+  lock, then with only the making of a claim under it).
+- *A release wakes the claims waiting on it.* A wait is decided again the
+  moment a claim in the directory is released (its file removed) or its
+  holder dies (the kernel closes its write descriptor), through one
+  inotify watch per event loop and directory; a timed poll of
+  `_BUILD_SEM_POLL_SEC` remains only as the backstop, and is the whole
+  wait where inotify is unavailable. It also decides what sends no claim
+  event: a wake the kernel sends before it has dropped a dead holder's
+  lock (the waiter still finds the claim held, and nothing follows), and an
+  older release's slot coming free (its close is a read-only one, as every
+  probe of a slot file is, so watching it would wake every waiter at every
+  probe). A wait decided only by the poll held
+  every build behind a release for up to a poll interval with its share
+  free (judged on #504).
+- *Runs of an older release during the upgrade.* A run of a release
+  before this rule (0.113 and earlier) takes one `slot-<i>` file
+  exclusively, trying `0 … n − 1` with its own `n`, and knows nothing of
+  claims. So a claim of this rule holds every one of `slot-0 … slot-63`
+  shared from its first count to its release, queued or admitted, and is
+  admitted only while it holds them and no higher slot file is held
+  exclusively. An older run's build therefore never runs beside a claim
+  of this rule, in either order: it waits while one is queued or held,
+  and a claim counts it as the whole budget, since its peak is nowhere
+  recorded. Holding the fence while queued keeps it off the admission
+  path: a process opens the slot files once and keeps them, so its next
+  fence only locks them, where opening them again took the host
+  directory's lock that every count needs too (measured on #504: the
+  fence's 64 creating opens were most of an admission's time). Older runs
+  among themselves keep their own protocol, unchanged. An older run whose
+  own `n` exceeds 64 can still take a higher slot beside an admitted
+  claim; its build is then under a 64th of its view of the host. The rule
+  costs a process 64 descriptors and can go once no older run can be
+  live.
+
+The claim files live in a host
 directory the launcher creates and mounts into every run's container
 (`~/.leerie/.host` → `/leerie-host`, which no setting repoints: §6 *A
 guard on a host-wide resource lives at that resource's scope*), so runs of
-different repos share one count; the kernel drops a slot when its holder dies, even on SIGKILL.
+different repos share one budget.
 Workers are never gated as a whole — only these commands. Ownership
 follows the runtime rule (§6 *Rootless exception*): rootless sees the
 host user's directory as its own (outer UID 0 → inner leerie), rootful's
-entry guard `chown`s it to leerie, and the slot files are opened
-read-only (`flock` needs no write access), so a slot another identity
-created still locks. For the same reason no confined process reads the
+entry guard `chown`s it to leerie, and the slot files and other
+processes' claim files are opened read-only (`flock` needs no write
+access; only a claim's maker writes it), so one another identity created
+still locks. For the same reason no confined process reads the
 host directory: Landlock does not handle `flock`, so a worker or a command
 of one run that could open a slot file held every slot from under the
 other runs (review round 30 isolation B1). It is left out of every grant
