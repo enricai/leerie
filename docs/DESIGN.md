@@ -16281,9 +16281,22 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    new run (minutes of a swing versus hours of a fresh run). A key, once
    driven, is recorded handed and never re-grants a swing — a fix that did
    not pass is never re-forced — so the handed set only grows, each
-   `(item, key)` swings at most once, and termination rests solely on the
-   wall clock (every swing charges it). A group whose unmet notes are all
-   already-handed keys is the `budget` case and still stops there.
+   `(item, key)` swings at most once, and termination rests on the wall
+   clock (every swing that reaches a verdict charges it) and on the key's
+   own charge. A group whose unmet notes are all already-handed keys is the
+   `budget` case and still stops there.
+   A key is charged handed when its group is driven, not when the group's
+   verdict comes: the charge is written in the same save that records the
+   group in flight, as every other round's charge is. A group a crash or a
+   kill cut off before its verdict is undone on resume, and its keys'
+   charge is handed back once per draw (`<key>@<n>`); cut off again, the
+   key stays spent. So a run killed on every attempt spends at most two
+   sessions per draw of a key, however often it is resumed. Charged at the
+   verdict instead, nothing recorded a killed swing: the key still read
+   never handed, a killed process charged no wall time either (how long it
+   ran dies with it, and the gap until a resume is not re-drive time), and
+   each resume granted the same swing again, without end (#544, found while
+   fixing #505).
    A fix that passed is not a fix that did not pass. A group whose commit
    made an item's probe pass and was rolled back for harm elsewhere — a
    test it newly broke, a merge check it turned red, a met item it made

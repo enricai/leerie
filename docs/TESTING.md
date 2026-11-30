@@ -9041,6 +9041,20 @@ rollback whose probe still failed spends it as before; a pinned conflict
 keeps its contest path; `_redrive_passing_rollback` reads typed fields
 only. The first two and the unit test fail on the pre-fix code (both
 barnacle batches: 10 probe-passing rollbacks of 12 items, 11 of them ended unmet).
+`tests/test_redrive_swing_kill_bound.py` drives the real
+`_run_delivery_redrive` and its resume path (`_resolve_in_flight_redrive`,
+the real rollback on a real staging tree) with the item's owner's re-drive
+rounds spent, so its one chance is rule 8's swing (DESIGN §8 *Delivery
+re-drive* rule 8, a key charged when its group is driven): the implementer
+killed (a `BaseException`) on every attempt across five resumes reloaded from
+disk runs exactly two sessions, one refund recorded (`0:judge@1`), and the
+last pass's group is `skipped: budget`; one kill then a verdict drives the
+item twice and a third process drives nothing; a swing that reaches its
+verdict records no refund; the key and its charge are on disk before the
+session starts; and the two helpers (`_redrive_charge_handed`,
+`_redrive_refund_handed`) refund once per draw and never un-hand a key
+handed before the charge. All six fail on the pre-fix code, where the kill
+loop runs five sessions, one per resume (#544).
 
 ## Every confined process has its own home
 
