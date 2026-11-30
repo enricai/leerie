@@ -502,7 +502,9 @@ def test_every_gate_passes_through_inside_an_evaluation(leerie, run,
     waits — the two arms disagree, so neither passes by accident."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
-    st.data = {"blt_peak": {"slots": 1}}
+    # A build larger than any host's budget runs alone: one holder of it
+    # holds the host's whole build semaphore.
+    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
     caps, holder = _exhausted(leerie)
 
     async def main() -> bool:
@@ -565,7 +567,7 @@ def test_an_evaluation_takes_a_host_slot_once_it_holds_the_lock(
     disagree. Its own commands pass through the slot it holds."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
-    st.data = {"blt_peak": {"slots": 1}}
+    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
 
     async def main() -> tuple[bool, bool]:
         started, release = asyncio.Event(), asyncio.Event()
@@ -613,7 +615,7 @@ def test_a_command_takes_its_slot_under_the_shared_lock(leerie, run,
     Round 30's order stopped the run here."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
-    st.data = {"blt_peak": {"slots": 1}}
+    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
 
     async def main() -> tuple:
         lock = leerie._exec_lock()
@@ -637,7 +639,7 @@ def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(tmp_path / "host"))
     (tmp_path / "host").mkdir()
     st = _st(run)
-    st.data = {"blt_peak": {"slots": 1}}
+    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
     waiting, release = threading.Event(), threading.Event()
     took: dict = {}
 

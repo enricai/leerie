@@ -4,9 +4,10 @@ limit*).
 
 The baseline measures each BLT command's `memory.peak` / `pids.peak` in an
 uncapped broker cgroup; the run raises its worker caps to `max(ceiling, 1.25
-x peak + 0.3 GiB)` and `max(pids cap, ceil(1.5 x pids peak))`, and sizes a
-host-wide flock semaphore `floor((MemAvailable - 4 GiB) / peak)`, never
-fewer than 1, that only build/test commands take.
+x peak + 0.3 GiB)` and `max(pids cap, ceil(1.5 x pids peak))`, and claims
+that peak, whenever a build/test command runs, against one host-wide flock
+budget `MemTotal - 4 GiB` every run reads alike (`tests/
+test_host_build_budget.py` pins the budget's own properties).
 """
 from __future__ import annotations
 
@@ -71,7 +72,6 @@ def test_uncapped_runs_stay_uncapped(leerie, tmp_path):
 
 
 def test_record_takes_the_largest_axis_peak(leerie, tmp_path, monkeypatch):
-    monkeypatch.setattr(leerie, "_mem_available_bytes", lambda: 64 * GIB)
     st = _St(tmp_path)
     caps = {"worker_memory_max_bytes": 8 * GIB, "worker_pids_max": 2048}
     axes = {
@@ -87,7 +87,8 @@ def test_record_takes_the_largest_axis_peak(leerie, tmp_path, monkeypatch):
     assert peak["memory_bytes"] == 10 * GIB and peak["axis"] == "tests"
     # pids peak is the largest over every axis, not the memory winner's
     assert peak["pids"] == 3000
-    assert peak["slots"] == (64 - 4) // 10
+    # The peak is the claim's size; no per-run slot count is kept (#504).
+    assert "slots" not in peak
     assert caps["worker_memory_max_bytes"] == int(12.5 * GIB) + int(0.3 * GIB)
     assert caps["worker_pids_max"] == 4500
 
@@ -100,24 +101,23 @@ def test_record_without_any_peak_writes_nothing(leerie, tmp_path):
     assert caps["worker_memory_max_bytes"] == 8 * GIB
 
 
-@pytest.mark.parametrize("avail,peak,slots", [
-    (64 * GIB, 17 * GIB, 3),
-    (20 * GIB, 17 * GIB, 1),   # one build that fits is admitted
-    (8 * GIB, 17 * GIB, 1),    # one that does not still runs, alone
-    (None, 17 * GIB, 1),       # unreadable meminfo
-    (64 * GIB, 0, 1),
+@pytest.mark.parametrize("total,budget", [
+    (64 * GIB, 60 * GIB),
+    (8 * GIB, 4 * GIB),
+    (3 * GIB, 0),              # under the reserve: every claim runs alone
+    (None, 0),                 # unreadable meminfo: the same
 ])
-def test_slot_count(leerie, monkeypatch, avail, peak, slots):
+def test_budget(leerie, monkeypatch, total, budget):
     # None: the live read, made unreadable.
-    monkeypatch.setattr(leerie, "_mem_available_bytes", lambda: None)
-    assert leerie._build_sem_slots(peak, mem_available=avail) == slots
+    monkeypatch.setattr(leerie, "_mem_total_bytes", lambda *a: None)
+    assert leerie._host_build_budget(total) == budget
 
 
-def test_mem_available_parses_meminfo(leerie, tmp_path):
+def test_mem_total_parses_meminfo(leerie, tmp_path):
     p = tmp_path / "meminfo"
-    p.write_text("MemTotal: 100 kB\nMemAvailable:    2048 kB\n")
-    assert leerie._mem_available_bytes(str(p)) == 2048 * 1024
-    assert leerie._mem_available_bytes(str(tmp_path / "absent")) is None
+    p.write_text("MemTotal:    4096 kB\nMemAvailable:    2048 kB\n")
+    assert leerie._mem_total_bytes(str(p)) == 4096 * 1024
+    assert leerie._mem_total_bytes(str(tmp_path / "absent")) is None
 
 
 # ---- the host-wide semaphore ------------------------------------------------
@@ -126,11 +126,14 @@ def test_slots_are_shared_through_the_host_dir(leerie, tmp_path, monkeypatch):
     host = tmp_path / "host"
     host.mkdir()
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
-    st = _St(tmp_path, {"blt_peak": {"slots": 2}})
+    # Two 1 GiB builds on a 16 GiB host (a 12 GiB budget) both fit.
+    monkeypatch.setattr(leerie, "_mem_total_bytes", lambda *a: 16 * GIB)
+    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
     assert leerie._build_sem_dir(st) == host / "build-slots"
 
     # Two holders, each in its own task, both holding the run's lock
-    # shared (the lock, then the slot): each gets its own slot.
+    # shared (the lock, then the slot): each is admitted, the second with
+    # the first ahead of it.
     async def go():
         both = asyncio.Event()
         held: list = []
@@ -156,13 +159,14 @@ def test_without_the_mount_slots_live_under_the_state_root(leerie, tmp_path,
 
 def test_a_full_semaphore_waits_and_a_dead_holder_frees_its_slot(
         leerie, tmp_path, monkeypatch):
-    """Another process (another run's container) holds the only slot; the
-    acquirer waits, and gets it once that process is gone — the kernel
-    drops a flock with its holder, even on SIGKILL."""
+    """Another process (an older release's run, in another container) holds
+    `slot-0`, the slot it takes; the acquirer waits, and is admitted once
+    that process is gone — the kernel drops a flock with its holder, even
+    on SIGKILL."""
     host = tmp_path / "host"
     (host / "build-slots").mkdir(parents=True)
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
-    st = _St(tmp_path, {"blt_peak": {"slots": 1}})
+    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
     holder = subprocess.Popen(
         [sys.executable, "-c",
          "import fcntl, os, sys, time; "
@@ -180,13 +184,13 @@ def test_a_full_semaphore_waits_and_a_dead_holder_frees_its_slot(
                 holder.kill()
                 holder.wait()
             await asyncio.sleep(0)
-        fd, slot, n = _run(leerie._acquire_build_slot(st, label="x",
-                                                      sleep=_sleep))
+        claim = _run(leerie._acquire_build_slot(st, label="x",
+                                                sleep=_sleep))
         try:
-            assert (slot, n) == (0, 1)
+            assert claim is not None and claim.ahead == 0
             assert len(sleeps) == 2  # waited while the holder lived
         finally:
-            os.close(fd)
+            leerie._release_build_claim(claim)
     finally:
         if holder.poll() is None:
             holder.kill()
@@ -196,17 +200,18 @@ def test_a_full_semaphore_waits_and_a_dead_holder_frees_its_slot(
 def test_a_slot_file_another_identity_made_still_locks(leerie, tmp_path,
                                                        monkeypatch):
     """Slot files are opened read-only, so one that is not writable to
-    this identity (made by another run's identity) still serves."""
+    this identity (made by another run's identity) still serves: an
+    admitted claim holds it, and an older release's run cannot take it."""
     host = tmp_path / "host"
     (host / "build-slots").mkdir(parents=True)
     slot = host / "build-slots" / "slot-0"
     slot.write_text("")
     slot.chmod(0o444)
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
-    st = _St(tmp_path, {"blt_peak": {"slots": 1}})
-    fd, idx, _ = _run(leerie._acquire_build_slot(st, label="x"))
+    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
+    claim = _run(leerie._acquire_build_slot(st, label="x"))
     try:
-        assert idx == 0
+        assert claim is not None and claim.fence
         with pytest.raises(BlockingIOError):
             other = os.open(str(slot), os.O_RDONLY)
             try:
@@ -214,7 +219,7 @@ def test_a_slot_file_another_identity_made_still_locks(leerie, tmp_path,
             finally:
                 os.close(other)
     finally:
-        os.close(fd)
+        leerie._release_build_claim(claim)
 
 
 def test_an_unusable_dir_runs_ungated(leerie, tmp_path, monkeypatch):
@@ -222,8 +227,7 @@ def test_an_unusable_dir_runs_ungated(leerie, tmp_path, monkeypatch):
     st = _St(tmp_path)
     blocker = tmp_path / "state" / ".host"
     blocker.write_text("not a dir")  # mkdir of build-slots fails
-    fd, slot, _ = _run(leerie._acquire_build_slot(st, label="x"))
-    assert (fd, slot) == (None, None)
+    assert _run(leerie._acquire_build_slot(st, label="x")) is None
 
 
 def test_only_build_and_test_axes_take_a_slot(leerie, tmp_path, monkeypatch):
@@ -337,7 +341,7 @@ def _baseline_harness(leerie, tmp_path, monkeypatch, data):
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {
         "build": "make build", "lint": "make lint", "test": "pytest"})
     monkeypatch.setattr(leerie, "_write_run_json", lambda *a, **k: None)
-    monkeypatch.setattr(leerie, "_mem_available_bytes", lambda: 40 * GIB)
+    monkeypatch.setattr(leerie, "_mem_total_bytes", lambda *a: 40 * GIB)
     return leerie_dir, st
 
 
@@ -363,7 +367,8 @@ def test_baseline_measures_every_axis_and_raises_the_caps(
                                               "pytest"]
     assert all(m[1] is True and m[2] == 0 for m in measured)
     assert st.data["blt_peak"]["axis"] == "build"
-    assert st.data["blt_peak"]["slots"] == (40 - 4) // 9
+    assert st.data["blt_peak"]["memory_bytes"] == 9 * GIB
+    assert "slots" not in st.data["blt_peak"]
     assert caps["worker_memory_max_bytes"] == int(1.25 * 9 * GIB) + \
         int(0.3 * GIB)
     assert caps["worker_pids_max"] == 3750

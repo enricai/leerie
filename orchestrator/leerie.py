@@ -49896,10 +49896,15 @@ _PEAK_POLL_SEC = 1.0
 _PEAK_MEMORY_FACTOR = 1.25
 _PEAK_MEMORY_HEADROOM_BYTES = int(0.3 * _GIB)
 _PEAK_PIDS_FACTOR = 1.5
-# Host memory kept out of the build semaphore's slot count, for everything
-# that is not a build (the resident workers, the orchestrator, the host).
+# Host memory kept out of the host build budget, for everything that is
+# not a build (the resident workers, the orchestrators, the host).
 _BUILD_SEM_RESERVE_BYTES = 4 * _GIB
 _BUILD_SEM_POLL_SEC = 2.0
+# The `slot-<i>` files a run of a release before the budget (0.113 and
+# earlier) takes that a run of this one holds shared (DESIGN §6 *A
+# host-wide build semaphore*, *Runs of an older release during the
+# upgrade*).
+_LEGACY_SLOT_FENCE = 64
 # The host directory the launcher mounts into every local run's container
 # (`~/.leerie/.host` -> `/leerie-host`), shared by every run on the host.
 _HOST_DIR_ENV = "LEERIE_HOST_DIR"
@@ -49976,27 +49981,35 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     return out
 
 
-def _mem_available_bytes(path: str = "/proc/meminfo") -> int | None:
-    """`MemAvailable` from /proc/meminfo (a fixed kernel format), or None."""
+def _mem_total_bytes(path: str = "/proc/meminfo") -> int | None:
+    """`MemTotal` from /proc/meminfo (a fixed kernel format), or None."""
     try:
         with open(path) as f:
             for line in f:
-                if line.startswith("MemAvailable:"):
+                if line.startswith("MemTotal:"):
                     return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         return None
     return None
 
 
-def _build_sem_slots(peak_bytes: int,
-                     mem_available: int | None = None) -> int:
-    """`floor((MemAvailable - reserve) / peak)`, never fewer than 1: a build
-    too large for the host still runs, alone, rather than deadlocking."""
-    avail = (mem_available if mem_available is not None
-             else _mem_available_bytes())
-    if avail is None or peak_bytes <= 0:
-        return 1
-    return max(1, (avail - _BUILD_SEM_RESERVE_BYTES) // int(peak_bytes))
+def _host_build_budget(mem_total: int | None = None) -> int:
+    """The host's build budget, `MemTotal - reserve`: a property of the
+    host, so every run on it reads the same figure, and load never moves it
+    (DESIGN §6 *A host-wide build semaphore*). 0 when meminfo is unreadable
+    or the host is under the reserve: every claim then runs alone."""
+    total = mem_total if mem_total is not None else _mem_total_bytes()
+    if total is None:
+        return 0
+    return max(0, int(total) - _BUILD_SEM_RESERVE_BYTES)
+
+
+def _build_claim_peak(st: "State") -> int:
+    """The size of this run's build claims: its measured build peak, else
+    the measured-constant one."""
+    peak = int(((getattr(st, "data", None) or {}).get("blt_peak") or {})
+               .get("memory_bytes") or 0)
+    return peak if peak > 0 else _WORKER_BUILD_PEAK_BYTES
 
 
 def _host_shared_dir(st: "State") -> Path:
@@ -50011,78 +50024,279 @@ def _host_shared_dir(st: "State") -> Path:
 
 
 def _build_sem_dir(st: "State") -> Path:
-    """Where the slot lock files live (`_host_shared_dir`)."""
+    """Where the claim files and an older release's slot files live
+    (`_host_shared_dir`)."""
     return _host_shared_dir(st) / "build-slots"
+
+
+class _BuildClaim:
+    """One build's claim on the host budget: its flocked file, its place in
+    line (`seq`, then `tag` among equal `seq`s), its peak, its shared holds
+    on an older release's slot files once admitted (`fence`), and how many
+    claims were ahead of it then."""
+    __slots__ = ("fd", "path", "seq", "tag", "peak", "fence", "ahead")
+
+    def __init__(self, fd: int, path: Path, seq: int, tag: str,
+                 peak: int) -> None:
+        self.fd, self.path, self.seq, self.tag = fd, path, seq, tag
+        self.peak = peak
+        self.fence: list[int] = []
+        self.ahead = 0
+
+
+def _build_claim_name(name: str) -> tuple[int, int, str] | None:
+    """`(seq, peak, tag)` of a claim file's name `claim-<seq>-<peak>-<tag>`,
+    else None."""
+    parts = name.split("-")
+    if (len(parts) != 4 or parts[0] != "claim" or not parts[1].isdigit()
+            or not parts[2].isdigit() or not parts[3]):
+        return None
+    return int(parts[1]), int(parts[2]), parts[3]
+
+
+def _live_build_claims(d: Path) -> list[tuple[tuple[int, str], int]]:
+    """`((seq, tag), peak)` of every claim in `d` that a live holder locks.
+    A claim file that locks has no holder (the kernel dropped its flock
+    when the holder died): it is removed, so its share returns; so is a
+    `pending-` file that locks, a maker's that died before naming its claim
+    (or one about to lock it, which then makes its claim again). Needs no
+    lock: a claim file appears under its name already locked
+    (`_make_build_claim`), and a probe of one being released at most counts
+    it once more. The probe is shared, which only the holder's exclusive
+    lock refuses: an exclusive probe would make a dead claim look held to
+    every other probe for as long as its prober is descheduled."""
+    live: list[tuple[tuple[int, str], int]] = []
+    for name in os.listdir(d):
+        parsed = _build_claim_name(name)
+        if parsed is None and not name.startswith("pending-"):
+            continue
+        try:
+            fd = os.open(str(d / name), os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                if parsed is not None:
+                    live.append(((parsed[0], parsed[2]), parsed[1]))
+                continue
+            with contextlib.suppress(OSError):
+                os.unlink(str(d / name))
+        finally:
+            os.close(fd)
+    return live
+
+
+def _later_build_claims(d: Path, place: tuple[int, str]) -> bool:
+    """True when a claim file in `d`, live or dead, names a place in line
+    after `place` (from the names alone)."""
+    return any((parsed[0], parsed[2]) > place
+               for parsed in map(_build_claim_name, os.listdir(d))
+               if parsed is not None)
+
+
+def _make_build_claim(d: Path, peak: int) -> _BuildClaim | None:
+    """Make this build's claim, one place past every claim file's in `d`,
+    with no lock: made and locked as `pending-<tag>` and then renamed, so a
+    probe (`_live_build_claims`) never finds a live claim unlocked. None —
+    the caller makes it again, from a fresh listing — when a probe took the
+    pending file for a dead maker's, or when a claim with a later place
+    than this one's is there once it is named: that one may have been
+    admitted without counting this one, so this one moves behind it. So
+    no claim ever appears ahead of one already admitted, and the claims
+    ahead of a claim only ever leave."""
+    seq = 1 + max((parsed[0]
+                   for parsed in map(_build_claim_name, os.listdir(d))
+                   if parsed is not None), default=0)
+    tag = uuid.uuid4().hex[:12]
+    pending = d / f"pending-{tag}"
+    path = d / f"claim-{seq:012d}-{int(peak)}-{tag}"
+    fd = os.open(str(pending), os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    named = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.rename(str(pending), str(path))
+        except (BlockingIOError, FileNotFoundError):
+            return None
+        named = True
+        if _later_build_claims(d, (seq, tag)):
+            return None
+        out, fd = _BuildClaim(fd, path, seq, tag, int(peak)), -1
+        return out
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.unlink(str(path if named else pending))
+            os.close(fd)
+
+
+def _shared_slot_fd(path: Path) -> int | None:
+    """An older release's slot file opened read-only and locked shared, or
+    None when another process holds it exclusive. A file that cannot be
+    opened at all locks for no one: -1."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_CREAT, 0o644)
+    except OSError:
+        return -1
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _legacy_fence(d: Path) -> list[int] | None:
+    """Hold an older release's `slot-0 ... slot-<_LEGACY_SLOT_FENCE - 1>` in
+    `d` shared, and return the descriptors; None, holding nothing, when an
+    older release's run holds any `slot-<i>` file in `d` exclusive now. An
+    admitted claim keeps them for its life, so no older run takes a slot
+    beside it (DESIGN §6 *Runs of an older release during the upgrade*)."""
+    fds: list[int] = []
+    clear = True
+    for i in range(_LEGACY_SLOT_FENCE):
+        fd = _shared_slot_fd(d / f"slot-{i}")
+        if fd is None:
+            clear = False
+            break
+        if fd >= 0:
+            fds.append(fd)
+    if clear:
+        for name in os.listdir(d):
+            idx = name[len("slot-"):]
+            if (not name.startswith("slot-") or not idx.isdigit()
+                    or int(idx) < _LEGACY_SLOT_FENCE):
+                continue
+            fd = _shared_slot_fd(d / name)
+            if fd is None:
+                clear = False
+                break
+            if fd >= 0:
+                os.close(fd)
+    if not clear:
+        for fd in fds:
+            _close_fd(fd)
+        return None
+    return fds
+
+
+def _release_build_claim(claim: "_BuildClaim | None") -> None:
+    """Remove the claim's file and drop its locks."""
+    if claim is None:
+        return
+    with contextlib.suppress(OSError):
+        os.unlink(str(claim.path))
+    for fd in claim.fence:
+        _close_fd(fd)
+    claim.fence = []
+    _close_fd(claim.fd)
 
 
 async def _acquire_build_slot(
         st: "State", *, label: str,
         sleep: Callable[[float], Awaitable[None]] | None = None
-        ) -> tuple[int | None, int | None, int]:
-    """Block until one of the host's build slots is free; return `(fd,
-    slot, slots)`. `fd` None means the semaphore is unusable here (no
-    writable directory) and the caller runs ungated — logged, never fatal.
-    The slot is held by an open `flock`, which the kernel drops when the
-    holder exits, even on SIGKILL. Opened read-only: `flock` needs no write
-    access, so a slot file another identity created still locks."""
+        ) -> "_BuildClaim | None":
+    """Block until this build's claim on the host budget is admitted, and
+    return it; the caller releases it (`_release_build_claim`). None means
+    the semaphore is unusable here and the caller runs ungated — logged,
+    never fatal (DESIGN §6 *A host-wide build semaphore*).
+
+    The claim is the run's build peak (`_build_claim_peak`) against one
+    budget every run reads alike (`_host_build_budget`). It is admitted, in
+    order of arrival, when the live claims ahead of it and its own peak fit
+    the budget, or when none is ahead of it (a build larger than the budget
+    runs alone), and while no older release's run holds a slot file
+    (`_legacy_fence`). Nothing takes a lock any other process can hold
+    while it is not running: the claim is made without one
+    (`_make_build_claim`) and decided on without one, since the claims
+    ahead of it only ever leave. A cancellation while it waits removes the
+    claim."""
     sleep = sleep or asyncio.sleep
     if getattr(st, "run_dir", None) is None:
         # A caller with no run (a bare measurement in a test harness) has
         # no state root to fall back to.
-        return None, None, 1
-    peak = (getattr(st, "data", None) or {}).get("blt_peak") or {}
-    n = int(peak.get("slots") or 0) or _build_sem_slots(
-        _WORKER_BUILD_PEAK_BYTES)
+        return None
+    peak = _build_claim_peak(st)
+    budget = _host_build_budget()
     d = _build_sem_dir(st)
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         log(f"  build semaphore unavailable ({d}: {e.strerror or e}); "
             f"{label} runs ungated")
-        return None, None, n
+        return None
     t0 = time.monotonic()
-    while True:
-        opened = False
-        for i in range(n):
+    told = False
+    claim: _BuildClaim | None = None
+    try:
+        while claim is None:
             try:
-                fd = os.open(str(d / f"slot-{i}"), os.O_RDONLY | os.O_CREAT,
-                             0o644)
-            except OSError:
-                continue
-            opened = True
+                claim = _make_build_claim(d, peak)
+            except OSError as e:
+                log(f"  build semaphore unusable ({d}: {e.strerror or e}); "
+                    f"{label} runs ungated")
+                return None
+            if claim is None:
+                await asyncio.sleep(0)
+        while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                os.close(fd)
-                continue
-            waited = time.monotonic() - t0
-            if waited >= _BUILD_SEM_POLL_SEC:
-                log(f"  build slot {i + 1}/{n} free after {waited:.0f}s "
-                    f"— {label}")
-            return fd, i, n
-        if not opened:
-            log(f"  build semaphore unusable (no slot file in {d} could be "
-                f"opened); {label} runs ungated")
-            return None, None, n
-        await sleep(_BUILD_SEM_POLL_SEC)
+                live = _live_build_claims(d)
+                place = (claim.seq, claim.tag)
+                ahead = [pk for q, pk in live if q < place]
+                fits = not ahead or sum(ahead) + peak <= budget
+                fence = _legacy_fence(d) if fits else None
+                legacy_clear = not fits or fence is not None
+                admitted = fence is not None
+                if admitted:
+                    claim.fence = fence
+            except OSError as e:
+                log(f"  build semaphore unusable ({d}: {e.strerror or e}); "
+                    f"{label} runs ungated")
+                _release_build_claim(claim)
+                claim = None
+                return None
+            if admitted:
+                claim.ahead = len(ahead)
+                waited = time.monotonic() - t0
+                if waited >= _BUILD_SEM_POLL_SEC:
+                    log(f"  build slot {peak / _GIB:.1f}/"
+                        f"{budget / _GIB:.1f} GiB free after {waited:.0f}s "
+                        f"— {label}")
+                out, claim = claim, None
+                return out
+            if not told:
+                told = True
+                older = "" if legacy_clear else \
+                    "; an older release holds a slot"
+                log(f"  build slot: waiting for {peak / _GIB:.1f} of the "
+                    f"{budget / _GIB:.1f} GiB budget "
+                    f"({sum(ahead) / _GIB:.1f} GiB claimed ahead by "
+                    f"{len(ahead)}{older}) — {label}")
+            await sleep(_BUILD_SEM_POLL_SEC)
+    except BaseException:
+        _release_build_claim(claim)
+        raise
 
 
 @contextlib.asynccontextmanager
 async def _host_build_slot(st: "State", *, label: str,
                            take: bool = True) -> AsyncIterator[int | None]:
-    """Hold one of the host's build slots (`_acquire_build_slot`) for the
-    body; yields its index, None when ungated or when `take` is False.
-    Taken only by a holder of the run's execution lock (`_build_class_slot`
+    """Hold this build's admitted claim on the host budget
+    (`_acquire_build_slot`) for the body; yields how many claims were ahead
+    of it when admitted, None when ungated or when `take` is False. Taken
+    only by a holder of the run's execution lock (`_build_class_slot`
     shared, `_held_out_section` exclusive): the order is the lock, then the
     slot (DESIGN §6 *Inside an evaluation every concurrency gate is already
     the holder's*)."""
-    fd, slot = None, None
-    if take:
-        fd, slot, _n = await _acquire_build_slot(st, label=label)
+    claim: _BuildClaim | None = None
     try:
-        yield slot
+        if take:
+            claim = await _acquire_build_slot(st, label=label)
+        yield claim.ahead if claim is not None else None
     finally:
-        _close_fd(fd)
+        _release_build_claim(claim)
 
 
 @contextlib.asynccontextmanager
@@ -50155,8 +50369,9 @@ def _apply_blt_peak(st: "State", caps: dict) -> None:
 
 
 def _record_blt_peak(st: "State", axes: dict[str, dict], caps: dict) -> None:
-    """Persist the largest measured peak across `axes` as `blt_peak`, size
-    the host build semaphore from it, and apply it to `caps`."""
+    """Persist the largest measured peak across `axes` as `blt_peak` — the
+    size of every host build claim the run makes — and apply it to
+    `caps`."""
     best: tuple[str, dict] | None = None
     for axis, res in axes.items():
         pk = res.get("peak") if isinstance(res, dict) else None
@@ -50173,7 +50388,6 @@ def _record_blt_peak(st: "State", axes: dict[str, dict], caps: dict) -> None:
         "memory_bytes": int(best[1]["memory_bytes"]),
         "pids": pids,
         "axis": best[0],
-        "slots": _build_sem_slots(int(best[1]["memory_bytes"])),
     }
     st.save()
     _apply_blt_peak(st, caps)

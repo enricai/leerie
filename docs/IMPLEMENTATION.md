@@ -1024,7 +1024,7 @@ The four host-auth mounts (`~/.config/gh`, `~/.git-credentials`, `~/.ssh`, `$SSH
 
 | `~/.cache/leerie/toolchains` (`mise/`, `home/`) | `/leerie-toolchains` | rw | The host's toolchain cache, outside the home. `mise/` is mise's `MISE_DATA_DIR` (`ENV MISE_DATA_DIR=/leerie-toolchains/mise`: per-repo runtime installs, plugins, cache); the resolver checks it first then falls through to the image-baked `MISE_SYSTEM_DATA_DIR=/usr/local/share/mise` for the LTS fallback (DESIGN §6½). Its `shims` subdir is on the image's `ENV PATH` (see §0.5 "Image build"). `home/` is the toolchain home layer (`ENV LEERIE_TOOLCHAIN_HOME=/leerie-toolchains/home`): the toolchain kind's `HOME`, and the top lower layer of every other confined process's home (DESIGN §6 *Every confined process has its own home*). A new host directory: the older `~/.cache/leerie/mise-data`, which older images mount at `/home/leerie/.local/share/mise`, is never this one, since an install records absolute paths; the first run after the upgrade installs its toolchains again. Removing `mise-data` is the operator's, once no image that mounts it is kept (not yet a `leerie prune` step). |
 | (state mount) `$LEERIE_STATE_HOST_DIR/runs/<run-id>/worktrees/.stores/stores/<name>`, `$LEERIE_STATE_HOST_DIR/runs/<run-id>/worktrees/.stores/cache/` | `/leerie-state/runs/<run-id>/worktrees/.stores/stores/<name>`, `/leerie-state/runs/<run-id>/worktrees/.stores/cache/` | rw | Package stores and caches, **inside the state mount** next to the worktrees, so an install can hard-link from its run's store (a hard link cannot cross mounts; DESIGN §6 *The pnpm store shares the worktrees' mount*). No mount and no `-e` of their own: the orchestrator sets them (`_leerie_stores`, `_worker_cache_env`; DESIGN §6 *The stores a view installs from are leerie's*), the same on Fly (state root `/work/.leerie`). Every one is its run's: no store is shared across runs or repositories, and the run's process removes `<run-dir>/worktrees/.stores/stores/` at its exit. The former `<state-root>/.stores/leerie/` (shared across runs, read-only to installs, through 0.44.3) is no longer written; an existing one can be deleted. The former `~/.cache/leerie/{pip,go-mod,cargo,corepack}` mounts, their `PIP_CACHE_DIR`/`GOMODCACHE`/`CARGO_HOME`/`COREPACK_HOME` `-e`s, the `npm_config_store_dir=/leerie-state/.pnpm-store` `-e` and Fly's `child_env["npm_config_store_dir"]` are gone: every worker of every earlier run wrote them. `COREPACK_HOME` is set explicitly on both sides, so corepack never falls back to `XDG_CACHE_HOME=/tmp/.cache` (the rootless mkdir failure the old mount fixed). |
-| `~/.leerie/.host` (never another: §2½ `LEERIE_HOST_DIR`) | `/leerie-host` | rw | Host-wide directory shared by every run on the host, whatever the repo; the launcher creates it with the cache dirs and passes `-e LEERIE_HOST_DIR=/leerie-host` after the `LEERIE_*` forward, so a host variable of that name cannot repoint it. Holds `build-slots/slot-<i>`, the lock files of the host build semaphore (DESIGN §6 *A host-wide build semaphore*; `_build_class_slot`), and `mise-install.lock`, the host's one toolchain-install lock (DESIGN §6 *One toolchain install at a time on a host*; `_mise_install_lock`), and, taken by the launcher on the host, `image-build.<key>.lock` (`_leerie_image_build_lock`) and `image-copy.<key>.lock` (`_leerie_image_copy_lock`), one pair per `IMAGE_TAG` (`<key>`: `_leerie_tag_key`), `image.lock` (`_leerie_image_lock`; the sweep, the reap and the frontend pull only) and `image-holds/<version>.lock` (the image hold). Ownership: rootless sees the host user's directory as its own (outer UID 0 → inner leerie); rootful's entry guard `chown`s the directory (not `-R`) to leerie; slot files are opened read-only, so one another identity created still locks. No such mount on Fly/EC2: `_host_shared_dir` falls back to `<state-root>/.host`, host-wide there. Pinned by `tests/test_host_dir_ownership.py`. |
+| `~/.leerie/.host` (never another: §2½ `LEERIE_HOST_DIR`) | `/leerie-host` | rw | Host-wide directory shared by every run on the host, whatever the repo; the launcher creates it with the cache dirs and passes `-e LEERIE_HOST_DIR=/leerie-host` after the `LEERIE_*` forward, so a host variable of that name cannot repoint it. Holds `build-slots/`, the host build semaphore's directory (DESIGN §6 *A host-wide build semaphore*; `_build_class_slot`): the claim files `claim-<seq>-<peak>-<tag>` and their makers' `pending-<tag>` files, and the `slot-<i>` files an older release locks, which an admitted claim holds shared (`_legacy_fence`); and `mise-install.lock`, the host's one toolchain-install lock (DESIGN §6 *One toolchain install at a time on a host*; `_mise_install_lock`), and, taken by the launcher on the host, `image-build.<key>.lock` (`_leerie_image_build_lock`) and `image-copy.<key>.lock` (`_leerie_image_copy_lock`), one pair per `IMAGE_TAG` (`<key>`: `_leerie_tag_key`), `image.lock` (`_leerie_image_lock`; the sweep, the reap and the frontend pull only) and `image-holds/<version>.lock` (the image hold). Ownership: rootless sees the host user's directory as its own (outer UID 0 → inner leerie); rootful's entry guard `chown`s the directory (not `-R`) to leerie; slot and claim files are opened read-only, so one another identity created still locks. No such mount on Fly/EC2: `_host_shared_dir` falls back to `<state-root>/.host`, host-wide there. Pinned by `tests/test_host_dir_ownership.py`. |
 | Each `--inspect-dir` path (translated) | `/inspect/<basename>` | ro | See below. |
 
 ### `LEERIE_*` env-var forwarding (local `nerdctl run`)
@@ -6200,8 +6200,8 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   `_build_class_slot(st, *, label)` — yields None without taking a host
   slot when `_EXEC_EXCLUSIVE` is set (the evaluation took one once it held
   its `exclusive()`); otherwise `_exec_lock().shared()` and then
-  `_host_build_slot(st, label=label)` (`_acquire_build_slot`, its fd
-  closed on exit; `take=False` yields None and takes nothing).
+  `_host_build_slot(st, label=label)` (`_acquire_build_slot`, its claim
+  released on exit; `take=False` yields None and takes nothing).
   `_capture_failing_test_ids` takes `_held_out_section` for a held-out
   file and `_build_class_slot` for any other run, never both;
   `_confirm_hold()` — async context
@@ -10745,27 +10745,60 @@ environment limit*.
   `_build_class_slot` around each `_BUILD_CLASS_AXES` (`build`, `tests`)
   command. `_capture_conformance_baseline` measures with `measure_peak=True`
   and calls `_record_blt_peak(st, axes, caps)`: `blt_peak = {memory_bytes,
-  pids, axis, slots}` — the largest memory peak and its axis, the largest
-  pids peak over every axis, `_build_sem_slots(memory peak)` — then
-  `_apply_blt_peak(st, caps)`. A resumed baseline (sentinel present) only
+  pids, axis}` — the largest memory peak and its axis, the largest pids
+  peak over every axis — then `_apply_blt_peak(st, caps)`. A `slots` key
+  a state of 0.113 or earlier carries is never read. A resumed baseline (sentinel present) only
   re-applies.
 - `_apply_blt_peak(st, caps)` raises `caps["worker_memory_max_bytes"]` to
   `int(_PEAK_MEMORY_FACTOR (1.25) × peak) + _PEAK_MEMORY_HEADROOM_BYTES (0.3
   GiB)` and `caps["worker_pids_max"]` to `ceil(_PEAK_PIDS_FACTOR (1.5) ×
   pids peak)` — only ever raising, never inventing a memory cap that is None
   — and records the applied values into `blt_peak`.
-- `_build_sem_slots(peak_bytes, mem_available=None) -> int` is
-  `max(1, (MemAvailable − _BUILD_SEM_RESERVE_BYTES (4 GiB)) // peak)`
-  (`_mem_available_bytes()` reads `/proc/meminfo`; unreadable → 1).
-  `_host_shared_dir(st) -> Path` is `$LEERIE_HOST_DIR` when that directory
-  is writable, else `<state-root>/.host`; `_build_sem_dir(st)` is its
-  `build-slots`.
-  `_acquire_build_slot(st, *, label, sleep=None) -> (fd, slot, slots)` tries
-  `slot-0 … slot-<n-1>` (`n` = `blt_peak.slots`, else
-  `_build_sem_slots(_WORKER_BUILD_PEAK_BYTES)`), each opened `O_RDONLY |
-  O_CREAT` and `flock(LOCK_EX | LOCK_NB)`, polling every
-  `_BUILD_SEM_POLL_SEC` (2 s); `fd` None (logged) when no slot file can be
-  opened at all — ungated, never fatal. `_build_class_slot(st, *, label)` is
+- The host build semaphore (DESIGN §6 *A host-wide build semaphore*) is
+  one budget, `_host_build_budget(mem_total=None) -> int`: `MemTotal −
+  _BUILD_SEM_RESERVE_BYTES (4 GiB)` (`_mem_total_bytes(path)` reads
+  `/proc/meminfo`), 0 when unreadable or under the reserve — every claim
+  then runs alone. `_host_shared_dir(st) -> Path` is `$LEERIE_HOST_DIR`
+  when that directory is writable, else `<state-root>/.host`;
+  `_build_sem_dir(st)` is its `build-slots`.
+  `_acquire_build_slot(st, *, label, sleep=None) -> _BuildClaim | None`
+  claims `_build_claim_peak(st)` (`blt_peak.memory_bytes`, else
+  `_WORKER_BUILD_PEAK_BYTES`) against the budget read once per call.
+  `_live_build_claims(d) -> list[((seq, tag), peak)]` lists the claim
+  files `claim-<seq:012d>-<peak>-<tag>` (`_build_claim_name(name) -> (seq,
+  peak, tag) | None`) and the `pending-<tag>` files, each opened `O_RDONLY`
+  and probed with `flock(LOCK_SH | LOCK_NB)` — refused only by its holder's
+  exclusive lock, never by another probe; one that locks has no holder and
+  is unlinked. No step waits on a lock another process holds.
+  `_make_build_claim(d, peak) -> _BuildClaim | None` makes the claim
+  with `seq` one past every claim file's in `d` (from the names alone) and
+  a random 12-hex `tag`: it creates `pending-<tag>` (`O_CREAT | O_EXCL`),
+  locks it exclusive and renames it to its claim name, so no probe ever
+  finds a live claim unlocked; it returns None, having removed its file,
+  when a probe took the pending file (the lock or the rename fails) or
+  when `_later_build_claims(d, (seq, tag))` — a claim file naming a later
+  `(seq, tag)` — is true once it is named, and the caller makes it again
+  after yielding to the event loop. Every admission attempt then lists the
+  live claims: the claim is admitted when the live claims with a lower
+  `(seq, tag)` are none or their peaks plus its own are at most the budget, and
+  then `_legacy_fence(d)` is not None, its descriptors kept as
+  `claim.fence`. `_legacy_fence(d) -> list[int] | None` opens `slot-0 …
+  slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) through
+  `_shared_slot_fd(path)` (`O_RDONLY | O_CREAT`, `flock(LOCK_SH |
+  LOCK_NB)`; None when held exclusive, -1 when it cannot be opened, which
+  locks for no one) and probes every other `slot-<i>` file in `d` the
+  same way; any one held exclusive closes them all and returns None.
+  Not admitted, it polls every `_BUILD_SEM_POLL_SEC` (2 s),
+  logging once `build slot: waiting for <peak> of the <budget> GiB budget
+  (<held> GiB claimed ahead by <k>[; an older release holds a slot]) —
+  <label>`, and on admission after at least one poll `build slot
+  <peak>/<budget> GiB free after <n>s — <label>`. A `BaseException` while
+  it waits (a cancellation) releases the claim before it propagates.
+  `_BuildClaim` carries `fd`, `path`, `seq`, `tag`, `peak`, `fence` (its shared
+  slot descriptors) and `ahead` (the live claims before it when admitted);
+  `_release_build_claim(claim)` unlinks its file and closes its
+  descriptors; `_host_build_slot` yields `claim.ahead`. None (logged) when the directory or
+  the claim file cannot be made — ungated, never fatal. `_build_class_slot(st, *, label)` is
   the async context manager the three callers use: `_measure_axes`
   (build/tests axes), `_capture_failing_test_ids` (every report run, so every
   B\* rerun) and `_settle_by_execution` (build/test argvs). It is taken
@@ -15850,7 +15883,7 @@ command line overrides it.
 | `declared_unrun_warnings` | dict | per-sid list of `DECLARED_CMD_UNRUN` issues on an `empty_handoff`-rescued subtask that settled `complete` without running them. No longer written — such a rescue is now settled by execution or re-driven (DESIGN §8 *Settled by execution*) — but still read by `phase_finalize`, so a run recorded before the change keeps surfacing it. |
 | `settled_by_execution` | dict[str, dict] | per-sid record of `_settle_by_execution` (DESIGN §8 *Settled by execution*): `{verdict, why, commands: [{argv, rc, attempts, passed, resource_affected, environment_limit, tail}], dirty, removed_untracked?, forbidden?}` (`forbidden[{argv, forbidden}]` only when a verify argv runs a command the task forbids — then nothing ran), written on every execution whatever the verdict; `no_op: true` when `_settle_nothing_to_change` ran it for a no-op claim (the one-re-drive rule). |
 | `ci_parity` | dict \| absent | CI parity (DESIGN §9 *The repository's own merge checks run too*), written by `_capture_ci_parity_baseline` and `_run_ci_parity_final`: `{baseline_done, config_files[], excluded_by_worker[], skipped?, base_sha, checks[], final?}`. Each check `{id, kind, argv, cwd, env, prerequisites, trigger, requires, strict_argv, source, coverage, selected, reason?, problems?, duplicate_of?, strict_from?, forbidden?, strict_forbidden?, strict_problems?, gate?: plain \| strict, ratchet?: diagnostic \| coverage, base?{rc, dirty, strict_rc?, diagnostics?{"file\ttext": count}, coverage?{"glob\|metric": pct}}}`; `reason` one of `left_to_test_axis`, `not_merge_gating`, `external_resource`, `db_reset`, `forbidden_by_task` (with `forbidden`, the entry the argv hits), `provenance` (with `problems`), `duplicate` (with `duplicate_of`, the id of the selected check that runs the same thing — `_ci_run_key`), `no_base_worktree`, `writes_tracked_files`, `red_at_baseline`, `coverage_unmeasured`; `strict_forbidden` is the entry a selected check's `strict_argv` hit, and `strict_problems` the `_ci_strict_problems` of one that failed provenance (that `strict_argv` then `null`; the check stays selected). `final` `{sha, results{id: {...}}, unmet[{id, kind, why: red \| new_diagnostics \| coverage_ratchet, argv, cwd, rc? \| diagnostics? \| thresholds?}], resource_affected[], pre_existing[], no_verdict[], budget_short_unsettled[], sized_out?[], budget_sec?, b_star?, skipped?}, reused?}` (`budget_sec`: the `confirm_budget_sec` the final confirm ran with, when it left a check `budget_short_unsettled`, which `_unmeasured_on_shipping_tree` then lists) (`reused`: the label of the kept measurement it was read from). `measured` `{<commit sha>: {label, results{id: raw}}}` — `_ci_measure`'s raw results per commit, the last `_CI_MEASURED_KEEP`, written by `_ci_remember` from the final pass and `_ci_round_regressions`. `baseline_done` is the baseline's resume sentinel; `final.sha` equal to the staging HEAD is the final half's. `browser_suite` (present only when `_browser_suite_candidate` found one, DESIGN §8 *A repository's browser suite is a channel the run provisions*): `{check_id, argv, runner, template, env[{name, value}], prerequisites[], requires[], source, viable, base{rc, timed_out, passed, failed, skipped, load_error, why?} | {why}}`, written by `_establish_browser_suite` before `ci_parity` is saved; `_browser_suite(st)` returns it only when `viable`. |
-| `blt_peak` | dict \| absent | the base-health baseline's measured peak (DESIGN §6 *The repo's own build peak*): `{memory_bytes, pids, axis, slots, worker_memory_max_bytes, worker_pids_max}` — the largest `memory.peak` / `pids.peak` across the measured axes, the host build-semaphore slot count sized from it, and the raised caps `_apply_blt_peak` applied. Re-applied on resume. |
+| `blt_peak` | dict \| absent | the base-health baseline's measured peak (DESIGN §6 *The repo's own build peak*): `{memory_bytes, pids, axis, worker_memory_max_bytes, worker_pids_max}` — the largest `memory.peak` / `pids.peak` across the measured axes (`memory_bytes` is the size of every host build claim the run makes, DESIGN §6 *A host-wide build semaphore*), and the raised caps `_apply_blt_peak` applied. Re-applied on resume. A `slots` key from 0.113 or earlier is ignored. |
 | `answers` | dict[str, str] | user answers to classifier questions (and source-of-truth) |
 | `artifact_registry` | list[dict] | shared artifact vocabulary (DESIGN §5 *Artifact-registry worker*). |
 | `needs_source_of_truth` | bool | whether classifier asked for source-of-truth disambiguation. |

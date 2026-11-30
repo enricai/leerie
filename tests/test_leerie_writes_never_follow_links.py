@@ -454,6 +454,10 @@ _LEERIE_ONLY = {
     "run_recapture_deps", "_build_repo_map", "_tree_sitter_extraction_works",
     "_selfcheck_prepare", "_require_heldout_sandbox",
     "_acquire_build_slot", "_mise_install_lock",
+    # A build claim's file, in the host directory's `build-slots/`, which no
+    # grant names for writing: made, removed with its holder, or removed
+    # once nothing locks it.
+    "_make_build_claim", "_release_build_claim", "_live_build_claims",
     # A CPU slot's lock file, beside the build slots' in the host
     # directory, which no grant names for writing.
     "_take_cpu_share",
