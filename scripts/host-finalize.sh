@@ -6,7 +6,8 @@
 # push/PR mechanics — the discovery of *which* run to finalize differs.
 #
 # Exports: host_finalize <run-dir>, host_prepush_preflight <repo> <branch>,
-#          host_base_freshness_check <repo>, host_bring_back_run_branch <run-dir>
+#          host_base_freshness_check <repo>, host_bring_back_run_branch <run-dir>,
+#          host_publish_fetched_run_branch <run-branch> <state.json>
 #
 # Inputs (env or args):
 #   $1                — absolute path to .leerie/runs/<run-id>/
@@ -512,6 +513,42 @@ host_base_freshness_check() {
   return 0
 }
 
+# _host_settled_tip <repo> <state.json> <tip> — the commit of the run branch
+# the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*):
+# the merge base of <tip> and every commit the run's write-ahead registry
+# (`unsettled` in state.json) names, which no pending step can take back.
+# <tip> itself when nothing is recorded, or when there is no state.json.
+# Fails closed: an unreadable state.json, an entry that is not a commit name
+# (an empty one is a step that could not read its start), or a merge base
+# git cannot compute, prints nothing and returns 1.
+_host_settled_tip() {
+  local repo="$1" state="$2" tip="$3" shas s
+  if [ ! -e "$state" ]; then
+    printf '%s\n' "$tip"
+    return 0
+  fi
+  shas="$(jq -r '(.unsettled // {}) as $u
+    | if ($u | type) != "object" then error("unsettled is not an object")
+      else $u | to_entries[] | .value
+        | if type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$")
+          then . else error("not a commit name") end
+      end' "$state")" || return 1
+  if [ -z "$shas" ]; then
+    printf '%s\n' "$tip"
+    return 0
+  fi
+  local -a commits=()
+  while IFS= read -r s; do
+    case "$s" in
+      *[!0-9a-f]*|'') return 1 ;;
+    esac
+    [ "${#s}" -eq 40 ] || [ "${#s}" -eq 64 ] || return 1
+    commits+=("$s")
+  done <<<"$shas"
+  git --git-dir="$repo" merge-base --octopus "$tip" "${commits[@]}" \
+    2>/dev/null || return 1
+}
+
 # host_bring_back_run_branch <run-dir> — bring `leerie/runs/<id>` back from
 # the run's own repository (`<run-dir>/repo`, DESIGN §6 *The run's own
 # repository*) into $USER_REPO: the one ref of the run the user receives.
@@ -532,13 +569,26 @@ host_bring_back_run_branch() {
   local repo="$run_dir/repo"
   local run_json="$run_dir/run.json"
   [ -f "$repo/HEAD" ] || return 0
-  local run_id branch tip recorded current
+  local run_id branch raw tip held recorded current
   run_id="$(basename "$run_dir")"
   branch="leerie/runs/$run_id"
   # Named, never discovered: git refuses to find a bare repository from a
   # path under safe.bareRepository=explicit (review round 17 M3).
-  tip="$(git --git-dir="$repo" rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null || true)"
-  [ -n "$tip" ] || return 0
+  raw="$(git --git-dir="$repo" rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  [ -n "$raw" ] || return 0
+  # Only a settled tip, never a commit a pending step may still take back
+  # (DESIGN §6 *Only a settled tip is brought back*); when that cannot be
+  # told, nothing.
+  if ! tip="$(_host_settled_tip "$repo" "$run_dir/state.json" "$raw")" \
+      || [ -z "$tip" ]; then
+    echo "[leerie] bring-back: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — nothing brought back; the run's branch is at $raw in $repo" >&2
+    return 1
+  fi
+  held=0
+  if [ "$tip" != "$raw" ]; then
+    held=2
+    echo "[leerie] bring-back: $(_terminal_safe "$branch") is at $raw in $repo, but a step of the run has no verdict yet — bringing back only the settled $tip" >&2
+  fi
   recorded=""
   if [ -f "$run_json" ]; then
     recorded="$(jq -r '.brought_back_sha // ""' "$run_json")"
@@ -547,13 +597,13 @@ host_bring_back_run_branch() {
   if [ "$current" = "$tip" ]; then
     [ -f "$run_json" ] && [ "$recorded" != "$tip" ] \
       && _host_finalize_update_run_json "$run_json" "brought_back_sha=$tip"
-    return 0
+    return "$held"
   fi
   if [ "$current" != "$recorded" ]; then
-    echo "[leerie] bring-back: $(_terminal_safe "$branch") in your repository is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $tip in $repo" >&2
+    echo "[leerie] bring-back: $(_terminal_safe "$branch") in your repository is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $raw in $repo" >&2
     # 2: the run has commits that are in no ref of yours — a caller about
     # to delete the run's repository must keep it.
-    [ "$tip" = "$recorded" ] && return 0
+    [ "$raw" = "$recorded" ] && return 0
     return 2
   fi
   local incoming="refs/leerie/incoming/$run_id"
@@ -585,6 +635,42 @@ host_bring_back_run_branch() {
   git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
   [ -f "$run_json" ] && _host_finalize_update_run_json "$run_json" "brought_back_sha=$tip"
   echo "[leerie] bring-back: $(_terminal_safe "$branch") is at $tip in your repository" >&2
+  # 2 when commits were held back: they are in no ref of yours yet.
+  return "$held"
+}
+
+# host_publish_fetched_run_branch <run-branch> <state.json> — a remote run's
+# bring-back (DESIGN §6 *A remote run's fetch publishes the same tip*). The
+# remote fetcher has put the run branch's tip under
+# `refs/leerie/incoming/<run-id>` in $USER_REPO and streamed the run's state
+# home; this sets `refs/heads/<run-branch>` to the settled tip of that state,
+# replacing it as the remote fetch always did. The incoming ref is deleted
+# when nothing was held back and kept otherwise, so the held commits stay in
+# a ref of the user's. Returns 1, leaving the branch as it was, when the
+# settled tip cannot be told; else 0.
+host_publish_fetched_run_branch() {
+  local branch="$1" state="$2"
+  local run_id="${branch##*/}"
+  local incoming="refs/leerie/incoming/$run_id"
+  local git_dir raw tip
+  git_dir="$(git -C "$USER_REPO" rev-parse --absolute-git-dir 2>/dev/null)" \
+    || return 1
+  raw="$(git -C "$USER_REPO" rev-parse --verify -q "$incoming^{commit}" 2>/dev/null)" \
+    || return 1
+  if ! tip="$(_host_settled_tip "$git_dir" "$state" "$raw")" || [ -z "$tip" ]; then
+    echo "[leerie] fetch: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — $(_terminal_safe "$branch") left as it is; the run's tip is at $raw under $incoming" >&2
+    return 1
+  fi
+  if ! git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref \
+      -m "leerie: fetch $branch" "refs/heads/$branch" "$tip"; then
+    echo "[leerie] fetch: could not set $(_terminal_safe "$branch") to $tip; the run's tip is under $incoming" >&2
+    return 1
+  fi
+  if [ "$tip" = "$raw" ]; then
+    git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
+  else
+    echo "[leerie] fetch: $(_terminal_safe "$branch") is at $raw on the machine, but a step of the run has no verdict yet — $(_terminal_safe "$branch") is at the settled $tip; the rest is under $incoming" >&2
+  fi
   return 0
 }
 

@@ -56,6 +56,11 @@ set -euo pipefail
 _EC2_FETCH_BRANCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$_EC2_FETCH_BRANCH_DIR/_log.sh"
+# host_publish_fetched_run_branch: the run branch the user receives is the
+# settled tip, as on every bring-back (DESIGN §6 *A remote run's fetch
+# publishes the same tip*).
+# shellcheck source=scripts/host-finalize.sh
+. "$_EC2_FETCH_BRANCH_DIR/../host-finalize.sh"
 # ec2_remote_exec / ec2_tar_pipe / require_aws / _seed_timeout_prefix.
 # Guard against double-sourcing clobbering an already-loaded ec2-lib.sh
 # (mirrors ec2-seed-repo.sh's independent-sourceability requirement).
@@ -275,7 +280,9 @@ print(best[3])
 
     local _fetch_refspecs=""
     if [ "$_branch_present" = "true" ]; then
-      _fetch_refspecs="+$run_branch:$run_branch"
+      # Under a ref of its own: the user's branch is set from it only once
+      # the run's state is home (Step 3).
+      _fetch_refspecs="+$run_branch:refs/leerie/incoming/$run_id"
     fi
     for _ref in $_subtask_refs; do
       [ -n "$_ref" ] || continue
@@ -291,7 +298,7 @@ print(best[3])
     fi
     rm -f "$host_bundle"
     if [ "$_branch_present" = "true" ]; then
-      remote_log "remote: run branch $run_branch fetched to host"
+      remote_log "remote: run branch $run_branch fetched to host under refs/leerie/incoming/$run_id"
     else
       remote_log "remote: subtask branches fetched to host"
     fi
@@ -314,6 +321,14 @@ print(best[3])
   fi
 
   remote_log "remote: run state directory fetched to $host_leerie_runs/$run_id"
+
+  # Only a settled tip is brought back (DESIGN §6 *A remote run's fetch
+  # publishes the same tip*): a run stopped mid-step reaches this fetch too.
+  if [ "$_branch_present" = "true" ] && ! host_publish_fetched_run_branch \
+       "$run_branch" "$host_leerie_runs/$run_id/state.json"; then
+    remote_log "fetch_state_ec2: $run_branch not brought back (no settled tip could be told)"
+    return 1
+  fi
 
   # run.json arrives unchanged: its no_push is the run's one push choice,
   # recorded by the orchestrator at the run's start, and host_finalize reads
