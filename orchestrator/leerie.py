@@ -30965,6 +30965,13 @@ _FORBID_INTERP_EVAL: dict[str, frozenset[str]] = {
 # program text, a mechanical string, never prose).
 _FORBID_STR_LIT = re.compile(
     r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
+# A call's `(`: one written directly after a name. Only a call gives a list
+# to something that runs it as an argv (DESIGN §9 *Every string literal in
+# inline code is a command, unless an argv list runs it with its operands*).
+_FORBID_CALL_OPEN = re.compile(r"[A-Za-z0-9_$]\(")
+# The word process APIs ask for a shell with (`shell=True`, `{shell: true}`),
+# written as code.
+_FORBID_SHELL_WORD = re.compile(r"(?<![A-Za-z0-9_$])shell(?![A-Za-z0-9_$])")
 _FORBID_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The token a pnpm `--filter` value travels as beside a run's environment.
 _FORBID_PNPM_FILTER = "pnpm --filter "
@@ -31199,6 +31206,162 @@ def _forbidden_interp_head(word: str) -> str:
     return "python3" if re.fullmatch(r"python[0-9.]*", head) else head
 
 
+def _forbidden_seq(code: str, i: int, close: str
+                   ) -> tuple[list[tuple[int, int]], int] | None:
+    """The comma-separated elements of the sequence opening just before
+    `code[i]` and closed by `close`, as spans, with the index past the close.
+    Quotes and nested brackets are skipped whole. None when it is unbalanced
+    or does not close, so an unreadable sequence is never a list. A trailing
+    comma adds no element."""
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    elems: list[tuple[int, int]] = []
+    stack: list[str] = []
+    start = j = i
+    while j < len(code):
+        c = code[j]
+        if c in "'\"`":
+            m = _FORBID_STR_LIT.match(code, j)
+            if not m:
+                return None
+            j = m.end()
+            continue
+        if c in pairs:
+            stack.append(pairs[c])
+        elif c in ")]}":
+            if stack:
+                if c != stack.pop():
+                    return None
+            elif c != close:
+                return None
+            else:
+                if elems and not code[start:j].strip():
+                    return elems, j + 1
+                return elems + [(start, j)], j + 1
+        elif c == "," and not stack:
+            elems.append((start, j))
+            start = j + 1
+        j += 1
+    return None
+
+
+def _forbidden_bracket_list(code: str, span: tuple[int, int]
+                            ) -> list[tuple[int, int]] | None:
+    """The elements of `code[span]` when it is, whole, one `[ … ]` list."""
+    s, e = span
+    while s < e and code[s].isspace():
+        s += 1
+    if s >= e or code[s] != "[":
+        return None
+    got = _forbidden_seq(code, s + 1, "]")
+    if got is None or code[got[1]:e].strip():
+        return None
+    return got[0]
+
+
+def _forbidden_literal_argv_lists(code: str
+                                  ) -> list[tuple[list[str], list[int],
+                                                  list[str]]]:
+    """Each argv list a call in interpreter code is given, as
+    `(words, starts, head)`: its literal words, each one's offset in `code`,
+    and — when the list's head is an expression, not a literal — every
+    literal word of it, for the caller's check that no interpreter at that
+    head runs one as code (else `head` is empty). A list is the call's first
+    argument whole, `run(['pytest', 'x'])`, or a literal first argument and a
+    `[ … ]` second, `spawnSync("pytest", ["x"])`; never a `(` tuple or a
+    parenthesised literal (DESIGN §9 *Every string literal in inline code is
+    a command, unless an argv list runs it with its operands*)."""
+    out: list[tuple[list[str], list[int], list[str]]] = []
+    # A `name(` inside a string literal is text, not a call; a scan started
+    # there would pair quotes out of step with the literals read alone.
+    texts = [m.span() for m in _FORBID_STR_LIT.finditer(code)]
+    for call in _FORBID_CALL_OPEN.finditer(code):
+        if any(a <= call.start() < b for a, b in texts):
+            continue
+        got = _forbidden_seq(code, call.end(), ")")
+        if got is None or not got[0]:
+            continue
+        args = got[0]
+        elems = _forbidden_bracket_list(code, args[0])
+        if (elems is None and len(args) > 1 and _FORBID_STR_LIT.fullmatch(
+                code[args[0][0]:args[0][1]].strip())):
+            rest = _forbidden_bracket_list(code, args[1])
+            elems = None if rest is None else [args[0], *rest]
+        if not elems:
+            continue
+        words: list[str] = []
+        starts: list[int] = []
+        opened = False
+        for k, (s, e) in enumerate(elems):
+            text = code[s:e]
+            m = _FORBID_STR_LIT.fullmatch(text.strip())
+            if m:
+                words.append(next(g for g in m.groups() if g is not None))
+                starts.append(s + len(text) - len(text.lstrip()))
+            elif k == 0 and text.strip() and not _FORBID_STR_LIT.search(text):
+                opened = True
+            else:
+                words = []
+                break
+        # An expression's own options come before the command it runs.
+        first = next((k for k, w in enumerate(words)
+                      if not opened or not w.startswith("-")), len(words))
+        if words[first:]:
+            out.append((words[first:], starts[first:],
+                        words if opened else []))
+    return out
+
+
+def _forbidden_code_names_shell(code: str) -> bool:
+    """Whether interpreter code asks for a shell: the word `shell` written
+    as code (`shell=True`, `{shell: true}`, `dict(shell=True)`), or a string
+    literal that is exactly `shell` (`**{'shell': True}`). A list run through
+    a shell is not exec'd as an argv — `sh -c` runs its first element alone —
+    so then no list exempts a literal from its reading alone. The whole code
+    is read, as the request can travel through a name (`run([...], **kw)`),
+    and the value is not, so `shell=False` keeps the safe side (DESIGN §9
+    *Every string literal in inline code is a command, unless an argv list
+    runs it with its operands*)."""
+    if any(next(g for g in m.groups() if g is not None) == "shell"
+           for m in _FORBID_STR_LIT.finditer(code)):
+        return True
+    return _FORBID_SHELL_WORD.search(_FORBID_STR_LIT.sub(" ", code)) is not None
+
+
+def _forbidden_reading_keys(readings: list[tuple[list[str], frozenset[str]]]
+                            ) -> set[tuple[tuple[str, ...], frozenset[str]]]:
+    """`readings` as a set, to compare what two readings run."""
+    return {(tuple(argv), env) for argv, env in readings}
+
+
+def _forbidden_list_runs_it(words: list[str], j: int, head: list[str],
+                            whole: list[tuple[list[str], frozenset[str]]],
+                            depth: int, keep_xargs: bool,
+                            env: frozenset[str]) -> bool:
+    """Whether the argv list `words` (read as `whole`) runs `words[j]` with
+    the elements after it, so that reading the literal alone as a command —
+    a runner with no operands — is not what the code runs (DESIGN §9 *Every
+    string literal in inline code is a command, unless an argv list runs it
+    with its operands*). All three must hold: read alone it is one argv word
+    (a blank or shell syntax makes it a command string a shell may run);
+    what `words[j:]` reads as is part of `whole` (the head, or the program a
+    wrapper unwraps to — not a middle name of a list of commands); and, for
+    a list whose head is an expression (`head`, its literal words), no
+    interpreter or shell the matcher knows, at that head, runs it as code."""
+    alone = _forbidden_reading_keys(
+        _forbidden_argvs_env(words[j], depth, keep_xargs, env))
+    if alone != _forbidden_reading_keys(
+            _forbidden_normalize([words[j]], depth, keep_xargs, env)):
+        return False
+    if not _forbidden_reading_keys(_forbidden_normalize(
+            words[j:], depth, keep_xargs, env)) <= _forbidden_reading_keys(
+                whole):
+        return False
+    return not head or not any(
+        alone <= _forbidden_reading_keys(_forbidden_normalize(
+            [h, *head], depth, keep_xargs, env))
+        for h in sorted({*_FORBID_INTERP_EVAL, *_FORBID_SHELLS}))
+
+
 def _forbidden_normalize(argv: list[str], depth: int,
                          keep_xargs: bool = False,
                          env: frozenset[str] = frozenset()
@@ -31302,7 +31465,27 @@ def _forbidden_normalize(argv: list[str], depth: int,
                     fenv = frozenset(env)
                     out = _forbidden_argvs_env(code, depth + 1, keep_xargs,
                                                fenv)
+                    # Every literal is a command string, but one an argv
+                    # list runs with its operands (DESIGN §9 *Every string
+                    # literal in inline code is a command, unless an argv
+                    # list runs it with its operands*); none is, in code that
+                    # asks for a shell.
+                    kept: set[int] = set()
+                    exempt = not _forbidden_code_names_shell(code)
+                    for words, starts, head in _forbidden_literal_argv_lists(
+                            code):
+                        whole = _forbidden_normalize(words, depth + 1,
+                                                     keep_xargs, fenv)
+                        out.extend(whole)
+                        if exempt:
+                            kept.update(
+                                starts[j] for j in range(len(words))
+                                if _forbidden_list_runs_it(
+                                    words, j, head, whole, depth + 1,
+                                    keep_xargs, fenv))
                     for m in _FORBID_STR_LIT.finditer(code):
+                        if m.start() in kept:
+                            continue
                         lit = next(g for g in m.groups() if g is not None)
                         out.extend(_forbidden_argvs_env(
                             lit, depth + 1, keep_xargs, fenv))
