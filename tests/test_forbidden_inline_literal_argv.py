@@ -1,12 +1,15 @@
-"""#536: a list of string literals in inline interpreter code is one argv
-(DESIGN §9 *A list of string literals in inline code is one argv*).
+"""#536: every string literal in inline interpreter code is a command, unless
+an argv list runs it with its operands (DESIGN §9 *Every string literal in
+inline code is a command, unless an argv list runs it with its operands*).
 
 A task forbidding the full suite yields `pytest tests/` (`whole_suite`). Its
 own prescribed check ran the tests through `node -e` with `spawnSync` and a
 list argv, and the matcher read each string literal alone: the element
 `"pytest"` became a runner with no operands — a whole-suite run — and the
-scoped check was denied every round. A bare runner launched from inline code
-must stay denied.
+scoped check was denied every round. Every literal is still read alone, as
+before; only a literal an argv list runs with its operands is not. Two
+earlier rules grouped literals by the punctuation between them instead, and
+each let whole-suite runs through (#552): those shapes are pinned here.
 """
 from __future__ import annotations
 
@@ -32,11 +35,9 @@ SCOPED_LIST = [
     "[\"tests/test_a.py\"])'",
     "python3 -c \"import subprocess,sys; subprocess.run("
     "[sys.executable,'-m','pytest','tests/test_a.py'])\"",
-    # A list bracket makes the command an element: a call's whole argument,
-    # or the list after the command (amendment 2, B9).
+    # An argv list a call is given: its whole first argument, or a literal
+    # command and a list after it (amendment 3).
     "python3 -c \"import subprocess; subprocess.run(['pytest','x'])\"",
-    "python3 -c \"import subprocess; "
-    "subprocess.run(('pytest','tests/a.py'))\"",
     "python3 -c \"import subprocess; "
     "subprocess.run(['pytest','tests/a.py'], cwd='.')\"",
     "node -e 'require(\"child_process\").spawnSync(\"pytest\", "
@@ -75,6 +76,86 @@ OPTIONS_OBJECT = [
     "{\"cwd\": \".\"})'",
 ]
 
+# Amendment 3: lists of three command names run one by one, with the runner
+# first, in the middle and last, in each form the third judge listed. On
+# 10669b3e only a run's first literal was still read alone, so a middle or
+# last `pytest` read as `pytest mypy` — pytest with an operand — and ran.
+_NAME_LISTS = {
+    "first": ("pytest", "ruff", "mypy"),
+    "middle": ("ruff", "pytest", "mypy"),
+    "last": ("ruff", "mypy", "pytest"),
+}
+_LIST_FORMS = {
+    "list-comprehension":
+        "python3 -c \"import os; [os.system(c) for c in ['{0}', '{1}', "
+        "'{2}']]\"",
+    "tuple":
+        "python3 -c \"import os; [os.system(c) for c in ('{0}', '{1}', "
+        "'{2}')]\"",
+    "python-for":
+        "python3 -c \"import os\nfor c in ['{0}', '{1}', '{2}']: "
+        "os.system(c)\"",
+    "forEach":
+        "node -e '[\"{0}\", \"{1}\", \"{2}\"].forEach("
+        "c => require(\"child_process\").execSync(c))'",
+    "map":
+        "python3 -c \"import os; list(map(os.system, ['{0}','{1}','{2}']))\"",
+    "ruby-each":
+        "ruby -e '[\"{0}\", \"{1}\", \"{2}\"].each {{ |c| system(c) }}'",
+    "perl-for":
+        "perl -e 'system($_) for (\"{0}\", \"{1}\", \"{2}\")'",
+}
+COMMAND_LISTS = [
+    pytest.param(form.format(*names), id=f"{fname}-{pos}")
+    for fname, form in _LIST_FORMS.items()
+    for pos, names in _NAME_LISTS.items()
+]
+
+# Amendment 3: a parenthesised literal, tuple or list is not an argv list a
+# call is given. Four were allowed on 10669b3e, where `(` counted as a list
+# bracket: the two parenthesised modes, the tuple and the parenthesised list.
+# Main denies all six.
+PARENTHESISED = [
+    "python3 -c \"import os; os.popen('pytest', ('r'))\"",
+    "node -e 'require(\"child_process\").execSync(\"pytest\", (\"utf8\"))'",
+    "node -e 'require(\"child_process\").execSync((\"pytest\"), \"utf8\")'",
+    "python3 -c \"import os; os.popen(('pytest'), 'r')\"",
+    "python3 -c \"import subprocess as s; s.run(('pytest', 'tests/a.py'))\"",
+    "python3 -c \"import subprocess as s; "
+    "s.run((['pytest', 'tests/a.py']), check=True)\"",
+]
+
+# The #536 list whose head is an expression the matcher cannot read: its
+# options come first, and the argv runs `pytest tests/test_a.py`.
+EXPRESSION_HEAD_SCOPED = (
+    "python3 -c \"import subprocess,sys; subprocess.run("
+    "[sys.executable,'-m','pytest','tests/test_a.py'])\"")
+
+# Amendment 3: lists that do not run their `pytest` with operands.
+NOT_RUN_WITH_OPERANDS = [
+    # An expression head whose list is a whole-suite run, or runs `pytest`
+    # as code: no interpreter or shell at that head may run it as code.
+    "python3 -c \"import subprocess,sys; "
+    "subprocess.run([sys.executable,'-m','pytest','-q'])\"",
+    "python3 -c \"import subprocess,sys; "
+    "subprocess.run([sys.executable,'-c','pytest','tests/a.py'])\"",
+    "python3 -c \"import subprocess; subprocess.run([sh, '-c', 'pytest', "
+    "'x'])\"",
+    # An expression is not a call's command: `map`'s first argument is the
+    # function, and its list is commands, run one by one.
+    "python3 -c \"import os; list(map(os.system, ['pytest','tests/a.py']))\"",
+    "node -e 'require(\"child_process\").spawnSync(process.execPath, "
+    "[\"-m\", \"pytest\", \"tests/a.py\"])'",
+    # The list runs its head, not this `pytest`: argv[0] is a name, the
+    # middle of a list is an operand of the first.
+    "python3 -c \"import os; os.execvp('pytest', ['pytest'])\"",
+    "python3 -c \"import subprocess; subprocess.run(['ruff','pytest',"
+    "'mypy'])\"",
+    # A literal with shell syntax is a command string a shell may run.
+    "node -e 'require(\"child_process\").spawnSync(\"pytest; ls\", [\"x\"], "
+    "{shell: true})'",
+]
+
 # B2: whole-suite runs launched from inline code.
 BARE = [
     "node -e 'require(\"child_process\").spawnSync(\"pytest\")'",
@@ -103,6 +184,8 @@ BARE = [
     "perl -e 'system(\"pytest\", \"tests/test_a.py\")'",
     # A list of one literal is still that literal read as a command.
     "python3 -c \"import subprocess; subprocess.run(['pytest'])\"",
+    *PARENTHESISED,
+    *NOT_RUN_WITH_OPERANDS,
 ]
 
 # B5: the issue's table rows that were already right.
@@ -129,46 +212,51 @@ def test_the_issue_table_rows_that_were_right_stay_right(leerie, cmd):
     assert leerie._forbidden_command_hit(cmd, FORBID) is None
 
 
-def test_literal_runs_group_a_list_and_split_at_anything_else(leerie):
-    runs = leerie._forbidden_literal_runs(
-        'c.spawnSync("python3",["-m","pytest","tests/a.py"],'
-        '{stdio:"inherit"}); c.execSync("ls -l")')
-    assert runs == [(["python3", "-m", "pytest", "tests/a.py"], True),
-                    (["inherit"], False), (["ls -l"], False)]
+@pytest.mark.parametrize("cmd", COMMAND_LISTS)
+def test_a_list_of_commands_runs_each_one(leerie, cmd):
+    assert leerie._forbidden_command_hit(cmd, FORBID) == "pytest tests/"
 
 
-def test_an_options_object_ends_the_run(leerie):
-    # An object's key or value is not a list element: `{` ends the run, so
-    # the command literal stays a run of its own. Literals inside the braces
-    # still group among themselves, which only adds readings.
-    runs = leerie._forbidden_literal_runs(
-        'c.execSync("pytest", {"stdio": "inherit", "cwd": "."})')
-    assert runs == [(["pytest"], False), (["stdio"], False),
-                    (["inherit", "cwd"], False), (["."], False)]
-    runs = leerie._forbidden_literal_runs(
-        'c.spawnSync("pytest", ["tests/a.py"], {"stdio": "inherit"})')
-    assert runs[0] == (["pytest", "tests/a.py"], True)
+def test_a_list_with_an_expression_head_reads_from_its_command(leerie):
+    assert leerie._forbidden_command_hit(
+        EXPRESSION_HEAD_SCOPED, FORBID) is None
+    argvs = leerie._forbidden_argvs(EXPRESSION_HEAD_SCOPED)
+    assert ["pytest", "tests/test_a.py"] in argvs
+    assert ["pytest"] not in argvs
 
 
 @pytest.mark.parametrize("code, expected", [
-    # The list after the command: a `[` between the first two literals.
-    ('spawnSync("pytest", ["tests/a.py"])', (["pytest", "tests/a.py"], True)),
-    # A call's whole argument, a list or a tuple, with more arguments after.
-    ("run(['pytest', 'x'])", (["pytest", "x"], True)),
-    ("run(('pytest', 'x'))", (["pytest", "x"], True)),
-    ("run(['pytest', 'x',], cwd=d)", (["pytest", "x"], True)),
-    # A call's bare arguments: no bracket makes the command an element.
-    ("os.popen('pytest', 'r')", (["pytest", "r"], False)),
-    ('system("pytest", "a")', (["pytest", "a"], False)),
-    # A list that is not a call's whole argument.
-    ("for c in ['pytest', 'ruff']: x(c)", (["pytest", "ruff"], False)),
-    ("map(f, ['pytest', 'ruff'])", (["pytest", "ruff"], False)),
-    ("all(['pytest', 'ruff'].map(f))", (["pytest", "ruff"], False)),
-    ('["pytest", "ruff"].forEach(f)', (["pytest", "ruff"], False)),
+    # A call's whole first argument, with more arguments after it.
+    ("run(['pytest', 'x'], cwd=d)", [(["pytest", "x"], [5, 15], [])]),
+    ("run(['pytest', 'x',])", [(["pytest", "x"], [5, 15], [])]),
+    # A literal command, then its argument list.
+    ('spawnSync("pytest", ["a.py"], {stdio: "inherit"})',
+     [(["pytest", "a.py"], [10, 21], [])]),
+    # An expression head: the argv starts after its options, and every
+    # literal word is kept for the eval-flag check.
+    ("run([sys.executable, '-m', 'pytest', 'a.py'])",
+     [(["pytest", "a.py"], [27, 37], ["-m", "pytest", "a.py"])]),
+    # Not a list a call is given.
+    ("run(('pytest', 'x'))", []),
+    ("run((['pytest', 'x']))", []),
+    ("os.popen('pytest', ('r'))", []),
+    ("os.popen('pytest', 'r')", []),
+    ("map(os.system, ['pytest', 'x'])", []),
+    ("for c in ['pytest', 'x']: f(c)", []),
+    ('["pytest", "x"].forEach(f)', []),
+    ("run(['pytest', 'x'][0])", []),
+    ("run(['pytest'] + ['x'])", []),
+    ("run(args=['pytest', 'x'])", []),
+    ("run(['pytest', files])", []),
+    ("run([a, b, 'pytest'])", []),
+    ("run(['pytest', 'x'", []),
+    # A call written inside a string literal is text, not a call.
+    ('s = "run([\'pytest\', \'x\'])"', []),
+    ("""x = "f(['"; run(['pytest', 'y'])""",
+     [(["pytest", "y"], [17, 27], [])]),
 ])
-def test_only_a_list_bracket_makes_the_command_an_element(
-        leerie, code, expected):
-    assert leerie._forbidden_literal_runs(code)[0] == expected
+def test_only_a_list_a_call_is_given_is_an_argv(leerie, code, expected):
+    assert leerie._forbidden_literal_argv_lists(code) == expected
 
 
 def test_the_list_is_read_as_its_argv(leerie):
@@ -226,3 +314,23 @@ def test_the_real_hook_denies_a_command_with_a_mode(leerie):
         "hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
     assert "pytest tests/" in out["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("cmd", [
+    pytest.param(_LIST_FORMS["list-comprehension"].format(
+        *_NAME_LISTS["middle"]), id="command-list"),
+    pytest.param(PARENTHESISED[0], id="parenthesised-mode"),
+    pytest.param(PARENTHESISED[4], id="tuple"),
+    pytest.param(NOT_RUN_WITH_OPERANDS[2], id="eval-flag-head"),
+    pytest.param(NOT_RUN_WITH_OPERANDS[3], id="expression-call-head"),
+    pytest.param(NOT_RUN_WITH_OPERANDS[5], id="not-the-head"),
+    pytest.param(NOT_RUN_WITH_OPERANDS[7], id="shell-syntax"),
+])
+def test_the_real_hook_denies_each_family(leerie, cmd):
+    out = json.loads(_hook(leerie, cmd))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert "pytest tests/" in out["permissionDecisionReason"]
+
+
+def test_the_real_hook_allows_an_expression_head_scoped_list(leerie):
+    assert _hook(leerie, EXPRESSION_HEAD_SCOPED) == ""

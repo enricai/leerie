@@ -22366,8 +22366,8 @@ Three layers follow, each derived from that one list:
   on `Bash` that runs leerie's own matcher in a separate process: it
   splits the command with the same quote-aware scan as the whole-suite
   rules, unwraps wrappers, shells, `eval`, runner proxies and
-  interpreter eval flags (the code's string literals are read as
-  commands too, a list of them as one argv), normalises package-manager spellings — each manager's OWN global options
+  interpreter eval flags (each string literal in the code is read as
+  a command too, unless an argv list runs it with its operands), normalises package-manager spellings — each manager's OWN global options
   (one table for all of them listed `-w` as taking a value, which is npm's
   `--workspace <name>` but pnpm's flag `--workspace-root`, so `pnpm -w
   test` ran past a forbidden `pnpm test`), checked against the real pnpm,
@@ -22381,47 +22381,57 @@ Three layers follow, each derived from that one list:
   so `pytest -p no:cacheprovider` is still a whole-suite run, not a run of
   a file named `no:cacheprovider`.
 
-  *A list of string literals in inline code is one argv.* An
-  interpreter's eval code (`node -e`, `python3 -c`, `perl -e`, …: every
-  eval flag, one rule, no table of languages) is not shell, so the matcher
-  reads its string literals. A literal standing alone is a command string
-  (`execSync("pytest tests/a.py")`, `os.system('…')`). Literals that follow
-  one another with only whitespace, `,` and an opening `[` or `(` between
-  them form a run, and a run of two or more is also read as argvs: every
-  tail of it, since a list's head may be an expression the matcher cannot
-  read (`[sys.executable, '-m', 'pytest']`) and a tail never drops a
-  trailing operand; plus each element holding a blank as a command string
-  (`['pytest tests/', 'ruff .']`). The list read whole matches a forbidden
-  command of several words that no element alone could:
-  `spawnSync("pnpm", ["run", "test"])` ran past a forbidden `pnpm run test`
-  before.
+  *Every string literal in inline code is a command, unless an argv list
+  runs it with its operands.* An interpreter's eval code (`node -e`,
+  `python3 -c`, `perl -e`, …: every eval flag, one rule, no table of
+  languages) is not shell, so the matcher reads its string literals, and
+  each is read alone as a command string (`execSync("pytest tests/a.py")`,
+  `os.system('…')`). Nothing between two literals can say what they are:
+  `system("pytest", "a")` passes an argv, `os.popen('pytest', 'r')` and
+  `execSync("pytest", ("utf8"))` a command and a mode, and
+  `for c in ['ruff', 'pytest', 'mypy']` a list of commands run one by one.
+  Two earlier rules (#552) grouped literals into runs by the punctuation
+  between them and took a run's literal off its reading alone; each time a
+  judge found whole-suite runs that grouping let through (an options
+  object's key, a mode, a middle name of a command list, a parenthesised
+  mode), all denied by reading each literal alone. Reading alone is the
+  safe side and stays.
 
-  Whether the run's first literal is still a command depends on one thing:
-  whether a list bracket makes it an element. It is an element — read only
-  as the head of an argv — when a `[` or `(` stands between it and the next
-  literal (the command, then its argument list:
-  `spawnSync("pytest", ["tests/a.py"])`), or when a `[` or `(` opens the run
-  as a call's whole argument, directly after the call's `(` and closed
-  before the call's `,` or `)` (`subprocess.run(['pytest', 'tests/a.py'])`).
-  Read alone, the element `"pytest"` was a runner with no operands, a
-  whole-suite run, and a task's own prescribed scoped check was denied 9
-  times in one run (#536). Every other run keeps its first literal as a
-  command too. A call's bare arguments carry no bracket, and their shape
-  cannot say what they are: `system("pytest", "a")` passes an argv, but
-  `os.popen('pytest', 'r')`, `IO.popen("pytest", "r")` and
-  `execSync("pytest", "utf8")` pass a command and a mode — read as one
-  argv, each whole-suite run was allowed (#552). Nor is a list that is not
-  a call's whole argument an argv: `for c in ['pytest', 'ruff']`,
-  `["pytest", "ruff"].forEach(…)` and `map(os.system, ['pytest', 'ruff'])`
-  run each name as a command. A `{` ends a run: it opens an object, a dict
-  or a hash, whose keys and values are not list elements. So a bare runner
-  stays denied — `spawnSync("pytest")`, a list of flags or test roots,
-  `spawnSync("pytest", [], {…})`, `execSync("pytest", {…})` — and so does
-  `system("pytest", "tests/a.py")`, a scoped run nothing in its syntax tells
-  from `popen`'s. What the rule cannot see is what no reading of inline
-  code can: a list passed whole to a function the code defines and loops
-  over reads as the argv it is shaped as, as a string assembled at run time
-  reads as nothing.
+  One exception, which only removes a reading that a list's own reading
+  replaces. A list is an argv only where a call is given it: at a call's
+  `(` (written directly after a name), either its first argument is, whole,
+  a `[ … ]` list (`subprocess.run(['pytest', 'tests/a.py'], cwd=…)`), or
+  its first argument is a string literal and its second, whole, a `[ … ]`
+  list (`spawnSync("pytest", ["tests/a.py"], {…})`: the command, then its
+  arguments). A tuple, a parenthesised literal and a parenthesised list
+  are not. Every element is a literal, but the first of a whole-argument
+  list may be an expression the matcher cannot read
+  (`[sys.executable, '-m', 'pytest', 'tests/a.py']`); its own options come
+  first, and the argv read starts at the first literal not starting with
+  `-`. The list is read as one argv, which matches a forbidden command of
+  several words no literal alone could: `spawnSync("pnpm", ["run",
+  "test"])` ran past a forbidden `pnpm run test` before. A literal of it is
+  then not also read alone when (1) reading it alone is reading it as one
+  word — a literal with a blank or shell syntax is a command string a
+  shell may run (`spawnSync("pytest; ls", ["x"], {shell: true})`); (2) the
+  list runs it with the elements after it — what the elements from it on
+  read as is part of what the whole list reads as, so the head, or the
+  program a wrapper or `python -m` unwraps to, but not the middle name of
+  `run(['ruff', 'pytest', 'mypy'])` nor the second `pytest` of
+  `execvp('pytest', ['pytest'])`; and (3) when the head is an expression,
+  no interpreter or shell the matcher knows, standing at the head, would
+  run it as code — `[sh, '-c', 'pytest', 'x']` runs `pytest` alone,
+  `-m` takes a module, not code. Read alone, the element `"pytest"` of a
+  task's own prescribed scoped check was a runner with no operands, and
+  the check was denied 9 times in one run (#536).
+
+  What the rule cannot see is what no lexical reading of code can: a list
+  passed whole to a call that loops over it (the code's own function,
+  `for c in(['pytest', 'ruff'])`) is shaped as the argv
+  `subprocess.run(['pytest', 'ruff'])` is, as a string assembled at run
+  time reads as nothing. Everything else not recognised as such a list is
+  denied as it was: a tuple argv, a non-literal command, a call's bare
+  arguments.
 
   *pnpm's binary fallback reads no option values.* pnpm reads a global
   option's value only on the way to one of its own commands or a script.
