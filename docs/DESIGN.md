@@ -16679,7 +16679,9 @@ widget of the item's own shape). Each flip names one group.
 **The rule.** After the end-of-re-drive read (*Every item the tree that
 ships reports met passed detection's bar on it*), each item it made unmet
 with a confirmed sample is tried against every kept group in the order
-they landed (`_redrive_flip_culprit`). The sample's saved probe runs as the
+they landed (`_redrive_flip_culprit`), less any whose per-repair watch
+already measured that item (*An item's confirmed probe that a kept repair
+made pass is watched from that repair on*). The sample's saved probe runs as the
 falsifier's gates ran it: in a held-out sandbox over a pristine installed
 checkout of the group's commit and of its start, through the channel that
 confirmed it, once each; a start whose report does not record the case as
@@ -20099,7 +20101,8 @@ run of one flaky test reset every round's work, the fixes included. The
 per-round ratchet does not make this rule redundant: it is the same B\*
 check per round, but it is blind exactly where the suite stops reporting
 (no IDs on one side is no verdict), and a ratchet that raises keeps its
-round; this rule, over the whole repair, is the net under both. The
+round unless its watched set is not empty (*An item's confirmed probe that
+a kept repair made pass is watched from that repair on*); this rule, over the whole repair, is the net under both. The
 commits are likewise reset if the repair turned measurable held-out sets unmeasurable (a broken
 dependency manifest, which the staging test axis, installed long before,
 would not notice) — but only after the repaired tree is measured once
@@ -20375,6 +20378,65 @@ ground truth by execution, the ratchet caught all 3 rounds that regressed
 an item and raised nothing on the other 14. The judge confirmed 5 of their
 7 regressed items. The execution route caught the third round, whose 2 items
 only a test showed.
+
+**An item's confirmed probe that a kept repair made pass is watched from
+that repair on.** *Built 2026-11-29 (issue #484).* **Invariant:** no kept
+re-drive group or acceptance repair round turns a confirmed falsifier probe
+from passing to failing when an earlier kept repair measured that probe
+passing; the repair that does is rolled back at its own keep point, alone.
+
+*What went wrong.* The ratchet re-verifies the items met before a repair
+with its judge, which carries no citation and runs no probe. An item made
+unmet by a confirmed probe and then fixed mid re-drive was therefore
+re-read after each later group only by that judge. In the incident a later
+kept group broke the item again, its probe failed again, and the judge
+still read it met; only the read of the tree that ships (*A kept group that
+turns a met item's confirmed probe from passing to failing is rolled back*)
+found the flip, and its one restore took the culprit and every group built
+on it, about 4 hours of work.
+
+*The rule.* The ratchet keeps a watched set (`delivery_ratchet.watch`):
+item index to the confirmed probe sample, and the commit it was measured
+passing on. An item joins it from the kept repair at which its probe is
+measured passing: a kept re-drive group whose re-run of the probe it was
+handed reads `pass` on the group's commit, or a re-check whose re-run of
+the item's saved probe passed and whose verdict is met. Only a measured
+pass joins: a re-run that is unmeasured or timed out, and a verdict that is
+unknown, crashed or unmet, is no evidence the probe holds, so the item does
+not join (a watch of a probe that was never seen passing would read every
+failure as a flip). After every later repair that survives its own rules,
+before the judge, the ratchet re-runs each watched probe on the repair's
+start and its commit as the flip check runs it (`_redrive_probe_flips`:
+pristine installed checkouts, the channel that confirmed it, B\* when the
+start passes and the commit fails). A flip adds the item to the ratchet's
+`regressed`, whatever its judge says; the repair is rolled back and, in a
+re-drive, the item goes to the next groups as the flip's `met-item-<i>`
+note naming the probe's case. A probe the start measures failing no longer
+describes a passing item there: it leaves the watched set until a later
+repair measures it passing again.
+
+*A watch that cannot complete keeps nothing.* A watched probe whose start
+or commit gives no verdict (no report, the probe does not load, B\* left
+the case unsettled), a watch that raises, and a ratchet that raises while
+the watched set is not empty (the watch then never ran) leave the repair
+unchecked against work that was measured to hold. The repair is rolled
+back with the reason named (`watch_unchecked`, *A rollback says why*), and
+the loop goes on with its remaining budget: the re-drive with its next
+group, the acceptance gate with its next round. No exception reaches the
+advisory caller and no commit no watch read stays on staging. A ratchet
+that raises with an empty watched set is unchanged (*A repair that
+regresses met work is rolled back*): there was no measured pass to lose.
+
+*No double protection.* The read of the tree that ships still tries every
+kept repair for an item it confirms unmet, but not one whose watch already
+measured that item (its record `ratchet.watch[]` with `accepted`): the
+per-repair check settled that repair for that item, on both of its commits,
+and rolling it back again would discard work a measurement kept.
+
+*What it costs.* A repair that breaks nothing decides as before: a watched
+probe that passes on its commit is no flip, and an empty watched set runs
+nothing. Each kept repair after an item joins pays one probe run on each
+side per watched item, plus B\* when the start passes and the commit fails.
 
 **A kept repair keeps the repository's merge checks green.** *Built
 2026-11-10 (lane CK, barnacle 87580f62).* **Invariant:** a kept repair
