@@ -87282,7 +87282,7 @@ def main() -> int | None:
             if not index_path.exists():
                 log("--phase heal: no judge INDEX.json found; running judge first")
                 asyncio.run(phase_judge(phase_run_dir, judge_out_dir, caps,
-                                        st, models))
+                                        st, models, efforts))
             if index_path.exists():
                 try:
                     index = json.loads(index_path.read_text())

@@ -16264,7 +16264,10 @@ worker isolation/prompts/tool scoping (incl. `test_judgment_worker_isolation.py`
 which pins that judgment workers never receive
 `--dangerously-skip-permissions`); orchestrator wiring (incl.
 `test_no_undefined_names.py`, a whole-module `symtable` scan for undefined
-names — ruff F821 without the dependency); conformance (DESIGN §9, incl.
+names — ruff F821 without the dependency — and `test_call_arity.py`, which
+checks every plain-name call to one of `leerie.py`'s own module-level
+functions binds its parameters, the `TypeError` class neither `ast.parse`
+nor the name scan can see); conformance (DESIGN §9, incl.
 `test_conformance_clean_delta.py`'s delta-not-verdict discipline and the
 three `{test_files}`-proxy files detailed below); container image/provisioning;
 the `leerie config` verb; judge/heal skills; the group verb (DESIGN §20); and
