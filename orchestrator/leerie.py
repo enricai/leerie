@@ -12252,6 +12252,7 @@ async def _run_streaming(
     sandbox: HeldOutSandbox | None = None,
     report_into: bytearray | None = None,
     kill_lines: list[str] | None = None,
+    enroll_failure: list[str] | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -12313,6 +12314,11 @@ async def _run_streaming(
     leerie parses is one no other process wrote, and it is never put on
     disk, where the path it named lies in a directory confined code writes
     (DESIGN §6 *Leerie never writes through a path confined code shaped*).
+
+    `enroll_failure`: with `cgroup_sid`, gets `_cgroup_enroll`'s reason when
+    the broker refused to enroll the process. The command still runs, but
+    outside its cgroup, so that cgroup's counters are not its own (DESIGN §9
+    *A kill is read from the cgroup's kill counters*).
 
     `kill_lines`: gets the first line of the WHOLE output that carries the
     container's kill signature (`_is_fork_exhaustion`), at most one. The
@@ -12407,11 +12413,14 @@ async def _run_streaming(
             _close_fd(gate_r)
             if cgroup_sid is not None:
                 try:
-                    await asyncio.to_thread(_cgroup_enroll, cgroup_sid, proc.pid)
+                    refused = await asyncio.to_thread(
+                        _cgroup_enroll, cgroup_sid, proc.pid)
                 except BaseException:
                     _release_spawn_gate(gate_w, run=False)
                     await _terminate_proc_tree(proc)
                     raise
+                if refused is not None and enroll_failure is not None:
+                    enroll_failure.append(refused)
                 if cpu_share:
                     cpu_fd, cpu_slot, cpus = _take_cpu_share(cgroup_sid)
                     _apply_cpu_share(proc.pid, cpus, label or cmd[0])
@@ -23287,6 +23296,19 @@ def _is_fork_exhaustion(text: str) -> bool:
     return any(m in low for m in _FORK_EAGAIN_MARKERS)
 
 
+def _resource_killed(run: dict, text: str) -> bool:
+    """Whether the container's limits killed a confined command: its cgroup's
+    kill counters (`run["killed"]`, `_run_contained`) when they can say, and
+    only otherwise the kill's signature in its output (`text`, the whole
+    output's kill line beside the tail). The signature is also what a genuine
+    failure prints — EAGAIN from a non-blocking read — so it never overrides
+    a counter (DESIGN §9 *A kill is read from the cgroup's kill counters*)."""
+    killed = run.get("killed")
+    if isinstance(killed, bool):
+        return killed
+    return _is_fork_exhaustion(text)
+
+
 def _tool_result_outcome(event: dict) -> bool | None:
     """Classify a stream event for `_read_stream`'s PID-exhaustion window:
 
@@ -25203,6 +25225,52 @@ def _cgroup_peak(sid: str | None) -> tuple[int, int] | None:
         except ValueError:
             return None
     return None
+
+
+def _cgroup_kills(sid: str | None) -> tuple[int, int, int] | None:
+    """`(oom_kill, pids_denied, pids_denied_above)` of a cgroup via the
+    broker's read-only `kills` verb, each -1 when the kernel does not offer
+    it or it could not be read; None when the sid is None, containment is off
+    or the broker errors. `pids_denied_above` is cumulative over the cgroups
+    above this one, so only its rise over a command's life says anything
+    (`_kills_verdict`; DESIGN §9 *A kill is read from the cgroup's kill
+    counters*)."""
+    if sid is None:
+        return None
+    try:
+        resp = _cgroup_request(f"kills {sid}")
+    except OSError:
+        return None
+    parts = resp.split()
+    if len(parts) == 4 and parts[0] == "OK":
+        try:
+            return (int(parts[1]), int(parts[2]), int(parts[3]))
+        except ValueError:
+            return None
+    return None
+
+
+def _kills_verdict(before: tuple[int, int, int] | None,
+                   after: tuple[int, int, int] | None) -> bool | None:
+    """Whether the limits killed the command one cgroup held, from its kill
+    counters read before its spawn and after its exit: True when a counter
+    rose over the command's life, False when every counter was read both
+    times and none rose, None when the counters cannot say (DESIGN §9 *A
+    kill is read from the cgroup's kill counters*). A rise wins over an
+    unreadable sibling counter. Every counter is compared with its own value
+    before the spawn — the ones above the cgroup are cumulative, and a
+    cgroup whose name was used before keeps its counts. Without a read
+    before, the cgroup's own start at 0 (a new cgroup) and the ones above
+    cannot say."""
+    if after is None:
+        return None
+    start = before if before is not None else (0, 0, -1)
+    rose = [a >= 0 and b >= 0 and a > b for a, b in zip(after, start)]
+    if any(rose):
+        return True
+    if min(*after, *start) < 0:
+        return None
+    return False
 
 
 # --- spawn-held enrollment (DESIGN §6 *Enrollment holds the spawn*) -------
@@ -49926,24 +49994,33 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                          env: dict[str, str] | None = None,
                          measure: bool = False,
                          sandbox: HeldOutSandbox | None = None,
-                         kill_lines: list[str] | None = None) -> dict:
+                         kill_lines: list[str] | None = None,
+                         report_into: bytearray | None = None) -> dict:
     """Run `argv` (exec'd directly — never through a shell unless `argv`
     itself is one) in its own broker cgroup, spawn-held (DESIGN §6
     *Enrollment holds the spawn*). Limits of 0 leave the cgroup uncapped
     (a measurement). Returns `{rc, tail, timed_out, contained, oom_kill,
-    pids_denied, peak}`: `rc` is None on a timeout; `oom_kill` /
-    `pids_denied` are the cgroup's kill counters (0 when uncontained);
-    `peak` is `{memory_bytes, pids}` when `measure` and the broker could
-    read one, else None. Runs uncontained when containment is off — the
-    run-level gate already decided that was acceptable. Always confined
-    (`grants`, `_run_streaming`), in `sandbox` when given; `kill_lines` is
-    `_run_streaming`'s."""
+    pids_denied, killed, peak}`: `rc` is None on a timeout; `oom_kill` /
+    `pids_denied` are the cgroup's `stat` counters (0 when uncontained);
+    `killed` is whether the limits killed it by the cgroup's kill counters
+    (`_kills_verdict`: None when they cannot say — uncontained, or a counter
+    unreadable — and the caller's text decides, `_resource_killed`). An
+    enrollment the broker refused ran the command outside the cgroup, so
+    the result is an uncontained one's: `contained` False, the counts 0,
+    `killed` and `peak` None. `peak`
+    is `{memory_bytes, pids}` when `measure` and the broker could read one,
+    else None. Runs uncontained when containment is off — the run-level gate
+    already decided that was acceptable. Always confined (`grants`,
+    `_run_streaming`), in `sandbox` when given; `kill_lines` and
+    `report_into` are `_run_streaming`'s."""
     cg = await asyncio.to_thread(
         _cgroup_create, _cgroup_worker_sid(run_id, name),
         int(memory_max_bytes or 0), int(pids_max or 0))
     out: dict = {"rc": None, "tail": "", "timed_out": False,
                  "contained": cg is not None, "oom_kill": 0,
-                 "pids_denied": 0, "peak": None}
+                 "pids_denied": 0, "killed": None, "peak": None}
+    kills_before: tuple[int, int, int] | None = None
+    refused: list[str] = []
     polled = 0
     stop = asyncio.Event()
 
@@ -49959,12 +50036,18 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     poller = (asyncio.ensure_future(_poll_pids())
               if measure and cg is not None else None)
     try:
+        # Before the spawn, inside the `finally` that destroys the cgroup:
+        # the counts above it are cumulative, so a kill is their rise over
+        # the command's life.
+        if cg is not None:
+            kills_before = await asyncio.to_thread(_cgroup_kills, cg)
         try:
             rc, tail = await _run_streaming(
                 argv, grants=grants, cwd=cwd, env=env, timeout=timeout,
                 log_path=log_path, label=label, verbosity=verbosity,
                 cgroup_sid=cg, cpu_share=bool(memory_max_bytes),
-                sandbox=sandbox, kill_lines=kill_lines)
+                sandbox=sandbox, kill_lines=kill_lines,
+                report_into=report_into, enroll_failure=refused)
             out["rc"], out["tail"] = rc, tail
         except subprocess.TimeoutExpired as e:
             out["timed_out"] = True
@@ -49974,15 +50057,24 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
         if poller is not None:
             with contextlib.suppress(Exception):
                 await poller
-        if cg is not None:
+        # A refused enrollment ran the command where it was spawned: what
+        # the cgroup reports is an empty cgroup's, not the command's — its
+        # zero kill counters would overrule a kill the output reports — so
+        # the result is an uncontained one's.
+        if refused:
+            out["contained"] = False
+        elif cg is not None:
             stat = await asyncio.to_thread(_cgroup_stat, cg)
             if stat is not None:
                 out["pids_denied"], out["oom_kill"] = stat[2], stat[3]
+            out["killed"] = _kills_verdict(
+                kills_before, await asyncio.to_thread(_cgroup_kills, cg))
             if measure:
                 pk = await asyncio.to_thread(_cgroup_peak, cg)
                 if pk is not None and pk[0] > 0:
                     out["peak"] = {"memory_bytes": pk[0],
                                    "pids": max(pk[1], polled)}
+        if cg is not None:
             await asyncio.to_thread(_cgroup_destroy, cg)
     return out
 
@@ -50248,32 +50340,38 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             argv = _blt_shell_argv(report["run_cmd"], forbidden,
                                    source=report["source"])
             env = report["env"]
-        if measure_peak:
-            ran = await _run_contained(
-                argv, grants=grants, cwd=str(tree), name=f"measure-{axis}",
-                run_id=run_id, memory_max_bytes=0, pids_max=0,
-                timeout=timeout, log_path=log_path,
-                label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-                measure=True, env=env, kill_lines=kill_lines)
-            peak = ran["peak"]
-            if ran["timed_out"]:
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            rc, tail = int(ran["rc"]), ran["tail"]
-        else:
-            rc, tail = await _run_streaming(
-                argv, grants=grants, cwd=str(tree), timeout=timeout,
-                log_path=log_path, label=f"{label_prefix}-{axis}: {cmd}",
-                verbosity=verbosity, env=env, kill_lines=kill_lines)
+        # Every measurement in a cgroup of its own, uncapped: its kill
+        # counters are then the command's (DESIGN §9 *A kill is read from the
+        # cgroup's kill counters*). The name is unique per call, since one
+        # axis can be measured in several trees at once and a cgroup's
+        # destroy kills whatever is in it.
+        ran = await _run_contained(
+            argv, grants=grants, cwd=str(tree),
+            name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
+            run_id=run_id, memory_max_bytes=0, pids_max=0,
+            timeout=timeout, log_path=log_path,
+            label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
+            measure=measure_peak, env=env, kill_lines=kill_lines)
+        peak = ran["peak"]
+        if ran["timed_out"]:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        rc, tail = int(ran["rc"]), ran["tail"]
         shown = (tail or "").strip()
         summary = shown[-400:]
-        # Classification reads the kill line from the WHOLE output beside the
-        # tail; only the display summary is the tail's. A resource kill can be
-        # reported well before the end — a build that dies spawning a thread
-        # still prints its own epilogue afterwards — so classifying on the
-        # tail alone recorded the kill as a measured RED (#533; DESIGN §9 *A
-        # kill is no verdict wherever the output reports it*).
+        # Without counters, classification reads the kill line from the
+        # WHOLE output beside the tail; only the display summary is the
+        # tail's. A resource kill can be reported well before the end — a
+        # build that dies spawning a thread still prints its own epilogue
+        # afterwards — so classifying on the tail alone recorded the kill as
+        # a measured RED (#533; DESIGN §9 *A kill is no verdict wherever the
+        # output reports it*).
         full = "\n".join([*kill_lines, shown])
-        if rc != 0 and _axis_unmeasurable(full):
+        # The cgroup's kill counters decide a kill when they can; only
+        # without them does the output's text — decided in `_resource_killed`,
+        # the one point every reader shares (DESIGN §9 *A kill is read from
+        # the cgroup's kill counters*).
+        unmeasurable = _axis_unmeasurable(full, ran)
+        if rc != 0 and unmeasurable:
             # The command didn't produce a verdict. Two causes, and leerie
             # authored the environment for both: its runner isn't on PATH
             # (the recipe's `pip install` failed, so pytest is absent), or
@@ -50283,9 +50381,13 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             # re-derive the baseline destructively (git stash / checkout
             # <base> -- .). Mark it unmeasurable so red-axis logic and the
             # conformer prompt both skip it.
+            # A missing runner first: it is what a killed spawn of an
+            # absent program prints too.
             return {"ran": True, "measured": False, "passed": None,
                     "command": cmd, "summary": summary,
-                    "unmeasured_reason": _unmeasured_kind(full)}
+                    "unmeasured_reason": ("runner_missing"
+                                          if _runner_missing(full)
+                                          else "resource_killed")}
         res = {
             "ran": True, "measured": True, "passed": rc == 0,
             "command": cmd,
@@ -54097,15 +54199,20 @@ async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
     return True
 
 
-def _axis_unmeasurable(output: str) -> bool:
-    """True when a failed BLT command produced no verdict at all.
+def _axis_unmeasurable(output: str, run: dict | None = None) -> bool:
+    """True when a failed BLT command produced no verdict at all: its runner
+    is missing from `output`, or `_resource_killed(run, output)` — the
+    cgroup's kill counters in `run` when they can say, and only otherwise
+    the kill's signature in `output`, which is also what a genuine failure
+    prints (`_measure_blt`; DESIGN §9 *A kill is read from the cgroup's kill
+    counters*). Without `run`, the text alone.
 
     The single predicate for "could not measure", as distinct from "measured
     and RED". An exit code cannot tell those apart, and both of its causes are
     authored by leerie's own environment rather than by the diff:
 
       * the runner is absent from this tree (`_runner_missing`);
-      * the container's limits killed the command (`_is_fork_exhaustion`) — a
+      * the container's limits killed the command (`_resource_killed`) — a
         build that cannot spawn a worker thread against `pids.max` exits
         non-zero having measured nothing.
 
@@ -54121,7 +54228,7 @@ def _axis_unmeasurable(output: str) -> bool:
     out-of-memory in the repo's own code — a real red result that must stay
     red. The distinction is not cosmetic: reading those as unmeasurable would
     hide exactly the failures the baseline exists to surface."""
-    return _runner_missing(output) or _is_fork_exhaustion(output)
+    return _runner_missing(output) or _resource_killed(run or {}, output)
 
 
 def _runner_missing(summary: str) -> bool:
@@ -60691,9 +60798,14 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
             marker=str(marker)))
         # It runs beside a held-out file, as that file's run does
         # (`_run_acceptance_file`): alone, in a sandbox.
+        # In a cgroup of its own, as the file's run (DESIGN §9 *A kill is
+        # read from the cgroup's kill counters*).
         async with _held_out_section(st):
-            rc, out = await _run_streaming(
+            ran = await _run_contained(
                 argv, grants=grants, cwd=str(tree),
+                name=_CGROUP_NAME_UNSAFE_RE.sub(
+                    "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
                 timeout=float(caps.get("worker_timeout_sec",
                                        DEFAULT_CAPS["worker_timeout_sec"])),
                 log_path=log_path, label=f"{label}-parse-probe: {cmd}",
@@ -60702,6 +60814,9 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
                                        place=(*place, (str(src), probe)),
                                        report=str(marker)),
                 report_into=got, kill_lines=kill_lines)
+        if ran["timed_out"]:
+            raise subprocess.TimeoutExpired(cmd, 0)
+        rc, out = int(ran["rc"]), ran["tail"]
     except Exception as e:
         return None, f"the parse check could not run ({type(e).__name__})"
     state = bytes(got).decode(errors="replace")
@@ -60718,7 +60833,7 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         return None, f"the test command could not be run (exit {rc})"
     # The kill anywhere in the output, not only in its tail (DESIGN §9 *A
     # kill is no verdict wherever the output reports it*).
-    if rc != 0 and _is_fork_exhaustion("\n".join([*kill_lines, out or ""])):
+    if rc != 0 and _resource_killed(ran, "\n".join([*kill_lines, out or ""])):
         return None, "the test command was killed by the container's limits"
     runner = _acceptance_runner(cmd, _RUNNER_NOTHING_COLLECTED_EXIT, [probe])
     if rc == 0 or (runner and rc == _RUNNER_NOTHING_COLLECTED_EXIT[runner]):
@@ -61023,28 +61138,35 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     # A held-out file's run is alone in the run, which bounds it more
     # tightly than the BLT semaphore would (DESIGN §6 *A
     # held-out evaluation runs alone*).
+    # In a cgroup of its own, so whether the limits killed it is read from
+    # its kill counters (DESIGN §9 *A kill is read from the cgroup's kill
+    # counters*).
     async with _held_out_section(st):
         try:
-            rc, tail = await _run_streaming(
+            ran = await _run_contained(
                 argv, grants=grants, cwd=str(tree), env=env,
+                name=_CGROUP_NAME_UNSAFE_RE.sub(
+                    "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
                 timeout=float(caps.get("worker_timeout_sec",
                                        DEFAULT_CAPS["worker_timeout_sec"])),
                 log_path=log_path, label=f"{label}-tests: {run_cmd}",
                 verbosity="quiet", sandbox=sandbox, report_into=got_report,
                 kill_lines=kill_lines)
-        except subprocess.TimeoutExpired:
-            # A timeout is a resource signature: the run is failing but
-            # names no case evidence (DESIGN §8 *Delivery re-drive* rule 4).
-            if cases_out is not None:
-                cases_out["resource"] = True
-                cases_out["timed_out"] = True
-            return False
         except Exception:
             return None
-    # The kill anywhere in the output, not only in its tail (DESIGN §9 *A
-    # kill is no verdict wherever the output reports it*).
-    if rc in (126, 127) or (rc != 0 and _is_fork_exhaustion(
-            "\n".join([*kill_lines, tail or ""]))):
+    if ran["timed_out"]:
+        # A timeout is a resource signature: the run is failing but
+        # names no case evidence (DESIGN §8 *Delivery re-drive* rule 4).
+        if cases_out is not None:
+            cases_out["resource"] = True
+            cases_out["timed_out"] = True
+        return False
+    rc, tail = int(ran["rc"]), ran["tail"]
+    # Without counters, the kill anywhere in the output, not only in its
+    # tail (DESIGN §9 *A kill is no verdict wherever the output reports it*).
+    if rc in (126, 127) or (rc != 0 and _resource_killed(
+            ran, "\n".join([*kill_lines, tail or ""]))):
         return None
     if not validating:
         if cases_out is not None:

@@ -193,9 +193,11 @@ def test_the_parse_probe_is_placed_and_its_marker_is_the_report(
 
 def test_every_held_out_runner_passes_a_sandbox_inside_a_section():
     """By rule: in every function that runs a held-out file, each
-    `_run_streaming` call passes `sandbox=` and sits inside
-    `_held_out_section`; `_acceptance_run_placed` copies nothing and holds
-    no section of its own (each run's is the evaluation)."""
+    `_run_streaming` or `_run_contained` call (the latter hands it on,
+    DESIGN §9 *A kill is read from the cgroup's kill counters*) passes
+    `sandbox=` and sits inside `_held_out_section`; `_acceptance_run_placed`
+    copies nothing and holds no section of its own (each run's is the
+    evaluation)."""
     module = ast.parse(LEERIE_PY.read_text())
     funcs = {n.name: n for n in ast.walk(module)
              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -206,7 +208,8 @@ def test_every_held_out_runner_passes_a_sandbox_inside_a_section():
                        for i in w.items)]
         inside = {id(c) for w in sec for c in ast.walk(w)}
         calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)
-                 and ast.unparse(c.func) == "_run_streaming"]
+                 and ast.unparse(c.func) in ("_run_streaming",
+                                             "_run_contained")]
         assert calls, name
         for c in calls:
             assert id(c) in inside, name

@@ -50,6 +50,11 @@ client's reply socket; one newline-terminated response on that socket):
   enroll <sid> <pid>            -> OK | ERR <msg>
   destroy <sid>                 -> OK | ERR <msg>
   stat <sid>                    -> OK <pids.current> <pids.max> <pids.events.max> <memory.events.oom_kill> | ERR <msg>
+  kills <sid>                   -> OK <oom_kill> <pids_denied> <pids_denied_above> | ERR <msg>
+                                    (read-only; -1 when unreadable. Whether the
+                                    limits killed a confined command, read from
+                                    the kernel's counters, never from its output:
+                                    see _v2_kills / _v1_kills.)
   peak <sid>                    -> OK <memory peak bytes> <pids peak> | ERR <msg>
                                     (read-only; -1 when unreadable. v2 reads
                                     memory.peak / pids.peak; v1 has no pids
@@ -104,6 +109,10 @@ V1_ROOT = "/sys/fs/cgroup"
 # systemd-delegated user slice (see module docstring) before launching us,
 # since we have no privilege over the true top level there.
 V2_ROOT = os.environ.get("LEERIE_CGROUP_V2_ROOT", "/sys/fs/cgroup")
+# The cgroupfs mount itself, whatever V2_ROOT is: `kills` reads every cgroup
+# above a worker's up to here, past the delegated slice on a rootless host
+# (the user slice's own task limit is one of them).
+CGROUPFS_ROOT = "/sys/fs/cgroup"
 _SID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # `destroy` waits for the killed subtree to actually drain before rmdir'ing
@@ -233,6 +242,26 @@ def _memory_events_oom(path: str) -> int:
     return 0
 
 
+def _event_count(path: str, key: str) -> int:
+    """`<key> <count>` from a cgroup events file, or -1 when the file or the
+    key cannot be read: unlike the `stat` parsers above, `kills` must tell
+    "nothing happened" from "could not look" (DESIGN §9 *A kill is read from
+    the cgroup's kill counters*)."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        return -1
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == key:
+            try:
+                return int(parts[1])
+            except ValueError:
+                return -1
+    return -1
+
+
 # --- v2 paths --------------------------------------------------------------
 
 def _v2_dir(sid: str) -> str:
@@ -347,6 +376,41 @@ def _v2_stat(sid: str) -> tuple[int, int, int, int]:
             _memory_events_oom(f"{d}/memory.events"))
 
 
+def _v2_denied_above(d: str) -> int:
+    """Fork denials by a pids limit ABOVE cgroup `d`, summed over every
+    ancestor up to the cgroupfs root.
+
+    Where a denial is counted depends on the kernel. Before 6.13 (and under
+    `pids_localevents`) it is counted in the cgroup the fork came from, so
+    `d`'s own `pids.events` already holds it and this is 0. From 6.13 it is
+    counted only at the cgroup whose limit was hit (`pids.events.local`) and
+    above it (`pids.events`), never at the forking cgroup: an uncapped `d`
+    under an exhausted ancestor reads 0 itself. `d` offering
+    `pids.events.local` says which kernel this is. -1 when an ancestor's
+    file cannot be read on a kernel that has them."""
+    if not os.path.exists(f"{d}/pids.events.local"):
+        return 0
+    root = os.path.realpath(CGROUPFS_ROOT)
+    total = 0
+    cur = os.path.dirname(os.path.realpath(d))
+    while cur.startswith(root + "/"):
+        n = _event_count(f"{cur}/pids.events.local", "max")
+        if n < 0:
+            return -1
+        total += n
+        cur = os.path.dirname(cur)
+    return total
+
+
+def _v2_kills(sid: str) -> tuple[int, int, int]:
+    d = _v2_dir(sid)
+    # oom_kill is recorded at the killed process's own cgroup wherever the
+    # limit sits, so this cgroup's count is complete on every kernel.
+    return (_event_count(f"{d}/memory.events", "oom_kill"),
+            _event_count(f"{d}/pids.events", "max"),
+            _v2_denied_above(d))
+
+
 # --- v1 paths (split controllers) -----------------------------------------
 
 def _v1_dirs(sid: str) -> tuple[str, str]:
@@ -410,6 +474,16 @@ def _v1_stat(sid: str) -> tuple[int, int, int, int]:
             _pids_max(f"{pdir}/pids.max"),
             0,
             _memory_events_oom(f"{mdir}/memory.events"))
+
+
+def _v1_kills(sid: str) -> tuple[int, int, int]:
+    # v1 counts every denial in the cgroup the fork came from, whatever limit
+    # denied it, so nothing above is read. v1 has no memory.events: its
+    # oom_kill count is in memory.oom_control.
+    pdir, mdir = _v1_dirs(sid)
+    return (_event_count(f"{mdir}/memory.oom_control", "oom_kill"),
+            _event_count(f"{pdir}/pids.events", "max"),
+            0)
 
 
 # --- slice-wide read (N9: per-worker sizing must be aware of the shared
@@ -627,6 +701,7 @@ def _do(verb: str, args: list[str]) -> str:
     destroy = _v2_destroy if _HIER == "v2" else _v1_destroy
     stat = _v2_stat if _HIER == "v2" else _v1_stat
     peak = _v2_peak if _HIER == "v2" else _v1_peak
+    kills = _v2_kills if _HIER == "v2" else _v1_kills
 
     if verb == "create":
         sid, mem, pids = args[0], int(args[1]), int(args[2])
@@ -662,6 +737,12 @@ def _do(verb: str, args: list[str]) -> str:
             return "ERR bad sid"
         cur, mx, ev, oom = stat(sid)
         return f"OK {cur} {mx} {ev} {oom}"
+    if verb == "kills":
+        sid = args[0]
+        if not _valid_sid(sid):
+            return "ERR bad sid"
+        oom, denied, above = kills(sid)
+        return f"OK {oom} {denied} {above}"
     if verb == "peak":
         sid = args[0]
         if not _valid_sid(sid):

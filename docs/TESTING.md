@@ -9329,3 +9329,57 @@ red: the missing runner is still read on the tail. Against origin/main's
 `leerie.py` the five kill cases that a tail loses (the four kill-then-tail
 cases and the flood) fail and the six others pass; with the per-line
 collection disabled the same five fail.
+
+## A kill is read from the cgroup's kill counters
+
+`tests/test_kill_from_cgroup_counters.py` (#549) runs the readers on the real
+path (real bash and python, real confinement, the real `_run_contained`,
+spawn gate and `_run_streaming`, the real `_capture_conformance_baseline`,
+`_measure_axes`, `_run_acceptance_file` and `_acceptance_parse_probe`) with
+only the broker socket (`_cgroup_request`) answered by a fake. A genuine
+failure that prints a kill marker (a non-blocking read of an empty pipe:
+`[Errno 11] Resource temporarily unavailable`, exit 1) with zero kill
+counters is a measured red at the baseline and at a later measurement, a
+failing held-out file (`False`) and a parse probe that "failed before
+reaching the parse check". A command that prints nothing of a kill is no
+verdict when its own pids denial, an ancestor limit's rise over its life, or
+an `oom_kill` is counted; an ancestor count that did not rise is not its
+kill; counters that cannot be read (all `-1`, one above `-1`, a broker
+error) fall back to the kill text, and a counter that rose wins over one
+that could not be read. `_kills_verdict` is pinned case by case. The real
+`scripts/cgroup-broker.py`'s `kills` verb is run over fake cgroupfs trees: a
+hierarchical kernel's ancestor `pids.events.local` sum, a kernel counting
+the forking cgroup (no `.local`: nothing above is read), `-1` for an
+unreadable file, the v1 layout (`memory.oom_control`, the pids hierarchy's
+`pids.events`), and its reply parsed by the real `_cgroup_kills`. Against
+origin/main fd4f9798, before the enrollment tests below, the file gave 26
+failed, 5 passed and 4 errors (the five that pass are the three text
+fallbacks, the ancestor count that did not rise, and the parse probe's OOM
+case, whose output also carries the text); with `_kills_verdict` made to
+return None (counters ignored) 21 failed and 14 passed.
+The held-out file's kill is pinned for all three kinds (its own pids denial,
+a limit above it, an `oom_kill`), and a cgroup whose name was used before
+keeps its old counts out of the verdict: every counter is compared with its
+own value before the spawn.
+
+A kill is decided at one point, `_resource_killed`, for all three readers:
+`_measure_blt` reaches it through `_axis_unmeasurable(full, ran)`. Reduced
+to the text alone (`return _is_fork_exhaustion(text)`), it fails exactly 12
+of the file's tests — the genuine-EAGAIN reds at the baseline and later, the
+three uncounted-text kills and the baseline's, the rise beside an unreadable
+counter, the held-out EAGAIN red and three held-out kills, and the parse
+probe's genuine EAGAIN — where the earlier inline decision in `_measure_blt`
+left its 7 untouched (the mutation failed 5).
+
+A refused enrollment (broker `enroll` ERR) runs the command outside its
+cgroup, so nothing the cgroup reports is the command's: with the kill text
+printed, a later measurement is `resource_killed`, a held-out file None, and
+`_run_contained` (with `measure`, and a `stat` reply carrying counts) returns
+`killed` None, `contained` False, `oom_kill`/`pids_denied` 0 and `peak`
+None. Two converses (enrolled): zero counters and the same text give
+`killed` False, `contained` True; the same `stat` and `peak` replies are
+the command's. The three refused-enrollment tests fail on bd53035c (the
+zeros overruled the text: a measured red, `False`, `killed` False) and with
+the refusal ignored in `_run_contained`; both converses pass on both. The
+text-only `_resource_killed` above fails the same 12 of the 40-test file.
+On origin/main a27c7419 the file gives 30 failed, 6 passed, 4 errors.
