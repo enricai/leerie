@@ -9,8 +9,12 @@ tree installed from the run's stores, through the repository's own test
 command. A case is `fails` (ran and failed in every base rerun), `passes`,
 `not_run` (its file did not load there, or it was never collected) or `flaky`.
 Only `fails` counts: as covering the change (`_measure_subtask_coverage`) and
-as a verified test citation of the delivery judge (`_verify_delivery_cite`).
-Nothing is gated and no test is deleted.
+as a verified test citation of the delivery judge (`_verify_delivery_cite`) —
+and one case more (pre-registration amendment 1): a case whose file failed to
+load on the base in every base rerun counts when, in the same B* measurement,
+its file loaded on the head and the case passed in every head rerun (a
+subtask that adds a module and its tests). A file that loads nowhere counts
+for nothing. Nothing is gated and no test is deleted.
 
 Every test here drives the real functions over a real git repository and a real
 pytest, confined as a measurement is; nothing but `claude_p` is ever reached
@@ -257,8 +261,9 @@ def test_a_cite_of_a_base_passing_case_verifies_nothing(leerie, tmp_path):
                   "def test_zero_is_zero") == "test_passes_on_base"
     assert verify("tests/test_run.py",
                   "add(0, 0) == 0") == "test_passes_on_base"
-    assert verify("tests/test_newmod.py",
-                  "def test_doubles") == "test_not_run_on_base"
+    # Its file cannot load on the base (the module is new) and it passed in
+    # every head rerun beside the base's: evidence (amendment 1).
+    assert verify("tests/test_newmod.py", "def test_doubles") == "ok"
     assert verify("tests/test_old.py",
                   "def test_adds_negative") == "ok"
     assert verify("tests/test_old.py",
@@ -321,6 +326,120 @@ def test_a_test_file_changed_since_its_measurement_is_measured_again(
         record, {}) == "ok"
 
 
+# --- a file the base cannot load (amendment 1) --------------------------------
+
+# A module the run added whose test fails on the head: its file cannot load
+# on the base either, and that alone is no evidence.
+NEWMOD_WRONG = "def double(x):\n    return 2 * x + 1\n"
+# A run-written test of a dependency neither side has: it loads nowhere.
+BROKEN_TEST = ("import leerie_absent_dependency\n\n"
+               "def test_uses_the_dependency():\n"
+               "    assert leerie_absent_dependency.answer() == 42\n")
+
+
+def _spy_runs(leerie, monkeypatch) -> list[str]:
+    labels: list[str] = []
+    real = leerie._capture_failing_test_ids
+
+    async def spy(tree, cmd, st, caps, **kw):
+        labels.append(str(kw.get("label")))
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", spy)
+    return labels
+
+
+def test_a_case_whose_file_the_base_cannot_load_counts_when_the_head_passes_it(
+        leerie, tmp_path, monkeypatch):
+    """The base fails to load `test_newmod.py` (its module is new); in one
+    more B* pass over its case alone, base and head reruns interleaved, the
+    base fails to load it every time and the head passes it every time:
+    evidence, while its base status stays `not_run`."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    labels = _spy_runs(leerie, monkeypatch)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    new = rec["files"]["tests/test_newmod.py"]
+    cid = "tests/test_newmod.py :: tests.test_newmod.test_doubles"
+    assert new["cases"] == {cid: "not_run"}
+    assert new["base_load_error"] is True
+    assert new["head"] == {cid: "passes"}
+    assert leerie._case_evidence_view(new) == {cid: "new_on_head"}
+    # The other files loaded on the base: no head pass, nothing admitted.
+    for rel in ("tests/test_run.py", "tests/test_old.py"):
+        assert "base_load_error" not in rec["files"][rel]
+        assert leerie._case_evidence_view(rec["files"][rel]) \
+            == rec["files"][rel]["cases"]
+    k = w.caps["confirm_pairs"]
+    pass2 = [x for x in labels if x.startswith("t-unloaded-")]
+    # k pairs, the head really rerun and interleaved with the base.
+    assert pass2 == [f"t-unloaded-{side}{i}" for i in range(1, 2 * k + 1)
+                     for side in [("base", "final")[(i - 1) % 2]]]
+
+
+def test_a_new_module_case_the_head_fails_is_no_evidence(leerie, tmp_path):
+    """Its file cannot load on the base, but the head fails it: a load
+    error on the base is never evidence by itself."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "newmod.py": NEWMOD_WRONG,
+              "tests/test_newmod.py": NEWMOD_TEST})
+    rec = w.measure()
+    new = rec["files"]["tests/test_newmod.py"]
+    cid = "tests/test_newmod.py :: tests.test_newmod.test_doubles"
+    assert new["base_load_error"] is True
+    assert new["head"] == {cid: "fails"}
+    assert leerie._case_evidence_view(new) == {cid: "not_run"}
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    assert leerie._verify_delivery_cite(
+        _cite(w, "tests/test_newmod.py", "def test_doubles"), w.staging,
+        record, {}) == "test_not_run_on_base"
+
+
+def test_a_file_that_loads_nowhere_is_evidence_of_nothing(leerie, tmp_path):
+    """A run-written file importing a dependency neither side has fails to
+    load on the base and on the head: none of its quotes verifies anything
+    (before amendment 1 it carried no case at all, and a quote into it
+    verified as `ok`)."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_broken.py": BROKEN_TEST})
+    rec = w.measure()
+    assert rec["files"]["tests/test_broken.py"]["head_load_error"] is True
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    for needle in ("def test_uses_the_dependency",
+                   "assert leerie_absent_dependency.answer() == 42"):
+        assert leerie._verify_delivery_cite(
+            _cite(w, "tests/test_broken.py", needle), w.staging, record,
+            {}) == "test_not_run_on_base"
+    # Production code is checked as before.
+    assert leerie._verify_delivery_cite(
+        _cite(w, "calc.py", "return a + b"), w.staging, record, {}) == "ok"
+
+
+def test_a_load_error_naming_no_file_admits_nothing(leerie):
+    """A report's load error names its file or is tied to none: one that
+    names no file of the run (a run-wide error) belongs to no file."""
+    f = leerie._load_error_files
+    assert f({"tests/a.py :: (file failed to load)": "load_error",
+              "tests/b.py :: tests.b.test_x": "passed"},
+             {"tests/a.py :: (file failed to load)": "tests/a.py",
+              "tests/b.py :: tests.b.test_x": "tests/b.py"}) == {"tests/a.py"}
+    assert f({"(rspec) :: (file failed to load)": "load_error"},
+             {}) & {"spec/a_spec.rb"} == set()
+    view = leerie._case_evidence_view
+    # Admitted only when all three hold: the base never loaded the file,
+    # the case was not run there, and the head passed it every time.
+    entry = {"cases": {"c": "not_run"}, "base_load_error": True,
+             "head": {"c": "passes"}}
+    assert view(entry) == {"c": "new_on_head"}
+    assert view({**entry, "base_load_error": False}) == {"c": "not_run"}
+    assert view({**entry, "head": {"c": "flaky"}}) == {"c": "not_run"}
+    assert view({**entry, "cases": {"c": "passes"}}) == {"c": "passes"}
+
+
 # --- the coverage detector ----------------------------------------------------
 
 # The coverage detector's stand-in vitest (`tests/test_coverage_redrive.py`),
@@ -361,6 +480,14 @@ results, ok_all = [], True
 for t in tests:
     p = pathlib.Path(t)
     text = p.read_text() if p.is_file() else ""
+    # `loads with <file>`: the file imports <file>, and does not load
+    # without it (a suite failed with no case run, as vitest reports one).
+    if any(not pathlib.Path(m).is_file()
+           for m in re.findall(r"loads with (\S+)", text)):
+        ok_all = False
+        results.append({"name": os.path.abspath(t), "status": "failed",
+                        "message": "Failed to load", "assertionResults": []})
+        continue
     rows, ok_file = [], True
     for name, need, f, ln in re.findall(
             r"case (\S+) needs (\S+) covers (\S+):(\d+)", text):
@@ -501,6 +628,43 @@ def test_a_file_with_no_base_failing_case_counts_for_nothing(leerie, cov):
     note = leerie._coverage_note(rec, 1, 2, None)
     assert "src/a.test.ts (passes)" in note
     assert "fails without your change" in note
+
+
+B_NEW = "export function h(x) { // function_h\n  return 2 * x; // STMT\n}\n"
+
+
+def test_a_new_modules_own_test_covers_it(leerie, cov):
+    """A module the subtask added, with its own test: the test cannot load
+    on the base (no module there) and passes on the head in the same
+    measurement, so it covers the module (amendment 1, bar 5: no
+    uncovered share, nothing for a re-drive)."""
+    _cov_commit(cov["tree"], {
+        "src/b.ts": B_NEW,
+        "src/b.test.ts": ("// loads with src/b.ts\n"
+                          "// case doubles needs function_f covers "
+                          "src/b.ts:2\n")})
+    rec = _cov_measure(leerie, cov)
+    ent = rec["base_status"]["files"]["src/b.test.ts"]
+    assert ent["cases"] == {"src/b.test.ts :: doubles": "not_run"}
+    assert ent["base_load_error"] is True
+    assert ent["head"] == {"src/b.test.ts :: doubles": "passes"}
+    assert rec["exec_changed"] == {"src/b.ts": 1}
+    assert rec["uncovered"] == {}
+    assert rec["share"] == 0.0
+    assert rec["own_uncounted"] == {}
+
+
+def test_an_own_test_that_loads_nowhere_covers_nothing(leerie, cov):
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_NEW,
+        "src/c.test.ts": ("// loads with src/not-there.ts\n"
+                          "// case new_g needs function_g covers "
+                          "src/a.ts:5\n")})
+    rec = _cov_measure(leerie, cov)
+    assert rec["base_status"]["files"]["src/c.test.ts"][
+        "head_load_error"] is True
+    assert rec["own_uncounted"] == {"src/c.test.ts": ["not_run"]}
+    assert rec["uncovered"] == {"src/a.ts": [5, 6, 8]}
 
 
 # --- which case a cited line is in --------------------------------------------

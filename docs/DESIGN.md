@@ -22251,22 +22251,53 @@ Two further disciplines sit at the §12 axis:
     failed in every rerun. `passes`: it ran and passed in every rerun.
     `not_run`: in no rerun did it run — its file failed to load or the
     runner never collected it; a load error is never `fails`. `flaky`: the
-    reruns disagree. Only `fails` is evidence.
+    reruns disagree. Only `fails` is evidence — and the one case below.
+  - **A file the base cannot load: the head decides, in the same
+    measurement.** A subtask that adds a module and its own tests cannot
+    have a case that fails on the base: there is no module there, so the
+    file fails to load and every case reads `not_run`. Counting none of
+    them would leave the module uncovered however well it is tested, and
+    the coverage re-drive would spend its rounds asking for a test that
+    cannot exist. So a case whose file **failed to load on the base in
+    every base rerun** is evidence exactly when, in the same B\*
+    measurement — base and head reruns interleaved, the head's really
+    rerun — its file **loaded on the head and the case ran and passed in
+    every head rerun**. Its base status stays `not_run` (a load error is
+    still never `fails`); what is evidence is read from both sides at once.
+    Never evidence: a case whose file failed to load on the base and on
+    the head (a missing dependency); a case the base did not collect while
+    its file loaded there; a case that failed or was flaky on the head; a
+    file a case of which ran on the base in any rerun, or one a base rerun
+    of the paired pass reported no load error for. A load error counts for a
+    file only when the runner's report names that file: a report's load
+    error that names none (a run-wide error — the server not starting, a
+    runner that reports a spec file's load error without its path) is tied
+    to no file, and admits nothing — reading it as one file's would let a
+    base broken for every file admit every case that passes on the head.
+    Mechanical, per file and case, from the runner's report: no runner
+    table, no prose. Only the files the base could not load are rerun this
+    way, so it costs nothing where there are none.
+  - **A file that loads nowhere is evidence of nothing.** A run-written
+    file whose own run on the tree is a load error has no case that ran:
+    it covers nothing and a citation into it verifies nothing, rather than
+    counting as an unmeasured file would.
   - **The base is the change's.** For the coverage detector, the run
     branch the subtask was cut from (its diff's base); for the delivery
     judge's citations, the run's base (`base_sha`).
-  - **Coverage.** An own test file all of whose cases fail on the base
-    runs as before; one with some runs only those, selected by name; one
-    with none counts for nothing — its lines stay unexecuted, and the
+  - **Coverage.** An own test file all of whose cases are evidence runs
+    as before; one with some runs only those, selected by name; one with
+    none counts for nothing — its lines stay unexecuted, and the
     re-drive note names it and asks for a test that fails without the
     change (§9 *Changed lines no test executes are re-driven*).
   - **Citations.** A judge's citation into a run-written test file keeps
-    `ok` / `drift` only when the case the quote lies in fails on the base.
+    `ok` / `drift` only when the case the quote lies in is evidence (it
+    fails on the base, or its file the base cannot load passes on the
+    head, above).
     The case a line lies in is the nearest line at or above it that
     declares a case — the line holding the longest trailing part of the
     case's runner name found in the file, a mechanical match of leerie's
     own case ID against the file; several cases declared on one line count
-    only if every one fails. A line in no case (an import, a helper above
+    only if every one is evidence. A line in no case (an import, a helper above
     the first case) is no case's evidence. Any other citation is one of
     `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`,
     `test_outside_case`: it verifies nothing, so a met part resting only on
@@ -22290,6 +22321,9 @@ Two further disciplines sit at the §12 axis:
   is the difference from the refused gate, which required new tests to fail
   on the base before a run could ship and was worthless because a test of
   code that does not exist yet trivially fails: this rule blocks nothing.
+  Nor does the new-module case reopen that hole: a case admitted for a
+  file the base cannot load counts only for the lines it really executes
+  on the head, measured, never for having failed on the base.
 - **Self-reported risk is routed, not read.** The evidence contract above
   makes a worker *record* "I could not make this fire here" — but a recorded
   caveat that nothing consumes is still silence one hop downstream. Measured

@@ -55058,7 +55058,8 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 reuse: bool = False,
                                 memoize: bool = True,
                                 base_reports: list | None = None,
-                                final_observed: "_SideResult | None" = None
+                                final_observed: "_SideResult | None" = None,
+                                final_reports: list | None = None
                                 ) -> dict:
     """One base-paired test confirm (DESIGN §9 *Which failures are new*):
     `candidates`, failing on `final_tree`, rerun against a worktree at
@@ -55106,7 +55107,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     cases, case_files)` to (the files it ran, None for all; every case its
     report recorded with its status, and each one's file), and
     `final_observed`, what the final tree's own run reported: side B is
-    that observation, never rerun."""
+    that observation, never rerun. One asking how the head reads them too
+    (a file the base cannot load, DESIGN §8 *A file the base cannot load:
+    the head decides, in the same measurement*) passes `final_observed`
+    None and `final_reports`, a list each final rerun appends the same
+    `(units, cases, case_files)` to."""
     wt = _helper_worktree_path(st, worktree)
 
     def _teardown() -> None:
@@ -55204,8 +55209,10 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     if side == "final" and messages is not None:
                         for cid, msg in (got.get("messages") or {}).items():
                             messages.setdefault(cid, []).append(msg)
-                    if side == "base" and base_reports is not None:
-                        base_reports.append(
+                    sink = (base_reports if side == "base" else
+                            final_reports)
+                    if sink is not None:
+                        sink.append(
                             (tuple(units) if units else None,
                              dict(got.get("cases") or {}),
                              dict(got.get("case_files") or {})))
@@ -58799,9 +58806,11 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     A citation of a test file the run wrote, whose cases' base status
     `record.base_status` carries for the blob HEAD has (DESIGN §8 *A
     run-written case counts as evidence only if it fails on the base*),
-    keeps `ok` / `drift` only when the case the quote lies in fails on the
-    base (`_case_declarations`, `_case_base_status_at`); otherwise it is
-    one of `_DELIVERY_CITE_NOT_BASE_FAILING`, which verifies nothing."""
+    keeps `ok` / `drift` only when the case the quote lies in is evidence
+    of the change (`_case_evidence_view`, `_case_declarations`,
+    `_case_base_status_at`); otherwise — and for every quote in a file
+    that does not load on the tree — it is one of
+    `_DELIVERY_CITE_NOT_BASE_FAILING`, which verifies nothing."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
@@ -58859,11 +58868,12 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
         return "absent"
     memo = cache if cache is not None else {}
     entry = (getattr(record, "base_status", None) or {}).get(rel)
-    if isinstance(entry, dict) and entry.get("cases"):
+    if isinstance(entry, dict) and (entry.get("cases")
+                                    or entry.get("head_load_error")):
         # A test file the run wrote: the cite is evidence only through a
-        # case that fails on the base (DESIGN §8 *A run-written case counts
-        # as evidence only if it fails on the base*) — when the file is the
-        # one measured.
+        # case that is evidence of the change (DESIGN §8 *A run-written case
+        # counts as evidence only if it fails on the base*) — when the file
+        # is the one measured.
         bkey = ("BLOB", rel)
         if bkey not in memo:
             b = subprocess.run(["git", *_tree_git_args(tree), "rev-parse",
@@ -58871,12 +58881,16 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
                                text=True, check=False)
             memo[bkey] = b.stdout.strip() if b.returncode == 0 else ""
         if memo[bkey] and memo[bkey] == entry.get("blob"):
+            if entry.get("head_load_error"):
+                # It does not load on the tree: no case of it ran anywhere.
+                return _DELIVERY_CITE_ON_BASE["not_run"]
             dkey = ("CASES", rel)
             if dkey not in memo:
-                memo[dkey] = _case_declarations(entry["cases"], lines)
+                memo[dkey] = _case_declarations(_case_evidence_view(entry),
+                                                lines)
             got = _case_base_status_at(memo[dkey],
                                        _quote_line(lines, q, lo, hi))
-            if got != "fails":
+            if got not in _CASE_EVIDENCE:
                 return _DELIVERY_CITE_ON_BASE[got]
     return status
 
@@ -58970,18 +58984,21 @@ def _case_declarations(cases: dict[str, str],
 
 
 def _case_base_status_at(decl: dict[int, list[str]], at: int) -> str | None:
-    """The base status of the case line `at` (0-based) lies in: the nearest
-    declaration at or above it (`_case_declarations`). Several cases
-    declared on that line give `fails` only when every one fails there,
-    else the first other status. None when no declaration is at or above
-    the line (an import, a helper above the first case)."""
+    """The status of the case line `at` (0-based) lies in: the nearest
+    declaration at or above it (`_case_declarations`, over base statuses
+    or `_case_evidence_view` tokens). Several cases declared on that line
+    give an evidence token (`_CASE_EVIDENCE`) only when every one is
+    evidence, else the first of `CASE_BASE_STATUSES` that is not. None
+    when no declaration is at or above the line (an import, a helper above
+    the first case)."""
     above = [i for i in decl if i <= at]
     if not above:
         return None
     got = decl[max(above)]
-    if all(v == "fails" for v in got):
-        return "fails"
-    return next(v for v in CASE_BASE_STATUSES if v in got and v != "fails")
+    if all(v in _CASE_EVIDENCE for v in got):
+        return got[0]
+    return next(v for v in CASE_BASE_STATUSES
+                if v in got and v not in _CASE_EVIDENCE)
 
 
 def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
@@ -84021,6 +84038,37 @@ def _cases_base_lock() -> asyncio.Lock:
     return lock
 
 
+# What counts as evidence of the change, per case (`_case_evidence_view`):
+# a case that fails on the base, or one whose file the base cannot load
+# that passes on the head in the same measurement (DESIGN §8 *A file the
+# base cannot load: the head decides, in the same measurement*).
+_CASE_EVIDENCE = frozenset({"fails", "new_on_head"})
+
+
+def _load_error_files(cases: dict, case_files: dict) -> set[str]:
+    """The files a runner report's `load_error` pseudo-cases name (each
+    one's `case_files` entry, else its ID's part before ` :: `),
+    normalised. A load error naming no file of the run is tied to none —
+    the caller keeps only the files it ran."""
+    return {os.path.normpath(case_files.get(cid) or cid.partition(" :: ")[0])
+            for cid, v in cases.items() if v == "load_error"}
+
+
+def _case_evidence_view(entry: dict) -> dict[str, str]:
+    """`{case id: token}` for one measured run-written file
+    (`_run_written_case_base_status`): its base status, except a case
+    `not_run` there in a file every base rerun of the paired pass failed to
+    load (`base_load_error`) that passed in every head rerun of it
+    (`head`), which reads `new_on_head`. Evidence is a token in
+    `_CASE_EVIDENCE`. Pure."""
+    cases = entry.get("cases") or {}
+    head = entry.get("head") or {}
+    admit = bool(entry.get("base_load_error"))
+    return {c: ("new_on_head" if admit and v == "not_run"
+                and head.get(c) == "passes" else v)
+            for c, v in cases.items()}
+
+
 def _case_status_over_reruns(seen: list[str | None]) -> str:
     """One case's base status from what each base rerun's report recorded
     for it (`passed`, `failed`, anything else or None: it did not run)."""
@@ -84115,14 +84163,28 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     there can stop the runner for every file (pytest's collection error):
     the files that then never ran are measured again without it.
 
+    A file the base could not load gets one more B* pass over its cases
+    alone, its head side really rerun, interleaved with the base's (DESIGN
+    §8 *A file the base cannot load: the head decides, in the same
+    measurement*): `base_load_error` when every base rerun of that pass
+    had its load error, `head` each case's status over that pass's head
+    reruns (`_case_evidence_view` reads both). A load error counts for a
+    file only when the report names it (`_load_error_files`). A file whose
+    run on the tree is a load error is `head_load_error`: evidence of
+    nothing.
+
     Returns `{measured, why?, base, commit, files: {file: {blob, cases:
-    {case id: status}}}}`; a case with fewer base reruns than B* required
-    has no status. Unmeasured (`measured` False, `why` the reason) when no
+    {case id: status}, head_load_error?, base_load_error?, head?}}}`; a
+    case with fewer base reruns than B* required has no status. A
+    measurement that ran logs its elapsed seconds. Unmeasured (`measured`
+    False, `why` the reason) when no
     scoped test command resolves, the tree's own run gives no report, or
     the base has no checkout or install: nothing is excluded on an
     unmeasured base. Memoised per commit, command and file set in state
     (`run_written_base_status.memo`). Never raises but a BaseException."""
     out: dict = {"measured": False, "files": {}}
+    t0 = 0.0
+    spent = False
     try:
         globs = resolve_test_file_globs(st.repo_root)
         changed = await _changed_files(tree, base_ref)
@@ -84159,6 +84221,9 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 return memo[key]
             timeout = float(caps.get("worker_timeout_sec",
                                      DEFAULT_CAPS["worker_timeout_sec"]))
+            # Timed from here: the lock's wait is another measurement's.
+            t0 = time.monotonic()
+            spent = True
             got = await _capture_failing_test_ids(
                 tree, cmd, st, caps, label=f"{label}-cases",
                 log_path=log_path, timeout=timeout, serial=True, files=files)
@@ -84166,6 +84231,11 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 out["why"] = "the tree's own run of its test files gave no report"
                 return out
             keep = set(files)
+            # A file that does not load on the tree is evidence of nothing:
+            # no case of it ran (DESIGN §8 *A file that loads nowhere is
+            # evidence of nothing*).
+            head_broken = _load_error_files(
+                got.get("cases") or {}, got.get("case_files") or {}) & keep
             file_of = {c: os.path.normpath(f) for c, f in
                        (got.get("case_files") or {}).items()
                        if f and os.path.normpath(f) in keep}
@@ -84173,12 +84243,18 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                     if c in file_of and v != "load_error"}
             if not seen:
                 out.update(measured=True, why="no case of those files ran on "
-                           "the tree")
+                           "the tree", files={
+                               f: {"blob": blobs.get(f, ""), "cases": {},
+                                   "head_load_error": True}
+                               for f in sorted(head_broken)})
                 return out
             failing = frozenset(c for c, v in seen.items() if v == "failed")
             passed = frozenset(c for c, v in seen.items() if v == "passed")
             res: dict[str, dict] = {
                 f: {"blob": blobs.get(f, ""), "cases": {}} for f in files}
+            for f in head_broken:
+                res[f]["head_load_error"] = True
+            unloaded: set[str] = set()
             todo = sorted(seen)
             while todo:
                 run_files = sorted({file_of[c] for c in todo})
@@ -84208,24 +84284,58 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 # A file that failed to load on the base can end the whole
                 # run there (a runner that stops at a collection error): the
                 # files that then never ran are measured again without it.
-                broken = {os.path.normpath(cf.get(cid) or cid.partition(
-                              " :: ")[0])
-                          for _u, cases, cf in reports
-                          for cid, v in cases.items() if v == "load_error"}
+                broken = set().union(*(_load_error_files(cases, cf)
+                                       for _u, cases, cf in reports))
+                unloaded |= broken & set(run_files)
                 if not broken & set(run_files):
                     break
                 silent = {f for f in run_files if f not in broken and all(
                     v == "not_run" for c, v in res[f]["cases"].items())
                     and res[f]["cases"]}
                 todo = sorted(c for c in todo if file_of[c] in silent)
+            # A file the base could not load: its cases are measured once
+            # more, alone, with the head really rerun beside the base, so
+            # both sides are read from one measurement.
+            noload = sorted(f for f in unloaded if res[f]["cases"] and all(
+                v == "not_run" for v in res[f]["cases"].values()))
+            if noload:
+                cands = sorted(c for c in seen if file_of[c] in noload)
+                b2: list = []
+                h2: list = []
+                v2 = await _confirm_against_base(
+                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
+                    candidates=cands, id_files={c: file_of[c] for c in cands},
+                    label=label, log_path=log_path, worktree="cases-base",
+                    deps_label=f"{label}-base", deps_log="cases base",
+                    run_prefix=f"{label}-unloaded",
+                    confirm_label=f"{label} cases the base cannot load",
+                    files_default=noload, say_unavailable=True, reuse=True,
+                    memoize=False, base_reports=b2, final_reports=h2)
+                need = int(v2.get("pairs_required") or 0)
+                if need and not v2.get("base_unavailable"):
+                    for f in noload:
+                        bruns = [r for r in b2 if r[0] is None or f in r[0]]
+                        hruns = [r for r in h2 if r[0] is None or f in r[0]]
+                        res[f]["base_load_error"] = len(bruns) >= need and all(
+                            f in _load_error_files(cs, cf)
+                            for _u, cs, cf in bruns)
+                        res[f]["head"] = (
+                            {c: _case_status_over_reruns(
+                                [cs.get(c) for _u, cs, _cf in hruns])
+                             for c in res[f]["cases"]}
+                            if len(hruns) >= need else {})
             out.update(measured=True, files=res)
             n = {k: 0 for k in CASE_BASE_STATUSES}
+            admitted = 0
             for r in res.values():
                 for v in r["cases"].values():
                     n[v] += 1
+                admitted += sum(1 for v in _case_evidence_view(r).values()
+                                if v == "new_on_head")
             log(f"  {label}: run-written cases on the base {base_sha[:12]}: "
                 + ", ".join(f"{n[k]} {k}" for k in CASE_BASE_STATUSES)
-                + " — only a case that fails there is evidence")
+                + f"; {admitted} in a file the base cannot load pass on the "
+                "head — only those and the ones that fail there are evidence")
             memo[key] = out
             st.save()
             return out
@@ -84235,6 +84345,13 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
         out["measured"] = False
         out["why"] = f"measurement error ({type(e).__name__})"
         return out
+    finally:
+        if spent:
+            # The run's own record of what the rule costs (DESIGN §8 *A
+            # run-written case counts as evidence only if it fails on the
+            # base*).
+            log(f"  {label}: run-written cases' measurement took "
+                f"{time.monotonic() - t0:.1f} s")
 
 
 def _vitest_coverage_bin(tree: Path) -> Path | None:
@@ -84451,13 +84568,15 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     (`_measured_tree`; DESIGN §8 *Every measurement reads the committed
     view*).
 
-    Only an own test case that fails on `base_ref` executes anything here
-    (DESIGN §8 *A run-written case counts as evidence only if it fails on
-    the base*; `_run_written_case_base_status`, recorded as `base_status`):
-    an own file all of whose measured cases fail there runs whole, one with
-    some runs only those cases (by name), and one with none counts for
-    nothing — listed in `own_uncounted{file: [status]}` with the statuses
-    its cases had. An unmeasured base (`base_status.measured` False), or a
+    Only an own test case that is evidence of the change executes anything
+    here (DESIGN §8 *A run-written case counts as evidence only if it fails
+    on the base*; `_run_written_case_base_status`, recorded as
+    `base_status`, read through `_case_evidence_view`): an own file all of
+    whose measured cases are evidence runs whole, one with some runs only
+    those cases (by name), and one with none counts for nothing — listed in
+    `own_uncounted{file: [status]}` with the base statuses its cases had
+    (`["not_run"]` for a file that does not load on the tree). An
+    unmeasured base (`base_status.measured` False), or a
     file it has no case status for, counts as before."""
     rec: dict = {"measured": False}
     tree = Path(await _measured_tree(
@@ -84501,11 +84620,17 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     whole: list[str] = []
     by_name: dict[str, str] = {}
     for t in own:
-        cases = ((bs.get("files") or {}).get(t) or {}).get("cases") or {}
+        entry = (bs.get("files") or {}).get(t) or {}
+        cases = entry.get("cases") or {}
+        if bs.get("measured") and entry.get("head_load_error"):
+            # It does not load on the tree: no case of it ran.
+            rec["own_uncounted"][t] = ["not_run"]
+            continue
         if not bs.get("measured") or not cases:
             whole.append(t)
             continue
-        fails = [c for c, v in cases.items() if v == "fails"]
+        view = _case_evidence_view(entry)
+        fails = [c for c, v in view.items() if v in _CASE_EVIDENCE]
         if len(fails) == len(cases):
             whole.append(t)
         elif fails:

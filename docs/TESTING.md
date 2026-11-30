@@ -9688,3 +9688,15 @@ Where a real vitest is installed (`LEERIE_TEST_VITEST_DIR`) it also pins, on
 two case names one ending the other, that the base status tells them apart
 and `_vitest_case_pattern` selects the base-failing one alone (the same
 pattern unanchored selects both).
+
+Pre-registration amendment 1 (a file the base cannot load) is pinned there too,
+on the same real git and pytest: a run-added module's test whose file fails to
+load on the base gets one more B* pass with its head really rerun, interleaved
+with the base's (`t-unloaded-base1`, `-final2`, …), and counts (`new_on_head`,
+a citation `ok`, and on the stand-in vitest it covers the new module: share
+0.0, nothing uncounted) only when the head passed it in every rerun; the same
+file whose case fails on the head reads `test_not_run_on_base`. A run-written
+file importing a dependency neither side has (`head_load_error`) verifies
+nothing and covers nothing: before the amendment it carried no case at all, so
+a quote into it verified `ok` and coverage ran it whole. A load error naming no
+file admits nothing (`_load_error_files`, `_case_evidence_view`).
