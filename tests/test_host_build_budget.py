@@ -18,14 +18,24 @@ processes, real `flock`s and real files:
   returns with no cleanup;
 - a cancelled wait leaves no claim;
 - no step of making or admitting a claim waits on another process's lock:
-  a maker stalled mid-claim holds up no other claim, and a claim named
-  behind a later one is made again behind it;
+  a maker stalled mid-claim holds up no other claim;
+- a release, a holder's death, and a claim going back to queued wake the
+  claims waiting at once, not at their next poll;
+- a claim's place is its arrival, fixed before its file exists;
+- two claims that counted each other out never both hold: each counts
+  again once it says it holds; a holding claim that then counts an
+  earlier queued one goes back for it and wakes it;
+- a process opens an older release's slot files once, so a later
+  admission opens none;
+- a live claim that cannot be opened is never left uncounted;
 - a run of an older release (the slot protocol) and a run of this rule
-  exclude each other, both ways, checked at every poll.
+  exclude each other, both ways, checked at every count.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -33,6 +43,7 @@ import random
 import signal
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -200,13 +211,16 @@ def _load(tmp_path: Path, modes: list[str], *, seed: int, cycles: int = 6,
                                and pid2proc[int(n)][1] * UNIT < BUDGET)
                 if cands:
                     victim = cands[0]
-                    os.kill(victim, signal.SIGKILL)
-                    pid2proc[victim][0].wait()
-                    # The kernel frees a dead build's memory: its share
-                    # leaves the holders' own accounting with it.
+                    # The kernel frees a dead build's memory as it drops its
+                    # lock, so its share leaves the holders' own accounting
+                    # in the same step: the ledger is held across the kill,
+                    # or a build admitted the moment the lock goes would
+                    # count the dead one's share as still held.
                     fd = os.open(str(ledger), os.O_RDWR)
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX)
+                        os.kill(victim, signal.SIGKILL)
+                        pid2proc[victim][0].wait()
                         held = json.loads(os.read(fd, 1 << 16) or b"{}")
                         held.pop(str(victim), None)
                         os.lseek(fd, 0, 0)
@@ -497,17 +511,16 @@ def test_a_cancelled_wait_leaves_no_claim(leerie, tmp_path, monkeypatch):
 
 def _stalled_maker(d: Path) -> subprocess.Popen:
     """Another process stalled mid-claim, as a descheduled one on a loaded
-    host is: it holds `admission.lock` (the lock an earlier form of this
-    rule took) and its own `pending-` file exclusive, until killed."""
+    host is: it has made and locked its claim file but not yet said
+    anything in it, and stays so until killed."""
     holder = subprocess.Popen(
         [sys.executable, "-c",
          "import fcntl, os, sys, time\n"
-         "for p in sys.argv[1:]:\n"
-         "    fd = os.open(p, os.O_RDONLY | os.O_CREAT, 0o644)\n"
-         "    fcntl.flock(fd, fcntl.LOCK_EX)\n"
+         "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o644)\n"
+         "fcntl.flock(fd, fcntl.LOCK_EX)\n"
          "print('held', flush=True)\n"
          "time.sleep(60)\n",
-         str(d / "admission.lock"), str(d / "pending-a11ve0000000")],
+         str(d / "claim-a11ve0000000")],
         stdout=subprocess.PIPE, text=True)
     assert holder.stdout.readline().strip() == "held"
     return holder
@@ -518,11 +531,12 @@ def test_a_stalled_maker_holds_up_no_other_claim(leerie, tmp_path,
     """A 40-unit claim waits behind a held 40. Another process then stalls
     mid-claim and stays so. A new 4-unit claim is still made at once and
     waits its turn, and once the held 40 is released both are admitted
-    within a few polls, with the stall still in place: no step of making or
-    admitting a claim waits on a lock another process holds. Under one
-    admission lock, a holder stalled for a second held every build up with
-    it (#504, M1: most waits that outlasted the budget coming free)."""
+    promptly, with the stall still in place: no step of making or admitting
+    a claim waits on a lock another process holds. Under one admission
+    lock, a holder stalled for a second held every build up with it (#504,
+    M1: most waits that outlasted the budget coming free)."""
     d = _pin(leerie, monkeypatch, tmp_path)
+    d.mkdir(parents=True)
 
     async def main() -> tuple[bool, float | None, bool, bool]:
         held = await leerie._acquire_build_slot(_st(tmp_path, 40, "a"),
@@ -536,7 +550,7 @@ def test_a_stalled_maker_holds_up_no_other_claim(leerie, tmp_path,
             later = asyncio.ensure_future(leerie._acquire_build_slot(
                 _st(tmp_path, 4, "c"), label="later"))
             await asyncio.sleep(10 * POLL)
-            made = len(_claims(d)) == 3 and not later.done()
+            made = len(_claims(d)) == 4 and not later.done()
             leerie._release_build_claim(held)
             t0 = time.monotonic()
             try:
@@ -551,7 +565,9 @@ def test_a_stalled_maker_holds_up_no_other_claim(leerie, tmp_path,
             holder.wait(10)
         if claims is None:
             claims = await asyncio.wait_for(asyncio.gather(waiter, later), 5)
-        ok = (claims[0] is not None and claims[0].ahead == 0
+        # The 4 always counts the 40 before it (queued or holding); the 40
+        # counts the 4 only when that one, fitting beside it, went first.
+        ok = (claims[0] is not None and claims[0].ahead in (0, 1)
               and claims[1] is not None and claims[1].ahead == 1)
         for c in claims:
             leerie._release_build_claim(c)
@@ -565,72 +581,19 @@ def test_a_stalled_maker_holds_up_no_other_claim(leerie, tmp_path,
     assert waited is not None and waited < 1.0
 
 
-def test_a_claim_named_behind_a_later_one_is_made_again_behind_it(
-        leerie, tmp_path, monkeypatch):
-    """Another maker names its 48-unit claim with a later place than this
-    one's (the same `seq`, a greater tag) between this one's listing and
-    its naming, and may already be admitted without counting this one. So
-    this claim, finding it once named, is made again behind it: it then
-    counts the 48 units and waits for them. Kept where it was, its 8 units
-    would be admitted beside the 48 — over the budget."""
-    d = _pin(leerie, monkeypatch, tmp_path)
-    d.mkdir(parents=True)
-    other = d / "pending-0therma4e000"
-    maker = subprocess.Popen(
-        [sys.executable, "-c",
-         "import fcntl, os, sys, time; "
-         "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_CREAT, 0o644); "
-         "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); "
-         "time.sleep(60)", str(other)],
-        stdout=subprocess.PIPE, text=True)
-    real_rename = os.rename
-    named: list[str] = []
-
-    def rename(src, dst):
-        base = os.path.basename(str(dst))
-        if base.startswith("claim-") and not named:
-            seq = base.split("-")[1]
-            theirs = d / f"claim-{seq}-{48 * UNIT}-ffffffffffff"
-            real_rename(str(other), str(theirs))
-            named.append(theirs.name)
-        return real_rename(src, dst)
-    try:
-        assert maker.stdout.readline().strip() == "held"
-        monkeypatch.setattr(os, "rename", rename)
-
-        async def main() -> tuple[bool, object]:
-            asker = asyncio.ensure_future(leerie._acquire_build_slot(
-                _st(tmp_path, 8), label="x"))
-            await asyncio.sleep(10 * POLL)
-            waiting = not asker.done()
-            maker.kill()
-            await asyncio.to_thread(maker.wait, 10)
-            return waiting, await asyncio.wait_for(asker, 5)
-        waiting, claim = _run(main())
-    finally:
-        if maker.poll() is None:
-            maker.kill()
-        maker.wait(10)
-    assert named
-    # Made again one place past the other's: 1 -> 2.
-    assert claim is not None and claim.seq == 2
-    leerie._release_build_claim(claim)
-    assert waiting
-
-
 def test_a_dead_claim_another_probe_holds_still_counts_for_nothing(
         leerie, tmp_path, monkeypatch):
-    """A dead holder's 48-unit claim file is held, shared, by another
-    process — a probe that is not running, as on a loaded host. A 40-unit
-    claim behind it is admitted at once: a probe takes a shared lock, which
+    """A dead holder's 48-unit claim file, saying it holds, is held shared
+    by another process — a probe that is not running, as on a loaded host.
+    A 40-unit claim is admitted at once: a probe takes a shared lock, which
     only a holder's exclusive one refuses, so one probe never makes a dead
     claim look held to another. With an exclusive probe that claim counted
     for as long as its prober was descheduled (#504, M1: a waiter refused
     for 0.8 s with the budget free)."""
     d = _pin(leerie, monkeypatch, tmp_path)
     d.mkdir(parents=True)
-    dead = d / f"claim-000000000001-{48 * UNIT}-0000deadc1a1"
-    dead.write_text("")
+    dead = d / "claim-0000deadc1a1"
+    dead.write_text(f"H 1 {48 * UNIT}\n")
     prober = subprocess.Popen(
         [sys.executable, "-c",
          "import fcntl, os, sys, time; "
@@ -653,25 +616,24 @@ def test_a_dead_claim_another_probe_holds_still_counts_for_nothing(
         prober.kill()
         prober.wait(10)
     assert still_probing
-    # Removed as dead by the first scan, so it is neither ahead nor held.
+    # Removed as dead by the first count, so it is neither ahead nor held.
     assert claim is not None and claim.ahead == 0
     leerie._release_build_claim(claim)
     assert not dead.exists()
 
 
-def test_a_dead_makers_pending_file_goes_and_a_claim_is_locked_when_named(
+def test_a_dead_claim_file_goes_and_a_live_one_is_locked(
         leerie, tmp_path, monkeypatch):
-    """A claim is made at once beside a maker stalled mid-claim. A
-    `pending-` file nothing locks (a maker that died before naming its
-    claim) is removed by the next scan; the stalled maker's, which it still
-    locks, is kept. A claim file never exists unlocked while its maker
-    lives: it is locked before it bears a claim's name."""
+    """A claim file nothing locks (its holder died) is removed by the next
+    count; a stalled maker's, which it still locks, is kept and counts for
+    nothing until it says so. A claim's file is locked for as long as its
+    maker lives."""
     d = _pin(leerie, monkeypatch, tmp_path)
     d.mkdir(parents=True)
-    (d / "pending-deadbeef0000").write_text("")
+    (d / "claim-deadbeef0000").write_text(f"Q 1 {48 * UNIT}\n")
     holder = _stalled_maker(d)
     try:
-        async def main() -> tuple[list[str], bool]:
+        async def main() -> tuple[list[str], bool, int]:
             claim = await asyncio.wait_for(leerie._acquire_build_slot(
                 _st(tmp_path, 4), label="x"), 1.0)
             after = sorted(os.listdir(d))
@@ -684,17 +646,378 @@ def test_a_dead_makers_pending_file_goes_and_a_claim_is_locked_when_named(
                     locked = True
             finally:
                 os.close(fd)
+            ahead = claim.ahead
             leerie._release_build_claim(claim)
-            return after, locked
-        after, locked = _run(main())
+            return after, locked, ahead
+        after, locked, ahead = _run(main())
     finally:
         holder.kill()
         holder.wait(10)
-    assert "pending-deadbeef0000" not in after
-    assert "pending-a11ve0000000" in after
-    assert len([n for n in after if n.startswith("claim-")]) == 1
-    assert [n for n in after if n.startswith("claim-000000000001-")]
+    assert "claim-deadbeef0000" not in after
+    assert "claim-a11ve0000000" in after
+    assert len([n for n in after if n.startswith("claim-")]) == 2
     assert locked
+    assert ahead == 0
+
+
+# ---- a release wakes the waiters; place by arrival; the second count ---------
+
+_RELEASER = r"""
+import asyncio, importlib.util, os, signal, sys, time, types
+from pathlib import Path
+host, leerie_py, total = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.environ["LEERIE_HOST_DIR"] = host
+spec = importlib.util.spec_from_file_location("leerie_child", leerie_py)
+L = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(L)
+L._mem_total_bytes = lambda *a: total
+L.log = lambda *a, **k: None
+st = types.SimpleNamespace(run_dir=Path(host).parent / "runs" / "k",
+                           data={"blt_peak": {"memory_bytes": int(sys.argv[4])}})
+claim = asyncio.run(L._acquire_build_slot(st, label="k"))
+print(claim.path.name, flush=True)
+sys.stdin.readline()
+L._release_build_claim(claim)
+print("released", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("end", ["release", "sigkill"])
+def test_a_release_or_a_death_wakes_the_claim_waiting_on_it(
+        leerie, tmp_path, monkeypatch, end):
+    """Another process holds the whole budget; a claim here waits for it
+    with the poll set to 30 s. When the holder releases its claim, or is
+    SIGKILLed holding it, the waiting claim is admitted within a second,
+    not at its next poll. A wait decided only by the poll held every build
+    behind a release for up to a poll interval with its share free (#504,
+    judged on #545)."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    child = tmp_path / "releaser.py"
+    child.write_text(_RELEASER)
+    holder = subprocess.Popen(
+        [sys.executable, "-I", str(child), str(d.parent), str(LEERIE_PY),
+         str(leerie._BUILD_SEM_RESERVE_BYTES + BUDGET), str(BUDGET)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        name = holder.stdout.readline().strip()
+        assert _claims(d) == [name]
+
+        async def main() -> tuple[bool, float | None, object]:
+            waiter = asyncio.ensure_future(leerie._acquire_build_slot(
+                _st(tmp_path, 8), label="x"))
+            await asyncio.sleep(0.5)
+            waiting = not waiter.done()
+            t0 = time.monotonic()
+            if end == "release":
+                holder.stdin.write("go\n")
+                holder.stdin.flush()
+            else:
+                os.kill(holder.pid, signal.SIGKILL)
+            try:
+                claim = await asyncio.wait_for(asyncio.shield(waiter), 5.0)
+                return waiting, time.monotonic() - t0, claim
+            except asyncio.TimeoutError:
+                waiter.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await waiter
+                return waiting, None, None
+        waiting, took, claim = _run(main())
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait(10)
+    assert waiting
+    assert took is not None and took < 1.0, took
+    assert claim is not None and claim.ahead == 0
+    leerie._release_build_claim(claim)
+    assert _claims(d) == []
+
+
+def test_a_claims_place_is_its_arrival_not_when_its_file_is_made(
+        leerie, tmp_path, monkeypatch):
+    """The whole budget is held. A 41-unit build arrives, then stalls before
+    its claim file is made; a 40-unit build arrives after it and makes its
+    claim first. Once the budget is released only one fits, and it is the
+    41-unit one, which arrived first: its place was fixed when it asked, so
+    a stall before its file existed cannot put a later build ahead of it.
+    With a place taken from the directory at the making, the later build
+    stood first (#504, judged on #545)."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    real_make = leerie._make_build_claim
+    real_peak = leerie._build_claim_peak
+    a_asked, b_made = threading.Event(), threading.Event()
+
+    def make(dd, peak, *rest):
+        if peak == 41 * UNIT:
+            assert b_made.wait(10)
+            return real_make(dd, peak, *rest)
+        claim = real_make(dd, peak, *rest)
+        if peak == 40 * UNIT:
+            b_made.set()
+        return claim
+
+    def peak_of(st):
+        if st.data["blt_peak"]["memory_bytes"] == 41 * UNIT:
+            a_asked.set()
+        return real_peak(st)
+    monkeypatch.setattr(leerie, "_make_build_claim", make)
+    monkeypatch.setattr(leerie, "_build_claim_peak", peak_of)
+    order: list[str] = []
+    got: dict[str, object] = {}
+
+    def take(name: str, units: int) -> None:
+        got[name] = asyncio.run(leerie._acquire_build_slot(
+            _st(tmp_path, units, name), label=name))
+        order.append(name)
+
+    held = _run(leerie._acquire_build_slot(_st(tmp_path, 48, "h"),
+                                           label="h"))
+    a = threading.Thread(target=take, args=("a41", 41))
+    b = threading.Thread(target=take, args=("b40", 40))
+    a.start()
+    assert a_asked.wait(10)
+    b.start()
+    try:
+        assert b_made.wait(10)
+        t_end = time.monotonic() + 10
+        while len(_claims(d)) < 3:
+            assert time.monotonic() < t_end, _claims(d)
+            time.sleep(0.01)
+        time.sleep(10 * POLL)
+        assert order == []
+        leerie._release_build_claim(held)
+        a.join(5)
+        time.sleep(10 * POLL)
+        first = list(order)
+    finally:
+        for c in list(got.values()):
+            leerie._release_build_claim(c)
+        a.join(5)
+        b.join(5)
+        for c in list(got.values()):
+            leerie._release_build_claim(c)
+    assert first == ["a41"]
+    assert order == ["a41", "b40"]
+
+
+def test_two_claims_that_counted_each_other_out_never_both_hold(
+        leerie, tmp_path, monkeypatch):
+    """A 40-unit claim of a 48-unit budget counts a later-placed queued
+    40-unit claim as nothing and fits. Before it says it is holding, the
+    other — which counted before this one's file existed — says it is
+    holding too. The second count then finds 80 of 48: this claim is not
+    admitted while the other holds. When the other, finding this earlier
+    claim holding, goes back to queued, this one is admitted at once (its
+    going back wakes it; the poll is 30 s). Without the second count both
+    would run, 80 units of a 48-unit budget."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    d.mkdir(parents=True)
+    later = time.monotonic_ns() + 10 ** 12
+    other = leerie._make_build_claim(d, 40 * UNIT, later)
+    real_write = leerie._write_claim_state
+    raced: list[bool] = []
+
+    def write(fd, state, arrival=0, peak=0):
+        if state == "H" and fd != other.fd and not raced:
+            raced.append(True)
+            real_write(other.fd, "H", later, 40 * UNIT)
+        return real_write(fd, state, arrival, peak)
+    monkeypatch.setattr(leerie, "_write_claim_state", write)
+
+    async def main() -> tuple[bool, float | None, object]:
+        mine = asyncio.ensure_future(leerie._acquire_build_slot(
+            _st(tmp_path, 40), label="x"))
+        await asyncio.sleep(0.5)
+        held_apart = not mine.done()
+        # The other one counts again: an earlier claim holds, so it goes
+        # back to queued, as `_acquire_build_slot` does.
+        ahead, earlier = leerie._build_claims_ahead(d, other)
+        assert ahead == [40 * UNIT] and earlier
+        real_write(other.fd, "Q", later, 40 * UNIT)
+        leerie._ring_build_claim(other.path)
+        t0 = time.monotonic()
+        try:
+            claim = await asyncio.wait_for(asyncio.shield(mine), 5.0)
+            return held_apart, time.monotonic() - t0, claim
+        except asyncio.TimeoutError:
+            mine.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await mine
+            return held_apart, None, None
+    try:
+        held_apart, took, claim = _run(main())
+    finally:
+        leerie._release_build_claim(other)
+    assert raced
+    assert held_apart
+    assert took is not None and took < 1.0, took
+    assert claim is not None and claim.ahead == 0
+    leerie._release_build_claim(claim)
+
+
+def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
+        leerie, tmp_path, monkeypatch):
+    """Two real claims of a 48-unit budget, poll 30 s. A 41-unit build
+    arrives first and stalls before its claim file exists; a 40-unit build
+    arrives after it, counts nothing and says it is holding. The 41-unit
+    claim then appears queued, and counts the 40 holding: it waits. The
+    40-unit claim's second count finds the earlier queued 41: it goes back
+    to queued for it and wakes it, and the 41 is admitted within a second;
+    the 40 after it. Kept holding for an earlier claim that is only queued,
+    the two counted each other forever (81 of 48); going back without
+    waking anyone, the 41 waited out its poll."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    real_make = leerie._make_build_claim
+    real_peak = leerie._build_claim_peak
+    real_write = leerie._write_claim_state
+    real_count = leerie._build_claims_ahead
+    a_asked, b_holds, a_made, a_saw_b = (threading.Event() for _ in range(4))
+    stepped_back: list[float] = []
+    b_fd: list[int] = []
+
+    def peak_of(st):
+        if st.data["blt_peak"]["memory_bytes"] == 41 * UNIT:
+            a_asked.set()
+        return real_peak(st)
+
+    def make(dd, peak, *rest):
+        if peak == 41 * UNIT:
+            assert b_holds.wait(10)
+            claim = real_make(dd, peak, *rest)
+            a_made.set()
+            return claim
+        claim = real_make(dd, peak, *rest)
+        b_fd.append(claim.fd)
+        return claim
+
+    def write(fd, state, arrival=0, peak=0):
+        if b_fd and fd == b_fd[0] and state == "Q":
+            # B goes back only once A has counted it holding, so A is
+            # waiting on it when it does.
+            assert a_saw_b.wait(10)
+            real_write(fd, state, arrival, peak)
+            stepped_back.append(time.monotonic())
+            return None
+        real_write(fd, state, arrival, peak)
+        if b_fd and fd == b_fd[0] and state == "H":
+            b_holds.set()
+            assert a_made.wait(10)
+        return None
+
+    def count(dd, claim):
+        ahead, earlier = real_count(dd, claim)
+        if claim.peak == 41 * UNIT and 40 * UNIT in ahead:
+            a_saw_b.set()
+        return ahead, earlier
+    monkeypatch.setattr(leerie, "_build_claim_peak", peak_of)
+    monkeypatch.setattr(leerie, "_make_build_claim", make)
+    monkeypatch.setattr(leerie, "_write_claim_state", write)
+    monkeypatch.setattr(leerie, "_build_claims_ahead", count)
+    got: dict[str, tuple[object, float]] = {}
+
+    def take(name: str, units: int) -> None:
+        got[name] = (asyncio.run(leerie._acquire_build_slot(
+            _st(tmp_path, units, name), label=name)), time.monotonic())
+
+    a = threading.Thread(target=take, args=("a41", 41), daemon=True)
+    b = threading.Thread(target=take, args=("b40", 40), daemon=True)
+    a.start()
+    try:
+        assert a_asked.wait(10)
+        b.start()
+        a.join(5)
+        a_first = "a41" in got and "b40" not in got
+        if "a41" in got:
+            leerie._release_build_claim(got["a41"][0])
+        b.join(5)
+    finally:
+        for c, _ in list(got.values()):
+            leerie._release_build_claim(c)
+        for c in [x for x in os.listdir(d) if x.startswith("claim-")]:
+            # A wedged claim (the defect) is ended by unlinking it, so its
+            # thread's next count lets it through and the test can end.
+            with contextlib.suppress(OSError):
+                os.unlink(d / c)
+        a.join(35)
+        b.join(35)
+        for c, _ in list(got.values()):
+            leerie._release_build_claim(c)
+    assert stepped_back, "the holding 40 never went back for the queued 41"
+    assert a_first
+    took = got["a41"][1] - stepped_back[0]
+    assert took < 1.0, took
+    assert "b40" in got
+
+
+def test_a_live_claim_that_cannot_be_opened_is_never_left_uncounted(
+        leerie, tmp_path, monkeypatch):
+    """A 40-unit claim holds. Opening its file to probe it fails with
+    EMFILE (a process at its descriptor limit). A 40-unit claim is then not
+    admitted beside it as if the budget were free: the semaphore is
+    unusable, which is logged, and the build runs ungated. Taking any
+    failure to open as a released claim admitted 80 of 48."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    d.mkdir(parents=True)
+    held = leerie._make_build_claim(d, 40 * UNIT, time.monotonic_ns())
+    leerie._write_claim_state(held.fd, "H", held.place[0], 40 * UNIT)
+    real_open = os.open
+    logged: list[str] = []
+
+    def failing_open(path, flags, *a, **k):
+        if (os.path.basename(str(path)) == held.path.name
+                and not flags & (os.O_WRONLY | os.O_RDWR)):
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_open(path, flags, *a, **k)
+    monkeypatch.setattr(os, "open", failing_open)
+    monkeypatch.setattr(leerie, "log", lambda m, *a, **k: logged.append(m))
+    try:
+        claim = _run(asyncio.wait_for(leerie._acquire_build_slot(
+            _st(tmp_path, 40), label="x"), 5))
+    finally:
+        monkeypatch.setattr(os, "open", real_open)
+        leerie._release_build_claim(held)
+    if claim is not None:
+        leerie._release_build_claim(claim)
+    assert claim is None
+    assert any("build semaphore unusable" in m and "runs ungated" in m
+               for m in logged), logged
+    assert _claims(d) == []
+
+
+def test_a_later_admission_opens_no_slot_file(leerie, tmp_path,
+                                               monkeypatch):
+    """The fence on an older release's slot files is opened once per
+    process and directory; a later claim only locks the descriptors it
+    kept. Opening all 64 again, which takes the host directory's lock every
+    count needs too, was most of an admission's time on a loaded host
+    (#504, measured on the code judged on #545)."""
+    d = _pin(leerie, monkeypatch, tmp_path)
+    first = _run(leerie._acquire_build_slot(_st(tmp_path, 4), label="x"))
+    leerie._release_build_claim(first)
+    assert _legacy_free_slots(d, 64) == list(range(64))
+    real_open = os.open
+    opened: list[str] = []
+
+    def counting_open(path, *a, **k):
+        if os.path.basename(str(path)).startswith("slot-"):
+            opened.append(str(path))
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", counting_open)
+    claim = _run(leerie._acquire_build_slot(_st(tmp_path, 4), label="y"))
+    monkeypatch.setattr(os, "open", real_open)
+    try:
+        assert claim is not None
+        assert opened == []
+        # And the fence still holds: no slot it covers is free to an older
+        # release's run.
+        assert _legacy_free_slots(d, 64) == []
+    finally:
+        leerie._release_build_claim(claim)
+    assert _legacy_free_slots(d, 64) == list(range(64))
 
 
 # ---- an older release's runs during the upgrade -------------------------------

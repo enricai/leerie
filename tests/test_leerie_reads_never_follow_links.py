@@ -479,11 +479,9 @@ _LEERIE_OWN = {
     # A repository's worktree registrations, read by git's own listing of
     # what it is about to prune (the user's repository, or the run's).
     "_prune_leerie_worktrees_locked",
-    # The names of the host build semaphore's claim, pending-claim and slot
-    # files, in the host directory, which no grant reaches
-    # (`_reads_outside`, `_apart`).
-    "_live_build_claims", "_legacy_fence", "_make_build_claim",
-    "_later_build_claims",
+    # The names of the host build semaphore's claim and slot files, in the
+    # host directory, which no grant reaches (`_reads_outside`, `_apart`).
+    "_live_build_claims", "_legacy_high_slots_clear",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.

@@ -6780,7 +6780,7 @@ the caps, and a resumed baseline re-applies without re-measuring; and the
 environment-limit retry-then-unconverged. Its rootless-shape test (an
 `unshare --user --map-user` child locking a slot in the outer user's
 directory) skips where unprivileged user namespaces are disabled.
-`tests/test_host_build_budget.py` (14 test functions, 17 cases; DESIGN §6 *A
+`tests/test_host_build_budget.py` (19 test functions, 23 cases; DESIGN §6 *A
 host-wide build semaphore*, #504) drives real processes and real `flock`s:
 twelve runs of peaks 48 … 3 of a 48-unit budget, two holders SIGKILLed, never
 put more than the budget in flight by the holders' own accounting (kept apart
@@ -6789,16 +6789,25 @@ is admitted at once (2 seeds); the 0.113 per-run slot protocol, inline, over-
 commits on the same load (the anti-vacuity partner); six runs of each protocol
 never hold a build beside each other; a build larger than the budget runs
 alone and every build completes; a killed holder's claim file is removed by
-the next admission, which does not poll; admission is in order of arrival; a
-cancelled wait leaves no claim; a maker stalled mid-claim (holding its
-`pending-` file and the `admission.lock` an earlier form took) holds up no
-other claim's making or admission; a claim named behind a later one (another
-maker's, named between its listing and its naming) is made again behind it
-and waits for it; a dead maker's `pending-` file goes and a live one's stays,
-and a claim file is locked before it bears its name; a dead claim another
-probe holds shared counts for nothing; and an older release's holder of `slot-0`, `slot-7` or
-`slot-70` keeps a claim waiting at every poll, while an admitted claim keeps an
-older run out of all 64 slots it holds.
+the next count, which does not poll; a claim waits only on claims before it;
+a cancelled wait leaves no claim; a maker stalled mid-claim (its claim file
+made and locked, nothing said in it) holds up no other claim's making or
+admission; a dead claim file goes, a live one's stays and is locked; a dead
+claim another probe holds shared counts for nothing. With the poll at 30 s,
+another process's release or SIGKILL admits the claim waiting on it within a
+second (2 cases); a build that arrived first but made its claim file after a
+later one is admitted first (its place is its arrival); a claim whose second
+count finds a later claim also holding is not admitted beside it, and is
+admitted within a second once that one goes back to queued; a holding claim
+whose second count finds an earlier build's claim queued (its file made late)
+goes back for it and wakes it, so that build is admitted within a second
+(two real claims; kept holding, the two counted each other forever); a live
+claim whose file fails to open (EMFILE) leaves the wait ungated and logged,
+never admitted beside it; and a process's
+second admission opens no slot file while the fence still holds all 64. An
+older release's holder of `slot-0`, `slot-7` or `slot-70` keeps a claim
+waiting at every count, while an admitted claim keeps an older run out of all
+64 slots it holds.
 `tests/test_host_dir_ownership.py` pins the `.host` mount: the launcher
 creates and mounts it after the `LEERIE_*` forward, and the real rootful
 guard, executed with `chown` faked, chowns `/leerie-host` (the directory

@@ -1024,7 +1024,7 @@ The four host-auth mounts (`~/.config/gh`, `~/.git-credentials`, `~/.ssh`, `$SSH
 
 | `~/.cache/leerie/toolchains` (`mise/`, `home/`) | `/leerie-toolchains` | rw | The host's toolchain cache, outside the home. `mise/` is mise's `MISE_DATA_DIR` (`ENV MISE_DATA_DIR=/leerie-toolchains/mise`: per-repo runtime installs, plugins, cache); the resolver checks it first then falls through to the image-baked `MISE_SYSTEM_DATA_DIR=/usr/local/share/mise` for the LTS fallback (DESIGN §6½). Its `shims` subdir is on the image's `ENV PATH` (see §0.5 "Image build"). `home/` is the toolchain home layer (`ENV LEERIE_TOOLCHAIN_HOME=/leerie-toolchains/home`): the toolchain kind's `HOME`, and the top lower layer of every other confined process's home (DESIGN §6 *Every confined process has its own home*). A new host directory: the older `~/.cache/leerie/mise-data`, which older images mount at `/home/leerie/.local/share/mise`, is never this one, since an install records absolute paths; the first run after the upgrade installs its toolchains again. Removing `mise-data` is the operator's, once no image that mounts it is kept (not yet a `leerie prune` step). |
 | (state mount) `$LEERIE_STATE_HOST_DIR/runs/<run-id>/worktrees/.stores/stores/<name>`, `$LEERIE_STATE_HOST_DIR/runs/<run-id>/worktrees/.stores/cache/` | `/leerie-state/runs/<run-id>/worktrees/.stores/stores/<name>`, `/leerie-state/runs/<run-id>/worktrees/.stores/cache/` | rw | Package stores and caches, **inside the state mount** next to the worktrees, so an install can hard-link from its run's store (a hard link cannot cross mounts; DESIGN §6 *The pnpm store shares the worktrees' mount*). No mount and no `-e` of their own: the orchestrator sets them (`_leerie_stores`, `_worker_cache_env`; DESIGN §6 *The stores a view installs from are leerie's*), the same on Fly (state root `/work/.leerie`). Every one is its run's: no store is shared across runs or repositories, and the run's process removes `<run-dir>/worktrees/.stores/stores/` at its exit. The former `<state-root>/.stores/leerie/` (shared across runs, read-only to installs, through 0.44.3) is no longer written; an existing one can be deleted. The former `~/.cache/leerie/{pip,go-mod,cargo,corepack}` mounts, their `PIP_CACHE_DIR`/`GOMODCACHE`/`CARGO_HOME`/`COREPACK_HOME` `-e`s, the `npm_config_store_dir=/leerie-state/.pnpm-store` `-e` and Fly's `child_env["npm_config_store_dir"]` are gone: every worker of every earlier run wrote them. `COREPACK_HOME` is set explicitly on both sides, so corepack never falls back to `XDG_CACHE_HOME=/tmp/.cache` (the rootless mkdir failure the old mount fixed). |
-| `~/.leerie/.host` (never another: §2½ `LEERIE_HOST_DIR`) | `/leerie-host` | rw | Host-wide directory shared by every run on the host, whatever the repo; the launcher creates it with the cache dirs and passes `-e LEERIE_HOST_DIR=/leerie-host` after the `LEERIE_*` forward, so a host variable of that name cannot repoint it. Holds `build-slots/`, the host build semaphore's directory (DESIGN §6 *A host-wide build semaphore*; `_build_class_slot`): the claim files `claim-<seq>-<peak>-<tag>` and their makers' `pending-<tag>` files, and the `slot-<i>` files an older release locks, which an admitted claim holds shared (`_legacy_fence`); and `mise-install.lock`, the host's one toolchain-install lock (DESIGN §6 *One toolchain install at a time on a host*; `_mise_install_lock`), and, taken by the launcher on the host, `image-build.<key>.lock` (`_leerie_image_build_lock`) and `image-copy.<key>.lock` (`_leerie_image_copy_lock`), one pair per `IMAGE_TAG` (`<key>`: `_leerie_tag_key`), `image.lock` (`_leerie_image_lock`; the sweep, the reap and the frontend pull only) and `image-holds/<version>.lock` (the image hold). Ownership: rootless sees the host user's directory as its own (outer UID 0 → inner leerie); rootful's entry guard `chown`s the directory (not `-R`) to leerie; slot and claim files are opened read-only, so one another identity created still locks. No such mount on Fly/EC2: `_host_shared_dir` falls back to `<state-root>/.host`, host-wide there. Pinned by `tests/test_host_dir_ownership.py`. |
+| `~/.leerie/.host` (never another: §2½ `LEERIE_HOST_DIR`) | `/leerie-host` | rw | Host-wide directory shared by every run on the host, whatever the repo; the launcher creates it with the cache dirs and passes `-e LEERIE_HOST_DIR=/leerie-host` after the `LEERIE_*` forward, so a host variable of that name cannot repoint it. Holds `build-slots/`, the host build semaphore's directory (DESIGN §6 *A host-wide build semaphore*; `_build_class_slot`): the claim files `claim-<tag>` (each saying `Q` or `H`, its arrival and its peak), and the `slot-<i>` files an older release locks, which a queued or admitted claim holds shared (`_legacy_fence`); and `mise-install.lock`, the host's one toolchain-install lock (DESIGN §6 *One toolchain install at a time on a host*; `_mise_install_lock`), and, taken by the launcher on the host, `image-build.<key>.lock` (`_leerie_image_build_lock`) and `image-copy.<key>.lock` (`_leerie_image_copy_lock`), one pair per `IMAGE_TAG` (`<key>`: `_leerie_tag_key`), `image.lock` (`_leerie_image_lock`; the sweep, the reap and the frontend pull only) and `image-holds/<version>.lock` (the image hold). Ownership: rootless sees the host user's directory as its own (outer UID 0 → inner leerie); rootful's entry guard `chown`s the directory (not `-R`) to leerie; slot files and other processes' claim files are opened read-only (only a claim's maker writes it), so one another identity created still locks. No such mount on Fly/EC2: `_host_shared_dir` falls back to `<state-root>/.host`, host-wide there. Pinned by `tests/test_host_dir_ownership.py`. |
 | Each `--inspect-dir` path (translated) | `/inspect/<basename>` | ro | See below. |
 
 ### `LEERIE_*` env-var forwarding (local `nerdctl run`)
@@ -10764,41 +10764,65 @@ environment limit*.
   `_acquire_build_slot(st, *, label, sleep=None) -> _BuildClaim | None`
   claims `_build_claim_peak(st)` (`blt_peak.memory_bytes`, else
   `_WORKER_BUILD_PEAK_BYTES`) against the budget read once per call.
-  `_live_build_claims(d) -> list[((seq, tag), peak)]` lists the claim
-  files `claim-<seq:012d>-<peak>-<tag>` (`_build_claim_name(name) -> (seq,
-  peak, tag) | None`) and the `pending-<tag>` files, each opened `O_RDONLY`
-  and probed with `flock(LOCK_SH | LOCK_NB)` — refused only by its holder's
-  exclusive lock, never by another probe; one that locks has no holder and
-  is unlinked. No step waits on a lock another process holds.
-  `_make_build_claim(d, peak) -> _BuildClaim | None` makes the claim
-  with `seq` one past every claim file's in `d` (from the names alone) and
-  a random 12-hex `tag`: it creates `pending-<tag>` (`O_CREAT | O_EXCL`),
-  locks it exclusive and renames it to its claim name, so no probe ever
-  finds a live claim unlocked; it returns None, having removed its file,
-  when a probe took the pending file (the lock or the rename fails) or
-  when `_later_build_claims(d, (seq, tag))` — a claim file naming a later
-  `(seq, tag)` — is true once it is named, and the caller makes it again
-  after yielding to the event loop. Every admission attempt then lists the
-  live claims: the claim is admitted when the live claims with a lower
-  `(seq, tag)` are none or their peaks plus its own are at most the budget, and
-  then `_legacy_fence(d)` is not None, its descriptors kept as
-  `claim.fence`. `_legacy_fence(d) -> list[int] | None` opens `slot-0 …
-  slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) through
-  `_shared_slot_fd(path)` (`O_RDONLY | O_CREAT`, `flock(LOCK_SH |
-  LOCK_NB)`; None when held exclusive, -1 when it cannot be opened, which
-  locks for no one) and probes every other `slot-<i>` file in `d` the
-  same way; any one held exclusive closes them all and returns None.
-  Not admitted, it polls every `_BUILD_SEM_POLL_SEC` (2 s),
-  logging once `build slot: waiting for <peak> of the <budget> GiB budget
+  Its first statement reads `arrival = time.monotonic_ns()`, before
+  anything is made or listed: the claim's place is `(arrival, tag)`.
+  `_make_build_claim(d, peak, arrival) -> _BuildClaim` makes
+  `claim-<tag>` (a random 12-hex `tag`, `_BUILD_TAG_LEN`;
+  `_build_claim_name(name) -> tag | None`) through `_new_claim_file(d)`
+  (`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, `flock(LOCK_EX | LOCK_NB)`,
+  made again when a probe removed it before it was locked: `st_nlink` 0)
+  and writes `Q <arrival> <peak>` (`_write_claim_state(fd, state,
+  arrival, peak)`: one `pwrite` at offset 0, padded to `_BUILD_STATE_LEN`
+  = 64 bytes; `_claim_state(fd) -> (state, arrival, peak)` reads it back,
+  `I` — counting for nothing — for anything but `Q` or `H`).
+  `_live_build_claims(d) -> list[(tag, state, arrival, peak)]` lists the
+  claim files, each opened `O_RDONLY` (a file gone since the listing is
+  skipped; any other open error raises, so the wait runs ungated rather
+  than leave a live claim uncounted) and probed with `flock(LOCK_SH |
+  LOCK_NB)` — refused only by its holder's exclusive lock, never by
+  another probe; one that locks has no holder and is unlinked.
+  `_build_claims_ahead(d, claim) -> (peaks, earlier)` is the peaks of
+  every other `H` claim and every `Q` claim with a lower `(arrival, tag)`,
+  and whether any of those is placed before it. Each pass of the
+  wait: `fits` when that list is empty or its sum plus the claim's peak is
+  at most the budget; the claim takes the fence once
+  (`_take_legacy_fence(d)`, kept as `claim.fence` until release); when it
+  fits, holds the fence and `_legacy_high_slots_clear(d)`, it writes `H`
+  and counts again, and is admitted if it still fits. A holding claim
+  that no longer fits writes `Q` again when `earlier` (or the fence is
+  gone), and then opens and closes its file for writing
+  (`_ring_build_claim`), so the claims waiting on it are woken.
+  The fence: `_legacy_slot_fds(d)` opens `slot-0 …
+  slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) `O_RDONLY`,
+  creating only a missing one, once per process and directory
+  (`_BUILD_SLOT_FDS`; reopened when one was removed or none opened); `_legacy_fence(d) ->
+  bool` locks them all `LOCK_SH | LOCK_NB` and then checks
+  `_legacy_high_slots_clear(d)` (every other `slot-<i>` in `d` probed
+  through `_shared_slot_fd(path)`: None when held exclusive, -1 when it
+  cannot be opened, which locks for no one), unlocking all on any refusal.
+  `_take_legacy_fence(d)` / `_drop_legacy_fence(d)` count this process's
+  claims holding it (`_BUILD_FENCES`); only the first locks and only the
+  last unlocks. The wait is woken by `_build_wake(d)`, a context manager
+  yielding an `asyncio.Event` from one `_BuildWake` per event loop and
+  directory (`_BUILD_WAKES`, refcounted): an inotify watch (`ctypes`
+  `inotify_init1` / `inotify_add_watch`, `IN_CLOSE_WRITE | IN_DELETE`,
+  read through `loop.add_reader`) that sets every waiter's event on an
+  event for a `claim-*` name — a claim released (unlinked), a holder dead
+  (the kernel closes its write descriptor) or a claim gone back to queued
+  (`_ring_build_claim`). Between events it waits at most
+  `_BUILD_SEM_POLL_SEC` (2 s); without inotify that poll is the wait.
+  It logs once `build slot: waiting for <peak> of the <budget> GiB budget
   (<held> GiB claimed ahead by <k>[; an older release holds a slot]) —
-  <label>`, and on admission after at least one poll `build slot
-  <peak>/<budget> GiB free after <n>s — <label>`. A `BaseException` while
-  it waits (a cancellation) releases the claim before it propagates.
-  `_BuildClaim` carries `fd`, `path`, `seq`, `tag`, `peak`, `fence` (its shared
-  slot descriptors) and `ahead` (the live claims before it when admitted);
-  `_release_build_claim(claim)` unlinks its file and closes its
-  descriptors; `_host_build_slot` yields `claim.ahead`. None (logged) when the directory or
-  the claim file cannot be made — ungated, never fatal. `_build_class_slot(st, *, label)` is
+  <label>`, and on an admission after at least `_BUILD_SEM_POLL_SEC`
+  `build slot <peak>/<budget> GiB free after <n>s — <label>`. A
+  `BaseException` while it waits (a cancellation) releases the claim
+  before it propagates. `_BuildClaim` carries `fd`, `path`, `tag`, `peak`,
+  `place` (`(arrival, tag)`), `fence`, `held` (its file says `H`) and
+  `ahead` (the claims it counted when admitted);
+  `_release_build_claim(claim)` unlinks its file, drops its fence hold and
+  closes its descriptor; `_host_build_slot` yields `claim.ahead`. None
+  (logged) when the directory or the claim file cannot be made or written —
+  ungated, never fatal. `_build_class_slot(st, *, label)` is
   the async context manager the three callers use: `_measure_axes`
   (build/tests axes), `_capture_failing_test_ids` (every report run, so every
   B\* rerun) and `_settle_by_execution` (build/test argvs). It is taken

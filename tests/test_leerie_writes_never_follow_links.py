@@ -457,7 +457,7 @@ _LEERIE_ONLY = {
     # A build claim's file, in the host directory's `build-slots/`, which no
     # grant names for writing: made, removed with its holder, or removed
     # once nothing locks it.
-    "_make_build_claim", "_release_build_claim", "_live_build_claims",
+    "_new_claim_file", "_release_build_claim", "_live_build_claims",
     # A CPU slot's lock file, beside the build slots' in the host
     # directory, which no grant names for writing.
     "_take_cpu_share",
