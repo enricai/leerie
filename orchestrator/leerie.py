@@ -1076,6 +1076,10 @@ STATE_FIELDS = (
     # that ships*): {tree_sha, base, files, changed[], unmeasured[],
     # unsupported[], unsettled[], verdict}, phase 5's last measurement.
     "existing_behaviour",
+    # Per broken pinned case, the task-contradiction judge's verdict, reused
+    # for the same case, failing line and task (DESIGN §8 *Every broken
+    # pinned case is judged against the task before anything restores it*).
+    "task_contradiction_verdicts",
     # Write-ahead marker of a re-drive round on a subtask's branch (DESIGN
     # §6 *A re-drive interrupted mid-round is undone, never integrated*):
     # per-sid {kind, pre_sha, round, status, charges}.
@@ -2203,6 +2207,14 @@ MODEL_DEFAULT_PER_WORKER = {
     # contradiction exclusive 5 of 6. It runs only when a re-drive commit
     # makes a probe pass by breaking a pinned case.
     "contradiction_judge": "opus",
+    # task_contradiction_judge: whether a broken pinned case's failing
+    # assertion and a sentence of the task can both hold (DESIGN §8 *Every
+    # broken pinned case is judged against the task before anything
+    # restores it*). Its costly error is contradiction_judge's: a false
+    # "exclusive" ships a real regression as task-required, the error lane
+    # B3 measured sonnet making and opus not; so the same tier, and the
+    # same effort. It runs once per broken pinned case per run.
+    "task_contradiction_judge": "opus",
     # The two intent-conflict workers (DESIGN §11 *Intent conflicts are
     # settled with evidence, else asked*), each on opus because its answer
     # decides what the run builds and sonnet measured worse on exactly that
@@ -2323,6 +2335,8 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     # As benched (lane B3, opus high); see its MODEL_DEFAULT_PER_WORKER
     # entry.
     "contradiction_judge": "high",
+    # As contradiction_judge; see its MODEL_DEFAULT_PER_WORKER entry.
+    "task_contradiction_judge": "high",
     # Types one worker-flagged contract risk for the contract-literal check
     # (DESIGN §8 *Typed evidence for the delivery judge*); benched at
     # medium (bench/q5 n7d, q10).
@@ -2485,7 +2499,7 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "scope_judge", "pr_reviewer", "contract_extractor",
                 "falsifier", "verifiability_classifier", "delivery_ratchet",
                 "forbidden_command_extractor", "observability_judge",
-                "contradiction_judge",
+                "contradiction_judge", "task_contradiction_judge",
                 "intent_resolver", "plan_item_checker", "tool_discovery",
                 "blt_discovery")
 
@@ -2517,7 +2531,7 @@ PLANNING_WORKER_TYPES = frozenset({
     "defect_scope_auditor", "set_auditor", "ci_checks", "scope_judge", "pr_reviewer", "contract_extractor",
     "verifiability_classifier", "delivery_ratchet",
     "forbidden_command_extractor", "observability_judge",
-    "contradiction_judge",
+    "contradiction_judge", "task_contradiction_judge",
     "intent_resolver", "plan_item_checker", "tool_discovery",
     "blt_discovery",
 })
@@ -5849,6 +5863,24 @@ SCHEMAS: dict[str, dict] = {
             "explanation": {"type": "string", "minLength": 1},
         },
     },
+    "task_contradiction_judge": {
+        # Whether a broken pinned case's failing assertion and a sentence of
+        # the task can both hold (DESIGN §8 *Every broken pinned case is
+        # judged against the task before anything restores it*). Facts
+        # only: code verifies the quote and the term and decides
+        # (`_task_contradiction_check`, `_task_contradiction_status`).
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["same_behaviour", "mutually_exclusive", "task_quote",
+                     "term", "explanation"],
+        "properties": {
+            "same_behaviour": {"type": "boolean"},
+            "mutually_exclusive": {"type": "boolean"},
+            "task_quote": {"type": "string"},
+            "term": {"type": "string"},
+            "explanation": {"type": "string", "minLength": 1},
+        },
+    },
 }
 
 
@@ -8693,6 +8725,15 @@ def _pr_tracked_test_lines(state: dict) -> list[str]:
                     f"pins ({', '.join(str(c) for c in r['cause'])}; "
                     + ", ".join(_pr_code(str(q)) for q in r.get("qids") or [])
                     + f"): {_pr_code(str(r.get('id') or ''))}")
+                continue
+            if r.get("task_quote"):
+                # DESIGN §8 *Every broken pinned case is judged against the
+                # task before anything restores it*.
+                entries.append(
+                    "- existing test changed because the task asks for what "
+                    f"it contradicts: {_pr_code(str(r.get('id') or ''))} — "
+                    f"line {r.get('line')} fails, and the task says "
+                    f"{_pr_code(str(r.get('task_quote') or ''))}")
                 continue
             entries.append(
                 f"- existing test changed because required item "
@@ -76894,6 +76935,17 @@ async def _ratchet_exec(st: "State", caps: dict, staging: Path,
                 log(f"  {label}: base-form cause classification raised "
                     f"{type(e).__name__}: {e} — every failing case stays "
                     "the round's change")
+            if models is not None:
+                # Judged before the round is rolled back for it (DESIGN §8
+                # *Every broken pinned case is judged against the task
+                # before anything restores it*).
+                try:
+                    await _task_required_broken_cases(
+                        st, caps, models, efforts or {}, bf, label)
+                except Exception as e:
+                    log(f"  {label}: task-contradiction judging raised "
+                        f"{type(e).__name__}: {e} — every failing case "
+                        "stays the round's change")
     before = _ratchet_start(before, after)
     if before is None or after is None:
         out = {"new": [], "pre_existing": [], "no_verdict": [],
@@ -78048,8 +78100,11 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
         rel = id_files.get(cid) or next(
             (s for s in run if cid.startswith(s)
              or posixpath.splitext(s)[0].replace("/", ".") in cid), "")
+        # The line of the base form the runner reports the case failing at,
+        # read from the whole message before it is shortened.
         return {"id": cid, "file": rel,
-                "message": str(messages.get(cid) or "")[:400]}
+                "message": str(messages.get(cid) or "")[:400],
+                "line": _evidence_line(messages.get(cid), rel)}
     out["changed"] = [_row(c) for c in verdict.get("new") or []]
     out["unmeasured"] = sorted(set(out["unmeasured"]) | {
         _row(c)["file"] for c in verdict.get("no_verdict") or []})
@@ -79947,6 +80002,7 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
         if _existing_behaviour_task_required(st, prior):
             # A case moved out of `unsettled` leaves "Not verified" too.
             _set_base_form_gap(st, prior)
+        await _judge_existing_behaviour(st, caps, models, efforts, prior)
         prior["literal_restored"] = _base_form_literals_restored(st, prior)
         st.save()
         return
@@ -79979,10 +80035,24 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     _apply_base_form_rulings(st, rec)
     _existing_behaviour_task_required(st, rec)
     if not rec.get("error"):
+        await _judge_existing_behaviour(st, caps, models, efforts, rec)
         rec["literal_restored"] = _base_form_literals_restored(st, rec)
     st.data["existing_behaviour"] = rec
     st.save()
     _set_base_form_gap(st, rec)
+
+
+async def _judge_existing_behaviour(st: "State", caps: dict, models: dict,
+                                    efforts: dict, rec: dict) -> None:
+    """`_task_required_broken_cases` on phase 5's record, before the
+    re-drive builds a note from it: a judge that raised leaves every case a
+    regression."""
+    try:
+        await _task_required_broken_cases(st, caps, models, efforts, rec,
+                                          "phase 5")
+    except Exception as e:
+        log(f"phase 5: task-contradiction judging raised "
+            f"{type(e).__name__}: {e} — every failing case stays a change")
 
 
 def _existing_behaviour_task_required(st: "State", rec: dict) -> bool:
@@ -80033,6 +80103,259 @@ def _existing_behaviour_task_required(st: "State", rec: dict) -> bool:
     rec["task_required"] = moved
     return True
 
+
+# --- Every broken pinned case is judged against the task first (DESIGN §8) --
+
+TASK_CONTRADICTION_MAX_TURNS = 6
+# The task sentence an excuse rests on: one sentence, not the task.
+_TASK_CONTRADICTION_QUOTE_MAX = 300
+_TASK_CONTRADICTION_TERM_MIN = 3
+# Production source handed to the judge, at the run's base: whole files only,
+# up to this many characters (a judge that cannot see what decides answers
+# false, and the case stays a regression).
+_TASK_CONTRADICTION_CODE_MAX = 60_000
+_TASK_CONTRADICTION_PINNED_MAX = 40_000
+_TASK_CONTRADICTION_TEXT_MAX = 1200
+
+
+def _identifier_part_edge(text: str, i: int) -> bool:
+    """Whether a word of `text` may start at `i`, or end just before it:
+    a non-alphanumeric on either side, or a word joined into an identifier
+    the way a language's convention joins them — a lower-case letter or a
+    digit before a capital (`duration|Seconds`), or a capital that ends a
+    run of capitals and starts a capitalised word (`HTTP|Retry`)."""
+    a, b = text[i - 1], text[i]
+    if not (a.isalnum() and b.isalnum()):
+        return True
+    if (a.islower() or a.isdigit()) and b.isupper():
+        return True
+    return (a.isupper() and b.isupper() and i + 1 < len(text)
+            and text[i + 1].islower())
+
+
+def _bounded_occurs(term: str, text: str) -> bool:
+    """`term` in `text`, letter case aside, as a whole word or identifier
+    part of `text` as written (`_identifier_part_edge`): `retry` in
+    `should_retry(500)` and in `shouldRetry(500)`, not in `retrying`.
+    Plain string search."""
+    n, t = len(term), term.lower()
+    if not n:
+        return False
+    for i in range(len(text) - n + 1):
+        j = i + n
+        if (text[i:j].lower() == t
+                and (i == 0 or _identifier_part_edge(text, i))
+                and (j == len(text) or _identifier_part_edge(text, j))):
+            return True
+    return False
+
+
+def _task_contradiction_check(res: dict, *, task: str, line: str,
+                              case: str, rel: str) -> list[str]:
+    """Code's check of a `task_contradiction_judge` answer; no failures is
+    verified. The pinned side is not the judge's to choose: `line` is the
+    line of the base form the runner reported the case failing at. The
+    task side is `task_quote`, verbatim in the task (whitespace collapsed)
+    and at most `_TASK_CONTRADICTION_QUOTE_MAX` characters; `term` ties the
+    two: at least `_TASK_CONTRADICTION_TERM_MIN` characters with a letter
+    or digit, a whole word of `task_quote` and of the failing line or the case's
+    name, and no word of the test file's path (`_bounded_occurs`)."""
+    fails: list[str] = []
+    q = _ws_norm(str(res.get("task_quote") or ""))
+    term = str(res.get("term") or "").strip()
+    if not q:
+        fails.append("no task quote")
+    elif q not in _ws_norm(task):
+        fails.append(f"task quote not found: {q[:160]}")
+    elif len(q) > _TASK_CONTRADICTION_QUOTE_MAX:
+        fails.append("the task quote is longer than one sentence")
+    if (len(term) < _TASK_CONTRADICTION_TERM_MIN
+            or not any(c.isalnum() for c in term)):
+        fails.append(f"no term ({term[:40]!r})")
+    else:
+        if q and not _bounded_occurs(term, q):
+            fails.append(f"the term {term[:40]!r} is not in the task quote")
+        if not (_bounded_occurs(term, line) or _bounded_occurs(term, case)):
+            fails.append(f"the term {term[:40]!r} is neither in the failing "
+                         "line nor in the case's name")
+        if _bounded_occurs(term, rel):
+            fails.append(f"the term {term[:40]!r} names the test file, not "
+                         "a behaviour")
+    return fails
+
+
+def _task_contradiction_status(res: dict, failures: list[str]) -> str:
+    """`exclusive` only when `same_behaviour` and `mutually_exclusive` are
+    true and the evidence verified; `both_can_hold` when a verified answer
+    says both can hold; `unsettled` otherwise."""
+    if failures:
+        return "unsettled"
+    if res.get("mutually_exclusive") is True:
+        return ("exclusive" if res.get("same_behaviour") is True
+                else "unsettled")
+    return "both_can_hold"
+
+
+def _task_contradiction_code(repo: str | Path, base: str, head: str,
+                             globs: list[str] | None) -> dict[str, str]:
+    """The production files the run changed between `base` and `head`, as
+    `base` has them (a file the run added has none): whole files, in path
+    order, while they fit `_TASK_CONTRADICTION_CODE_MAX`."""
+    out: dict[str, str] = {}
+    room = _TASK_CONTRADICTION_CODE_MAX
+    for f in sorted(p for p in _redrive_git(
+            repo, "diff", "--name-only", "--no-renames", "-z", base,
+            head).split("\0") if p and not _is_test_file(p, globs)):
+        text = _git_blob_text(repo, base, f)
+        if text is None or "\0" in text or len(text) > room:
+            continue
+        out[f] = text
+        room -= len(text)
+    return out
+
+
+def _task_contradiction_prompt(task: str, items: list, rel: str, case: str,
+                               line_no: int, line: str, message: str,
+                               pinned: str, code: dict[str, str]) -> str:
+    """The judge's whole input: the task, the required items, the pinned
+    file at the run's base with its case, failing line and failure, and
+    the production files the run changed, at the base."""
+    out = ["TASK", "", task.strip(), "", "REQUIRED ITEMS", ""]
+    for i, it in enumerate(items):
+        out.append(f"[item {i}] {_item_text_parts(it)[0]}")
+    fence = _unmet_fence(pinned + line + message
+                         + "".join(code.values()))
+    out += ["", f"PINNED test file `{rel}` (before the run):", "",
+            fence, pinned, fence, "",
+            f"PINNED case: {case}",
+            f"Failing line (line {line_no}): {line.strip()}",
+            "Runner's failure message:", fence, message.strip(), fence, ""]
+    out.append("PRODUCTION FILES THE RUN CHANGED (before the run):"
+               if code else
+               "PRODUCTION FILES THE RUN CHANGED: none could be shown.")
+    for f, text in code.items():
+        out += ["", f"`{f}`:", fence, text, fence]
+    return "\n".join(out) + "\n"
+
+
+async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
+                                      efforts: dict, row: dict, *,
+                                      base: str, head: str) -> dict:
+    """One `task_contradiction_judge` verdict on a broken pinned case
+    (`row`, a base-form `changed` row `{id, file, message, line}`),
+    appended to `task_contradiction_verdicts` — or the one already there
+    for the same case, failing line and task (a call that failed is asked
+    again). Only the task's text is the case's other side, never a test
+    the run wrote. A case whose failure names no line of its base form
+    makes no call and is `unsettled`."""
+    rel = str(row.get("file") or "")
+    cid = str(row.get("id") or "")
+    case = cid.split(" :: ", 1)[-1]
+    n = row.get("line")
+    out: dict = {"case": cid, "file": rel, "status": "unsettled"}
+    verdicts = st.data.setdefault("task_contradiction_verdicts", [])
+    task = str(st.data.get("task") or "")
+    repo = _run_repo(st)
+    pinned = (await asyncio.to_thread(_git_blob_text, repo, base, rel)
+              if rel and base else None)
+    lines = (pinned or "").splitlines()
+    if (not task.strip() or pinned is None or not isinstance(n, int)
+            or isinstance(n, bool) or not 1 <= n <= len(lines)
+            or not lines[n - 1].strip()):
+        out["failures"] = ["no failing line of the base form, or no task"]
+        return out
+    line = lines[n - 1]
+    out.update(line=n, line_text=line.strip()[:_TASK_CONTRADICTION_TEXT_MAX])
+    key = hashlib.sha256("\0".join((cid, rel, base, line, task)).encode()
+                         ).hexdigest()[:16]
+    out["key"] = key
+    for v in verdicts:
+        if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
+            return v
+    model = models.get("task_contradiction_judge", MODEL_DEFAULT_PER_WORKER.get(
+        "task_contradiction_judge", MODEL_DEFAULT))
+    effort = efforts.get("task_contradiction_judge",
+                         EFFORT_DEFAULT_PER_WORKER.get(
+                             "task_contradiction_judge"))
+    out.update(model=model, effort=effort)
+    code = await asyncio.to_thread(_task_contradiction_code, repo, base,
+                                   head, resolve_test_file_globs(
+                                       st.repo_root))
+    out["code_files"] = len(code)
+    try:
+        st.bump_workers(caps)
+        res = await claude_p(
+            user_prompt=_task_contradiction_prompt(
+                task, st.data.get("required_items") or [], rel, case, n,
+                line, _BASE_FORM_ANSI_RE.sub("", str(row.get("message")
+                                                      or "")),
+                pinned[:_TASK_CONTRADICTION_PINNED_MAX], code),
+            system_prompt=_load_prompt("task_contradiction_judge"),
+            schema_key="task_contradiction_judge",
+            cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS,
+            max_turns=TASK_CONTRADICTION_MAX_TURNS, autonomous=False,
+            caps=caps, st=st, model=model, effort=effort,
+            sid=f"task_contradiction_judge-{key[:8]}")
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        out["error"] = _brief_worker_exc(e)
+        verdicts.append(out)
+        return out
+    res = res if isinstance(res, dict) else {}
+    fails = _task_contradiction_check(res, task=task, line=line, case=case,
+                                      rel=rel)
+    out.update(same_behaviour=res.get("same_behaviour"),
+               mutually_exclusive=res.get("mutually_exclusive"),
+               task_quote=_ws_norm(str(res.get("task_quote") or ""))[
+                   :_TASK_CONTRADICTION_TEXT_MAX],
+               term=str(res.get("term") or "").strip()[:80],
+               explanation=str(res.get("explanation") or "")[
+                   :_TASK_CONTRADICTION_TEXT_MAX],
+               failures=fails, status=_task_contradiction_status(res, fails))
+    verdicts.append(out)
+    return out
+
+
+async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
+                                      efforts: dict, rec: dict,
+                                      label: str) -> int:
+    """Judge every case of a base-form record's `changed` against the task
+    (`_task_contradiction_verdict`) and move each `exclusive` one to
+    `rec["task_required"]`, with its quote, term and failing line: the task
+    asks for a change no implementation makes while it passes, so no round
+    restores it and the outcome does not count it (DESIGN §8 *Every broken
+    pinned case is judged against the task before anything restores it*).
+    A case with a base-form cause (`rec["causes"]`) keeps that route's
+    answer; any other verdict leaves the case a regression. How many
+    moved."""
+    rows = rec.get("changed")
+    base = str(rec.get("base") or _diff_base(st) or "")
+    head = str(rec.get("after") or "")
+    if not isinstance(rows, list) or not rows or not base or not head:
+        return 0
+    held = set(rec.get("causes") or {})
+    keep: list = []
+    moved = list(rec.get("task_required") or [])
+    for r in rows:
+        if not isinstance(r, dict) or str(r.get("id")) in held:
+            keep.append(r)
+            continue
+        v = await _task_contradiction_verdict(st, caps, models, efforts, r,
+                                              base=base, head=head)
+        log(f"  {label}: task-contradiction judge on {r.get('id')}: "
+            f"{v.get('status')}"
+            + (f" ({'; '.join(v['failures'][:2])})"
+               if v.get("failures") else "")
+            + (f" ({v['error']})" if v.get("error") else ""))
+        if v.get("status") != "exclusive":
+            keep.append(r)
+            continue
+        moved.append({**r, "task_quote": v.get("task_quote"),
+                      "term": v.get("term"), "line": v.get("line")})
+    st.save()
+    if len(keep) == len(rows):
+        return 0
+    rec["changed"], rec["task_required"] = keep, moved
+    return len(rows) - len(keep)
 
 def _set_base_form_gap(st: "State", rec: dict) -> None:
     """The "Not verified" entry for existing test files the base-form check

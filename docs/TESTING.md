@@ -9173,6 +9173,41 @@ follow-up changed, the group's own commit left alone and the round keeps,
 and nothing for a void follow-up or one with no commit; and
 `_base_form_closure_breach` honours the same licence in its run-added clause.
 
+## Every broken pinned case is judged against the task before anything restores it
+
+`tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
+is judged against the task before anything restores it*, issue #478): the
+real `_check_existing_behaviour` (real git, a real confined pytest through the
+suite's sandbox emulator, B*), `_redrive_base_form_notes`, `_decide_outcome`,
+`_ratchet_exec(base_form=True)`, `_delivery_ratchet` and
+`_pr_tracked_test_lines`, with only `claude_p` stubbed as the
+`task_contradiction_judge`. A wave that retried a 500 and rewrote "does not
+retry a 500" has the case judged once, its prompt holding the base form's
+failing line (`assert should_retry(500) is False`, line 4) and never the
+run's rewrite; `exclusive` moves it to `task_required`, offers no note, and
+leaves no `existing_behaviour_changed` reason; a second check on a moved tree
+makes no second call. A `both_can_hold`, a `same_behaviour` false, a quote
+not verbatim, a quote longer than a sentence, and terms too short, absent
+from the failing line and name, naming the file or not a whole word each
+leave the case a regression with its note and its outcome reason; so do a
+failed worker (no operator question; asked again next check), a parser case
+the task never mentions (an adversarial `retry` answer rejected), a vague
+task, and a case with no failing line (no call). A round breaking the case
+is judged before the ratchet: `exclusive` keeps it out of
+`base_form_changed` and the rollback reason, `both_can_hold` rolls it back.
+A case whose name says nothing of retrying and whose failing line names the
+behaviour only in a camelCase identifier (`assert shouldRetry(500) is
+False`) is tied by `retry` all the same and moved
+(`test_a_term_ties_through_a_camel_case_identifier_of_the_failing_line`):
+`_bounded_occurs` reads an identifier's words at a lower-case letter or
+digit before a capital and at a capital ending a run of capitals, not only
+at non-alphanumerics, and the term check applies the same reading to the
+file's path (`httpRetryPolicy.test.ts` names `retry`). Value cases pin
+`shouldRetry`, `ShouldRetry`, `durationSeconds`, `HTTPRetryPolicy` and
+`http2Client` as tying and `shouldRetrying`, `parseURLs`, `try` in
+`shouldRetry` as not.
+The prompt is pinned by sha256 (`test_the_prompt_is_the_benched_one`).
+
 ## A pinned case a required item's probe contradicts is task-required
 
 `tests/test_contradiction_judge.py` (DESIGN §8 *Delivery re-drive* rule 4):

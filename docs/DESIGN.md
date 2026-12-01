@@ -25,9 +25,10 @@ impossible to derive. Every loop is bounded, every decision is made from the
 codebase or research, and state is kept on disk so a run is observable and
 resumable. Every worker — judgment and workhorse alike — runs on Sonnet 5 (§12
 *Opus-judgment, sonnet-workhorse (historical) — now sonnet for both*), with
-two exceptions on Opus (§12): `pr_reviewer`, the advisory whole-PR review
-that never gates, and `contradiction_judge`, which decides whether an existing
-test and a required item's probe can both pass; a many-worker graph stays cheap against a subscription instead of accumulating
+exceptions on Opus (§12), among them `pr_reviewer`, the advisory whole-PR
+review that never gates, and `contradiction_judge` and
+`task_contradiction_judge`, which decide whether an existing test and a
+required item's probe, or a sentence of the task, can both hold; a many-worker graph stays cheap against a subscription instead of accumulating
 per-call API charges the way a fleet of Opus-tier agents would.
 
 **On the term "graph engineering."** Leerie's task graph is literal, not
@@ -19708,7 +19709,9 @@ not settle", not run, as its failing-test-ID diff is.
 group that commits, inside the ratchet's execution route: the files the round
 touched or reaches (`_change_reach`; all of them when its reach is unknown), the
 round's own start as the base side. A case that fails only after the round
-rolls it back (`_roll_back_round`), the reason naming the case. A case an
+rolls it back (`_roll_back_round`), the reason naming the case, unless the
+task's own words contradict it (*Every broken pinned case is judged against
+the task before anything restores it*, below). A case an
 earlier round already broke is not this round's. And once more on the tree
 that ships, after the last refresh of the failing-test-ID diff and before the
 outcome, every file, against the run's base. There a failing case makes the run
@@ -19804,7 +19807,11 @@ other is not a reading either: a case whose cause is a change the run made
 that its base form cannot survive (text moved into the message files, a
 module mock without the export the run's code now reads) is asked once per
 cause whether the task asks for that change (*A broken base-form case whose
-cause is a change the run made is a question first*, below).
+cause is a change the run made is a question first*, below). And every
+broken case is first asked the same contradiction question against the
+task's own words, with evidence code ties to that case's failing assertion
+(*Every broken pinned case is judged against the task before anything
+restores it*, below): never whether the task "requires" the test to change.
 
 ### A fix that keeps both, on opus when sonnet could not
 
@@ -20203,6 +20210,121 @@ Known limits: a moved text inside a larger literal (a CSS selector) or with
 its case changed (`includes("transferir")`) is not classified, so such a case
 still gets its rounds. JS/TS only: the facts script reads its literals and
 assertions; elsewhere no case has a cause.
+
+**Every broken pinned case is judged against the task before anything
+restores it.** *Designed 2026-11-29, issue #478.* A wave that changes
+behaviour the task explicitly asks to change breaks the base's own cases that
+pin the old behaviour, and those cases fail in their base form
+(`existing_behaviour_changed`). Until this rule the only task-required
+judgement was #379's contradiction judge, which runs only when a delivery
+re-drive round makes a shown probe pass and breaks a pinned case in that same
+round. A case a wave broke was never judged: the re-drive drove it as a
+`base_form_case` note, sonnet and then opus tried to restore the old
+behaviour, and the run ended `unconverged` on a change the task asked for. 6
+of 19 finished runs in one batch (2026-11-26) ended so, among them a task
+requiring retries on a 5xx whose existing tests asserted "does not retry a
+500"; and one leerie-on-leerie run (2026-11-27) whose task removed a
+location-hashed key ended `unconverged` only on the four base cases that
+pinned that key.
+
+So every case a base-form check finds broken, wherever it is found, is judged
+once before anything can restore it: in `_check_existing_behaviour` (the
+tree the re-drive starts from, before any note is built from it, and the tree
+that ships) and in the ratchet's execution route
+(`_ratchet_exec(base_form=True)`: every acceptance repair round and re-drive
+group that commits), before the round is rolled back for it
+(`_task_required_broken_cases`). A case with a base-form cause (above) keeps
+that route's answer, its open question asked as before.
+
+*The question is a contradiction, and its other side is the task's text.* A
+`task_contradiction_judge` (opus, effort high) is asked whether any
+implementation can do what one sentence of the task asks and still make the
+pinned case pass as written — the question that found the joint fix where
+one exists in lane B3, now asked of the task's own words rather than of a
+probe. Never whether the task "requires" the test to change: that is the
+reading T9 bench 1 rejected. Its whole input is in its prompt
+(`PAYLOAD_ONLY_TOOLS`, an empty directory): the task, the required items, the
+pinned test file **as the run's base has it** (never a form the run wrote:
+a test the run rewrote agrees with the run by construction), the case, the
+line its base form failed at with the runner's failure message, and the
+production files the run changed, as the base has them. It answers two
+facts — `same_behaviour` and `mutually_exclusive` — with a `task_quote` and a
+`term`.
+
+*An excuse needs evidence code ties to that case.*
+- The pinned side is not the judge's to choose. It is the line of the base
+  form at which the runner reported the case failing (`_evidence_line` over
+  the failure message: fixed runner output, every runner's own location
+  format, no per-language parse). A `def` line, a setup line or "any line in
+  the case" cannot stand in for the assertion: the assertion is where the
+  case failed. A case whose failure names no line of its file is not
+  judged.
+- The task side is `task_quote`, verbatim in the task (whitespace aside) and
+  at most 300 characters: one sentence, not the task.
+- `term` ties them: a word of at least 3 characters that occurs whole
+  (letter case aside) in `task_quote` and in the failing line or the case's
+  own name (the id after ` :: `, the runner's name for it), and in no word
+  of the test file's path (`_bounded_occurs`, `_task_contradiction_check`).
+  Whole means bounded on each side by a non-alphanumeric or by an
+  identifier-part boundary: a lower-case letter or digit followed by a
+  capital, or the capital that ends a run of capitals and starts a
+  capitalised word. A failing line names a behaviour through the code's
+  identifiers, and how an identifier joins its words is the language's
+  convention, not the behaviour: `retry` is the same part of
+  `should_retry(500)`, `shouldRetry(500)` and `ShouldRetry(500)`, and
+  `duration` of `durationSeconds`, while `retrying` stays another word.
+  "Retry every request that fails with a 5xx" ties to "does not retry a
+  500" by `retry`; a sentence every task carries ("fix the root cause")
+  ties to no case; a word of the file's name (`client` in `test_client.py`,
+  or in `httpClient.test.ts`) names the file, not a behaviour.
+Only when both facts are true and every check holds is the verdict
+`exclusive`, and the case is task-required: it moves from
+`existing_behaviour.changed` (or a round's `base_form_changed`) to
+`task_required` with its quote, term and line, gets no `base_form_case` note
+and no round, does not make the run `unconverged`, and the PR lists it under
+*Existing tests changed by this run* as "changed because the task asks for
+what it contradicts", with the line and the sentence. Anything else —
+`both_can_hold`, an unverified answer, a failed worker — leaves the case a
+regression, restored as before. It is never an operator question: a less
+settled case is the old rule exactly.
+
+What code cannot check is whether the sentence means what the judge says it
+means. That rests on the judge, as #379's rests on its: a pinned case that
+another sentence of the task keeps ("keep never retrying a 4xx", tied to
+"does not retry a 404" by `retry` too) is excused only by a judge that says
+the two cannot both hold. Hence opus at high, the tier B3 measured making no
+false `exclusive`. A pinned case whose failing line and name share no word
+with the sentence quoted is never excused, whatever the judge says.
+
+One verdict per case: it is kept in `task_contradiction_verdicts`, keyed by
+the case, its failing line, the base and the task, and reused by every later
+check (a call that failed is asked again), so a run pays at most one judge
+call per broken pinned case.
+
+Measured (2026-11-29, a bench outside the repository calling the CLI with
+the shipped prompt, schema and user prompt, scored by the shipped checks, opus at effort high, 6 samples per scenario, synthetic repositories
+in the shapes the issue and its reviews named): a task requiring 5xx retries against
+"does not retry a 500" (the failing line `assert should_retry(500) is
+False`), a task removing a location from a key against "the key changes with
+the location", a task keeping POST across a 303 against "degrades a 303 to
+GET and drops the body", and "retry a 502 or 503" against "does not retry a
+502" (whose failing line, `expect(fetchMock).toHaveBeenCalledTimes(1)`, names
+no retry: `retry` ties through the case's name) were `exclusive` in 24 of 24.
+Six controls were `exclusive` in 0 of 36: a 4xx case another sentence keeps,
+a run that set 5 attempts where the task says 3 and rewrote "gives up after
+three attempts", a parser case the task never mentions, the same 500 case
+under "Make the HTTP client more robust.", a POST case under "Retry GET
+requests that fail with a 503", and an a2a825c2-shaped pair (exempt a
+fold-return capture joined to the flow's items, against "drops a same-host
+capture structurally unrelated to the flow"); the judge said
+`mutually_exclusive` on none of the 36, and the checks also failed three
+controls' answers on their own (the parser case: `retry` is in neither its
+failing line nor its name; the 4xx case: the sentence quoted says
+"retrying", not "retry"; the vague task: `client` names the test file).
+Sonnet at medium scored the same on these 60 (24/24, 0/36); the tier
+follows B3's measured split on the same class of error, not this bench,
+which did not separate them. An opus call cost about $0.02 and took 8 s
+(median).
 
 **What neither catches.** A round that undoes a required item in production
 code while keeping every test green: in T9 bench 4 an opus round on
@@ -26848,6 +26970,13 @@ test cannot both pass, with every quote verified, in 1 of 6 samples; opus at
 `high` gave no such answer in 42 samples over seven pairs that can both
 hold. It runs only when a re-drive commit makes a probe pass by breaking a
 pinned case.
+
+A third is on `opus` at `high` for the same reason:
+`task_contradiction_judge` (§8 *Every broken pinned case is judged against
+the task before anything restores it*), the same question asked of a
+sentence of the task instead of a probe, whose one wrong answer is the same
+false `exclusive`. Its own bench did not separate the tiers (24/24 and 0/36
+on both); the tier is B3's. It runs once per broken pinned case per run.
 
 Two more are on `opus` at `high`, both measured against sonnet on the
 question they answer (§11 *Intent conflicts are settled with evidence, else
