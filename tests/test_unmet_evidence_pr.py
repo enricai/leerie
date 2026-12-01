@@ -12,6 +12,10 @@ its real `finalize.sh` / `cleanup.sh` and the real pr_writer composition —
 stubbing only `claude_p`, and read the rendered PR text."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import subprocess
@@ -418,7 +422,7 @@ def test_a_verdict_known_from_validation_shows_the_validations_failure(
     # `_ensure_planning_worktree` (conftest) points it.
     planning = leerie._run_worktrees(st.run_dir) / leerie._worktree_dirname(
         st.run_dir.name, "planning")
-    _git(st.run_dir / "repo", "worktree", "add", "-q", "--detach",
+    _git(leerie._run_repo_path(st.run_dir), "worktree", "add", "-q", "--detach",
          str(planning), head)
     st.data["planning_worktree"] = str(planning)
     st.save()

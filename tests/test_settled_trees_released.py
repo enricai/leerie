@@ -10,6 +10,10 @@ helpers; nothing is stubbed but what a test names.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 from pathlib import Path
@@ -68,11 +72,11 @@ def test_a_complete_subtasks_trees_go_when_it_settles(leerie, env):
     assert not wt.exists()
     assert not (leerie._run_tree_repos(st.run_dir) / wt.name).exists()
     assert not view.exists()
-    assert str(view) not in _registered(st.run_dir / "repo")
+    assert str(view) not in _registered(leerie._run_repo_path(st.run_dir))
     # A tree made again at its path installs afresh.
     assert os.path.realpath(wt) not in leerie._DEPS_INSTALLED
     # The work is the branch's, in the run repository.
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == head
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
 
 
 def test_a_blocked_subtask_keeps_its_tree_and_loses_its_view(leerie, env):

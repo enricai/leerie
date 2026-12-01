@@ -20,6 +20,10 @@ An item is unmet when the cited delivery judge confirms it unmet OR any of
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -128,11 +132,11 @@ def _st(leerie, tmp_path: Path, repo: Path, head: str, **data):
 
 
 def _staging(st, repo: Path, sha: str) -> Path:
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     staging.parent.mkdir(parents=True, exist_ok=True)
     # On the run's own branch, as setup-run.sh leaves it: its tree is the
     # tree that ships (`_shipping_tree`).
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     # The commit may have been made in the user's repository after the run's
     # repository was created; it is fetched there as leerie fetches one.
     subprocess.run(["git", "-C", str(run_repo), "fetch", "-q", str(repo),
@@ -509,13 +513,13 @@ def test_a_result_of_another_tree_is_not_on_the_record(leerie, tmp_path):
 def test_the_judge_payload_carries_the_orchestrator_results(
         leerie, tmp_path, monkeypatch):
     run_dir = tmp_path / ".leerie" / "runs" / "r"
-    _delivery_tree(run_dir / "worktrees" / "staging")
+    _delivery_tree(leerie._staging_path(run_dir))
     st = leerie.State(tmp_path / ".leerie", "r")
     st.data = {"task": "t", "worker_count": 0, "working_branch": "main",
-               "base_sha": _head(run_dir / "worktrees" / "staging")[0],
+               "base_sha": _head(leerie._staging_path(run_dir))[0],
                "required_items": [{"item": "the suite passes"}],
                "conformance": {"_final": {
-                   "tree_sha": _head(run_dir / "worktrees" / "staging")[1],
+                   "tree_sha": _head(leerie._staging_path(run_dir))[1],
                    "result": {"tests": {
                        "command": "pytest -q", "measured": True,
                        "passed": True}}}}}
@@ -543,7 +547,7 @@ def test_the_judge_payload_carries_the_orchestrator_results(
             in calls[1]["user_prompt"])
     gate = st.data["delivery_gate"]
     assert gate["judged_before"]["sha"] == _git(
-        run_dir / "worktrees" / "staging", "rev-parse", "HEAD")
+        leerie._staging_path(run_dir), "rev-parse", "HEAD")
     assert gate["judged_before"]["details"][0]["unmet_votes"] == 0
 
 
@@ -1928,7 +1932,7 @@ class TestRunDeliveryDetection:
         repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
                                               ts=False)
         st.data["delivery_gate"]["judged_after"]["sha"] = "0" * 40
-        _delivery_tree(st.run_dir / "worktrees" / "staging")
+        _delivery_tree(leerie._staging_path(st.run_dir))
         calls: list[dict] = []
 
         async def fake_claude_p(**kw):
@@ -2273,7 +2277,7 @@ def test_an_unsettled_candidate_is_unknown_and_reaches_the_pr(
     st.data.pop("acceptance")
     _falsifier_stub(leerie, monkeypatch, st, lambda kw, n: {})
     tree = asyncio.run(leerie._worktree_tree_sha(
-        str(st.run_dir / "worktrees" / "staging")))
+        str(leerie._staging_path(st.run_dir))))
     cand = "tests/a.test.ts > newly broken"
 
     async def gate(*a, **k):
@@ -2342,7 +2346,7 @@ def test_a_compound_items_unknown_test_part_is_never_read_met(
     st.data.pop("acceptance")
     calls = _falsifier_stub(leerie, monkeypatch, st, lambda kw, n: {})
     tree = asyncio.run(leerie._worktree_tree_sha(
-        str(st.run_dir / "worktrees" / "staging")))
+        str(leerie._staging_path(st.run_dir))))
     cand = "tests/a.test.ts > newly broken"
     st.data["test_id_diff"] = {"candidates": [cand], "new": [],
                                "no_verdict": [cand], "tree_sha": tree,
@@ -2452,7 +2456,7 @@ def test_a_verdict_on_only_the_test_outcome_reads_the_diff_either_way(
     st.data.pop("acceptance")
     calls = _test_outcome_only_judge(leerie, monkeypatch, met)
     tree = asyncio.run(leerie._worktree_tree_sha(
-        str(st.run_dir / "worktrees" / "staging")))
+        str(leerie._staging_path(st.run_dir))))
     cand = "tests/a.test.ts > newly broken"
 
     def detect(diff: dict) -> dict:
@@ -2505,7 +2509,7 @@ def test_a_verdict_on_only_the_test_outcome_answers_no_declared_part(
     st.data.pop("acceptance")
     calls = _test_outcome_only_judge(leerie, monkeypatch, met)
     tree = asyncio.run(leerie._worktree_tree_sha(
-        str(st.run_dir / "worktrees" / "staging")))
+        str(leerie._staging_path(st.run_dir))))
     st.data["test_id_diff"] = {"candidates": [], "new": [], "tree_sha": tree}
     st.save()
     asyncio.run(leerie._run_delivery_detection(
@@ -2738,7 +2742,7 @@ def test_a_probe_sentinel_never_reaches_a_fixer_and_its_rerun_is_placed(
     saved = gate["items"][0]["falsifier"]["samples"][0]["probe_saved"]
     probe = Path(saved["dir"], saved["file"])
     assert sentinel in probe.read_text()
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     fixer_cwd = tmp_path / "fixer-tree"
     fixer_cwd.mkdir()
     g = leerie._worker_grants(

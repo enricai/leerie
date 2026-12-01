@@ -11,6 +11,10 @@ stubbed.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import subprocess
 from pathlib import Path
 
@@ -109,7 +113,7 @@ def test_the_witness_runs_in_a_view_of_the_surrogate_s_commit(
     assert "helper_new.py" in got["files"]
     assert "notes.txt" not in got["files"]
     assert "__pycache__/left.pyc" not in got["files"]
-    repo = st.run_dir / "repo"
+    repo = leerie._run_repo_path(st.run_dir)
     rev = got["head"]
     assert subprocess.run(
         ["git", "--git-dir", str(repo), "show", f"{rev}:calc.py"],

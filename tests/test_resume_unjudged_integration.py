@@ -17,6 +17,10 @@ verdict recorded, the dropped helper repaired, the merge carry its
 `leerie: integrate b` subject, and the wave advance."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import subprocess
@@ -81,7 +85,7 @@ def _setup(leerie, tmp_path: Path, monkeypatch):
 
 
 def _staging(st) -> Path:
-    return st.run_dir / "worktrees" / "staging"
+    return leerie._staging_path(st.run_dir)
 
 
 class _World:

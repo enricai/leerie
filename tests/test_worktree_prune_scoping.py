@@ -19,6 +19,10 @@ git's, so a stubbed one would prove nothing.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import re
 import ast
 import io
@@ -583,12 +587,12 @@ def test_the_prune_probe_pins_the_locale(path, pattern):
 # parse path) — so the git-dir resolution, path attribution, and scope
 # check in the Python port had no direct test at all.
 
-def _run_repository(repo: Path, run_dir: Path) -> Path:
+def _run_repository(leerie, repo: Path, run_dir: Path) -> Path:
     """The run's own bare repository, `<run-dir>/repo`: the registry the
     Python port prunes (DESIGN §6 *The run's own repository*). Without one
     it prunes nothing — it never falls back to the cwd's, which in the
     container is the user's read-only checkout (§6 *The explicit channel*)."""
-    run_repo = run_dir / "repo"
+    run_repo = leerie._run_repo_path(run_dir)
     run_repo.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(run_repo)],
                    check=True, capture_output=True)
@@ -597,7 +601,7 @@ def _run_repository(repo: Path, run_dir: Path) -> Path:
 
 def test_python_port_prunes_a_stale_leerie_worktree(leerie, tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
-    run_repo = _run_repository(_repo(tmp_path), run_dir)
+    run_repo = _run_repository(leerie, _repo(tmp_path), run_dir)
     wt = leerie._run_worktrees(run_dir) / "feat-001"
     _make_stale(run_repo, wt, "leerie/subtasks/r1/feat-001")
     assert str(wt.resolve()) in _registered(run_repo)
@@ -611,7 +615,7 @@ def test_python_port_prunes_a_stale_leerie_worktree(leerie, tmp_path):
 
 def test_python_port_leaves_a_registration_outside_the_root_alone(leerie, tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
-    run_repo = _run_repository(_repo(tmp_path), run_dir)
+    run_repo = _run_repository(leerie, _repo(tmp_path), run_dir)
     host_wt = tmp_path / "tmp.HOSTXYZ" / "rebase-abc123"
     _make_stale(run_repo, host_wt, "leerie/runs/abc123")
     assert str(host_wt.resolve()) in _registered(run_repo)
@@ -625,7 +629,7 @@ def test_python_port_leaves_a_registration_outside_the_root_alone(leerie, tmp_pa
 
 def test_python_port_leaves_a_live_worktree_registered(leerie, tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
-    run_repo = _run_repository(_repo(tmp_path), run_dir)
+    run_repo = _run_repository(leerie, _repo(tmp_path), run_dir)
     wt = leerie._run_worktrees(run_dir) / "feat-002"
     wt.parent.mkdir(parents=True)
     _git(run_repo, "worktree", "add", "-q", "-b",

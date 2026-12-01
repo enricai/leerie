@@ -27,6 +27,10 @@ that measurement reads, here given per-case results.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -173,7 +177,7 @@ def test_each_run_written_case_gets_its_status_on_the_base(leerie, tmp_path):
     }
     # The commit measured is the base's tree with the run's test files laid
     # over it — the base's code, the run's tests — in the run's repository.
-    repo = w.st.run_dir / "repo"
+    repo = leerie._run_repo_path(w.st.run_dir)
     assert _git(repo, "rev-parse", f"{rec['commit']}^") == w.base
     assert _git(repo, "show", f"{rec['commit']}:calc.py") + "\n" == BUGGY
     assert _git(repo, "show", f"{rec['commit']}:tests/test_run.py") + "\n" \

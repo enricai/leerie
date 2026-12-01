@@ -1366,7 +1366,7 @@ def _no_run_repo_without_a_git_repo(request, monkeypatch):
                     f"checkout ({run_dir}): pin the state root to tmp_path "
                     "(State(tmp_path / ..., ...) or LEERIE_STATE_DIR)")
             return await real_ensure(st)
-        return Path(str(getattr(st, "run_dir", "."))) / "repo"
+        return leerie._run_repo_path(str(getattr(st, "run_dir", ".")))
 
     async def refresh(st, where):
         if _has_repo(st):

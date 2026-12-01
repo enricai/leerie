@@ -17,6 +17,10 @@ package is missing, and files hard-linked from it into `node_modules`.
 `tests/test_run_stores.py` runs the real pnpm."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import shutil
@@ -190,7 +194,7 @@ def test_invoke_gives_the_worker_its_own_stores(leerie, tmp_path,
     for var in leerie._STORE_VARS:
         assert wenv[var] != env[var], var
         assert Path(wenv[var]).is_relative_to(
-            tmp_path / "run" / "worktrees" / ".stores" / "cache")
+            leerie._run_worktrees(tmp_path / "run") / ".stores" / "cache")
 
 
 _PNPM_VERSIONS = ("10.4.1", "11.21.0")

@@ -15,6 +15,10 @@ LEERIE_TEST_CONTAINER_IMAGE names a leerie image (`nerdctl` on PATH).
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -431,7 +435,7 @@ def _registered(repo: Path) -> set[str]:
 
 
 def _stale_registration(user: Path, run_dir: Path) -> Path:
-    wt = run_dir / "worktrees" / "s1"
+    wt = leerie._run_worktrees(run_dir) / "s1"
     wt.parent.mkdir(parents=True)
     _git(user, "worktree", "add", "-q", "-b", "leerie/subtasks/x/s1", str(wt))
     return wt
@@ -453,7 +457,7 @@ def test_no_run_repository_means_no_write_to_the_cwds_git(
     assert _git(user, "worktree", "list", "--porcelain") == listed
     assert not (user / ".git" / "leerie-worktree.lock").exists()
 
-    live = st.run_dir / "worktrees" / "s2"
+    live = leerie._run_worktrees(st.run_dir) / "s2"
     _git(user, "worktree", "add", "-q", "-b", "leerie/subtasks/x/s2", str(live))
     registered = _registered(user)
     leerie._cleanup_on_abnormal_exit(st, full_purge=False)

@@ -23,6 +23,10 @@ read through the filesystem reads whatever it points at. These pin:
   primitive is classified, so a new one cannot appear unexamined."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import ast
 import asyncio
 import json
@@ -97,7 +101,7 @@ def _checkout_and_run(tmp_path: Path, plant) -> tuple[Path, types.SimpleNamespac
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     subprocess.run(["git", "clone", "-q", "--bare", str(co),
-                    str(run_dir / "repo")], check=True, timeout=60)
+                    str(leerie._run_repo_path(run_dir))], check=True, timeout=60)
     (run_dir / "run.json").write_text(json.dumps({"no_push": False}))
     st = types.SimpleNamespace(
         run_dir=run_dir, run_id="r26",
@@ -219,7 +223,7 @@ def test_a_link_in_the_multi_template_directory_is_not_a_template(
 
     _co, st = _checkout_and_run(tmp_path, plant)
     assert leerie._find_pr_template(
-        st.run_dir / "repo", st.data["base_sha"]) == (
+        leerie._run_repo_path(st.run_dir), st.data["base_sha"]) == (
         ".github/PULL_REQUEST_TEMPLATE/b.md", "b\n", False)
 
 

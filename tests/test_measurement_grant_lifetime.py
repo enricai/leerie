@@ -15,6 +15,10 @@
   (DESIGN §6½ step 1)."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 import shutil
@@ -257,7 +261,7 @@ def test_the_hooks_environment_moves_nothing_and_runs_no_git_hooks(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise-data"))
     monkeypatch.setenv("PATH", f"{os.environ['PATH']}:{local_bin}")
-    tree = _add(run_dir / "repo", leerie._run_worktrees(run_dir) / f"{run_dir.name}-p")
+    tree = _add(leerie._run_repo_path(run_dir), leerie._run_worktrees(run_dir) / f"{run_dir.name}-p")
     hook = tree / ".leerie-setup.sh"
     hook.write_text(
         "#!/usr/bin/env bash\n"

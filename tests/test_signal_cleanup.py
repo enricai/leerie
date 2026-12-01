@@ -11,6 +11,10 @@ Coverage:
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import inspect
 import os
 import re
@@ -102,11 +106,11 @@ def test_cleanup_handles_none_state_gracefully(leerie):
     leerie._cleanup_on_abnormal_exit(None, full_purge=False)  # must not raise
 
 
-def _fake_run_repo(run_dir) -> None:
+def _fake_run_repo(leerie, run_dir) -> None:
     """A `<run-dir>/repo` that `_run_repo_of` accepts under the stubbed
     `subprocess.run` below (its `rev-parse` answers)."""
-    (run_dir / "repo" / "objects").mkdir(parents=True, exist_ok=True)
-    (run_dir / "repo" / "HEAD").write_text("ref: refs/heads/main\n")
+    (leerie._run_repo_path(run_dir) / "objects").mkdir(parents=True, exist_ok=True)
+    (leerie._run_repo_path(run_dir) / "HEAD").write_text("ref: refs/heads/main\n")
 
 
 def test_cleanup_removes_worktrees_dir(leerie, tmp_path, monkeypatch):
@@ -119,7 +123,7 @@ def test_cleanup_removes_worktrees_dir(leerie, tmp_path, monkeypatch):
     (leerie._run_worktrees(run_dir) / "feat-001").mkdir(parents=True)
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
-    _fake_run_repo(run_dir)
+    _fake_run_repo(leerie, run_dir)
     # The git common dir the stub reports: the prune takes its repository
     # lock file there, so it must exist.
     (tmp_path / ".git").mkdir()
@@ -346,7 +350,7 @@ def test_cleanup_full_purge_deletes_no_branch(leerie, tmp_path, monkeypatch):
     delete. It replaces the branch enumeration this test used to pin."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    (run_dir / "repo").mkdir(parents=True)
+    leerie._run_repo_path(run_dir).mkdir(parents=True)
     st = _FakeState(run_id, run_dir)
     calls: list[list[str]] = []
 
@@ -775,7 +779,7 @@ def test_cleanup_skips_non_directory_entries_in_worktrees_dir(leerie, tmp_path,
     (worktrees_dir / "stray.lock").write_text("not a directory")
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
-    _fake_run_repo(run_dir)
+    _fake_run_repo(leerie, run_dir)
     st = _FakeState(run_id, run_dir)
 
     calls: list[list[str]] = []
@@ -811,12 +815,12 @@ def test_prune_leerie_worktrees_removes_matching_stale_entry(leerie, tmp_path,
     leerie_root.mkdir(parents=True)
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
-    _fake_run_repo(leerie_root)
+    _fake_run_repo(leerie, leerie_root)
     worktree_path = leerie._run_worktrees(leerie_root) / "feat-001"
     worktree_path.mkdir(parents=True)
 
     git_common_dir = tmp_path / "shared-git" / ".git"
-    entry_dir = leerie._run_worktrees(git_common_dir) / "feat-001"
+    entry_dir = git_common_dir / "worktrees" / "feat-001"
     entry_dir.mkdir(parents=True)
     (entry_dir / "gitdir").write_text(str(worktree_path / ".git") + "\n")
 
@@ -851,7 +855,7 @@ def test_prune_leerie_worktrees_leaves_out_of_scope_entry(leerie, tmp_path,
     leerie_root.mkdir(parents=True)
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
-    _fake_run_repo(leerie_root)
+    _fake_run_repo(leerie, leerie_root)
 
     other_worktree = tmp_path / "elsewhere" / "not-ours"
     other_worktree.mkdir(parents=True)
@@ -886,7 +890,7 @@ def test_prune_leerie_worktrees_swallows_rev_parse_failure(leerie, tmp_path,
     best-effort housekeeping and must never take down the caller."""
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
-    _fake_run_repo(tmp_path)
+    _fake_run_repo(leerie, tmp_path)
     def fake_run(cmd, **kwargs):
         if "rev-parse" in cmd:
             raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
