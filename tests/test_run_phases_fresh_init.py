@@ -197,3 +197,36 @@ def test_fresh_branch_is_actually_the_one_under_test(leerie, monkeypatch,
         asyncio.run(leerie._run_phases(
             _args(resume=True), _caps(leerie), leerie_root, st,
             "both", "quiet", {}, {}))
+
+
+def test_fresh_run_seeds_the_repos_map(leerie, monkeypatch, fresh_repo):
+    """`st.data["repos"]` is a dict holding this run's repo entry, whose
+    `root` is `st.repo_root` (the user's checkout, not the state root)."""
+    repo, _leerie_root, _run_dir = fresh_repo
+    st, reached = _drive(leerie, monkeypatch, fresh_repo)
+    assert reached
+    repos = st.data["repos"]
+    assert isinstance(repos, dict) and repos
+    entry = repos[leerie._repo_alias()]
+    assert entry["root"] == str(st.repo_root) == str(repo)
+
+
+def test_resuming_an_old_layout_run_dies_finish_or_prune(
+        leerie, monkeypatch, fresh_repo, capsys):
+    """A flat `worktrees` dir with no `repo.<alias>` is never migrated."""
+    repo, leerie_root, run_dir = fresh_repo
+    (run_dir / "worktrees").mkdir()
+    (run_dir / "state.json").write_text(json.dumps(
+        {"task": "t", "leerie_version": "9.9.9"}))
+    st = leerie.State(leerie_root, "fresh-init-001", repo_root=repo)
+    monkeypatch.setattr(
+        leerie, "_enforce_and_record_cgroup_containment",
+        lambda *_a, **_k: (_ for _ in ()).throw(_ReachedCgroupGate()))
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie._run_phases(
+            _args(resume=True), _caps(leerie), leerie_root, st,
+            "both", "quiet", {}, {}))
+    err = capsys.readouterr()
+    out = err.out + err.err
+    assert "finish or prune" in out
+    assert "v9.9.9" in out
