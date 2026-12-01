@@ -15708,7 +15708,22 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   citations on `met` parts were regexes `git grep -E` rejects, every one
   a leading `(?i)`; counted as unmet votes, they turned an item the judge
   found met into an unmet one in #748 (batch 2, item 0, "names no site"),
-  which alone kept that run from converging. The cut yields to
+  which alone kept that run from converging. The rule is the class, not
+  the absence claim: **a citation that is real but shows nothing is no
+  finding either way**, and a `met` part held back only by such
+  citations was not inspected. A citation into a test file the run wrote
+  whose case is no evidence of the change (*A run-written case counts as
+  evidence only if it fails on the base*: it passes on the base, never
+  ran there, its reruns disagree, or the line is in no case) is one too —
+  the quote is on the tree, so nothing refutes it, and the test shows
+  nothing about the change, so nothing confirms it. Counted as an unmet
+  vote, it turned a constraint over the whole change ("the fix, tests
+  and fixtures name no site") into a confirmed unmet item in #587: every
+  sample found every hunk met, but the run's own test file's hunks are
+  imports and module-level mocks, in no case, so each sample's `met` was
+  rejected; three rejections were a 3-of-3 majority, the item had no
+  code to hand a re-drive, and the run reported `unconverged` with
+  nothing showing a violation. The cut yields to
   a real refutation, never hides one: when another `met` part carries a
   citation a check on the tree refutes (a fabricated quote, a wrong line),
   that part's unmet vote stands and the item is unmet, as it would be
@@ -22767,8 +22782,10 @@ Two further disciplines sit at the §12 axis:
     the first case) is no case's evidence. Any other citation is one of
     `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`,
     `test_outside_case`: it verifies nothing, so a met part resting only on
-    it is unverified — and it is never a refutation either (the test is
-    real; only a fabricated quote refutes), and it stays a lead. The status
+    it is not met — and it is never a refutation either (the test is
+    real; only a fabricated quote refutes), so that part was not
+    inspected: re-asked, then unknown, never an unmet vote (§8 *Delivery
+    detection*, the citation that shows nothing); it stays a lead. The status
     is of the file's blob measured: a file changed since is measured again
     at the next judge, and until then is as before.
     The rule is about a citation offered as **evidence that a requirement
