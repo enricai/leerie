@@ -16825,6 +16825,7 @@ command line overrides it.
 
 | Field | Shape | Purpose |
 |-------|-------|---------|
+| `repos` | dict | `{alias: {root, working_branch, pr_base_branch, base_sha}}`: the per-repo keys; one entry for N=1. Flat copies of the same keys are still written |
 | `task` | str | the task description passed on the command line |
 | `started_at` | ISO-8601 str | wall-clock time at run start |
 | `finished_at` | ISO-8601 str | wall-clock time at successful finalize |
