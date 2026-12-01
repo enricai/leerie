@@ -2240,6 +2240,13 @@ leerie's own enumerated git:
 - one write, after the run, of the one ref the user receives:
   `leerie/runs/<run-id>`, plus the host finalize's existing push and PR.
 
+*For N repos (the workspace, §6 *The workspace*).* I4 reads per repo: each
+workspace repo has exactly one run repository (`<run>/repo.<alias>`), and no
+worker's tree belongs to any of the user's repositories. The user-facing
+writes are the same enumerated ones, once per repo: that repo's
+`leerie/runs/<run-id>` ref and its push and PR. With N=1 there is one run
+repository and the statement above is unchanged.
+
 **The mechanism.**
 
 - *The run's repository* is `<run-dir>/repo`, a bare repository leerie
@@ -2787,6 +2794,15 @@ CLI's `Read` deny rules, which a `cat` in Bash bypasses. A worker runs as
 the same user as the orchestrator, so every path the orchestrator can
 write or read, the worker can too. Checking after the fact closes one path
 per round; the class is "a worker reaches outside what is its own".
+
+*For N repos.* A committing worker has exactly one tree, hence one repo, and
+writes only that tree. In the N>1 design it may also read the committed view
+of each predecessor repo its subtask depends on (`depends_on` crossing
+repos): a peer's view lives under the state root, so it is granted as an
+explicit extra read-only grant (`extra_reads`), and the same read-only grant
+is given to the repo's measurement runs. The state-root exclusion is never
+widened to get there. With N=1 there is no predecessor repo, the extra grant
+is empty, and I5 is as written.
 
 **Invariant (I5): a worker's processes write only beneath their grants,
 and read nothing of the state root but their grants.** The kernel enforces
@@ -7192,6 +7208,13 @@ alone moves the run repository's refs.** The run repository is leerie's
 record of every branch. A worker's work enters it only when leerie *takes*
 it, and only onto that tree's own branch.
 
+*For N repos.* Each workspace repo has its own run repository and its own
+tree repositories (`tree-repos.<alias>`). A worker writes only its one
+tree's repository, and leerie alone moves the refs of each run repository,
+repo by repo. A cross-repo change is therefore never one atomic ref move:
+each repo's refs move separately, and the resume contract below is what
+makes that safe. With N=1 this is the single run repository above.
+
 **The tree repository.** Each committing tree — staging, and each subtask
 tree — has its own bare repository at `<run-dir>/tree-repos/<tree>/`
 (`<tree>`: the worktree's directory name, `staging` or
@@ -7593,7 +7616,26 @@ The run branch is also the durable record of everything completed so far:
 every integrated wave is a commit on it, and this is what `resume` is
 built on. Run state records *which wave* to resume from; the run branch
 holds *the work* every prior wave produced — together they are the entire
-resume contract. Within a wave, `phase_execute` skips subtasks whose
+resume contract.
+
+*For N repos, the contract is per-repo branches resumed as a set.* Each
+workspace repo has its own run branch in its own run repository; each is
+the durable record for that repo, and a resume reads all of them together
+with the one run state. A resume needs no stored record of what is
+integrated, because integration is derived and never stored: whether a
+subtask is integrated in its repo is `git merge-base --is-ancestor
+<settled head> <that repo's run branch>`, worked out again on every resume.
+Integration is therefore idempotent per repo (re-merging an integrated
+branch is a no-op), and no cross-repo record can disagree with git.
+*Crash between repos:* if leerie dies after repo A's merge of a wave and
+before repo B's, the resume re-enters that wave, finds A's subtasks
+ancestors of A's run branch and B's not, and integrates only B's. Nothing
+is rolled back and nothing is merged twice. `completed_waves` stays one
+global list: a wave is complete only when every one of its subtasks, in
+every repo, is integrated, so a wave caught between repos is simply not yet
+in it. With N=1 there is one branch, the set has one member, and the
+paragraph below applies unchanged.
+ Within a wave, `phase_execute` skips subtasks whose
 `subtask_status` is already `complete`; when every subtask in a wave is
 already complete, the wave is skipped entirely and `completed_waves` is
 advanced.
