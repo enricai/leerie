@@ -302,5 +302,8 @@ def test_met_unread_selects_by_row_item_kind_and_read_commit(leerie, tmp_path):
             {"item_index": 5, "verdict": "met",
              "redrive_recheck": {"sha": "F"}},
             {"item_index": 6, "verdict": "unknown"}]}}
-    assert leerie._redrive_met_unread(st, "F") == [0, 4]
-    assert leerie._redrive_met_unread(st, "G") == [0, 4, 5]
+    # A "no regressions" item (3) is a falsifier item: the head moving
+    # re-checks it (issue #485; DESIGN §8 *A test outcome is the
+    # failing-test-ID diff's to settle*).
+    assert leerie._redrive_met_unread(st, "F") == [0, 3, 4]
+    assert leerie._redrive_met_unread(st, "G") == [0, 3, 4, 5]

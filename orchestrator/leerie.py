@@ -8383,6 +8383,8 @@ def _needs_human_detail_groups() -> dict[str, str]:
         UNOBSERVABLE_GAP_SOURCE: "Task requirements",
         REGRESSION_GAP_SOURCE: "Regression checks the run could not settle",
         TEST_OUTCOME_GAP_SOURCE: "Regression checks the run could not settle",
+        REGRESSION_BASE_GAP_SOURCE:
+            "Regression checks the run could not settle",
         CONFIRM_BUDGET_GAP_SOURCE:
             "Regression checks the run could not settle",
         FINAL_DIFF_GAP_SOURCE: "Regression checks the run could not settle",
@@ -60265,10 +60267,12 @@ async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
 
 
 def _test_id_diff_item(it: object) -> bool:
-    """A required item whose whole content is decided by the failing-test-ID
-    diff (classifier-typed `verifiability: execution`, `check:
-    test_id_diff`) — settled in code, never judged, falsified or re-driven
-    (DESIGN §8 *A test outcome is the failing-test-ID diff's to settle*)."""
+    """A "no regressions" required item (classifier-typed `verifiability:
+    execution`, `check: test_id_diff`): its "existing tests do not newly
+    fail" part is settled in code by the failing-test-ID diff, never judged
+    or handed to a fixer as prose; the item is still a falsifier item, a
+    regression no existing test pins being one too (DESIGN §8 *A test
+    outcome is the failing-test-ID diff's to settle*)."""
     return (isinstance(it, dict) and it.get("verifiability") == "execution"
             and it.get("check") == "test_id_diff")
 
@@ -60276,10 +60280,11 @@ def _test_id_diff_item(it: object) -> bool:
 def _falsifier_item(it: object) -> bool:
     """A required item the falsifier is asked about, at detection and at
     every re-check: never an `external` item (the PR's "needs human
-    verification" owns it), a `test_id_diff` one or an `untouched_paths`
-    one (code settles those) — DESIGN §8 *Delivery detection*."""
+    verification" owns it) or an `untouched_paths` one (code settles it).
+    A `test_id_diff` item is asked: the diff settles only its existing-
+    tests part (DESIGN §8 *A test outcome is the failing-test-ID diff's to
+    settle*)."""
     return (isinstance(it, dict) and it.get("verifiability") != "external"
-            and not _test_id_diff_item(it)
             and not (isinstance(it.get("untouched_paths"), list)
                      and it["untouched_paths"]))
 
@@ -60453,6 +60458,39 @@ def _set_test_outcome_gap(st: "State", items: list[str],
                        + "; ".join(x[:200] for x in items) + ")")})
     _replace_gaps(st, TEST_OUTCOME_GAP_SOURCE, new, raise_on_save=True,
                   guard=False)
+
+
+REGRESSION_BASE_GAP_SOURCE = "regression_base_unmeasured"
+
+
+def _set_regression_base_gap(st: "State", rows: list,
+                             normalized: list[dict]) -> None:
+    """Keep at most one "Needs human verification" entry naming the "no
+    regressions" items (`_test_id_diff_item`) whose falsifier found a probe
+    failing on the final tree but no sample's base check could be measured
+    (`base_check.passes_on_base` None) and none confirmed: no verdict either
+    way (DESIGN §8 *A test outcome is the failing-test-ID diff's to
+    settle*), so a human checks, with each reason. Cleared when none."""
+    found: list[str] = []
+    for r in rows:
+        i = r.get("item_index") if isinstance(r, dict) else None
+        if not (isinstance(i, int) and 0 <= i < len(normalized)
+                and _test_id_diff_item(normalized[i])):
+            continue
+        fi = r.get("falsifier")
+        if not isinstance(fi, dict) or fi.get("confirmed"):
+            continue
+        why = [str(b.get("reason") or "unmeasured")
+               for x in fi.get("samples") or [] if isinstance(x, dict)
+               for b in [x.get("base_check")]
+               if isinstance(b, dict) and b.get("passes_on_base") is None]
+        if why:
+            found.append(f"{str(r.get('item') or '')[:200]} ({why[0]})")
+    _set_delivery_unknown_gap(
+        st, REGRESSION_BASE_GAP_SOURCE, found,
+        "a falsifier probe of this \"no regressions\" item fails on the "
+        "final tree, and whether it passed on the run's start could not be "
+        "measured")
 
 
 DELIVERY_JUDGE_GAP_SOURCE = "delivery_judge_unknown"
@@ -69503,13 +69541,15 @@ async def _falsify_no_work(st: "State", caps: dict, models: dict,
     """The required items the falsifier shows unmet on HEAD (the planning
     worktree's commit), as `{item_index, item, case, probe, reason}` (DESIGN
     §8 *No work rests on the bar a met item has, so the falsifier is asked
-    first*): every item `_falsifier_item` admits, falsified with
-    `base_claim` as an already-satisfied drop is. Records
+    first*): every item `_falsifier_item` admits but a `test_id_diff` one
+    (HEAD is the run's start here: no change exists to regress), falsified
+    with `base_claim` as an already-satisfied drop is. Records
     `no_work_falsifier: {sha, skipped?, confirmed[]}`. A falsifier that
     cannot run shows nothing."""
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
-    todo = [i for i, it in enumerate(normalized) if _falsifier_item(it)]
+    todo = [i for i, it in enumerate(normalized)
+            if _falsifier_item(it) and not _test_id_diff_item(it)]
     if not todo:
         return []
     await _ensure_planning_worktree(st)
@@ -70689,8 +70729,11 @@ async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
     """One advisory review of the whole PR (DESIGN §9 *An advisory whole-PR
     review feeds the final conformer*), of staging's HEAD
     (`_pr_review_record`). Persists `pr_review` and returns it. Never
-    gates: nothing reads it except the final conformer's prompt and, when
-    it is of the tree that ships, the PR; a crash is recorded.
+    gates: its readers are the final conformer's prompt, the falsifier of a
+    "no regressions" item (its verified `regression` findings as leads,
+    `_regression_leads` — a lead is only a hypothesis; the probe's base
+    check decides) and, when it is of the tree that ships, the PR; a crash
+    is recorded.
 
     Runs once: skipped when `pr_review` exists or the final conformance
     already ran (resume)."""
@@ -72433,12 +72476,17 @@ _FALSIFIER_BASE_CLOSE = (
     "to demonstrate this item is NOT delivered per your rules, and return "
     "the JSON object per your schema.")
 
+# Characters of the run's own diff a falsifier is shown (its `--stat`, the
+# tail kept).
+FALSIFIER_DIFF_SHOWN = 12000
+
 
 def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                            stat: str, ctx: list[str], refs: list[str],
                            parts: list[dict],
                            suite: dict | None = None, *,
-                           base_claim: bool = False) -> str:
+                           base_claim: bool = False,
+                           leads: str = "") -> str:
     """The falsifier's payload: the frozen F+ user prompt line for line
     (DESIGN §8 *What ships is what was measured* — the only differences
     are an unknown start commit and the item's span as its
@@ -72447,7 +72495,9 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
     none the payload is unchanged. With `base_claim` the tree is the run's
     start, where a reader judged the item already delivered: the start
     commit lines and the closing line say so (`_FALSIFIER_BASE_START`,
-    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged."""
+    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `leads` (a regression
+    item's, `_regression_leads`) follows the reviewer's parts; "" leaves
+    the payload unchanged."""
     lines = ["TASK:", task, "",
              "Files the task references:",
              *[f"- {r}" for r in refs], "",
@@ -72463,7 +72513,7 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
     elif own:
         lines += [f"START COMMIT of this run: {own}. Diff stat of the run's "
                   f"own changes (`git diff {own}..HEAD`):",
-                  stat[-12000:] or "(empty)", ""]
+                  stat[-FALSIFIER_DIFF_SHOWN:] or "(empty)", ""]
     else:
         lines += ["START COMMIT of this run: unknown.", ""]
     lines.append(
@@ -72475,6 +72525,8 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                  "by execution):\n" + json.dumps(parts, indent=1)[:6000]
                  if parts else "")
     lines.append("")
+    if leads:
+        lines += [leads, ""]
     if suite is not None:
         lines += [_browser_suite_payload(suite)
                   + "\nA part about layout, what is visible on screen, "
@@ -72492,6 +72544,161 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
         "Try to demonstrate this item is NOT delivered per your rules, and "
         "return the JSON object per your schema.")
     return "\n".join(lines)
+
+
+# DESIGN §8 *A test outcome is the failing-test-ID diff's to settle*: the
+# leads a "no regressions" item's falsifier is given. Its changed hunks take
+# the budget its diff stat already has (`FALSIFIER_DIFF_SHOWN`), and its
+# verified review findings are the ones the final conformer is shown
+# (`_PR_REVIEW_SHOWN`): no new size is chosen for either.
+REGRESSION_HUNKS_MAX = FALSIFIER_DIFF_SHOWN
+REGRESSION_FINDINGS_SHOWN = _PR_REVIEW_SHOWN
+
+
+def _regression_hunks(st: "State", own: str | None, sha: str) -> str:
+    """The run's changed hunks from its start `own` to `sha` (`git diff -M
+    -U0`, a renamed file diffed as its old and new path together), of the
+    changed files the repository does not call test files
+    (`_is_test_file` with its declared `test_file_globs`): the changed
+    predicates a regression moves. Each file gets a fair share of
+    `REGRESSION_HUNKS_MAX`, so one big file (a generated one, a lockfile)
+    cannot crowd out the rest — size decides, never a list of names. ""
+    without a start or a readable diff."""
+    if not own:
+        return ""
+    repo = str(_run_repo(st))
+    # A renamed file is diffed as its old and new path together, so rename
+    # detection pairs them and its hunks are only what changed — never the
+    # whole file as added.
+    # A name git cannot decode survives as itself and reaches the per-file
+    # diff unchanged (the OS's own escape for undecodable bytes).
+    names = subprocess.run(["git", "--git-dir", repo, "diff", "-z", "-M",
+                            "--name-status", own, sha],
+                           capture_output=True, text=True, check=False,
+                           errors="surrogateescape")
+    if names.returncode != 0:
+        return ""
+    globs = resolve_test_file_globs(Path(st.repo_root))
+    fields = names.stdout.split("\0")
+    changed: list[list[str]] = []
+    i = 0
+    while i < len(fields) and fields[i]:
+        n = 3 if fields[i][:1] in ("R", "C") else 2
+        changed.append(fields[i + 1:i + n])
+        i += n
+    prod = [paths for paths in changed
+            if paths and not _is_test_file(paths[-1], globs)]
+    if not prod:
+        return ""
+    share = REGRESSION_HUNKS_MAX // len(prod)
+    parts: list[str] = []
+    for paths in prod:
+        got = subprocess.run(["git", "--git-dir", repo,
+                              "--literal-pathspecs", "diff", "-M", "-U0",
+                              own, sha, "--", *paths],
+                             capture_output=True, text=True, check=False,
+                             errors="replace")
+        if got.returncode == 0 and got.stdout:
+            h = got.stdout[:share]
+            parts.append(h if h.endswith("\n") else h + "\n")
+    return "".join(parts)[:REGRESSION_HUNKS_MAX]
+
+
+def _regression_leads(st: "State", own: str | None, hunks: str) -> str:
+    """The leads section of a "no regressions" item's falsifier payload
+    (DESIGN §8 *A test outcome is the failing-test-ID diff's to settle*):
+    the run's changed hunks (`_regression_hunks`) and the whole-PR review's
+    findings of kind `regression` whose quote was verified (`pr_review`;
+    an unverified one is never shown), both as hypotheses. They say where
+    to look; whether a probe counts is code's (the base-against-head check
+    in `_falsify_items`). "" when there is neither."""
+    out: list[str] = []
+    if own and hunks.strip():
+        out.append("CHANGED HUNKS of the run's own changes to non-test "
+                   f"files (`git diff -U0 {own}..HEAD`) — the predicates, "
+                   "conditions and defaults a regression moves:\n" + hunks)
+    found = [{k: f.get(k) for k in ("item_id", "path", "line_start",
+                                    "line_end", "quote", "explanation")}
+             for f in ((st.data.get("pr_review") or {}).get("findings")
+                       or [])
+             if isinstance(f, dict) and f.get("kind") == "regression"
+             and f.get("verified") is True][:REGRESSION_FINDINGS_SHOWN]
+    if found:
+        out.append("VERIFIED REGRESSION FINDINGS of a whole-PR reviewer "
+                   "(hypotheses to test by execution; they may be wrong):\n"
+                   + json.dumps(found, indent=1, ensure_ascii=False))
+    if not out:
+        return ""
+    out.append("This item is a \"no regressions\" item: existing tests "
+               "newly failing are checked separately. Look for behaviour "
+               "the START COMMIT tree had that the finished tree lost and "
+               "that the task does not ask to change. A probe counts only "
+               "if it passes on the start commit and fails on this tree.")
+    return "\n\n".join(out)
+
+
+async def _regression_base_check(st: "State", caps: dict, rec: dict,
+                                 own: str | None, sha: str, *, label: str,
+                                 lock: asyncio.Lock) -> dict:
+    """Whether a confirmed regression-item sample's probe passes on the run's
+    start and fails under B* on the final tree (`_redrive_probe_flips`, one
+    at a time under `lock`): `{passes_on_base: True | False | None, pre,
+    post, reason?}`. None is unmeasured — no start, no kept probe or case,
+    a side the flip runner could not measure, a measurement that timed out
+    or whose worker failed, or a B* with no verdict — and is no verdict
+    either way (DESIGN §9 *A timeout is no verdict*):
+    the item is listed for a human, never settled by it."""
+    out: dict = {"passes_on_base": None, "pre": "unmeasured",
+                 "post": "unmeasured"}
+    if not own:
+        return {**out, "reason": "the run's start commit is not known"}
+    if not rec.get("probe_saved"):
+        return {**out, "reason": "the probe could not be kept for a re-run"}
+    if not rec.get("case_id"):
+        return {**out, "reason": "the probe names no case to re-run"}
+    async with lock:
+        try:
+            got = await _redrive_probe_flips(st, caps, rec, own, sha,
+                                             label=label)
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            # A measurement that timed out or whose worker failed is no
+            # verdict (DESIGN §9 *A timeout is no verdict*).
+            return {**out, "reason": "the base check could not run: "
+                                     + _brief_worker_exc(e)}
+        except Exception as e:
+            # Leerie failing to run its own check measured nothing (DESIGN
+            # §8 *A watch that raises keeps nothing*).
+            log(f"  falsifier base check: {label} raised "
+                f"{type(e).__name__}: {e}")
+            return {**out, "reason": "the base check raised "
+                                     + type(e).__name__}
+    out.update(pre=got["pre"], post=got["post"],
+               **{k: got[k] for k in ("pre_unmeasured", "post_unmeasured")
+                  if k in got})
+    log(f"  falsifier base check: {label}: {got['pre']} on the run's start, "
+        f"{got['post']} on the final tree"
+        + (" — flipped under B*" if got["flip"] else ""))
+    if got["flip"]:
+        return {**out, "passes_on_base": True}
+    cid = str(rec["case_id"])
+    bs = got.get("b_star") or {}
+    if got["pre"] == "fail" or got["post"] == "pass" or cid in (
+            bs.get("pre_existing") or []):
+        # Measured: the case fails on the start too (or did not run and
+        # pass there), or does not fail here — no regression shown.
+        return {**out, "passes_on_base": False}
+    if bs:
+        return {**out, "reason": "B* gave the case no verdict between the "
+                                 "run's start and the final tree"}
+    # Each side the flip runner could not measure, with its typed reason.
+    where = " and ".join(
+        name + (f" ({why})" if why else "")
+        for side, name in (("pre", "the run's start"),
+                           ("post", "the final tree"))
+        if got[side] == "unmeasured"
+        for why in [(got.get(f"{side}_unmeasured") or {}).get("reason")])
+    return {**out, "reason": f"the probe's case could not be measured on "
+                             f"{where}"}
 
 
 async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
@@ -72838,7 +73045,15 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     `persist` as each item finishes (by default detection's record, so a
     resume skips them). `names` names an item's samples and saved probe
     (`i<k>` by default), under `probes_root`. Returns the falsifier meta
-    `{enabled, skipped?, lanes?}`."""
+    `{enabled, skipped?, lanes?}`.
+
+    A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
+    the regression leads in its payload, and a sample of it the gates
+    confirmed stays confirmed only when its saved probe passes on the run's
+    start and fails on `sha` (`gates.passes_on_base`, through the flip
+    runner): a probe failing on both asserts what the base never had
+    (DESIGN §8 *A test outcome is the failing-test-ID diff's to
+    settle*)."""
     k = int(caps.get("falsifier_samples", DEFAULT_CAPS["falsifier_samples"]))
     if k <= 0:
         return {"enabled": False, "skipped": "falsifier_samples is 0"}
@@ -72919,6 +73134,13 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             ["git", "--git-dir", str(_run_repo(st)), "diff", "--stat=160",
              f"{own}..{sha}"], capture_output=True, text=True,
             check=False).stdout
+    regression = (not base_claim
+                  and any(_test_id_diff_item(normalized[i]) for i in todo))
+    leads = (_regression_leads(st, own, _regression_hunks(st, own, sha))
+             if regression else "")
+    # The flip runner's checkouts have fixed names: one base check at a time.
+    base_check = asyncio.Lock()
+
     def _name(i: int) -> str:
         return (names or {}).get(i) or f"i{i}"
 
@@ -72935,9 +73157,11 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     async def _sample_in(i: int, n: int, lane: Path,
                          item: dict) -> dict:
         ctx, refs = _falsifier_place_leads(st, lane, sets, task)
+        is_regression = not base_claim and _test_id_diff_item(item)
         user = _falsifier_user_prompt(task, item, own, stat, ctx, refs,
                                       parts_by_idx.get(i) or [],
-                                      suite=suite, base_claim=base_claim)
+                                      suite=suite, base_claim=base_claim,
+                                      leads=leads if is_regression else "")
         sid = f"falsifier-{_name(i)}-s{n}"
         common = dict(system_prompt=_load_prompt("falsifier"),
                       schema_key="falsifier", cwd=str(lane),
@@ -72991,12 +73215,42 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             st, caps, res=res, lane=lane, confirm_tree=confirm_tree,
             sha=sha, item_text=_falsifier_item_text(item),
             acc_paths=acc_paths, label=f"{_name(i)}-s{n}", suite=via))
-        if rec.get("confirmed"):
+        if rec.get("confirmed") and not is_regression:
             saved = _falsifier_save_probe(st, lane, i, res,
                                           name=_name(i),
                                           root=probes_root)
             if saved:
                 rec["probe_saved"] = saved
+        elif rec.get("confirmed"):
+            # Base against head: B* on the final tree alone says the probe
+            # fails there, not that the run broke it. The sample's probe is
+            # checked from a store of its own, and only a confirmed one
+            # replaces the item's: a sample the check does not confirm
+            # never touches what an earlier confirmed sample saved (a
+            # re-check, the ratchet's watch read it).
+            own_store = _falsifier_save_probe(
+                st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root)
+            if own_store:
+                rec["probe_saved"] = own_store
+            try:
+                base = await _regression_base_check(
+                    st, caps, rec, own, sha, label=f"fs-{_name(i)}-s{n}",
+                    lock=base_check)
+                rec["base_check"] = base
+                rec["gates"]["passes_on_base"] = base["passes_on_base"]
+                rec["confirmed"] = base["passes_on_base"] is True
+                rec.pop("probe_saved", None)
+                if rec["confirmed"]:
+                    saved = _falsifier_save_probe(st, lane, i, res,
+                                                  name=_name(i),
+                                                  root=probes_root)
+                    if saved:
+                        rec["probe_saved"] = saved
+            finally:
+                # Whatever ends the check, the sample's own store goes.
+                if own_store:
+                    with contextlib.suppress(OSError):
+                        _rmtree_owned(Path(own_store["dir"]))
         return rec
 
     async def _item(i: int) -> None:
@@ -73352,7 +73606,10 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         obs = await _observability_verdicts(
             st, caps, models, efforts, staging=staging, sha=sha,
             task=st.data.get("task", ""), normalized=normalized,
-            indices=f_idx)
+            # A "no regressions" item's parts are tests' outcomes and its
+            # probe's, both observed by execution.
+            indices=[i for i in f_idx
+                     if not _test_id_diff_item(normalized[i])])
     except Exception as e:
         # Advisory, as the falsifier: every part stays observable.
         log(f"  delivery detection: observability judge raised "
@@ -73378,12 +73635,32 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             rows.append(row)
             continue
         if tid is not None and _test_id_diff_item(it):
-            # Never in unmet_final: confirmed new IDs already make the run
-            # unconverged, and no implementer is sent a test outcome.
+            # Never in unmet_final on the diff: confirmed new IDs already
+            # make the run unconverged, and no implementer is sent a test
+            # outcome.
             row.update(verdict=tid["verdict"], by=["test_id_diff"],
                        new=tid["new"],
                        **({"reason": tid["reason"]} if tid.get("reason")
                           else {}))
+            fi = fitems.get(str(i))
+            if isinstance(fi, dict):
+                row["falsifier"] = fi
+            if isinstance(fi, dict) and fi.get("confirmed"):
+                # A behaviour the start had and this tree lost, no test
+                # pinning it: unmet, and driven as any falsifier-unmet item
+                # (DESIGN §8 *A test outcome is the failing-test-ID diff's
+                # to settle*).
+                s_ = next((x for x in fi.get("samples") or []
+                           if x.get("confirmed")), {})
+                ev = ("a falsifier probe of the item's words "
+                      f"\"{_scope_norm(str(s_.get('item_span_quote') or ''))}\" "
+                      "passes on the run's start and fails under B* on the "
+                      "final tree")
+                row.update(verdict="unmet", by=["test_id_diff", "falsifier"])
+                unmet_final.append({
+                    "item_index": i, "item": it.get("item", ""),
+                    "evidence": ev[:1200], "by": ["falsifier"],
+                    "evidence_by": {"falsifier": ev[:1200]}})
             rows.append(row)
             if tid["verdict"] == "unknown":
                 unknown_tests.append(it.get("item", ""))
@@ -73494,6 +73771,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     _set_test_outcome_gap(st, unknown_tests,
                           (tid or {}).get("reason") or "")
     _set_unobservable_gap(st, unobservable_rows)
+    _set_regression_base_gap(st, rows, normalized)
     _set_delivery_unknown_gap(st, DELIVERY_JUDGE_GAP_SOURCE, unjudged,
                               "the final delivery judge crashed on every "
                               "attempt, so nothing read the shipping commit "
@@ -80255,8 +80533,13 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         if "falsifier" not in set((prior.get(i) or {}).get("by") or []):
             continue
         fi = (rows.get(i) or {}).get("falsifier") or {}
+        # Never a sample a check rejected (`confirmed: False`, e.g. a
+        # regression item's base check): its saved probe is not the item's
+        # evidence. Every sample `_falsify_items` writes carries the flag.
         smp = next((s_ for s_ in fi.get("samples") or []
-                    if isinstance(s_, dict) and s_.get("probe_saved")), {})
+                    if isinstance(s_, dict)
+                    and s_.get("confirmed") is not False
+                    and s_.get("probe_saved")), {})
         saved = smp.get("probe_saved")
         still = True
         v = "unmeasured"
@@ -80457,8 +80740,10 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     on `pre_sha`; only a case failing on the group's commit and passing on
     its start goes to B* (`_confirm_new_failures`, the start as the base
     side). A start where the case did not run and pass (a probe that does
-    not load there, a skip) is not a pass. `flip` only when B* calls the
-    case new. A side that gives no verdict says why, typed, in
+    not load there, a skip) is not a pass; a commit whose report lists the
+    case neither failing nor passing is "unmeasured" there (`case_not_run`).
+    `flip` only when B* calls the case new. A side that gives no verdict
+    says why, typed, in
     `<side>_unmeasured` `{reason, budget_sec?}` (DESIGN §8 *A probe that
     gives no verdict decides nothing*); a side whose run timed out is
     recorded in `blt_timeouts` and, on the same commit under the same
@@ -80564,11 +80849,20 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     continue
                 why: dict = {}
                 # A start where the case did not run and pass is not a pass
-                # (DESIGN §9 *Which failures are new*: absent on side A).
-                got = _side_failing(await runner(side, why)(timeout), [cid],
+                # (DESIGN §9 *Which failures are new*: absent on side A); a
+                # commit whose report lists the case neither failing nor
+                # passing measured nothing there.
+                res = await runner(side, why)(timeout)
+                got = _side_failing(res, [cid],
                                     "fail" if side == "pre" else "pass")
-                out[side] = ("unmeasured" if got is None
-                             else "fail" if cid in got else "pass")
+                out[side] = (
+                    "unmeasured" if got is None
+                    else "fail" if cid in got
+                    else "unmeasured" if (isinstance(res, _SideResult)
+                                          and cid not in res.passed)
+                    else "pass")
+                if got is not None and out[side] == "unmeasured":
+                    unmeasured((side,), "case_not_run")
                 if got is None:
                     reason = str(why.get("reason") or "no_runner_verdict")
                     unmeasured((side,), reason, why.get("budget_sec"))
@@ -80877,11 +81171,12 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
     """Re-read every `delivery_gate.items` row's test outcome from the
     failing-test-ID diff of `tree_sha` (`_test_outcome_verdict`), so no row
     carries a verdict of another tree (DESIGN §8 *Delivery re-drive*): an
-    item typed `test_id_diff` takes the verdict whole; a mixed item's
+    item typed `test_id_diff` takes the verdict whole, unless its falsifier
+    made it unmet (`falsifier` in `by`), which it stays; a mixed item's
     `test_outcome_part` is rewritten (dropped when met) and settled again,
     after a row the part alone made unmet (`by == ["test_id_diff"]`) is
-    restored to met. The "Needs human verification" test-outcome gap is
-    rewritten to match."""
+    restored to met. The "Needs human verification" test-outcome and
+    regression-base gaps are rewritten to match."""
     gate = st.data.get("delivery_gate")
     items = st.data.get("required_items") or []
     if not isinstance(gate, dict) or not items:
@@ -80898,8 +81193,15 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
             continue
         it = normalized[i]
         if _test_id_diff_item(it):
+            # The diff settles only the existing-tests part: a row its
+            # falsifier made unmet stays so until a re-check of the probe
+            # writes it otherwise (DESIGN §8 *A test outcome is the
+            # failing-test-ID diff's to settle*).
+            probed = "falsifier" in (r.get("by") or [])
             r = {k: v for k, v in r.items() if k != "reason"}
-            r.update(verdict=tid["verdict"], by=["test_id_diff"],
+            r.update(verdict="unmet" if probed else tid["verdict"],
+                     by=["test_id_diff", "falsifier"] if probed
+                     else ["test_id_diff"],
                      new=list(tid["new"]),
                      **({"reason": tid["reason"]} if tid.get("reason")
                         else {}))
@@ -80923,6 +81225,7 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
     st.data["delivery_gate"] = {**gate, "items": rows}
     st.save()
     _set_test_outcome_gap(st, unknown, tid.get("reason") or "")
+    _set_regression_base_gap(st, rows, normalized)
 
 
 def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
