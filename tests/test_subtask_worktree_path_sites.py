@@ -7,13 +7,13 @@ it found "no worktree" for every subtask, settled each one `unmeasured`, and
 so never re-drove anything on a real run, while its tests — whose fixture
 was built at the same hand-joined path — stayed green.
 
-The rule, checked on the AST: a `leerie._run_worktrees(...) / X` join may name a
+The rule, checked on the AST: a `_run_worktrees(...) / X` join may name a
 string literal, an f-string, a `_worktree_dirname(...)` call, or the
 parameter `name` of the helper-worktree builders (`ci-base`,
 `acceptance-eval`, ... — literal-derived, never a subtask id), or a git
 repository's own administrative directory beneath its common dir
 (`common / "worktrees" / <admin name>`, `_admin_dir_of`: git's namespace,
-not leerie's). Anything else is a hand-built subtask path and must go
+not leerie's, and no `_run_worktrees` call, so not matched). Anything else is a hand-built subtask path and must go
 through the helper."""
 from __future__ import annotations
 
@@ -22,7 +22,13 @@ import ast
 from tests.conftest import LEERIE_PY
 
 # The helper-worktree builders' parameter: always a literal-derived name.
-_ALLOWED_NAMES = {"name"}
+_ALLOWED_NAMES = {"name", "STORES_HOME_NAME", "SELFCHECK_COPIES_NAME"}
+
+
+def _is_worktrees_call(call: ast.Call) -> bool:
+    f = call.func
+    return (isinstance(f, ast.Attribute) and f.attr == "_run_worktrees") or \
+        (isinstance(f, ast.Name) and f.id == "_run_worktrees")
 
 
 def _offending_joins(source: str) -> list[tuple[int, str]]:
@@ -31,9 +37,7 @@ def _offending_joins(source: str) -> list[tuple[int, str]]:
         if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
             continue
         left = node.left
-        if not (isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div)
-                and isinstance(left.right, ast.Constant)
-                and left.right.value == "worktrees"):
+        if not (isinstance(left, ast.Call) and _is_worktrees_call(left)):
             continue
         right = node.right
         if isinstance(right, (ast.Constant, ast.JoinedStr)):
@@ -42,8 +46,6 @@ def _offending_joins(source: str) -> list[tuple[int, str]]:
                 and right.func.id == "_worktree_dirname"):
             continue
         if isinstance(right, ast.Name) and right.id in _ALLOWED_NAMES:
-            continue
-        if isinstance(left.left, ast.Name) and left.left.id == "common":
             continue
         out.append((node.lineno, ast.unparse(node)))
     return out
