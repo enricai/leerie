@@ -24323,6 +24323,17 @@ a verdict differs between callers:
   three-valued: failing, passing, or absent.
   - For "this failure is new" an absent case is not failing there, so a
     failing test the run added is new.
+  - A base rerun names only the files present on the base side: those in
+    the base commit's tree, with the base form's placed files and without
+    the files it removes. Presence is a lookup in the base commit, never a
+    runner's property. A runner handed a file the base lacks stops with no
+    report, and a base rerun with no report leaves every candidate it would
+    have measured unsettled, a real break beside the added file included
+    (#563). So the added file's candidates are absent there by
+    construction: not rerun on the base, and never made unsettled by it. A
+    base rerun whose files are all absent runs nothing and reports every
+    candidate absent. When git cannot say what the base holds, that rerun
+    has no verdict.
   - For "this case passed before" (the flip) an absent case did not pass:
     a probe that does not load on the start never passed there.
 - *Whether its units are sized* (step 2): the multi-file confirms of the

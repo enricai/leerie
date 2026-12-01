@@ -55007,6 +55007,25 @@ def _confirm_skeleton_paired(candidates: list[str]) -> dict:
             "budget_used_sec": 0.0}
 
 
+async def _paths_present_at(repo: str | Path, sha: str,
+                            paths: Iterable[str]) -> set[str] | None:
+    """The repo-relative `paths` (files or directories) that name an entry
+    of commit `sha`'s tree, or None when git cannot say (DESIGN §9 *Which
+    failures are new*: a base rerun names only what the base holds). `-t`
+    lists the trees on the way, so a directory is found as well as a
+    file."""
+    want = sorted(set(paths))
+    if not want:
+        return set()
+    r = await _run_proc(["git", "--literal-pathspecs", *_git_at(repo),
+                         "ls-tree", "-r", "-t", "-z", "--name-only",
+                         "--full-tree", sha, "--", *want], timeout=120)
+    if r.returncode != 0:
+        return None
+    found = {p for p in r.stdout.split("\0") if p}
+    return {p for p in want if os.path.normpath(p) in found}
+
+
 async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 final_tree: str, cmd: str,
                                 candidates: list[str],
@@ -55119,16 +55138,32 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
             def _runner(tree: str, side: str, units: list[str] | None,
                         gone: tuple[str, ...], cs: list[str]):
                 async def _run(timeout: float) -> _SideResult | None:
+                    files = list(units or files_default or [])
                     if side == "base":
                         kept = _base_rerun_served(st, memo_key, cs, consumed)
                         if kept is not None:
                             return kept
+                        # Only the files the base holds: one the run added
+                        # is absent there by construction, never a runner
+                        # error that unsettles the pass (DESIGN §9 *Which
+                        # failures are new*).
+                        if files:
+                            at = await _paths_present_at(_run_repo(st),
+                                                         base_sha, files)
+                            if at is None:
+                                return None
+                            placed = {rel for _src, rel in replace}
+                            files = [f for f in files
+                                     if (f in at or f in placed)
+                                     and f not in gone]
+                            if not files:
+                                return _SideResult(frozenset(), frozenset())
                     n["i"] += 1
                     got = await _capture_failing_test_ids(
                         tree, cmd, st, caps,
                         label=f"{run_prefix}-{side}{n['i']}",
                         log_path=log_path, timeout=timeout, serial=True,
-                        files=list(units or files_default or []) or None,
+                        files=files or None,
                         replace=replace, remove=gone)
                     if got is None:
                         return None
