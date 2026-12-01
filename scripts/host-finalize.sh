@@ -550,7 +550,7 @@ _host_settled_tip() {
 }
 
 # host_bring_back_run_branch <run-dir> — bring `leerie/runs/<id>` back from
-# the run's own repository (`<run-dir>/repo`, DESIGN §6 *The run's own
+# the run's own repository (`<run-dir>/repo.<alias>`, DESIGN §6 *The run's own
 # repository*) into $USER_REPO: the one ref of the run the user receives.
 # leerie's own git, so hooks off, no FETCH_HEAD and no auto-maintenance in
 # the user's repository. A compare-and-swap: the user's ref is moved only
@@ -566,7 +566,10 @@ _host_settled_tip() {
 # newest commits are then in no ref of the user's), else 0.
 host_bring_back_run_branch() {
   local run_dir="$1"
-  local repo="$run_dir/repo"
+  # The run's repository is the sibling `repo.<alias>` (DESIGN §20 layout);
+  # the alias is LEERIE_REPO_ALIAS, else the one repository's basename.
+  local alias="${LEERIE_REPO_ALIAS:-$(basename "$USER_REPO")}"
+  local repo="$run_dir/repo.$alias"
   local run_json="$run_dir/run.json"
   [ -f "$repo/HEAD" ] || return 0
   local run_id branch raw tip held recorded current
