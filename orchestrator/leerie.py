@@ -53275,7 +53275,7 @@ async def _view_ref(st: "State", tree: str | Path) -> str | None:
         return None
     t = Path(os.path.realpath(tree))
     wts = Path(os.path.realpath(_run_worktrees(Path(run_dir))))
-    if t == wts / "staging":
+    if t == Path(os.path.realpath(_staging_path(Path(run_dir)))):
         return _compute_run_branch(run_id)
     if t.parent != wts:
         return None
