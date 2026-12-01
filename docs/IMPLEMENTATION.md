@@ -11679,7 +11679,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   and with no `unmet` part, the sample is `{uninspected: [i], verdicts:
   []}`. The judge's part schema carries an optional `decisions` array of
   `{at: cite, handles, excluded_by: [cite], failure: none | surfaced |
-  carried_past, asked_by: [cite]}`. `_delivery_decide_verdict` replaces each part answering a
+  carried_past, asked_by: [cite], text_read?: {token, source: cite,
+  witness: cite, misread, misread_kind}}` (`misread_kind` in
+  `TEXT_READ_MISREAD_KINDS = ("false_match", "missed_match")`;
+  `_relative_cites` makes `at`, `excluded_by`, `asked_by` and
+  `text_read`'s `source` and `witness` paths relative like the parts'). `_delivery_decide_verdict` replaces each part answering a
   `decisions: true` entry of `asked` with `_delivery_decide_hunk(part,
   entry, tree, record, cache, texts, entries) -> "met" | "unmet" | None` as its
   `status` (None drops the part), never reading the judge's `status`;
@@ -11703,8 +11707,17 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_delivery_cite_norm` applied (backslashes removed), is at least
   `_DELIVERY_CITE_MIN_QUOTE` long and in `texts` (the task and every
   required item's text) normalised the same way, or a file cite verifying `ok`
-  on lines no `addition` entry of `added` overlaps; an empty or unverified
-  `excluded_by` never breaks. `_delivery_break_key(brk) -> str` is its
+  on lines no `addition` entry of `added` overlaps; `rule: "surface"`
+  (DESIGN §8 *A decision from surface text breaks only on a witness*;
+  #557) when `_delivery_text_read_shown(d, tree, record, cache)` returns
+  the `[source span, witness span]` — `text_read` is a dict whose `source`
+  and `witness` verify `ok`, whose `token`, with `_delivery_cite_norm`
+  applied, is non-empty and in the decision's `at` quote so normalised,
+  whose `misread_kind` is in `TEXT_READ_MISREAD_KINDS` and whose
+  normalised `misread` is non-empty and holds the token exactly when the
+  kind is `false_match`; else None — with `excluded` those two spans
+  (source first); an empty or unverified `excluded_by`, and a `text_read`
+  short of that, never breaks. `_delivery_break_key(brk) -> str` is its
   canonical JSON. `_delivery_decide_hunk(part, entry, tree, record, cache,
   texts, added, checks=None) -> "met" | "unmet" | None`: None when
   `_delivery_breaks` is None; `unmet` when `checks` maps some break's key
@@ -11728,9 +11741,12 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_delivery_break_prompt(brk, entry, tree, cache) -> str`: the rule's text
   (`DELIVERY_BREAK_RULES[rule]`), the hunk's lines read from HEAD
   (`_delivery_head_text`), numbered, at most `DELIVERY_BREAK_HUNK_LINES`
-  (80) centred on the decision, the decision's `at` lines, and for
-  `defensive` each `excluded` span's lines (at most
-  `DELIVERY_BREAK_CITE_LINES`, 40, each) — no quote of the judge's, no
+  (80) centred on the decision, the decision's `at` lines, and each
+  `excluded` span's lines (at most `DELIVERY_BREAK_CITE_LINES`, 40, each)
+  — for `defensive` headed `CITED CODE <n> (cited as ruling the case
+  out)`, for `surface` `TYPED SOURCE (cited as holding the same fact as a
+  typed value)` then `WITNESS (cited as letting in content the token does
+  not track)` — no quote of the judge's, no
   task, item or other field of the verdict. The call runs with `cwd` the
   empty `<run-dir>/delivery-break-check/` (0700, `_mkdir_private`), `allowed_tools="Read"`,
   `max_turns=3`, under the judges' `max_parallel` semaphore, after

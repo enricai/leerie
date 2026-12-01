@@ -105,7 +105,26 @@ judged.
     task's or a required item's words as `{path: "TASK", line_start: 0,
     line_end: 0, quote}`, or text the project held before this run (its
     spec, an existing contract) as an ordinary file cite. Lines this run
-    added do not count. Empty when nothing asks.
+    added do not count. Empty when nothing asks;
+  - `text_read`, only for a decision that reads a fact from surface text
+    — a regex or keyword match, a prefix or suffix test, a split, a
+    name's shape, a sentinel value — when this tree holds the same fact
+    as a typed value **and** the text can carry content the token does
+    not track. Give the `token` it keys on, copied from `at`'s quote; the
+    `source`, a cite of the line holding that fact as a typed value (a
+    field, a flag, a return value, a kind); the `witness`, a cite of the
+    line where content the token does not track enters that text — what
+    a user, a file, a command, a library or another part of the program
+    writes (it may be the line that reads the text in); `misread`, one
+    value of that content the decision gets wrong; and `misread_kind`:
+    `"false_match"` when that value holds the token though the fact does
+    not hold, `"missed_match"` when the fact holds and the value lacks the
+    token. Leave `text_read` out when the text is closed — every value it
+    can hold is written by code of a fixed form that decides whether the
+    token appears (an id prefix only the program writes, a tag it built
+    from fixed parts, the line prefix of its own formatter) — and when
+    the typed source exists only outside this tree (a library's flag this
+    tree never names): no cite can show it.
   A hunk that adds no decision (data, wiring, a test's own fixture or
   assertion, documentation) gets `decisions: []` and a cite of an added
   line. Cites follow the shape below and are checked against the tree;

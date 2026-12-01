@@ -3327,6 +3327,11 @@ OBSERVABILITY_NEEDS = ("rendering_engine", "physical_device",
 # What code can settle an `execution`-typed required item or part by
 # (DESIGN §8 *A test outcome is the failing-test-ID diff's to settle*).
 TEST_OUTCOME_CHECKS = ["test_id_diff"]
+# How the content a surface-text decision's witness lets in defeats it
+# (DESIGN §8 *A decision from surface text breaks only on a witness*): a
+# value holding the token though the fact does not hold, or one where the
+# fact holds and the token is missing.
+TEXT_READ_MISREAD_KINDS = ("false_match", "missed_match")
 
 # One forbidden-command entry list, typed by the classifier and by the
 # forbidden-command extractor alike (DESIGN §9 *A command the task forbids*).
@@ -5154,6 +5159,27 @@ SCHEMAS: dict[str, dict] = {
                     # project held before the run. Empty if nothing does.
                     "asked_by": {"type": "array",
                                  "items": {"$ref": "#/$defs/cite"}},
+                    # Only for a decision that reads a fact from surface
+                    # text (DESIGN §8 *A decision from surface text breaks
+                    # only on a witness*): the token it keys on, the typed
+                    # source of the same fact, the line where content the
+                    # token does not track enters that text, and one such
+                    # value the decision gets wrong.
+                    "text_read": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["token", "source", "witness",
+                                     "misread", "misread_kind"],
+                        "properties": {
+                            "token": {"type": "string"},
+                            "source": {"$ref": "#/$defs/cite"},
+                            "witness": {"$ref": "#/$defs/cite"},
+                            "misread": {"type": "string"},
+                            "misread_kind": {
+                                "type": "string",
+                                "enum": list(TEXT_READ_MISREAD_KINDS)},
+                        },
+                    },
                 },
             },
         },
@@ -59197,9 +59223,11 @@ def _delivery_unmet_locations(parts: list | None) -> list[dict]:
 
 
 def _relative_cites(v: dict, cwd: str | Path) -> dict:
-    """A verdict with each part's citation paths made relative to `cwd`,
-    the checkout its judge ran in (`_delivery_cite_rel`): the citations
-    are then checked against staging's HEAD — the same commit."""
+    """A verdict with each part's citation paths — its `cites`, and its
+    decisions' `at`, `excluded_by`, `asked_by` and `text_read` `source` and
+    `witness` — made relative to `cwd`, the checkout its judge ran in
+    (`_delivery_cite_rel`): the citations are then checked against
+    staging's HEAD — the same commit."""
     parts = v.get("parts")
     if not isinstance(parts, list):
         return v
@@ -59207,13 +59235,37 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
         if not isinstance(c, dict):
             return c
         path = str(c.get("path") or "")
-        if path.upper() == "RECORD" or path.upper().startswith("ABSENT"):
+        if path.upper() in ("RECORD", "TASK") or path.upper().startswith(
+                "ABSENT"):
             return c
         return {**c, "path": _delivery_cite_rel(path, cwd)}
-    return {**v, "parts": [
-        {**p, "cites": [rel(c) for c in p["cites"]]}
-        if isinstance(p, dict) and isinstance(p.get("cites"), list) else p
-        for p in parts]}
+
+    def rels(cs: object) -> object:
+        return [rel(c) for c in cs] if isinstance(cs, list) else cs
+
+    def decision(d: object) -> object:
+        if not isinstance(d, dict):
+            return d
+        out = {**d, "excluded_by": rels(d.get("excluded_by")),
+               "asked_by": rels(d.get("asked_by"))}
+        if "at" in d:
+            out["at"] = rel(d["at"])
+        tr = d.get("text_read")
+        if isinstance(tr, dict):
+            out["text_read"] = {**tr, **{k: rel(tr[k]) for k in
+                                         ("source", "witness") if k in tr}}
+        return {k: out[k] for k in out if k in d}
+
+    def part(p: object) -> object:
+        if not isinstance(p, dict):
+            return p
+        out = dict(p)
+        if isinstance(p.get("cites"), list):
+            out["cites"] = rels(p["cites"])
+        if isinstance(p.get("decisions"), list):
+            out["decisions"] = [decision(d) for d in p["decisions"]]
+        return out
+    return {**v, "parts": [part(p) for p in parts]}
 
 
 # An `ABSENT` claim no search checked: the bound cut its run
@@ -59525,6 +59577,15 @@ DELIVERY_BREAK_RULES = {
         "on without surfacing it - they neither raise it, report it as a "
         "failure, nor return it as one - so what runs after them cannot "
         "tell the failure from an ordinary result."),
+    "surface": (
+        "A fact decided from surface text: the decision's lines decide by "
+        "matching text (a regex or keyword, a prefix or suffix, a split, a "
+        "name's shape, a sentinel value) although the typed source shown "
+        "holds the same fact as a value, and the witness shown lets content "
+        "into that text whose wording the match does not control, so some "
+        "value of it is misread - matched though the fact does not hold, "
+        "or missed though it does. Matching text whose every value is "
+        "written by code of a fixed form is not this."),
 }
 # The most lines of a hunk, and of one cited span, a break check is shown.
 DELIVERY_BREAK_HUNK_LINES = 80
@@ -59607,7 +59668,45 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
                 asks(c) for c in d.get("asked_by") or []):
             out.append({"rule": "swallowed", "path": path, "at": [a0, a1],
                         "excluded": []})
+        shown = _delivery_text_read_shown(d, tree, record, cache)
+        if shown is not None:
+            out.append({"rule": "surface", "path": path, "at": [a0, a1],
+                        "excluded": shown})
     return out
+
+
+def _delivery_text_read_shown(d: dict, tree: str | Path, record: str,
+                              cache: dict | None = None
+                              ) -> list[list] | None:
+    """The `[source span, witness span]` a decision's `text_read` breaks it
+    on (DESIGN §8 *A decision from surface text breaks only on a
+    witness*), or None: its `source` and `witness` verify `ok`; its
+    `token`, normalised as every cite is (`_delivery_cite_norm`), is
+    non-empty and in the decision's `at` quote; and its `misread` holds
+    the token exactly when `misread_kind` is `false_match`. Typed fields
+    and substring checks only."""
+    tr = d.get("text_read")
+    if not isinstance(tr, dict):
+        return None
+    spans = []
+    for k in ("source", "witness"):
+        c = tr.get(k)
+        s = _delivery_cite_span(c, tree)
+        if (s is None or not isinstance(c, dict)
+                or _verify_delivery_cite(c, tree, record, cache) != "ok"):
+            return None
+        spans.append(list(s))
+
+    def norm(x: object) -> str:
+        return _delivery_cite_norm(x if isinstance(x, str) else "")
+    token, misread = norm(tr.get("token")), norm(tr.get("misread"))
+    kind = tr.get("misread_kind")
+    at = d.get("at") if isinstance(d.get("at"), dict) else {}
+    if (not token or token not in norm(at.get("quote")) or not misread
+            or kind not in TEXT_READ_MISREAD_KINDS
+            or (token in misread) != (kind == "false_match")):
+        return None
+    return spans
 
 
 def _delivery_break_key(brk: dict) -> str:
@@ -59727,9 +59826,14 @@ def _delivery_break_prompt(brk: dict, entry: dict, tree: str | Path,
            + block(rel, lo, hi, DELIVERY_BREAK_HUNK_LINES, (a0, a1)),
            "DECISION (the lines that make it)\n"
            + block(rel, a0, a1, DELIVERY_BREAK_CITE_LINES)]
-    for n, (p, s0, s1) in enumerate(brk.get("excluded") or [], 1):
-        out.append(f"CITED CODE {n} (cited as ruling the case out)\n"
-                   + block(p, s0, s1, DELIVERY_BREAK_CITE_LINES))
+    spans = brk.get("excluded") or []
+    heads = (["TYPED SOURCE (cited as holding the same fact as a typed "
+              "value)", "WITNESS (cited as letting in content the token "
+              "does not track)"] if brk["rule"] == "surface" else
+             [f"CITED CODE {n} (cited as ruling the case out)"
+              for n in range(1, len(spans) + 1)])
+    for head, (p, s0, s1) in zip(heads, spans):
+        out.append(head + "\n" + block(p, s0, s1, DELIVERY_BREAK_CITE_LINES))
     out.append("Does the code shown violate the RULE? Answer `violates` "
                "and a one-sentence `reason`.")
     return "\n\n".join(out)
