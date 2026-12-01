@@ -39,7 +39,7 @@ def _state(leerie, tmp_path):
     leerie_root = tmp_path / ".leerie"
     run_id = "test-uninspected"
     run_dir = leerie_root / "runs" / run_id
-    staging = _delivery_tree(run_dir / "worktrees" / "staging")
+    staging = _delivery_tree(leerie._staging_path(run_dir))
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "fix every defect in the report", "worker_count": 0,
                "working_branch": "main",
@@ -279,7 +279,7 @@ def test_a_redrive_recheck_writes_an_unread_item_unknown(
     """A re-drive's re-check that no sample can read writes the row
     `unknown` — not `met` because nothing confirmed it unmet."""
     st, run_dir = _state(leerie, tmp_path)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     monkeypatch.setattr(leerie, "_delivery_typed_evidence",
                         lambda *a, **k: ([], {}))
     calls = _judge(leerie, monkeypatch, lambda idx, sid: [

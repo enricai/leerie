@@ -155,12 +155,12 @@ def test_every_store_variable_is_split(leerie, tmp_path):
                             "BUNDLE_PATH": "/opt/bundle"}
     leerie._leerie_stores(lenv, run_dir)
     wenv = leerie._worker_cache_env(lenv, run_dir)
-    leerie_side = run_dir / "worktrees" / ".stores" / "stores"
+    leerie_side = leerie._run_worktrees(run_dir) / ".stores" / "stores"
     for var in leerie._STORE_VARS:
         assert Path(lenv[var]).is_relative_to(leerie_side), var
-        assert Path(wenv[var]).is_relative_to(run_dir / "worktrees" / ".stores" / "cache"), var
+        assert Path(wenv[var]).is_relative_to(leerie._run_worktrees(run_dir) / ".stores" / "cache"), var
     # One set per run, every worker's: the grant is that one directory.
-    cache = run_dir / "worktrees" / ".stores" / "cache"
+    cache = leerie._run_worktrees(run_dir) / ".stores" / "cache"
     assert Path(wenv["XDG_CACHE_HOME"]).is_relative_to(cache)
     for var in leerie._STORE_VARS:
         assert Path(wenv[var]).is_relative_to(cache), var

@@ -74,8 +74,8 @@ def env(leerie, tmp_path):
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "subtasks").mkdir(parents=True)
     (run_dir / "logs").mkdir()
-    (run_dir / "worktrees").mkdir()
-    staging = run_dir / "worktrees" / "staging"
+    (leerie._run_worktrees(run_dir)).mkdir()
+    staging = leerie._staging_path(run_dir)
     _run(["git", "worktree", "add", "-q", str(staging), run_branch],
          cwd=repo)
 

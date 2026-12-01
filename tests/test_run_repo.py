@@ -220,7 +220,7 @@ def _setup_run(leerie, st) -> Path:
     proc = asyncio.run(leerie._run_script("setup-run.sh", st.run_id, "main",
                                           st=st))
     assert proc.returncode == 0, proc.stderr
-    return st.run_dir / "worktrees" / "staging"
+    return leerie._staging_path(st.run_dir)
 
 
 def _subtask(leerie, st, sid: str) -> Path:
@@ -329,7 +329,7 @@ def test_every_tree_of_a_run_hangs_off_the_run_repository(leerie, env):
     # Staging, a committing tree, is a worktree of its own repository,
     # which borrows the run repository's objects (DESIGN §6 *A repository
     # per committing tree (I6)*).
-    staging_repo = st.run_dir / "tree-repos" / "staging"
+    staging_repo = leerie._run_tree_repos(st.run_dir) / "staging"
     assert (Path(_git(staging, "rev-parse", "--path-format=absolute",
                       "--git-common-dir")).resolve() == staging_repo.resolve())
     assert (staging_repo / "objects" / "info" / "alternates").read_text(
@@ -553,7 +553,7 @@ def test_a_workers_git_init_never_costs_the_run_its_repository(leerie, env):
     work = _git(staging, "rev-parse", "HEAD")
     subprocess.run(["git", "init", "-q"], cwd=staging, check=True)
     run_repo = st.run_dir / "repo"
-    assert _git(st.run_dir / "tree-repos" / "staging", "config",
+    assert _git(leerie._run_tree_repos(st.run_dir) / "staging", "config",
                 "core.bare") == "false"
     assert _git(run_repo, "config", "core.bare") == "true"
     assert leerie._ensure_run_repo(st) == run_repo

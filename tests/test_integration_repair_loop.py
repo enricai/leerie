@@ -41,7 +41,7 @@ def _setup(leerie, tmp_path: Path):
                "subtask_status": {SID: "complete"}}
     st.save()
     leerie_dir = st.run_dir
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     _git(staging, "init", "-q", "-b", STAGING_BRANCH)
     _git(staging, "config", "user.email", "t@x")

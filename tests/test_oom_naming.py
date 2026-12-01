@@ -78,7 +78,7 @@ def env(leerie, tmp_path):
     (run_dir / "subtasks").mkdir(parents=True)
     (run_dir / "criteria").mkdir()
     (run_dir / "logs").mkdir()
-    (run_dir / "worktrees").mkdir()
+    (leerie._run_worktrees(run_dir)).mkdir()
     worktree = leerie._subtask_worktree_path(run_dir, sid)
     _run(["git", "worktree", "add", "-q", "-b", subtask_branch,
           str(worktree), run_branch], cwd=repo)

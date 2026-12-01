@@ -211,11 +211,11 @@ def test_mise_trusts_the_runs_trees_and_reads_its_tools_file(leerie,
     and exits 1."""
     image = os.environ["LEERIE_TEST_CONTAINER_IMAGE"]
     run = tmp_path / "run"
-    tree = run / "worktrees" / "t"
+    tree = leerie._run_worktrees(run) / "t"
     tree.mkdir(parents=True)
     (tree / "mise.toml").write_text('[tools]\nzig = "0.13.0"\n')
     (run / leerie.MISE_TOOLS_NAME).write_text('[tools]\ngo = "1.23.4"\n')
-    for p in (tmp_path, run, run / "worktrees", tree, tree / "mise.toml",
+    for p in (tmp_path, run, leerie._run_worktrees(run), tree, tree / "mise.toml",
               run / leerie.MISE_TOOLS_NAME):
         p.chmod(p.stat().st_mode | 0o055)
     env: dict[str, str] = {}

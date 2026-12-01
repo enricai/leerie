@@ -72,7 +72,7 @@ def _remove(repo: Path, wt: Path) -> None:
 
 
 def test_a_tree_made_again_gets_a_fresh_measurement_dir(leerie, layout):
-    view = layout.run_dir / "worktrees" / "lifetime0001-view-x"
+    view = leerie._run_worktrees(layout.run_dir) / "lifetime0001-view-x"
     _add(layout.repo, view)
     first = leerie._measure_dir(layout.st, view)
     first_tmp = leerie._private_tmp(first)
@@ -95,8 +95,8 @@ def test_a_tree_made_again_gets_a_fresh_measurement_dir(leerie, layout):
 
 def test_a_removed_trees_dir_is_swept_by_the_next_measurement(leerie,
                                                               layout):
-    a = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-a")
-    b = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-b")
+    a = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-a")
+    b = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-b")
     da = leerie._measure_dir(layout.st, a)
     _remove(layout.repo, a)
     assert da.exists()
@@ -105,8 +105,8 @@ def test_a_removed_trees_dir_is_swept_by_the_next_measurement(leerie,
 
 
 def test_two_trees_never_share_a_measurement_dir(leerie, layout):
-    a = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-a")
-    b = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-b")
+    a = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-a")
+    b = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-b")
     assert leerie._measure_dir(layout.st, a) != \
         leerie._measure_dir(layout.st, b)
 
@@ -116,7 +116,7 @@ def test_the_kinds_differ_only_where_designed(leerie, layout, tmp_path,
     home, mise = tmp_path / "home", tmp_path / "mise-data"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("MISE_DATA_DIR", str(mise))
-    tree = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-p")
+    tree = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-p")
     bin_ = str((home / ".local" / "bin").resolve())
     data = str(mise.resolve())
     # The toolchain kinds make their directories first; the plain grant is
@@ -156,7 +156,7 @@ def test_the_toolchain_trusts_nothing_the_hook_left(leerie, layout):
     """The hook and `mise install` share a checkout, so a measurement dir:
     whatever the hook left in mise's state (its trust records) is gone
     before `mise install` runs."""
-    tree = _add(layout.repo, layout.run_dir / "worktrees" / "lifetime0001-p")
+    tree = _add(layout.repo, leerie._run_worktrees(layout.run_dir) / "lifetime0001-p")
     h = leerie._measurement_grants(layout.st, tree, leerie.SETUP_HOOK_KIND)
     state = Path(dict(h.env)["MISE_STATE_DIR"])
     (state / "trusted-configs").mkdir(parents=True)
@@ -257,7 +257,7 @@ def test_the_hooks_environment_moves_nothing_and_runs_no_git_hooks(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise-data"))
     monkeypatch.setenv("PATH", f"{os.environ['PATH']}:{local_bin}")
-    tree = _add(run_dir / "repo", run_dir / "worktrees" / f"{run_dir.name}-p")
+    tree = _add(run_dir / "repo", leerie._run_worktrees(run_dir) / f"{run_dir.name}-p")
     hook = tree / ".leerie-setup.sh"
     hook.write_text(
         "#!/usr/bin/env bash\n"

@@ -1107,7 +1107,7 @@ def _no_real_planning_worktree(request, monkeypatch):
 
     async def _stub(st):
         run_dir = Path(getattr(st, "run_dir", "."))
-        path = str(run_dir / "worktrees"
+        path = str(leerie._run_worktrees(run_dir)
                    / leerie._worktree_dirname(run_dir.name, "planning"))
         try:
             st.data["planning_worktree"] = path

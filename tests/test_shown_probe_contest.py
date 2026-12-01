@@ -245,7 +245,7 @@ class World:
         leerie._ensure_run_repo(st)
         run_repo = st.run_dir / "repo"
         _git(run_repo, "fetch", "-q", str(repo), f"+{head}:refs/leerie/t")
-        self.staging = st.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(st.run_dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         _git(run_repo, "worktree", "add", "-q", "-B",
              leerie._compute_run_branch(st.run_id), str(self.staging), head)

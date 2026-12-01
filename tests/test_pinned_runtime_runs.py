@@ -148,7 +148,7 @@ st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
 wts = {}
 for name, sha in shas.items():
-    wt = run_dir / "worktrees" / f"{RUN}-{name}"
+    wt = leerie._run_worktrees(run_dir) / f"{RUN}-{name}"
     g("branch", f"b-{name}", sha, cwd=repo)
     g("worktree", "add", "-q", str(wt), f"b-{name}", cwd=repo)
     wts[name] = wt

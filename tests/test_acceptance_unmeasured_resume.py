@@ -418,7 +418,7 @@ def test_a_resume_past_planning_measures_it_and_the_gate_covers_it(
     # The real gate, reached with its verdict of staging's HEAD on disk,
     # measures set 2 alone there and adds its result: no repair round, so
     # no worker.
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     subprocess.run(["git", "--git-dir", str(leerie._run_repo(again)),
                     "worktree", "add", "-q", "--detach", str(staging),
                     ship], check=True, capture_output=True)

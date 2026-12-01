@@ -703,7 +703,7 @@ class World:
         self.st = st
         self.dir = st.run_dir
         (self.dir / "logs").mkdir(parents=True, exist_ok=True)
-        self.staging = self.dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(self.dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         # On the run branch, as setup-run.sh leaves it: the clean-tree gate
         # holds every worker there, and the run branch's tree is the tree

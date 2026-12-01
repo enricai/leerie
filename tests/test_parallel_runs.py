@@ -99,6 +99,6 @@ def test_same_subtask_id_in_different_runs(leerie, tmp_path):
     `feat-001` worktree of run B."""
     sa = leerie.State(tmp_path, "feat-a-aaaaaa")
     sb = leerie.State(tmp_path, "fix-b-bbbbbb")
-    wt_a = sa.run_dir / "worktrees" / "feat-001"
-    wt_b = sb.run_dir / "worktrees" / "feat-001"
+    wt_a = leerie._run_worktrees(sa.run_dir) / "feat-001"
+    wt_b = leerie._run_worktrees(sb.run_dir) / "feat-001"
     assert wt_a != wt_b

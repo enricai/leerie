@@ -598,7 +598,7 @@ def _run_repository(repo: Path, run_dir: Path) -> Path:
 def test_python_port_prunes_a_stale_leerie_worktree(leerie, tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
     run_repo = _run_repository(_repo(tmp_path), run_dir)
-    wt = run_dir / "worktrees" / "feat-001"
+    wt = leerie._run_worktrees(run_dir) / "feat-001"
     _make_stale(run_repo, wt, "leerie/subtasks/r1/feat-001")
     assert str(wt.resolve()) in _registered(run_repo)
 
@@ -626,7 +626,7 @@ def test_python_port_leaves_a_registration_outside_the_root_alone(leerie, tmp_pa
 def test_python_port_leaves_a_live_worktree_registered(leerie, tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
     run_repo = _run_repository(_repo(tmp_path), run_dir)
-    wt = run_dir / "worktrees" / "feat-002"
+    wt = leerie._run_worktrees(run_dir) / "feat-002"
     wt.parent.mkdir(parents=True)
     _git(run_repo, "worktree", "add", "-q", "-b",
          "leerie/subtasks/r1/feat-002", str(wt))

@@ -71,7 +71,7 @@ def _make_state(leerie, run_dir: Path):
         # Judgment workers run in a disposable worktree (DESIGN §12
         # *Judgment-worker isolation*); `_judgment_cwd` raises rather
         # than silently falling back to the real checkout.
-        "planning_worktree": str(run_dir / "worktrees" / "planning"),
+        "planning_worktree": str(leerie._run_worktrees(run_dir) / "planning"),
         "telemetry": {"calls": 0, "cost_usd": 0.0,
                       "input_tokens": 0, "output_tokens": 0},
         "verbosity": "quiet",

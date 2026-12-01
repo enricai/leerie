@@ -332,7 +332,7 @@ def test_unshared_host_user_can_use_its_own_dir(leerie, tmp_path,
 def _baseline_harness(leerie, tmp_path, monkeypatch, data):
     import types
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
     run_dir = tmp_path / "run"
     (run_dir / "logs").mkdir(parents=True)
     st = types.SimpleNamespace(run_dir=run_dir, run_id="r1",

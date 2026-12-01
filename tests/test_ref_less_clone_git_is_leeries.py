@@ -53,7 +53,7 @@ def clone(leerie, tmp_path, monkeypatch):
     run_dir.mkdir(parents=True)
     repo = leerie._ensure_run_repo(_St(user, run_dir))
     head = _git(repo, "rev-parse", "main")
-    wt = run_dir / "worktrees" / f"{RUN_ID[:12]}-acceptance-w1"
+    wt = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-acceptance-w1"
     assert leerie._ref_less_clone(repo, wt, head) == ""
     # The worker's result, which leerie must still see.
     (wt / "a.txt").write_text("edited by the worker\n")

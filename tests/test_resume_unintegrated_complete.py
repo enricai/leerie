@@ -222,7 +222,7 @@ def test_not_integrated_is_exit_one_only(leerie, tmp_path, monkeypatch):
     subprocess.run(["bash", str(REPO_ROOT / "scripts" / "setup-run.sh"),
                     RUN_ID, "main"], cwd=repo, check=True,
                    capture_output=True)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     _git(repo, "branch", f"leerie/subtasks/{RUN_ID}/merged",
          f"leerie/runs/{RUN_ID}")
     wt = tmp_path / "side"

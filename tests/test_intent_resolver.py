@@ -497,7 +497,7 @@ def test_a_fresh_runs_plan_conflict_is_settled_on_the_planning_commit(
     out")."""
     leerie, st = fresh["leerie"], fresh["st"]
     assert not st.data.get("base_sha")
-    assert not (st.run_dir / "worktrees" / "staging").exists()
+    assert not (leerie._staging_path(st.run_dir)).exists()
     assert fresh["tip"] != fresh["head"]
     calls = _stub(leerie, monkeypatch, verdict=_verdict(
         code_quote="// 303 is followed as a GET", code_path="client.ts"))

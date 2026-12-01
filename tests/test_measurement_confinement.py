@@ -48,7 +48,7 @@ def test_a_measured_command_is_refused_the_runs_state(leerie, run):
     g = _measure(leerie, run, view)
     stores = run["state_root"] / "runs" / "another-run" / "worktrees" / ".stores" / "stores"
     stores.mkdir(parents=True, exist_ok=True)
-    cache = rd / "worktrees" / ".stores" / "cache"
+    cache = leerie._run_worktrees(rd) / ".stores" / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     got = _probe(leerie, g, f"""
 read held-out set|cat {rd}/acceptance/set-1/test_held.py

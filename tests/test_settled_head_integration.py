@@ -57,7 +57,7 @@ def _world(leerie, tmp_path, monkeypatch):
          RUN_ID], cwd=run_repo, capture_output=True, text=True, check=True)
     wt = Path(out.stdout.strip().splitlines()[-1])
     assert wt == leerie._subtask_worktree_path(st.run_dir, "t1").resolve()
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     return run_repo, st, staging, wt
 
 

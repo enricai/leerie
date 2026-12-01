@@ -64,7 +64,7 @@ def _midmerge(leerie, tmp_path, monkeypatch):
     subprocess.run(["bash", str(REPO_ROOT / "scripts" / "setup-run.sh"),
                     RUN_ID, "main"], cwd=repo, check=True,
                    capture_output=True)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     # b conflicts with the run branch (a commit integrated earlier).
     _branch(repo, "b", "f.txt", "b\n")
     _branch(repo, "a", "a.txt", "a\n")

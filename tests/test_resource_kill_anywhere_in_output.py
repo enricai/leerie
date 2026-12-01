@@ -49,7 +49,7 @@ def _baseline(leerie, tmp_path, monkeypatch, cmd):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
     monkeypatch.setattr(leerie, "resolve_blt",
                         lambda repo_root: {"build": "", "lint": "",
                                            "test": cmd})

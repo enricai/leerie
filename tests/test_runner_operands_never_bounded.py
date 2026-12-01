@@ -91,7 +91,7 @@ def _world(leerie, tmp_path, monkeypatch, n: int, length: int, *,
     root = repo / ".leerie"
     run_dir = root / "runs" / RUN_ID
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{RUN_ID}")
     st = leerie.State(root, RUN_ID)
     st.data = {"task": "x", "working_branch": "main",

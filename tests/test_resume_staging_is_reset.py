@@ -95,7 +95,7 @@ def test_a_merge_a_sigkill_left_in_progress_is_ended(leerie, tmp_path,
                 "--untracked-files=all") == ""
 
 
-def test_a_fresh_run_and_a_clean_resume_are_untouched(tmp_path,
+def test_a_fresh_run_and_a_clean_resume_are_untouched(leerie, tmp_path,
                                                       monkeypatch):
     repo, staging = _repo(leerie, tmp_path, monkeypatch)
     _git(staging, "commit", "-q", "--allow-empty", "-m", "wave")
@@ -114,7 +114,7 @@ def _subtask_worktree(repo: Path, sid: str, run_id: str = RUN_ID) -> Path:
 
 
 def test_subtask_worktrees_a_sigkill_left_dirty_are_reset_on_resume(
-        tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch):
     """The same invariant for every subtask worktree the resume reuses:
     `new-worktree.sh` reattaches to a registered worktree as it is, so the
     killed implementer's half-made edits met the resumed subtask's first
@@ -149,7 +149,7 @@ def test_subtask_worktrees_a_sigkill_left_dirty_are_reset_on_resume(
 
 
 def test_a_read_only_directory_a_killed_test_left_does_not_stop_the_resume(
-        tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch):
     """`git clean` and `git reset --hard` fail with "Permission denied" in a
     read-only directory on every runtime, and setup-run.sh runs under
     `set -e`: every resume stopped. The directories are the orchestrator's
@@ -176,7 +176,7 @@ def test_a_read_only_directory_a_killed_test_left_does_not_stop_the_resume(
 
 
 def test_a_staging_a_worker_detached_is_back_on_the_run_branch(
-        tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch):
     """Review round 15 H2: `reset --hard HEAD` kept a detached HEAD, so the
     resume started on the worker's detached commit, not the run branch."""
     repo, staging = _repo(leerie, tmp_path, monkeypatch)
@@ -194,7 +194,7 @@ def test_a_staging_a_worker_detached_is_back_on_the_run_branch(
 
 
 def test_a_detached_subtask_worktree_is_found_by_path_and_restored(
-        tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch):
     """Review round 15 H2: the reset loop picked subtask worktrees by the
     `branch` line of `git worktree list --porcelain`, which a detached one
     lacks, so its dirt survived the resume."""

@@ -7,7 +7,7 @@ it found "no worktree" for every subtask, settled each one `unmeasured`, and
 so never re-drove anything on a real run, while its tests — whose fixture
 was built at the same hand-joined path — stayed green.
 
-The rule, checked on the AST: a `... / "worktrees" / X` join may name a
+The rule, checked on the AST: a `leerie._run_worktrees(...) / X` join may name a
 string literal, an f-string, a `_worktree_dirname(...)` call, or the
 parameter `name` of the helper-worktree builders (`ci-base`,
 `acceptance-eval`, ... — literal-derived, never a subtask id), or a git
@@ -59,14 +59,14 @@ def test_no_hand_built_subtask_worktree_path():
 def test_the_rule_flags_the_shape_it_exists_for():
     # The coverage re-drive's original line, and the variable spellings a
     # subtask id goes by in this file.
-    for line in ('t = Path(leerie_dir) / "worktrees" / sid',
-                 't = leerie_dir / "worktrees" / s',
-                 't = str(Path(d) / "worktrees" / subtask_id)'):
+    for line in ('t = leerie._run_worktrees(Path(leerie_dir)) / sid',
+                 't = leerie._run_worktrees(leerie_dir) / s',
+                 't = str(leerie._run_worktrees(Path(d)) / subtask_id)'):
         assert _offending_joins(line), line
-    for line in ('t = st.run_dir / "worktrees" / name',
-                 't = d / "worktrees" / "staging"',
-                 't = d / "worktrees" / f"integ-{sid}-{name}"',
-                 't = d / "worktrees" / _worktree_dirname(d.name, sid)'):
+    for line in ('t = leerie._run_worktrees(st.run_dir) / name',
+                 't = leerie._staging_path(d)',
+                 't = leerie._run_worktrees(d) / f"integ-{sid}-{name}"',
+                 't = leerie._run_worktrees(d) / _worktree_dirname(d.name, sid)'):
         assert not _offending_joins(line), line
 
 
@@ -80,4 +80,4 @@ def test_a_git_admin_directory_is_not_a_subtask_path():
     """`_admin_dir_of`'s join names git's own `worktrees/<admin>` beneath a
     repository's common dir, which leerie never names a subtask by."""
     assert _offending_joins('d = common / "worktrees" / n') == []
-    assert _offending_joins('d = leerie_dir / "worktrees" / n')
+    assert _offending_joins('d = leerie._run_worktrees(leerie_dir) / n')

@@ -67,12 +67,12 @@ def run(leerie, tmp_path, monkeypatch):
     run_dir = tmp_path / "state" / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
     repo = leerie._ensure_run_repo(_St(user, run_dir))
-    view = run_dir / "worktrees" / f"{RUN_ID[:12]}-view-x"
+    view = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-view-x"
     _git(repo, "worktree", "add", "-q", "--detach", str(view), "main")
     _git(repo, "branch", "b-sub", "main")
-    sub = run_dir / "worktrees" / f"{RUN_ID[:12]}-sub"
+    sub = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-sub"
     subprocess.run(["bash", "-c", '. "$1"; leerie_tree "$2" "$3" "$4"', "_",
-                    str(LIB), str(run_dir / "tree-repos" / sub.name),
+                    str(LIB), str(leerie._run_tree_repos(run_dir) / sub.name),
                     "b-sub", str(sub)],
                    env={**os.environ, "LEERIE_GIT_DIR": str(repo)},
                    check=True, capture_output=True, text=True)
@@ -207,11 +207,11 @@ def test_the_rounds_measurement_proof_runs_nothing_of_the_view(leerie, run):
     (rd / "acceptance" / "heldback").mkdir(parents=True)
     secret = rd / "acceptance" / "heldback" / "secret.txt"
     secret.write_text("HELD\n")
-    (rd / "worktrees" / ".stores" / "cache").mkdir(parents=True)
+    (leerie._run_worktrees(rd) / ".stores" / "cache").mkdir(parents=True)
     (rd / "state.json").write_text('{"gate": "pending"}')
     run_ref = f"refs/heads/leerie/runs/{RUN_ID}"
     _git(repo, "update-ref", run_ref, "main")
-    leak = rd / "worktrees" / ".stores" / "cache" / "leaked.txt"
+    leak = leerie._run_worktrees(rd) / ".stores" / "cache" / "leaked.txt"
     st = _St(run["repo"].parent.parent.parent.parent / "user", rd)
     grants = leerie._measurement_grants(st, view)
     script = f'''

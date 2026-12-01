@@ -115,8 +115,8 @@ def test_cleanup_removes_worktrees_dir(leerie, tmp_path, monkeypatch):
     and confirming the calls."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    (run_dir / "worktrees" / "staging").mkdir(parents=True)
-    (run_dir / "worktrees" / "feat-001").mkdir(parents=True)
+    (leerie._staging_path(run_dir)).mkdir(parents=True)
+    (leerie._run_worktrees(run_dir) / "feat-001").mkdir(parents=True)
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
     _fake_run_repo(run_dir)
@@ -158,7 +158,7 @@ def test_cleanup_full_purge_deletes_run_dir(leerie, tmp_path, monkeypatch):
     """With full_purge=True, the run_dir is removed via shutil.rmtree."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     (run_dir / "state.json").write_text("{}")
     st = _FakeState(run_id, run_dir)
 
@@ -187,7 +187,7 @@ def test_cleanup_rm_rf_fallback_when_git_leaves_dir(leerie, tmp_path,
     `fatal: '...' already exists`."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    wt_a = run_dir / "worktrees" / "feat-001"
+    wt_a = leerie._run_worktrees(run_dir) / "feat-001"
     wt_a.mkdir(parents=True)
     # Put something in the worktree (simulates leftover node_modules).
     (wt_a / "leftover.txt").write_text("stale")
@@ -217,7 +217,7 @@ def test_cleanup_rm_rf_fallback_after_timeout(leerie, tmp_path, monkeypatch):
     dir doesn't block resume."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    wt_a = run_dir / "worktrees" / "feat-001"
+    wt_a = leerie._run_worktrees(run_dir) / "feat-001"
     wt_a.mkdir(parents=True)
     (wt_a / "leftover.txt").write_text("stale")
     st = _FakeState(run_id, run_dir)
@@ -252,7 +252,7 @@ def test_cleanup_worktree_removal_budget_is_shared_not_per_entry(
     to the rm -rf fallback. Every worktree must still end up removed."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    worktrees_dir = run_dir / "worktrees"
+    worktrees_dir = leerie._run_worktrees(run_dir)
     entries = []
     for i in range(4):
         wt = worktrees_dir / f"feat-{i:03d}"
@@ -297,7 +297,7 @@ def test_cleanup_rm_rf_skips_when_path_escapes_sandbox(leerie, tmp_path,
     misfire."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    worktrees_dir = run_dir / "worktrees"
+    worktrees_dir = leerie._run_worktrees(run_dir)
     worktrees_dir.mkdir(parents=True)
     # Create a real file outside the sandbox.
     outside = tmp_path / "outside_target"
@@ -326,7 +326,7 @@ def test_cleanup_no_purge_preserves_run_dir(leerie, tmp_path, monkeypatch):
     removed, but state.json and the dir itself survive)."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     (run_dir / "state.json").write_text("{}")
     st = _FakeState(run_id, run_dir)
 
@@ -770,7 +770,7 @@ def test_cleanup_skips_non_directory_entries_in_worktrees_dir(leerie, tmp_path,
     passed to `git worktree remove`."""
     run_id = "feat-x-aaa111"
     run_dir = tmp_path / "runs" / run_id
-    worktrees_dir = run_dir / "worktrees"
+    worktrees_dir = leerie._run_worktrees(run_dir)
     worktrees_dir.mkdir(parents=True)
     (worktrees_dir / "stray.lock").write_text("not a directory")
     # The run's own repository, where its worktrees are registered (DESIGN
@@ -812,11 +812,11 @@ def test_prune_leerie_worktrees_removes_matching_stale_entry(leerie, tmp_path,
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*); without one nothing is pruned.
     _fake_run_repo(leerie_root)
-    worktree_path = leerie_root / "worktrees" / "feat-001"
+    worktree_path = leerie._run_worktrees(leerie_root) / "feat-001"
     worktree_path.mkdir(parents=True)
 
     git_common_dir = tmp_path / "shared-git" / ".git"
-    entry_dir = git_common_dir / "worktrees" / "feat-001"
+    entry_dir = leerie._run_worktrees(git_common_dir) / "feat-001"
     entry_dir.mkdir(parents=True)
     (entry_dir / "gitdir").write_text(str(worktree_path / ".git") + "\n")
 
@@ -857,7 +857,7 @@ def test_prune_leerie_worktrees_leaves_out_of_scope_entry(leerie, tmp_path,
     other_worktree.mkdir(parents=True)
 
     git_common_dir = tmp_path / "shared-git" / ".git"
-    entry_dir = git_common_dir / "worktrees" / "not-ours"
+    entry_dir = leerie._run_worktrees(git_common_dir) / "not-ours"
     entry_dir.mkdir(parents=True)
     (entry_dir / "gitdir").write_text(str(other_worktree / ".git") + "\n")
 

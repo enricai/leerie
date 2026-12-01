@@ -66,7 +66,7 @@ def _run_to_the_end_of_execution(leerie, tmp_path, monkeypatch, *,
     Returns `(st, caps, staging)`."""
     repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch, k=1)
     st.data["required_items"] = [st.data["required_items"][0]]
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     _git(staging, "config", "user.email", "t@x")
     _git(staging, "config", "user.name", "t")
     (staging / "notes.txt").write_text("the run's change\n")
@@ -241,7 +241,7 @@ def test_a_done_run_shows_no_such_section(leerie, tmp_path, monkeypatch):
     copies — even with a held-out set measured on its final tree."""
     repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch, k=1)
     st.data["required_items"] = []
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     _git(staging, "config", "user.email", "t@x")
     _git(staging, "config", "user.name", "t")
     (staging / "calc.py").write_text("def add(a, b):\n    return a + b\n")
@@ -336,7 +336,7 @@ def _no_work_env(leerie, tmp_path, monkeypatch, *, prior_dispute: bool):
     `prior_dispute`, the previous same-task run already disputed on them —
     the dispute bound (barnacle 4777d790)."""
     repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch, k=1)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     set_ = _held_out_set(st, tmp_path)
     st.data["acceptance"] = {"sets": [set_]}
     # Settled before planning: no delivery verdict exists yet.
@@ -416,7 +416,7 @@ def test_a_verdict_known_from_validation_shows_the_validations_failure(
     st.data["acceptance"] = {"sets": [set_], "validity_base": head}
     # The judgment worktree, at the own start, where the stub of
     # `_ensure_planning_worktree` (conftest) points it.
-    planning = st.run_dir / "worktrees" / leerie._worktree_dirname(
+    planning = leerie._run_worktrees(st.run_dir) / leerie._worktree_dirname(
         st.run_dir.name, "planning")
     _git(st.run_dir / "repo", "worktree", "add", "-q", "--detach",
          str(planning), head)
