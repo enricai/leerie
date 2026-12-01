@@ -10968,10 +10968,22 @@ timeout (#506). So:
    slot size. The one exception is 4.'s: a waiter whose run holds at least
    its share does not hold back another run's claim (its run's own later
    claims stay behind it), so a run over its share cannot keep a run within
-   its share from starting. A waiter of a process with no run record has no
-   share to compare and holds back every claim behind it. With more claims
-   than CPUs the newest wait for one to end. Waits remain, each bounded by
-   a holder's life: a worker's second command running beside its first; a
+   its share from starting. **A claim waits for CPUs, never for another
+   process to act.** Only its owner admits a waiter, so a waiter of another
+   process that holds back every claim behind it makes every run on the
+   host depend on that one process stepping. Instead, when the free CPUs
+   not yet set aside already hold the most that waiter could be entitled to
+   — its run's share, at most its want; for a process with no run record,
+   the share of one run more than the ledger shows, the newest, which is
+   how its owner, holding no record, counts itself — that room is set
+   aside for it, and the claims behind it are admitted from what remains
+   (its run's own later claims stay behind it). When the room is not
+   there, it holds back every claim behind it, as any waiter does. So it
+   is never starved, since its room is kept from every claim behind it,
+   and its owner admits it on its next step. A waiter its owner never
+   admits still costs only its room, never the host. With more claims than
+   CPUs the newest wait for one to end. Waits remain, each bounded by a
+   holder's life: a worker's second command running beside its first; a
    worker whose session started after its run's measurement was admitted;
    a measurement beside its own run's other measurement; a run over its
    share waiting for CPUs no claim holds. Leerie's own command waits before
@@ -11007,7 +11019,16 @@ timeout (#506). So:
    and filled under a temp name and then linked in, all under the ledger's
    lock, so no reader ever sees a record unlocked or half-written; its name
    is a fresh random id, never a PID (every orchestrator is PID 1 of its
-   own container). The kernel drops a dead holder's lock, so its record is
+   own container). A reader reads every record whole, whatever its length
+   (a claim's name is its command's label, which can be a whole argv), and
+   a record it cannot read or parse makes the ledger unusable for it,
+   never a waiter. Measured (#585): one run's final pass, a test runner
+   handed every test file, held 6 of 32 CPUs under a 95,733-byte record.
+   Every other process read its first 64 KiB, failed to parse it and took
+   it for a waiter with no run record and no CPUs, which held back every
+   claim behind it. Its owner held it, so nobody ever admitted it, and the
+   other three runs' claims waited more than 20 minutes with 26 of 32 CPUs
+   free. The kernel drops a dead holder's lock, so its record is
    reaped: a dead claim's CPUs free, a dead run no longer divides the
    budget. The ledger lock is opened read-only, as a build slot is. On
    every runtime the ledger is in `_host_shared_dir` (the launcher's host

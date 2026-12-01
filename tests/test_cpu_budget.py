@@ -504,6 +504,172 @@ def test_a_run_arriving_while_another_holds_the_whole_budget_starts_at_once(
         holder.wait()
 
 
+_HOLD_UNDER_A_LONG_NAME = """
+L._cpu_register_run()
+Path(out + ".reg").write_text("1")
+while not Path(out + ".go").exists():
+    time.sleep(0.01)
+c = L._cpu_claim("final pass: runner " + " ".join(
+    f"tests/case_{i:05d}.test" for i in range(6000)), None)
+Path(out).write_text(json.dumps({"cpus": c.cpus, "record": c.record}))
+time.sleep(120)
+"""
+
+
+@needs_cpus
+def test_a_held_claim_whose_record_is_long_holds_back_no_one(
+        leerie, ledger, tmp_path):
+    """#585: a run's final pass, handed every test file, held its CPUs under
+    a record of 95,733 bytes; every other process read its first 64 KiB,
+    could not parse it and took it for a waiter with no run record, which
+    held back every claim behind it — while its owner held it, so nobody
+    ever admitted it. Read whole, it is what it is: a claim of the other
+    run holding its 2 of a budget of 4, and this run's measurement is
+    admitted at once with its whole share, the other 2."""
+    _fix_budget(ledger, 4)
+    out = tmp_path / "holder.json"
+    holder = _child(_HOLD_UNDER_A_LONG_NAME, str(ledger), "holder", str(out))
+    try:
+        assert _wait_for(lambda: Path(str(out) + ".reg").exists())
+        leerie._cpu_register_run()
+        assert len(_runs(ledger)) == 2
+        Path(str(out) + ".go").write_text("1")
+        info = _wait_for(lambda: out.exists() and json.loads(out.read_text()))
+        assert len(info["cpus"]) == 2
+        assert os.path.getsize(ledger / info["record"]) > 1 << 16
+        m = leerie._cpu_claim_start("measurement", None)
+        assert m.granted.wait(5.0)
+        assert len(m.cpus) == 2
+        assert sorted(m.cpus + info["cpus"]) == CPUS[:4]
+        leerie._cpu_release(m)
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+_LINK_A_RECORD = """
+import fcntl
+L._cpu_register_run()
+d = Path(sys.argv[2])
+payload = json.loads(sys.argv[5])
+lk = os.open(str(d / "ledger.lock"), os.O_RDONLY | os.O_CREAT, 0o644)
+fcntl.flock(lk, fcntl.LOCK_EX)
+claims, runs = L._cpu_records(d, {})
+name, fd = L._cpu_link_record(d, "c", L._cpu_next_seq(claims, runs),
+                              {"run": L._CPU_RUN_RECORD[1], **payload})
+if mode == "corrupt":
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, b'{"want": null, "run": ', 0)
+os.close(lk)
+Path(out).write_text(name)
+time.sleep(120)
+"""
+
+
+def test_a_record_that_does_not_parse_makes_the_ledger_unusable(
+        leerie, ledger, tmp_path, monkeypatch, capsys):
+    """A record held by a live process that does not parse is never taken
+    for a waiter (which would hold back every claim behind it, forever):
+    the ledger is unusable for this process, which says so, and its claim
+    runs unbudgeted rather than never (DESIGN §6 *CPU is one host-wide
+    budget*, 8.)."""
+    monkeypatch.setattr(leerie, "_LOGGED_ONCE", set())
+    _fix_budget(ledger, 4)
+    out = tmp_path / "corrupt"
+    kid = _child(_LINK_A_RECORD, str(ledger), "corrupt", str(out), "{}")
+    try:
+        assert _wait_for(lambda: out.exists() and out.read_text())
+        c = leerie._cpu_claim_start("measurement", None)
+        assert c.granted.wait(5.0)
+        assert c.cpus == [] and c.record is None
+        said = capsys.readouterr().out
+        assert f"the ledger {ledger} is unusable" in said
+        assert "commands run unbudgeted" in said
+        leerie._cpu_release(c)
+    finally:
+        kid.kill()
+        kid.wait()
+
+
+@needs_cpus
+def test_a_waiter_its_owner_never_admits_holds_back_no_one(
+        leerie, ledger, tmp_path):
+    """#585: only a waiter's owner admits it, so another process's waiter
+    that held back every claim behind it made every run on the host wait
+    for that one process to step. Here its owner never steps: the other
+    run's measurement waits in an empty budget of 4 shared by two runs.
+    This run's measurement is admitted at once with its whole share, 2, on
+    CPUs other than the 2 set aside for the stalled waiter — and its next
+    claim, which only those 2 could serve, waits: the room is kept, so the
+    waiter is never starved once its owner steps."""
+    _fix_budget(ledger, 4)
+    out = tmp_path / "stalled"
+    kid = _child(_LINK_A_RECORD, str(ledger), "stalled", str(out),
+                 json.dumps({"name": "measurement", "want": None,
+                             "worker": False, "cpus": []}))
+    try:
+        assert _wait_for(lambda: out.exists() and out.read_text())
+        leerie._cpu_register_run()
+        assert len(_runs(ledger)) == 2
+        m = leerie._cpu_claim_start("measurement", None)
+        assert m.granted.wait(5.0)
+        assert sorted(m.cpus) == CPUS[2:4]
+        nxt = leerie._cpu_claim_start("next", None)
+        assert not nxt.granted.wait(1.5)
+        recs = {r[1]: r[2] for r in _records(ledger)}
+        assert recs[out.read_text()]["cpus"] == []
+        assert recs[nxt.record]["cpus"] == []
+        leerie._cpu_release(nxt)
+        leerie._cpu_release(m)
+    finally:
+        kid.kill()
+        kid.wait()
+
+
+_LINK_A_WAITER_WITH_NO_RUN = """
+import fcntl
+d = Path(sys.argv[2])
+lk = os.open(str(d / "ledger.lock"), os.O_RDONLY | os.O_CREAT, 0o644)
+fcntl.flock(lk, fcntl.LOCK_EX)
+claims, runs = L._cpu_records(d, {})
+name, fd = L._cpu_link_record(d, "c", L._cpu_next_seq(claims, runs),
+                              {"name": mode, "want": None, "worker": False,
+                               "run": None, "cpus": []})
+os.close(lk)
+Path(out).write_text(name)
+time.sleep(120)
+"""
+
+
+@needs_cpus
+def test_a_waiter_with_no_run_record_its_owner_never_admits_keeps_its_room(
+        leerie, ledger, tmp_path):
+    """#585: a process with no run record sizes its claim as one run more
+    than the ledger shows, the newest (`_cpu_entitlement(rank=None)`). Its
+    waiter, which it never admits, has exactly that room set aside — 2 of
+    a budget of 4 beside this one registered run — so this run's 2-CPU
+    claim is admitted at once on the other 2. The oldest run's share would
+    set aside all 4 and leave this run waiting on a process that never
+    steps."""
+    _fix_budget(ledger, 4)
+    out = tmp_path / "no-run"
+    kid = _child(_LINK_A_WAITER_WITH_NO_RUN, str(ledger), "measurement",
+                 str(out))
+    try:
+        assert _wait_for(lambda: out.exists() and out.read_text())
+        leerie._cpu_register_run()
+        assert len(_runs(ledger)) == 1
+        c = leerie._cpu_claim_start("capped", 2)
+        assert c.granted.wait(5.0)
+        assert sorted(c.cpus) == CPUS[2:4]
+        recs = {r[1]: r[2] for r in _records(ledger)}
+        assert recs[out.read_text()]["cpus"] == []
+        leerie._cpu_release(c)
+    finally:
+        kid.kill()
+        kid.wait()
+
+
 _RUN_ONLY = """
 L._cpu_register_run()
 Path(out).write_text("1")
