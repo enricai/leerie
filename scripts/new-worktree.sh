@@ -21,7 +21,7 @@ leerie_git_hooks_off
 ID="${1:?usage: new-worktree.sh <subtask-id> <run-id>}"
 RUN_ID="${2:?usage: new-worktree.sh <subtask-id> <run-id>}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
-WT="${LEERIE_ROOT}/runs/${RUN_ID}/worktrees/$(leerie_worktree_name "$RUN_ID" "$ID")"
+WT="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")/$(leerie_worktree_name "$RUN_ID" "$ID")"
 # git worktree list --porcelain outputs absolute, symlink-resolved paths,
 # and `leerie_tree` compares $WT against it: when LEERIE_STATE_DIR is unset
 # (Fly runtime) $WT is relative, so it is made absolute here.
@@ -55,6 +55,6 @@ if ! leerie_repo_git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
   leerie_repo_git branch "$BRANCH" "$PARENT_BRANCH"
 fi
 RUN_DIR_ABS="$(cd "$RUN_DIR" && pwd -P)"
-leerie_tree "${RUN_DIR_ABS}/tree-repos/$(basename "$WT")" "$BRANCH" "$WT" >/dev/null
+leerie_tree "$(leerie_run_tree_repos "$RUN_DIR_ABS")/$(basename "$WT")" "$BRANCH" "$WT" >/dev/null
 
 (cd "$WT" && pwd)

@@ -201,6 +201,25 @@ leerie_git_hooks_off() {
   export LEERIE_GIT_HOOKS_OFF="$n"
 }
 
+# leerie_require_alias
+#
+# The repository's alias (DESIGN §20 workspace layout) from
+# LEERIE_REPO_ALIAS; dies when unset, as for LEERIE_GIT_DIR. Every per-repo
+# run-directory path below is built from it, in this file only.
+leerie_require_alias() {
+  : "${LEERIE_REPO_ALIAS:?LEERIE_REPO_ALIAS must be set (the repository alias)}"
+}
+
+# leerie_run_repo|leerie_run_worktrees|leerie_run_tree_repos|
+# leerie_run_clone_gits <run-dir>
+#
+# The per-repo siblings of a run directory: `repo.<alias>`,
+# `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`.
+leerie_run_repo()        { leerie_require_alias; printf '%s/repo.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
+leerie_run_worktrees()   { leerie_require_alias; printf '%s/worktrees.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
+leerie_run_tree_repos()  { leerie_require_alias; printf '%s/tree-repos.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
+leerie_run_clone_gits()  { leerie_require_alias; printf '%s/clone-gits.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
+
 # leerie_tree_location <worktree>
 #
 # Where a tree in a run's `worktrees/` keeps its repository (DESIGN §6
@@ -214,15 +233,17 @@ leerie_git_hooks_off() {
 # Returns 2 for a tree outside every run, 1 for one inside a run that matches
 # none of these. `_run_tree_location` in Python.
 leerie_tree_location() {
-  local t run_dir tr common d g gp admin="" named
+  local t run_dir tr common d g gp admin="" named alias wtname
   t="$(cd "$1" 2>/dev/null && pwd -P)" || return 2
-  [ "$(basename "$(dirname "$t")")" = worktrees ] || return 2
+  wtname="$(basename "$(dirname "$t")")"
+  case "$wtname" in worktrees.?*) ;; *) return 2 ;; esac
+  alias="${wtname#worktrees.}"
   run_dir="$(dirname "$(dirname "$t")")"
-  tr="$run_dir/tree-repos/$(basename "$t")"
+  tr="$run_dir/tree-repos.$alias/$(basename "$t")"
   if [ -f "$tr/HEAD" ] && [ -d "$tr/objects" ]; then
     common="$tr"
-  elif [ -f "$run_dir/repo/HEAD" ] && [ -d "$run_dir/repo/objects" ]; then
-    common="$run_dir/repo"
+  elif [ -f "$run_dir/repo.$alias/HEAD" ] && [ -d "$run_dir/repo.$alias/objects" ]; then
+    common="$run_dir/repo.$alias"
   else
     return 2
   fi
@@ -238,8 +259,8 @@ leerie_tree_location() {
     # never the `.git` inside it, which its confined worker writes. A
     # worktree stays one whatever its `.git` now is.
     local shadow
-    shadow="$run_dir/clone-gits/$(basename "$t")"
-    if [ "$common" = "$run_dir/repo" ] && [ -f "$shadow/HEAD" ] && [ -d "$shadow/objects" ]; then
+    shadow="$run_dir/clone-gits.$alias/$(basename "$t")"
+    if [ "$common" = "$run_dir/repo.$alias" ] && [ -f "$shadow/HEAD" ] && [ -d "$shadow/objects" ]; then
       printf '%s\n%s\n' "$shadow" "$shadow"
       return 0
     fi
@@ -297,19 +318,21 @@ leerie_run_settings() {
   local common run_dir
   common="$(leerie_tree_location "$1" | sed -n 1p)"
   [ -n "$common" ] || return 0
-  if [ "${common##*/}" = repo ]; then
+  local alias=""
+  case "${common##*/}" in repo.?*) alias="${common##*/repo.}" ;; esac
+  if [ -n "$alias" ]; then
     run_dir="${common%/*}"
   else
     # A tree of a tree repository, `<run-dir>/tree-repos/<tree>` (DESIGN §6
     # *A repository per committing tree*): read with the run's settings.
     run_dir="${common%/*}"
-    [ "${run_dir##*/}" = tree-repos ] || return 0
+    case "${run_dir##*/}" in tree-repos.?*) alias="${run_dir##*/tree-repos.}" ;; *) return 0 ;; esac
     run_dir="${run_dir%/*}"
   fi
   # Named explicitly (`safe.bareRepository=explicit` refuses discovery),
   # never through `core.bare`, a setting a worker can change: the same
   # test as `_run_repo_of`.
-  git --git-dir="$run_dir/repo" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  git --git-dir="$run_dir/repo.$alias" rev-parse --git-dir >/dev/null 2>&1 || return 0
   printf '%s\n' "$run_dir/repo-settings"
 }
 
