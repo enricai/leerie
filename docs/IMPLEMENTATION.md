@@ -276,7 +276,13 @@ session-wide leaks from the controlling process only) and `pytest-timeout`
 than the whole job). Neither is named in `pytest.ini`: under
 `--strict-config` an option a plugin owns is an error where the plugin is
 missing, so a host without them still runs the suite, serially and
-unbounded. CI also installs `pytest-cov` and `jsonschema`.
+unbounded. CI also installs `pytest-cov` and `jsonschema`. Leerie's own
+runs on this repository are the exception: its `.leerie/config.toml`
+declares `test` and `test_scoped` with CI's `-n auto --timeout=600`
+(#577: without them a 118-file sweep's scoped measurement ran serially for
+its whole 5400 s), so a run here needs both plugins, which
+`CONTRIBUTING.md`'s development setup — what the provision worker reads —
+installs.
 
 ### Path A — Claude Code plugin marketplace (primary)
 
@@ -9766,9 +9772,17 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   the held-out sandbox (I3)*; `place` and `replace` sources are read in place
   of the tree's copies by `_acceptance_cmd`) — runs `cmd` (or its
   scoped form over `files`) once with a report requested via
-  `_acceptance_report_spec`, appending `_SERIAL_RUNNER_FLAGS[runner]`
-  (`--runInBand`, `--no-file-parallelism --maxWorkers=1`, `-p no:xdist`)
-  through `_append_runner_flags` when `serial`, retrying once without them
+  `_acceptance_report_spec`, appending
+  `_serial_runner_flags(cmd, runner, files) -> str | None` — the runner's
+  `_SERIAL_RUNNER_FLAGS` (`--runInBand`, `--no-file-parallelism
+  --maxWorkers=1`, `-p no:xdist`), or its `_SERIAL_RUNNER_OVERRIDES` form
+  when the runner's own top-level words before any `--` already pass an
+  option the plain flags contradict (pytest: any option pytest-xdist owns —
+  `-n`, `--numprocesses`, `--dist`, `--maxprocesses`, `--tx`, `-d`, … —
+  spelled `-n auto`, `-n4` or `--dist=load`, gives `-n 0`, since `-p
+  no:xdist` makes each an unknown argument; DESIGN §9 *Which failures are
+  new*, step 2) — through `_append_runner_flags` when
+  `serial`, retrying once without them
   when the serial form produced no report — inside what is left of
   `timeout` after the serial run (`max(1.0, …)` floor; under 1 s left, no
   retry and None). Returns `{ids, files, kind, messages, durations,

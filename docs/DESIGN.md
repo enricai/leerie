@@ -24906,8 +24906,13 @@ a verdict differs between callers:
    is the host's (the benches found it readable as `leerie` on rootless and
    rootful). An unreadable file is treated as a gate timeout, loudly.
 2. *Pairs.* Rerun serially (`--runInBand` / `--no-file-parallelism
-   --maxWorkers=1` / `-p no:xdist`), only the files that contain a
-   candidate, as interleaved base/final pairs — base, final, base, final … —
+   --maxWorkers=1` / `-p no:xdist`, or `-n 0` when the command already
+   passes xdist an option of its own, such as `-n`: the serial form never
+   contradicts a flag the command carries, since unloading the plugin that
+   owns the option stops the run at a usage error and the confirm then
+   falls back to the parallel form it exists to avoid — #577, where this repository's own commands pass `-n
+   auto`), only the files that contain a candidate, as interleaved
+   base/final pairs — base, final, base, final … —
    `confirm_pairs` (3) of them, or `confirm_pairs_escalated` (5) when the
    gate timed out. One confirm runs at a time, and its reruns are bounded
    by `confirm_budget_sec` (1800 s): every rerun's timeout is what is left
