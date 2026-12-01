@@ -75137,11 +75137,12 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     round's commit (DESIGN §8 *A change to a test's comments alone is no
     change to the test, when its runner agrees*): its `pre_sha` form run in
     place of its own (`_base_form_place(base=pre_sha)`, held-out sandbox),
-    then its own form, each once (`_capture_failing_test_ids(serial=True)`).
-    True when both report at least one case and the same case IDs with the
-    same outcomes, False when they differ, None when unmeasured (no report,
-    no scoped test command, a path not written through, or staging not at
-    `post_sha`). `only`: just those of the files."""
+    then its own form (`_capture_failing_test_ids(serial=True)`). True when
+    both report at least one case and the same case IDs with the same
+    outcomes; when they differ, B* settles it (`_comment_only_settle`), never
+    the one run of each form. None when unmeasured (no report, no scoped test
+    command, a path not written through, or staging not at `post_sha`).
+    `only`: just those of the files."""
     repo = _run_repo(st)
     globs = resolve_test_file_globs(st.repo_root)
     files = await asyncio.to_thread(_comment_only_files, repo, pre_sha,
@@ -75165,20 +75166,74 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     for f in files:
         if f in taken:
             continue
-        start = await _capture_failing_test_ids(
-            str(staging), cmd, st, caps, label=f"{label}-start-form",
-            log_path=log_path, timeout=timeout, serial=True, files=[f],
-            replace=tuple(p for p in pairs
-                          if p[1] in (f, _base_form_snapshot(f))),
-            remove=removed.get(after, ()))
-        own = await _capture_failing_test_ids(
-            str(staging), cmd, st, caps, label=f"{label}-own-form",
-            log_path=log_path, timeout=timeout, serial=True, files=[f])
-        if start is None or own is None:
+        replace = tuple(p for p in pairs
+                        if p[1] in (f, _base_form_snapshot(f)))
+
+        async def start_form(left: float) -> dict:
+            got = await _capture_failing_test_ids(
+                str(staging), cmd, st, caps, label=f"{label}-start-form",
+                log_path=log_path, timeout=min(left, timeout), serial=True,
+                files=[f], replace=replace, remove=removed.get(after, ()))
+            return (got or {}).get("cases") or {}
+
+        async def own_form(left: float) -> dict:
+            got = await _capture_failing_test_ids(
+                str(staging), cmd, st, caps, label=f"{label}-own-form",
+                log_path=log_path, timeout=min(left, timeout), serial=True,
+                files=[f])
+            return (got or {}).get("cases") or {}
+        a = await start_form(timeout)
+        b = await own_form(timeout)
+        if not a or not b:
             continue
-        a, b = start.get("cases") or {}, own.get("cases") or {}
-        out[f] = (a == b) if a and b else None
+        out[f] = True if a == b else await _comment_only_settle(
+            a, b, start_form, own_form, caps, label=f"{label} {f}")
     return out
+
+
+async def _comment_only_settle(a: dict, b: dict,
+                               start_form: Callable[[float], Awaitable[dict]],
+                               own_form: Callable[[float], Awaitable[dict]],
+                               caps: dict, *, label: str) -> bool | None:
+    """Whether a comment-only change's two forms, whose first runs reported
+    the cases `a` (round-start form) and `b` (its own form) and differ,
+    really differ: settled under B* like any other red-vs-green difference
+    (DESIGN §8 *A change to a test's comments alone is no change to the
+    test, when its runner agrees*; §9 *Which failures are new*), never by
+    one run of each. `start_form(left)` / `own_form(left)` rerun one form
+    and return its report's cases (`{}`: no verdict). The candidates are the
+    case IDs whose outcome differs (absent on one side: no outcome there);
+    in interleaved pairs (`_confirm_new_failures(observed="pair")`, the
+    round-start form as side A) a candidate counts on a rerun when that
+    form shows `b`'s outcome for it. False when one is `new` — the
+    difference held on every pair that ran, at least one (§9 step 4); True when every required pair ran and
+    each reported the same non-empty cases on both forms; None otherwise
+    (mixed evidence, no verdict, the budget)."""
+    cand = sorted(c for c in set(a) | set(b) if a.get(c) != b.get(c))
+    starts: list[dict] = []
+    owns: list[dict] = []
+
+    def side(run: Callable[[float], Awaitable[dict]], seen: list[dict]
+             ) -> Callable[[float], Awaitable[frozenset | None]]:
+        async def go(left: float) -> frozenset | None:
+            got: dict = {}
+            try:
+                got = await run(left)
+            finally:
+                seen.append(got)
+            return (frozenset(c for c in cand if got.get(c) == b.get(c))
+                    if got else None)
+        return go
+    verdict = await _confirm_new_failures(
+        cand, side(start_form, starts), side(own_form, owns), caps,
+        label=f"{label} comment-only forms", observed="pair")
+    if verdict["new"]:
+        return False
+    k = verdict["pairs_required"]
+    if (k and verdict["pairs_run"] == k == len(starts) == len(owns)
+            and all(x and x == y for x, y in zip(starts, owns))):
+        return True
+    return None
 
 
 def _comment_gap_split(path: str, before: bytes | None,
