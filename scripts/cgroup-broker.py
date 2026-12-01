@@ -68,6 +68,14 @@ client's reply socket; one newline-terminated response on that socket):
                                     excluded, so this is not memory.current.
                                     Per-worker sizing is load-independent and
                                     does NOT consume the live-sibling count.)
+  cpu                           -> OK <the tightest CPU quota on leerie.slice and its ancestors, in thousandths of a CPU; -1 if none>
+                                    (read-only. The quota caps the host's CPU
+                                    budget, DESIGN §6 *CPU is one host-wide
+                                    budget, and a command waits for its share
+                                    of it*. v2 reads each level's cpu.max; v1
+                                    the cpu controller's cfs quota and period
+                                    on this process's own cpu cgroup and its
+                                    ancestors.)
 
 `<sid>` is validated against `^[A-Za-z0-9._-]+$` and only ever composed
 into `leerie-w-<sid>` under the fixed slice — no path traversal. `<pid>`,
@@ -689,6 +697,56 @@ def _sweep_orphaned_worker_cgroups() -> int:
 
 # --- dispatch --------------------------------------------------------------
 
+def _quota_milli(quota: int, period: int) -> int:
+    return (quota * 1000) // period if quota > 0 and period > 0 else -1
+
+
+def _cpu_quota_milli(top: str = "/sys/fs/cgroup") -> int:
+    """The tightest CPU quota (thousandths of a CPU) on the cgroup the
+    workers' commands run in and every ancestor this process can read, or
+    -1 when none is set. v2: `cpu.max` from `leerie.slice` up to the
+    cgroupfs root `top`. v1: `cpu.cfs_quota_us`/`cpu.cfs_period_us` from
+    this process's own cpu cgroup up."""
+    best = -1
+    if _HIER == "v2":
+        d = f"{V2_ROOT}/{SLICE}"
+        while True:
+            parts = _read(f"{d}/cpu.max").split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                q = _quota_milli(int(parts[0]), int(parts[1]))
+                if q > 0 and (best < 0 or q < best):
+                    best = q
+            if os.path.normpath(d) == top or not d.startswith(top):
+                break
+            d = os.path.dirname(d)
+        return best
+    rel = ""
+    for line in _read("/proc/self/cgroup").splitlines():
+        _n, ctrls, path = (line.split(":", 2) + ["", ""])[:3]
+        if "cpu" in ctrls.split(","):
+            rel = path
+            base = next((f"{V1_ROOT}/{m}" for m in (ctrls, "cpu,cpuacct",
+                                                     "cpu")
+                         if os.path.isdir(f"{V1_ROOT}/{m}")), None)
+            break
+    else:
+        return -1
+    if base is None:
+        return -1
+    d = os.path.normpath(f"{base}/{rel}")
+    while True:
+        quota, period = (_read(f"{d}/cpu.cfs_quota_us").strip(),
+                         _read(f"{d}/cpu.cfs_period_us").strip())
+        if quota.isdigit() and period.isdigit():
+            q = _quota_milli(int(quota), int(period))
+            if q > 0 and (best < 0 or q < best):
+                best = q
+        if d == base or not d.startswith(base):
+            break
+        d = os.path.dirname(d)
+    return best
+
+
 def _valid_sid(sid: str) -> bool:
     return bool(_SID_RE.match(sid)) and ".." not in sid
 
@@ -752,6 +810,8 @@ def _do(verb: str, args: list[str]) -> str:
     if verb == "slice":
         return (f"OK {_slice_memory_max()} {_live_sibling_count()} "
                 f"{_slice_unreclaimable()}")
+    if verb == "cpu":
+        return f"OK {_cpu_quota_milli()}"
     return f"ERR unknown verb {verb}"
 
 

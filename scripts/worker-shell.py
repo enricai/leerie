@@ -25,12 +25,26 @@ ambient capability dropped, the worker stage's environment laid over the
 CLI's. This file and the CLI stay in leerie's root, and so does leerie's
 own PreToolUse hooks (`forbidden-command-hook.py` and `tree-reader-hook.py`
 beside this file, run by the interpreter running this): they are leerie's
-code."""
+code.
+
+Each command of the worker's own (never one of leerie's hooks) first claims
+its CPUs on the host's budget (DESIGN §6 *CPU is one host-wide budget, and a
+command waits for its share of it*): when the shim named the orchestrator's
+claim socket (`LEERIE_CPU_SOCKET`), this connects, waits for `OK <cpus>`,
+pins itself to them and sets `PYTHON_CPU_COUNT`, and keeps the connection
+open across the `exec`, so the claim lasts while any process of the command
+holds it. A claim that cannot be made exits 126 without running the
+command; a pin the kernel refuses is logged and the command runs."""
 import importlib.util
 import os
+import socket
 import sys
 
 SHELL = "/bin/bash"
+CPU_SOCKET_ENV = "LEERIE_CPU_SOCKET"
+# The claim's connection, kept referenced so nothing closes it before the
+# `exec` hands it on.
+_CLAIM: socket.socket | None = None
 
 
 _B64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -54,6 +68,45 @@ def _is_leeries_hook(words: list[str], here: str) -> bool:
     return words[0].startswith(head) and bool(rest) and set(rest) <= _B64
 
 
+def claim_cpus(path: str) -> list[int]:
+    """Claim this command's CPUs on the orchestrator's socket `path` and
+    pin this process to them; waits for its turn. Raises OSError when the
+    claim cannot be made; a pin the kernel refuses is logged and the
+    command runs."""
+    global _CLAIM
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+        s.sendall(b"claim\n")
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(4096)
+            if not chunk:
+                raise OSError("the orchestrator closed the claim")
+            buf += chunk
+        head, _sp, rest = buf.decode().strip().partition(" ")
+        if head != "OK" or not all(c.isdigit() for c in rest.split(",")
+                                   if c):
+            raise OSError(f"unexpected answer {buf[:80]!r}")
+        cpus = [int(c) for c in rest.split(",") if c]
+        if cpus:
+            try:
+                os.sched_setaffinity(0, cpus)
+                os.environ["PYTHON_CPU_COUNT"] = str(len(cpus))
+            except OSError as e:
+                # As before the budget: the command runs on every CPU, and
+                # its claim still holds its own.
+                print(f"leerie: could not set the command's CPU share "
+                      f"({cpus}: {e.strerror or e}); it sees every CPU",
+                      file=sys.stderr)
+        os.set_inheritable(s.fileno(), True)
+    except BaseException:
+        s.close()
+        raise
+    _CLAIM = s
+    return cpus
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("usage: worker-shell.py COMMAND [ARGS...]", file=sys.stderr)
@@ -72,6 +125,15 @@ def main(argv: list[str]) -> int:
         return 126
     view = os.environ.pop(lk.VIEW_ENV, None)
     root = os.environ.pop(lk.WORKER_ROOT_ENV, None)
+    sock = os.environ.pop(CPU_SOCKET_ENV, None)
+    if sock and not _is_leeries_hook(argv[1:], here):
+        try:
+            claim_cpus(sock)
+        except OSError as e:
+            print(f"leerie: cannot claim the command's CPUs, so it does not "
+                  f"run: {e} (DESIGN §6 *CPU is one host-wide budget, and a "
+                  "command waits for its share of it*)", file=sys.stderr)
+            return 126
     if view and root and not _is_leeries_hook(argv[1:], here):
         try:
             lk.enter_worker_view(view, lk.worker_env_changes(root))

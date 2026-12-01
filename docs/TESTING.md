@@ -9379,20 +9379,66 @@ on the pre-fix code.
 `tests/test_cpu_memory_share.py` (DESIGN §6 *A worker's share of the CPUs and
 of the memory is one share*) runs real processes through `_run_contained`
 with only the cgroup broker stubbed. Each process writes the CPU set it reads
-for itself. A capped command reads one slot; an uncapped measurement and a run
-of one worker read every CPU; a refused `sched_setaffinity` is logged and the
-command still runs. Slot taking uses real `flock`s in a temporary host
-directory. Over 16 CPUs at `max_parallel` 4, a slot another process holds is
-never taken, and three takes get the three free slots. When every slot is held,
-a fourth take shares and holds no lock, and a released slot is free again.
-Without a host directory, one process spreads its own takes.
+for itself. A capped command, claiming from a fresh host directory's ledger at
+a width of one, reads one CPU; an uncapped measurement alone reads every CPU
+(the whole budget of a lone run); a run of one worker reads every CPU; a pin
+the kernel refuses is logged and the command reads every CPU.
 `_resolve_memory_caps` sets both halves from one `max_parallel` (160 CPUs, a
-275.5 GiB slice and 5 give 32 CPUs and 55.1 GiB). `_invoke` takes and applies
-the share after the enroll and before the gate opens, and frees it after the
-cgroup is destroyed. `tests/test_slice_aware_memory.py` pins the memory half:
-never below the build peak at any slice or `max_parallel`, exactly
-`slice_max // max_parallel` above it, and independent of the live sibling
-count. On the pre-change code 12 of the two files' tests fail and 3 error.
+275.5 GiB slice and 5 give a width of 32 and 55.1 GiB). A worker counts as
+live in its run's share after its enroll and before its gate opens, and stops
+after its cgroup is destroyed; its session claims nothing. A teardown that
+raises (`_cgroup_stat` or `_cgroup_destroy`) still ends its live count, so
+the run's demand returns to what it was (mutation: the decrement as a plain
+statement after the destroy fails both cases).
+`tests/test_slice_aware_memory.py` pins the memory half: never below the build
+peak at any slice or `max_parallel`, exactly `slice_max // max_parallel` above
+it, and independent of the live sibling count. The two per-run slot tests this
+file held are superseded by the host-wide budget (DESIGN §6 *CPU is one
+host-wide budget*, which names them and the other edits).
+
+## CPU is one host-wide budget
+
+`tests/test_cpu_budget.py` (DESIGN §6 *CPU is one host-wide budget, and a
+command waits for its share of it*) uses real processes, real `flock`s, real
+affinity, the real `/proc/stat` and the real shim; nothing of the ledger is
+stubbed, and a `budget.json` dated in the future stands in for a known
+budget where one is needed. Pure parts: `_cpu_entitlement` gives a run
+`⌊budget / runs⌋` (the remainder to the oldest), divides it by the run's live
+demand (eight runs' capped commands on 32 CPUs get 4 each, where a reserve
+for `max_parallel` absent workers left 1), caps it by a command's ceiling,
+and counts a process with no run record as one run more; `_usable_cpus` is the CPUs within
+the quota; `_cpu_budget_figure` keeps a fresh figure and re-reads a stale one
+under a quota, with no steal term.
+Across processes: four registered runs running three commands each through
+`_run_streaming`, sampled under the ledger lock, never hold more than the
+budget or a CPU twice, never admit a claim before an older one, never change
+a held claim's CPUs, and every command's affinity, `nproc`, `os.cpu_count()`
+and Node's `availableParallelism()` equal its grant at every sample of its
+life; two runs' simultaneous uncapped measurements (real `_run_contained`)
+hold disjoint halves of the CPUs, where before the budget each saw every CPU
+(this one fails on the code before the budget); another run's holder of 3 of
+4 CPUs keeps its tree's 3 while a measurement here entitled to 2 waits with 1
+free, and gets exactly 2 once the holder releases; three other runs and this
+one divide 9 CPUs (2 here), and a SIGKILLed run's record is reaped (3 here); a
+measurement beside three live workers keeps one unit each for their
+commands, which are their sessions' and not counted again; a run with no
+worker live gives its capped command its whole share, half once one worker is
+live, and that worker's next command the whole share once it is alone; a SIGKILLed holder's
+waiter is admitted; three processes churning 60 claims each never lose a live
+record to a reader's reap; a record appears only under the ledger lock, and
+locked. The shim pins `--cpus` and sets `PYTHON_CPU_COUNT`; a pin it is
+refused is logged and the command runs on every CPU; a streamed command with
+no cgroup is still held and pinned before it runs. A worker's command claims
+through `worker-shell.py` on the orchestrator's socket, capped at the width,
+and holds the claim while a background child lives; one whose turn comes
+after the claim's send deadline still runs; one that cannot claim exits 126;
+one gone while waiting leaves the queue; `_invoke` claims nothing for the
+session and hands the CLI `--cpu-socket`. Every `_confined_argv` call names
+`cpus` (None only for the CLI and `_run_streaming`'s, pinned at its gate); an
+entry names the ledger in `_host_shared_dir` before `_require_confinement`;
+with no host directory a claim is logged as not budgeted. The broker's `cpu`
+verb reads the tightest `cpu.max` from `leerie.slice` up, and the orchestrator
+caps the budget by it, logging once when none is readable.
 
 ## One probe verdict
 

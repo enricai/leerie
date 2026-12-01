@@ -6776,7 +6776,10 @@ may hold (`_MEASURE_PRIVATE`), so nothing of leerie's depends on which
 the preflight smoke test's empty working directory, which must lie outside
 every repository (the run directory is inside one when the state root is
 `<repo>/.leerie`); it is made before any measurement runs
-(`_system_temp_dir`).
+(`_system_temp_dir`). Leerie's two socket directories, the egress proxy's
+and the CPU claim socket's, are 0700 directories under `/tmp/l/`, carried
+only into the processes they serve (*No leerie service is reachable by a
+path from a process it does not serve*).
 
 ### No leerie service is reachable by a path from a process it does not serve (I3, I5)
 
@@ -6856,9 +6859,16 @@ held-out sandbox gets no egress, so it cannot name them. The strict-output proxy
 outside every confined process's network namespace; a worker reaches it
 only through its `fwd-<port>.sock`, relayed onto the same port inside the
 worker's namespace. The `ssh-agent` socket the launcher makes for Fly is on
-the user's host. A service leerie offers to confined processes follows this
-rule: reached through something carried into the process that may use it,
-never a path a process it does not serve can name.
+the user's host. The CPU claim socket (*CPU is one host-wide budget, and a
+command waits for its share of it*) is `cpu.sock` in the orchestrator's
+0700 directory `/tmp/l/cpu-<random>/` (`_CpuClaimServer`, made by
+`_cpu_claim_server` in a new `_new_private_tmp`); it serves a worker's
+commands, and the shim carries it only into a worker's CLI
+(`_confined_argv(cli=True)`'s `--cpu-socket`), never into a held-out
+sandbox or a repository command leerie runs. A service leerie offers to
+confined processes follows this rule: reached through something carried
+into the process that may use it, never a path a process it does not
+serve can name.
 
 ### No database server leerie starts is ever unconfined
 
@@ -10757,23 +10767,20 @@ and the run ended `unconverged`. The repo's own measured peak (*below*)
 could not see it: the task forbade the full suite, so the baseline measured
 only the build (0.9 GB).
 
-So every process leerie gives a memory ceiling — each worker and each
-contained command — gets the same share of the host's CPUs as an affinity
-set, and the ceiling is that same share of the slice: with `n` the run's
+So every process leerie gives a memory ceiling — each command of a worker
+and each contained command — sees at most the same share of the host's
+CPUs, and the ceiling is that same share of the slice: with `n` the run's
 `max_parallel`,
 
-- CPUs: `max(1, ⌊host_cpus / n⌋)`, as one of `⌊host_cpus / width⌋` slots
-  of consecutive CPUs, taken host-wide as an open `flock` on a slot file in
-  the host directory (the build slots' mechanism, *below*), never waited
-  for: when every slot is held, the process shares the slot its name
-  hashes to.
+- CPUs: at most `max(1, ⌊host_cpus / n⌋)` (the run's width), drawn from
+  the host's CPU budget (*CPU is one host-wide budget*, below).
 - Memory: `max(build_peak, ⌊slice_max / n⌋)`.
 
 Both are functions of the host and of a run constant, never of load, so
 resolving them once stays correct; the build peak still outranks the
-share, and the repo's measured peak still raises it. The affinity is set
-on the held process before its gate opens (*Enrollment holds the spawn*),
-so every descendant inherits it. Measured on #796's test selection on the
+share, and the repo's measured peak still raises it. The CPUs are pinned
+before the command runs anything, so every descendant inherits them.
+Measured on #796's test selection on the
 same host (barnacle, leerie 0.101.0 image, pre-registered): at the old
 ceiling with every CPU visible, 3 of 3 runs OOM-killed within 2 s; with no
 ceiling, 112 s at a 26.9 GiB peak. Under the share (32 CPUs, 55 GiB): 0 OOM
@@ -10784,6 +10791,158 @@ failed beyond the base's own failure in 1 of 30 runs under the share and 4
 of 30 seeing every CPU: the share changes no outcome.
 A first share (CPUs matched to the old fixed ceiling, 4 CPUs) removed the
 OOM at 6.1× the time: the share has to be the run's, not the ceiling's.
+
+**CPU is one host-wide budget, and a command waits for its share of it.**
+The width bounds one process of one run; nothing in it bounds the host.
+Every run sized its commands as if it were alone: a measurement saw every
+CPU, every worker's command its width, and with `N` runs measuring at once
+about `N × host_cpus` workers competed for the CPUs. Measured (#508): 32
+vCPUs with 10–15 runs ran at load 50–70 while hypervisor steal took
+49–69%, leaving about 10–16 usable cores; the same repositories' whole-suite
+passes took a median 173 s there against 22 s on a 160-CPU host (small
+passes ran the same on both, so the gap is contention, not per-core speed),
+and leerie-on-leerie passes went from about 1.5 h to past the worker
+timeout (#506). So:
+
+1. **The budget is the CPUs leerie may run on, within the commands'
+   quota, never `nproc`.** The set leerie may run on (its affinity), at
+   most the CPU quota of the cgroup the commands run in (`leerie.slice`
+   and every ancestor, read by the broker), at least one. Hypervisor steal
+   is not subtracted: it slows every vCPU, it removes none, and on a host
+   whose load is mostly not leerie's (which no budget counts) fewer threads
+   only get a smaller share of the CPUs they compete for. Measured on a
+   32-vCPU host at 43–75% steal (#508, pre-registered): four concurrent
+   whole-suite passes took a median 700 s with the CPUs as the budget and
+   1192 s with steal subtracted (723 s with no budget), and a lone pass
+   with steal subtracted ran 21–44% longer. There is one figure for the
+   whole host, in the host directory's CPU ledger, re-read by whichever
+   run finds it older than 5 s. An unreadable quota is logged and leaves
+   that term out.
+2. **A claim's CPUs are fixed when it is admitted, and it is admitted only
+   with its whole entitlement.** Every runner sizes itself once, when it
+   starts, from what it sees then: a test runner's worker pool, `make -j`,
+   a process pool, Go's `GOMAXPROCS`. A set changed under a running
+   command is wrong either way: shrunk, the pool it already started
+   oversubscribes the smaller set (and `PYTHON_CPU_COUNT` keeps the old
+   count); grown, the CPUs it gained stay idle; admitted short of its
+   entitlement, it runs its whole life on the smaller pool (measured on the
+   superseded rule, which resized holders and admitted a waiter with what
+   was free after 5 s: a late claim got 2 CPUs, sized its pool to 2 and
+   finished last). So nothing ever resizes a held claim, and a waiter is
+   never admitted with less than its entitlement: the set, `nproc`,
+   `os.cpu_count()` and `availableParallelism()` are the grant for the
+   command's whole life.
+3. **The entitlement is fixed against what is live when the claim is
+   admitted: the host's runs, and the run's own live demand.** A claim
+   cannot be resized, so dividing the budget among the claims open at one
+   instant would let the first of several claims arriving together take
+   the whole budget and the rest wait for it (measured: four claims 20 ms
+   apart got 32, 10, 10, 10 CPUs, 206 s in all, against 170 s for 8 each).
+   Runs last longer than any command. Every orchestrator holds a run record
+   in the ledger for its life, so with `R` runs on the host a run's share is
+   `⌊budget / R⌋` (the oldest runs take the remainder). Within its share a
+   run sizes a claim from what it has live, never from what it might start:
+   its demand `n` is its live worker sessions plus its live claims that are
+   not a worker's command (held or waiting, this one included), at least
+   one, and its unit is `u = max(1, ⌊share / n⌋)`:
+   - a command with a ceiling (a worker's command, a capped command of
+     leerie's, at most the width of *A worker's share*, above) gets
+     `min(ceiling, u)`;
+   - a command leerie knows to be one process (a probe, `mise`, an AST
+     script) gets one CPU;
+   - a command with no ceiling (a measurement: base health, a baseline,
+     conformance, the final pass, a held-out set, an install) gets `u`.
+   A worker's command is its session's, so it is not counted again: each
+   live worker keeps one unit, and its command fits in it, so a worker's
+   command never waits behind its own run's measurement. A run alone on
+   the host, with nothing else live, gets the whole budget for its
+   measurement; `K` runs measuring at once get `⌊budget / K⌋` each. Room is
+   never reserved for a worker that is not live: the superseded rule gave a
+   worker's command `⌊share / max_parallel⌋` whether or not `max_parallel`
+   workers ever started, and measured (#508, pre-registered) eight runs'
+   capped commands ran on 1 CPU each where main's slot gave 6, +22.6% in
+   total time (+8.8% for four uncapped runs).
+4. **A command waits for its entitlement, in order, and never runs on CPUs
+   it was not granted.** Claims are admitted strictly in arrival order
+   across the host (FIFO): the oldest waiter is admitted once its
+   entitlement is free, and no claim behind it passes it, so a wide claim
+   is never starved by narrow ones; any free CPUs are grantable, so none is
+   stranded behind a slot size. With more claims than CPUs the newest wait
+   for one to end. Waits remain, each bounded by a holder's life: when the
+   run count grows while holders keep the shares they were admitted with; a
+   worker's second command running beside its first; a worker whose session
+   started after its run's measurement was admitted; a measurement beside
+   its own run's other measurement. Leerie's own command waits before its
+   timeout starts; a worker's command waits inside its tool call, against
+   that call's timeout.
+5. **Every confined command holds a claim for its whole life; a worker's
+   session does not.** Leerie's own commands (every `_run_streaming`
+   command: builds, tests, installs, the setup hook, held-out runs,
+   measurements; the mise and AST-script runs; the confinement probes) are
+   claimed by the orchestrator before they are spawned, so a command's
+   timeout starts once it has its CPUs. A worker's commands are claimed by
+   its shell (`worker-shell.py`), from the orchestrator, over a socket the
+   shim carries into the worker's isolation (`--cpu-socket`); the claim
+   lasts while any process of the command holds the connection. A worker's
+   session holds none: it mostly waits on the model, and a claim held for
+   it would keep its CPUs from every command while it thinks. The CLI's
+   own processes that are not commands (its search tool) are not claimed.
+6. **What a command sees is what it was granted.** A command leerie spawns
+   through `_run_streaming` is held behind its spawn gate and pinned by the
+   orchestrator before the gate opens (*Enrollment holds the spawn*); a
+   command run to completion in one call (a probe, `mise`, an AST script)
+   is pinned by the shim before it runs anything (`--cpus`); a worker's
+   command by its shell. Every descendant inherits the set. The affinity is
+   what `nproc`, `os.sched_getaffinity`, Node's `availableParallelism()`,
+   Go's runtime and the JVM read; Python's `os.cpu_count()` reads the host
+   instead, so the command's environment also carries `PYTHON_CPU_COUNT`.
+   No runner has a flag of its own. A pin the kernel refuses is logged and
+   the command runs on every CPU, as before the budget; its claim still
+   holds its CPUs, so the ledger never grants more than the budget.
+7. **The ledger is the build slots' mechanism.** Each claim and each run is
+   a record file in `cpu-ledger/` of the host directory, created, locked
+   and filled under a temp name and then linked in, all under the ledger's
+   lock, so no reader ever sees a record unlocked or half-written; its name
+   is a fresh random id, never a PID (every orchestrator is PID 1 of its
+   own container). The kernel drops a dead holder's lock, so its record is
+   reaped: a dead claim's CPUs free, a dead run no longer divides the
+   budget. The ledger lock is opened read-only, as a build slot is. On
+   every runtime the ledger is in `_host_shared_dir` (the launcher's host
+   mount locally, the state root's `.host` on Fly and EC2, where one run
+   owns the machine), never `/tmp`; a ledger that cannot be used is logged
+   and its waiters run unbudgeted rather than never, and a process with no
+   host directory at all (a test harness) logs that its commands are not
+   budgeted.
+
+This supersedes the per-run CPU slots: `⌊host_cpus / width⌋` slots taken
+host-wide and never waited for, with a held slot shared when all were
+held; every slot sized by one run's `max_parallel`; a measurement seeing
+every CPU whatever the other runs held; a worker's whole session pinned to
+its slot. The existing tests that pinned them change as follows, and no
+other: in
+`tests/test_cpu_memory_share.py`,
+`test_concurrent_takes_get_distinct_slots_host_wide` and
+`test_without_a_host_directory_this_process_spreads_its_own` give way to
+the ledger's own tests (`tests/test_cpu_budget.py`),
+`test_invoke_sets_the_share_while_the_worker_is_held` keeps its order (set
+while the worker is held, undone after its cgroup is destroyed) for the
+live-worker count that replaces the session's slot, and the `share`
+fixture no longer resets the slot tally that no longer exists; in
+`tests/test_repo_commands_keep_their_hooks.py`, the pinned `_confined_argv`
+call of `_ts_script_run` also names the claim's CPUs.
+
+Known gaps: a process that leaves its command's process tree (a daemon
+that double-forks out of a worker's command) keeps the claim's connection,
+so the claim lasts until it exits; a worker's long-lived background
+command (a dev server, a watcher) holds its claim until it ends, at the
+latest when the worker's cgroup is destroyed, so while the host's budget
+is fully claimed that worker's later commands wait, each at most until its
+tool call times out; a lone run's measurement admitted
+mid-wave gets `⌊share / (k + 1)⌋`, not every CPU, where before the budget it
+saw every CPU, shared with its workers' commands; and a claim admitted
+before its run's workers started keeps its unit, so a worker's command that
+arrives later waits for free CPUs anywhere on the host, at most until a
+holder ends.
 
 **The repo's own build peak, measured, raises the ceiling.** The constant
 above is one Next.js measurement; a repo whose build is heavier OOMs at it

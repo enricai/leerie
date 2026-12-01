@@ -56,6 +56,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -10603,8 +10604,8 @@ def _worker_memory_ceiling(slice_max_bytes: int, max_parallel: int) -> int:
     guaranteed the in-cgroup OOM the cap exists to prevent — measured live
     at 4.58 GiB/worker; the build-peak floor keeps that out. The superseded
     fixed ceiling (1.5 x the build peak, 9.45 GiB on any host) OOMed on a
-    large host instead: a worker sees the CPUs of its share
-    (`_take_cpu_share`), and what its tools spawn follows them.
+    large host instead: a worker's command sees the CPUs of its claim, at
+    most the share's width (`_cpu_claim`), and what it spawns follows them.
 
     `memory.max` allocates nothing, so ceilings may sum past the slice; the
     aggregate `leerie.slice/memory.max` stays the backstop, and admission
@@ -10614,12 +10615,10 @@ def _worker_memory_ceiling(slice_max_bytes: int, max_parallel: int) -> int:
 
 
 # A worker's CPU share (DESIGN §6 *A worker's share of the CPUs and of the
-# memory is one share*): the width of its affinity slot, resolved with the
-# memory caps (`_resolve_memory_caps`); None leaves every CPU visible.
+# memory is one share*): the width a capped process's claim on the host's
+# CPU budget may reach, resolved with the memory caps
+# (`_resolve_memory_caps`); None lets a claim reach the whole budget.
 _WORKER_CPU_WIDTH: int | None = None
-# Slots this process holds, by index, for the pick when no host-wide slot
-# is free (or there is no host directory to hold them in).
-_CPU_SLOTS_IN_USE: dict[int, int] = {}
 
 
 def _host_cpu_list() -> list[int]:
@@ -10636,73 +10635,723 @@ def _cpu_share_width(host_cpus: int, max_parallel: int) -> int:
 
 
 def _configure_cpu_share(max_parallel: int) -> None:
-    """Resolve the CPU share every capped process of this run gets."""
+    """Resolve the CPU width every capped process of this run claims at
+    most."""
     global _WORKER_CPU_WIDTH
     cpus = _host_cpu_list()
     _WORKER_CPU_WIDTH = (_cpu_share_width(len(cpus), max_parallel)
                          if cpus else None)
 
 
-def _take_cpu_share(name: str, host_dir: Path | None = None
-                    ) -> tuple[int | None, int | None, list[int]]:
-    """Take a CPU slot for the capped process `name`: `(fd, slot, cpus)`.
+# --- the host's CPU budget (DESIGN §6 *CPU is one host-wide budget, and a
+# command waits for its share of it*) ---------------------------------------
+# One ledger per host, `<host dir>/cpu-ledger/`: `ledger.lock`, the
+# `budget.json` figure, one record per claim, `c<seq>-<random id>`, and one
+# per run, `r<seq>-<random id>`.
+_CPU_LEDGER_DIRNAME = "cpu-ledger"
+# How often a process with waiting claims looks at the ledger: a waiter is
+# admitted within one poll of its entitlement being free.
+_CPU_POLL_SEC = 0.25
+# The budget figure is re-measured once it is this old.
+_CPU_BUDGET_REFRESH_SEC = 5.0
+# How long this process reuses the cgroup quota it read.
+_CPU_QUOTA_TTL_SEC = 30.0
+# The variable that names the orchestrator's CPU claim socket to a worker's
+# shell (`scripts/worker-shell.py`).
+_CPU_SOCKET_ENV = "LEERIE_CPU_SOCKET"
+# How long a worker's shell has to send its claim once connected; its wait
+# for the grant itself is not bounded (DESIGN §6 *CPU is one host-wide
+# budget*).
+_CPU_CLAIM_REQUEST_SEC = 10
+# Where this run's ledger is (`_configure_cpu_ledger`); None until an entry
+# configures it.
+_CPU_LEDGER_DIR: Path | None = None
+# This process's live worker sessions (`_cpu_worker_live`): each is one of
+# its run's live demand, so each keeps one unit of the run's share for its
+# commands.
+_CPU_LIVE_WORKERS = 0
+# This process's run record, `(ledger, name, locked fd)`, held for its life
+# (`_cpu_register_run`).
+_CPU_RUN_RECORD: tuple[Path, str, int] | None = None
 
-    Slots are `width` consecutive CPUs of this process's own set. One is
-    taken host-wide as an open `flock` on `cpu-slots/w<width>-<i>` in the
-    host directory (the build slots' mechanism, `_acquire_build_slot`:
-    opened read-only, dropped by the kernel when the holder dies), starting
-    from the slot `name` hashes to; never waited for. With every slot held,
-    or no host directory, the slot this process uses least is shared.
-    `cpus` empty means no share applies (unknown CPUs, or a share as wide as
-    the host); `_release_cpu_share` undoes a take."""
-    width = _WORKER_CPU_WIDTH
-    cpus = _host_cpu_list()
-    if not width or not cpus or width >= len(cpus):
-        return None, None, []
-    n = len(cpus) // width
-    start = zlib.crc32(name.encode()) % n
-    d = host_dir
-    if d is None:
-        env = os.environ.get(_HOST_DIR_ENV, "").strip()
-        d = Path(env) if env else None
-    fd: int | None = None
-    slot: int | None = None
-    if d is not None:
-        sd = d / "cpu-slots"
+
+def _configure_cpu_ledger(d: Path | None) -> None:
+    """Name the ledger every confined command of this process claims from:
+    `_host_shared_dir(st) / _CPU_LEDGER_DIRNAME`, set by every entry."""
+    global _CPU_LEDGER_DIR
+    _CPU_LEDGER_DIR = d
+
+
+def _cpu_ledger_dir() -> Path | None:
+    """The configured ledger, else the launcher's host mount's, else None (a
+    process with no host directory: its commands are not budgeted)."""
+    if _CPU_LEDGER_DIR is not None:
+        return _CPU_LEDGER_DIR
+    host = os.environ.get(_HOST_DIR_ENV, "").strip()
+    return Path(host) / _CPU_LEDGER_DIRNAME if host else None
+
+
+def _cpu_worker_live(delta: int) -> None:
+    """One worker session of this run started (+1) or ended (-1)."""
+    global _CPU_LIVE_WORKERS
+    _CPU_LIVE_WORKERS = max(0, _CPU_LIVE_WORKERS + int(delta))
+
+
+def _cpu_entitlement(budget: int, runs: int, rank: int | None,
+                     want: int | None, demand: int) -> int:
+    """The CPUs a claim is admitted with, fixed for its life (DESIGN §6 *CPU
+    is one host-wide budget, and a command waits for its share of it*).
+
+    The run's share is `⌊budget / R⌋`, `R` the runs on the host, the oldest
+    taking the remainder; `rank` is this run's place among `runs` (oldest
+    first), None for a process with no run record, which counts as one
+    more, the newest. The run's unit is its share divided by its live
+    `demand` (`_cpu_run_demand`): an int `want` gets at most that, a command
+    with no ceiling (None) gets it. Nothing is reserved for a worker that
+    is not live."""
+    if rank is None:
+        n, rank = int(runs) + 1, int(runs)
+    else:
+        n = max(1, int(runs))
+    share = max(1, int(budget) // n + (1 if rank < int(budget) % n else 0))
+    u = max(1, share // max(1, int(demand)))
+    if want is not None:
+        return max(1, min(int(want), u))
+    return u
+
+
+def _cpu_run_demand(mine: "dict[str, CpuClaim]") -> int:
+    """This run's live demand: its live worker sessions, plus its live
+    claims (held or waiting) that are not a worker's command — a worker's
+    command is its session's, already counted. At least one."""
+    return max(1, _CPU_LIVE_WORKERS + sum(
+        1 for c in mine.values() if not c.worker and not c.done))
+
+
+def _usable_cpus(cpus: int, quota: float | None) -> int:
+    """The CPUs, never above the quota, never below one."""
+    n = int(cpus)
+    if quota is not None:
+        n = min(n, math.floor(quota))
+    return max(1, n)
+
+
+_CPU_QUOTA: tuple[float, float | None] | None = None
+_CPU_QUOTA_LOGGED = False
+
+
+def _cgroup_cpu_quota() -> float | None:
+    """The tightest CPU quota (in CPUs) on the cgroup the commands run in
+    and its ancestors, through the broker's `cpu` verb; None when there is
+    none. Unreadable is logged once and read as none. Cached for
+    `_CPU_QUOTA_TTL_SEC`."""
+    global _CPU_QUOTA, _CPU_QUOTA_LOGGED
+    now = time.monotonic()
+    if _CPU_QUOTA is not None and now - _CPU_QUOTA[0] < _CPU_QUOTA_TTL_SEC:
+        return _CPU_QUOTA[1]
+    quota: float | None = None
+    why = None
+    try:
+        resp = _cgroup_request("cpu")
+        parts = resp.split()
+        if len(parts) == 2 and parts[0] == "OK" \
+                and parts[1].lstrip("-").isdigit():
+            milli = int(parts[1])
+            quota = milli / 1000.0 if milli > 0 else None
+        else:
+            why = resp or "no reply"
+    except OSError as e:
+        why = e.strerror or str(e)
+    if why is not None and not _CPU_QUOTA_LOGGED:
+        _CPU_QUOTA_LOGGED = True
+        log(f"  CPU budget: no CPU quota readable ({why}); the budget is the "
+            "CPUs")
+    _CPU_QUOTA = (now, quota)
+    return quota
+
+
+def _cpu_budget_figure(d: Path, quota: float | None,
+                       *, now: float | None = None,
+                       cpus: list[int] | None = None) -> dict:
+    """The host's budget figure, under the ledger lock: `budget.json` as it
+    is while younger than `_CPU_BUDGET_REFRESH_SEC`, else re-measured: the
+    CPUs leerie may run on, within the quota. Steal is not subtracted: it
+    slows every vCPU, it removes none (DESIGN §6 *CPU is one host-wide
+    budget, and a command waits for its share of it*)."""
+    p = d / "budget.json"
+    now = time.time() if now is None else now
+    cur: dict = {}
+    with contextlib.suppress(OSError, ValueError):
+        cur = json.loads(_read_text_nofollow(p))
+    if not isinstance(cur, dict):
+        cur = {}
+    if cur.get("budget") and now - float(cur.get("at") or 0) \
+            < _CPU_BUDGET_REFRESH_SEC:
+        return cur
+    ids = cpus if cpus is not None else _host_cpu_list()
+    if not ids:
+        return cur
+    fig = {"budget": _usable_cpus(len(ids), quota), "cpus": ids,
+           "quota": quota, "at": now}
+    _write_json_atomic(p, fig)
+    return fig
+
+
+_LOGGED_ONCE: set[str] = set()
+
+
+def _log_once(key: str, msg: str) -> None:
+    if key not in _LOGGED_ONCE:
+        _LOGGED_ONCE.add(key)
+        log(msg)
+
+
+def _read_text_nofollow(p: Path) -> str:
+    """A ledger file's text, never through a link."""
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        with os.fdopen(fd, "r", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def _write_json_atomic(p: Path, data: dict) -> None:
+    """`data` to `p` through a fresh temp beside it and a rename."""
+    tmp = p.parent / f".t-{uuid.uuid4().hex}"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        os.write(fd, json.dumps(data).encode())
+    finally:
+        os.close(fd)
+    os.replace(tmp, p)
+
+
+class CpuClaim:
+    """A claim on the host's CPU budget (`_cpu_claim`): `cpus` once granted
+    (empty: not budgeted), fixed from then until it is released; `record`
+    its file in the ledger."""
+
+    def __init__(self, name: str, want: int | None, *,
+                 worker: bool = False) -> None:
+        self.name, self.want, self.worker = name, want, worker
+        self.cpus: list[int] = []
+        self.record: str | None = None
+        self.run: str | None = None
+        self.fd: int | None = None
+        self.agent: "_CpuAgent | None" = None
+        self.granted = threading.Event()
+        self.done = False
+        self.on_grant: list[Callable[[], None]] = []
+
+    def _grant(self) -> None:
+        self.granted.set()
+        for cb in self.on_grant:
+            with contextlib.suppress(RuntimeError):
+                cb()
+
+
+def _cpu_record_seq(name: str, prefix: str) -> int | None:
+    """The sequence number of a ledger record named `<prefix><seq:012d>-…`,
+    else None."""
+    if name.startswith(prefix) and name[1:13].isdigit() \
+            and name[13:14] == "-":
+        return int(name[1:13])
+    return None
+
+
+def _cpu_records(d: Path, mine: dict[str, CpuClaim]
+                 ) -> tuple[list[tuple[int, str, dict]], list[tuple[int, str]]]:
+    """The live claims and runs, each oldest first, under the ledger lock:
+    `([(seq, name, {want, cpus})], [(seq, name)])`. A record whose lock this
+    process can take has no holder (the kernel dropped a dead one's): it is
+    removed, so a dead claim's CPUs are free and a dead run no longer
+    divides the budget, and so is a temp nobody holds."""
+    claims: list[tuple[int, str, dict]] = []
+    runs: list[tuple[int, str]] = []
+    for name in os.listdir(str(d)):
+        if name in mine:
+            c = mine[name]
+            claims.append((int(name[1:13]), name,
+                           {"want": c.want, "cpus": list(c.cpus)}))
+            continue
+        tmp = name.startswith(".t-")
+        cseq = _cpu_record_seq(name, "c")
+        rseq = _cpu_record_seq(name, "r")
+        if not tmp and cseq is None and rseq is None:
+            continue
+        try:
+            fd = os.open(str(d / name), os.O_RDONLY | os.O_NOFOLLOW
+                         | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if tmp:
+                    continue
+                if rseq is not None:
+                    runs.append((rseq, name))
+                    continue
+                try:
+                    rec = json.loads(os.pread(fd, 1 << 16, 0).decode())
+                except (OSError, ValueError, UnicodeDecodeError):
+                    rec = {}
+                cpus = rec.get("cpus") if isinstance(rec, dict) else None
+                want = rec.get("want") if isinstance(rec, dict) else None
+                claims.append((int(cseq or 0), name, {
+                    "want": want if isinstance(want, int) else None,
+                    "cpus": [int(c) for c in cpus or []
+                             if isinstance(c, int)]}))
+                continue
+            with contextlib.suppress(OSError):
+                os.unlink(str(d / name))
+        finally:
+            os.close(fd)
+    claims.sort()
+    runs.sort()
+    return claims, runs
+
+
+def _cpu_write_record(c: CpuClaim) -> None:
+    """Rewrite `c`'s record from `c`, under the ledger lock."""
+    if c.fd is None:
+        return
+    raw = json.dumps({"name": c.name, "want": c.want, "worker": c.worker,
+                      "run": c.run, "cpus": list(c.cpus)}).encode()
+    os.ftruncate(c.fd, 0)
+    os.pwrite(c.fd, raw, 0)
+
+
+def _cpu_link_record(d: Path, prefix: str, seq: int, payload: dict
+                     ) -> tuple[str, int]:
+    """A ledger record, created, locked and filled under a temp name, then
+    linked in — under the ledger lock, so no reader sees it unlocked or
+    half-written: `(name, its locked fd)`. Its name is a fresh random id,
+    never a PID."""
+    name = f"{prefix}{seq:012d}-{uuid.uuid4().hex}"
+    tmp = d / f".t-{uuid.uuid4().hex}"
+    fd = os.open(str(tmp), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.pwrite(fd, json.dumps(payload).encode(), 0)
+        os.link(str(tmp), str(d / name))
+    except BaseException:
+        os.close(fd)
+        raise
+    finally:
         with contextlib.suppress(OSError):
-            sd.mkdir(parents=True, exist_ok=True)
-        for k in range(n):
-            i = (start + k) % n
-            try:
-                f = os.open(str(sd / f"w{width}-{i}"),
-                            os.O_RDONLY | os.O_CREAT, 0o644)
-            except OSError:
-                continue
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                os.close(f)
-                continue
-            fd, slot = f, i
-            break
-    if slot is None:
-        slot = min(range(n), key=lambda j: (_CPU_SLOTS_IN_USE.get(j, 0),
-                                            (j - start) % n))
-    _CPU_SLOTS_IN_USE[slot] = _CPU_SLOTS_IN_USE.get(slot, 0) + 1
-    return fd, slot, cpus[slot * width:(slot + 1) * width]
+            os.unlink(str(tmp))
+    return name, fd
 
 
-def _release_cpu_share(fd: int | None, slot: int | None) -> None:
-    """Undo `_take_cpu_share`. Never raises."""
-    _close_fd(fd)
-    if slot is not None and _CPU_SLOTS_IN_USE.get(slot, 0) > 0:
-        _CPU_SLOTS_IN_USE[slot] -= 1
+def _cpu_next_seq(claims: list[tuple[int, str, dict]],
+                  runs: list[tuple[int, str]]) -> int:
+    return max([r[0] for r in claims] + [r[0] for r in runs],
+               default=-1) + 1
+
+
+def _cpu_enqueue(d: Path, c: CpuClaim, seq: int) -> str:
+    """`c`'s record (`_cpu_link_record`), under the ledger lock, naming the
+    run it is this process's claim of (None: no run record), so a reader of
+    the ledger can tell what each waiter is entitled to."""
+    run = _CPU_RUN_RECORD
+    c.run = run[1] if run is not None and run[0] == d else None
+    name, fd = _cpu_link_record(d, "c", seq, {"name": c.name, "want": c.want,
+                                              "worker": c.worker,
+                                              "run": c.run, "cpus": []})
+    c.fd = fd
+    c.record = name
+    return name
+
+
+def _cpu_register_run() -> None:
+    """Hold this run's record in the configured ledger for the process's
+    life (DESIGN §6 *CPU is one host-wide budget, and a command waits for
+    its share of it*): every run on the host divides the budget, and the
+    kernel drops the record's lock when the process dies. A ledger that
+    cannot be used is logged, and this run's claims then count it as one
+    run more than the ledger shows."""
+    global _CPU_RUN_RECORD
+    d = _cpu_ledger_dir()
+    if d is None:
+        _log_once("cpu-no-ledger", "  CPU budget: no host directory, so "
+                  "this process's commands are not budgeted")
+        return
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        lk = os.open(str(d / "ledger.lock"),
+                     os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            claims, runs = _cpu_records(d, {})
+            name, fd = _cpu_link_record(d, "r", _cpu_next_seq(claims, runs),
+                                        {"run": True})
+        finally:
+            os.close(lk)
+    except OSError as e:
+        log(f"  CPU budget: could not register this run in {d} "
+            f"({e.strerror or e}); its claims count it as one more run")
+        return
+    old = _CPU_RUN_RECORD
+    _CPU_RUN_RECORD = (d, name, fd)
+    if old is not None:
+        with contextlib.suppress(OSError):
+            os.unlink(str(old[0] / old[1]))
+        _close_fd(old[2])
+
+
+class _CpuAgent:
+    """This process's side of one ledger: a thread that enqueues its claims
+    and admits its waiters in the host's order, each with its whole
+    entitlement, fixed for its life (DESIGN §6 *CPU is one host-wide budget,
+    and a command waits for its share of it*). It runs only while this
+    process has a claim."""
+
+    def __init__(self, d: Path) -> None:
+        self.d = d
+        self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.pending: list[CpuClaim] = []
+        self.mine: dict[str, CpuClaim] = {}
+        self.thread: threading.Thread | None = None
+        self.logged: tuple[int, float] | None = None
+
+    def submit(self, c: CpuClaim) -> None:
+        c.agent = self
+        with self.lock:
+            self.pending.append(c)
+            if self.thread is None:
+                self.thread = threading.Thread(
+                    target=self._loop, name="leerie-cpu-ledger", daemon=True)
+                self.thread.start()
+            self.wake.notify()
+
+    def release_claim(self, c: CpuClaim) -> None:
+        """Drop `c`: its record goes, then its lock. Never raises, never
+        waits for the ledger lock."""
+        with self.lock:
+            c.done = True
+            if c in self.pending:
+                self.pending.remove(c)
+            if c.record is not None:
+                self.mine.pop(c.record, None)
+        if c.record is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(str(self.d / c.record))
+        _close_fd(c.fd)
+        c.fd = None
+        c._grant()
+
+    def _loop(self) -> None:
+        while True:
+            with self.lock:
+                if not self.pending and not any(
+                        not c.cpus for c in self.mine.values()):
+                    # Nothing waits: a held claim needs no step until it is
+                    # released, and a new one wakes a new thread.
+                    self.thread = None
+                    return
+                if not self.pending:
+                    self.wake.wait(timeout=_CPU_POLL_SEC)
+            try:
+                self._ledger_step()
+            except Exception as e:  # noqa: BLE001 - a waiter must never hang
+                self._ledger_unusable(e)
+                time.sleep(_CPU_POLL_SEC)
+
+    def _ledger_unusable(self, e: Exception) -> None:
+        """The ledger cannot be used (its directory unwritable, a record
+        this process cannot parse): logged, and every waiter of this process
+        leaves the queue and runs unbudgeted rather than never."""
+        with self.lock:
+            waiting = [c for c in self.pending if not c.done]
+            waiting += [c for c in self.mine.values() if not c.cpus]
+            self.pending = []
+            for c in waiting:
+                if c.record is not None:
+                    self.mine.pop(c.record, None)
+        if waiting:
+            why = (e.strerror or str(e)) if isinstance(e, OSError) else (
+                f"{type(e).__name__}: {e}")
+            _log_once(f"cpu-ledger-{type(e).__name__}-"
+                      f"{getattr(e, 'errno', '')}",
+                      f"  CPU budget: the ledger {self.d} is unusable "
+                      f"({why}); commands run unbudgeted")
+        for c in waiting:
+            if c.record is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(str(self.d / c.record))
+            _close_fd(c.fd)
+            c.fd = None
+            c._grant()
+
+    def _ledger_step(self) -> None:
+        quota = _cgroup_cpu_quota()
+        with self.lock:
+            pending = [c for c in self.pending if not c.done]
+            mine = dict(self.mine)
+        self.d.mkdir(parents=True, exist_ok=True)
+        grants: list[CpuClaim] = []
+        lk = os.open(str(self.d / "ledger.lock"),
+                     os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            claims, runs = _cpu_records(self.d, mine)
+            seq = _cpu_next_seq(claims, runs)
+            for c in pending:
+                name = _cpu_enqueue(self.d, c, seq)
+                seq += 1
+                with self.lock:
+                    if c in self.pending:
+                        self.pending.remove(c)
+                    if c.done:
+                        with contextlib.suppress(OSError):
+                            os.unlink(str(self.d / name))
+                        _close_fd(c.fd)
+                        c.fd = None
+                        continue
+                    self.mine[name] = c
+                mine[name] = c
+                claims.append((seq - 1, name, {"want": c.want, "cpus": []}))
+            fig = _cpu_budget_figure(self.d, quota)
+            budget = fig.get("budget")
+            if not isinstance(budget, int) or budget < 1:
+                return
+            own = set(_host_cpu_list())
+            ids = [int(x) for x in fig.get("cpus") or [] if int(x) in own]
+            taken = {x for r in claims for x in r[2]["cpus"]}
+            free_n = max(0, budget - sum(len(r[2]["cpus"]) for r in claims))
+            free = [x for x in ids if x not in taken][:free_n]
+            run = _CPU_RUN_RECORD
+            names = [n for _s, n in runs]
+            rank = (names.index(run[1])
+                    if run is not None and run[0] == self.d
+                    and run[1] in names else None)
+            demand = _cpu_run_demand(mine)
+            # FIFO: the oldest waiter first, admitted only with its whole
+            # entitlement, and none past one that cannot be yet, whosever
+            # it is.
+            for _s, name, r in claims:
+                if r["cpus"]:
+                    continue
+                c = mine.get(name)
+                if c is None:
+                    break
+                if c.done:
+                    continue
+                n = _cpu_entitlement(budget, len(names), rank, c.want,
+                                     demand)
+                if len(free) < n:
+                    break
+                c.cpus, free = free[:n], free[n:]
+                r["cpus"] = list(c.cpus)
+                _cpu_write_record(c)
+                grants.append(c)
+            self._log_budget(fig)
+        finally:
+            os.close(lk)
+        for c in grants:
+            c._grant()
+
+    def _log_budget(self, fig: dict) -> None:
+        b = fig.get("budget")
+        now = time.monotonic()
+        if self.logged is not None and (self.logged[0] == b
+                                        or now - self.logged[1] < 60):
+            return
+        self.logged = (b, now)
+        quota = fig.get("quota")
+        log(f"  host CPU budget: {b} of {len(fig.get('cpus') or [])} CPUs"
+            + (f", quota {quota:g}" if quota else ""))
+
+
+_CPU_AGENTS: dict[str, tuple[int, _CpuAgent]] = {}
+_CPU_AGENTS_LOCK = threading.Lock()
+
+
+def _cpu_agent(d: Path) -> _CpuAgent:
+    """This process's agent for the ledger `d` (a forked child makes its
+    own)."""
+    with _CPU_AGENTS_LOCK:
+        got = _CPU_AGENTS.get(str(d))
+        if got is None or got[0] != os.getpid():
+            got = (os.getpid(), _CpuAgent(d))
+            _CPU_AGENTS[str(d)] = got
+        return got[1]
+
+
+def _cpu_claim_start(name: str, want: int | None, *,
+                     worker: bool = False) -> CpuClaim:
+    """Queue a claim on the host's budget without waiting: `granted` is set
+    once it is (at once, with no CPUs, where there is no ledger). `worker`:
+    a worker session's command, which its session's place in the run's
+    demand already counts."""
+    c = CpuClaim(name, want, worker=worker)
+    d = _cpu_ledger_dir()
+    if d is None:
+        _log_once("cpu-no-ledger", "  CPU budget: no host directory, so "
+                  "this process's commands are not budgeted")
+        c._grant()
+        return c
+    _cpu_agent(d).submit(c)
+    return c
+
+
+def _cpu_claim(name: str, want: int | None) -> CpuClaim:
+    """Claim CPUs and wait, in the host's order, until granted."""
+    c = _cpu_claim_start(name, want)
+    c.granted.wait()
+    return c
+
+
+async def _cpu_claim_async(name: str, want: int | None) -> CpuClaim:
+    """`_cpu_claim`, awaited without holding the event loop."""
+    c = CpuClaim(name, want)
+    d = _cpu_ledger_dir()
+    if d is None:
+        return _cpu_claim_start(name, want)
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+
+    def _done() -> None:
+        if not fut.done():
+            fut.set_result(None)
+    c.on_grant.append(lambda: loop.call_soon_threadsafe(_done))
+    _cpu_agent(d).submit(c)
+    try:
+        await fut
+    except BaseException:
+        _cpu_release(c)
+        raise
+    return c
+
+
+def _cpu_release(c: CpuClaim | None) -> None:
+    """Undo `_cpu_claim`. Never raises."""
+    if c is not None and c.agent is not None:
+        c.agent.release_claim(c)
+
+
+@contextlib.contextmanager
+def _cpu_claimed(name: str, want: int | None) -> Iterator[CpuClaim]:
+    c = _cpu_claim(name, want)
+    try:
+        yield c
+    finally:
+        _cpu_release(c)
+
+
+@contextlib.asynccontextmanager
+async def _cpu_claimed_async(name: str, want: int | None
+                             ) -> AsyncIterator[CpuClaim]:
+    c = await _cpu_claim_async(name, want)
+    try:
+        yield c
+    finally:
+        _cpu_release(c)
+
+
+class _CpuClaimServer:
+    """The socket a worker's shell claims each of its commands' CPUs on
+    (`scripts/worker-shell.py`): one connection per command, answered
+    `OK <cpus>` once granted; the claim lasts until every process of the
+    command has closed it. Each claim is capped at the worker's width."""
+
+    def __init__(self, d: Path) -> None:
+        self.path = d / "cpu.sock"
+        self.pid = os.getpid()
+        self.sock: socket.socket | None = None
+
+    def start(self) -> None:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.bind(str(self.path))
+            s.listen(128)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+        threading.Thread(target=self._accept, name="leerie-cpu-claims",
+                         daemon=True).start()
+
+    def _accept(self) -> None:
+        assert self.sock is not None
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,),
+                             daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        with conn:
+            try:
+                cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                       struct.calcsize("3i"))
+                pid = struct.unpack("3i", cred)[0]
+                conn.settimeout(_CPU_CLAIM_REQUEST_SEC)
+                req = conn.recv(64)
+                # Blocking from here: a claim waits its turn as long as the
+                # queue takes, and `MSG_DONTWAIT` below must return at once
+                # (on a socket with a timeout it waits out the timeout, and
+                # then the wait ended the claim of every command that
+                # waited longer than it).
+                conn.settimeout(None)
+            except OSError:
+                return
+            if req.strip() != b"claim":
+                return
+            c = _cpu_claim_start(f"worker-command-{pid}", _WORKER_CPU_WIDTH,
+                                 worker=True)
+            try:
+                while not c.granted.wait(_CPU_POLL_SEC):
+                    try:
+                        if not conn.recv(1, socket.MSG_DONTWAIT):
+                            return
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        return
+                conn.sendall(f"OK {','.join(map(str, c.cpus))}\n".encode())
+                while conn.recv(4096):
+                    pass
+            except OSError:
+                return
+            finally:
+                _cpu_release(c)
+
+
+_CPU_SERVER: _CpuClaimServer | None = None
+_CPU_SERVER_LOCK = threading.Lock()
+
+
+def _cpu_claim_server() -> _CpuClaimServer:
+    """This process's claim socket, started on first use (a forked child
+    starts its own), in a private directory of its own."""
+    global _CPU_SERVER
+    with _CPU_SERVER_LOCK:
+        if _CPU_SERVER is None or _CPU_SERVER.pid != os.getpid():
+            srv = _CpuClaimServer(_new_private_tmp("cpu-"))
+            try:
+                srv.start()
+            except OSError as e:
+                die(f"leerie could not open the socket its workers' commands "
+                    f"claim CPUs on ({e}) (DESIGN §6 *CPU is one host-wide "
+                    "budget, and a command waits for its share of it*).")
+            _CPU_SERVER = srv
+        return _CPU_SERVER
 
 
 def _apply_cpu_share(pid: int, cpus: list[int], label: str) -> None:
-    """Confine the held process `pid` to `cpus` before its gate opens, so
-    every descendant inherits the set. A refusal is logged: the process then
-    sees every CPU, as before."""
+    """Pin the held process `pid` to its claim's `cpus` before its gate
+    opens, so every descendant inherits the set. A refusal is logged: the
+    process then sees every CPU, as before the budget, while its claim
+    still holds its CPUs."""
     if not cpus:
         return
     try:
@@ -10710,6 +11359,11 @@ def _apply_cpu_share(pid: int, cpus: list[int], label: str) -> None:
     except OSError as e:
         log(f"  {label}: could not set its CPU share "
             f"({e.strerror or e}); it sees every CPU")
+
+
+def _cpus_arg(c: CpuClaim | None) -> list[int] | None:
+    """The CPUs a confined spawn is pinned to (`_confined_argv(cpus=)`)."""
+    return list(c.cpus) if c is not None and c.cpus else None
 
 
 def _auto_worker_memory_max_legacy(max_parallel: int) -> int:
@@ -12365,10 +13019,14 @@ async def _run_streaming(
     starts held behind the spawn gate until its pid is enrolled there, so
     every process it forks is inside (DESIGN §6 *Enrollment holds the
     spawn*). The caller owns the cgroup's lifetime (`_run_contained`).
-    `cpu_share`, for a cgroup with a memory ceiling: the held command also
-    gets its CPU share before it starts (`_take_cpu_share`, DESIGN §6 *A
-    worker's share of the CPUs and of the memory is one share*), held for
-    its life.
+    Every command holds a claim on the host's CPU budget for its life,
+    granted before it is spawned (so its timeout starts once it has its
+    CPUs) and pinned by the shim before it runs anything (DESIGN §6 *CPU is
+    one host-wide budget, and a command waits for its share of it*):
+    `cpu_share`, for a cgroup with a memory ceiling, caps the claim at the
+    run's width (`_WORKER_CPU_WIDTH`, DESIGN §6 *A worker's share of the
+    CPUs and of the memory is one share*); without it the claim may reach
+    the whole budget.
     Every command run here is the repository's, so it runs in
     `_repo_command_env` — without leerie's hooks-off git entry.
 
@@ -12445,24 +13103,31 @@ async def _run_streaming(
     taken = (_ShimTaken(label or " ".join(cmd))
              if sandbox is not None and (sandbox.place or sandbox.replace
                                          or sandbox.remove) else None)
-    cpu_fd: int | None = None
-    cpu_slot: int | None = None
+    cpu_claim: CpuClaim | None = None
     try:
         async with _exec_lock().shared():
+            cpu_claim = await _cpu_claim_async(
+                label or cmd[0], _WORKER_CPU_WIDTH if cpu_share else None)
+            cpus = _cpus_arg(cpu_claim) or []
+            # The set is pinned on the held process below, not by the shim.
             spawn_cmd = _confined_argv(grants, list(cmd), sandbox=sandbox,
                                        report_fd=report_fd,
                                        refusal_fd=refusals.fd,
                                        taken_fd=(taken.fd if taken is not None
-                                                 else None))
+                                                 else None),
+                                       cpus=None)
             # A command in a run's tree runs on that tree's store set: its
             # own stores for `_TREE_STORE_VARS`, or in a tree a worker
             # writes that side's cache for every store variable (DESIGN §6
             # *Which stores an install may share*, *A tree's stores are the
             # tree's, whoever writes it*).
             env = _tree_stores_for(env if env is not None else os.environ, cwd)
+            if cpus:
+                # `os.cpu_count()` reads the host, not the affinity.
+                env = {**env, "PYTHON_CPU_COUNT": str(len(cpus))}
             gate_r: int | None = None
             gate_w: int | None = None
-            if cgroup_sid is not None:
+            if cgroup_sid is not None or cpus:
                 spawn_cmd, gate_r, gate_w = _spawn_held_argv(spawn_cmd)
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -12496,10 +13161,9 @@ async def _run_streaming(
                     raise
                 if refused is not None and enroll_failure is not None:
                     enroll_failure.append(refused)
-                if cpu_share:
-                    cpu_fd, cpu_slot, cpus = _take_cpu_share(cgroup_sid)
-                    _apply_cpu_share(proc.pid, cpus, label or cmd[0])
-                _release_spawn_gate(gate_w)
+            # Its CPUs, fixed for its life, before it runs anything.
+            _apply_cpu_share(proc.pid, cpus, label or cmd[0])
+            _release_spawn_gate(gate_w)
 
             tail: deque[str] = deque(maxlen=tail_lines)
             log_fh = None
@@ -12579,7 +13243,7 @@ async def _run_streaming(
                 report_into += report_fh.read()
             return rc, "\n".join(tail)
     finally:
-        _release_cpu_share(cpu_fd, cpu_slot)
+        _cpu_release(cpu_claim)
         if report_fh is not None:
             report_fh.close()
         try:
@@ -26165,12 +26829,16 @@ def _require_worker_view() -> None:
                 "is only a confined process's*).")
     if wr is None or not _isolated():
         return
-    argv = _confined_argv(WorkerGrants(rw=("/dev/null",), ro=("/",)),
-                          ["test", "-e", _WORKER_ENV_MARK], refusal_fd=None)
     try:
-        r = subprocess.run(argv, cwd="/", stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=60,
-                           check=False)
+        # One process: a claim of one CPU (DESIGN §6 *CPU is one host-wide
+        # budget, and a command waits for its share of it*).
+        with _cpu_claimed("worker view probe", 1) as cpu:
+            argv = _confined_argv(WorkerGrants(rw=("/dev/null",), ro=("/",)),
+                                  ["test", "-e", _WORKER_ENV_MARK],
+                                  refusal_fd=None, cpus=_cpus_arg(cpu))
+            r = subprocess.run(argv, cwd="/", stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=60,
+                               check=False)
     except (OSError, subprocess.SubprocessError) as e:
         die(f"the confinement check could not run a command in the "
             f"repository's root ({type(e).__name__}: {e}).")
@@ -26383,7 +27051,8 @@ def _require_heldout_sandbox(run_dir: Path) -> None:
     raw = b""
     placed_on_disk = False
     try:
-        with tempfile.TemporaryFile(dir=str(probe)) as rep:
+        with tempfile.TemporaryFile(dir=str(probe)) as rep, \
+                _cpu_claimed("held-out sandbox probe", 1) as cpu:
             argv = _confined_argv(
                 grants,
                 [sys.executable, "-I", "-S", str(SANDBOX_PROBE_SCRIPT),
@@ -26392,7 +27061,8 @@ def _require_heldout_sandbox(run_dir: Path) -> None:
                 sandbox=HeldOutSandbox(view=str(view),
                                        place=((str(held), rel),),
                                        report=str(view / "report.json")),
-                report_fd=rep.fileno(), worker_root=False, refusal_fd=None)
+                report_fd=rep.fileno(), worker_root=False, refusal_fd=None,
+                cpus=_cpus_arg(cpu))
             r = subprocess.run(argv, cwd=str(view), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=60,
                                pass_fds=(rep.fileno(),))
@@ -27620,7 +28290,8 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
                    sandbox: HeldOutSandbox | None = None,
                    report_fd: int | None = None, cli: bool = False,
                    worker_root: bool = True,
-                   taken_fd: int | None = None) -> list[str]:
+                   taken_fd: int | None = None,
+                   cpus: list[int] | None = None) -> list[str]:
     """`cmd` started through the Landlock shim with `grants`. With
     `sandbox`, in a held-out sandbox (always: a held-out file never runs
     outside one, and the shim refuses where it cannot build one), its
@@ -27642,12 +28313,22 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
     (a test reads every call): None only for `_require_confinement`'s own
     probes, which read the shim's exit themselves. `taken_fd` (with
     `sandbox`): the write end of the spawn's `_ShimTaken`, where the shim
-    says a held-out file's path is the tree's."""
+    says a held-out file's path is the tree's. `cpus`: the CPUs the
+    command's claim on the host's budget was granted (`_cpus_arg`), which
+    the shim pins it to before it runs anything (`--cpus`); None for a
+    worker's CLI, whose commands claim their own through the claim socket
+    it is handed (`--cpu-socket`), and where there is no ledger (DESIGN §6
+    *CPU is one host-wide budget, and a command waits for its share of
+    it*). Every call in this module names it (a test reads every call)."""
     # `-S`: the shim imports only the standard library, and `site` cost
     # ~15 ms of every worker's start (measured).
     argv = [sys.executable, "-I", "-S", str(LANDLOCK_SCRIPT)]
     if refusal_fd is not None:
         argv += ["--refusal-fd", str(refusal_fd)]
+    if cpus:
+        argv += ["--cpus", ",".join(str(int(c)) for c in cpus)]
+    if cli and _cpu_ledger_dir() is not None:
+        argv += ["--cpu-socket", str(_cpu_claim_server().path)]
     wr = _worker_root() if worker_root else None
     if sandbox is not None:
         argv += ["--sandbox", "--view", sandbox.view]
@@ -29083,7 +29764,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 else None)
     spawn_cmd = ([_exe_from_root(cmd[0]), *cmd[1:]] if grants is None
                  else _confined_argv(grants, list(cmd), cli=True,
-                                     refusal_fd=refusals.fd))
+                                     refusal_fd=refusals.fd, cpus=None))
     gate_r: int | None = None
     gate_w: int | None = None
     if cgroup_sid is not None:
@@ -29176,8 +29857,6 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # of surfacing as an apparently-unrelated log line — see _cgroup_enroll's
     # docstring for the incident this closes.
     cgroup_enroll_failure: str | None = None
-    cpu_fd: int | None = None
-    cpu_slot: int | None = None
     if cgroup_sid is not None:
         try:
             cgroup_enroll_failure = await asyncio.to_thread(
@@ -29189,12 +29868,13 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 refusals.close()
             await exec_hold.aclose()
             raise
-        # The CPU half of the worker's share, set while it is still held
-        # (DESIGN §6 *A worker's share of the CPUs and of the memory is one
-        # share*).
-        cpu_fd, cpu_slot, cpus = _take_cpu_share(cgroup_sid)
-        _apply_cpu_share(proc.pid, cpus, f"[{sid}]")
-        _release_spawn_gate(gate_w)
+    # The worker's session holds no CPU claim: each of its commands claims
+    # its own through its shell. It is a live worker of the run, which keeps
+    # room in the run's share for one command of its width, from before its
+    # gate opens until its cgroup is gone (DESIGN §6 *CPU is one host-wide
+    # budget, and a command waits for its share of it*).
+    _cpu_worker_live(1)
+    _release_spawn_gate(gate_w)
     # Track every descendant PID that ever appears under this worker. Claude
     # Code's Bash tool uses `run_in_background: true` to fire-and-forget
     # long-running commands (test runners, builds, dev servers); those
@@ -29586,67 +30266,72 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
             await descendant_tracker.stop_and_reap()
             raise
     finally:
-        # Un-register the worker PID: asyncio has now finished awaiting it
-        # (proc.wait() resolved inside the gather, or we terminated it), so the
-        # zombie reaper may safely reap it if it lingers as a <defunct>.
-        _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
-        # The watchdog runs for the whole worker lifetime and must be
-        # cancelled on every exit path (success, timeout, abort) so it
-        # doesn't outlive the worker and fire spuriously against a stale
-        # `last_event_at`. The contextlib.suppress is the standard
-        # asyncio pattern for awaiting a cancelled task without
-        # propagating the CancelledError.
-        watchdog_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watchdog_task
-        # Read the cgroup's final oom_kill counter BEFORE destroy tears the
-        # cgroup down — destroy rmdirs it, so this is the last point a stat
-        # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
-        # *Detecting memory OOM*); None when containment is off or the
-        # broker errors, same "cannot tell" contract as every other
-        # _cgroup_stat call site.
-        final_stat = _cgroup_stat(cgroup_sid)
-        # Reap any backgrounded subprocesses the worker left behind BEFORE
-        # destroying the cgroup. `claude -p` workers use Claude Code's Bash
-        # tool with `run_in_background: true` for long-running tasks (test
-        # runners, builds, dev servers — DESIGN §6). Those subprocesses are
-        # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
-        # still be alive (and thus still cgroup members) at this point on the
-        # success path — the timeout/abort paths above already reap before
-        # terminating, but this success-path finally previously destroyed the
-        # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
-        # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
-        # so stop_and_reap must run before _cgroup_destroy here too.
-        leaked = await descendant_tracker.stop_and_reap()
-        if leaked:
-            log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
-                f"that survived `claude -p` exit")
-        # cgroup teardown via the broker. The broker's destroy atomically
-        # reaps any worker-tree process that survived _terminate_proc_tree /
-        # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
-        # parent on v1) — a backstop for the backgrounded grandchild class —
-        # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
-        # across a long-running orchestrator. Best-effort: socket errors are
-        # logged inside _cgroup_destroy, never raised.
-        #
-        # Off the event loop, unlike the other _cgroup_* round-trips in this
-        # coroutine. Those are bounded by _cgroup_request's 5s default and
-        # return as fast as the broker can read two files; this one BLOCKS
-        # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
-        # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
-        # timeout now 15s. A conformer's teardown would otherwise stall every
-        # other streaming worker on the loop for seconds at a time.
-        #
-        # Awaiting inside a `finally` is done cautiously here: this block
-        # already contains two awaits, `_gather_or_cancel` cancels each task
-        # exactly once and then waits on the cleanup gather with no timeout,
-        # and this is the last statement — so a suspension here resumes
-        # normally rather than re-raising. `to_thread` is not itself
-        # cancellable, but the worker thread completes the round-trip
-        # regardless, so the broker still receives the destroy.
-        await asyncio.to_thread(_cgroup_destroy, cgroup_sid)
-        # Its processes are gone: so is its claim on a CPU slot.
-        _release_cpu_share(cpu_fd, cpu_slot)
+        # The worker's session ends with this block whatever its
+        # teardown raises, and its place in the run's demand with it
+        # (DESIGN §6 *CPU is one host-wide budget, and a command waits
+        # for its share of it*).
+        try:
+            # Un-register the worker PID: asyncio has now finished awaiting it
+            # (proc.wait() resolved inside the gather, or we terminated it), so the
+            # zombie reaper may safely reap it if it lingers as a <defunct>.
+            _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
+            # The watchdog runs for the whole worker lifetime and must be
+            # cancelled on every exit path (success, timeout, abort) so it
+            # doesn't outlive the worker and fire spuriously against a stale
+            # `last_event_at`. The contextlib.suppress is the standard
+            # asyncio pattern for awaiting a cancelled task without
+            # propagating the CancelledError.
+            watchdog_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watchdog_task
+            # Read the cgroup's final oom_kill counter BEFORE destroy tears the
+            # cgroup down — destroy rmdirs it, so this is the last point a stat
+            # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
+            # *Detecting memory OOM*); None when containment is off or the
+            # broker errors, same "cannot tell" contract as every other
+            # _cgroup_stat call site.
+            final_stat = _cgroup_stat(cgroup_sid)
+            # Reap any backgrounded subprocesses the worker left behind BEFORE
+            # destroying the cgroup. `claude -p` workers use Claude Code's Bash
+            # tool with `run_in_background: true` for long-running tasks (test
+            # runners, builds, dev servers — DESIGN §6). Those subprocesses are
+            # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
+            # still be alive (and thus still cgroup members) at this point on the
+            # success path — the timeout/abort paths above already reap before
+            # terminating, but this success-path finally previously destroyed the
+            # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
+            # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
+            # so stop_and_reap must run before _cgroup_destroy here too.
+            leaked = await descendant_tracker.stop_and_reap()
+            if leaked:
+                log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
+                    f"that survived `claude -p` exit")
+            # cgroup teardown via the broker. The broker's destroy atomically
+            # reaps any worker-tree process that survived _terminate_proc_tree /
+            # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
+            # parent on v1) — a backstop for the backgrounded grandchild class —
+            # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
+            # across a long-running orchestrator. Best-effort: socket errors are
+            # logged inside _cgroup_destroy, never raised.
+            #
+            # Off the event loop, unlike the other _cgroup_* round-trips in this
+            # coroutine. Those are bounded by _cgroup_request's 5s default and
+            # return as fast as the broker can read two files; this one BLOCKS
+            # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
+            # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
+            # timeout now 15s. A conformer's teardown would otherwise stall every
+            # other streaming worker on the loop for seconds at a time.
+            #
+            # Awaiting inside a `finally` is done cautiously here: this block
+            # already contains two awaits, `_gather_or_cancel` cancels each task
+            # exactly once and then waits on the cleanup gather with no timeout,
+            # and this is the teardown's last await — so a suspension here resumes
+            # normally rather than re-raising. `to_thread` is not itself
+            # cancellable, but the worker thread completes the round-trip
+            # regardless, so the broker still receives the destroy.
+            await asyncio.to_thread(_cgroup_destroy, cgroup_sid)
+        finally:
+            _cpu_worker_live(-1)
 
         # Drop the staged prompt file. The child holds its own dup of the
         # descriptor, so this neither disturbs a still-running worker nor
@@ -35570,11 +36255,13 @@ async def _mise_registry_names(st: "State") -> frozenset[str]:
         out = ""
         try:
             grants = _measurement_grants(st, tree)
-            async with _exec_lock().shared():
+            async with _exec_lock().shared(), \
+                    _cpu_claimed_async("mise registry", 1) as cpu:
                 with _shim_refusals("mise registry") as refusal_fd:
                     r = await _run_proc(
                         _confined_argv(grants, ["mise", "registry"],
-                                       refusal_fd=refusal_fd),
+                                       refusal_fd=refusal_fd,
+                                       cpus=_cpus_arg(cpu)),
                         cwd=tree,
                         env=_grant_env(_repo_command_env(os.environ), grants),
                         timeout=_MISE_REGISTRY_TIMEOUT,
@@ -35639,13 +36326,15 @@ async def _mise_latest(st: "State", tool: str, version: str
     tree = _judgment_cwd(st)
     try:
         grants = _measurement_grants(st, tree, TOOLCHAIN_KIND)
-        async with _exec_lock().shared():
+        async with _exec_lock().shared(), \
+                _cpu_claimed_async("mise latest", 1) as cpu:
             with _shim_refusals(f"mise latest {tool}@{version}"
                                 ) as refusal_fd:
                 r = await _run_proc(
                     _confined_argv(grants,
                                    ["mise", "latest", f"{tool}@{version}"],
-                                   refusal_fd=refusal_fd),
+                                   refusal_fd=refusal_fd,
+                                   cpus=_cpus_arg(cpu)),
                     cwd=tree,
                     env=_grant_env(_repo_command_env(os.environ), grants),
                     timeout=_MISE_LATEST_TIMEOUT,
@@ -36104,12 +36793,14 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # communicate() shape fixed for `mise install` above).
     try:
         # A confined command: under the execution lock, as `_run_streaming`.
-        async with _exec_lock().shared():
+        async with _exec_lock().shared(), \
+                _cpu_claimed_async("mise ls", 1) as cpu:
             with _shim_refusals("mise ls --current --json") as refusal_fd:
                 result = await _run_proc(
                     _confined_argv(grants,
                                    ["mise", "ls", "--current", "--json"],
-                                   refusal_fd=refusal_fd),
+                                   refusal_fd=refusal_fd,
+                                   cpus=_cpus_arg(cpu)),
                     cwd=str(repo_root),
                     env=_grant_env(_repo_command_env(env), grants),
                     timeout=MISE_LS_TIMEOUT,
@@ -36140,11 +36831,13 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # check that a recipe's program is one the run can run
     # (`_recipe_program_issues`). Not fatal, as the capture above.
     try:
-        async with _exec_lock().shared():
+        async with _exec_lock().shared(), \
+                _cpu_claimed_async("mise bin-paths", 1) as cpu:
             with _shim_refusals("mise bin-paths") as refusal_fd:
                 result = await _run_proc(
                     _confined_argv(grants, ["mise", "bin-paths"],
-                                   refusal_fd=refusal_fd),
+                                   refusal_fd=refusal_fd,
+                                   cpus=_cpus_arg(cpu)),
                     cwd=str(repo_root),
                     env=_grant_env(_repo_command_env(env), grants),
                     timeout=MISE_LS_TIMEOUT,
@@ -70373,10 +71066,14 @@ def _ts_script_run(argv: list[str], *, tree: str | Path,
             "whose grant does not reach it — leerie's own invariant is "
             "broken (DESIGN §6 *Leerie's runs of the repository's commands "
             "are confined too*). Report this.")
-    with _shim_refusals(" ".join(argv)) as refusal_fd:
+    # One node process: a claim of one CPU, held for the script's life
+    # (DESIGN §6 *CPU is one host-wide budget, and a command waits for its
+    # share of it*).
+    with _shim_refusals(" ".join(argv)) as refusal_fd, \
+            _cpu_claimed("AST script", 1) as cpu:
         return subprocess.run(
             _confined_argv(grants, argv, refusal_fd=refusal_fd,
-                           sandbox=sandbox),
+                           sandbox=sandbox, cpus=_cpus_arg(cpu)),
             cwd=str(tree), stdin=subprocess.DEVNULL, capture_output=True,
             text=text, timeout=timeout, check=False, pass_fds=(refusal_fd,),
             # The tree's stores, as every command leerie runs there
@@ -71359,8 +72056,12 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             log_prefix="delivery detection"):
         return {"enabled": False, "skipped": "dependency install failed"}
     async with _exec_lock().shared():
-        ts_ok = _ts_resolvable(
-            confirm_tree, grants=_measurement_grants(st, confirm_tree))
+        # Off the event loop: the script's CPU claim may wait its turn
+        # (DESIGN §6 *CPU is one host-wide budget, and a command waits for
+        # its share of it*).
+        ts_ok = await asyncio.to_thread(
+            _ts_resolvable, confirm_tree,
+            grants=_measurement_grants(st, confirm_tree))
     if not ts_ok:
         # The AST coupling check is JS/TS-only, as benched: without it
         # no sample could ever be confirmed, so none is spawned.
@@ -79729,8 +80430,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     graph = _js_source_graph(_run_repo(st), head) if sets else {}
     shape = (st.data.get("defect_scope") or {}).get("defect_shape") or ""
     async with _exec_lock().shared():
-        ast_ok = _redrive_ast_available(
-            staging, grants=_measurement_grants(st, staging))
+        # Off the event loop, as every AST script's claim may wait.
+        ast_ok = await asyncio.to_thread(
+            _redrive_ast_available, staging,
+            grants=_measurement_grants(st, staging))
     trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
     prior_members: list[str] = []
     # The baseline is the first thing a round spends, so a budget already
@@ -80395,7 +81098,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             or bool(ge.get("test_closure_breach")))
                     if escalate:
                         async with _exec_lock().shared():
-                            eg = _redrive_escalation_gate(
+                            # Off the event loop, as every AST script's
+                            # claim may wait.
+                            eg = await asyncio.to_thread(
+                                _redrive_escalation_gate,
                                 staging, pre_sha, post_sha,
                                 grants=_measurement_grants(st, staging))
                         ge["gate"] = eg
@@ -90796,6 +91502,15 @@ def main() -> int | None:
     # so an abnormal exit or a client that loses the piped stream still leaves
     # a diagnosable trail (the gap that made run 26fd0fa5 undiagnosable).
     _install_run_log_tee(st.run_dir)
+
+    # Every confined command of this run claims its CPUs from the host's
+    # one budget, in the directory every run on the host shares (DESIGN §6
+    # *CPU is one host-wide budget, and a command waits for its share of
+    # it*): named before the confinement check, whose probes claim too.
+    _configure_cpu_ledger(_host_shared_dir(st) / _CPU_LEDGER_DIRNAME)
+    # This run divides the budget with every other run on the host for as
+    # long as it lives.
+    _cpu_register_run()
 
     # Before ANY dispatch that can start a worker or a repository command —
     # a fresh run, `resume`, `--phase judge|heal` — and after the tee, so a

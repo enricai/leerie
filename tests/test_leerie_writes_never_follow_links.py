@@ -458,9 +458,12 @@ _LEERIE_ONLY = {
     # grant names for writing: made, removed with its holder, or removed
     # once nothing locks it.
     "_new_claim_file", "_release_build_claim", "_live_build_claims",
-    # A CPU slot's lock file, beside the build slots' in the host
-    # directory, which no grant names for writing.
-    "_take_cpu_share",
+    # The host CPU ledger (its lock, records and `budget.json`), beside the
+    # build slots in the host directory, which no grant names for writing
+    # (DESIGN §6 *CPU is one host-wide budget*).
+    "_cpu_link_record", "_cpu_register_run", "_cpu_records",
+    "_write_json_atomic", "_ledger_step", "_ledger_unusable",
+    "release_claim",
     "_sweep_measure_dirs", "_measure_dir_at", "_reap_idle_worktrees",
     "_reap_launcher_logs",
     "_acceptance_parse_probe", "_acceptance_parse_probe_run",
