@@ -789,7 +789,7 @@ reason}` rather than a bare string:
   `reason` always names the owner; the orchestrator filters these out of
   matching and collects them into a `preconditions` section of the
   assembled plan — the human sees the insight as a deploy note, not a
-  hard edge. In a run-group (§20), a sibling repo in the group is still
+  hard edge. In a run-group (§20, superseded; until stage 2), a sibling repo in the group is still
   `external` by design, and `reason` naming it is what finalize turns into
   a deploy-ordering note.
 
@@ -26743,11 +26743,14 @@ recurs everywhere in the design:
   scoped to the run's own repo when inspect-dir mounts are in play; it
   computes path resolution itself and soft-drops any subtask whose paths
   resolve under a read-only mount instead. The planner prompt documents
-  the constraint, but the soft-drop is the actual guarantee.
-  This holds for N=1. Under the workspace (§6 *The workspace*, N>1) a
-  subtask names its one `repo`, an enum built from the aliases, and a path
-  outside that repo is rejected and sent back for re-planning; the soft-drop
-  then covers only reference-only inspect dirs.
+  the constraint. Under the workspace model `_filter_offtree_subtasks` still
+  guards the inspect dirs, but it is not the real blocker: Landlock (a
+  worker cannot write outside its own paths) and one worktree per subtask
+  are, so a subtask that strays still cannot write to a peer repo or an
+  inspect dir. Under the workspace (§6 *The workspace*, N>1) a subtask names
+  its one `repo`, an enum built from the aliases, and a path outside that
+  repo is rejected and sent back for re-planning; the soft-drop then covers
+  only reference-only inspect dirs.
 - The orchestrator does not trust the reconciler to verify its own mutations
   are acyclic; it runs Tarjan's SCC on the post-mutation graph itself,
   recommends a resolution from structural signals, and respawns the
@@ -27945,11 +27948,12 @@ what the architecture can guarantee.
   and multiple clones running concurrently are independent by
   construction — but leerie does nothing to coordinate across clones
   within a single run. For workloads spanning *multiple repositories*,
-  leerie offers **run-groups** (§20): N isolated single-repo runs
-  launched together with a shared brief and read-only cross-repo
-  visibility. The boundary is deliberate — no cross-repo merge, no
-  cross-repo DAG edges, N independent (non-atomic) PRs, with cross-repo
-  prerequisites surfaced as deploy-ordering notes rather than hard edges.
+  leerie offers the **workspace** (§6 *The workspace*): one run over N
+  writable peer repos, with cross-repo `depends_on` edges and one PR per
+  repo. Stage 1 delivers N=1 only; until the N>1 stages land, run-groups
+  (§20, superseded) still ship: N isolated single-repo runs with a shared
+  brief and read-only cross-repo visibility. Two PRs never merge
+  atomically, in either model.
 - **Push assumes a remote named `origin`.** Finalize pushes to `origin`
   and opens the PR against its GitHub repo. A fork pattern where the
   user's write-access remote has a different name (e.g. `mine` pushing to
@@ -28045,7 +28049,7 @@ is deliberate and is justified in the section named.
 | Gather information from the codebase | §11 | Codebase first, research second, user only for genuine intent. |
 | Compact context at 70% | §10 | Replaced by orchestrator-driven handoff — no channel exists to trigger self-compaction. A lower auto-compaction threshold is an optional backstop only. |
 | (implicit) bounded cost | §13 | A hard cap on total workers; the original bounded every inner loop but not total fan-out. |
-| (extension) multi-repo coordination | §20 | Not in the original specification. Run-groups extend leerie to N isolated single-repo runs sharing a `group_id`, with read-only cross-repo visibility and deploy-ordering notes. The original spec was scoped to one repository; run-groups are a deliberate extension beyond that scope, not a mapping to any original requirement. |
+| (extension) multi-repo coordination | §20 | Not in the original specification. Run-groups (superseded by the workspace) extended leerie to N isolated single-repo runs sharing a `group_id`, with read-only cross-repo visibility and deploy-ordering notes. The original spec was scoped to one repository; run-groups are a deliberate extension beyond that scope, not a mapping to any original requirement. |
 
 ---
 
@@ -28312,3 +28316,14 @@ separate runs.
 - The laptop remains the sequencer and no coordinator machine exists.
 - The PRs are independent and leerie never merges them.
 - Multi-repo chains stay out of scope until stage 5 (§19).
+
+### What run groups deliberately did not provide (history)
+
+Cross-repo merge, cross-repo DAG edges, and atomic PRs. The first and third
+stay true. Cross-repo DAG edges are the part this design reverses: the
+workspace has them, as `depends_on` across repos in one wave graph.
+
+### Removal
+
+The `leerie group` verbs and `--group-id` are removed in stage 2, not in
+stage 1 and not in the run that wrote this section.
