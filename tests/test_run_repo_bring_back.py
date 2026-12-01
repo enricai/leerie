@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys as _sys0
 from pathlib import Path
 
 import pytest
+
+_sys0.path.insert(0, str(Path(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 
 from tests.conftest import HAS_JQ
 from tests.conftest import run_git_out  # noqa: E402
