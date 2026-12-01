@@ -9765,3 +9765,42 @@ match on text it rendered itself; only `claude_p` is scripted:
 On origin/main the real-path test fails by value (`[] == [0]`). Mutation-
 checked: dropping the `surface` break turns 5 tests red; skipping the
 witness check turns 7 red.
+
+## A "no regressions" item is always a falsifier item, confirmed base against head
+
+`tests/test_regression_item_falsified.py` (DESIGN §8 *A test outcome is the
+failing-test-ID diff's to settle*, issue #485) runs on a synthetic pytest
+repository. It uses the real `_falsify_items` and its gates, the held-out
+runner, the flip runner (`_redrive_probe_flips`), `_run_delivery_detection`,
+`_redrive_recheck_items` and `_ratchet_run_watch`. Only `claude_p` and the
+TS AST facts are stubbed, plus `_redrive_probe_flips` where a test needs a
+given flip result or a raise (named in its docstring).
+
+- An item typed `execution` / `check: test_id_diff` is a falsifier item. It
+  gets the leads (the run's changed non-test hunks and the verified review
+  `regression` findings) and no other item does. With no leads, the payload
+  is byte for byte unchanged. The no-work falsifier leaves such an item
+  out (the run's start has no change to regress), and the observability
+  judge is never asked about it.
+- A probe is confirmed only when it passes on the run's start and fails
+  under B\* on the final commit. A probe failing on both is no regression.
+  Without a known start, nothing is confirmed.
+- Detection holds a confirmed regression unmet though the diff reads met,
+  and resettling keeps it unmet. A re-check on a new head re-runs only a
+  confirmed sample's probe.
+- An unmeasured base check is no verdict:
+  - The reason names each unmeasured side with the runner's typed reason,
+    including `case_not_run`: the final commit's report does not list the
+    case.
+  - A raised `subprocess.TimeoutExpired`, `WorkerError` or other exception
+    is recorded with a typed reason and never the raised text.
+  - Real detection lists the item under "Needs human verification".
+- The probe stores:
+  - A sample the base check rejects never touches the item's store, which
+    an earlier confirmed sample and the ratchet's watch read.
+  - A confirmed sample is the store's only entry.
+- The ratchet's watch reads a case its commit never ran as no verdict: the
+  row is unmeasured and not accepted.
+- `_regression_hunks` diffs a renamed file as its old and new path, so only
+  the edited lines are shown. A file name git cannot decode still reaches
+  the hunks.

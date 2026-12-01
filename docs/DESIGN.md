@@ -14748,9 +14748,50 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   tree (`_d1_untouched_verdict`): empty output is met, a listed file is
   unmet with that file as evidence; an unsafe path, an unknown own
   start or a git error sends the item to the judge.
-- **A test outcome is the failing-test-ID diff's to settle, never prose.**
-  An item typed `execution` / `check: test_id_diff` is never judged, never
-  falsified and never sent to an implementer: code reads the final tree's
+- **A test outcome is the failing-test-ID diff's to settle, never prose —
+  but the diff settles only "existing tests do not newly fail".** A "no
+  regressions" item says more than that: behaviour the base had that no
+  existing test pins, broken by the change, is a regression too, and the
+  diff cannot see it (two runs claimed done carrying one each — a short
+  secret beside a separator no longer masked, a field retyped and still
+  spliced as a scalar — both later reverted). So an item typed
+  `execution` / `check: test_id_diff` is never judged by reading and never
+  sent to an implementer on the diff's verdict, but it **is always a
+  falsifier item**, at detection and at every re-check when the head
+  moves (*Every item the tree that ships reports met passed detection's
+  bar on it*). Its falsifier is given leads no other item gets: the run's
+  changed hunks (the diff of the changed production files from the run's
+  start, each file a fair share of the budget so a generated file cannot
+  crowd out the rest — the changed predicates a regression moves) and the
+  whole-PR review's verified `regression` findings, both as hypotheses to
+  test. A probe of this item is confirmed by every gate a falsifier probe
+  meets and one more that code runs: it passes on the run's start and
+  fails on the final commit (the saved probe through the pre/post flip
+  runner, B\* with the start as the base side). A probe failing on both
+  asserts something the base never had, which the task may require
+  changing; it is no regression. A base check that could not be measured
+  — no known start, no probe kept to re-run or no case named, a side the
+  flip runner could not check out, install or run, a final commit whose
+  report does not list the case as run at all, a measurement that timed
+  out or whose worker failed, a check that raised (leerie failing to run
+  its own check), or a B\* that gave the case no verdict — is
+  no verdict either way (§9 *A timeout is no
+  verdict*): it confirms nothing, and the item is listed under "Needs
+  human verification" with that reason unless another sample confirms. A
+  sample's probe is base-checked from a store of its own, and only a
+  confirmed one replaces the item's store (one per item): a sample the
+  check does not confirm keeps no saved probe and never touches the probe
+  an earlier confirmed sample saved, which a re-check and the ratchet's
+  watch read, so a re-check re-runs only the probe that confirmed. A confirmed probe makes the item unmet (`by`
+  names `falsifier` beside `test_id_diff`) and puts it in `unmet_final`,
+  where the re-drive drives it as any falsifier-unmet item, its saved
+  probe re-run on each new head; no re-reading of the diff writes that
+  over, only a re-check of the probe on a tree that changed. The
+  no-work falsifier does not ask about the item: the tree it reads is the
+  run's start, where no change exists to regress. The observability
+  judge is not asked about it either: its parts are tests' outcomes and
+  the probe's, both observed by execution. The rest of this paragraph is
+  the diff's part of the item: code reads the final tree's
   failing-test-ID diff (§9 *Which failures are new*) — **met** when B\*
   confirmed no new failing ID on the tree being judged: the diff had no
   candidates, or every candidate failed on every base rerun
@@ -17096,8 +17137,10 @@ re-drive ends on a commit other than the one it started on, it collects
 every item that meets three conditions (`_redrive_met_unread`):
 
 - its row reads met, or every part of it other than its test outcome does;
-- the falsifier is asked about it (`_falsifier_item`: never `external`,
-  `test_id_diff` or `untouched_paths`, which code settles on the commit);
+- the falsifier is asked about it (`_falsifier_item`: never `external`
+  or `untouched_paths`, which code settles on the commit; an item typed
+  `test_id_diff` is asked, the diff settling only its existing-tests part,
+  *A test outcome is the failing-test-ID diff's to settle*);
 - no re-check read it on that commit.
 
 Each one is re-checked there as a routed item is: re-judged by the cited
@@ -17172,7 +17215,9 @@ made pass is watched from that repair on*). The sample's saved probe runs as the
 falsifier's gates ran it: in a held-out sandbox over a pristine installed
 checkout of the group's commit and of its start, through the channel that
 confirmed it, once each; a start whose report does not record the case as
-passed (the probe does not load there, the case is skipped) is not a pass.
+passed (the probe does not load there, the case is skipped) is not a pass,
+and a commit whose report does not list the case as run at all measured
+nothing there (neither a pass nor a fail).
 Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
@@ -19542,7 +19587,8 @@ could not*, below), with everything else that applies to a pinned case.
 Before this, the diff's new failures only made the run `unconverged`, and
 nothing ever drove them: rule 1 of *Delivery re-drive* lists no new failure
 among the work it hands on, and an item typed `test_id_diff` never enters
-`unmet_final`. In barnacle 788868f5 (leerie 0.100.0, issue #748) five tests
+`unmet_final` on the diff's verdict (only a confirmed falsifier probe puts
+it there: *A test outcome is the failing-test-ID diff's to settle*). In barnacle 788868f5 (leerie 0.100.0, issue #748) five tests
 in three files the run never touched were confirmed newly failing on the
 tree the re-drive started from. The re-drive read "0 existing test file(s)
 failing in their base form", drove the failing held-out sets and the unmet item for three rounds,
@@ -20877,7 +20923,8 @@ every kept repair round in the order they landed, by #365's measurement
 and culprit search: the saved probe in a held-out sandbox over a pristine
 installed checkout of the round's commit and of its start, through the
 channel that confirmed it; a start where the case did not run and pass is
-not a pass; a case failing on the commit and passing on the start goes to
+not a pass, and a commit whose report does not list the case as run at all
+measured nothing there (neither a pass nor a fail); a case failing on the commit and passing on the start goes to
 B\*, the start as the base side. The first round B\* calls it new for is
 the item's culprit. The decision is on disk before the reset
 (`acceptance.gate.item_flips`), so a resume finishes it. Staging goes back
@@ -21050,8 +21097,9 @@ gives no verdict does not keep it in.
 *A probe that gives no verdict decides nothing.* A watched probe whose start
 or commit gives no verdict — its run timed out, the install before it
 failed, the checkout or the browser suite could not be had, the probe could
-not be placed, the runner gave no report, it failed only outside its quoted
-assertion, or B\* left the case unsettled — has measured nothing about the
+not be placed, the runner gave no report, the commit's report did not list
+the case as run at all, it failed only outside its quoted assertion, or B\*
+left the case unsettled — has measured nothing about the
 repair, and an outage is no fact about the tree (§9 *A timeout is no
 verdict*, *A failed install is no measurement*). The row records that side
 unmeasured with its typed reason and, for a timeout or an unsettled B\*,
