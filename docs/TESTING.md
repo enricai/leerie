@@ -9625,3 +9625,43 @@ Mutation-checked: skipping the check, counting `false` as a break,
 requiring full containment, keeping backslashes in matching (of a file
 or of the task), and accepting an unverified rule-out each turn at least
 one test red.
+
+## Re-drive ownership: line-level routing on real git
+
+`tests/test_delivery_redrive.py::test_line_and_file_ownership_disagree_in_the_redrive`
+drives `_run_delivery_redrive` end to end where the two ownership rules
+disagree: `s1` touched `src/a.ts` (file-level it owns the file) but only line 2
+is its own, line 1 predates the run. A process item citing line 1 routes to no
+one and is recorded in `delivery_redrive.unrouted_items` with
+`no_code_target`; the item citing line 2 routes to `s1`, so the single re-drive
+group's prompt names only the written-line item.
+
+`tests/test_process_item_typed_locations.py` pins `_redrive_location_owners`
+on real git repos (no mocked blame):
+
+- `test_real_git_unlisted_language_cite_routes_by_blame` and
+  `test_real_git_unlisted_language_whole_file_fallback`: `.c` / `.sh` files,
+  which no language table lists, route by blame for a line cite and
+  whole-file (subtask files, then a kept re-drive group's diff) otherwise.
+- `test_real_git_vendored_and_test_paths_never_route`: `node_modules/`,
+  `.venv/` and `tests/` paths route to no one, cited or whole-file.
+- `test_real_git_outside_subtask_commit_routes_to_no_one`: a line written by
+  a commit in no subtask's set (a conformer's) routes to no one, though `s1`
+  touched the file; `s1`'s own line in the same file still routes to `s1`.
+- `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`: a line an
+  unrouted subtask wrote through its own merge is never handed to another
+  subtask that touched the file.
+- `test_real_git_bracketed_path_blames_literally`: a path with `[` `]` is
+  blamed to its owner (regression guard only; `git blame` takes one file,
+  so it does not by itself prove `--literal-pathspecs`).
+- `test_real_git_sha256_repo_routes`: a `--object-format=sha256` repo routes
+  the same way (skipped where git cannot init one).
+
+`tests/test_redrive_located_note_per_recipient.py` pins which cited lines a
+located process note carries, through real `git blame`
+(`_redrive_location_owners`) and `_redrive_route`: each recipient group gets
+only the locations a member wrote (`s1`'s line to `s1`, `s2`'s to `s2`, even
+within one file); a line blamed to a pre-run or conformer commit is shown to
+no group; and a note routed only by a probe's owners carries no location,
+the case the 2026-11-29 measurement of #480 found handed to a subtask that
+never wrote it.
