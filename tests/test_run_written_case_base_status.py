@@ -14,7 +14,10 @@ and one case more (pre-registration amendment 1): a case whose file failed to
 load on the base in every base rerun counts when, in the same B* measurement,
 its file loaded on the head and the case passed in every head rerun (a
 subtask that adds a module and its tests). A file that loads nowhere counts
-for nothing. Nothing is gated and no test is deleted.
+for nothing. And a case the run left as it was, in a file it touched, counts
+as an existing test does, whatever it does on the base (pre-registration
+amendment 2): the rule is about the cases the run wrote or changed. Nothing is
+gated and no test is deleted.
 
 Every test here drives the real functions over a real git repository and a real
 pytest, confined as a measurement is; nothing but `claude_p` is ever reached
@@ -211,6 +214,25 @@ def test_each_status_rests_on_every_base_rerun(leerie, tmp_path, monkeypatch):
     assert len(calls) - len(base_runs) == 1
 
 
+def test_no_kept_base_rerun_stands_in_for_a_measured_one(leerie, tmp_path,
+                                                         monkeypatch):
+    """Each status reads a real base rerun's report (which cases ran, which
+    file failed to load); a kept rerun has none, so the run's history of
+    base reruns is neither read nor written here."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+
+    def refuse(*a, **k):
+        raise AssertionError("the kept rerun history was used")
+    monkeypatch.setattr(leerie, "_base_rerun_served", refuse)
+    monkeypatch.setattr(leerie, "_record_base_rerun", refuse)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] == "fails"
+    assert _by_name(rec)["tests/test_run.py::test_zero_is_zero"] == "passes"
+    assert "base_rerun_memo" not in w.st.data
+
+
 def test_a_second_measurement_of_the_same_files_is_reused(leerie, tmp_path,
                                                          monkeypatch):
     w = World(leerie, tmp_path)
@@ -266,8 +288,9 @@ def test_a_cite_of_a_base_passing_case_verifies_nothing(leerie, tmp_path):
     assert verify("tests/test_newmod.py", "def test_doubles") == "ok"
     assert verify("tests/test_old.py",
                   "def test_adds_negative") == "ok"
-    assert verify("tests/test_old.py",
-                  "def test_identity") == "test_passes_on_base"
+    # The file's own case the run left as it was counts as an existing test
+    # does, though it passes on the base (amendment 2).
+    assert verify("tests/test_old.py", "def test_identity") == "ok"
     # An import above every case is in no case.
     assert verify("tests/test_run.py",
                   "from calc import add") == "test_outside_case"
@@ -368,8 +391,15 @@ def test_a_case_whose_file_the_base_cannot_load_counts_when_the_head_passes_it(
     # The other files loaded on the base: no head pass, nothing admitted.
     for rel in ("tests/test_run.py", "tests/test_old.py"):
         assert "base_load_error" not in rec["files"][rel]
-        assert leerie._case_evidence_view(rec["files"][rel]) \
-            == rec["files"][rel]["cases"]
+        # Each case reads its base status but the one the run left as it
+        # was (amendment 2): no case is admitted by the head.
+        ent = rec["files"][rel]
+        assert leerie._case_evidence_view(ent) == {
+            c: ("unchanged" if c in ent["unchanged"] else v)
+            for c, v in ent["cases"].items()}
+    assert rec["files"]["tests/test_run.py"]["unchanged"] == []
+    assert rec["files"]["tests/test_old.py"]["unchanged"] == [
+        "tests/test_old.py :: tests.test_old.test_identity"]
     k = w.caps["confirm_pairs"]
     pass2 = [x for x in labels if x.startswith("t-unloaded-")]
     # k pairs, the head really rerun and interleaved with the base.
@@ -528,6 +558,11 @@ A_NEW = ("export function f(x) { // function_f\n  return x; // STMT\n}\n"
 
 @pytest.fixture
 def cov(leerie, tmp_path, monkeypatch):
+    return _cov_world(leerie, tmp_path, monkeypatch, {})
+
+
+def _cov_world(leerie, tmp_path: Path, monkeypatch,
+               base_files: dict[str, str]) -> dict:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -535,6 +570,9 @@ def cov(leerie, tmp_path, monkeypatch):
     _git(repo, "config", "user.name", "t")
     (repo / "src").mkdir()
     (repo / "src" / "a.ts").write_text(A_BASE)
+    for rel, text in base_files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
     (repo / ".gitignore").write_text(".leerie/\nnode_modules/\n")
     (repo / ".leerie").mkdir()
     (repo / ".leerie" / "config.toml").write_text(
@@ -716,6 +754,218 @@ def test_case_names_of_other_runners_find_their_declarations(leerie):
     assert leerie._case_declarations(
         {"spec/cart_spec.rb :: a cart adds an item": "fails"}, rb) == {
             1: ["fails"]}
+
+
+# --- a case the run left as it was (amendment 2) -----------------------------
+
+# `f`'s one statement re-indented, its behaviour kept: a change only a case
+# that passes on the base can execute.
+A_REINDENTED = A_BASE.replace("  return x; // STMT", "    return x; // STMT")
+OLD_A_TEST = "// case keeps_f needs function_f covers src/a.ts:2\n"
+
+
+def test_a_reindent_executed_by_the_files_own_cases_spends_no_round(
+        leerie, tmp_path, monkeypatch):
+    """Bar 8: a subtask that only re-indents a line its test file's
+    pre-existing, base-passing case executes, and adds a case to that file,
+    is covered — no coverage re-drive round, no untested line. Before
+    amendment 2 every case of the touched file had to fail on the base, so
+    the line was uncoverable and both rounds were spent."""
+    cov = _cov_world(leerie, tmp_path, monkeypatch,
+                     {"src/a.test.ts": OLD_A_TEST})
+    # Measured against the run branch the subtask was cut from, which has
+    # the base's test file.
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_REINDENTED,
+        "src/a.test.ts": (OLD_A_TEST + "// case also_f needs function_f "
+                          "covers src/a.ts:2\n")})
+    settled: list[str] = []
+
+    async def settle(sid, note):
+        settled.append(note)
+        return {"subtask_id": sid, "status": "complete", "summary": "x"}
+
+    results = {"feat-001": {"subtask_id": "feat-001", "status": "complete",
+                            "summary": "done"}}
+    asyncio.run(leerie._redrive_uncovered_subtasks(
+        results, settle, cov["st"], cov["caps"], cov["st"].run_dir))
+    rec = cov["st"].data["coverage_redrive"]["feat-001"]
+    assert settled == []
+    assert rec["rounds"] == []
+    assert rec["final"] == "covered"
+    assert rec["uncovered"] == {}
+    assert (cov["st"].data.get("redrive_rounds") or {}).get("feat-001",
+                                                            0) == 0
+    last = rec["last"]
+    assert last["exec_changed"] == {"src/a.ts": 1}
+    assert last["share"] == 0.0
+    assert last["own_uncounted"] == {}
+    ent = last["base_status"]["files"]["src/a.test.ts"]
+    # Both cases pass on the base; only the one the run left as it was
+    # counts — the one it added is no evidence.
+    assert ent["cases"] == {"src/a.test.ts :: keeps_f": "passes",
+                            "src/a.test.ts :: also_f": "passes"}
+    assert ent["unchanged"] == ["src/a.test.ts :: keeps_f"]
+    assert leerie._case_evidence_view(ent) == {
+        "src/a.test.ts :: keeps_f": "unchanged",
+        "src/a.test.ts :: also_f": "passes"}
+
+
+def test_a_case_the_run_edited_is_still_judged_on_the_base(
+        leerie, tmp_path, monkeypatch):
+    """The same re-indent, but the run rewrote the pre-existing case: it is
+    one the run changed, passes on the base, and counts for nothing."""
+    cov = _cov_world(leerie, tmp_path, monkeypatch,
+                     {"src/a.test.ts": OLD_A_TEST})
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_REINDENTED,
+        "src/a.test.ts": OLD_A_TEST.replace("needs function_f",
+                                         "needs function")})
+    rec = _cov_measure(leerie, cov)
+    ent = rec["base_status"]["files"]["src/a.test.ts"]
+    assert ent["cases"] == {"src/a.test.ts :: keeps_f": "passes"}
+    assert ent["unchanged"] == []
+    assert rec["uncovered"] == {"src/a.ts": [2]}
+    assert rec["own_uncounted"] == {"src/a.test.ts": ["passes"]}
+
+
+def test_the_measurement_lists_the_cases_the_run_left_as_they_were(
+        leerie, tmp_path):
+    w = World(leerie, tmp_path)
+    w.the_run()
+    rec = w.measure()
+    old = rec["files"]["tests/test_old.py"]
+    (identity,) = [c for c in old["cases"] if c.endswith("test_identity")]
+    assert old["unchanged"] == [identity]
+    # A file the run added has no case it left as it was.
+    assert rec["files"]["tests/test_run.py"]["unchanged"] == []
+    assert rec["files"]["tests/test_newmod.py"]["unchanged"] == []
+
+
+def test_a_cite_of_an_edited_pre_existing_case_verifies_nothing(leerie,
+                                                                tmp_path):
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_old.py": OLD_TEST.replace(
+        "    assert add(0, 0) == 0\n",
+        "    assert add(0, 0) == 0\n    assert add(1, 0) == 1\n")})
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    assert record.base_status["tests/test_old.py"]["unchanged"] == []
+    assert leerie._verify_delivery_cite(
+        _cite(w, "tests/test_old.py", "def test_identity"), w.staging,
+        record, {}) == "test_passes_on_base"
+
+
+def _unchanged(leerie, ids, base, head) -> set[str]:
+    return leerie._unchanged_case_ids(
+        ids, None if base is None else base.split("\n"), head.split("\n"))
+
+
+JS_BASE = (
+    'describe("store", () => {\n'
+    '  it("gets and deletes", () => {\n'
+    '    expect(get()).toBe(1);\n'
+    '  });\n'
+    '  it("expires", () => {\n'
+    '    expect(expired()).toBe(true);\n'
+    '  });\n'
+    '});\n')
+GETS = "f.test.ts :: store gets and deletes"
+EXPIRES = "f.test.ts :: store expires"
+
+
+def test_an_unchanged_case_reads_the_same_in_both_versions(leerie):
+    assert _unchanged(leerie, [GETS, EXPIRES], JS_BASE, JS_BASE) == {
+        GETS, EXPIRES}
+    # The file absent at the base: nothing in it pre-exists.
+    assert _unchanged(leerie, [GETS], None, JS_BASE) == set()
+
+
+def test_an_edited_body_is_a_changed_case(leerie):
+    head = JS_BASE.replace("toBe(true)", "toBe(false)")
+    assert _unchanged(leerie, [GETS, EXPIRES], JS_BASE, head) == {GETS}
+
+
+def test_a_case_appended_after_the_last_one_leaves_it_unchanged(leerie):
+    """Not "up to the next declaration": a describe appended after the last
+    case would otherwise read that case as changed."""
+    new = "f.test.ts :: refusal remaps errors"
+    head = JS_BASE + ('\ndescribe("refusal", () => {\n'
+                      '  it("remaps errors", () => {\n'
+                      '    expect(remap()).toBe(2);\n'
+                      '  });\n'
+                      '});\n')
+    assert _unchanged(leerie, [GETS, EXPIRES, new], JS_BASE, head) == {
+        GETS, EXPIRES}
+
+
+def test_a_new_cases_short_name_inside_an_old_body_moves_nothing(leerie):
+    """A new case found, on the base, by a short trailing word that an old
+    case's body holds does not cut that old case's block."""
+    new = "f.test.ts :: store toBe"
+    head = JS_BASE.replace('  it("expires"', '  it("toBe", () => {\n'
+                           '    expect(1).toBe(1);\n'
+                           '  });\n'
+                           '  it("expires"')
+    assert _unchanged(leerie, [GETS, EXPIRES, new], JS_BASE, head) == {
+        GETS, EXPIRES}
+    # A one-line case put directly above an old one is in its unbroken
+    # lines above: the old case reads changed — the side uncertainty takes.
+    oneline = JS_BASE.replace('  it("expires"', '  it("toBe", () => {});\n'
+                              '  it("expires"')
+    assert _unchanged(leerie, [GETS, EXPIRES, new], JS_BASE, oneline) == {
+        GETS}
+
+
+def test_a_name_found_twice_is_a_changed_case(leerie):
+    head = JS_BASE.replace('  it("expires"',
+                           '  // gets and deletes, again\n  it("expires"')
+    assert GETS not in _unchanged(leerie, [GETS], JS_BASE, head)
+
+
+def test_an_indented_language_with_no_closer(leerie):
+    base = ("def test_one():\n    assert one() == 1\n\n"
+            "def test_two():\n    assert two() == 2\n")
+    head = base.replace("two() == 2", "two() == 3") + (
+        "\ndef test_three():\n    assert three() == 3\n")
+    ids = ["t.py :: test_one", "t.py :: test_two", "t.py :: test_three"]
+    assert _unchanged(leerie, ids, base, head) == {"t.py :: test_one"}
+
+
+# A title on its own line, its parameter table and its body at the title's
+# indentation: the declaration continues a statement begun above it.
+EACH_BASE = (
+    'describe("shrink", () => {\n'
+    '  it.each([-900, -1654])(\n'
+    '    "labels a %iB shrink as removal",\n'
+    '    (delta) => {\n'
+    '      expect(label(delta)).toBe("removal");\n'
+    '    }\n'
+    '  );\n'
+    '});\n')
+EACH = ["s.test.ts :: shrink labels a -900B shrink as removal",
+        "s.test.ts :: shrink labels a -1654B shrink as removal"]
+
+
+def test_a_continued_declaration_is_judged_by_its_whole_statement(leerie):
+    assert _unchanged(leerie, EACH, EACH_BASE, EACH_BASE) == set(EACH)
+    body = EACH_BASE.replace('toBe("removal")', 'toBe("gone")')
+    assert _unchanged(leerie, EACH, EACH_BASE, body) == set()
+    # A value added to the table: the new case shares the old ones' title.
+    table = EACH_BASE.replace("[-900, -1654]", "[-900, -1654, -3200]")
+    ids = EACH + ["s.test.ts :: shrink labels a -3200B shrink as removal"]
+    assert _unchanged(leerie, ids, EACH_BASE, table) == set()
+
+
+def test_the_lines_just_above_a_declaration_belong_to_it(leerie):
+    base = ("@parametrize('n', [1, 2])\n"
+            "def test_square(n):\n    assert square(n) == n * n\n")
+    ids = ["t.py :: test_square[1]", "t.py :: test_square[2]"]
+    assert _unchanged(leerie, ids, base, base) == set(ids)
+    head = base.replace("[1, 2]", "[1, 2, 3]")
+    assert _unchanged(leerie, ids + ["t.py :: test_square[3]"], base,
+                      head) == set()
 
 
 # --- a real vitest, where one is installed (`LEERIE_TEST_VITEST_DIR`) ---------

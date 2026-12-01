@@ -9700,3 +9700,29 @@ file importing a dependency neither side has (`head_load_error`) verifies
 nothing and covers nothing: before the amendment it carried no case at all, so
 a quote into it verified `ok` and coverage ran it whole. A load error naming no
 file admits nothing (`_load_error_files`, `_case_evidence_view`).
+
+A case the run left as it was counts as an existing test does (DESIGN §8 *A
+case the run left as it was counts as an existing test does*), pinned there on
+the real path: on the stand-in vitest, a subtask that only re-indents a line
+its test file's pre-existing, base-passing case executes, and adds a
+base-passing case to that file, goes through the real
+`_redrive_uncovered_subtasks` with no round (`rounds == []`, `final ==
+"covered"`, share 0.0, no untested line) — before the rule its file's every
+case had to fail on the base and both rounds were spent, which the test shows
+(two re-drive notes). The same subtask with the old case rewritten leaves the
+line uncovered; a citation of an edited pre-existing case reads
+`test_passes_on_base`, of an untouched one `ok`. `_unchanged_case_ids` is
+pinned on its layout rule: an edited body, a case appended after the last
+one (not "up to the next declaration"), a new case whose short name lies in an
+old body, a name found twice, a language with no closer line, a file absent
+at the base, a declaration that continues a statement begun above (a title on
+its own line under a parameter table: a body or table edit reads changed), and
+the lines just above a declaration (a decorator's parameter list). Undoing the
+rule (`_unchanged_case_ids` returning nothing) fails 11 of the 14 tests it
+touches (the 12 added with it and the 2 it changed); the 3 that pass assert
+that a case reads changed. Against the code before it, all 14 fail.
+`test_no_kept_base_rerun_stands_in_for_a_measured_one` pins that the
+measurement's base reruns are all real: B\*'s kept rerun history
+(`_base_rerun_served`, `_record_base_rerun`) is neither read nor written under
+`memoize=False`, since a kept rerun has no report to read a case's status or a
+load error from; with that gate dropped the test fails.
