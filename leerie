@@ -11565,7 +11565,7 @@ else
     ${AUTH_MOUNTS[@]+"${AUTH_MOUNTS[@]}"}
     ${CACHE_MOUNTS[@]+"${CACHE_MOUNTS[@]}"}
     ${INSPECT_MOUNTS[@]+"${INSPECT_MOUNTS[@]}"}
-    -w "$REPO_MOUNT"
+    -w /work
     "${REPO_IMAGE_REF:-$IMAGE_TAG}" ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}
     ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"}
   )
