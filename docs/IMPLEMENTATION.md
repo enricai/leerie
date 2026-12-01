@@ -11036,7 +11036,12 @@ environment limit*.
   The fence: `_legacy_slot_fds(d)` opens `slot-0 …
   slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) `O_RDONLY`,
   creating only a missing one, once per process and directory
-  (`_BUILD_SLOT_FDS`; reopened when one was removed or none opened); `_legacy_fence(d) ->
+  (`_BUILD_SLOT_FDS`; reopened when one was removed or none opened), and
+  opening them for `d` closes and forgets those of every other directory
+  in which no claim of the process holds the fence (`_BUILD_FENCES`
+  count 0), so a process keeps 64 per directory it holds a claim in plus
+  the last it claimed in, never one set per directory it ever claimed in
+  (#568); `_legacy_fence(d) ->
   bool` locks them all `LOCK_SH | LOCK_NB` and then checks
   `_legacy_high_slots_clear(d)` (every other `slot-<i>` in `d` probed
   through `_shared_slot_fd(path)`: None when held exclusive, -1 when it

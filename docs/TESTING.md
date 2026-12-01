@@ -6780,7 +6780,7 @@ the caps, and a resumed baseline re-applies without re-measuring; and the
 environment-limit retry-then-unconverged. Its rootless-shape test (an
 `unshare --user --map-user` child locking a slot in the outer user's
 directory) skips where unprivileged user namespaces are disabled.
-`tests/test_host_build_budget.py` (19 test functions, 23 cases; DESIGN §6 *A
+`tests/test_host_build_budget.py` (21 test functions, 25 cases; DESIGN §6 *A
 host-wide build semaphore*, #504) drives real processes and real `flock`s:
 twelve runs of peaks 48 … 3 of a 48-unit budget, two holders SIGKILLed, never
 put more than the budget in flight by the holders' own accounting (kept apart
@@ -6803,8 +6803,11 @@ whose second count finds an earlier build's claim queued (its file made late)
 goes back for it and wakes it, so that build is admitted within a second
 (two real claims; kept holding, the two counted each other forever); a live
 claim whose file fails to open (EMFILE) leaves the wait ungated and logged,
-never admitted beside it; and a process's
-second admission opens no slot file while the fence still holds all 64. An
+never admitted beside it; a process's
+second admission opens no slot file while the fence still holds all 64; and a
+process that claims in five directories in turn keeps only the last one's 64
+slot descriptors, and a claim still held in one directory keeps all 64 there
+locked while another directory is claimed in (#568). An
 older release's holder of `slot-0`, `slot-7` or `slot-70` keeps a claim
 waiting at every count, while an admitted claim keeps an older run out of all
 64 slots it holds.

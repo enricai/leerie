@@ -51372,11 +51372,18 @@ def _legacy_slot_fds(d: Path) -> list[int] | None:
     """This process's descriptors on an older release's `slot-0 ...
     slot-<_LEGACY_SLOT_FENCE - 1>` in `d`, opened once and kept (a fence
     then only locks and unlocks them); reopened when a file was removed,
-    or when none could be opened before."""
+    or when none could be opened before. Opening them closes those of
+    every other directory no claim of this process holds the fence in:
+    they fence nothing, and kept they cost 64 descriptors for each
+    directory the process ever claimed in (#568)."""
     key = str(d)
     fds = _BUILD_SLOT_FDS.get(key)
     if fds and all(os.fstat(fd).st_nlink > 0 for fd in fds):
         return fds
+    for other in [k for k in _BUILD_SLOT_FDS
+                  if k != key and not _BUILD_FENCES.get(k)]:
+        for fd in _BUILD_SLOT_FDS.pop(other):
+            _close_fd(fd)
     for fd in fds or []:
         _close_fd(fd)
     fds = []

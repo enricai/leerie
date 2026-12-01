@@ -1020,6 +1020,78 @@ def test_a_later_admission_opens_no_slot_file(leerie, tmp_path,
     assert _legacy_free_slots(d, 64) == list(range(64))
 
 
+def _slot_fds_open() -> dict[str, int]:
+    """This process's open descriptors on `build-slots/slot-*` files, counted
+    per directory."""
+    out: dict[str, int] = {}
+    for name in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            target = os.readlink(f"/proc/self/fd/{name}")
+            if "/build-slots/slot-" in target:
+                parent = target.rsplit("/", 1)[0]
+                out[parent] = out.get(parent, 0) + 1
+    return out
+
+
+def _claim_in(leerie, monkeypatch, tmp_path: Path,
+              name: str) -> tuple[object, Path]:
+    """A real claim made in its own host directory `<tmp_path>/<name>`."""
+    host = tmp_path / name
+    host.mkdir()
+    monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
+    claim = _run(leerie._acquire_build_slot(_st(tmp_path, 4, name=name),
+                                            label=name))
+    assert claim is not None and claim.fence
+    return claim, host / "build-slots"
+
+
+def test_claims_in_one_directory_after_another_keep_one_set_of_slot_files(
+        leerie, tmp_path, monkeypatch):
+    """A process that claims in one directory after another (a test process,
+    a fresh state root per test) keeps the 64 slot descriptors of the last
+    only: each directory none of its claims holds fences nothing. Kept for
+    every directory, they ran a 1024-descriptor process out after about 15
+    (#568)."""
+    _pin(leerie, monkeypatch, tmp_path)
+    for i in range(5):
+        claim, d = _claim_in(leerie, monkeypatch, tmp_path, f"h{i}")
+        leerie._release_build_claim(claim)
+    assert _slot_fds_open() == {os.path.realpath(d): 64}
+    # The last directory's are kept: its next claim opens no slot file.
+    real_open = os.open
+    opened: list[str] = []
+
+    def counting_open(path, *a, **k):
+        if os.path.basename(str(path)).startswith("slot-"):
+            opened.append(str(path))
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", counting_open)
+    again = _run(leerie._acquire_build_slot(_st(tmp_path, 4, name="h4"),
+                                            label="again"))
+    monkeypatch.setattr(os, "open", real_open)
+    leerie._release_build_claim(again)
+    assert opened == []
+
+
+def test_a_held_claims_fence_survives_a_claim_in_another_directory(
+        leerie, tmp_path, monkeypatch):
+    """Claiming in another directory closes only the slot descriptors of
+    directories no claim holds: a claim still held in the first keeps all
+    64 locked, so an older release's run there can take none of them."""
+    _pin(leerie, monkeypatch, tmp_path)
+    held, a = _claim_in(leerie, monkeypatch, tmp_path, "ha")
+    try:
+        other, b = _claim_in(leerie, monkeypatch, tmp_path, "hb")
+        leerie._release_build_claim(other)
+        open_now = _slot_fds_open()
+        assert open_now[os.path.realpath(a)] == 64
+        assert open_now[os.path.realpath(b)] == 64
+        assert _legacy_free_slots(a, 64) == []
+    finally:
+        leerie._release_build_claim(held)
+    assert _legacy_free_slots(a, 64) == list(range(64))
+
+
 # ---- an older release's runs during the upgrade -------------------------------
 
 _LEGACY_TRY = (
