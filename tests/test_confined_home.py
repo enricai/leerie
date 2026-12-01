@@ -162,7 +162,7 @@ def test_a_trees_install_writes_its_layer_and_the_rest_read_it(
         leerie, run, homes):
     h, layer = homes
     view = _view(run)
-    tree_home = (run["run_dir"] / "worktrees" / ".stores" / "tree-stores"
+    tree_home = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
                  / view.name / leerie.TREE_HOME_NAME)
     m = leerie._measurement_grants(_st(run), view, leerie.MEASURE_KIND)
     # No layer until the install has made it.

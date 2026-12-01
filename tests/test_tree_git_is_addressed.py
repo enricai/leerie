@@ -136,7 +136,7 @@ def test_every_read_of_a_tampered_tree_reads_the_real_repository(
     # The repository named, from leerie's layout.
     gd = Path(args[args.index("--git-dir") + 1])
     common = (run["repo"] if which == "view"
-              else run["run_dir"] / "tree-repos" / t.name)
+              else leerie._run_tree_repos(run["run_dir"]) / t.name)
     assert gd.parent.parent == common
     # Every way leerie reads or acts on the tree.
     assert subprocess.run(["git", *args, "rev-parse", "HEAD"],
@@ -177,7 +177,7 @@ def test_a_tree_repository_that_names_another_repository_is_refused(
     t = run["sub"]
     marker = run["tmp"] / "RAN"
     _plant(t, marker, "file")
-    admin = leerie._admin_dir_of(run["run_dir"] / "tree-repos" / t.name, t)
+    admin = leerie._admin_dir_of(leerie._run_tree_repos(run["run_dir"]) / t.name, t)
     (admin / "commondir").write_text(str(t / ".inner" / ".git") + "\n")
     assert leerie._run_tree_location(t) is False
     assert asyncio.run(leerie._tree_dirt(t)) is None

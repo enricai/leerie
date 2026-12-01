@@ -87,7 +87,7 @@ def test_the_clone_is_located_at_leeries_git_dir(leerie, clone):
     loc = leerie._run_tree_location(clone["wt"])
     shadow = leerie._clone_git_dir(clone["wt"])
     assert loc and Path(loc[1]) == shadow
-    assert shadow.is_relative_to(clone["run_dir"] / "clone-gits")
+    assert shadow.is_relative_to(leerie._run_clone_gits(clone["run_dir"]))
     assert not Path(loc[1]).is_relative_to(clone["wt"])
 
 

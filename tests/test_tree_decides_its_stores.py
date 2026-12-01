@@ -161,7 +161,7 @@ def test_a_worker_cannot_make_its_tree_leeries(leerie, run, stores_env):
             shutil.rmtree(git)
         else:
             git.unlink()
-    tr = run["run_dir"] / "tree-repos" / "staging"
+    tr = leerie._run_tree_repos(run["run_dir"]) / "staging"
     for child in tr.iterdir():
         shutil.rmtree(child) if child.is_dir() else child.unlink()
     assert leerie._tree_cache(staging) == fixers

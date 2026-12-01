@@ -328,7 +328,7 @@ def test_baseline_decides_gates_by_execution(leerie, env):
     # Strict green at the baseline: the strict form is the gate.
     assert recs["lint"]["gate"] == "strict"
     assert recs["build"]["gate"] == "plain"
-    assert not (env["run_dir"] / "worktrees" / "ci-base").exists()
+    assert not (leerie._run_worktrees(env["run_dir"]) / "ci-base").exists()
 
 
 def test_red_final_gate_is_unmet_and_drives_the_outcome(leerie, env):

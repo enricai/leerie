@@ -161,7 +161,7 @@ def _ran(leerie, log: Path) -> list[str]:
 @pytest.fixture()
 def planted(leerie, run):
     tree = run["wts"]["wt-a"]
-    tree_repo = run["run_dir"] / "tree-repos" / "wt-a"
+    tree_repo = leerie._run_tree_repos(run["run_dir"]) / "wt-a"
     pid_file = tree_repo / "clipid"
     ran = tree_repo / "filter-ran"
     filt = tree_repo / "f.sh"

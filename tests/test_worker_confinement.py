@@ -178,7 +178,7 @@ def test_the_runs_shared_caches_and_config_template(leerie, run):
     stores.mkdir(parents=True)
     g = _grants(leerie, run)
     got = _probe(leerie, g, f"""
-cache write|echo x > {rd}/worktrees/.stores/cache/f
+cache write|echo x > {leerie._run_worktrees(rd)}/.stores/cache/f
 template read|cat {rd}/claude-config/settings.json
 template write|echo x > {rd}/claude-config/settings.json
 leerie store|echo x > {stores}/f
@@ -316,7 +316,7 @@ sed w|sed -n 'w {wt}/c' {wt}/app.py && test -s {wt}/c
 sort -o|sort -o {wt}/d {wt}/app.py
 git grep -O|cd {wt} && git grep -O'touch {wt}/e' X; test -e {wt}/e
 run state|sort -o {rd}/state.json {wt}/app.py
-tree repo|awk 'BEGIN{{exit system("echo x > {rd}/tree-repos/wt-a/planted")}}'
+tree repo|awk 'BEGIN{{exit system("echo x > {leerie._run_tree_repos(rd)}/wt-a/planted")}}'
 own tmp|sort -o $TMPDIR/s {wt}/app.py
 """
     writes = ("awk system", "awk redirect", "sed w", "sort -o",
