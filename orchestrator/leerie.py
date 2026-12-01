@@ -23688,6 +23688,23 @@ def _validate_resume_state(data: dict) -> None:
         die("state.json: 'subtask_status' must be an object")
 
 
+def _check_run_layout(run_dir: str | Path, data: dict) -> None:
+    """Die when `run_dir` has the pre-workspace layout: a flat `repo`,
+    `worktrees` or `tree-repos` and no `repo.<alias>`. Such a run is never
+    migrated — it is finished, or pruned, under the leerie version that
+    created it (recorded as `leerie_version`)."""
+    run_dir = Path(run_dir)
+    flat = [n for n in (_REPO_BASE, _WORKTREES_BASE, _TREE_REPOS_BASE)
+            if (run_dir / n).exists()]
+    if not flat or any(run_dir.glob(f"{_REPO_BASE}.*")):
+        return
+    ver = data.get("leerie_version")
+    under = f"leerie v{ver}" if ver else "the leerie version that created it"
+    die(f"this run uses the old layout ({', '.join(flat)} with no "
+        f"{_REPO_BASE}.<alias>) and cannot be resumed by this release — "
+        f"finish or prune it under {under}")
+
+
 # =========================================================================
 # the single point where LLM work happens: a `claude -p` invocation
 # =========================================================================
@@ -92580,6 +92597,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         if not st.load():
             die(f"nothing to resume — no state.json at {_operator_path(st.path)}")
         _validate_resume_state(st.data)
+        _check_run_layout(st.run_dir, st.data)
         task = st.data["task"]
         log(f"resuming: {task!r} (worker count {st.data.get('worker_count', 0)})")
         log(f"per-worker logs: {_operator_path(st.run_dir / 'logs')}/")
