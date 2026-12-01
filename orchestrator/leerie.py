@@ -11009,13 +11009,16 @@ def _cpu_records(d: Path, mine: dict[str, CpuClaim]
                 if rseq is not None:
                     runs.append((rseq, name))
                     continue
-                try:
-                    rec = json.loads(os.pread(fd, 1 << 16, 0).decode())
-                except (OSError, ValueError, UnicodeDecodeError):
-                    rec = {}
-                cpus = rec.get("cpus") if isinstance(rec, dict) else None
-                want = rec.get("want") if isinstance(rec, dict) else None
-                run = rec.get("run") if isinstance(rec, dict) else None
+                # Whole, and never guessed: a record taken for a waiter
+                # with no run record holds back every claim behind it,
+                # while its owner holds it (#585).
+                rec = json.loads(_read_fd_whole(fd).decode())
+                if not isinstance(rec, dict):
+                    raise ValueError(f"the ledger record {name} is not an "
+                                     "object")
+                cpus = rec.get("cpus")
+                want = rec.get("want")
+                run = rec.get("run")
                 claims.append((int(cseq or 0), name, {
                     "want": want if isinstance(want, int) else None,
                     "run": run if isinstance(run, str) else None,
@@ -11029,6 +11032,18 @@ def _cpu_records(d: Path, mine: dict[str, CpuClaim]
     claims.sort()
     runs.sort()
     return claims, runs
+
+
+def _read_fd_whole(fd: int) -> bytes:
+    """Everything in the file `fd` names, from its start to its end."""
+    chunks: list[bytes] = []
+    off = 0
+    while True:
+        b = os.pread(fd, 1 << 16, off)
+        if not b:
+            return b"".join(chunks)
+        chunks.append(b)
+        off += len(b)
 
 
 def _cpu_write_record(c: CpuClaim) -> None:
@@ -11108,9 +11123,10 @@ def _cpu_register_run() -> None:
                                         {"run": True})
         finally:
             os.close(lk)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         log(f"  CPU budget: could not register this run in {d} "
-            f"({e.strerror or e}); its claims count it as one more run")
+            f"({getattr(e, 'strerror', None) or e}); its claims count it "
+            "as one more run")
         return
     old = _CPU_RUN_RECORD
     _CPU_RUN_RECORD = (d, name, fd)
@@ -11262,11 +11278,15 @@ class _CpuAgent:
             used = sum(len(r[2]["cpus"]) for r in claims)
             demand = _cpu_run_demand(mine)
             passed: set[str] = set()
+            aside: set[int] = set()
             # FIFO: the oldest waiter first, admitted only with its whole
             # entitlement, and none past one that cannot be yet, whosever
             # it is — but a waiter whose run holds at least its share holds
             # back none of another run's claims (its own run's later ones
-            # stay behind it).
+            # stay behind it), and another process's waiter, which only its
+            # owner admits, holds back none while the most it could be
+            # admitted with is free: that room is set aside for it, so a
+            # claim waits for CPUs, never for another process to act.
             for _s, name, r in claims:
                 if r["cpus"]:
                     continue
@@ -11278,8 +11298,9 @@ class _CpuAgent:
                     continue
                 n = (_cpu_entitlement(budget, len(names), rank, c.want,
                                       demand) if c is not None else 0)
-                free = [x for x in ids if x not in holders][
-                    :max(0, budget - used)]
+                free = [x for x in ids
+                        if x not in holders and x not in aside][
+                    :max(0, budget - used - len(aside))]
                 if c is not None and rr is not None and rr == me \
                         and held[me] + n <= share[me]:
                     over = {k for k in names if held[k] > share[k]}
@@ -11294,6 +11315,16 @@ class _CpuAgent:
                     if rr is not None and held[rr] >= share[rr]:
                         passed.add(rr)
                         continue
+                    if c is None:
+                        most = _cpu_entitlement(
+                            budget, len(names),
+                            names.index(rr) if rr is not None else None,
+                            r["want"], 1)
+                        if len(free) >= most:
+                            aside.update(free[:most])
+                            if rr is not None:
+                                passed.add(rr)
+                            continue
                     break
                 c.cpus = offer[:n]
                 r["cpus"] = list(c.cpus)

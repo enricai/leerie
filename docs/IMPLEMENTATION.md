@@ -11270,7 +11270,13 @@ environment limit*.
   `_cpu_records(d, mine) -> (claims, runs)` lists the live claim records
   (`(seq, name, {want, run, cpus})`) and run names, each oldest first; a
   record (or temp) whose lock it can take (`LOCK_SH | LOCK_NB`) has no
-  holder and is unlinked.
+  holder and is unlinked. A held claim record is read whole
+  (`_read_fd_whole(fd)`, `pread` to end of file, never a fixed prefix: a
+  claim's `name` is its command's label, unbounded); one that cannot be read
+  or does not parse as a JSON object raises (`OSError`, `ValueError`), so
+  the step that met it is `_ledger_unusable` (DESIGN §6 *CPU is one
+  host-wide budget*, 8., #585). `_cpu_register_run` logs such an error as it
+  does an `OSError` (its claims count it as one more run).
   - Budget: `_cpu_budget_figure(d, quota)` returns `budget.json` while it
     is younger than `_CPU_BUDGET_REFRESH_SEC` (5 s), else re-reads it:
     `budget = _usable_cpus(len(cpus), quota)` = `max(1, min(cpus,
@@ -11309,10 +11315,21 @@ environment limit*.
     every holder of which is a claim of a run over its share (`held >
     share`), fewest holders first, then by id; otherwise (its run over its
     share, or this process has no run record) only when `n` CPUs are free.
-    A waiter that is not admitted stops the step when its run holds less
-    than its share or has no run record (another process's waiter
-    included); a waiter whose run holds at least its share is passed over,
-    and so is every later claim of that run. An admitted claim's CPUs are
+    A waiter whose run holds at least its share is passed over if it is
+    not admitted, and so is every later claim of that run. Another
+    process's waiter whose run holds less than its share (or has no run
+    record) gets its room set aside if the free CPUs not yet set aside hold
+    `most = _cpu_entitlement(budget, len(runs), rank, want, 1)`, the most
+    its owner could admit it with. `rank` is its run's index, or None when
+    it names no live run (its owner has no run record and sizes it as one
+    run more, the newest). The first `most` of those CPUs are set aside,
+    every later claim's free CPUs (and the `budget − Σ held` bound) exclude
+    them, and its run's later claims are passed over. Otherwise it stops the
+    step. A waiter of
+    this process that is not admitted stops the step when its run holds
+    less than its share or has no run record (DESIGN §6 *CPU is one
+    host-wide budget*, 5.: a claim waits for CPUs, never for another
+    process to act). An admitted claim's CPUs are
     recorded before it is granted, and it keeps them until it is released.
     Nothing resizes a held claim. Any error in a step is logged once and
     its waiters leave the queue unbudgeted (`_ledger_unusable`).

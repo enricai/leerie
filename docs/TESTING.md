@@ -9566,7 +9566,18 @@ the free CPU and one of the holder's (#578); a run arriving while another
 holds the whole budget and has its next claim queued gets its 1-CPU probe and
 then its measurement's whole share at once, on the holder's CPUs, while the
 holder's queued claim still waits (#578: both fail on the code before, never
-granted); three other runs and this one divide 9 CPUs (2 here), and a
+granted); another run's held claim whose record is longer than 64 KiB (its
+label a whole argv) is read whole, and a measurement here is admitted at once
+with its whole share, the CPUs the holder does not hold; a held record that
+does not parse makes the ledger unusable here, logged, and the claim runs
+unbudgeted rather than being taken for a waiter; another process's waiter its
+owner never admits has its room set aside, so a measurement here is admitted
+at once with its whole share on the other CPUs, and the next claim, which
+only that room could serve, waits; a waiter of a process with no run record
+has the room its owner would size, one run more than the ledger shows, so
+this run, alone on 4 CPUs, gets a 2-CPU claim at once on the other 2 (#585:
+all four fail on the code before, never granted); three other runs and this
+one divide 9 CPUs (2 here), and a
 SIGKILLed run's record is reaped (3 here); a measurement beside three live
 workers keeps one unit each for their commands, which are their sessions' and
 not counted again; a run with no worker live gives its capped command its
