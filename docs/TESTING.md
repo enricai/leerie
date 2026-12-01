@@ -9860,6 +9860,17 @@ only through a case that fails on the base (`test_passes_on_base`,
 leaves a met unverified but is no mechanical unmet, and — on the coverage
 detector's stand-in vitest, given per-case results — that only a base-failing
 case's lines count as covered and a file with none is named in the note.
+Three tests pin #589 (DESIGN §9 *Which failures are new*, step 2) from the
+commands that really ran:
+`test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial` here
+and `test_the_base_form_run_is_the_command_as_written_and_only_reruns_are_serial`
+(`tests/test_existing_behaviour_base_form.py`) show that a run that only finds
+what B* measures is the repository's command exactly as written, while every
+B* rerun is that command with `-p no:xdist`. In
+`tests/test_integration_repair_loop.py`,
+`test_only_the_head_run_is_the_command_as_written` shows that the merged
+head's first run is not serial, while each parent's run (its failure rules a
+candidate out) and every confirm and overlay are serial.
 Where a real vitest is installed (`LEERIE_TEST_VITEST_DIR`) it also pins, on
 two case names one ending the other, that the base status tells them apart
 and `_vitest_case_pattern` selects the base-failing one alone (the same

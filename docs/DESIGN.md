@@ -22683,8 +22683,10 @@ Two further disciplines sit at the §12 axis:
     test command — no new runner, so any language whose runner leerie
     reads a report from. Side B is the tree's own run of the same files,
     which the question does not need rerun: it asks only how the base
-    reads each case. Every base rerun of it is real: neither a settled
-    base verdict (§9 *A settled base verdict is reused, never
+    reads each case. That run only names the cases, so it is the scoped
+    command as the repository wrote it, never the serial form (§9 *Which
+    failures are new*, step 2). Every base rerun of it is real: neither a
+    settled base verdict (§9 *A settled base verdict is reused, never
     recomputed*) nor the kept rerun history (§9 *A base rerun's outcome
     is kept, and a history that agrees is reused*) stands in for one,
     and none is added to either. A kept verdict or rerun carries a
@@ -25021,6 +25023,26 @@ a verdict differs between callers:
    that rerun's own timeout, and not at all under a second. Before review
    round 6 the retry got the full timeout again, so one rerun could take
    twice what was left and the 2102 s was not a bound.
+
+   *Serial is the form of a run whose outcome is the verdict, never of one
+   that only finds what B\* measures.* The serial form belongs to B\*'s
+   reruns and to a one-shot measurement that decides on its single run (a
+   form-against-form comparison, a probe, the integration gate's run of
+   each parent, whose failure rules a candidate out): there, competing
+   with itself for CPU is what would make the outcome wrong. A run that
+   only finds what B\* then measures — the candidates (the axis run, the
+   base-form run, the integration gate's run of the merged head) or the
+   cases to measure (the tree's own run of the run-written cases, §8 *A
+   run-written case counts as evidence only if it fails on the base*) —
+   runs its command as the repository wrote it: its own
+   parallelism and its own per-test timeout, the form its CI runs. A
+   failure it records under load is only a candidate, which the serial
+   reruns settle; a pass is a pass under any load. Made serial, such a run
+   costs the sum of every file it names, outside the confirm budget and
+   unsized: #589, where the run-written cases' tree run took 131 test
+   files one at a time and was still running after an hour of its
+   5400 s timeout — which the issue put at an order of magnitude over
+   the parallel form this repository's CI uses.
 
    *Sized before the reruns start.* One rerun runs every candidate file
    serially, so its cost is the sum of those files' times: it grows with

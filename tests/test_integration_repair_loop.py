@@ -537,8 +537,11 @@ class TestConflictedAreaTests:
         def which(tree: str) -> str:
             return next(k for k, v in trees.items() if str(v) == tree)
 
+        self.runs = []
+
         async def fake_ids(tree, cmd, st_, caps, *, label, log_path,
                            timeout, serial=False, files=None):
+            self.runs.append((label, serial))
             ids = failing[which(tree)]
             return {"ids": sorted(ids),
                     "files": {i: i.split("::")[0] for i in ids},
@@ -577,6 +580,29 @@ class TestConflictedAreaTests:
              "other_side": "incoming"}]
         assert out["test_failure"] == [o]
         assert pre not in out["test_failure"]
+
+    def test_only_the_head_run_is_the_command_as_written(
+            self, leerie, tmp_path, monkeypatch):
+        """#589: HEAD's first run only finds the candidates, so it runs the
+        scoped command as written (its own parallelism and per-test
+        timeout). A parent's run rules a candidate out on that one run, and
+        every B* confirm and overlay is a rerun: all serial (DESIGN §9
+        *Which failures are new*, step 2)."""
+        a, o = "tests/test_app.py::t_a", "tests/test_other.py::t_o"
+        out = self._arrange(leerie, tmp_path, monkeypatch, {
+            "head": {a, o}, "integrated": set(), "incoming": set(),
+            "overlay-integrated": {a}})
+        assert out["test_failure"] == [o]
+        head = f"integ-{SID}-head"
+        assert [ser for lb, ser in self.runs if lb == head] == [False]
+        rest = [(lb, ser) for lb, ser in self.runs if lb != head]
+        # Each parent, the confirms against the home parent and on HEAD,
+        # then the overlay.
+        assert {lb for lb, _ in rest} == {
+            f"integ-{SID}-integrated", f"integ-{SID}-incoming",
+            f"integ-{SID}-confirm-head", f"integ-{SID}-confirm-integrated",
+            f"integ-{SID}-overlay"}, rest
+        assert all(ser is True for _, ser in rest), rest
 
     def test_unconfirmed_candidate_is_not_a_failure(self, leerie, tmp_path,
                                                     monkeypatch):

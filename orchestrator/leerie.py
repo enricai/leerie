@@ -78384,9 +78384,11 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     over = tuple(pairs)
     timeout = float(caps.get("worker_timeout_sec",
                              DEFAULT_CAPS["worker_timeout_sec"]))
+    # It only finds the candidates B* reruns serially: the command as
+    # written (DESIGN §9 *Which failures are new*, step 2).
     first = await _capture_failing_test_ids(
         str(staging), cmd, st, caps, label=f"{label}-base-form",
-        log_path=log_path, timeout=timeout, serial=True, files=run,
+        log_path=log_path, timeout=timeout, files=run,
         replace=over, remove=removed[after])
     if first is None:
         out["unmeasured"] = sorted(set(out["unmeasured"]) | set(files))
@@ -85850,9 +85852,12 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             # Timed from here: the lock's wait is another measurement's.
             t0 = time.monotonic()
             spent = True
+            # It only names the cases, which the base's serial reruns then
+            # read: the command as written, never the serial form (DESIGN §9
+            # *Which failures are new*, step 2).
             got = await _capture_failing_test_ids(
                 tree, cmd, st, caps, label=f"{label}-cases",
-                log_path=log_path, timeout=timeout, serial=True, files=files)
+                log_path=log_path, timeout=timeout, files=files)
             if got is None:
                 out["why"] = "the tree's own run of its test files gave no report"
                 return out
@@ -89444,8 +89449,14 @@ async def _integration_test_failures(
     trees: dict[str, Path] = {}
     id_files: dict[str, str] = parent_cache.setdefault("_id_files", {})
     try:
+        # `serial`: the form of a run whose outcome decides. HEAD's first
+        # run only finds the candidates the reruns settle, so it runs the
+        # command as written; a parent's run rules a candidate out on its
+        # single run, so it stays serial (DESIGN §9 *Which failures are
+        # new*, step 2).
         async def _ids(tree: Path, label: str, files: list[str],
-                       limit: float = timeout) -> set[str] | None:
+                       limit: float = timeout, *,
+                       serial: bool) -> set[str] | None:
             present = [f for f in files if (tree / f).is_file()]
             if not present:
                 return set()
@@ -89455,14 +89466,15 @@ async def _integration_test_failures(
                 return None
             got = await _capture_failing_test_ids(
                 str(tree), run, st, caps, label=label, log_path=log_path,
-                timeout=limit, serial=True, files=present)
+                timeout=limit, serial=serial, files=present)
             if got is None:
                 return None
             id_files.update({k: v for k, v in (got.get("files") or {})
                              .items() if v})
             return set(got["ids"])
 
-        head_ids = await _ids(staging, f"integ-{sid}-head", scope)
+        head_ids = await _ids(staging, f"integ-{sid}-head", scope,
+                              serial=False)
         if head_ids is None:
             out["skipped"] = "the runner wrote no report on HEAD"
             return out
@@ -89478,7 +89490,8 @@ async def _integration_test_failures(
                 else:
                     trees[side] = tree
                     parent_cache[key] = (
-                        await _ids(tree, f"integ-{sid}-{side}", scope),
+                        await _ids(tree, f"integ-{sid}-{side}", scope,
+                                   serial=True),
                         {f for f in scope if (tree / f).is_file()})
             parent_ids[side], parent_files[side] = parent_cache[key]
         cand = sorted(i for i in head_ids
@@ -89521,7 +89534,7 @@ async def _integration_test_failures(
 
             async def _final(left: float, _f=files) -> set[str] | None:
                 return await _ids(staging, f"integ-{sid}-confirm-head", _f,
-                                  left)
+                                  left, serial=True)
             if home is None:
                 # Base-compare-shaped (a merged-tree failure): never
                 # confirmed on the merge's own observation alone.
@@ -89537,7 +89550,8 @@ async def _integration_test_failures(
 
             async def _base(left: float, _t=tree, _f=files,
                             _h=home) -> set[str] | None:
-                return await _ids(_t, f"integ-{sid}-confirm-{_h}", _f, left)
+                return await _ids(_t, f"integ-{sid}-confirm-{_h}", _f, left,
+                                  serial=True)
             verdict = await _confirm_new_failures(
                 ids, _base, _final, caps, label=f"integration {sid}",
                 observed="pair")
@@ -89566,7 +89580,8 @@ async def _integration_test_failures(
 
                 async def _ov(left: float, _t=overlay,
                               _f=files) -> set[str] | None:
-                    return await _ids(_t, f"integ-{sid}-overlay", _f, left)
+                    return await _ids(_t, f"integ-{sid}-overlay", _f, left,
+                                      serial=True)
                 # Never seen failing. Not because "stale" exonerates — a
                 # round with a stale failure fails like one with a
                 # test_failure — but because of routing: "stale" tells the
