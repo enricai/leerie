@@ -217,7 +217,7 @@ def test_resuming_an_old_layout_run_dies_finish_or_prune(
     repo, leerie_root, run_dir = fresh_repo
     (run_dir / "worktrees").mkdir()
     (run_dir / "state.json").write_text(json.dumps(
-        {"task": "t", "leerie_version": "9.9.9"}))
+        {"task": "t", "leerie_version": "9.9.9", "waves": []}))
     st = leerie.State(leerie_root, "fresh-init-001", repo_root=repo)
     monkeypatch.setattr(
         leerie, "_enforce_and_record_cgroup_containment",
