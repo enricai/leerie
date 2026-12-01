@@ -604,9 +604,13 @@ def test_the_same_round_weakening_the_run_s_test_is_rolled_back(
     assert g["test_closure_breach"] == [
         "tests/test_added.py (a test this run added)"]
     assert g.get("rolled_back")
-    assert "changed what a base-form case's test is" in w.st.data[
-        "delivery_redrive"]["base_form_driven"][f"base-form:{PIN}"][
-        "attempts"][0]["reason"]
+    # A test the run added is every round's rule, not the base form's
+    # (DESIGN §8 *No re-drive round changes a test the run added*).
+    assert g["added_test_breach"] == g["test_closure_breach"]
+    assert w.st.data["delivery_redrive"]["base_form_driven"][
+        f"base-form:{PIN}"]["attempts"][0]["reason"] == (
+        "it changed or deleted a test this run added, which no re-drive "
+        "round may: tests/test_added.py (a test this run added)")
     assert _git(w.staging, "rev-parse", "HEAD") == start
 
 

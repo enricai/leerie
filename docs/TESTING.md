@@ -9131,6 +9131,48 @@ still-kept ones (`_redrive_base_form_unkept`, unit), and the real flip path
 (the 22a30525 replay) passes on exactly the group it rolls back, with that
 group's reason.
 
+## No re-drive round changes a test the run added
+
+`tests/test_redrive_added_test_rule.py` (DESIGN §8 *No re-drive round changes
+a test the run added*, #551). Real git, the real `_run_delivery_redrive`, the
+real final merge-check pass and the real per-group ratchet; only `claude_p`,
+the broker cgroup and the host-pressure gate are stubbed. The run added
+`src/a.added.test.ts`, whose `// expect: FIXED` comment a merge check reads
+as an assertion the run's code does not meet, so the check is red at the
+re-drive's start. A group handed only that check's note that rewrites the
+comment, or deletes the test, is rolled back with "it changed or deleted a
+test this run added, which no re-drive round may: …"; the test ships as the
+run wrote it, the check stays red and the run is `unconverged` (on `main`
+before the fix the group was kept and the run `done`). A group that fixes a
+shown set's defect and rewrites the test on the way is still rolled back. A
+group that fixes the code is kept, with an empty `added_test_breach`, and the
+run is `done`. `_redrive_added_tests` / `_redrive_added_test_breach` over real
+git name a run test modified or deleted, never a base test, a production
+file or a test the round added, and follow the repository's test globs; a
+run test both breaches name appears once in `_redrive_rollback_reason`.
+The issue's own world runs too, on `tests/test_comment_only_test_change.py`'s
+re-drive World with a real pytest and no base-form note: a group handed only
+the merge check's note that rewrites the `# expect: unbroken` pin the run's
+code broke has its comment change measured by the comment rules (now run for
+every group), is a breach (`comments_restored.breach`, `added_test_breach`)
+and is rolled back, and the original pin ships; one that fixes the code and
+adds a comment no check needs has the comment put back and is kept, the check
+green on what ships (both need the tree-sitter parser, `HAS_TREESITTER`).
+`test_the_same_round_weakening_the_run_s_test_is_rolled_back` there now
+asserts the general reason, since the run-added test is every round's rule.
+The one change the rule does not count is #538's licensed same-round
+follow-up (DESIGN §8 *A test the run wrote is judged too*): its keep path on a
+run-added test is `tests/test_redrive_run_written_contradiction.py`'s
+`test_the_item_wins_and_the_run_test_is_changed_in_the_same_round` and
+`test_a_follow_up_that_leaves_the_run_test_red_rolls_back`, which fail with
+the exemption removed. Over that file's `RunWritten` world here, a group
+whose own commit also edits the run's test, and a follow-up that deletes it,
+are rolled back with the run-added reason and the test ships as the run wrote
+it; `_redrive_licensed_test_files` over real git licenses only a file the
+follow-up changed, the group's own commit left alone and the round keeps,
+and nothing for a void follow-up or one with no commit; and
+`_base_form_closure_breach` honours the same licence in its run-added clause.
+
 ## A pinned case a required item's probe contradicts is task-required
 
 `tests/test_contradiction_judge.py` (DESIGN §8 *Delivery re-drive* rule 4):

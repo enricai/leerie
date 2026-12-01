@@ -78466,15 +78466,18 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
                               post_sha: str, case_files: list[str],
                               globs: list[str] | None = None,
                               comment_verdicts: dict[str, bool | None]
-                              | None = None) -> list[str]:
+                              | None = None,
+                              licensed: list[str] | None = None) -> list[str]:
     """What a base-form round (`pre_sha`..`post_sha`) may not have done, in
     words: change a file of its cases' test closure at `pre_sha`
     (`_base_form_closure`) other than by writing it back exactly as it is at
     the run's base — or, for a base-form case file, whose base content the
     measurement runs in place of the tree's, other than as
     `_base_form_case_file_kept` allows — or modify or delete a test file the
-    run added (present at `pre_sha`, absent at `base`). `[]` when it did
-    neither. A file whose change is to comments alone
+    run added (present at `pre_sha`, absent at `base`;
+    `_redrive_added_test_breach`, which every re-drive round is held to,
+    with its `licensed` follow-up files). `[]` when it did neither. A file
+    whose change is to comments alone
     (`_comment_only_change`, re-read here) and whose runner reported the
     same cases for both forms (`comment_verdicts[f] is True`, from
     `_comment_only_verdicts`) is none of these, whichever it is; False or
@@ -78487,6 +78490,10 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
     closure = _base_form_closure(repo, pre_sha, case_files, globs)
     agreed = set(_comment_only_files(repo, pre_sha, post_sha, globs)) & {
         f for f, v in (comment_verdicts or {}).items() if v is True}
+    added = {e.removesuffix(_ADDED_TEST_WORDS): e
+             for e in _redrive_added_test_breach(repo, base, pre_sha,
+                                                 post_sha, globs,
+                                                 comment_verdicts, licensed)}
 
     def lossless(rev: str, f: str) -> str | None:
         # Every byte kept: two different undecodable bytes are two lines.
@@ -78512,10 +78519,79 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
             if not same:
                 out.append(f"{f} (its cases' test closure, not put back "
                            "exactly as at the run's base)")
-        elif (_is_test_file(f, globs) and not at_base
-              and _redrive_exists_at(repo, pre_sha, f)):
-            out.append(f"{f} (a test this run added)")
+        elif f in added:
+            out.append(added[f])
     return out
+
+
+# What `_redrive_added_test_breach` says after each path it names.
+_ADDED_TEST_WORDS = " (a test this run added)"
+
+
+def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
+                                 post_sha: str, change: dict | None
+                                 ) -> list[str]:
+    """The test files a group's same-round follow-up (`change`, its
+    `ge["run_test_change"]`, `_redrive_run_test_change`) was licensed to
+    change and did, sorted: the one change to a test the run wrote that a
+    re-drive round may make (DESIGN §8 *No re-drive round changes a test
+    the run added*, *A test the run wrote is judged too*). [] when there
+    was no follow-up commit or it was void; else each licensed file the
+    group's own commit (`pre_sha`..`from_sha`) left alone and that is still
+    present at `post_sha` — the licence is to change cases, not to delete
+    the file. Paths and blobs only."""
+    if (not change or change.get("void") or not change.get("post_sha")
+            or not change.get("from_sha")):
+        return []
+    own = set(_redrive_git(repo, "diff", "--name-only", "--no-renames", "-z",
+                           pre_sha, change["from_sha"]).split("\0"))
+    return sorted(f for f in set(change.get("files") or [])
+                  if f and f not in own
+                  and _redrive_exists_at(repo, post_sha, f))
+
+
+def _redrive_added_tests(repo: str | Path, base: str, pre_sha: str,
+                         post_sha: str, globs: list[str] | None = None,
+                         comment_verdicts: dict[str, bool | None]
+                         | None = None,
+                         licensed: list[str] | None = None) -> list[str]:
+    """The test files the run added (test-shaped, present at `pre_sha`,
+    absent at `base`) that `pre_sha`..`post_sha` modified or deleted,
+    sorted — but a file whose change is to comments alone and whose runner
+    agreed (`_comment_only_files`, `comment_verdicts[f] is True`), as
+    `_base_form_closure_breach` reads it, and a file the group's same-round
+    follow-up was licensed to change and did (`licensed`,
+    `_redrive_licensed_test_files`). Paths and blobs only, the same for
+    every language."""
+    rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
+                        pre_sha, post_sha).split("\0")
+    out = sorted(f for f in {f for f in rows[1::2] if f}
+                 if _is_test_file(f, globs)
+                 and not _redrive_exists_at(repo, base, f)
+                 and _redrive_exists_at(repo, pre_sha, f)
+                 and f not in set(licensed or []))
+    agreed = {f for f, v in (comment_verdicts or {}).items() if v is True}
+    if out and agreed:
+        agreed &= set(_comment_only_files(repo, pre_sha, post_sha, globs))
+        out = [f for f in out if f not in agreed]
+    return out
+
+
+def _redrive_added_test_breach(repo: str | Path, base: str, pre_sha: str,
+                               post_sha: str, globs: list[str] | None = None,
+                               comment_verdicts: dict[str, bool | None]
+                               | None = None,
+                               licensed: list[str] | None = None
+                               ) -> list[str]:
+    """What no re-drive round may do, whatever its notes (DESIGN §8 *No
+    re-drive round changes a test the run added*), in words: modify or
+    delete a test file the run added (`_redrive_added_tests`, with its
+    comment-only allowance and its `licensed` follow-up files). The round's
+    own measurements cannot see it —
+    weakening the run's test is what makes them hold. `[]` when it did
+    not."""
+    return [f + _ADDED_TEST_WORDS for f in _redrive_added_tests(
+        repo, base, pre_sha, post_sha, globs, comment_verdicts, licensed)]
 
 
 # --- An existing test that pins text the run moved to the message files ------
@@ -80025,8 +80101,9 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
     parts.append(
         "Fix the cause in the production code. Do not special-case test "
         "inputs or copy literals from tests into production code, and do not "
-        "weaken, delete or skip any existing test. Done means every listed "
-        "case passes" + (" with the command above" if selfcheck else "")
+        "weaken, delete or skip any existing test. Do not change or delete a "
+        "test file this run added: a round that does is rolled back. Done "
+        "means every listed case passes" + (" with the command above" if selfcheck else "")
         + ", every listed item is met, and no test that passes on this tree "
         "now fails. Commit your change.")
     return "\n".join(parts)
@@ -81177,11 +81254,18 @@ def _redrive_rollback_reason(ge: dict) -> str:
     if ge.get("new_failures"):
         why.append(f"{len(ge['new_failures'])} test(s) newly fail: "
                    + ", ".join(ge["new_failures"]))
-    if ge.get("test_closure_breach"):
+    added = [str(x) for x in ge.get("added_test_breach") or []]
+    if added:
+        why.append("it changed or deleted a test this run added, which no "
+                   "re-drive round may: " + "; ".join(added[:_BASE_FORM_SHOWN])
+                   + (f" (+{len(added) - _BASE_FORM_SHOWN} more)"
+                      if len(added) > _BASE_FORM_SHOWN else ""))
+    closure = [str(x) for x in ge.get("test_closure_breach") or []
+               if str(x) not in added]
+    if closure:
         why.append("it changed what a base-form case's test is, which only "
                    "putting the original back may: "
-                   + "; ".join(str(x) for x in ge["test_closure_breach"]
-                               [:_BASE_FORM_SHOWN]))
+                   + "; ".join(closure[:_BASE_FORM_SHOWN]))
     if ge.get("dropped_cases"):
         shown = [str(c) for c in ge["dropped_cases"][:_BASE_FORM_SHOWN]]
         why.append(
@@ -82203,35 +82287,51 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         + (["test ids"] if newv["unmeasured"] else []))
                     if bf_live:
                         # Whether the group made its base-form cases pass, as
-                        # the base wrote them, against the run's base; and
-                        # whether, putting an original test back, it dropped a
-                        # case of the file it found that still holds.
+                        # the base wrote them, against the run's base.
                         ge["base_form_fixed"] = await _redrive_base_form_fixed(
                             st, caps, staging, bf_live,
                             label=f"redrive-r{rnd}g{gi}-base-form",
                             log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                        comment_v = await _comment_only_verdicts(
-                            st, caps, staging, pre_sha, post_sha,
+                    # Every group, whatever its notes, is held to one rule
+                    # over the tests (DESIGN §8 *No re-drive round changes a
+                    # test the run added*): its tests' comment-only changes
+                    # the runner agrees with go back unless a merge check
+                    # needs them, and the round, from here on, is that
+                    # commit (*And the round's comments go back, unless a
+                    # merge check needs them*); then a test the run added
+                    # may not be changed otherwise, nor deleted — but by the
+                    # same-round follow-up a judge and the intent resolver
+                    # licensed (*A test the run wrote is judged too*). A
+                    # round that weakens one is the round whose own
+                    # measurements hold.
+                    comment_v = await _comment_only_verdicts(
+                        st, caps, staging, pre_sha, post_sha,
+                        label=f"redrive-r{rnd}g{gi}-comments",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                    post_sha, comment_v, restored = (
+                        await _comment_only_restore(
+                            st, caps, staging, pre_sha, post_sha, comment_v,
                             label=f"redrive-r{rnd}g{gi}-comments",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                        # The round, from here on, is its commit with its
-                        # tests' comments put back (DESIGN §8 *And the
-                        # round's comments go back, unless a merge check
-                        # needs them*).
-                        post_sha, comment_v, restored = (
-                            await _comment_only_restore(
-                                st, caps, staging, pre_sha, post_sha,
-                                comment_v,
-                                label=f"redrive-r{rnd}g{gi}-comments",
-                                log_path=st.run_dir / "logs" / _REDRIVE_LOG))
-                        if restored:
-                            ge["comments_restored"] = restored
+                            log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                    if restored:
+                        ge["comments_restored"] = restored
+                    licensed_files = await asyncio.to_thread(
+                        _redrive_licensed_test_files, _run_repo(st), pre_sha,
+                        post_sha, ge.get("run_test_change"))
+                    ge["added_test_breach"] = await asyncio.to_thread(
+                        _redrive_added_test_breach, _run_repo(st),
+                        _diff_base(st) or "", pre_sha, post_sha,
+                        resolve_test_file_globs(st.repo_root), comment_v,
+                        licensed_files)
+                    if bf_live:
                         ge["test_closure_breach"] = await asyncio.to_thread(
                             _base_form_closure_breach, _run_repo(st),
                             _diff_base(st) or "", pre_sha, post_sha,
                             sorted({n["file"] for n in bf_live}),
                             resolve_test_file_globs(st.repo_root),
-                            comment_v)
+                            comment_v, licensed_files)
+                        # Whether, putting an original test back, it dropped
+                        # a case of the file it found that still holds.
                         dropped = await _redrive_dropped_cases(
                             st, caps, staging, pre_sha,
                             label=f"redrive-r{rnd}g{gi}-dropped",
@@ -82319,7 +82419,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                     .get("void"))
                             or bool(ge.get("base_form_changed"))
                             or bool(ge.get("dropped_cases"))
-                            or bool(ge.get("test_closure_breach")))
+                            or bool(ge.get("test_closure_breach"))
+                            or bool(ge.get("added_test_breach")))
                     if escalate:
                         async with _exec_lock().shared():
                             # Off the event loop, as every AST script's

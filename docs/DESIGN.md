@@ -16910,8 +16910,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    A fix that passed is not a fix that did not pass. A group whose commit
    made an item's probe pass and was rolled back for harm elsewhere — a
    test it newly broke, a merge check it turned red, a met item it made
-   unmet, a test closure it changed — did not fail at that item, so its
-   drive does not spend the item's key the first time: the key reads
+   unmet, a test closure or a test the run added it changed — did not fail
+   at that item, so its drive does not spend the item's key the first
+   time: the key reads
    unhanded again (`delivery_redrive.rollback_passes`, the commit and the
    reason per key), and the item's next note carries that commit, to read
    with `git show`, and why it was undone, so the next fixer keeps what made
@@ -19750,8 +19751,10 @@ the base's file nor the round's start had: it may undo the run's changes to
 the file or remove the run's own lines, never write test content of its own
 (`_base_form_case_file_kept`). Writing the file back exactly is one such
 round. A test file the run added may not be deleted, and may be changed
-only in its comments, as the rule below allows (`_base_form_closure_breach`).
-A round that does otherwise is void and rolled back. The rule needs no attribution: in
+only in its comments, as the rule below allows — by this round or by any
+other (*No re-drive round changes a test the run added*, below;
+`_base_form_closure_breach` applies the same rule). A round that does
+otherwise is void and rolled back. The rule needs no attribution: in
 T9 bench 4 the two harmful kept rounds changed the test's support (e0d101e3:
 the global message mock rewritten so old literal assertions pass, and a
 test the run added changed) and would have been rolled back by it, which a
@@ -19917,6 +19920,45 @@ with no report, voids the round. The closure rule does not catch this: in T9 ben
 original `flow-runner.post-click-settle.test.ts` back exactly (no breach) and
 dropped 10 of the 32 run-start cases still passing there, the task's own
 guards among them.
+
+**No re-drive round changes a test the run added.** The rule above over a
+test file the run added is not a rule about base-form cases: it holds for
+every re-drive group, whatever its notes — a red merge check, an unmet item,
+a shown set, a control, a defect. A test file the run added (test-shaped by
+the repository's test globs, `_is_test_file`; present at the round's start;
+absent at the run's base) that the round's commit modified or deleted voids
+the round, and it is rolled back (`_redrive_added_test_breach`), except a
+change to its comments alone that the comment rules above allow: they too
+run for every group (`_comment_only_verdicts`, `_comment_only_restore`), so
+the run's test ships as the round found it unless a merge check needs the
+round's comment and its red comes from the file, not the code. Nothing
+else can see it: a round that weakens the run's own test is the round whose
+own measurements hold, because the weakening is what makes them hold — the
+red check turns green, no test newly fails. One change is not counted, and
+the reason above still holds for it: the same-round follow-up of *A test the run
+wrote is judged too*, which changes a run-written case only after a judge
+found no implementation passes both it and a required item's probe and the
+intent resolver said the task requires the probe's behaviour, and whose
+commit is measured from the start. A run-added file the follow-up was
+licensed to change (`run_test_change.files`) and changed, when the follow-up
+was not void, the group's own commit (`pre_sha` to the follow-up's
+`from_sha`) did not touch it, and the round leaves it in place, is not
+counted (`_redrive_licensed_test_files`); the group's own commit changing
+it, or anything deleting it, still is. Found on the real path (#551,
+while reworking #481): the run's test carried a comment a merge check reads
+as an assertion about the code, and the run's own commit broke what it
+pinned. The base-form group's rewrite of that comment was a breach and was
+rolled back; the next group, handed only the merge check's note, made the
+same edit, its check went green, the round was kept, and the run shipped
+`done` with the weakened test, because the rule, and the comment rules with
+it, ran only for a group holding a base-form note. A round may add test
+files of its own and change the tests the repository already had (those
+are measured in their base form and listed in the PR); the run's own tests
+are what the run's change was checked against, and a re-drive round fixes
+the code, never them. A fix
+that needs a run test changed is rolled back with its reason named, which
+the next round reads; at worst the run ends `unconverged`, never `done` on a
+weakened test.
 
 **A broken base-form case whose cause is a change the run made is a question
 first.** *Designed 2026-11-12, lane BF, after navegando e0d101e3.* A failing
