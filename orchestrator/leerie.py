@@ -1016,6 +1016,11 @@ STATE_FIELDS = (
     # a later base-paired confirm skip reruns whose base outcome is already
     # settled. Absent on a run saved before the memo existed.
     "base_pre_existing_memo",
+    # Run-level history of B* base reruns (DESIGN §9 *A base rerun's outcome
+    # is kept, and a history that agrees is reused*): {memo_key: {test-id:
+    # "fpa..."}}, one status per base rerun that produced a report. Absent
+    # until a base rerun is kept.
+    "base_rerun_memo",
     # Run-level memo of completed intermittent discoveries that failed
     # nothing (DESIGN §9 *A tree already discovered is not discovered
     # again*): {_discovery_memo_key(tree, base, cmd, reps, budget): result}.
@@ -54157,6 +54162,53 @@ def _record_base_verdict(st: "State", memo_key: str,
         st.save()
 
 
+def _record_base_rerun(st: "State", memo_key: str, cands: Iterable[str],
+                       result: "_SideResult") -> None:
+    """Keep one base rerun that produced a report, per candidate, under
+    `memo_key` (DESIGN §9 *A base rerun's outcome is kept, and a history
+    that agrees is reused*): "f" failed, "p" passed, "a" absent from the
+    report. Callers pass only a real rerun's `_SideResult`, never a rerun
+    with no verdict or one the budget cut, so the history is measurements
+    only."""
+    memo = st.data.get("base_rerun_memo")
+    if not isinstance(memo, dict):
+        memo = {}
+        st.data["base_rerun_memo"] = memo
+    hist = memo.setdefault(memo_key, {})
+    for c in cands:
+        mark = ("f" if c in result.failing else
+                "p" if c in result.passed else "a")
+        hist[c] = str(hist.get(c) or "") + mark
+    st.save()
+
+
+def _base_rerun_served(st: "State", memo_key: str, cands: Iterable[str],
+                       consumed: dict[str, int]) -> "_SideResult | None":
+    """A base rerun served from the kept history instead of run (DESIGN §9
+    *A base rerun's outcome is kept, and a history that agrees is
+    reused*), or None when one must run: every candidate needs a history
+    whose statuses all agree and a kept rerun this confirm has not used
+    (`consumed`, one count per candidate for the whole confirm). Serving
+    uses one kept rerun of each candidate. A mixed history is unsettled and
+    is never served."""
+    cs = list(cands)
+    memo = st.data.get("base_rerun_memo")
+    hist = memo.get(memo_key) if isinstance(memo, dict) else None
+    if not cs or not isinstance(hist, dict):
+        return None
+    status: dict[str, str] = {}
+    for c in cs:
+        h = str(hist.get(c) or "")
+        if len(set(h)) != 1 or len(h) <= consumed.get(c, 0):
+            return None
+        status[c] = h[0]
+    for c in cs:
+        consumed[c] = consumed.get(c, 0) + 1
+    return _SideResult(
+        frozenset(c for c, v in status.items() if v == "f"),
+        frozenset(c for c, v in status.items() if v == "p"))
+
+
 def _confirm_skeleton_paired(candidates: list[str]) -> dict:
     """A paired B* verdict with nothing rerun: every candidate's base
     verdict was already memoised, so no base worktree is built (DESIGN §9
@@ -54216,7 +54268,12 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     the run-level memo and dispatched to neither side; only the remainder
     builds the base worktree and reruns. When every candidate is memoised
     the worktree is never built. The merged verdict's `pre_existing` set is
-    written back to the memo."""
+    written back to the memo. Each real base rerun with a report is kept
+    per candidate under the same key (`_record_base_rerun`), and a later
+    base rerun is served from that history instead when every candidate's
+    kept reruns agree and one is still unused in this confirm
+    (`_base_rerun_served`; DESIGN §9 *A base rerun's outcome is kept, and a
+    history that agrees is reused*). The final side is never served."""
     wt = _helper_worktree_path(st, worktree)
 
     def _teardown() -> None:
@@ -54227,6 +54284,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
         _DEPS_INSTALLED.discard(os.path.realpath(wt))
 
     weak = set(intermittent)
+    memo_key = _base_verdict_memo_key(base_sha, cmd, replace, remove_base)
+    # Kept base reruns this confirm has used, per candidate: one count for
+    # the whole call, so a sized pass resumed through a new runner never
+    # reuses a kept rerun twice (DESIGN §9 *A base rerun's outcome is kept*).
+    consumed: dict[str, int] = {}
 
     async def _dispatch(cands: list[str]) -> dict:
         if not reuse:
@@ -54271,8 +54333,12 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
             n = {"i": 0}
 
             def _runner(tree: str, side: str, units: list[str] | None,
-                        gone: tuple[str, ...]):
+                        gone: tuple[str, ...], cs: list[str]):
                 async def _run(timeout: float) -> _SideResult | None:
+                    if side == "base":
+                        kept = _base_rerun_served(st, memo_key, cs, consumed)
+                        if kept is not None:
+                            return kept
                     n["i"] += 1
                     got = await _capture_failing_test_ids(
                         tree, cmd, st, caps,
@@ -54285,16 +54351,22 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     if side == "final" and messages is not None:
                         for cid, msg in (got.get("messages") or {}).items():
                             messages.setdefault(cid, []).append(msg)
-                    return _SideResult(frozenset(got["ids"]),
-                                       frozenset(got.get("passed") or ()))
+                    result = _SideResult(frozenset(got["ids"]),
+                                         frozenset(got.get("passed") or ()))
+                    if side == "base":
+                        _record_base_rerun(st, memo_key, cs, result)
+                        for c in cs:
+                            consumed[c] = consumed.get(c, 0) + 1
+                    return result
                 return _run
 
             async def _pass(units: list[str] | None, cs: list[str],
                             pcaps: dict, gate: dict | None,
                             **pairs: object) -> dict:
                 return await _confirm_new_failures(
-                    cs, _runner(str(wt), "base", units, remove_base),
-                    _runner(final_tree, "final", units, remove_final), pcaps,
+                    cs, _runner(str(wt), "base", units, remove_base, cs),
+                    _runner(final_tree, "final", units, remove_final, cs),
+                    pcaps,
                     label=confirm_label, observed="pair",
                     intermittent=sorted(weak), absent_on_base="pass",
                     prior_gate=gate, **pairs)
@@ -54318,7 +54390,6 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
             if not reuse:
                 _teardown()
 
-    memo_key = _base_verdict_memo_key(base_sha, cmd, replace, remove_base)
     all_cands = sorted(set(candidates))
     memoed = {c for c in all_cands if _base_verdict_cached(st, memo_key, c)}
     rest = [c for c in all_cands if c not in memoed]

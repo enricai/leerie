@@ -237,6 +237,10 @@ def test_no_cross_redrive_state_leaks_into_the_next(leerie, env, observed):
     (wt / "junk.txt").write_text("a hidden test's cache")
     (wt / "src" / "a.txt").write_text("CLOBBERED")
 
+    # With the base's history kept, the same base would be served, not rerun
+    # (DESIGN §9 *A base rerun's outcome is kept*); drop it so the base side
+    # really reruns on the tree the residue is on.
+    st.data.pop("base_rerun_memo", None)
     observed.clear()
     v = _redrive(leerie, st, caps, base, staging)
     assert v["new"] == ["t_new"]               # unchanged despite the residue

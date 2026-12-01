@@ -24396,6 +24396,59 @@ a complete set of base reruns that each produced a report (step 3), the memo
 never captures a base whose install failed — that side is `no_verdict`, not
 `pre_existing` (*A failed install is no measurement*, above).
 
+**A base rerun's outcome is kept, and a history that agrees is reused.** The
+memo above keeps only the one verdict that settles a candidate as the base's
+own. Every other base rerun was measured and then discarded. That includes a
+base that passes a candidate, which is exactly the side a real regression
+needs, and a short count of reruns that a budget cut. The next confirm
+against the same base reran it from zero. A run confirms against one base
+many times (each repair round's diff, each re-drive round, the base-form
+check), so the base side cost `k` reruns per candidate per round on a tree
+that never changes. A candidate whose `k` base reruns did not fit one round's
+budget never settled at all: each round started again from nothing.
+Measured: #510's replay needed about 3,791 s of base reruns against an
+1,800 s budget and settled 0 of 544 candidates, so the memo above never got
+the complete `k` failures it records (#490). The candidates the memo already
+covers are not what this saves; what it saves is a base that passes, and a
+base count a budget left short.
+
+So each base rerun that produced a report is kept for the life of the run,
+per candidate, under the same key as the memo above (base commit, test
+command, substitutions, base-form removals): failed, passed, or absent from
+the report. A rerun with no verdict, one the budget cut, and a base whose
+install failed keep nothing, since none of them is a measurement. A later
+confirm serves a base rerun from this history instead of running it when
+every candidate it would rerun has a history that **agrees** (one status
+across every kept rerun) and still has a kept rerun this confirm has not
+used. Each kept rerun is used at most once per confirm. When any candidate is
+short, the base side really reruns, and that rerun is kept too. The final
+side is never served: every confirm reruns it `k` times, fresh.
+
+A history that does not agree is unsettled, and is never reused. Its
+candidates are re-drawn on every confirm, exactly as before. This is what
+keeps reuse from hiding a regression: one base rerun that failed under load
+next to passes makes the history mixed, so it cannot pin a real regression
+as `resource_affected` for the rest of the run. And a history that agrees
+gives the confirm the same evidence a fresh draw would. A base is immutable,
+so a candidate that passed every kept rerun is one a fresh draw passes too,
+unless it is flaky, which a fresh draw of `k` would miss with the same
+probability. `new` still needs every one of this confirm's `k` fresh final
+reruns to fail. Base reruns now add up across rounds, so a candidate a single
+budget could not settle settles over several, each round paying only the
+shortfall. The history rests on the same per-test assumption as the memo
+above: a test's base outcome does not depend on which sibling files share
+its rerun process. Where that assumption fails, a mixed history is the
+visible sign, and it is re-drawn. A sized confirm still sizes each pass as a
+full base/final pair, so a served base leaves budget over. Later passes use
+it, because they are sized on the time actually left.
+
+Running one measurement as concurrent shards was measured as the
+alternative and rejected (#556, closed). A runner that carries state across
+files makes a verdict that rests on shards alone unsafe, so every sharded
+verdict needs the single invocation to confirm it, which leaves no saving.
+Runners that isolate files already run them in parallel. The cost was
+repeated work on an unchanged input, and keeping that input's result removes it.
+
 **The base confirm worktree is kept across the run's confirms.** The memo
 above spares a confirm its base *reruns* when the verdict is already settled;
 it does not spare the one that still has a candidate to dispatch its base

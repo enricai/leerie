@@ -9581,6 +9581,19 @@ than re-running once.
   `state.data["base_pre_existing_memo"]` (§8). Sound because `pre_existing`
   needs the base to fail every rerun and `new` needs it to pass every one,
   so a reused `pre_existing` can never hide a `new` (DESIGN §9).
+  Each base rerun is kept, too (DESIGN §9 *A base rerun's outcome is kept,
+  and a history that agrees is reused*). Under the same `memo_key`, the base
+  runner first calls `_base_rerun_served(st, memo_key, cands, consumed) ->
+  _SideResult | None`. That gives a served rerun when every candidate of the
+  pass has a history in `state.data["base_rerun_memo"]` whose statuses all
+  agree and with more entries than `consumed[cid]`; each served candidate's
+  `consumed` goes up by one. Otherwise it reruns for real. A rerun with a
+  report (`_capture_failing_test_ids` not None) is appended by
+  `_record_base_rerun(st, memo_key, cands, result)` as `"f"` (failed), `"p"`
+  (passed) or `"a"` (absent from the report), and each candidate's
+  `consumed` goes up by one. `consumed` is one dict per `_confirm_against_base`
+  call, shared by every sized pass and resume, so no kept rerun serves one
+  confirm twice. The final side is never served.
 - `_RerunCut(failing: frozenset[str], measured: frozenset[str])` — what a
   B\* runner returns for a rerun the budget cut short partway: the
   candidates it gave a verdict for and those it failed. Never a run.
@@ -16084,6 +16097,7 @@ command line overrides it.
 | `test_id_diff` | dict | the latest B\* verdict on the final-vs-base failing-ID diff (`_confirm_new_failures`'s return value) plus `final_candidates`, `tree_sha`, `new_files {id: file}` (each `new` ID's file, as the runner's report named it; what `_check_existing_behaviour` also runs), `discovery` and `intermittent_regression` rows (evidence only), and `ids_unknown: true` when one side's failing IDs were unknown (the final side: no diff, only discovery's IDs were confirmed; the base side: no `ids_unknown` but `base_ids_unknown: true`, every final ID a candidate), `budget_sec` (the `confirm_budget_sec` it ran with) when `base_ids_unknown` or a candidate is `budget_short_unsettled`, and `base_unavailable: true` when the base worktree for the confirm could not be created (every freshly-measured candidate `no_verdict`; a candidate already settled `pre_existing` in the run's base-verdict memo keeps that verdict, DESIGN §9 *A settled base verdict is reused, never recomputed*), `stale_for_tree` (the shipping tree's sha) when staging's tree is not the diff's and the diff could not be measured on it (`_refresh_test_id_diff`: the re-drive's tail and phase 5's own refreshes), `sized_out` / `sized_out_files` / `budget_short_unsettled_files` when the confirm budget left candidates unsettled (`passes` when the sized confirm ran more than one) (DESIGN §9 step 4; never counted as new, they read as the test outcome's `unknown`, and on a diff of the tree that ships they are a reason of `_unmeasured_on_shipping_tree`, #532); `new` non-empty makes the outcome `unconverged`, and the reason says how many of them are `budget_short`. |
 | `discovery_memo` | dict[str, dict] | run-level memo of completed intermittent discoveries that failed nothing (DESIGN §9 *A tree already discovered is not discovered again*): `{_discovery_memo_key(tree, base_sha, cmd, reps, budget): <discovery result without _runs/gate>}`. Written by `_record_discovery`, read by `_intermittent_discovery`. Absent on a run saved before the memo existed, or with no such discovery — then every discovery runs as before. |
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
+| `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
 | `subtask_status` | dict[str, str] | per-subtask terminal status |
 | `accepted_blocked` | dict[str, dict] | one entry per subtask waived via `leerie accept-blocked`, written by the LAUNCHER mutator rather than by the orchestrator: `{at, previous_status, blocker, forced}`. The `die()` that sends an operator to that verb says "See ... |
 | `blocked` | dict[str, str] | per-subtask blocker reason when a wave aborts |
