@@ -9921,3 +9921,33 @@ measurement (1), `reopened` ignored (1), the near stage not skipped (1),
 discovery off for a restoring group (1), the ratchet regressing a paid-for
 execution item (1), the kept task-required note (1), paid breaks named in a
 rollback reason (2), and a keep-both swing scheduled for a kept group (1).
+
+## A test run whose report records no test is no verdict
+
+`tests/test_a_run_that_ran_no_test.py` (#559) runs on the same real path
+(the `_world` / `_measure` harness of
+`tests/test_runner_operands_never_bounded.py`) with a root `conftest.py` that
+raises `SystemExit`: pytest exits 1 before collecting a test and writes no
+report — a runner dying at start-up, as `npx` does when npm's own spawn of
+vitest fails `E2BIG`. The record is `ran`, unmeasured, `passed` None,
+`unmeasured_reason: no_test_ran`, with no failing IDs and no second report
+run. Three controls on the same path stay as they were: a failing test and a
+module that cannot be imported (a load error the report records) are
+measured red with their IDs, a passing run is green. The readers: never
+clean against a green or a red baseline, `_round_axis_regressions` reports
+it after a green or a red pre ("ran no test after them") and not after an
+unmeasured one, `_unmeasured_reason_text`, the residual and the
+`BLT_RESULTS:` line name it, and the tree that ships records it in
+`shipping_tests_gap` and `_unmeasured_on_shipping_tree`. An acceptance repair
+that leaves no test running goes to its confirmation and is rolled back, and
+the real confirmation reproduces such a suite (`{no_report, reproduced}`).
+Measured after a failed install, the same run is the install's: `deps_failed`
+beside the run's own reason, read as "the dependency install failed", and no
+round regression. On origin/main ba2182b1 the file gives 5 failed, 4 passed —
+the record measured red, `_conformance_clean` True against a red baseline, no
+shipping gap, no confirmation, no reason beside `deps_failed` — the three
+controls and the confirmation passing. Mutants: the retype in
+`_read_axis_report` undone fails 4; the acceptance check reading only a
+measured red fails 1; `_round_axis_regressions` back to launch failures only
+fails 1; the reason text removed fails 2; `_axis_no_test_ran` reading a run
+after a failed install fails 1.

@@ -21000,8 +21000,10 @@ recorded instead. Confirmed means what it means everywhere else (§9
 *Which failures are new*): the IDs failing on the repaired tree are
 confirmed under B\* against the pre-repair tree, which passed, and only a
 confirmed new failure resets; when the red run produced no per-test report
-at all (the suite could not run — a broken import or build), the axis is
-run once more, unmemoised, and a second red resets; a confirmation that
+at all (the suite could not run — a broken import or build), or the
+repaired tree's run ran no test or could not be started (§9 *A test run
+whose report records no test is no verdict*), the axis is run once more,
+unmemoised, and a second red resets; a confirmation that
 itself raises is no verdict, as it is on every other path (§9 *Which
 failures are new*: no verdict is never a regression), so the repair is
 kept and the raise is recorded. An error in the check is the check's
@@ -25236,6 +25238,40 @@ tests have no diff. Measured (#519): before this rule the untyped record of
 an `E2BIG` made `_conformance_clean` return `True` against a green baseline
 and `_round_axis_regressions` return `[]`, so every conformer loop stopped
 "clean" over a test axis that never ran.
+
+**A test run whose report records no test is no verdict.** A runner can
+start and then die before it runs a test: a package-manager wrapper whose
+own spawn of the runner fails, a runner that cannot write its start-up
+files, a configuration that throws as it loads. Its exit is non-zero, but
+it says the command failed, not that a test did. When the run that gives
+the `tests` axis its verdict was asked for its per-test report (*Which
+failures are new*), that report is what says whether a test ran, so a red
+exit is a test verdict only when the report accounts for a test — a case
+that ran, or a file that failed to load, which is a failure the tree
+owns. A report never written, empty, unreadable, or recording neither
+means no test ran: the axis is unmeasured, `unmeasured_reason:
+no_test_ran`, `ran` (the command did run) with the run's tail in
+`summary`, and no failing IDs, so no second report run is taken to find
+them. Measured after a failed install, the run is the install's (*A
+failed install is no measurement*, below), never read as one with no test.
+Otherwise every reader treats it as it treats a command that could not be
+started: never clean, `BLT_RESULTS:` and the residuals say no test ran, a
+round that leaves an axis measured before it with no test result after it
+reports that axis (`_round_axis_regressions`), an acceptance repair that
+does so goes to the same confirmation as a red run with no per-test report
+(*Held-out acceptance tests*), the tree that ships names the reason (so a
+run whose final tests never ran is never `done`), and a base side with
+no test run forgives nothing. Nothing is runner-specific: the reading is
+the report leerie already asks for, through the one predicate that says a
+report executed no test and recorded no load failure. Its limit is the
+same report: a runner whose report cannot be asked for beside its output
+(one that reports on standard output) gives its verdict run no report, and
+there the exit code is all there is. Measured (#559): with a scoped
+template `npx vitest run {test_files}`, a selection past about 128 KiB of
+operands made npm's own spawn of vitest fail `E2BIG` and `npx` exit 249
+with no output; leerie recorded it `measured: True, passed: False` with no
+failing IDs — a false red on the tree that ships, and on the base side a
+red that excused a real regression as pre-existing.
 
 **A failed install is no measurement.** Every side of the diff is a tree
 leerie installed into itself, and a suite run without its dependencies
