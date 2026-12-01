@@ -75008,9 +75008,563 @@ def _base_form_case_file_kept(base_text: str, pre_text: str | None,
     return all(p in had for p in post_lines)
 
 
+# DESIGN §8 *A change to a test's comments alone is no change to the test,
+# when its runner agrees*. Tree-sitter grammars name every comment node with
+# "comment" (`comment`, `line_comment`, `block_comment`, ...): the grammars'
+# own convention, not a list of languages.
+_COMMENT_NODE_WORD = "comment"
+# The line breaks some language's tokenizer reads (JavaScript's LS and PS,
+# NEL): a gap's set of them must not change.
+_LINE_BREAK_BYTES = (b"\n", b"\r", "\u2028".encode(), "\u2029".encode(),
+                     "\x85".encode())
+_GAP_BLANK_BYTES = b" \t\r\n\f\v"
+
+
+def _executable_form(path: str, source: bytes
+                     ) -> tuple[list[tuple], list[tuple]] | None:
+    """`(events, gaps)` of one blob's parse tree, comments set aside:
+    `events`, every non-comment node in document order as `("(", type)` ...
+    `(")",)`, a token as `("tok", type, bytes)` (its exact bytes); `gaps`,
+    per stretch between two consecutive tokens (and before the first and
+    after the last) `(bytes, has_comment, blank, breaks, comments)` — its
+    exact bytes, whether a comment lies in it, whether what is not comment
+    is whitespace only, which `_LINE_BREAK_BYTES` it holds, and each comment
+    in it as `(start, end)` offsets into its bytes. None when no grammar
+    knows the path or the blob does not parse cleanly."""
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+        lang = tslp.detect_language(path)
+        if not lang:
+            return None
+        root = Parser(tslp.get_language(lang)).parse(source).root_node
+    except Exception:
+        return None
+    if root.has_error:
+        return None
+    events: list[tuple] = []
+    toks: list[tuple[int, int]] = []
+    comments: list[tuple[int, int]] = []
+    stack: list[tuple[object, bool]] = [(root, False)]
+    while stack:
+        n, closing = stack.pop()
+        if closing:
+            events.append((")",))
+            continue
+        if _COMMENT_NODE_WORD in n.type:
+            comments.append((n.start_byte, n.end_byte))
+            continue
+        if n.child_count == 0:
+            events.append(("tok", n.type, source[n.start_byte:n.end_byte]))
+            toks.append((n.start_byte, n.end_byte))
+            continue
+        events.append(("(", n.type))
+        stack.append((n, True))
+        stack.extend((c, False) for c in reversed(n.children))
+    comments.sort()
+    gaps: list[tuple] = []
+    edges = [(0, 0), *toks, (len(source), len(source))]
+    ci = 0
+    for (_s, lo), (hi, _e) in zip(edges, edges[1:]):
+        inside: list[tuple[int, int]] = []
+        while ci < len(comments) and comments[ci][0] < hi:
+            if comments[ci][0] >= lo:
+                inside.append(comments[ci])
+            ci += 1
+        text = source[lo:hi]
+        rest, pos = [], lo
+        for a, b in inside:
+            rest.append(source[pos:a])
+            pos = b
+        rest.append(source[pos:hi])
+        gaps.append((text, bool(inside),
+                     not b"".join(rest).strip(_GAP_BLANK_BYTES),
+                     frozenset(x for x in _LINE_BREAK_BYTES if x in text),
+                     tuple((a - lo, b - lo) for a, b in inside)))
+    return events, gaps
+
+
+def _comment_only_change(path: str, before: bytes | None,
+                         after: bytes | None) -> bool:
+    """Whether `after` differs from `before` in comments alone (DESIGN §8
+    *A change to a test's comments alone is no change to the test, when its
+    runner agrees*): raw bytes; the same first two lines; the same
+    `_executable_form` events; and each gap the same bytes, or holding a
+    comment on one side, blank but for comments on both, with the same line
+    breaks. False when either is missing or does not parse."""
+    if before is None or after is None:
+        return False
+    if before == after:
+        return True
+    if (before.splitlines(keepends=True)[:2]
+            != after.splitlines(keepends=True)[:2]):
+        return False
+    a = _executable_form(path, before)
+    b = _executable_form(path, after)
+    if a is None or b is None or a[0] != b[0] or len(a[1]) != len(b[1]):
+        return False
+    for (ta, ca, blank_a, br_a, _), (tb, cb, blank_b, br_b, _) in zip(
+            a[1], b[1]):
+        if ta == tb:
+            continue
+        if not (ca or cb) or not (blank_a and blank_b) or br_a != br_b:
+            return False
+    return True
+
+
+def _comment_only_files(repo: str | Path, pre_sha: str, post_sha: str,
+                        globs: list[str] | None = None) -> list[str]:
+    """The test-case files (`_base_form_case`, a suffix outside
+    `_BASE_FORM_NO_REPORT_EXT`) present at both `pre_sha` and `post_sha`
+    whose change between them is `_comment_only_change`."""
+    rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
+                        pre_sha, post_sha).split("\0")
+    return sorted(
+        f for status, f in zip(rows[0::2], rows[1::2])
+        if f and status.startswith("M") and _base_form_case(f, globs)
+        and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT
+        and _comment_only_change(f, _git_blob_bytes(repo, pre_sha, f),
+                                 _git_blob_bytes(repo, post_sha, f)))
+
+
+async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
+                                 pre_sha: str, post_sha: str, *, label: str,
+                                 log_path: Path,
+                                 only: Iterable[str] | None = None
+                                 ) -> dict[str, bool | None]:
+    """Per `_comment_only_files(pre_sha, post_sha)` file, whether the
+    repository's runner reports the same cases for both forms on the
+    round's commit (DESIGN §8 *A change to a test's comments alone is no
+    change to the test, when its runner agrees*): its `pre_sha` form run in
+    place of its own (`_base_form_place(base=pre_sha)`, held-out sandbox),
+    then its own form, each once (`_capture_failing_test_ids(serial=True)`).
+    True when both report at least one case and the same case IDs with the
+    same outcomes, False when they differ, None when unmeasured (no report,
+    no scoped test command, a path not written through, or staging not at
+    `post_sha`). `only`: just those of the files."""
+    repo = _run_repo(st)
+    globs = resolve_test_file_globs(st.repo_root)
+    files = await asyncio.to_thread(_comment_only_files, repo, pre_sha,
+                                    post_sha, globs)
+    if only is not None:
+        keep = set(only)
+        files = [f for f in files if f in keep]
+    out: dict[str, bool | None] = {f: None for f in files}
+    if not files:
+        return out
+    cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
+           or "").strip()
+    after = await _branch_head_sha(str(staging)) or ""
+    if not cmd or not resolve_test_files_scoped(st.repo_root) or (
+            after != post_sha):
+        return out
+    pairs, taken, removed = await asyncio.to_thread(
+        _base_form_place, st, repo, pre_sha, files, [after])
+    timeout = float(caps.get("worker_timeout_sec",
+                             DEFAULT_CAPS["worker_timeout_sec"]))
+    for f in files:
+        if f in taken:
+            continue
+        start = await _capture_failing_test_ids(
+            str(staging), cmd, st, caps, label=f"{label}-start-form",
+            log_path=log_path, timeout=timeout, serial=True, files=[f],
+            replace=tuple(p for p in pairs
+                          if p[1] in (f, _base_form_snapshot(f))),
+            remove=removed.get(after, ()))
+        own = await _capture_failing_test_ids(
+            str(staging), cmd, st, caps, label=f"{label}-own-form",
+            log_path=log_path, timeout=timeout, serial=True, files=[f])
+        if start is None or own is None:
+            continue
+        a, b = start.get("cases") or {}, own.get("cases") or {}
+        out[f] = (a == b) if a and b else None
+    return out
+
+
+def _comment_gap_split(path: str, before: bytes | None,
+                       after: bytes | None
+                       ) -> tuple[list[bytes], list[tuple], list[tuple]] | None:
+    """`(tokens, before_gaps, after_gaps)` of a `_comment_only_change` pair:
+    the token bytes they share and each one's gaps (`_executable_form`), as
+    many gaps as tokens plus one, each as `(head, comments)`: `head` the
+    bytes before its first comment (all of it when it holds none),
+    `comments` each comment as `(its bytes, the bytes after it up to the
+    next comment or the gap's end)`, so that joining either side's
+    `_comment_gap_bytes` around the tokens (`_comment_gap_join`) gives that
+    side's bytes back exactly. None when the pair is not comment-only or a
+    side does not rebuild from its parse."""
+    if not _comment_only_change(path, before, after):
+        return None
+    a = _executable_form(path, before or b"")
+    b = _executable_form(path, after or b"")
+    if a is None or b is None:
+        return None
+    toks = [e[2] for e in b[0] if e[0] == "tok"]
+
+    def pieces(gap: tuple) -> tuple:
+        text, spans = gap[0], gap[4]
+        if not spans:
+            return text, []
+        ends = [s for s, _ in spans[1:]] + [len(text)]
+        return text[:spans[0][0]], [(text[s:e], text[e:nxt])
+                                    for (s, e), nxt in zip(spans, ends)]
+    ga, gb = [pieces(g) for g in a[1]], [pieces(g) for g in b[1]]
+    if (len(ga) != len(toks) + 1 or len(gb) != len(ga)
+            or _comment_gap_join(toks, [_comment_gap_bytes(g) for g in ga])
+            != before
+            or _comment_gap_join(toks, [_comment_gap_bytes(g) for g in gb])
+            != after):
+        return None
+    return toks, ga, gb
+
+
+def _comment_gap_bytes(gap: tuple) -> bytes:
+    """A `_comment_gap_split` gap's bytes: its head, then each comment and
+    what follows it."""
+    return gap[0] + b"".join(c + w for c, w in gap[1])
+
+
+def _comment_gap_ops(pre: tuple, post: tuple) -> list[tuple]:
+    """`difflib` opcodes matching two `_comment_gap_split` gaps' comments by
+    their bytes alone: a comment the round left as it was is matched
+    wherever the whitespace around it went."""
+    return difflib.SequenceMatcher(
+        None, [c for c, _ in pre[1]], [c for c, _ in post[1]],
+        autojunk=False).get_opcodes()
+
+
+def _comment_gap_units(pre: tuple, post: tuple) -> list[tuple[str, int]]:
+    """The units of one gap the round changed (DESIGN §8 *And the round's
+    comments go back, unless a merge check needs them*), in order: each
+    round-start comment it removed or rewrote, `("pre", k)`, and each
+    comment it wrote, `("post", k)`; a gap whose comments all match, its
+    whitespace alone changed, is the one unit `("ws", 0)`. `[]` when the
+    two are the same bytes."""
+    if _comment_gap_bytes(pre) == _comment_gap_bytes(post):
+        return []
+    out: list[tuple[str, int]] = []
+    for tag, i1, i2, j1, j2 in _comment_gap_ops(pre, post):
+        if tag != "equal":
+            out += [("pre", k) for k in range(i1, i2)]
+            out += [("post", k) for k in range(j1, j2)]
+    return out or [("ws", 0)]
+
+
+def _comment_gap_merge(pre: tuple, post: tuple,
+                       back: set[tuple[str, int]] | frozenset) -> bytes:
+    """One gap with the `back` units of it (`_comment_gap_units`) put back
+    over the round's form: each `("pre", k)` round-start comment present
+    where it stood, each `("post", k)` comment of the round's left out, the
+    rest as the round left it. A comment matched on both sides is the
+    round-start one with the whitespace after it, but the round's when what
+    follows it is the round's comment; between two matched comments the
+    put-back ones come first, then the round's still kept; each comment
+    keeps the whitespace that followed it (a line comment its line break);
+    a gap left with no comment is the round-start head and the whitespace
+    after the round-start's last comment. Every unit put back: the
+    round-start bytes exactly; none: the round's."""
+    if not back:
+        return _comment_gap_bytes(post)
+    if ("ws", 0) in back:
+        return _comment_gap_bytes(pre)
+    (hp, ip), (hq, iq) = pre, post
+    seq: list[tuple[str, tuple, tuple | None]] = []
+    for tag, i1, i2, j1, j2 in _comment_gap_ops(pre, post):
+        if tag == "equal":
+            seq += [("eq", ip[k], iq[j1 + k - i1]) for k in range(i1, i2)]
+            continue
+        seq += [("pre", ip[k], None) for k in range(i1, i2)
+                if ("pre", k) in back]
+        seq += [("post", iq[k], None) for k in range(j1, j2)
+                if ("post", k) not in back]
+    if not seq:
+        return hp + (ip[-1][1] if ip else b"")
+    sides, out = [], []
+    for n, (side, mine, theirs) in enumerate(seq):
+        nxt = seq[n + 1][0] if n + 1 < len(seq) else None
+        if side == "eq":
+            side, mine = ("post", theirs) if nxt == "post" else ("pre", mine)
+        sides.append(side)
+        out.append(mine[0] + mine[1])
+    return (hp if sides[0] == "pre" else hq) + b"".join(out)
+
+
+def _comment_gap_join(toks: list[bytes], gaps: list[bytes]) -> bytes:
+    """`gaps[0] + toks[0] + gaps[1] + ... + toks[-1] + gaps[-1]`."""
+    out = [gaps[0]]
+    for t, g in zip(toks, gaps[1:]):
+        out += [t, g]
+    return b"".join(out)
+
+
+def _commit_blobs(st: "State", staging: Path, parent: str,
+                  files: dict[str, bytes], message: str, *,
+                  mode_from: str | None = None) -> str | None:
+    """A commit over `parent` in staging's repository whose tree is
+    `parent`'s with each `files` path's content replaced by its bytes (its
+    mode kept), or added with its mode at `mode_from` when `parent` lacks
+    it, on no branch, brought into the run repository
+    (`_bring_commit`); made through a throwaway index in the run directory,
+    staging's own index and files untouched. `parent` itself when `files`
+    is empty; None when any git step fails."""
+    if not files:
+        return parent
+    tga = _tree_git_args(staging)
+    idx = Path(st.run_dir) / ".comment-restore-index"
+    env = {**os.environ, **_SYNTHETIC_GIT_ENV, "GIT_INDEX_FILE": str(idx)}
+
+    def run(*args: str, data: bytes | None = None,
+            e: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *tga, *args], input=data,
+                              capture_output=True, check=False, timeout=300,
+                              env=e)
+    try:
+        info = []
+        for f, data in sorted(files.items()):
+            mode = next((m for m in (
+                run("--literal-pathspecs", "ls-tree", "-z", rev, "--",
+                    f).stdout.split(b" ", 1)[0].decode()
+                for rev in (parent, mode_from) if rev) if m), "")
+            blob = run("hash-object", "-w", "--no-filters", "--stdin",
+                       data=data)
+            if blob.returncode != 0 or not mode:
+                return None
+            info.append(f"{mode} {blob.stdout.decode().strip()}\t".encode()
+                        + os.fsencode(f) + b"\0")
+        if (run("read-tree", parent, e=env).returncode != 0
+                or run("update-index", "-z", "--index-info",
+                       data=b"".join(info), e=env).returncode != 0):
+            return None
+        tree = run("write-tree", e=env)
+        if tree.returncode != 0:
+            return None
+        # Leerie's commit, never signed: no key is where it runs.
+        made = run("-c", "commit.gpgSign=false", "commit-tree",
+                   tree.stdout.decode().strip(), "-p", parent, "-m", message,
+                   e=env)
+        if made.returncode != 0:
+            return None
+        sha = made.stdout.decode().strip()
+        _bring_commit(staging, sha)
+        return sha
+    except (OSError, ValueError, subprocess.SubprocessError, RunRepoError):
+        return None
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            _unlink_beneath(Path(st.run_dir), idx)
+
+
+def _comment_unit_alone(sp: tuple | None, unit: tuple) -> bool:
+    """Whether a `_comment_only_restore` unit a merge check needs may keep
+    the round's form (DESIGN §8 *And the round's comments go back, unless a
+    merge check needs them*): alone with its stretch — a comment the round
+    wrote (`(f, i, "post", k)`) where gap `i` held no comment at the round's
+    start, or the round-start gap's only comment (`(f, i, "pre", k)`) taken
+    out with none of the round's there. A stretch's comments are read
+    together (the nearest one wins), so anything else — a comment beside a
+    round-start one, whitespace beside comments, a file that does not split
+    (`sp` None, a whole-file unit) — is not."""
+    if sp is None or unit[1] is None:
+        return False
+    pre, post = sp[1][unit[1]], sp[2][unit[1]]
+    if unit[2] == "post":
+        return not pre[1]
+    if unit[2] == "pre":
+        return len(pre[1]) == 1 and not post[1]
+    return False
+
+
+async def _comment_only_restore(st: "State", caps: dict, staging: Path,
+                                pre_sha: str, post_sha: str,
+                                verdicts: dict[str, bool | None], *,
+                                label: str, log_path: Path
+                                ) -> tuple[str, dict[str, bool | None], dict]:
+    """Put the round-start form of each test file whose comment-only change
+    the runner agreed with (`verdicts[f] is True`) back over the round's
+    commit (DESIGN §8 *And the round's comments go back, unless a merge
+    check needs them*): `(head, verdicts, record)`, staging moved to
+    `head`.
+
+    Every such file put back at once (`_commit_blobs`) is kept when
+    `_ci_round_regressions(post_sha, it)` breaks no check. Otherwise each
+    comment the round changed (`_comment_gap_units` of each gap of
+    `_comment_gap_split`, rebuilt by `_comment_gap_merge`; a file that does
+    not split is one unit) is put back in turn and stays when that breaks
+    none. A unit that breaks one and is not `_comment_unit_alone` makes its
+    file a breach (verdict False). Otherwise it keeps the round's form only
+    when its red comes from the file, not the code it tests: it makes its
+    file a breach (verdict False) when `_ci_round_regressions(pre_sha, …)`
+    breaks one of them (green at the round's start), or when, on the run's
+    base code with only that file swapped in (`_diff_base`,
+    `_commit_blobs(mode_from=post_sha)`), putting the unit back does not
+    break every one of them: a check red at the round's start can be red
+    because the run broke what the comment pins.
+    A file left with a unit in the round's form is measured again
+    (`_comment_only_verdicts(pre_sha, head, only=…)`). A commit not made or
+    staging not moved: every such file's verdict None, staging where it
+    was, `head` `post_sha`. `record`: `{sha, base, restored,
+    kept: [{file, units, checks}], breach: {file: checks}, error?}`; `{}`
+    with nothing to put back."""
+    agreed = sorted(f for f, v in verdicts.items() if v is True)
+    if not agreed:
+        return post_sha, verdicts, {}
+    out = dict(verdicts)
+    repo = _run_repo(st)
+    base = _diff_base(st) or ""
+    sides: dict[str, tuple] = {}
+    units: list[tuple] = []
+    for f in agreed:
+        pre_b = await asyncio.to_thread(_git_blob_bytes, repo, pre_sha, f)
+        post_b = await asyncio.to_thread(_git_blob_bytes, repo, post_sha, f)
+        sp = _comment_gap_split(f, pre_b, post_b)
+        sides[f] = (pre_b, post_b, sp)
+        # One comment per unit, never a stretch of them: a comment a check
+        # needs must not keep a weakened one beside it.
+        units += ([(f, None)] if sp is None else
+                  [(f, i, *u) for i, (x, y) in enumerate(zip(sp[1], sp[2]))
+                   for u in _comment_gap_units(x, y)])
+    made: dict[tuple, str | None] = {}
+
+    def form(f: str, chosen: frozenset) -> bytes:
+        """`f`'s bytes with the `chosen` units of it put back."""
+        mine = [u for u in chosen if u[0] == f]
+        pre_b, post_b, sp = sides[f]
+        if not mine:
+            return post_b or b""
+        if sp is None or (f, None) in mine:
+            return pre_b or b""
+        return _comment_gap_join(sp[0], [
+            _comment_gap_merge(x, y, {u[2:] for u in mine if u[1] == i})
+            for i, (x, y) in enumerate(zip(sp[1], sp[2]))])
+
+    async def commit(chosen: frozenset) -> str | None:
+        key = (post_sha, chosen)
+        if key not in made:
+            forms = {f: form(f, chosen) for f in agreed
+                     if any(u[0] == f for u in chosen)}
+            made[key] = await asyncio.to_thread(
+                _commit_blobs, st, staging, post_sha, forms,
+                "leerie: the round-start comments of its tests put back")
+        return made[key]
+
+    async def on_base(f: str, chosen: frozenset) -> str | None:
+        """The run's base with only `f` swapped in, in its `chosen` form."""
+        mine = frozenset(u for u in chosen if u[0] == f)
+        key = (base, f, mine)
+        if key not in made:
+            made[key] = await asyncio.to_thread(
+                _commit_blobs, st, staging, base, {f: form(f, mine)},
+                "leerie: the base with one test file of the round",
+                mode_from=post_sha) if base else None
+        return made[key]
+
+    n = 0
+
+    async def broke(start: str, chosen: frozenset) -> list[str] | None:
+        nonlocal n
+        sha = await commit(chosen)
+        if sha is None:
+            return None
+        n += 1
+        got = await _ci_round_regressions(st, caps, staging, start, sha,
+                                          label=f"{label}-restore{n}")
+        return sorted(b["id"] for b in got.get("broke") or [])
+
+    async def broke_on_base(u: tuple, chosen: frozenset) -> list[str] | None:
+        """The checks putting `u` back breaks on the run's base code with
+        only its file swapped in; None when either commit was not made."""
+        nonlocal n
+        was = await on_base(u[0], chosen)
+        now = await on_base(u[0], chosen | {u})
+        if was is None or now is None:
+            return None
+        n += 1
+        got = await _ci_round_regressions(st, caps, staging, was, now,
+                                          label=f"{label}-base{n}")
+        return sorted(b["id"] for b in got.get("broke") or [])
+
+    def unmade(why: str) -> tuple[str, dict[str, bool | None], dict]:
+        log(f"  {label}: {why} — its comment-only test changes stay "
+            "breaches")
+        return post_sha, {**out, **{f: None for f in agreed}}, {
+            "sha": post_sha, "error": why}
+
+    everything = frozenset(units)
+    first = await broke(post_sha, everything)
+    if first is None:
+        return unmade("the commit putting its tests' comments back was "
+                      "not made")
+    chosen: set = set()
+    needs: dict[tuple, list[str]] = {}
+    if not first:
+        chosen = set(units)
+    elif len(units) == 1:
+        needs[units[0]] = first
+    else:
+        for u in units:
+            got = await broke(post_sha, frozenset(chosen | {u}))
+            if got is None:
+                return unmade("a commit putting a comment back was not made")
+            if got:
+                needs[u] = got
+            else:
+                chosen.add(u)
+    hidden: dict[str, list[str]] = {}
+    for u, ids in needs.items():
+        if not _comment_unit_alone(sides[u[0]][2], u):
+            # Beside a round-start comment, a kept one changes how that one
+            # reads, which no check measures.
+            hidden[u[0]] = sorted(set(hidden.get(u[0], [])) | set(ids))
+            continue
+        got = await broke(pre_sha, frozenset(chosen | {u}))
+        if got is None:
+            return unmade("a commit putting a comment back was not made")
+        hit = set(ids) & set(got)
+        if not hit:
+            # Red at the round's start too: from the file only if the base's
+            # code, which nothing the run did can have broken, shows it red.
+            on = await broke_on_base(u, frozenset(chosen))
+            hit = set(ids) - set(on or [])
+        if hit:
+            hidden[u[0]] = sorted(set(hidden.get(u[0], [])) | hit)
+    head = await commit(frozenset(chosen)) if chosen else post_sha
+    if head is None:
+        return unmade("the commit putting its tests' comments back was not "
+                      "made")
+    if head != post_sha and not await _restore_tree(
+            staging, head, where="re-drive comment restore",
+            branch=_compute_run_branch(st.run_id)):
+        return unmade("staging was not moved to the commit putting its "
+                      "tests' comments back")
+    kept_files = sorted({u[0] for u in needs})
+    rec: dict = {"sha": head, "base": base,
+                 "restored": [f for f in agreed if f not in kept_files],
+                 "kept": [{"file": f,
+                           "units": sum(1 for u in needs if u[0] == f),
+                           "checks": sorted({c for u, ids in needs.items()
+                                             if u[0] == f for c in ids})}
+                          for f in kept_files],
+                 "breach": hidden}
+    again = [f for f in kept_files if f not in hidden]
+    if again and head != post_sha:
+        out.update(await _comment_only_verdicts(
+            st, caps, staging, pre_sha, head, label=f"{label}-kept",
+            log_path=log_path, only=again))
+    for f in hidden:
+        out[f] = False
+    for f in rec["restored"]:
+        out.pop(f, None)
+    log(f"  {label}: {len(rec['restored'])} test file(s)' comments put "
+        f"back, {len(kept_files)} kept for a merge check"
+        + (f", {len(hidden)} a breach" if hidden else ""))
+    return head, out, rec
+
+
 def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
                               post_sha: str, case_files: list[str],
-                              globs: list[str] | None = None) -> list[str]:
+                              globs: list[str] | None = None,
+                              comment_verdicts: dict[str, bool | None]
+                              | None = None) -> list[str]:
     """What a base-form round (`pre_sha`..`post_sha`) may not have done, in
     words: change a file of its cases' test closure at `pre_sha`
     (`_base_form_closure`) other than by writing it back exactly as it is at
@@ -75018,22 +75572,34 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
     measurement runs in place of the tree's, other than as
     `_base_form_case_file_kept` allows — or modify or delete a test file the
     run added (present at `pre_sha`, absent at `base`). `[]` when it did
-    neither."""
+    neither. A file whose change is to comments alone
+    (`_comment_only_change`, re-read here) and whose runner reported the
+    same cases for both forms (`comment_verdicts[f] is True`, from
+    `_comment_only_verdicts`) is none of these, whichever it is; False or
+    None (unmeasured) leaves it to the rules above."""
     rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
                         pre_sha, post_sha).split("\0")
     changed = [f for f in rows[1::2] if f]
     if not changed:
         return []
     closure = _base_form_closure(repo, pre_sha, case_files, globs)
+    agreed = set(_comment_only_files(repo, pre_sha, post_sha, globs)) & {
+        f for f, v in (comment_verdicts or {}).items() if v is True}
+
+    def lossless(rev: str, f: str) -> str | None:
+        # Every byte kept: two different undecodable bytes are two lines.
+        got = _git_blob_bytes(repo, rev, f)
+        return None if got is None else got.decode("utf-8", "surrogateescape")
     out: list[str] = []
     for f in sorted(changed):
+        if f in agreed:
+            continue
         at_base = _redrive_exists_at(repo, base, f)
         if (f in closure and at_base and _base_form_case(f, globs)
                 and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT):
             if not _base_form_case_file_kept(
-                    _git_blob_text(repo, base, f) or "",
-                    _git_blob_text(repo, pre_sha, f),
-                    _git_blob_text(repo, post_sha, f)):
+                    lossless(base, f) or "", lossless(pre_sha, f),
+                    lossless(post_sha, f)):
                 out.append(f"{f} (a base-form case file whose base lines "
                            "were changed or removed, or with lines neither "
                            "the base nor the round's start had)")
@@ -75622,12 +76188,17 @@ def _literal_restored_reason(rows: list[dict]) -> str:
             + (f" (+{more} more)" if more > 0 else ""))
 
 
-def _git_blob_text(repo: str | Path, rev: str, rel: str) -> str | None:
-    """`rel`'s text at `rev`, None when `rev` has no such file."""
+def _git_blob_bytes(repo: str | Path, rev: str, rel: str) -> bytes | None:
+    """`rel`'s raw bytes at `rev`, None when `rev` has no such file."""
     got = subprocess.run(["git", *_tree_git_args(repo), "show",
                           f"{rev}:{rel}"], capture_output=True, check=False)
-    return (got.stdout.decode("utf-8", "replace") if got.returncode == 0
-            else None)
+    return got.stdout if got.returncode == 0 else None
+
+
+def _git_blob_text(repo: str | Path, rev: str, rel: str) -> str | None:
+    """`rel`'s text at `rev`, None when `rev` has no such file."""
+    got = _git_blob_bytes(repo, rev, rel)
+    return None if got is None else got.decode("utf-8", "replace")
 
 
 def _redrive_base_form_open(rec: dict) -> list[dict]:
@@ -76539,10 +77110,10 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "configuration and setup files — you may only put back exactly "
             "as they are in the original (the same command for each file), "
             "or leave as you found them; a test file this run added you may "
-            "not change at all. A round that does otherwise is rolled back, "
-            "and so is one whose restored test file drops a case this run "
-            "added that still passes. Restoring what the code did before "
-            "this run is not copying a test's literal.")
+            "change only in its comments. A round that does otherwise is "
+            "rolled back, and so is one whose restored test file drops a "
+            "case this run added that still passes. Restoring what the "
+            "code did before this run is not copying a test's literal.")
     parts.append(
         "Fix the cause in the production code. Do not special-case test "
         "inputs or copy literals from tests into production code, and do not "
@@ -78534,11 +79105,28 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             st, caps, staging, bf_live,
                             label=f"redrive-r{rnd}g{gi}-base-form",
                             log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                        comment_v = await _comment_only_verdicts(
+                            st, caps, staging, pre_sha, post_sha,
+                            label=f"redrive-r{rnd}g{gi}-comments",
+                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                        # The round, from here on, is its commit with its
+                        # tests' comments put back (DESIGN §8 *And the
+                        # round's comments go back, unless a merge check
+                        # needs them*).
+                        post_sha, comment_v, restored = (
+                            await _comment_only_restore(
+                                st, caps, staging, pre_sha, post_sha,
+                                comment_v,
+                                label=f"redrive-r{rnd}g{gi}-comments",
+                                log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                        if restored:
+                            ge["comments_restored"] = restored
                         ge["test_closure_breach"] = await asyncio.to_thread(
                             _base_form_closure_breach, _run_repo(st),
                             _diff_base(st) or "", pre_sha, post_sha,
                             sorted({n["file"] for n in bf_live}),
-                            resolve_test_file_globs(st.repo_root))
+                            resolve_test_file_globs(st.repo_root),
+                            comment_v)
                         dropped = await _redrive_dropped_cases(
                             st, caps, staging, pre_sha,
                             label=f"redrive-r{rnd}g{gi}-dropped",
