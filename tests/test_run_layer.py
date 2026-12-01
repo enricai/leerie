@@ -175,7 +175,7 @@ def test_the_shim_is_asked_for_the_layers_only_when_isolated(
 
 
 def test_no_tree_may_hold_the_run_layer(leerie):
-    assert {"run-layer", "run-layer.new"} <= set(leerie._MEASURE_PRIVATE)
+    assert {"run-layer", "run-layer.new"} <= set(leerie._measure_private())
 
 
 # ------------------------------------------- leerie's own view of the run

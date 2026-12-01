@@ -62,10 +62,10 @@ def test_each_committing_tree_has_its_own_repository(leerie, env):
     _repo, _state, st = env
     staging = _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     for tree, name, branch in ((staging, "staging", RUN_BRANCH),
                                (wt, wt.name, SUB)):
-        tr = st.run_dir / "tree-repos" / name
+        tr = leerie._run_tree_repos(st.run_dir) / name
         assert Path(_git(tree, "rev-parse", "--path-format=absolute",
                          "--git-common-dir")).resolve() == tr.resolve()
         assert (tr / "objects" / "info" / "alternates").read_text().strip() \
@@ -93,7 +93,7 @@ def test_a_confined_worker_commits_but_cannot_move_another_branch(
     _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
     _subtask(leerie, st, "s2")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     before = {r: _git(run_repo, "rev-parse", r) for r in _refs(run_repo)}
     _chmod_tree(run_repo, writable=False)
     try:
@@ -118,7 +118,7 @@ def test_leerie_takes_exactly_the_trees_own_branch(leerie, env):
     _repo, _state, st = env
     _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     run_tip = _git(run_repo, "rev-parse", RUN_BRANCH)
     head = _commit(wt, "w.txt")
     _git(wt, "update-ref", "refs/heads/evil", head)
@@ -148,7 +148,7 @@ def test_every_worker_exit_takes_its_trees_branch(leerie, env, monkeypatch):
         asyncio.run(leerie._invoke_admitted(["claude"], str(wt), 30, "s1",
                                             st.run_dir, "quiet",
                                             grants=None))
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == made["sha"]
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == made["sha"]
 
 
 def test_integration_merges_from_the_run_repository_and_takes_staging(
@@ -161,7 +161,7 @@ def test_integration_merges_from_the_run_repository_and_takes_staging(
     pre = _git(staging, "rev-parse", "HEAD")
     proc = asyncio.run(leerie._integrate_merge(staging, st, "s1"))
     assert proc.returncode == 0, proc.stderr
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     merged = _git(run_repo, "rev-parse", RUN_BRANCH)
     assert merged == _git(staging, "rev-parse", "HEAD") != pre
     assert _git(run_repo, "merge-base", "--is-ancestor", head, merged,
@@ -182,9 +182,9 @@ def test_a_resume_takes_what_a_killed_worker_committed(leerie, env):
     wt = _subtask(leerie, st, "s1")
     head = _commit(wt, "w.txt")
     (wt / "half-done.txt").write_text("uncommitted\n")
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) != head
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) != head
     _setup_run(leerie, st)
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == head
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
     assert not (wt / "half-done.txt").exists()
 
 
@@ -199,7 +199,7 @@ def test_a_judge_checks_out_a_synthetic_merge_from_the_run_repository(
     leerie._take_tree_branch(wt)
     sha = asyncio.run(leerie._synthetic_merge(staging, head, p1, p2, head))
     assert sha
-    assert _git(st.run_dir / "repo", "cat-file", "-t", sha) == "commit"
+    assert _git(leerie._run_repo_path(st.run_dir), "cat-file", "-t", sha) == "commit"
 
     async def judge():
         async with leerie._judge_checkout(st, staging, "integration-judge-s1",
@@ -208,7 +208,7 @@ def test_a_judge_checks_out_a_synthetic_merge_from_the_run_repository(
                 c, "rev-parse", "--path-format=absolute",
                 "--git-common-dir")).resolve()
     got, common = asyncio.run(judge())
-    assert got == sha and common == (st.run_dir / "repo").resolve()
+    assert got == sha and common == (leerie._run_repo_path(st.run_dir)).resolve()
 
 
 def test_a_tree_made_in_the_run_repository_is_made_again(leerie, env):
@@ -217,9 +217,9 @@ def test_a_tree_made_in_the_run_repository_is_made_again(leerie, env):
     and commits kept."""
     _repo, _state, st = env
     _setup_run(leerie, st)
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     _git(run_repo, "branch", SUB, RUN_BRANCH)
-    old = st.run_dir / "worktrees" / leerie._worktree_dirname(RUN_ID, "s1")
+    old = leerie._run_worktrees(st.run_dir) / leerie._worktree_dirname(RUN_ID, "s1")
     _git(run_repo, "worktree", "add", "-q", str(old), SUB)
     head = _commit(old, "w.txt")
     wt = _subtask(leerie, st, "s1")
@@ -252,8 +252,8 @@ def test_pruning_a_tree_takes_it_and_removes_its_repository(leerie, env):
     head = _commit(wt, "w.txt")
     asyncio.run(leerie._prune_subtask_worktree("s1", st.run_dir))
     assert not wt.exists()
-    assert not (st.run_dir / "tree-repos" / wt.name).exists()
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == head
+    assert not (leerie._run_tree_repos(st.run_dir) / wt.name).exists()
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
 
 
 def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
@@ -265,7 +265,7 @@ def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
     _git(staging, "checkout", "-q", "--detach")
     head = _commit(staging, "detached.txt")
     leerie._take_tree_branch(staging)
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     assert subprocess.run(["git", "--git-dir", str(run_repo), "cat-file",
                            "-e", head], capture_output=True).returncode != 0
 

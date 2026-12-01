@@ -45,7 +45,7 @@ def run(leerie, tmp_path, monkeypatch):
     # No test command: the "not measured" reason of the tests stays out,
     # so each case reads only the input it sets.
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {})
-    run_repo = st.run_dir / leerie.RUN_REPO_NAME
+    run_repo = leerie._run_repo_path(st.run_dir)
 
     def tree(c: str) -> str:
         return subprocess.run(["git", "--git-dir", str(run_repo), "rev-parse",

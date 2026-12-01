@@ -25,6 +25,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 from _pytest import outcomes as _pytest_outcomes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

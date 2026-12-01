@@ -7687,7 +7687,7 @@ def _prune_leerie_worktrees_locked(git_dir: Path, root: str,
         name = line[len("Removing worktrees/"):].split(":", 1)[0].strip()
         if not name:
             continue
-        entry = _run_worktrees(git_dir) / name
+        entry = git_dir / "worktrees" / name
         try:
             wt = (entry / "gitdir").read_text().strip()
         except OSError:
@@ -13529,8 +13529,8 @@ def _admin_dir_of(common: Path, tree: Path) -> Path | None:
     want = os.path.realpath(tree)
     common = Path(common)
     try:
-        dirs = [_run_worktrees(common) / n for n in sorted(
-            _listdir_beneath(common, _run_worktrees(common)))]
+        dirs = [common / "worktrees" / n for n in sorted(
+            _listdir_beneath(common, common / "worktrees"))]
     except OSError:
         return None
     for d in dirs:

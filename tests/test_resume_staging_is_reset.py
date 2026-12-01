@@ -29,7 +29,7 @@ def _setup(repo: Path) -> None:
                    capture_output=True)
 
 
-def _repo(tmp_path, monkeypatch) -> tuple[Path, Path]:
+def _repo(leerie, tmp_path, monkeypatch) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -43,12 +43,12 @@ def _repo(tmp_path, monkeypatch) -> tuple[Path, Path]:
     monkeypatch.setenv("LEERIE_STATE_DIR", str(root))
     monkeypatch.chdir(repo)
     _setup(repo)
-    return repo, root / "runs" / RUN_ID / "worktrees" / "staging"
+    return repo, leerie._staging_path(root / "runs" / RUN_ID)
 
 
 def test_a_staging_a_sigkill_left_dirty_is_reset_on_resume(
         leerie, tmp_path, monkeypatch, capsys):
-    repo, staging = _repo(tmp_path, monkeypatch)
+    repo, staging = _repo(leerie, tmp_path, monkeypatch)
     _git(staging, "commit", "-q", "--allow-empty", "-m", "integrated wave")
     worker_exit(staging)   # a worker's exit takes its tree's branch
     tip = _git(staging, "rev-parse", "HEAD")
@@ -71,7 +71,7 @@ def test_a_staging_a_sigkill_left_dirty_is_reset_on_resume(
 
 def test_a_merge_a_sigkill_left_in_progress_is_ended(leerie, tmp_path,
                                                      monkeypatch):
-    repo, staging = _repo(tmp_path, monkeypatch)
+    repo, staging = _repo(leerie, tmp_path, monkeypatch)
     _git(repo, "checkout", "-q", "-b", "side")
     (repo / "f.txt").write_text("side\n")
     _git(repo, "commit", "-qam", "side")
@@ -97,7 +97,7 @@ def test_a_merge_a_sigkill_left_in_progress_is_ended(leerie, tmp_path,
 
 def test_a_fresh_run_and_a_clean_resume_are_untouched(tmp_path,
                                                       monkeypatch):
-    repo, staging = _repo(tmp_path, monkeypatch)
+    repo, staging = _repo(leerie, tmp_path, monkeypatch)
     _git(staging, "commit", "-q", "--allow-empty", "-m", "wave")
     worker_exit(staging)   # a worker's exit takes its tree's branch
     tip = _git(staging, "rev-parse", "HEAD")
@@ -120,7 +120,7 @@ def test_subtask_worktrees_a_sigkill_left_dirty_are_reset_on_resume(
     killed implementer's half-made edits met the resumed subtask's first
     measurement and its next worker. Commits and ignored files stay; a
     worktree of another run is not touched."""
-    repo, _staging = _repo(tmp_path, monkeypatch)
+    repo, _staging = _repo(leerie, tmp_path, monkeypatch)
     wt = _subtask_worktree(repo, "feat-001")
     (wt / "done.py").write_text("x = 1\n")
     _git(wt, "add", "done.py")
@@ -154,7 +154,7 @@ def test_a_read_only_directory_a_killed_test_left_does_not_stop_the_resume(
     read-only directory on every runtime, and setup-run.sh runs under
     `set -e`: every resume stopped. The directories are the orchestrator's
     own, so `leerie_reset_worktree` restores the write bit first."""
-    repo, _staging = _repo(tmp_path, monkeypatch)
+    repo, _staging = _repo(leerie, tmp_path, monkeypatch)
     wt = _subtask_worktree(repo, "feat-001")
     (wt / "pkg").mkdir()
     (wt / "pkg" / "a.txt").write_text("a\n")
@@ -179,7 +179,7 @@ def test_a_staging_a_worker_detached_is_back_on_the_run_branch(
         tmp_path, monkeypatch):
     """Review round 15 H2: `reset --hard HEAD` kept a detached HEAD, so the
     resume started on the worker's detached commit, not the run branch."""
-    repo, staging = _repo(tmp_path, monkeypatch)
+    repo, staging = _repo(leerie, tmp_path, monkeypatch)
     branch = _git(staging, "symbolic-ref", "--short", "HEAD")
     tip = _git(staging, "rev-parse", "HEAD")
     _git(staging, "checkout", "-q", "--detach")
@@ -198,7 +198,7 @@ def test_a_detached_subtask_worktree_is_found_by_path_and_restored(
     """Review round 15 H2: the reset loop picked subtask worktrees by the
     `branch` line of `git worktree list --porcelain`, which a detached one
     lacks, so its dirt survived the resume."""
-    repo, _staging = _repo(tmp_path, monkeypatch)
+    repo, _staging = _repo(leerie, tmp_path, monkeypatch)
     wt = _subtask_worktree(repo, "feat-001")
     (wt / "done.py").write_text("x = 1\n")
     _git(wt, "add", "done.py")

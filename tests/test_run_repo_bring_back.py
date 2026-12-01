@@ -46,7 +46,7 @@ def run(tmp_path):
     _git(user, "commit", "-qm", "base")
     run_dir = tmp_path / "state" / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    repo = run_dir / "repo"
+    repo = leerie._run_repo_path(run_dir)
     _git(tmp_path, "init", "-q", "--bare", str(repo))
     _git(repo, "fetch", "-q", str(user), "+refs/heads/main:refs/heads/main")
     wt = tmp_path / "wt"

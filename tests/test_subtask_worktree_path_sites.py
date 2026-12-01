@@ -73,7 +73,7 @@ def test_the_rule_flags_the_shape_it_exists_for():
 def test_helper_matches_the_script_layout(leerie, tmp_path):
     run_dir = tmp_path / "runs" / "20261028-abcdef-cov"
     got = leerie._subtask_worktree_path(run_dir, "feat-001")
-    assert got == run_dir / "worktrees" / "20261028-abc-feat-001"
+    assert got == leerie._run_worktrees(run_dir) / "20261028-abc-feat-001"
 
 
 def test_a_git_admin_directory_is_not_a_subtask_path():

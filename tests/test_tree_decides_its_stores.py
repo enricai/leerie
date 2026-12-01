@@ -145,11 +145,11 @@ def test_a_worker_cannot_make_its_tree_leeries(leerie, run, stores_env):
     view = run["wts"][f"{RUN_ID}-view-staging"]
     for tree in (staging, view):
         a = tree / "tools"
-        (a / "worktrees" / "cli").mkdir(parents=True)
-        (a / "tree-repos" / "cli").mkdir(parents=True)
-        (a / "repo" / "objects").mkdir(parents=True)
-        (a / "repo" / "HEAD").write_text("ref: refs/heads/main\n")
-        cwd = a / "worktrees" / "cli"
+        (leerie._run_worktrees(a) / "cli").mkdir(parents=True)
+        (leerie._run_tree_repos(a) / "cli").mkdir(parents=True)
+        (leerie._run_repo_path(a) / "objects").mkdir(parents=True)
+        (leerie._run_repo_path(a) / "HEAD").write_text("ref: refs/heads/main\n")
+        cwd = leerie._run_worktrees(a) / "cli"
         assert leerie._tree_stores_dir(cwd)[0] == tree
         env = leerie._tree_stores_for(os.environ, cwd)
         for var in leerie._STORE_VARS:
@@ -175,21 +175,21 @@ def test_a_run_inside_a_checkout_under_worktrees_finds_its_own_tree(
     """A state root inside a checkout whose parent directory is named
     `worktrees` (`<repo>/.claude/worktrees/<name>/.leerie`): the run's own
     tree is found, never the checkout around it."""
-    outer = tmp_path / "worktrees" / "co"
+    outer = leerie._run_worktrees(tmp_path) / "co"
     (outer / ".git").mkdir(parents=True)
     run_dir = outer / ".leerie" / "runs" / "r1"
-    subprocess.run(["git", "init", "-q", "--bare", str(run_dir / "repo")],
+    subprocess.run(["git", "init", "-q", "--bare", str(leerie._run_repo_path(run_dir))],
                    check=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     (staging / ".git").mkdir(parents=True)
-    (run_dir / leerie.TREE_REPOS_NAME / "staging").mkdir(parents=True)
-    view = run_dir / "worktrees" / "r1-view-staging"
+    (leerie._run_tree_repos(run_dir) / "staging").mkdir(parents=True)
+    view = leerie._run_worktrees(run_dir) / "r1-view-staging"
     (view / ".git").mkdir(parents=True)
     assert leerie._tree_stores_dir(staging / "src")[0] == staging
     assert leerie._tree_cache(staging) == (
-        run_dir / "worktrees" / ".stores" / leerie.WORKER_CACHE_DIR)
+        leerie._run_worktrees(run_dir) / ".stores" / leerie.WORKER_CACHE_DIR)
     assert leerie._tree_stores_dir(view / "src") == (
-        view, run_dir / "worktrees" / ".stores" / "tree-stores" / view.name)
+        view, leerie._run_worktrees(run_dir) / ".stores" / "tree-stores" / view.name)
     assert leerie._tree_cache(view) is None
 
 
