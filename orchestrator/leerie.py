@@ -49805,7 +49805,7 @@ def _format_blt_results_section(measured: dict[str, dict],
             why = ("the dependency install failed in this worktree"
                    if a.get("deps_failed")
                    else _unmeasured_reason_text(a)
-                   if _axis_timed_out(a) or _axis_launch_failed(a)
+                   if _axis_timed_out(a) or _axis_no_test_result(a)
                    else "its runner is not on PATH")
             if _axis_timed_out(a):
                 lines.append(f"- {axis}: UNMEASURED — `{a.get('command', '')}` "
@@ -49868,6 +49868,25 @@ def _axis_launch_failed(ax: dict | None) -> bool:
                 and ax.get("unmeasured_reason") == "launch_failed")
 
 
+def _axis_no_test_ran(ax: dict | None) -> bool:
+    """True when the axis's command ran and its report records no test
+    (`unmeasured_reason == "no_test_ran"`, DESIGN §9 *A test run whose
+    report records no test is no verdict*). Not after a failed install,
+    which the result keeps beside it: that run says nothing about the tree,
+    and is no regression (DESIGN §9 *A failed install is no measurement*)."""
+    return bool(isinstance(ax, dict) and ax.get("ran")
+                and not ax.get("deps_failed")
+                and ax.get("unmeasured_reason") == "no_test_ran")
+
+
+def _axis_no_test_result(ax: dict | None) -> bool:
+    """True when leerie tried the axis's command and it gave no test result:
+    its launch failed, or it ran no test. What a reader that weighs an axis
+    measured before a change against it after reports as a break, since no
+    evidence is not evidence of green."""
+    return _axis_launch_failed(ax) or _axis_no_test_ran(ax)
+
+
 def _axis_attempted(ax: dict | None) -> bool:
     """True when leerie tried to run the axis's configured command: it ran,
     or its launch failed. False only for an axis with nothing leerie meant
@@ -49913,9 +49932,9 @@ def _unmeasured_reason_text(ax: dict) -> str:
     install, its timeout with the budget, the task forbidding it (a
     `forbidden_*` or `scoped_at_final` skip), no command,
     the container's limits killing it, leerie's launch of it failing (with
-    why), or its runner missing. A record from
-    before `unmeasured_reason` was typed is read by the same predicates
-    `_measure_blt` types it with, on what it kept (`summary`)."""
+    why), its run running no test (with its tail), or its runner missing.
+    A record from before `unmeasured_reason` was typed is read by the same
+    predicates `_measure_blt` types it with, on what it kept (`summary`)."""
     if ax.get("deps_failed"):
         return "the dependency install failed"
     if _axis_timed_out(ax):
@@ -49933,6 +49952,10 @@ def _unmeasured_reason_text(ax: dict) -> str:
     if _axis_launch_failed(ax):
         why = str(ax.get("summary") or "").strip()[:160]
         return ("the command could not be started"
+                + (f" ({why})" if why else ""))
+    if _axis_no_test_ran(ax):
+        why = str(ax.get("summary") or "").strip()[:160]
+        return ("the test run ran no test: its report records none"
                 + (f" ({why})" if why else ""))
     if not ax.get("ran"):
         return "it could not be started"
@@ -49981,10 +50004,11 @@ def _round_axis_regressions(pre: dict[str, dict],
 
     Three refusals, each load-bearing:
     - an unmeasured side on either end yields nothing — no evidence is not
-      evidence of green — but for an axis measured before and whose command
-      could not even be started after (`_axis_launch_failed`), which is
-      reported as such (DESIGN §9 *A command that could not be started is
-      no verdict*);
+      evidence of green — but for an axis measured before whose command
+      gave no test result after (`_axis_no_test_result`: it could not even
+      be started, or ran no test), which is reported as such (DESIGN §9 *A
+      command that could not be started is no verdict*, *A test run whose
+      report records no test is no verdict*);
     - differing command strings are never compared, which is what stops a
       scoped `pre` being weighed against a canonical `post`;
     - red → red yields nothing. That is inherited debt, and re-driving the
@@ -49993,17 +50017,20 @@ def _round_axis_regressions(pre: dict[str, dict],
     for axis in ("build", "lint", "tests"):
         a = (pre or {}).get(axis) or {}
         b = (post or {}).get(axis) or {}
-        if _axis_measured(a) and _axis_launch_failed(b):
+        if _axis_measured(a) and _axis_no_test_result(b):
             # Measured before, and after the round its command could not
-            # even start: no evidence is not evidence of green, so it is
-            # reported, whatever either command was (DESIGN §9 *A command
-            # that could not be started is no verdict*).
+            # even start or ran no test: no evidence is not evidence of
+            # green, so it is reported, whatever either command was (DESIGN
+            # §9 *A command that could not be started is no verdict*, *A
+            # test run whose report records no test is no verdict*).
             summary = (b.get("summary") or "").strip()[:300]
             cmd = str(b.get("command") or "")
             if len(cmd) > _RESIDUAL_COMMAND_CHARS:
                 cmd = cmd[:_RESIDUAL_COMMAND_CHARS] + "…"
+            what = ("could not be started" if _axis_launch_failed(b)
+                    else "ran no test")
             out.append(f"{axis}: measured before your changes this round and "
-                       f"could not be started after them — `{cmd}`"
+                       f"{what} after them — `{cmd}`"
                        + (f": {summary}" if summary else ""))
             continue
         if not _axis_measured(a) or not _axis_measured(b):
@@ -53366,8 +53393,14 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     own and read without following a link it planted (DESIGN §6 *Leerie
     never writes through a path confined code shaped*). The report's cases,
     or None with `res` untouched: no request, no verdict (a timeout, a
-    crash), or no readable report, which the caller then captures the old
-    way."""
+    crash), or a pass with no readable report.
+
+    A red run whose report accounts for no test — never written, empty,
+    unreadable, or recording no executed case and no load failure — ran no
+    test: its exit says the command failed, not that a test did, so `res`
+    becomes unmeasured, `no_test_ran` (DESIGN §9 *A test run whose report
+    records no test is no verdict*; #559: npx's own spawn of vitest failing
+    `E2BIG` was recorded red), and None is returned."""
     if request is None:
         return None
     own, report, kind = request["own"], request["report"], request["kind"]
@@ -53380,6 +53413,10 @@ def _read_axis_report(st: "State", tree: str, res: dict,
         return None
     ids = _runner_report_failing_ids(kind, data or None, str(tree))
     cases = _runner_report_cases(kind, data or None, str(tree))
+    if ids is None and res.get("passed") is False:
+        res.update({"measured": False, "passed": None,
+                    "unmeasured_reason": "no_test_ran"})
+        return None
     if ids is None or cases is None:
         return None
     _record_test_durations(st, _runner_report_file_durations(
@@ -68734,11 +68771,17 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                             carry=True)).get("tests") or {}
                     except Exception:
                         post_tests = {"measured": False}
-                    if (post_tests.get("measured", True)
-                            and not post_tests.get("passed")):
+                    if ((post_tests.get("measured", True)
+                         and not post_tests.get("passed"))
+                            or _axis_no_test_result(post_tests)):
                         # A repair must not trade the report for a
                         # regression — a confirmed one: a flaky red run
                         # must not reset every round's fixes (DESIGN §8).
+                        # A run that ran no test or could not start is no
+                        # evidence of green either: the same confirmation
+                        # as a red run with no per-test report (DESIGN §9
+                        # *A test run whose report records no test is no
+                        # verdict*).
                         try:
                             reason, confirm = (
                                 await _acceptance_confirm_red_axis(
@@ -81986,7 +82029,7 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
             # verdict*).
             why = ("the test command did not produce a measurement"
                    + (f": {_unmeasured_reason_text(rec)}"
-                      if _axis_launch_failed(rec) else
+                      if _axis_no_test_result(rec) else
                       f" ({summ[:200]})" if summ else ""))
     # Why the tree that ships has no diff, for the outcome (DESIGN §6 *The
     # run outcome is decided once*, "`done` rests on measurements that
