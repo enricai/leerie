@@ -54073,8 +54073,9 @@ def _set_confirm_budget_gap(st: "State", site: str, what: list[str], *,
 def _set_regression_gap(st: "State", detail: str | None) -> None:
     """Record (`detail`) or clear (None) the "Needs human verification"
     entry saying the orchestrator's own regression check could not run on
-    the latest measured tree. One entry, the latest tree's: a later tree
-    the scoped run did measure clears it."""
+    the latest measured tree, or ran only part of what the change reaches
+    (a forbidden suite's replacement). One entry, the latest tree's: a
+    later tree the scoped run measured whole clears it."""
     _replace_gaps(st, REGRESSION_GAP_SOURCE,
                   [{"source": REGRESSION_GAP_SOURCE, "detail": detail}]
                   if detail else [])
@@ -54096,13 +54097,17 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
                                    log_prefix: str) -> dict:
     """The test axis's replacement when the task forbids its command
     (DESIGN §9 *A command the task forbids*): `{command, scoped_replacement:
-    {replaces, forbidden, files, coupled}}` — the scoped runner rendered
-    over the tests coupled to the run's changes on `tree` — or, when there
-    is nothing to run, the unmeasured axis record. Before the baseline is
-    recorded there is no change to couple to (`skip_kind:
-    scoped_at_final`); after it, an empty coupling, no scoped runner, or a
-    scoped command the task also forbids is a gap — logged as a WARNING and
-    listed under "Needs human verification", never silent."""
+    {replaces, forbidden, files, coupled, not_run}}` — the scoped runner
+    rendered over the tests nearest the run's changes by name on `tree`
+    (`_name_coupled_tests`) — or, when there is nothing to run, the
+    unmeasured axis record. Before the baseline is recorded there is no
+    change to couple to (`skip_kind: scoped_at_final`); after it, an empty
+    coupling, a selection holding every test file of the suite
+    (`forbidden_whole_suite_selection`: it is the forbidden command under
+    another spelling), no scoped runner, or a scoped command the task also
+    forbids is a gap — logged as a WARNING and listed under "Needs human
+    verification", never silent. So are the test files importing what
+    changed that the selection leaves out (`not_run`, their count)."""
     def _unmeasured(kind: str, summary: str) -> dict:
         return {"ran": False, "measured": False, "passed": None,
                 "command": canonical, "skip_kind": kind, "summary": summary}
@@ -54132,13 +54137,21 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
     changed = await _changed_files(tree, base)
     globs = resolve_test_file_globs(st.repo_root)
     # Read at `head` in the tree's own repository — the run's (DESIGN §6
-    # *The run's own repository*), never the user's.
-    coupled = (_coupled_test_files(tree, head, changed, globs)
+    # *The run's own repository*), never the user's. The nearest tests by
+    # name, never every importer of a changed file: under a module nearly
+    # every test imports, the importers ARE the forbidden suite.
+    coupled = (_name_coupled_tests(tree, base, head, changed, globs)
                if head else {})
     tests = [t for t in coupled if (Path(tree) / t).is_file()]
     if not tests:
         return _gap("forbidden_no_coupled_tests",
                     "no test file is coupled to the run's changes")
+    suite = {t for t in _graph_test_cases(tree, head, globs)
+             if (Path(tree) / t).is_file()}
+    if suite and set(tests) >= suite:
+        return _gap("forbidden_whole_suite_selection",
+                    f"the tests nearest the run's changes are all {len(suite)} "
+                    "test files, so running them is the forbidden suite")
     scoped = _acceptance_cmd(st, tests, tree)
     if not scoped:
         return _gap("forbidden_no_scoped_runner",
@@ -54147,16 +54160,29 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
     if also:
         return _gap("forbidden_scoped_runner",
                     f"the scoped runner is forbidden too (`{also}`)")
-    _set_regression_gap(st, None)
+    # The importers left out are listed, never dropped silently: each
+    # reaches a change only through code no test of the selection names.
+    importing = _coupled_test_files(tree, head, changed, globs)
+    not_run = sorted(t for t in importing
+                     if t not in coupled and (Path(tree) / t).is_file())
+    _set_regression_gap(st, (
+        f"Run by hand or in CI the {len(not_run)} test file(s) importing "
+        f"what the run changed that its regression check did not: the task "
+        f"forbids `{hit}`, so the check ran only the {len(tests)} test "
+        "file(s) nearest the changes by name. Not run: "
+        + ", ".join(not_run[:10])
+        + (f" (+{len(not_run) - 10} more)" if len(not_run) > 10 else ""))
+        if not_run else None)
     # What runs is decided after this (the memo, the ledger, a near stage), and
     # each of those says so: this line only says what stands in for the command.
     log(f"  {log_prefix}: tests replaced — the task forbids `{hit}`; its scoped "
-        f"replacement covers the {len(tests)} test file(s) coupled to the "
-        "run's changes")
+        f"replacement covers the {len(tests)} test file(s) nearest the run's "
+        f"changes by name ({len(not_run)} more import them, not run)")
     return {"command": scoped,
             "scoped_replacement": {"replaces": canonical, "forbidden": hit,
                                    "files": tests,
-                                   "coupled": {t: coupled[t] for t in tests}}}
+                                   "coupled": {t: coupled[t] for t in tests},
+                                   "not_run": len(not_run)}}
 
 
 # --- B*: flake-robust failure verdicts (DESIGN §9 *Which failures are new*) -
@@ -62139,21 +62165,9 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
                 f"({type(e).__name__}: {e})")
     data = _non_graph_paths(graphs, cands, deleted=True)
     for g in graphs:
-        importers = g.get("importers") or {}
         for prod in prods:
-            if prod not in g.get("files", ()):
-                continue
-            seen, stack = {prod}, [prod]
-            while stack:
-                cur = stack.pop()
-                for b in importers.get(cur, ()):
-                    if b in seen:
-                        continue
-                    seen.add(b)
-                    if _is_test_case_file(b, globs):
-                        out.setdefault(b, set()).add(prod)
-                    elif not direct:
-                        stack.append(b)
+            for t in _import_closure_tests(g, prod, globs, direct=direct):
+                out.setdefault(t, set()).add(prod)
         if not direct:
             # Every changed production path, a data file's included: a
             # test that names no production file is coupled to every change
@@ -62164,6 +62178,311 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
             for t, ps in _data_readers(g, data, globs).items():
                 out.setdefault(t, set()).update(ps)
     return {t: sorted(v) for t, v in sorted(out.items())}
+
+
+def _import_closure_tests(g: dict, prod: str, globs: list[str] | None, *,
+                          direct: bool = False) -> set[str]:
+    """The test case files of graph `g` whose import closure reaches `prod`:
+    a reverse walk over `importers` through non-test modules, stopping at
+    test files. `direct` keeps only the test files importing `prod`
+    themselves."""
+    if prod not in g.get("files", ()):
+        return set()
+    importers = g.get("importers") or {}
+    out: set[str] = set()
+    seen, stack = {prod}, [prod]
+    while stack:
+        cur = stack.pop()
+        for b in importers.get(cur, ()):
+            if b in seen:
+                continue
+            seen.add(b)
+            if _is_test_case_file(b, globs):
+                out.add(b)
+            elif not direct:
+                stack.append(b)
+    return out
+
+
+# An identifier in program text (a mechanical string, DESIGN §12): what a
+# test or a definition names. `$` for JS.
+_CODE_NAME_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+# Both sides of a `git diff -U0` hunk header (fixed CLI output).
+_DIFF_HUNK_BOTH_RE = re.compile(
+    r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+_CODE_UNITS: dict[tuple[str, str], tuple | None] = {}
+
+
+def _code_units(path: str, text: str) -> tuple | None:
+    """`(definitions, statements, root)` of a source file, read with
+    tree-sitter for whatever language it detects from `path` (no table of
+    languages): every definition, nested ones included, as `(name, first
+    line, last line)` (1-based); every top-level statement as `(first line,
+    last line, its first identifier, the names of the definitions inside
+    it)`; and the parse's root node. None when no parser reads the file:
+    its names are unknown."""
+    key = (path, hashlib.sha1(text.encode()).hexdigest())
+    if key in _CODE_UNITS:
+        return _CODE_UNITS[key]
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+    except ImportError:
+        return None
+    got = None    # no language detected: no parser reads it
+    try:
+        lang = tslp.detect_language(path)
+        if lang:
+            proc = tslp.process(text, tslp.ProcessConfig(
+                language=lang, structure=True, imports=False))
+            defs: list[tuple[str, int, int]] = []
+            items = list(proc.structure)
+            while items:
+                item = items.pop()
+                span = getattr(item, "span", None)
+                if item.name and span is not None:
+                    defs.append((item.name, span.start_line + 1,
+                                 span.end_line + 1))
+                items.extend(getattr(item, "children", None) or ())
+            root = Parser(tslp.get_language(lang)).parse(
+                text.encode()).root_node
+            stmts = []
+            for node in root.children:
+                a, b = node.start_point[0] + 1, node.end_point[0] + 1
+                stmts.append((a, b, _first_identifier(node, a, b),
+                              [n for n, x, y in defs if a <= x and y <= b]))
+            got = (defs, stmts, root)
+    except Exception as e:  # an unreadable file: its names are unknown
+        log(f"  name coupling: {path} unreadable ({type(e).__name__}: {e})")
+        got = None
+    if len(_CODE_UNITS) > 256:
+        _CODE_UNITS.clear()
+    _CODE_UNITS[key] = got
+    return got
+
+
+def _first_identifier(node: object, lo: int, hi: int) -> str | None:
+    """The first identifier leaf of tree-sitter `node`, in document order,
+    starting on a line in `[lo, hi]` (every grammar names its identifier
+    leaves `…identifier`)."""
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.end_point[0] + 1 < lo or cur.start_point[0] + 1 > hi:
+            continue
+        if cur.child_count == 0:
+            if (cur.type.endswith("identifier")
+                    and lo <= cur.start_point[0] + 1 <= hi):
+                return cur.text.decode(errors="replace")
+            continue
+        stack.extend(reversed(cur.children))
+    return None
+
+
+def _line_names(units: tuple, lines: Iterable[int]) -> set[str]:
+    """What changed `lines` of a file change, by name (DESIGN §9 *A command
+    the task forbids*): every definition enclosing a line; for a line
+    outside every definition, its top-level statement's definitions when it
+    holds any (a decorator, an export wrapper), else the statement's first
+    identifier (the name it binds: `X: dict[str, int] = {`) and the line's
+    own first one. A line naming nothing (a comment, a blank) adds
+    nothing."""
+    defs, stmts, root = units
+    out: set[str] = set()
+    for ln in lines:
+        enclosing = {n for n, a, b in defs if a <= ln <= b}
+        if enclosing:
+            out |= enclosing
+            continue
+        for a, b, first, inner in stmts:
+            if a <= ln <= b:
+                if inner:
+                    out.update(inner)
+                else:
+                    out.update(n for n in (first,
+                                           _first_identifier(root, ln, ln))
+                               if n)
+                break
+    return out
+
+
+def _changed_definition_names(repo: str | Path, base: str, rev: str,
+                               path: str) -> set[str] | None:
+    """The names a change from `base` to `rev` makes to `path`
+    (`_line_names` over the new side's changed lines at `rev` and the old
+    side's removed lines at `base`), or None when they cannot be read: no
+    diff, or no parser for a side that has changed lines."""
+    got = subprocess.run(["git", "--literal-pathspecs", *_git_at(repo), "diff",
+                          "-U0", "--no-renames", base, rev, "--", path],
+                         capture_output=True, text=True, check=False)
+    if got.returncode != 0:
+        return None
+    old: list[int] = []
+    new: list[int] = []
+    for m in _DIFF_HUNK_BOTH_RE.finditer(got.stdout):
+        for side, at, n in ((old, 1, 2), (new, 3, 4)):
+            start = int(m.group(at))
+            count = int(m.group(n)) if m.group(n) is not None else 1
+            side.extend(range(start, start + count))
+    names: set[str] = set()
+    for lines, ref in ((new, rev), (old, base)):
+        if not lines:
+            continue
+        shown = subprocess.run(["git", *_git_at(repo), "cat-file", "-p",
+                                f"{ref}:{path}"],
+                               capture_output=True, check=False)
+        if shown.returncode != 0:
+            return None
+        units = _code_units(path, shown.stdout.decode(errors="replace"))
+        if units is None:
+            return None
+        names |= _line_names(units, lines)
+    return names
+
+
+def _name_index(graphs: list[dict], globs: list[str] | None
+                ) -> tuple[dict[str, set[str]], set[str], set[str]]:
+    """`(name -> the units naming it, every unit's name, every definition's
+    name)` over every file of `graphs` that is not a test case: production
+    code and test support (fixtures, helpers) alike. A unit is a
+    definition, or a top-level statement holding none, named by its first
+    identifier."""
+    users: dict[str, set[str]] = {}
+    defined: set[str] = set()
+    definitions: set[str] = set()
+    for g in graphs:
+        src = g.get("src") or {}
+        for f in g.get("files") or ():
+            if _is_test_case_file(f, globs) or f not in src:
+                continue
+            units = _code_units(f, src[f])
+            if units is None:
+                continue
+            defs, stmts, _root = units
+            definitions.update(n for n, _a, _b in defs)
+            lines = src[f].split("\n")
+            spans = [*defs, *((first, a, b) for a, b, first, inner in stmts
+                              if first and not inner)]
+            for name, a, b in spans:
+                defined.add(name)
+                for tok in set(_CODE_NAME_RE.findall(
+                        "\n".join(lines[a - 1:b]))):
+                    if tok != name:
+                        users.setdefault(tok, set()).add(name)
+    return users, defined, definitions
+
+
+def _nearest_named_tests(name: str, tests: dict[str, set[str]],
+                         users: dict[str, set[str]]) -> set[str] | None:
+    """The tests nearest `name` (DESIGN §9 *A command the task forbids*):
+    those of `tests` (test file -> the names its text holds) naming it, else
+    those naming a unit that names it, and so on outward, stopping at the
+    first ring any test names. None when no ring reaches a test."""
+    seen, ring = {name}, {name}
+    while ring:
+        hit = {t for t, held in tests.items() if held & ring}
+        if hit:
+            return hit
+        ring = set().union(*(users.get(n, set()) for n in ring)) - seen
+        seen |= ring
+    return None
+
+
+def _name_coupled_tests(repo: str | Path, base: str, rev: str,
+                        changed: Iterable[str],
+                        globs: list[str] | None = None
+                        ) -> dict[str, list[str]]:
+    """The tests a forbidden suite's replacement runs (DESIGN §9 *A command
+    the task forbids*): test file -> what couples it. A changed test file
+    is coupled by itself (`[]`). Each changed production file's candidates
+    are the tests `_coupled_test_files` couples to it — by import, or by
+    text when no import shows their reach — and each changed name couples
+    only its nearest candidates (`_nearest_named_tests`), never every one.
+    A file whose changed names cannot be read (`_changed_definition_names`
+    is None), and a name still defined at `rev` that no ring reaches,
+    couple every candidate: the file is reached some way no name shows. A
+    name gone from `rev` that nothing names any more couples nothing. A
+    candidate naming no definition of the product at all (a guard reading
+    files) cannot be narrowed by name and stays coupled, as does a reader
+    of a changed data file; a changed path outside the graphs names
+    nothing, so it couples only those two. Never raises: a graph that
+    cannot be read couples nothing through it."""
+    changed = [c for c in changed if isinstance(c, str) and c]
+    out: dict[str, set[str]] = {
+        c: set() for c in changed if _is_test_case_file(c, globs)}
+    prods = [c for c in changed if not _is_test_file(c, globs)]
+    cands = [c for c in changed if not _is_test_case_file(c, globs)]
+    if not cands:
+        return {t: sorted(v) for t, v in sorted(out.items())}
+    graphs = []
+    for build in (_js_source_graph, _py_source_graph):
+        try:
+            graphs.append(build(repo, rev))
+        except Exception as e:
+            log(f"  name coupling: import graph unreadable "
+                f"({type(e).__name__}: {e})")
+    data = _non_graph_paths(graphs, cands, deleted=True)
+    index: tuple[dict[str, set[str]], set[str], set[str]] | None = None
+    held: dict[str, set[str]] = {}
+    # Read once per file: a file can be coupled through both graphs.
+    named: dict[str, set[str] | None] = {}
+    for g in graphs:
+        src = g.get("src") or {}
+        unreached = (_unreached_test_coupling(g, prods, globs)
+                     if prods else {})
+        for prod in prods:
+            pool = (_import_closure_tests(g, prod, globs)
+                    | {t for t, ps in unreached.items() if prod in ps})
+            if not pool:
+                continue
+            # A path outside the graphs (data, config, a document) has no
+            # names: its readers are `_data_readers`' below.
+            if prod not in named:
+                named[prod] = (
+                    _changed_definition_names(repo, base, rev, prod)
+                    if any(prod in h.get("files", ()) for h in graphs)
+                    else set())
+            names = named[prod]
+            if names is None:
+                for t in pool:
+                    out.setdefault(t, set()).add(prod)
+                continue
+            if index is None:
+                index = _name_index(graphs, globs)
+            for t in pool:
+                if t not in held:
+                    held[t] = set(_CODE_NAME_RE.findall(src.get(t) or ""))
+            blind = {t for t in pool if not held[t] & index[2]}
+            for t in blind:
+                out.setdefault(t, set()).add(prod)
+            tests = {t: held[t] for t in pool - blind}
+            for name in names:
+                hit = _nearest_named_tests(name, tests, index[0])
+                if hit is not None:
+                    for t in hit:
+                        out.setdefault(t, set()).add(name)
+                elif name in index[1]:
+                    for t in tests:
+                        out.setdefault(t, set()).add(prod)
+        for t, ps in _data_readers(g, data, globs).items():
+            out.setdefault(t, set()).update(ps)
+    return {t: sorted(v) for t, v in sorted(out.items())}
+
+
+def _graph_test_cases(repo: str | Path, rev: str,
+                      globs: list[str] | None = None) -> set[str]:
+    """Every test case file of the import graphs at `rev`: the suite as far
+    as coupling can see it. Never raises: an unreadable graph holds none."""
+    out: set[str] = set()
+    for build in (_js_source_graph, _py_source_graph):
+        try:
+            g = build(repo, rev)
+        except Exception as e:
+            log(f"  suite: import graph unreadable ({type(e).__name__}: {e})")
+            continue
+        out |= {f for f in g.get("files") or ()
+                if _is_test_case_file(f, globs)}
+    return out
 
 
 def _unreached_test_coupling(g: dict, prods: list[str],

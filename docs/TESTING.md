@@ -9485,6 +9485,31 @@ unchanged `pkg/other.py`, and `tests/test_one_measurement_per_change.py`'s
 `src/helped.test.ts` a production import, since a test importing nothing is
 now coupled to, and reached by, every change.
 
+## A forbidden suite's replacement runs the tests nearest each change by name
+
+`tests/test_scoped_replacement_by_name.py` (DESIGN §9 *A command the task
+forbids*, #591) runs the real `_measure_axes`, `_scoped_test_replacement` and
+`_name_coupled_tests` over a real git tree whose one module every test imports
+(plus a guard that reads it), so file coupling selects the whole suite (the
+premise test pins that). Only the command run and the install are stubbed. A
+changed function runs only the tests naming it (and the guard), rendered in the
+repo's CI form (`-n 4 --timeout=600`), with the two importers left out counted
+(`not_run`) and named in the "Needs human verification" entry; a helper no test
+names runs the tests of its nearest caller; a changed module-level binding runs
+the test naming it; a binding nothing names couples every test of the file; a
+selection holding every test file is never run (`forbidden_whole_suite_selection`);
+a comment names nothing; a decorator line names its function and a method body
+its method and class; a file no parser reads has unknown names. Needs
+tree-sitter (skipped without it). Eight of the nine fail on origin/main (it
+ran all five files, and the helpers do not exist there); restoring file coupling in
+`_scoped_test_replacement` fails two, dropping the whole-suite check fails one.
+Three fixtures whose every test file was coupled to the change — so their
+replacement was the whole suite, which a forbid now refuses — each gained one
+test file coupled to no change, their assertions unchanged:
+`tests/test_runner_operands_never_bounded.py` (`checks/test_other.py`, outside
+the `tests` root its control runs), `tests/test_scoped_base_is_measured.py`
+and `tests/test_ratchet_empty_start.py`'s #748 test.
+
 ## No work rests on the bar a met item has
 
 `tests/test_no_work_falsified.py` (DESIGN §8 *No work rests on the bar a met

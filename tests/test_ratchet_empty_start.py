@@ -47,6 +47,11 @@ def test_a_round_from_an_unmeasured_start_that_breaks_a_test_is_reset(
                                   + "\n\ndef mul(a, b):\n    return a * b\n")
     (repo / "test_mul.py").write_text(
         "from calc import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n")
+    # Coupled to no change here: the replacement is never the whole suite,
+    # which a forbid refuses (#591).
+    (repo / "other.py").write_text("Y = 1\n")
+    (repo / "test_other.py").write_text(
+        "from other import Y\n\ndef test_other():\n    assert Y == 1\n")
     (repo / "run_all.py").write_text(
         "import subprocess, sys\nsys.exit(subprocess.call([sys.executable, "
         "'-m', 'pytest', '-q', '-p', 'no:cacheprovider']))\n")

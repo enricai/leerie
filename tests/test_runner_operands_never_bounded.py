@@ -72,6 +72,16 @@ def _world(leerie, tmp_path, monkeypatch, n: int, length: int, *,
     (repo / "pkg").mkdir()
     (repo / "pkg" / "__init__.py").write_text("")
     (repo / "pkg" / "core.py").write_text("VALUE = 1\n")
+    # A test coupled to no change here, outside the `tests` root the
+    # control runs: the replacement is never the whole suite, which a
+    # forbid refuses (#591).
+    (repo / "pkg" / "other.py").write_text("OTHER = 1\n")
+    (repo / "checks").mkdir()
+    (repo / "checks" / "test_other.py").write_text(
+        "import os, sys\n"
+        "sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\n"
+        "from pkg import other\n\n\ndef test_other():\n"
+        "    assert other.OTHER == 1\n")
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "t@t")
     _git(repo, "config", "user.name", "t")

@@ -59,6 +59,12 @@ def _write(root, files):
         p.write_text(body)
 
 
+OTHER_SRC = ("import os, sys\n"
+             "sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\n"
+             "import other\n\n\ndef test_other():\n"
+             "    assert other.Y == 1\n")
+
+
 def _world(leerie, tmp_path, monkeypatch, change, *, scoped_tpl=True):
     """A base whose `test_shared` already fails, and a run branch carrying
     `change`. The task forbids the test command."""
@@ -73,7 +79,11 @@ def _world(leerie, tmp_path, monkeypatch, change, *, scoped_tpl=True):
     _write(repo, {".gitignore": ".leerie/\n__pycache__/\n",
                   ".leerie/config.toml": cfg, "mod.py": "X = 1\n",
                   "cfg.txt": "ok", "tests/test_a.py": SHARED_SRC,
-                  "tests/test_b.py": BREAK_SRC})
+                  "tests/test_b.py": BREAK_SRC,
+                  # Coupled to no change here: the replacement is never the
+                  # whole suite, which a forbid refuses (#591).
+                  "other.py": "Y = 1\n",
+                  "tests/test_other.py": OTHER_SRC})
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "base")
     base = _git(repo, "rev-parse", "HEAD")
