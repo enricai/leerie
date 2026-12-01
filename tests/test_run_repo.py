@@ -57,6 +57,9 @@ class _St:
         self.data: dict = {"working_branch": "main"}
         self.saves = 0
 
+    def repo_get(self, key, alias=None):
+        return self.data.get(key)
+
     def save(self) -> None:
         self.saves += 1
 

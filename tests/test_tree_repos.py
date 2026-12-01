@@ -273,3 +273,70 @@ def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
         async with leerie._judge_checkout(st, staging, "delivery-judge") as c:
             return _git(c, "rev-parse", "HEAD"), (c / "detached.txt").is_file()
     assert asyncio.run(judge()) == (head, True)
+
+
+# ------------------------------------------- per-repo sibling run layout
+
+def test_run_layout_is_sibling_dirs_suffixed_with_the_alias(leerie, env):
+    """Real paths: `<run>/repo.<alias>`, `worktrees.<alias>`,
+    `tree-repos.<alias>`, `clone-gits.<alias>` sit side by side, and the
+    trees of a real run live in them."""
+    repo, _state, st = env
+    alias = leerie._repo_alias()
+    assert alias and "." not in alias
+    staging = _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    run = st.run_dir
+    assert leerie._run_repo_path(run) == run / f"repo.{alias}"
+    assert leerie._run_worktrees(run) == run / f"worktrees.{alias}"
+    assert leerie._run_tree_repos(run) == run / f"tree-repos.{alias}"
+    assert leerie._run_clone_gits(run) == run / f"clone-gits.{alias}"
+    assert (run / f"repo.{alias}" / "objects").is_dir()
+    assert staging.resolve() == (run / f"worktrees.{alias}" / "staging"
+                                 ).resolve()
+    assert wt.resolve().parent == (run / f"worktrees.{alias}").resolve()
+    assert (run / f"tree-repos.{alias}" / "staging").is_dir()
+    assert (run / f"tree-repos.{alias}" / wt.name).is_dir()
+    # The unsuffixed spellings are gone.
+    for old in ("repo", "worktrees", "tree-repos"):
+        assert not (run / old).exists()
+    # An explicit alias overrides the ambient one.
+    assert leerie._run_worktrees(run, "other") == run / "worktrees.other"
+
+
+def test_tree_repo_is_derived_from_the_parent_dir_suffix(leerie, env):
+    repo, _state, st = env
+    alias = leerie._repo_alias()
+    assert alias and "." not in alias
+    staging = _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    run = st.run_dir
+    for tree in (staging, wt):
+        assert leerie._tree_alias(tree) == alias
+        assert leerie._repo_of_tree(tree) == run / f"repo.{alias}"
+    # Another alias resolves to its own sibling, not the ambient one.
+    fake = run / "worktrees.zeta" / "t1"
+    assert leerie._tree_alias(fake) == "zeta"
+    assert leerie._repo_of_tree(fake) == run / "repo.zeta"
+    assert leerie._tree_alias(run / "tree-repos.zeta" / "t1") == "zeta"
+    assert leerie._tree_alias(run / "elsewhere" / "t1") is None
+    # Directory predicates.
+    assert leerie._is_worktrees_dir(run / "worktrees.zeta")
+    assert not leerie._is_worktrees_dir(run / "worktrees")
+    assert leerie._is_tree_repos_dir(run / "tree-repos.zeta")
+    assert leerie._is_run_repo_dir(run / "repo.zeta")
+    assert not leerie._is_run_repo_dir(run / "repo.")
+
+
+def test_single_repo_branch_names_are_unchanged(leerie, env):
+    """N=1: the branches carry no alias; they are what they always were,
+    and exist as such in the real repositories."""
+    _repo, _state, st = env
+    _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    assert leerie._compute_run_branch(RUN_ID) == RUN_BRANCH
+    assert leerie._compute_subtask_branch(RUN_ID, "s1") == SUB
+    run_repo = leerie._run_repo_path(st.run_dir)
+    assert f"refs/heads/{RUN_BRANCH}" in _refs(run_repo)
+    assert f"refs/heads/{SUB}" in _refs(run_repo)
+    assert _git(wt, "rev-parse", "--abbrev-ref", "HEAD") == SUB
