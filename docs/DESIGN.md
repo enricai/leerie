@@ -19309,6 +19309,21 @@ hold (`_comment_only_change`, `_comment_only_verdicts`):
   what it collects and runs. A file the runner cannot report on is unmeasured,
   and stays a breach.
 
+  *Issue #553.* Two forms that disagree are a red-vs-green difference like
+  any other, and B* settles it (§9 *Which failures are new*), never one run of
+  each form. Measured on the replay of #481's round at a host load around
+  140, an existing case file came back a breach on one run of each form, and
+  as two agreeing forms on both reruns of the same commits. The cases whose
+  outcomes differ are rerun in interleaved pairs, the round-start form as
+  the base side. The forms differ only when every pair that ran shows the
+  difference again, at least one, as B* decides on pairs a budget cut short
+  (§9 step 4). When every pair ran and each reported the same cases on both
+  forms, the runner agrees, on more evidence than one agreeing pair gives.
+  Anything in between (a pair that shows the difference and one that does
+  not, a run with no report, a budget that ran out before a pair finished)
+  is no verdict: the file is unmeasured, and the rules above judge it like
+  any unmeasured file. A flake alone never makes the forms differ.
+
 Anything else stays a breach as above. That includes formatting (whitespace
 between tokens with no comment in it) and a closure file that is not a
 test-case file (a helper, a mock, a configuration), which has no cases of its

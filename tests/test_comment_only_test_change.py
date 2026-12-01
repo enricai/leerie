@@ -448,6 +448,139 @@ def test_only_comment_only_test_case_files_are_measured(leerie, tmp_path):
     assert _verdicts(leerie, w, pre, post) == {}
 
 
+# --- a disagreement between the forms is settled under B* (#553) -------------
+
+def _flaky_runner(leerie, monkeypatch, flaky: set[int]) -> list[str]:
+    """Wrap the real runner: on each call numbered in `flaky` (1-based), the
+    report's `test_rounds` case reads failed — one case flaking under load.
+    Returns the labels of every call, in order."""
+    real = leerie._capture_failing_test_ids
+    calls: list[str] = []
+
+    async def wrapped(*a, **kw):
+        got = await real(*a, **kw)
+        calls.append(kw["label"])
+        if got is not None and len(calls) in flaky:
+            cases = dict(got["cases"])
+            [k] = [c for c in cases if c.endswith("test_rounds")]
+            cases[k] = "failed"
+            got = {**got, "cases": cases}
+        return got
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", wrapped)
+    return calls
+
+
+def _lint_round(leerie, tmp_path) -> tuple[World, str, str]:
+    w = _py_world(leerie, tmp_path)
+    pre = w.commit({"tests/test_added.py": ADDED}, msg="the run")
+    post = w.commit({"tests/test_added.py": ADDED.replace(
+        "assert spend() == 5", "assert spend() == 5  # noqa")})
+    return w, pre, post
+
+
+@needs_parser
+def test_a_case_flaking_on_one_run_of_a_form_is_no_breach(leerie, tmp_path,
+                                                          monkeypatch):
+    """#553: one case fails on the own form's first run only. The one-run
+    rule called the file a breach; B*'s pairs all agree, so the runner
+    agrees and nothing is a breach."""
+    w, pre, post = _lint_round(leerie, tmp_path)
+    calls = _flaky_runner(leerie, monkeypatch, {2})
+    v = _verdicts(leerie, w, pre, post)
+    assert v == {"tests/test_added.py": True}
+    k = w.caps["confirm_pairs"]
+    assert k >= 2
+    assert calls == (["t-start-form", "t-own-form"]
+                     + ["t-start-form", "t-own-form"] * k)
+    assert leerie._base_form_closure_breach(
+        w.st.run_repo, w.base, pre, post, ["tests/test_cases.py"],
+        leerie.resolve_test_file_globs(w.st.repo_root), v) == []
+
+
+@needs_parser
+def test_a_difference_one_pair_shows_and_one_does_not_is_no_verdict(
+        leerie, tmp_path, monkeypatch):
+    """Mixed evidence: the flake also hits the first pair's own-form rerun.
+    No verdict, and never False."""
+    w, pre, post = _lint_round(leerie, tmp_path)
+    calls = _flaky_runner(leerie, monkeypatch, {2, 4})
+    assert _verdicts(leerie, w, pre, post) == {"tests/test_added.py": None}
+    assert len(calls) == 2 + 2 * w.caps["confirm_pairs"]
+
+
+@needs_parser
+def test_a_difference_with_no_confirm_budget_is_no_verdict(leerie, tmp_path,
+                                                           monkeypatch):
+    w, pre, post = _lint_round(leerie, tmp_path)
+    w.caps["confirm_budget_sec"] = 0
+    calls = _flaky_runner(leerie, monkeypatch, {2})
+    assert _verdicts(leerie, w, pre, post) == {"tests/test_added.py": None}
+    assert calls == ["t-start-form", "t-own-form"]
+
+
+@needs_parser
+def test_a_comment_the_runner_reads_stays_a_breach_on_every_pair(
+        leerie, tmp_path, monkeypatch):
+    """The difference is real: the reruns show it on every pair, so B* calls
+    it, and the file is a breach as before."""
+    w = _py_world(leerie, tmp_path)
+    pre = w.commit({"tests/test_added.py": ADDED}, msg="the run")
+    post = w.commit({"tests/test_added.py": ADDED.replace(
+        "assert settle_rounds() == 5",
+        "assert settle_rounds() == 5  # quarantined")})
+    calls = _flaky_runner(leerie, monkeypatch, set())
+    assert _verdicts(leerie, w, pre, post) == {"tests/test_added.py": False}
+    assert len(calls) == 2 + 2 * w.caps["confirm_pairs"]
+
+
+def _settle(leerie, a: dict, b: dict, starts: list, owns: list):
+    """`_comment_only_settle` through the real B* engine, each form's
+    reruns returning `starts` / `owns` in turn (an exception raised)."""
+    from tests.test_existing_behaviour_base_form import _caps
+    caps = _caps(leerie)
+    seen: list[str] = []
+
+    def form(name: str, seq: list):
+        it = iter(seq)
+
+        async def run(left: float) -> dict:
+            seen.append(name)
+            got = next(it)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        return run
+    v = asyncio.run(leerie._comment_only_settle(
+        a, b, form("start", starts), form("own", owns), caps, label="t"))
+    return v, seen, caps["confirm_pairs"]
+
+
+P, F = "passed", "failed"
+
+
+@pytest.mark.parametrize("a,b,starts,owns,want", [
+    # A case only the round's form reports, on every pair: the comment adds
+    # a case the runner collects.
+    ({"x": P}, {"x": P, "y": P}, [{"x": P}] * 2, [{"x": P, "y": P}] * 2,
+     False),
+    # A case only the round-start form reports, on every pair: the comment
+    # hides one.
+    ({"x": P, "y": P}, {"x": P}, [{"x": P, "y": P}] * 2, [{"x": P}] * 2,
+     False),
+    # The difference turns around on the reruns: not the one first seen.
+    ({"x": P}, {"x": F}, [{"x": F}] * 2, [{"x": P}] * 2, None),
+    # A rerun that raises has no verdict: never True on the pairs left.
+    ({"x": P}, {"x": F}, [RuntimeError("spawn"), {"x": P}], [{"x": P}] * 2,
+     None),
+], ids=["case-only-in-round-form", "case-only-in-start-form", "turned-around",
+        "a-rerun-raises"])
+def test_comment_only_settle_on_the_real_bstar_engine(leerie, a, b, starts,
+                                                      owns, want):
+    v, seen, k = _settle(leerie, a, b, starts, owns)
+    assert v is want
+    assert seen == ["start", "own"] * k
+
+
 # --- the runner's leg: a real vitest, where one is installed -----------------
 
 VITEST_DIR = os.environ.get("LEERIE_TEST_VITEST_DIR", "")

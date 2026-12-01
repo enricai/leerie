@@ -9066,6 +9066,18 @@ held a round-start comment, a whitespace unit and a whole-file unit (not).
 subset of units of TypeScript line and block comments and Python trailing and
 own-line comments: each subset is a comment-only change of the round-start
 form, every unit put back gives the round-start bytes, none the round's.
+Two forms that disagree are settled under B*, never by one run of each
+(issue #553, `_comment_only_settle`), on the real pytest world with only
+`_capture_failing_test_ids`' result perturbed: a case flaking on the first
+own-form run alone is True after every pair ran (two first runs and two per
+pair) and no breach, where the one-run rule called it False; flaking on
+the first rerun too is None, never False; with no confirm budget nothing
+reruns and it is None; and a comment the runner reads stays False after
+every pair showed the difference. `_comment_only_settle` alone, on the real
+B* engine with each form's reruns stubbed: a case only the round's form
+reports, or only the round-start form, on every pair is False; a difference
+that turns around on the reruns is None; a rerun that raises leaves None,
+never True on the pairs left.
 
 The moved-literal classification (`_moved_literal_evidence`) runs over real git:
 a string and a plain `i` regex moved from production into a message file are
