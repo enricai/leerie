@@ -30,6 +30,7 @@ class _St:
         self.repo_root = user
         self.run_id = RUN_ID
         self.run_dir = run_dir
+        self.state_root = run_dir.parent.parent
         self.data: dict = {"working_branch": "main"}
 
     def save(self) -> None:
