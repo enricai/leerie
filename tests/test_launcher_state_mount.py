@@ -45,6 +45,8 @@ nerdctl() { for a in "$@"; do printf '%s\\n' "$a"; done; }
 TTY_FLAGS="-i"
 _cidfile="/dev/null"
 _container_name="leerie-1793883015-4242"
+REPO_ALIAS="$(basename "$USER_REPO")"
+REPO_MOUNT="/work/$REPO_ALIAS"
 REPO_IMAGE_REF=""
 LEERIE_COMMIT=""
 AUTH_MOUNTS=()
@@ -128,7 +130,7 @@ def test_state_dir_env_in_nerdctl_argv(tmp_path):
 
 
 def test_work_mount_still_present(tmp_path):
-    """-v <user-repo>:/work:ro is present alongside the state mount: the
+    """-v <user-repo>:/work/<alias>:ro is present alongside the state mount: the
     user's checkout is read-only in the container (DESIGN §6 *The explicit
     channel*)."""
     fake_home = tmp_path / "home"
@@ -137,7 +139,7 @@ def test_work_mount_still_present(tmp_path):
     user_repo.mkdir()
 
     tokens, _ = _run(user_repo, fake_home, {}, [])
-    expected_work = f"{user_repo}:/work:ro"
+    expected_work = f"{user_repo}:/work/{user_repo.name}:ro"
     assert expected_work in tokens, (
         f"Expected -v token '{expected_work}' not found in nerdctl argv.\n"
         f"Got tokens: {tokens}"
@@ -154,7 +156,8 @@ def test_state_mount_target_not_nested_in_work(tmp_path):
     tokens, _ = _run(user_repo, fake_home, {}, [])
     # No -v token should mount something into /work/.leerie or any /work/
     # subpath for the state dir.
-    work_nested = [t for t in tokens if ":/work/" in t]
+    work_nested = [t for t in tokens if ":/work/" in t
+                   and f":/work/{user_repo.name}:" not in t]
     assert not work_nested, (
         f"State mount must not target a path nested inside /work. "
         f"Found nested mounts: {work_nested}"
