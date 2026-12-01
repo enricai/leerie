@@ -1077,6 +1077,10 @@ STATE_FIELDS = (
     # The draws handed back once: draw id → when; a second interruption of
     # the same draw leaves it spent.
     "round_refunds",
+    # What the bring-back may publish (DESIGN §6 *Only a settled tip is
+    # brought back*): key -> the commit a pending step may still take the run
+    # branch back to, written ahead by `_unsettle`.
+    "unsettled",
     # Settled heads (DESIGN §6 *Integrated means the settled commit is on the
     # run branch*): per-sid worktree HEAD at the moment it settled complete.
     "settled_heads",
@@ -67519,6 +67523,7 @@ async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
     acc = st.data.get("acceptance") or {}
     acc["gate"] = gate
     st.data["acceptance"] = acc
+    _settle(st, "conformer_flip")
     st.save()
     return ok
 
@@ -67585,6 +67590,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 gate["conformer_flip"] = flip
                 acc["gate"] = gate
                 st.data["acceptance"] = acc
+                if flip.get("rollback_to"):
+                    # The decision and its target, in one save.
+                    _unsettle(st, "conformer_flip", flip["rollback_to"])
                 st.save()
                 if (flip.get("rollback_to")
                         and await _conformer_flip_undo(st, staging, gate,
@@ -67627,7 +67635,12 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             gate["before_sha"] = await _branch_head_sha(str(staging))
             acc["gate"] = gate
             st.data["acceptance"] = acc
-            st.save()
+        # Saved with `before_sha`, before any repair can commit: the gate's
+        # rounds, and the whole-gate rollback, can take the branch back to it
+        # until the gate's verdict (DESIGN §6 *Only a settled tip is brought
+        # back*).
+        _unsettle(st, "acceptance", gate["before_sha"], keep=True)
+        st.save()
         before_sha = gate["before_sha"]
         blt = resolve_blt(st.repo_root)
         test_cmd = (blt.get(_AXIS_CMD_KEY["tests"]) or "").strip()
@@ -68065,6 +68078,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         res["rollback_failed"] = True
     acc["gate"] = gate
     st.data["acceptance"] = acc
+    # The gate has its verdict: its rounds are no longer its to take back.
+    _settle(st, "acceptance")
     st.save()
 
 
@@ -68348,19 +68363,111 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
                   match=lambda e: e.get("site") == site, save="always")
 
 
+# --- What the bring-back may publish (DESIGN §6 *Only a settled tip is
+# brought back*) ---------------------------------------------------------
+# `st.data["unsettled"]`: key -> the commit a pending step may still take the
+# run branch back to. The host publishes the merge base of the tip and every
+# value (`_host_settled_tip`), so an entry must reach disk before the step can
+# move the branch: these helpers change `st.data` only, and the caller's own
+# save of its marker or decision carries the entry.
+
+def _unsettle(st: "State", key: str, sha: str | None, *,
+              keep: bool = False) -> None:
+    """Record that a step may take the run branch back to `sha` ("" when the
+    caller could not read it: the host then publishes nothing past it).
+    `keep` leaves an entry already there (a span resumed)."""
+    data = getattr(st, "data", None)
+    if not isinstance(data, dict):
+        return
+    reg = data.get("unsettled")
+    if not isinstance(reg, dict):
+        reg = data["unsettled"] = {}
+    if keep and key in reg:
+        return
+    reg[key] = str(sha or "")
+
+
+def _settle_prefixed(st: "State", *prefixes: str) -> None:
+    """Drop every entry whose key starts with one of `prefixes` (a key given
+    whole drops that key alone, as long as no other key extends it)."""
+    data = getattr(st, "data", None)
+    reg = data.get("unsettled") if isinstance(data, dict) else None
+    if not isinstance(reg, dict):
+        return
+    for k in [k for k in reg if k.startswith(prefixes)]:
+        reg.pop(k, None)
+    if not reg:
+        data.pop("unsettled", None)
+
+
+def _settle(st: "State", key: str) -> None:
+    """Drop `key`: the step it named has its outcome (kept, rolled back, or a
+    rollback that did not land, whose commits ship)."""
+    data = getattr(st, "data", None)
+    reg = data.get("unsettled") if isinstance(data, dict) else None
+    if not isinstance(reg, dict):
+        return
+    reg.pop(key, None)
+    if not reg:
+        data.pop("unsettled", None)
+
+
+def _settle_wave_entries(st: "State") -> None:
+    """A wave is over (or the waves are): nothing takes its merges back, so
+    its merge and gate spans, and a rewind they left, are settled."""
+    _settle_prefixed(st, "merge:", "gate:", "rewind")
+
+
+def _save_if_state(st: "State") -> None:
+    save = getattr(st, "save", None)
+    if callable(save):
+        save()
+
+
+def _is_run_branch(st: "State", branch: str | None) -> bool:
+    run_id = getattr(st, "run_id", None)
+    return bool(branch and run_id and branch == _compute_run_branch(run_id))
+
+
 async def _roll_back_round(st: "State", tree: str | Path, rev: str, *,
                            worker: str, label: str, reason: str, where: str,
                            branch: str | None) -> bool:
     """Roll a worker's round back to `rev` (`_restore_tree`, whose `where`
     names the step) and record why (`_record_round_rollback`). The one way
     to take a round's work away: the reason is a required argument, so no
-    round is reset without one. Returns the reset's result."""
+    round is reset without one. Returns the reset's result. On the run
+    branch the target is written ahead (`rewind`, DESIGN §6 *Only a settled
+    tip is brought back*) and dropped once the reset has run, landed or
+    not: a rollback that did not land leaves commits that ship."""
     head = await _branch_head_sha(str(tree))
+    rewind = _is_run_branch(st, branch)
+    if rewind:
+        _rewind_ahead(st, rev)
     ok = await _restore_tree(tree, rev, where=where, branch=branch)
+    if rewind:
+        _settle(st, "rewind")
     _record_round_rollback(st, worker, label, reason, pre_sha=rev,
                            post_sha="" if head == rev else (head or ""),
                            landed=ok)
+    if rewind:
+        _save_if_state(st)
     return ok
+
+
+def _rewind_ahead(st: "State", rev: str) -> None:
+    """Write ahead, on disk, that the run branch is about to be reset to
+    `rev` (`rewind`, DESIGN §6 *Only a settled tip is brought back*): every
+    `_restore_tree` of the run branch is preceded by this and followed by
+    `_rewind_done`."""
+    _unsettle(st, "rewind", rev)
+    _save_if_state(st)
+
+
+def _rewind_done(st: "State") -> None:
+    """The reset has run, landed or not: a reset that did not land leaves
+    commits that ship, so it pins nothing."""
+    _settle(st, "rewind")
+    _save_if_state(st)
 
 
 async def _restore_tree(tree: str | Path, rev: str, *, where: str,
@@ -77475,11 +77582,15 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
     if head is None:
         return unmade("the commit putting its tests' comments back was not "
                       "made")
-    if head != post_sha and not await _restore_tree(
-            staging, head, where="re-drive comment restore",
-            branch=_compute_run_branch(st.run_id)):
-        return unmade("staging was not moved to the commit putting its "
-                      "tests' comments back")
+    if head != post_sha:
+        _rewind_ahead(st, head)
+        if not await _restore_tree(
+                staging, head, where="re-drive comment restore",
+                branch=_compute_run_branch(st.run_id)):
+            _rewind_done(st)
+            return unmade("staging was not moved to the commit putting its "
+                          "tests' comments back")
+        _rewind_done(st)
     kept_files = sorted({u[0] for u in needs})
     rec: dict = {"sha": head, "base": base,
                  "restored": [f for f in agreed if f not in kept_files],
@@ -79766,7 +79877,10 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
                     if 0 <= c["item_index"] < len(normalized)],
                 "landed": None}
             gate["item_flips"] = [*flips, pending]
-            # The decision is on disk before the reset: a resume finishes it.
+            # The decision is on disk before the reset, with its target in
+            # the same save (DESIGN §6 *Only a settled tip is brought
+            # back*): a resume finishes it.
+            _unsettle(st, "item_flip", pending["rollback_to"])
             save_gate(gate)
         log(f"phase 5: acceptance gate — repair round {pending['round']} "
             f"rolled back to {str(pending['rollback_to'])[:12]}: "
@@ -79779,6 +79893,7 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
         gate = dict((st.data.get("acceptance") or {}).get("gate") or {})
         pending = gate["item_flips"][-1]
         pending["landed"] = ok
+        _settle(st, "item_flip")
         if not ok:
             pending["rollback_failed"] = True
             save_gate(gate)
@@ -80272,6 +80387,7 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
     _redrive_refund_handed(rec, flight.get("handed"))
     _refund_round_charge(st, flight.get("charge"))
     rec.pop("in_flight", None)
+    _settle(st, "redrive")
     st.data["delivery_redrive"] = rec
     st.save()
     return True
@@ -80910,6 +81026,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # draw on resume (DESIGN §8 rule 8; #544).
                 rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi,
                                     "handed": _redrive_charge_handed(rec, live)}
+                # Saved with `in_flight`: the group's commits are not brought
+                # back before its verdict (DESIGN §6 *Only a settled tip is
+                # brought back*).
+                _unsettle(st, "redrive", pre_sha)
                 drove_this_pass = True   # a drive is committed; it charges time
                 if not escalation_group:
                     # The group's one charge record, its members' draws in
@@ -81050,6 +81170,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     _charge_redrive_time(st, time.monotonic() - t0)
                     _close_round_charge(
                         st, (rec.pop("in_flight", None) or {}).get("charge"))
+                    _settle(st, "redrive")
                     if not ok:
                         ge["rollback_failed"] = True
                         rec["rollback_failed"] = True
@@ -81409,6 +81530,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             rec["rollback_failed"] = True
                             _close_round_charge(st, (rec.pop(
                                 "in_flight", None) or {}).get("charge"))
+                            _settle(st, "redrive")
                             _charge_redrive_time(st, time.monotonic() - t0)
                             _save()
                             break
@@ -81531,6 +81653,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 _charge_redrive_time(st, time.monotonic() - t0)
                 _close_round_charge(
                     st, (rec.pop("in_flight", None) or {}).get("charge"))
+                _settle(st, "redrive")
                 _save()
                 if rec.get("conflict"):
                     break
@@ -87070,8 +87193,10 @@ async def _back_out_unmerged(st: State, staging: Path, sid: str,
     # Untracked files too (ignored ones kept): the next worker in staging
     # starts from the tree I1 held (DESIGN §8 *A worker leaves its tree
     # clean*), never one with this merge's leftovers in it.
+    _rewind_ahead(st, pre_sha)
     await _restore_tree(staging, pre_sha, where=f"back-out of {sid}",
                         branch=_compute_run_branch(st.run_id))
+    _rewind_done(st)
     head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
     if not pre_sha or head != pre_sha:
         st.data.setdefault("blocked", {})[sid] = (
@@ -87139,9 +87264,11 @@ async def _run_integration_judge_gate(
     if await _tree_dirt(staging, branch=run_branch) != []:
         tip = (await _git_text(staging, "rev-parse", "--verify", "-q",
                                f"refs/heads/{run_branch}") or "").strip()
+        _rewind_ahead(st, tip)
         await _restore_tree(staging, tip,
                             where=f"integration gate for {sid} (resume)",
                             branch=run_branch)
+        _rewind_done(st)
     flight = rec.get("in_round")
     if isinstance(flight, dict) and flight.get("pre") \
             and not rec.get("backing_out"):
@@ -87187,18 +87314,28 @@ async def _run_integration_judge_gate(
         if anc.returncode == 1:
             log(f"  integration gate for {sid}: the recorded merge "
                 f"{rec_merge[:12]} is not on staging; restoring it")
+            _rewind_ahead(st, rec_merge)
             await _restore_tree(staging, rec_merge,
                                 where=f"integration gate for {sid} (resume)",
                                 branch=run_branch)
+            _rewind_done(st)
     head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
     merge_sha = rec.get("merge_commit_sha") or head
     parents = (await _git_text(staging, "rev-list", "--parents", "-n", "1",
                                merge_sha) or "").split()
     p1, p2 = (parents[1], parents[2]) if len(parents) == 3 else ("", "")
+    if p1:
+        # Until this merge's integration is decided it may be backed out to
+        # its first parent: never brought back before that (DESIGN §6 *Only
+        # a settled tip is brought back*).
+        _unsettle(st, f"gate:{sid}", p1, keep=True)
+        st.save()
 
     def _persist() -> None:
         gates[sid] = rec
         if rec.get("accepted") or rec.get("outcome") == "backed_out":
+            # Decided, in the save that records it.
+            _settle(st, f"gate:{sid}")
             st.data.get("integration_defects", {}).pop(sid, None)
         else:
             st.data.setdefault("integration_defects", {})[sid] = list(
@@ -87213,13 +87350,17 @@ async def _run_integration_judge_gate(
         # record that still reads "being judged" — which a resumed gate then
         # re-judged and could pass ("the merge stands") for a merge no
         # longer on the branch. The marker makes the resume finish this.
-        rec["backing_out"] = reason
-        _persist()
+        if rec.get("backing_out") != reason:
+            # Not already saved with the rejection.
+            rec["backing_out"] = reason
+            _persist()
         target = (await _git_text(staging, "rev-parse", "--verify", "-q",
                                   f"{merge_sha}^1") or "").strip()
+        _rewind_ahead(st, target)
         if not await _restore_tree(staging, target,
                                    where=f"back-out of {sid}",
                                    branch=run_branch):
+            _rewind_done(st)
             # The record must never say the work left the PR when the
             # reset did not land (review round 16 claims H2).
             head_now = (await _git_text(staging, "rev-parse", "HEAD")
@@ -87232,6 +87373,7 @@ async def _run_integration_judge_gate(
                 f"{target[:12] or '<unknown>'} left staging at "
                 f"{head_now[:12] or 'no HEAD'} ({reason}). The staging "
                 "worktree needs a manual look before `resume`.")
+        _rewind_done(st)
         rec.pop("backing_out", None)
         rec.update({"accepted": False, "outcome": "backed_out",
                     "fallback_reason": reason,
@@ -87266,14 +87408,37 @@ async def _run_integration_judge_gate(
         # checks, so degrade rather than undo it. Nothing new is persisted.
         log(f"  ⚠  integration-judge for {sid} crashed every round; "
             "degrading (merge preserved, check_merge_committed already ran)")
+        _settle(st, f"gate:{sid}")
+        st.save()
         return True
     gating, advisories = verdict
+    cap = int(caps.get("integration_repair_rounds",
+                       DEFAULT_CAPS["integration_repair_rounds"]))
+
+    def _certain_back_out(findings: list[dict]) -> str:
+        """The back-out a verdict with `findings` already decides, before
+        any repair round: an intent conflict, or no round left."""
+        if any(d.get("kind") == "intent_conflict" for d in findings):
+            return ("intent_conflict: the two sides' intents cannot both "
+                    "hold")
+        done = int(rec.get("repair_rounds") or 0)
+        if done >= cap or not _redrive_time_left(st, caps):
+            return f"not repaired within {done} round(s)"
+        return ""
+
     # `judged_sha`: the commit this verdict read — after a repair round the
     # repaired head's merge, not `merge_commit_sha` (DESIGN §6 *Every
     # statement about the result is keyed to the commit it was made on*).
     rec.update({"defects": [_integration_defect_label(d) for d in gating],
                 "advisories": advisories, "merge_commit_sha": merge_sha,
                 "judged_sha": judged, "accepted": not gating})
+    if gating and p1:
+        # A rejection whose back-out is already certain is saved with the
+        # intent to back out, in one save: no saved state reads "rejected"
+        # without saying what happens to the merge.
+        certain = _certain_back_out(gating)
+        if certain:
+            rec["backing_out"] = certain
     _persist()
 
     if not gating:
@@ -87294,21 +87459,17 @@ async def _run_integration_judge_gate(
     findings = list(gating)
     stale: list[dict] = []
     parent_cache: dict = {}
-    cap = int(caps.get("integration_repair_rounds",
-                       DEFAULT_CAPS["integration_repair_rounds"]))
     while True:
-        if any(d.get("kind") == "intent_conflict" for d in findings):
-            return await _back_out("intent_conflict: the two sides' intents "
-                                   "cannot both hold")
         # Its own counter, not the subtask's shared one (DESIGN §13): the
         # subtask's work is finished and the defect is the merge's, so
         # rounds an earlier re-drive spent must not leave it none — a
         # back-out takes every line of the subtask out of the PR. Persisted
         # before the round with the round's starting commit (`in_round`), so
         # a resume redoes an interrupted round from where it started.
+        certain = _certain_back_out(findings)
+        if certain:
+            return await _back_out(certain)
         done = int(rec.get("repair_rounds") or 0)
-        if done >= cap or not _redrive_time_left(st, caps):
-            return await _back_out(f"not repaired within {done} round(s)")
         round_pre = (await _git_text(staging, "rev-parse", "HEAD")
                      or "").strip()
         # The draw and its record in one save (DESIGN §13 *A round a crash
@@ -87702,9 +87863,11 @@ async def _reintegrate_settled_head(staging: Path, st: "State", sid: str,
     head = (st.data.get("settled_heads") or {}).get(sid) or ""
     log(f"  {sid}: the merge left its settled head {head[:12]} off the run "
         "branch — integrating once more from that head")
+    _rewind_ahead(st, pre_sha)
     await _restore_tree(staging, pre_sha,
                         where=f"re-integration of {sid}",
                         branch=_compute_run_branch(st.run_id))
+    _rewind_done(st)
     # The subtask branch is leerie's, in the run repository (DESIGN §6 *A
     # repository per committing tree (I6)*); integrate.sh fetches it into
     # staging's repository for the merge.
@@ -87747,9 +87910,11 @@ async def _restart_integration_merge(staging: Path, st: "State", sid: str,
     parent (dropping a merge a dying integrator may have committed), and
     run `integrate.sh` again. None when staging is mid-merge with the
     conflict again; otherwise why the retry cannot proceed."""
+    _rewind_ahead(st, pre_sha)
     await _restore_tree(staging, pre_sha,
                         where=f"restart of {sid}'s integration merge",
                         branch=_compute_run_branch(st.run_id))
+    _rewind_done(st)
     head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
     if not pre_sha or head != pre_sha:
         return (f"the reset before a retry left staging at "
@@ -87859,7 +88024,20 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
             return False
         return True
 
+    # A merge is a span (DESIGN §6 *Only a settled tip is brought back*):
+    # from before `integrate.sh` until this sid's turn ends, nothing it
+    # committed is brought back. Dropped when the next turn starts, so a
+    # turn that dies keeps it.
+    turn: list[str] = []
+
+    def _end_turn() -> None:
+        if turn:
+            _settle(st, f"merge:{turn.pop()}")
+            st.save()
+
     for sid in wave:
+        _end_turn()
+        turn.append(sid)
         if results.get(sid, {}).get("status") != "complete":
             continue
         gate = st.data.get("integration_gate", {}).get(sid)
@@ -87900,6 +88078,8 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
         # The merge's first parent, for the fallback: a failing integrator
         # may still have committed something.
         pre_sha = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
+        _unsettle(st, f"merge:{sid}", pre_sha, keep=True)
+        st.save()
         proc = await _integrate_merge(staging, st, sid)
         if (proc.returncode == 0
                 and not await _settled_head_integrated(staging, st, sid)):
@@ -88097,6 +88277,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
                 f"{diagnosis}")
             results[sid] = {"subtask_id": sid, "status": "unconverged",
                             "summary": "integration backed out"}
+    _end_turn()
     return integrated
 
 
@@ -88330,6 +88511,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
             log(f"phase 5: wave {wi + 1} of {len(waves)} — "
                 f"all {len(wave)} subtask(s) already settled, skipping")
             st.data["completed_waves"] = wi + 1
+            _settle_wave_entries(st)
             st.save()
             continue
         skipped = len(wave) - len(remaining)
@@ -88492,6 +88674,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                 f"branches; re-run with resume to retry integration.")
 
         st.data["completed_waves"] = wi + 1
+        _settle_wave_entries(st)
         st.save()
 
 
@@ -90794,6 +90977,16 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         _write_plan(leerie_dir, task, st, subtasks, waves)
 
     await phase_execute(leerie_dir, st, caps, models, efforts)
+    # The delivery stage is one span (DESIGN §6 *Only a settled tip is
+    # brought back*): its later steps take back commits its earlier steps
+    # kept (a conformer flip, an item flip, a re-drive flip), so nothing it
+    # commits is brought back before the stage is over. Opened at the
+    # integrated tip, kept across a resume; the waves' spans end here.
+    _settle_wave_entries(st)
+    _unsettle(st, "delivery", _run_repo_rev(
+        st, f"refs/heads/{_compute_run_branch(st.run_id)}^{{commit}}"),
+        keep=True)
+    st.save()
     try:
         _warn_site_token_leaks(st, leerie_dir)
     except Exception as e:
@@ -90977,6 +91170,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     except Exception as e:
         log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
             "— surfaced as advisory, finalize proceeds")
+    # The stage is over and nothing after it moves the run branch: every
+    # entry is settled, the stage's span and any a step that raised left.
+    st.data.pop("unsettled", None)
+    st.save()
     await phase_finalize(leerie_dir, st,
                         no_push=getattr(args, "no_push", False),
                         no_verify=getattr(args, "no_verify", False),

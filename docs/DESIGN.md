@@ -2409,6 +2409,64 @@ leerie's own enumerated git:
     no ref of the user's) keeps the directory, so a run whose launcher died
     is never lost.
 
+  *Only a settled tip is brought back.* The bring-back used to publish the
+  run branch's tip as the container left it. After an abnormal exit that
+  tip can hold a round, repair or merge with no verdict yet, or one whose
+  rollback was decided but not finished, and a resume takes such commits
+  back. The user's ref then sat on work leerie rejected. The fast-forward
+  rule then refused the run's real result, so it never reached the user
+  (#507). So the bring-back publishes the last *settled* tip: a commit no
+  pending step of the run can take back.
+  - *One write-ahead registry* (`unsettled` in the run's state). Any step
+    that may still take the run branch back records the commit it may go
+    back to, before it can move the branch. A round, repair or merge
+    records its start before its first commit, and a rollback records its
+    target in the same save as the decision to make it. The entry is
+    dropped in the save that records the step's outcome: kept, or rolled
+    back. A rollback that does not land is dropped too. Its commits stay
+    and ship, flagged in the PR, so it never pins the tip.
+  - *Spans cover what no single step names.* A wave's merge is a span from
+    before `integrate.sh` until its integration is decided. The span is
+    also dropped when the wave completes, since nothing then takes the
+    wave's merges back. The delivery stage, everything after the waves up
+    to the PR, is one span from the integrated tip. Its later steps (the
+    acceptance gate's conformer flip, the item flips, the re-drive's flips)
+    take back commits earlier steps kept. A delivery-stage commit is
+    therefore settled only when the stage is over. A new kind of rollback
+    inside a span is covered whether or not it writes its own entry.
+  - *Every rewind of the run branch writes ahead.* The two primitives that
+    move the run branch back (`_roll_back_round`, and leerie's own restores
+    through `_rewind_ahead` / `_rewind_done`) record their target before
+    the reset, and drop it once the reset has run. No other code resets the run branch or
+    rewrites its ref, and a guard test fails on any that does.
+  - *The settled tip* is the merge base of the tip and every recorded
+    commit: the newest commit none of the pending steps can take away. With
+    nothing recorded it is the tip, as before. So a normal run, or a run
+    interrupted with nothing in flight, brings back exactly what it did.
+  - *It fails closed.* When the registry cannot be read or a recorded
+    commit cannot be placed, nothing is brought back and the bring-back
+    fails. Publishing the tip anyway would be the defect itself. A
+    bring-back that holds commits back returns rc 2, the code for "the run
+    has commits in no ref of yours", so `prune` keeps the run.
+  - The fast-forward and compare-and-swap rules are unchanged, and apply to
+    the settled tip. Once a later bring-back finds the steps settled, it
+    fast-forwards the ref to the run's final tip.
+  - *A remote run's fetch publishes the same tip.* On Fly and EC2 the run's
+    repository stays on the machine, and the fetch (`fetch_branch`,
+    `fetch_state_ec2`) is the bring-back point. It reaches a run that
+    stopped mid-step as well: a post-setup `die()` stamps `finished_at`, and
+    `finalize`'s recovery stamps it on a run whose orchestrator is gone. So
+    the fetch takes the run branch into a ref of its own
+    (`refs/leerie/incoming/<id>`), brings the run's state home, and sets the
+    user's branch to the settled tip of that state by the same computation,
+    failing closed the same way. The commits it holds back stay under the
+    incoming ref. The remote rule is otherwise unchanged: the fetch still
+    replaces the branch, as it always has.
+  - A resume's own undo still reads each step's own record (which round,
+    which group, a refunded round), because that is what it needs to finish
+    the step. Every such record is written inside a registry entry or span,
+    so the bring-back never publishes what a resume will take back.
+
   *Which run the container ran.* Only the orchestrator knows which run it
   ran: a bare `resume` picks one itself (`resolve_run_id`), and the
   launcher's own guesses (`--run-id`, the container id of a fresh run) miss

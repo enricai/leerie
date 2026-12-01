@@ -1,18 +1,18 @@
 """Source-coupling pins for the HAS_JQ gate wiring.
 
-Pins the coupling that makes the 23 host-only tests skip cleanly inside the
+Pins the coupling that makes the host-only tests skip cleanly inside the
 leerie container instead of failing there:
   1. conftest exposes a module-level HAS_JQ bool, computed from a real PATH
      lookup (not, say, a platform check — jq's presence is the actual
      dependency, and it is absent in the image while present on dev hosts
      and CI runners alike).
-  2. Each of the four host-only test modules imports HAS_JQ from
+  2. Each host-only test module in GATED_MODULES imports HAS_JQ from
      tests.conftest AND gates on it via a module-level skipif.
 
-Why these four are host-only: they source bash the *host* owns —
-`scripts/host-finalize.sh`, `provision.sh`'s `decide_teardown`, and the
-launcher's own `finalize` / `no_push` paths — all of which parse run.json
-with real `jq`. The harnesses stub `git` and `gh` onto PATH but not `jq`, so
+Why these are host-only: they source bash the *host* owns —
+`scripts/host-finalize.sh` (sourced by the remote fetchers too),
+`provision.sh`'s `decide_teardown`, and the launcher's own `finalize` /
+`no_push` paths — all of which parse run.json or state.json with real `jq`. The harnesses stub `git` and `gh` onto PATH but not `jq`, so
 jq is silently inherited from whichever machine runs pytest. Per DESIGN §6
 *Finalization* those scripts could never succeed in-container anyway (gh
 auth, ssh-agent, and Keychain are host-side), so skipping is honest rather
@@ -22,7 +22,7 @@ A silent regression here — dropping the skipif from one file — re-introduces
 that file's failures inside the container with no other signal. This trap is
 not hypothetical: the HAS_TREESITTER gate exists because exactly that
 happened to 19 tree-sitter tests, and `test_host_finalize_sh.py` alone
-accounts for 19 of the 23 here.
+accounted for 19 of the first 23 here.
 
 Mirrors tests/test_repo_map_gate_wiring.py.
 """
@@ -50,6 +50,9 @@ GATED_MODULES = [
     # runner, so it drives the same jq-parsing script and needs its own
     # skipif — a module-level skipif does not propagate through an import.
     "test_push_output_capture.py",
+    # The remote fetchers compute the settled tip with host-finalize.sh's
+    # `_host_settled_tip`, which reads state.json with jq.
+    "test_remote_fetch_settled_tip.py",
 ]
 
 
