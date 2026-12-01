@@ -712,6 +712,8 @@ _UPDATE_REF_WRITERS = {
     "_undo_interrupted_redrives": "a subtask branch",
     "_rescue_integrator_work": "a create-only rescue ref",
     "_reintegrate_settled_head": "the subtask branch, forward only",
+    "_cases_base_commit": "refs/leerie/cases-base, the run's test files "
+                          "laid over its base",
 }
 
 

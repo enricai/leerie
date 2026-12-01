@@ -6695,7 +6695,7 @@ Implements DESIGN §9 *Post-work conformance*.
 | Named-test-files template | `resolve_test_files_scoped(repo_root)` + `_js_runner_scoped_templates(repo_root)` | DESIGN §9 *Operands that are already test files take the runner's direct form*. The template every caller holding test files renders through `_acceptance_cmd(st, files, tree)`: the acceptance sets (`_run_acceptance_file`), their parse probe (`_acceptance_parse_probe`), the re-drive self-check (`_run_delivery_redrive`), the coupled tests replacing a forbidden suite (`_scoped_test_replacement`), discovery (`_intermittent_discovery`), B* reruns and `files=` captures (`_capture_failing_test_ids`), the falsifier (`_falsifier_gates`) and the conflicted-area tests (`_integration_test_failures`); the precondition checks `phase_acceptance_write`'s skip, `_acceptance_can_check` and `_falsifier_gates`' skip read it too, and the acceptance writer's real-database note shows it verbatim (`_prisma_real_db_section`). `resolve_blt_scoped` (a diff's affected tests) feeds only `_select_subtask_axes` and `_warn_scoped_degraded_once`. Resolution: a declared `test_files_scoped` (`_load_blt_config` key); else a declared `test_scoped` through `_derive_test_files_scoped(template)` — when `_shell_scan` reads it as one simple command (words only, depth 0, no `$` or backtick in a word, no heredoc) naming exactly one runner of `_RUNNER_DIRECT_SELECTORS` (`vitest`: `related` → `run`, which must be its first non-option word; `jest`: `--findRelatedTests` → `--runTestsByPath`) whose selector and `{files}` each occur once, those two words are replaced in the raw text (`{files}` → `{test_files}`) and the result kept only if it rescans to the same tokens with exactly those two changed; else the declared `test_scoped` as written; else the second (named test files) element of `_js_runner_scoped_templates` — `npx vitest run {test_files} --passWithNoTests` / `npx jest --runTestsByPath {test_files} --passWithNoTests`; else `resolve_blt_scoped(repo_root).get("test")`, already `{test_files}`-tier (or package/target) for every other inferred runner. Over `{test_files}`, `_acceptance_cmd` renders nothing when any file is not `_is_test_file`-shaped, so a source file never reaches the direct form. Its last step is `_vitest_exact_selection(cmd, files, tree or st.repo_root)`: when `_vitest_filter_form` says the command hands the files to vitest as positional filters (vitest named with a first non-option word outside `_VITEST_NON_FILTER_SUBCOMMANDS` = `related`/`bench`/`init`/`list`, or a package-manager script whose `_runner_command` body runs vitest), every file `_vitest_filter_colliders(tree, files)` lists — walked with `node_modules` and `.git` skipped and symlinked directories not followed; `_vitest_filter_selects` is vitest's lower-cased substring rule tried at every ancestor the two paths share — is appended through `_append_runner_flags` as `--exclude <realpath of tree>/<path>`, glob metacharacters escaped (`_VITEST_GLOB_META_RE`). No collider: the command is returned unchanged. Colliders and no placement: `None`, logged. `_acceptance_parse_probe` passes its `tree`. The launcher's `config --init` template documents `test_files_scoped` (commented, with the derivation it overrides) and `config` prints it beside `test_scoped`; undeclared, its provenance reads `derived from test_scoped at runtime` when `test_scoped` is declared, else `inferred at runtime` (the bash arm names the source and never derives a value itself). Pinned by `tests/test_test_files_template.py`. |
 | Measure (pre / post) | `_measure_axes(worktree, axes, st, caps, ...)` | Run immediately before the round (feeds `BLT_RESULTS:`) and again after (overwrites the worker's self-report). Memoised via `blt_results`, so the post measurement is free when the round committed nothing (measured, 182/224 rounds). `--subtask-tests off` yields `{}` and skips both; a deferred axis is never run and carries `_DEFERRED_AXIS` in both. Each axis is bounded by `caps["worker_timeout_sec"]` (5400s default) — no tighter per-axis ceiling. |
 | Worktree deps | `_ensure_worktree_deps(tree, st, caps, ...)`, from inside `_measure_axes` | DESIGN §6½ *Who runs that install*. Applies the provision recipe's install/build on the FIRST axis actually measured — not at worktree creation, since a config/docs-only subtask (44/91 in the motivating run) correctly skips it. Memoised on the resolved absolute path in module-level `_DEPS_INSTALLED` (per-process fact, not run state). Non-fatal: a failed install leaves every axis `_measure_axes` then measures in that tree unmeasured (below). Returns `bool` — False when an `install` entry exited non-zero, timed out or raised (a failed `build` entry does not count: a fix that breaks the build is evidence the tests then show), True otherwise; a memo hit returns what that install did (module-level `_DEPS_FAILED: dict[str, int]`, the failed subset of `_DEPS_INSTALLED` with its count of failed installs in a row, dropped on a fresh install and on a success), except that a memo hit on a failed install installs again while that count is at most `caps["deps_install_retries"]` (2), logging `"<log_prefix>: the dependency install failed here before — retrying it (<n> of <cap>)"`. `async _retry_failed_baseline(st, caps, *, log_path) -> bool`: when any axis of `conformance._baseline.axes` carries `deps_failed` and the baseline has a `sha`, measures build/lint/tests again in a fresh detached `baseline-retry` helper checkout of that sha (at most `deps_install_retries` times per process, module-level `_BASELINE_RETRIES: dict[str, int]` keyed by the sha), and when its install succeeded (no axis carries `deps_failed`) replaces `_baseline.axes`/`red_axes` and `baseline_failing_ids` and returns True; called at the top of `_confirm_final_test_failures` and of `_refresh_test_id_diff` (which then measures instead of reusing). `_run_final_conformance` re-reads `conformance._baseline` from state (through `_baseline_for` with the `tests` result just confirmed) after every `_confirm_final_test_failures` call — each round's, and the after-loop confirm of a round that broke before its post-measurement (there keeping the last round's tests-red refinement on the new baseline) — so `_conformance_clean` and the strict `blocked` verdict judge against the re-measured base. `_confirm_final_test_failures` never reuses a prior verdict with `base_install_failed`, and `_refresh_test_id_diff` never reuses such a diff (nor a `stale_for_tree` one after a baseline was replaced). DESIGN §9 *A failed install is no measurement*: `_measure_axes` makes every result it measured after a False unmeasured, whatever the axis and whatever the command's exit: `measured: False`, `passed: None`, `deps_failed: True`, `summary` `"not measured: the dependency install failed — <the command's tail>"`, no `failing_ids` (no report run is taken), never memoised. Every reader judges a result through one predicate, `_axis_measured(ax) -> bool` (`ran` and `measured` and not `deps_failed`; the last clause for a baseline saved in run state before this rule, `measured: True` beside `deps_failed: True`), and `_baseline_red_axes` drops from the saved `red_axes` any axis whose saved result carries `deps_failed` — so on a resume that reuses such a baseline no axis counts red for want of its dependencies. Through it: `red_axes` in `_capture_conformance_baseline` and `_retry_failed_baseline` and `base_red_axes` in `_base_health_payload` exclude it, `_round_axis_regressions` skips it, `_conformance_clean` reads it not clean (ran, not measured), and the PR's final-tree evidence reads "not measured". Readers that name why an axis is unmeasured read `deps_failed` for the reason: `_format_blt_results_section` (`BLT_RESULTS:`), `_format_baseline_section` (`BASELINE:`) and `_format_baseline_green_message` say the dependency install failed rather than that the runner is missing. `_confirm_final_test_failures` returns None for a `tests` result with `deps_failed`, logging that the install failed before its unmeasured check (and `_refresh_test_id_diff`'s `why` reads "the dependency install failed in the tree measured, …"); `_capture_conformance_baseline` records `baseline_failing_ids = None` for one; B\*'s `confirm-base` and the re-drive's `redrive-base` checkouts rerun nothing when it is False (the final diff's verdict gets `base_unavailable` and `base_install_failed`); the held-out acceptance callers (exit-code verdicts) treat it as before. DESIGN §9 *A timeout is no verdict*: a command `_measure_axes` runs that hits its budget is likewise unmeasured (`measured: False`, `passed: None`, typed `timed_out` reason with the budget), never re-run unchanged on the same tree with the same budget, and never a conformer or repair trigger: the repeat is served from a timeout record keyed by (axis, command, tree sha, `budget_sec`), so a changed tree or a larger budget measures again. `_axis_measured` also reads `timed_out` as unmeasured (`ran` and `measured` and not `deps_failed` and not `timed_out`); `_read_axis_report`, `_attach_failing_ids` and `_measure_axes` test the typed `timed_out` field, and no reader matches a `"timed out after"` summary prefix (the summary is display text only). `_conformance_clean` reads a timed-out axis not clean (unmeasured) without starting a round; `_summarize_residuals` names it unmeasured (timed out) with its budget instead of a residual; `_format_blt_results_section` (`BLT_RESULTS:`) and `_format_baseline_section` (`BASELINE:`) say the command timed out after `budget_sec` and was not measured, rather than failed. The final-tree baseline never forgives from a timed-out baseline axis. Collapses 263 installs across 161 worker logs into one per worktree. The recipe loop runs inside `_leaves_tree_as_found` (below). |
-| Leerie's own commands leave a worker's tree as they found it (I2) | `_tracked_content(tree, *, write=False) -> dict[str, str \| None] \| None`, `_changed_paths(before, after) -> list[str]`, `_restore_tracked_content(tree, before) -> list[str]`, `_remove_new_untracked(tree, before) -> list[str]`, async context manager `_leaves_tree_as_found(tree, what, log_prefix)` | DESIGN §6½ *Leerie's own commands leave a worker's tree as they found it*. `_tracked_content`: every tracked path whose working file differs from HEAD (`git diff --name-only --no-renames --ignore-submodules=dirty -z HEAD`) → the blob of its current bytes (`git hash-object --no-filters`, with `-w` only when `write=True` — the snapshot `_leaves_tree_as_found` takes before its body, the only one ever written back), None when deleted; a submodule directory — a directory the index records with mode 160000 (`_index_gitlinks(tree, paths) -> set[str]`, `git --literal-pathspecs ls-files -s -z -- <paths>`; every path when git fails) — → `"gitlink:<its HEAD sha>"` (`_GITLINK`); any other directory at a tracked path → None (the file is gone); a path git cannot hash (per path, after a failed 200-path chunk) → `"unhashed"` (`_UNHASHED`); absent = as HEAD has it; None when git fails. `_changed_paths`: the paths whose entry differs between two snapshots. `_restore_tracked_content`: snapshots again and puts each changed path back as `before` had it, skipping any path either snapshot holds as `gitlink:`/`unhashed` — `git --literal-pathspecs checkout HEAD -- <p>` when it matched HEAD, its saved blob's bytes when it was edited (in both cases a directory now at `<p>` is removed first), unlinked when it was deleted; returns the paths. `_writable_dirs_to(tree, rel)`: adds the owner's write and search bits (`0o300`) to each directory from `tree` down to `rel`'s parent that lacks them; `_rmtree_owned(path) -> bool`: adds `0o700` to every directory under `path` top down (each before it is listed, so a directory with no read bit gives up its entries), never following a link, then `rmtree`; a file or link is unlinked; True when nothing is left at `path` (DESIGN §6 *Every deleter of a run's directories deletes them*). Every removal in the orchestrator uses it — there is no other `rmtree` — and those whose survivor matters act on its result: the full purge, `_remove_worker_dirs`, `_release_run_dir`, the reap (its trash, the tree repositories), the abnormal exit's worktree fallback, `_rmtree_fallback_and_prune`, `_restore_settings`' `info/` (raises). Pinned by `tests/test_every_removal_is_owner_aware.py` (`rmtree` called only inside `_rmtree_owned`; the launcher's `shutil.rmtree` only inside `_rm_owned`; every `rm -rf` in `scripts/*.sh` inside `leerie_rm_owned` or of a `mktemp` directory the script made). The launcher's `prune` has its own copy (`_rm_owned`, its host process does not load the orchestrator): a terminal run is counted removed only when its directory is gone, else reported kept; its worktree reap removes `workers/` and `claude-config/` too. The shell's is `leerie_rm_owned <path>` (worktree-lib.sh; `find -type d -exec chmod u+rwx {} \;`, then `rm -rf`, then the check), used by `leerie_drop_tree`, `cleanup.sh`'s fallback and `planning-worktree.sh`'s orphan removal; both used before `_restore_tracked_content` writes, unlinks or replaces a path and before `_remove_new_untracked` unlinks one (DESIGN §6½: a killed test's read-only directory). `_remove_new_untracked(tree, before)`: `before` an `_untracked_files(tree)` set taken before a command; removes every path of `_untracked_files(tree)` now that is not in it — unlinked, or, when it is a directory entry (a nested repository git lists as `dir/`), `_rmtree_owned` — then `os.removedirs` on each one's parent (deepest first: only directories left empty go), and returns them sorted; `[]` when git fails. Also `_settle_by_execution`'s removal of its verify commands' output (`removed_untracked`). `_leaves_tree_as_found(tree, what, log_prefix, *, tracked=True)` yields a dict whose `removed` it fills; it takes `_tracked_content(write=True)` (skipped with `tracked=False`) and `_untracked_files` before its body; after it (in `finally`) `_restore_tracked_content`, then `_remove_new_untracked` (skipped when the before-list is None: nothing tells a new file from an old one); logs `"<log_prefix>: put back <N> tracked file(s) its own <what> rewrote: <first 5>"` and `"<log_prefix>: removed <N> untracked file(s) its own <what> created: <first 5>"`; never raises from any step. Then the postcondition `_not_as_found(tree, before, untracked_before) -> list[str]` (the tracked paths still changed, gitlink/unhashed aside, plus the untracked, not-ignored paths not there before; [] when a snapshot is missing or git fails): non-empty `die()`s `"<log_prefix>: leerie's own <what> left <N> path(s) in <tree> it cannot remove or put back: <first 5> — the tree is not as it found it (I2, DESIGN §6½). …"`. Ignored files are never listed, so dependencies and ignored build output stay. Hooks off (DESIGN §6½ *Hooks off*): `_git_hooks_off(env)` appends `GIT_CONFIG_KEY_<n>=core.hooksPath`, `GIT_CONFIG_VALUE_<n>=/dev/null` and `GIT_CONFIG_COUNT=<n+1>` (`n` the existing count, 0 when unset) and records `n` in `LEERIE_GIT_HOOKS_OFF` (idempotent: nothing when that is set); `main()` calls it on `os.environ` first thing, so every git leerie runs — directly, through a helper, through a script — and every command it runs inherits it. `_git_hooks_on(env) -> dict` returns a copy without that entry (later entries shifted down, the count reduced, `LEERIE_GIT_HOOKS_OFF` dropped; the operator's own entries kept); `_invoke` builds every worker's environment through it, so a worker's own git keeps the repository's hooks. `_repo_command_env(env=None) -> dict` (`_git_hooks_on(env or os.environ)`) is the environment of every command of the repository's leerie runs: `_run_streaming` applies it to the `env` it is given (or to `os.environ`) before it spawns, which covers `_run_contained` and so every caller of `_blt_shell_argv` (`_ensure_worktree_deps`, `_measure_blt`, `_capture_failing_test_ids`, `_ci_run`, `_acceptance_parse_probe`, `_run_acceptance_file`, `_cov_contained`, `_settle_by_execution`) and the setup hook and `mise install`; `selfcheck_main` builds its run's env with it (review round 17 M4: inherited, the entry turned hooks off in repositories the code under test makes). In shell, `leerie_git_hooks_off` (`worktree-lib.sh`, the same entry and marker) is called by every script leerie runs — `setup-run.sh`, `new-worktree.sh`, `planning-worktree.sh`, `integrate.sh`, `cleanup.sh`, `finalize.sh` — and by `collect-subtrees.sh`'s payload. `host-finalize.sh` runs on the host outside the orchestrator and keeps its own `-c core.hooksPath=/dev/null` on its rebase `worktree add`. Pinned by `tests/test_leerie_git_runs_no_hooks.py` (`_git_hooks_off`/`_git_hooks_on` round trip, `main()` installing it before any spawn, `_invoke` handing a worker none, every script leerie runs calling it, and real git with every hook installed firing none under it). Wraps `_settle_by_execution`'s verify loop and its pass-verdict tracked check (`what="verify commands"`, on every exit; `removed` becomes the record's `removed_untracked`), `_integrate_merge(staging, st, sid)`'s `integrate.sh` (`what="merge of <sid>"`, `tracked=False`; when `removed` is non-empty it drops staging from `_DEPS_INSTALLED` and `_DEPS_FAILED`; every `integrate.sh` call — `integrate_wave`, `_reintegrate_settled_head`, `_restart_integration_merge` — goes through it), `_ensure_worktree_deps`' recipe loop (`what="install/build"`), `_measure_axes`' `_measure_blt` call (`what=<axis>`), `_capture_failing_test_ids`' report run (`what="test run"`) and `_cov_contained`'s command (`what="coverage <tag>"`, bracketing the repository root `git rev-parse --show-toplevel` of its `tree`, so an install in a `working_dir` is covered). Every git argv in `orchestrator/leerie.py` that carries a non-constant path after `--` starts `git --literal-pathspecs` (or passes it first to `_redrive_git` / `_git_text` / `_git_out`), except the deliberate glob sites `_node_lockfile_paths`, `_prisma_project` (`:(glob)` magic), `_d1_untouched_verdict` (chooses `:(glob)` per path), `_verify_delivery_cite` (`ABSENT:<pathspec>`) and `_conflicted_area_tests` (`git grep -- *.py`); pinned by the source scan `tests/test_git_paths_are_literal_pathspecs.py`. |
+| Leerie's own commands leave a worker's tree as they found it (I2) | `_tracked_content(tree, *, write=False) -> dict[str, str \| None] \| None`, `_changed_paths(before, after) -> list[str]`, `_restore_tracked_content(tree, before) -> list[str]`, `_remove_new_untracked(tree, before) -> list[str]`, async context manager `_leaves_tree_as_found(tree, what, log_prefix)` | DESIGN §6½ *Leerie's own commands leave a worker's tree as they found it*. `_tracked_content`: every tracked path whose working file differs from HEAD (`git diff --name-only --no-renames --ignore-submodules=dirty -z HEAD`) → the blob of its current bytes (`git hash-object --no-filters`, with `-w` only when `write=True` — the snapshot `_leaves_tree_as_found` takes before its body, the only one ever written back), None when deleted; a submodule directory — a directory the index records with mode 160000 (`_index_gitlinks(tree, paths) -> set[str]`, `git --literal-pathspecs ls-files -s -z -- <paths>`; every path when git fails) — → `"gitlink:<its HEAD sha>"` (`_GITLINK`); any other directory at a tracked path → None (the file is gone); a path git cannot hash (per path, after a failed 200-path chunk) → `"unhashed"` (`_UNHASHED`); absent = as HEAD has it; None when git fails. `_changed_paths`: the paths whose entry differs between two snapshots. `_restore_tracked_content`: snapshots again and puts each changed path back as `before` had it, skipping any path either snapshot holds as `gitlink:`/`unhashed` — `git --literal-pathspecs checkout HEAD -- <p>` when it matched HEAD, its saved blob's bytes when it was edited (in both cases a directory now at `<p>` is removed first), unlinked when it was deleted; returns the paths. `_writable_dirs_to(tree, rel)`: adds the owner's write and search bits (`0o300`) to each directory from `tree` down to `rel`'s parent that lacks them; `_rmtree_owned(path) -> bool`: adds `0o700` to every directory under `path` top down (each before it is listed, so a directory with no read bit gives up its entries), never following a link, then `rmtree`; a file or link is unlinked; True when nothing is left at `path` (DESIGN §6 *Every deleter of a run's directories deletes them*). Every removal in the orchestrator uses it — there is no other `rmtree` — and those whose survivor matters act on its result: the full purge, `_remove_worker_dirs`, `_release_run_dir`, the reap (its trash, the tree repositories), the abnormal exit's worktree fallback, `_rmtree_fallback_and_prune`, `_restore_settings`' `info/` (raises). Pinned by `tests/test_every_removal_is_owner_aware.py` (`rmtree` called only inside `_rmtree_owned`; the launcher's `shutil.rmtree` only inside `_rm_owned`; every `rm -rf` in `scripts/*.sh` inside `leerie_rm_owned` or of a `mktemp` directory the script made). The launcher's `prune` has its own copy (`_rm_owned`, its host process does not load the orchestrator): a terminal run is counted removed only when its directory is gone, else reported kept; its worktree reap removes `workers/` and `claude-config/` too. The shell's is `leerie_rm_owned <path>` (worktree-lib.sh; `find -type d -exec chmod u+rwx {} \;`, then `rm -rf`, then the check), used by `leerie_drop_tree`, `cleanup.sh`'s fallback and `planning-worktree.sh`'s orphan removal; both used before `_restore_tracked_content` writes, unlinks or replaces a path and before `_remove_new_untracked` unlinks one (DESIGN §6½: a killed test's read-only directory). `_remove_new_untracked(tree, before)`: `before` an `_untracked_files(tree)` set taken before a command; removes every path of `_untracked_files(tree)` now that is not in it — unlinked, or, when it is a directory entry (a nested repository git lists as `dir/`), `_rmtree_owned` — then `os.removedirs` on each one's parent (deepest first: only directories left empty go), and returns them sorted; `[]` when git fails. Also `_settle_by_execution`'s removal of its verify commands' output (`removed_untracked`). `_leaves_tree_as_found(tree, what, log_prefix, *, tracked=True)` yields a dict whose `removed` it fills; it takes `_tracked_content(write=True)` (skipped with `tracked=False`) and `_untracked_files` before its body; after it (in `finally`) `_restore_tracked_content`, then `_remove_new_untracked` (skipped when the before-list is None: nothing tells a new file from an old one); logs `"<log_prefix>: put back <N> tracked file(s) its own <what> rewrote: <first 5>"` and `"<log_prefix>: removed <N> untracked file(s) its own <what> created: <first 5>"`; never raises from any step. Then the postcondition `_not_as_found(tree, before, untracked_before) -> list[str]` (the tracked paths still changed, gitlink/unhashed aside, plus the untracked, not-ignored paths not there before; [] when a snapshot is missing or git fails): non-empty `die()`s `"<log_prefix>: leerie's own <what> left <N> path(s) in <tree> it cannot remove or put back: <first 5> — the tree is not as it found it (I2, DESIGN §6½). …"`. Ignored files are never listed, so dependencies and ignored build output stay. Hooks off (DESIGN §6½ *Hooks off*): `_git_hooks_off(env)` appends `GIT_CONFIG_KEY_<n>=core.hooksPath`, `GIT_CONFIG_VALUE_<n>=/dev/null` and `GIT_CONFIG_COUNT=<n+1>` (`n` the existing count, 0 when unset) and records `n` in `LEERIE_GIT_HOOKS_OFF` (idempotent: nothing when that is set); `main()` calls it on `os.environ` first thing, so every git leerie runs — directly, through a helper, through a script — and every command it runs inherits it. `_git_hooks_on(env) -> dict` returns a copy without that entry (later entries shifted down, the count reduced, `LEERIE_GIT_HOOKS_OFF` dropped; the operator's own entries kept); `_invoke` builds every worker's environment through it, so a worker's own git keeps the repository's hooks. `_repo_command_env(env=None) -> dict` (`_git_hooks_on(env or os.environ)`) is the environment of every command of the repository's leerie runs: `_run_streaming` applies it to the `env` it is given (or to `os.environ`) before it spawns, which covers `_run_contained` and so every caller of `_blt_shell_argv` (`_ensure_worktree_deps`, `_measure_blt`, `_capture_failing_test_ids`, `_ci_run`, `_acceptance_parse_probe`, `_run_acceptance_file`, `_cov_contained`, `_settle_by_execution`) and the setup hook and `mise install`; `selfcheck_main` builds its run's env with it (review round 17 M4: inherited, the entry turned hooks off in repositories the code under test makes). In shell, `leerie_git_hooks_off` (`worktree-lib.sh`, the same entry and marker) is called by every script leerie runs — `setup-run.sh`, `new-worktree.sh`, `planning-worktree.sh`, `integrate.sh`, `cleanup.sh`, `finalize.sh` — and by `collect-subtrees.sh`'s payload. `host-finalize.sh` runs on the host outside the orchestrator and keeps its own `-c core.hooksPath=/dev/null` on its rebase `worktree add`. Pinned by `tests/test_leerie_git_runs_no_hooks.py` (`_git_hooks_off`/`_git_hooks_on` round trip, `main()` installing it before any spawn, `_invoke` handing a worker none, every script leerie runs calling it, and real git with every hook installed firing none under it). Wraps `_settle_by_execution`'s verify loop and its pass-verdict tracked check (`what="verify commands"`, on every exit; `removed` becomes the record's `removed_untracked`), `_integrate_merge(staging, st, sid)`'s `integrate.sh` (`what="merge of <sid>"`, `tracked=False`; when `removed` is non-empty it drops staging from `_DEPS_INSTALLED` and `_DEPS_FAILED`; every `integrate.sh` call — `integrate_wave`, `_reintegrate_settled_head`, `_restart_integration_merge` — goes through it), `_ensure_worktree_deps`' recipe loop (`what="install/build"`), `_measure_axes`' `_measure_blt` call (`what=<axis>`), `_capture_failing_test_ids`' report run (`what="test run"`) and `_cov_contained`'s command (`what="coverage <tag>"`, bracketing the repository root `git rev-parse --show-toplevel` of its `tree`, so an install in a `working_dir` is covered). Every git argv in `orchestrator/leerie.py` that carries a non-constant path after `--` starts `git --literal-pathspecs` (or passes it first to `_redrive_git` / `_git_text` / `_git_out`), except the deliberate glob sites `_node_lockfile_paths`, `_prisma_project` (`:(glob)` magic), `_d1_untouched_verdict` (chooses `:(glob)` per path), `_delivery_cite_located` (`ABSENT:<pathspec>`) and `_conflicted_area_tests` (`git grep -- *.py`); pinned by the source scan `tests/test_git_paths_are_literal_pathspecs.py`. |
 | The stores a view installs from are leerie's | `_STORE_VARS: dict[str, str]`, `_PNPM_SETTINGS`, `_with_pnpm_spellings(env) -> None`, `RUN_STORES_DIRNAME = "stores"`, `_leerie_stores(env, run_dir) -> None`, `_worker_cache_env(env, run_dir, cache=None) -> dict`, `_COREPACK_PIN_ENV` | DESIGN §6 *The stores a view installs from are leerie's*. `_STORE_VARS` maps each store/cache variable an installer the recipe can name reads to a directory name: `npm_config_store_dir` → `pnpm-store`, `npm_config_cache_dir` → `pnpm-cache`, `npm_config_cache` → `npm`, `YARN_CACHE_FOLDER` → `yarn`, `YARN_GLOBAL_FOLDER` → `yarn-berry`, `BUN_INSTALL_CACHE_DIR` → `bun`, `COREPACK_HOME` → `corepack`, `PIP_CACHE_DIR` → `pip`, `UV_CACHE_DIR` → `uv`, `POETRY_CACHE_DIR` → `poetry`, `GOMODCACHE` → `go-mod`, `GOCACHE` → `go-build`, `BUNDLE_PATH` → `bundle`, `COMPOSER_CACHE_DIR` → `composer`, `NUGET_PACKAGES` → `nuget`, `PLAYWRIGHT_BROWSERS_PATH` → `playwright-browsers` (a browser-suite runner's own browser download, DESIGN §8 *A repository's browser suite is a channel the run provisions*). `_leerie_stores(env, run_dir)` sets each on `env` to `<run-dir>/worktrees/.stores/stores/<name>` (`RUN_STORES_DIRNAME`; each made 0700 by `_mkdir_private` from the run directory), whatever value it had — the image holds no dependency (DESIGN §6½ *The repository image holds no dependency*) — then `_with_pnpm_spellings(env)`: for each `_PNPM_SETTINGS` key (`store_dir`, `cache_dir`) it sets `pnpm_config_<k>` to `npm_config_<k>`'s value, or drops `pnpm_config_<k>` when `npm_config_<k>` is absent — pnpm 10 reads only the first spelling, pnpm 11 only the second (review round 18 exec H2). `main()` calls it on `os.environ` right after `State(...)` has taken the run directory and made its subdirectories, before anything installs; it never touches `PATH`. `worktrees/.stores` is in `_MEASURE_PRIVATE` and in `_run_scratch_names()`, so `_release_run_dir` removes `<run-dir>/worktrees/.stores/stores/` at the process's exit. `_worker_cache_env` returns a copy with each variable at `<run-dir>/worktrees/.stores/cache/<name>` and `XDG_CACHE_HOME` at `<run-dir>/worktrees/.stores/cache/xdg`, shared by the run's workers, then `_with_pnpm_spellings`; `_invoke` applies it after `_git_hooks_on`, with its `leerie_dir`. `_ensure_worktree_deps` runs each recipe entry as the recipe names it, with the entry's `env` laid over the orchestrator's and nothing leerie adds for any manager (no import mode, no backend flag). `_TREE_STORE_VARS` (`UV_CACHE_DIR`, `NUGET_PACKAGES`, `GOCACHE`, `npm_config_cache_dir`, `PLAYWRIGHT_BROWSERS_PATH`; DESIGN §6 *Every confined process has its own home*, 5, names each one's reason): the per-tree class (DESIGN §6 *Which stores an install may share*). `_tree_stores_dir(cwd) -> tuple[Path, Path] | None`: `(d, <d>/../.stores/tree-stores/<d.name>)` for, among `cwd` and its ancestors (absolute) whose parent is named `worktrees` and whose name is neither `STORES_HOME_NAME` nor `SELFCHECK_COPIES_NAME`, the outermost that is in `_CLONE_CACHES` (realpath) or whose `<d>/../../repo` is a git directory (`_is_git_dir`, the run's own repository), else the nearest that holds `.git`, else None: a run's tree is never found by its `.git` or by anything beneath it, which its worker may remove or plant (a `.git`, a `worktrees`, a `tree-repos`, a `repo`). `_tree_store_env(env, cwd)`: when `_tree_stores_dir(cwd)` is not None, sets each `_TREE_STORE_VARS` variable to `<stores>/<name>` (made 0700, `_mkdir_private`), then `_with_pnpm_spellings`; otherwise leaves `env`. `_installed_tree_stores(cwd) -> Path | None`: the stores directory of `_tree_stores_dir(cwd)` when the realpath of its tree is in `_DEPS_INSTALLED` (leerie's install ran there in this process), else None. `_granted_tree_stores(grants, cwd) -> bool`: `_installed_tree_stores(cwd)` is in `grants.rw` or `grants.ro` (realpaths). `_tree_cache(cwd) -> Path | None` (DESIGN §6 *A tree's stores are the tree's, whoever writes it*): for `_tree_stores_dir(cwd)`'s tree, `_CLONE_CACHES[realpath(tree)]` when present, else `<run-dir>/worktrees/.stores/cache` (`WORKER_CACHE_DIR`) when `<run-dir>/tree-repos/<tree-name>` is a directory (its committing worker writes the repository's contents, never that entry), else None (and None when `_tree_stores_dir(cwd)` is). `_CLONE_CACHES: dict[str, Path]` is in-process only: `_acceptance_writer_checkout` pops `realpath(wt)` first and, when its `writer` is not None and the checkout did not fail, sets it to `_worker_cache_dir(st.run_dir, writer)`; `_remove_acceptance_checkout` pops it. `_tree_store_env(env, cwd)`: when `_tree_cache(cwd)` is not None, sets every `_cache_vars(<it>)` variable but `XDG_CACHE_HOME` on `env` (every `_STORE_VARS` variable and its pnpm spellings) and returns; otherwise as above. `_invoke`, right after `_worker_cache_env`, when `_tree_cache(cwd)` is not None or `_granted_tree_stores(grants, cwd)`, applies `_tree_store_env` to the worker's environment for `cwd` — the same function leerie's commands in that tree use, so the worker's store variables name what leerie's install of the tree wrote (DESIGN §6 *A tree's stores are the tree's, whoever writes it*, *A worker started in a tree leerie installed for runs on that tree's stores*; review round 23 exec M1). `_measurement_grants` names `_tree_cache(tree)` in `rw` in place of `<run-dir>/worktrees/.stores/stores` when it is not None (made 0700, `_mkdir_private`). Pinned by `tests/test_tree_decides_its_stores.py` (two writers of staging, the worker with `_invoke`'s environment under its grant and leerie through `_ensure_worktree_deps`, both orders, pnpm 10.4.1 and npm: both installs succeed and every store variable is the fixers' cache set; pnpm's `.modules.yaml` records that store). `_with_user_scripts` is removed: no variable moves a pip user base (DESIGN §6 *Every confined process has its own home*, 4). `TREE_HOME_NAME = "home"`; `_tree_home_layer(cwd) -> Path | None`: `<stores>/home` for `_tree_stores_dir(cwd)`'s stores, else None; `_home_work(upper) -> Path`: `<upper>.work` beside it. `_tree_stores_for(env, cwd) -> dict` is a copy with it applied; `_run_streaming` applies it to `env` (or `os.environ`) before it spawns with `env=_repo_command_env(env)`, and `_ts_script_run` to `_ts_script_env()` for its `tree`. `_committed_view`'s `_remove` also removes `<run-dir>/worktrees/.stores/tree-stores/<view-name>`. Pinned by `tests/test_store_classes.py`. `_COREPACK_PIN_ENV` (`COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, `COREPACK_ENABLE_AUTO_PIN=0`, `COREPACK_DEFAULT_TO_LATEST=0`; DESIGN §6 *corepack never floats*) is laid on `os.environ` in `main()` before the run is resolved. `_measurement_grants`' env sets `XDG_STATE_HOME` to `<measure-dir>/state` and `XDG_RUNTIME_DIR` to `<private-tmp>/run` (made 0700; DESIGN §6 *A confined command's scratch is short and private*: a runtime directory holds sockets) and no package-manager setting. Removed with the shared read-only store (DESIGN §6 *Why the shared read-only store was replaced*): `<state-root>/.stores/leerie/`, `_COPY_IMPORT_ENV`, the bun `--backend=copyfile` append, `_StoreFetch`/`_STORE_FETCH`, `_FETCHED_STORE_VARS`, `_VERIFIED_STORE_VARS`, `_recipe_manager`, `_store_fetch_lock`, `_populate_leerie_store`, `_copy_out_of_tree`, `STORE_FETCH_KIND`, `STORE_FETCH_DIRNAME`, `_PNPM_DEFAULT_PIN`, `_reads_package_manager`, `_seed_pnpm_pin`, and the `pnpm_config_frozen_store`/`*_verify_deps_before_run` settings. Pinned by `tests/test_run_stores.py` (real pnpm 10.4.1, 10.28.2 and 11 installs through `_ensure_worktree_deps` under the real Landlock grant, the store written and per run; an in-place edit in one run's `node_modules` absent from another run's fresh install; pip writing the run's cache), `tests/test_confined_store_install.py` and `tests/test_stores_are_leeries.py`. |
 | Apply (twice per round) | `_apply_measured_axes(conf_res, pre)` then `(conf_res, post)` | Replaces `conf_res["build"\|"lint"\|"tests"]` with the orchestrator's measurement into a NEW dict (raw worker payload stays as-emitted for telemetry). **Both applications are load-bearing.** `post` is the ordinary tail case. `pre` runs as soon as there's a dict — in `_run_conformance_phase` before `_clean_tree_gate` and `_validate_conformance_result` — because four gates `break` before the tail: the I1 unclean-tree rollback, malformed result, protected-path violation, strict-mode clobber. One application precedes all of them; no gate carries its own (in `_run_final_conformance` the unclean-tree exit precedes the apply because it never adopts the round's result). Without it those paths would carry the conformer's *claimed* axes into `_conformance_clean`'s `--strict-conformer` decision — gating on a self-report, the exact thing this phase stopped doing. `pre` is also the *accurate* measurement there, since both exits roll the worktree back toward pre-round state. Pinned by `test_the_overwrite_is_applied_twice_per_round` (shape) and the per-exit `*_still_reports_measured_axes` tests in `tests/test_run_conformance_phase.py` (substance). |
 | Round delta | `_round_axis_regressions(pre, post)` | An axis green before the round, red after — a regression the conformer just introduced. Appended to `warnings`, fed into next round's feedback, ANDed into the loop-exit condition so a self-inflicted break earns another round. Never fires when either side is unmeasured, when command strings differ (a carried result is compared on its `whole_command`), or on red→red (inherited debt). |
@@ -9607,11 +9607,13 @@ than re-running once.
   candidates, id_files, label, log_path, worktree, deps_label, deps_log,
   run_prefix, confirm_label, intermittent=(), files_default=None,
   replace=(), remove_base=(), remove_final=(), messages=None,
-  say_unavailable=False, reuse=False) -> dict` — the side-A worktree around
+  say_unavailable=False, reuse=False, memoize=True, base_reports=None,
+  final_observed=None, final_reports=None) -> dict` — the side-A worktree around
   one paired test confirm, shared by the final diff
   (`worktree="confirm-base"`, `reuse=True`), the re-drive
-  (`"redrive-base"`, `reuse=True`) and the base form
-  (`"base-form-base"`, `reuse=True`): it
+  (`"redrive-base"`, `reuse=True`), the base form
+  (`"base-form-base"`, `reuse=True`) and the run-written cases' base status
+  (`"cases-base"`, `reuse=True`, `memoize=False`): it
   removes what an earlier one left at `_helper_worktree_path(st,
   worktree)`, adds it detached at `base_sha` (none when `base_sha` is
   empty) and installs its deps (`_ensure_worktree_deps(label_prefix=
@@ -9642,8 +9644,9 @@ than re-running once.
   labelled `confirm_label`, `"pair"`, `intermittent` passed through. With
   `reuse=False` the worktree is removed on every exit; with `reuse=True`
   (the `confirm-base` caller, the `redrive-base` caller
-  `_redrive_new_failures`, and the `base-form-base` caller
-  `_base_form_regressions`) it is instead kept for the run and moved to
+  `_redrive_new_failures`, the `base-form-base` caller
+  `_base_form_regressions`, and the `cases-base` caller
+  `_run_written_case_base_status`) it is instead kept for the run and moved to
   `base_sha` via `_reuse_or_rebuild_kept_tree` (§8 *kept tree*), so the base
   install is reinstalled only when the install key at `base_sha` differs. For
   `confirm-base` the base commit is fixed for a confirm key, so only the first
@@ -9685,7 +9688,19 @@ than re-running once.
   (passed) or `"a"` (absent from the report), and each candidate's
   `consumed` goes up by one. `consumed` is one dict per `_confirm_against_base`
   call, shared by every sized pass and resume, so no kept rerun serves one
-  confirm twice. The final side is never served.
+  confirm twice. The final side is never served. With `memoize=False`
+  neither the memo nor the kept rerun history is read or written (no
+  `_base_rerun_served`, no `_record_base_rerun`): every base rerun is
+  real and has its report, but one the files-present filter above leaves
+  with no file, which runs nothing and has none. `base_reports`, a
+  list, gets `(units, cases, case_files)` appended by every base rerun that
+  produced a report (`units` the files it ran as a tuple, None for
+  `files_default`; `cases`/`case_files` from `_capture_failing_test_ids`).
+  `final_observed`, a `_SideResult`, is returned by the final side's runner
+  in place of a rerun (no `_capture_failing_test_ids` on `final_tree`).
+  `final_reports`, a list, gets the same `(units, cases, case_files)` from
+  every final rerun that produced a report (only when side B is really
+  rerun, `final_observed` None).
 - `_RerunCut(failing: frozenset[str], measured: frozenset[str])` — what a
   B\* runner returns for a rerun the budget cut short partway: the
   candidates it gave a verdict for and those it failed. Never a run.
@@ -9721,10 +9736,11 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   when the serial form produced no report — inside what is left of
   `timeout` after the serial run (`max(1.0, …)` floor; under 1 s left, no
   retry and None). Returns `{ids, files, kind, messages, durations,
-  passed, wall_sec, cases}` or None (`passed` the case IDs the report records as
+  passed, wall_sec, cases, case_files}` or None (`passed` the case IDs the report records as
   passed, which `_redrive_probe_flips` reads for a pass on a group's start;
   `cases` every case ID the report records with its status, which
-  `_redrive_dropped_cases` reads; `durations` per file, merged into
+  `_redrive_dropped_cases` reads; `case_files` each recorded case's file as
+  the report names it, which `_run_written_case_base_status` reads; `durations` per file, merged into
   `test_file_durations`, which B\* sizing reads; `wall_sec` the returned
   attempt's own run time, slot waits and the view's install excluded).
   When the serial form was the first attempt and it returned a report over
@@ -10515,8 +10531,26 @@ which the first round uses in place of its own. The pre-round commit
   headers of `git diff <run_branch>..HEAD` (`_changed_line_numbers`).
   Executable lines = statement start lines of `coverage-final.json` from a
   run of the empty `_COV_BASELINE_TEST` (written into the tree and removed
-  in a `finally`) unioned with the own-test run. `_vitest_cover` counts
-  coverage only from test files that pass: a failing file is re-run once
+  in a `finally`) unioned with the own-test run. Only an own test case
+  that is evidence of the change counts (DESIGN §8 *A run-written case
+  counts as evidence only if it fails on the base*):
+  `_run_written_case_base_status(st, caps, tree, base_ref,
+  label="coverage-<sid>")` (below) is recorded as
+  `base_status`, read per file through `_case_evidence_view` (below); an
+  own file all of whose cases in its evidence view are evidence
+  (`_CASE_EVIDENCE`) runs whole, one with some runs only those (`_vitest_cover(name_pattern=)`,
+  `_vitest_case_pattern(case_ids)`: vitest's `-t` with
+  `^(?:<escaped full name>)$` per case, joined by `|`, anchored at both
+  ends since `-t` is a search and an unanchored pattern also selects a
+  case whose name merely ends with this one's; the full name is the case
+  ID after ` :: `), and one with none runs not at
+  all here and is listed in `own_uncounted{file: [status]}`, which
+  `_coverage_note` names ("count for nothing here … write a test that fails
+  without your change"); a file whose run on the tree was a load error
+  (`head_load_error`) is listed there as `["not_run"]`. An unmeasured base
+  status, or a file it has no case status for, runs whole as before.
+  `_vitest_cover` counts coverage only from test files that pass: a
+  failing file is re-run once
   without coverage, and a file failing twice is dropped and the coverage
   run repeated without it. For files with lines left unexecuted,
   `_js_test_importers(graph, prod, globs)` (from `_js_source_graph` at the
@@ -10524,12 +10558,104 @@ which the first round uses in place of its own. The pre-round commit
   count) supplies up to `_COV_SETTLE_TESTS_PER_FILE` (30) other test files,
   and the lines they execute are settled. Returns `{measured, prods,
   own_tests, own_failed_twice, exec_changed{file: n}, uncovered{file:
-  [line]}, settled{file: [test]}, settle_failed_twice, share}`. Each vitest
+  [line]}, settled{file: [test]}, settle_failed_twice, share, base_status,
+  own_uncounted}`. Each vitest
   run (`_vitest_run`: `--reporter=json --outputFile`, `--coverage.provider=v8
   --coverage.reporter=json --coverage.include=<file>…`, reports under
   the measured tree's `<measure-dir>/coverage/<sid>/`) goes through `_cov_contained`: spawn-held
   in a broker cgroup at the worker caps, holding a host build slot
   (`_build_class_slot`), the tracked tree reset if the run dirtied it.
+- `_run_written_case_base_status(st, caps, tree, base_ref, *, label,
+  log_path) -> dict` (DESIGN §8 *A run-written case counts as evidence only
+  if it fails on the base*; never raises but a BaseException): the test
+  files `tree` changed against `base_ref` (`_changed_files`) —
+  `_is_test_case_file` ones measured, every `_is_test_file` /
+  `_is_test_case_file` one laid over. `_cases_base_commit(st, tree,
+  base_sha, files) -> (commit, {file: blob})` makes, in the run's
+  repository, a commit of `base_sha`'s tree with each such file (a regular
+  file at HEAD) at `tree`'s HEAD blob, through a throwaway
+  `GIT_INDEX_FILE` (`<run-dir>/.cases-base-index`), `_SYNTHETIC_GIT_ENV`
+  and `_CASES_BASE_GIT_DATE` (a fixed date, so the same inputs are the same
+  commit), kept under `refs/leerie/cases-base` (`_CASES_BASE_REF`). The
+  repository's `test` command, only when `resolve_test_files_scoped`; the
+  tree's own run (`_capture_failing_test_ids(serial=True,
+  files=<test-case files>)`) names the cases (`case_files` within those
+  files, no `load_error` pseudo-case) and is side B (`final_observed`, a
+  `_SideResult` of its failing and passed cases, never rerun); side A is
+  `_confirm_against_base(base_sha=<commit>, worktree="cases-base",
+  reuse=True, memoize=False, base_reports=..., say_unavailable=True)`,
+  under `_cases_base_lock()` (one per event loop: every measurement moves
+  the one kept tree). Each case's status is `_case_status_over_reruns`
+  over the base reruns whose units held its file (`CASE_BASE_STATUSES`:
+  `fails` failed in every one, `passes` passed in every one, `not_run`
+  neither in every one — absent, skipped or its file's `load_error`,
+  `flaky` otherwise); a case with fewer reruns than `pairs_required` gets
+  none. When a rerun's report has a `load_error` of one of the files run,
+  the other files whose every case read `not_run` are confirmed again
+  without the broken ones (a runner that stops at a collection error).
+  A load error counts for a file only when its report names the file
+  (`_load_error_files(cases, case_files) -> set[str]`: each `load_error`
+  pseudo-case's `case_files` entry, else the part of its ID before ` :: `,
+  normalised; the caller keeps only the files it ran). The files of the
+  tree's own run that are load errors there get `head_load_error: True`
+  (also when no case ran at all). The files a base rerun of that loop
+  reported a load error for, none of whose cases ran there (every case
+  `not_run`; a file a runner stopped at another file's collection error is
+  confirmed again without it first), get one more pass, the same
+  `_confirm_against_base` over only those files' cases with
+  `final_observed=None`, `base_reports` and `final_reports` (side B really
+  rerun, its pairs interleaved with side A's): `base_load_error` is True
+  when every base rerun of that pass whose units held the file had its
+  load error, and `head` is `{case id: _case_status_over_reruns(<that
+  pass's final reruns>)}` (fewer than `pairs_required`: no status).
+  Each measured file also gets `unchanged`, the sorted case IDs of the
+  tree's own run that are pre-existing and unchanged (DESIGN §8 *A case
+  the run left as it was counts as an existing test does*):
+  `_unchanged_case_ids(case_ids, base_lines, head_lines) -> set[str]`
+  (pure; empty when `base_lines` is None, the file absent at the base) —
+  a case whose `_case_name_tails` part first found in each version (at
+  identifier bounds, `_contains_at_bounds`, over `_scope_norm`ed lines) is
+  the same part, found on exactly one line of each, and whose
+  `_case_block(lines, at)` is equal in both: the declaration line, the
+  lines after it that are blank or indented deeper (leading whitespace),
+  then the first line at its indentation when it holds no alphanumeric
+  character, trailing blank lines dropped, and before it the unbroken
+  lines just above at its indentation that hold an alphanumeric character
+  (a blank line or a closer ends them); when no deeper line
+  follows, no closer, and the next line is at its indentation, the block
+  is `_case_block` of the nearest non-blank line above at a smaller
+  indentation (the statement the declaration continues), when there is
+  one. The base's text is
+  `git cat-file blob <base_sha>:<file>` in the run's repository, the
+  head's the blob `_cases_base_commit` laid over it (`_object_lines(repo,
+  obj) -> list[str] | None`, read in a thread by
+  `_unchanged_in_file(repo, base_sha, rel, blob, case_ids)`).
+  Returns `{measured, why?, base, commit, files: {file: {blob, cases:
+  {case id: status}, unchanged, head_load_error?, base_load_error?,
+  head?}}}`;
+  `measured` False (with `why`) for no scoped test
+  command, no report from the tree's run, a base `base_unavailable`, or an
+  exception. A call that measured (not a memo hit, not a return before the
+  tree's run) logs `<label>: run-written cases' measurement took <n> s`,
+  timed from the memo miss (the wait for `_cases_base_lock()` is another
+  measurement's), the run's own record of the rule's cost.
+  `_case_evidence_view(entry) -> {case id: token}` (pure): each case's base
+  status, except a case in `unchanged`, which reads `unchanged` whatever
+  its status (also one `unchanged` names with no measured status), and a
+  case that is `not_run` in a file with `base_load_error` whose `head`
+  status is `passes`, which reads `new_on_head`; `_CASE_EVIDENCE` =
+  `{"fails", "new_on_head", "unchanged"}` (DESIGN §8 *A file the base
+  cannot load: the head decides, in the same measurement*, *A case the run
+  left as it was counts as an existing test does*). Memoised in
+  `run_written_base_status.memo` under the hex SHA-256 of `{commit, cmd,
+  files, rule}` (`rule` = `_CASES_BASE_RULE`, 2: a measurement an earlier
+  build memoised, without `unchanged`, is not reused). `async
+  _refresh_delivery_case_status(leerie_dir, st, caps)` measures staging
+  against `_diff_base(st)` (label `delivery-cases`) into
+  `run_written_base_status.delivery`; `_run_delivery_prejudge`,
+  `_run_delivery_recheck` and `_run_delivery_detection` call it before
+  `_delivery_record`, which hands its `files` (when `measured`) to the
+  citation check as `_ExecutedRecord.base_status`.
 - `_settle_typed_gaps(sid, tree, st, caps, *, redrive_changed) ->
   list[dict]`: the subtask's unaddressed `test_missing` / `test_weak`
   register entries with a verified `where_paths`, each `{detail, gap,
@@ -11319,7 +11445,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   both (`_delivery_cite_norm`) — DESIGN §8 *A citation is anchored on its
   file, its lines and its content*), in one of the record's
   orchestrator entries (`RECORD` → `record_ok` when the quote is in
-  `record.own` — `_ExecutedRecord(text, own, workers)`, `own` built by
+  `record.own` — `_ExecutedRecord(text, own, workers, base_status)`, `own` built by
   `_delivery_record` from `_orchestrator_results_digest` alone, so no
   worker text can enter it; a plain `str` record has no `own` and verifies
   nothing; review round 12 claims H1, round 13 H1. `_executed_commands_digest` joins a
@@ -11336,14 +11462,44 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   — but only when no other part of the verdict is a mechanical unmet
   (`_part_is_mechanical_unmet`: a met part with a citation that verifies
   to a status outside `_DELIVERY_CITE_OK | {record_worker} |
-  _ABSENT_UNCHECKED`, i.e. a fabricated or wrong citation a check refutes
-  on the tree); such a part's unmet vote stands against the cut, while a
+  _ABSENT_UNCHECKED | _DELIVERY_CITE_NOT_BASE_FAILING`, i.e. a fabricated
+  or wrong citation a check refutes on the tree); such a part's unmet vote stands against the cut, while a
   part held only by a `record_worker` citation does not and rides to human
   verification with the cut (round 3 B: otherwise a cut absence beside a
   worker-only part flips `record_worker_only` into a re-drive);
   each ABSENT status is memoised in the gate's cite cache by regex and
   pathspec; every such `git grep` is `_delivery_grep(tree, *args)`, None
-  when cut) — otherwise the verdict
+  when cut). Every status but the base-status rule below is
+  `_delivery_cite_located(cite, tree, record, cache) -> tuple[str, int,
+  int]` — the status and, for a file `ok` / `drift`, the 0-based span
+  `lo`–`hi` the quote matched in (the cited lines, the 3-line window, or
+  the whole file), `(status, 0, 0)` otherwise; `_verify_delivery_cite`
+  is it plus that rule. A file citation that would be `ok` / `drift` into a file
+  `record.base_status` measured (DESIGN §8 *A run-written case counts as
+  evidence only if it fails on the base*), when HEAD's blob of the file
+  (`git rev-parse HEAD:<path>`, memoised as `("BLOB", path)`) is the one
+  measured, keeps its status only when the case its quote lies in is
+  evidence (`_case_evidence_view(entry)`, a token in `_CASE_EVIDENCE`,
+  which an entry with `cases`, `unchanged` or `head_load_error` is read
+  for); a file with `head_load_error` and no case gives `test_not_run_on_base` for
+  every quote in it: the quote's line (`_quote_line`: its first line's
+  start, each line normalised as the quote is — `_delivery_cite_norm` —
+  in the span `_delivery_cite_located` matched first, then the whole file), the case
+  declarations of the file (`_case_declarations(cases, lines) -> {line:
+  [token]}` over the evidence view, memoised as `("CASES", path)`: each
+  case on every line holding the longest of its `_case_name_tails` — the
+  case ID's name after ` :: `,
+  a trailing `[...]` dropped, cut at a space, `.`, `::`, `/`, ` > ` or
+  ` › `, at least 3 characters — found at identifier bounds,
+  `_contains_at_bounds`), and `_case_base_status_at(decl, line)`, the
+  nearest declaration at or above (an evidence token only when every case
+  declared there is evidence, else the first of `CASE_BASE_STATUSES` that
+  is not). Otherwise it is `_DELIVERY_CITE_ON_BASE[status]` —
+  `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`, or
+  `test_outside_case` for no declaration above
+  (`_DELIVERY_CITE_NOT_BASE_FAILING`): outside `_DELIVERY_CITE_OK`, kept as
+  a lead by `_delivery_unmet_parts`, never a mechanical unmet. A file whose
+  blob differs from the one measured is checked as before — otherwise the verdict
   becomes `met: false, rejected: <no_parts | part_not_met | part_uncited>`.
   Then (DESIGN §8 *Execution-shaped items are judged from the run's own
   records*; review round 12 L3, round 14) each screened sample goes,
@@ -11530,7 +11686,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   drops an extra part (a `checklist_index` not in `asked`) unless that
   function, given some `decisions` entry of the item, returns `unmet`; and sets `met` from the parts.
   `_delivery_breaks(part, entry, tree, record, cache, texts, added) ->
-  list[dict] | None` (`added`: the item's checklist entries): None without
+  list[dict] | None` (`added`: the item's checklist entries; every file
+  cite it reads — `at`, `excluded_by`, `asked_by` — locates code, so it
+  is checked by `_delivery_cite_located`, never the base-status rule of
+  `_verify_delivery_cite`, DESIGN §8 *A run-written case counts as
+  evidence only if it fails on the base*): None without
   a `decisions` list, or when a decision's `at` does not verify `ok`; a
   decision whose `at` lines overlap none of the entry's `line`–`end`
   (another path, or no line in common) is set aside; else one break
@@ -15728,7 +15888,7 @@ names the pre-prefix layout no real run has (the coverage re-drive did, and
 found "no worktree" for every subtask — pinned by
 `tests/test_subtask_worktree_path_sites.py`).
 The orchestrator's helper worktrees (`confirm-base`, `acceptance-eval`,
-`acceptance-audit`, `redrive-base`, `ci-<name>`, `integ-<sid>-<side>`, and
+`acceptance-audit`, `redrive-base`, `cases-base`, `ci-<name>`, `integ-<sid>-<side>`, and
 the `acceptance-<k>`/`acceptance-<k>-view`/`acceptance-rewrite-<k>`/
 `acceptance-rewrite-<k>-view`/`acceptance-surrogate`/`acceptance-surrogate-view`/`falsifier-*`
 checkouts) live
@@ -16500,6 +16660,7 @@ command line overrides it.
 | `discovery_memo` | dict[str, dict] | run-level memo of completed intermittent discoveries that failed nothing (DESIGN §9 *A tree already discovered is not discovered again*): `{_discovery_memo_key(tree, base_sha, cmd, reps, budget): <discovery result without _runs/gate>}`. Written by `_record_discovery`, read by `_intermittent_discovery`. Absent on a run saved before the memo existed, or with no such discovery — then every discovery runs as before. |
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
 | `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
+| `run_written_base_status` | dict | the run-written test cases' status on their base (DESIGN §8 *A run-written case counts as evidence only if it fails on the base*): `memo` `{key: measurement}` — each `_run_written_case_base_status` result `{measured, why?, base, commit, files: {file: {blob, cases: {case id: fails | passes | not_run | flaky}, unchanged: [case id], head_load_error?, base_load_error?, head?: {case id: status}}}}`, keyed by the hex SHA-256 of `{commit, cmd, files, rule}` — and `delivery`, the measurement of staging's HEAD against `base_sha` that `_refresh_delivery_case_status` last made, which `_delivery_record` hands the citation check. |
 | `subtask_status` | dict[str, str] | per-subtask terminal status |
 | `accepted_blocked` | dict[str, dict] | one entry per subtask waived via `leerie accept-blocked`, written by the LAUNCHER mutator rather than by the orchestrator: `{at, previous_status, blocker, forced}`. The `die()` that sends an operator to that verb says "See ... |
 | `blocked` | dict[str, str] | per-subtask blocker reason when a wave aborts |

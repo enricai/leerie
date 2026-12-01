@@ -22221,6 +22221,164 @@ Two further disciplines sit at the §12 axis:
   feeding the fix — also fails: instrumented, the defective branch executed
   under the defective fixture too, so the gate passes while the defect
   stands.
+
+  **A run-written case counts as evidence only if it fails on the base.**
+  What the refused gate got right is the question, not the gate: a test the
+  run wrote that passes on the base code too shows nothing about the change
+  (#488), and leerie counted such tests as evidence twice — as covering the
+  changed lines and as a delivery judge's verified test citation. So a
+  test case the run added or changed is evidence of the change only when,
+  on the base the change is measured against, it loaded, ran and failed;
+  a case the run left as it was counts as an existing test does (below).
+  Measured, never read from the test, and per case, never per file:
+
+  - **The run's own test against the base's code.** Leerie makes a commit
+    in the run's own repository: the base's tree with every test-shaped
+    file the diff added or changed (helpers too) laid over it, at the
+    run's version — the base's code, the run's tests, nothing else. A
+    bare checkout of the base runs the base's *old* copy of a changed file
+    and finds none of an added one, so no run-written case could ever read
+    `fails` there; and a checkout with no install fails to load every file.
+    The commit is measured like any base: B\*'s side A (§9 *Which failures
+    are new*), in a kept base tree (`cases-base`, the kept-tree mechanism
+    of §9 *The base confirm worktree is kept across the run's confirms*),
+    installed from the run's stores, through the repository's own scoped
+    test command — no new runner, so any language whose runner leerie
+    reads a report from. Side B is the tree's own run of the same files,
+    which the question does not need rerun: it asks only how the base
+    reads each case. Every base rerun of it is real: neither a settled
+    base verdict (§9 *A settled base verdict is reused, never
+    recomputed*) nor the kept rerun history (§9 *A base rerun's outcome
+    is kept, and a history that agrees is reused*) stands in for one,
+    and none is added to either. A kept verdict or rerun carries a
+    pass/fail per candidate and nothing else, while each status here
+    reads the rerun's own report — which cases ran, and which file
+    failed to load.
+  - **Four statuses, from every base rerun's report.** `fails`: it ran and
+    failed in every rerun. `passes`: it ran and passed in every rerun.
+    `not_run`: in no rerun did it run — its file failed to load or the
+    runner never collected it; a load error is never `fails`. `flaky`: the
+    reruns disagree. Of a case the run wrote or changed, only `fails` is
+    evidence — and the one case below.
+  - **A file the base cannot load: the head decides, in the same
+    measurement.** A subtask that adds a module and its own tests cannot
+    have a case that fails on the base: there is no module there, so the
+    file fails to load and every case reads `not_run`. Counting none of
+    them would leave the module uncovered however well it is tested, and
+    the coverage re-drive would spend its rounds asking for a test that
+    cannot exist. So a case whose file **failed to load on the base in
+    every base rerun** is evidence exactly when, in the same B\*
+    measurement — base and head reruns interleaved, the head's really
+    rerun — its file **loaded on the head and the case ran and passed in
+    every head rerun**. Its base status stays `not_run` (a load error is
+    still never `fails`); what is evidence is read from both sides at once.
+    Never evidence: a case whose file failed to load on the base and on
+    the head (a missing dependency); a case the base did not collect while
+    its file loaded there; a case that failed or was flaky on the head; a
+    file a case of which ran on the base in any rerun, or one a base rerun
+    of the paired pass reported no load error for. A load error counts for a
+    file only when the runner's report names that file: a report's load
+    error that names none (a run-wide error — the server not starting, a
+    runner that reports a spec file's load error without its path) is tied
+    to no file, and admits nothing — reading it as one file's would let a
+    base broken for every file admit every case that passes on the head.
+    Mechanical, per file and case, from the runner's report: no runner
+    table, no prose. Only the files the base could not load are rerun this
+    way, so it costs nothing where there are none.
+  - **A case the run left as it was counts as an existing test does.**
+    The rule is about the cases the run wrote, not the files it touched.
+    A test-case file the run added a case to still holds the cases it had
+    on the base, and those are the repository's own tests: on a change
+    that keeps a line's behaviour — a re-indent into a new block, a
+    rename — only a case that passes on the base can execute that line,
+    so reading every case of a touched file by the fail-on-base rule made
+    such a line uncoverable, and the coverage re-drive spent its rounds
+    asking for a test that cannot exist (measured: a subtask that only
+    re-indented lines its file's sixteen existing cases executed spent
+    both rounds, committed a test that also passes on the base, and its
+    PR listed the executed lines as untested). So a case of a run-written
+    file is **pre-existing and unchanged** — evidence exactly as an
+    existing test is, whatever its base status — when the file exists on
+    the base, its declaration is located on exactly one line of the
+    base's file and exactly one of the head's by the same trailing part
+    of its name (the location the citation check uses, below), and its
+    block reads the same in both: the declaration line, the lines after
+    it that are blank or indented deeper, the first line back at its
+    indentation when that line holds no letter or digit (a closer), and
+    the unbroken lines just above it at its indentation, down to a blank
+    line or a closer (a decorator, an attribute, a parameter list). A declaration with nothing deeper after
+    it whose next line sits at its indentation and is no closer continues
+    a statement begun above (a title on its own line, a parameter table
+    before it): its block is that of the nearest line above at a smaller
+    indentation — else a body or table edit there would read as nothing
+    changed. Not "up to the next declaration": a case the run appends
+    after the last old one, or a new case whose short name is found
+    inside an old case's body, would read the old case as changed. Text only — no
+    parse, no runner table, no extra run. Every other case — new,
+    edited, or not located once on each side — is one the run wrote or
+    changed, and the rules above and below decide it; uncertainty reads
+    as changed. A change outside every case's block (a shared helper, a
+    fixture) leaves the case counted, as it counts with no rule at all.
+    A file that does not load on the head is still evidence of nothing.
+  - **A file that loads nowhere is evidence of nothing.** A run-written
+    file whose own run on the tree is a load error has no case that ran:
+    it covers nothing and a citation into it verifies nothing, rather than
+    counting as an unmeasured file would.
+  - **The base is the change's.** For the coverage detector, the run
+    branch the subtask was cut from (its diff's base); for the delivery
+    judge's citations, the run's base (`base_sha`).
+  - **Coverage.** An own test file all of whose cases are evidence
+    (failing on the base, admitted by the head, or pre-existing and
+    unchanged) runs as before; one with some runs only those, selected by name; one with
+    none counts for nothing — its lines stay unexecuted, and the
+    re-drive note names it and asks for a test that fails without the
+    change (§9 *Changed lines no test executes are re-driven*).
+  - **Citations.** A judge's citation into a run-written test file keeps
+    `ok` / `drift` only when the case the quote lies in is evidence (it
+    fails on the base, its file the base cannot load passes on the
+    head, or it is pre-existing and unchanged, above).
+    The case a line lies in is the nearest line at or above it that
+    declares a case — the line holding the longest trailing part of the
+    case's runner name found in the file, a mechanical match of leerie's
+    own case ID against the file; several cases declared on one line count
+    only if every one is evidence. A line in no case (an import, a helper above
+    the first case) is no case's evidence. Any other citation is one of
+    `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`,
+    `test_outside_case`: it verifies nothing, so a met part resting only on
+    it is unverified — and it is never a refutation either (the test is
+    real; only a fabricated quote refutes), and it stays a lead. The status
+    is of the file's blob measured: a file changed since is measured again
+    at the next judge, and until then is as before.
+    The rule is about a citation offered as **evidence that a requirement
+    is delivered**. A citation that only **locates code** — a decision's
+    own lines, the code it says rules its case out, the text it says asks
+    for it (*A decision the fix adds is decided by code from typed
+    facts*) — is checked for its file, its lines and its content only: a
+    decision in a test file the run wrote is still that file's code, and
+    the case it sits in passing on the base says nothing about where it
+    is. Gating such a citation on the base would leave a hunk of a
+    run-written test file whose decision lies outside a base-failing case
+    unanswerable — asked again every round, never settled — and drop a
+    break whose ruling-out code lies in such a file outside such a case.
+  - **Unmeasured is no verdict.** No scoped test command, no report from
+    the tree's own run, no base checkout or install, or fewer base reruns
+    than B\* requires: nothing is excluded, exactly as before the rule — a
+    measurement that did not happen says nothing about the test (§9 *A
+    failed install is no measurement*). A case whose report names no file
+    is tied to no file, so neither consumer reads it.
+  - **Once per test content.** The measurement is memoised per commit,
+    command and file set: the same test files on the same base are not
+    measured again, at any judge.
+
+  Nothing is gated and no test is deleted: a case that passes on the base
+  may be a deliberate preservation case and keeps running in every suite;
+  it is only not counted as evidence that the change did something. That
+  is the difference from the refused gate, which required new tests to fail
+  on the base before a run could ship and was worthless because a test of
+  code that does not exist yet trivially fails: this rule blocks nothing.
+  Nor does the new-module case reopen that hole: a case admitted for a
+  file the base cannot load counts only for the lines it really executes
+  on the head, measured, never for having failed on the base.
 - **Self-reported risk is routed, not read.** The evidence contract above
   makes a worker *record* "I could not make this fire here" — but a recorded
   caveat that nothing consumes is still silence one hop downstream. Measured
@@ -22359,7 +22517,10 @@ Two further disciplines sit at the §12 axis:
   test files — the test-shaped files its diff changed — with line coverage
   restricted to its changed production files, and reads which changed
   executable lines ran. Coverage counts only from a test file that passed
-  (one that fails is re-run once; failing twice, it contributes nothing).
+  (one that fails is re-run once; failing twice, it contributes nothing),
+  and only from its cases that fail on the base (§8 *A run-written case
+  counts as evidence only if it fails on the base*): a file none of whose
+  cases fails there counts for nothing, and the note names it.
   For a file with lines still unexecuted, every other test file that
   imports it (at most 30 per file, a module it mocks does not count) runs
   the same way, and the lines it executes are settled. A test-path helper

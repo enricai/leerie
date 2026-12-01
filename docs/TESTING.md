@@ -9668,3 +9668,73 @@ within one file); a line blamed to a pre-run or conformer commit is shown to
 no group; and a note routed only by a probe's owners carries no location,
 the case the 2026-11-29 measurement of #480 found handed to a subtask that
 never wrote it.
+
+## A run-written case counts as evidence only if it fails on the base
+
+`tests/test_run_written_case_base_status.py` drives the real
+`_run_written_case_base_status` over a real git repository and a real pytest,
+confined as a measurement is: the run's own test files laid over the base's
+code in a commit of the run's repository, rerun under B* in the kept
+`cases-base` tree, give `fails` / `passes` / `not_run` per case (a file that
+fails to load there is `not_run`, and does not silence the other files), with
+every base rerun read and the same test content memoised. It pins that the
+delivery check's `_verify_delivery_cite` verifies a run-written test citation
+only through a case that fails on the base (`test_passes_on_base`,
+`test_not_run_on_base`, `test_outside_case` otherwise), that such a citation
+leaves a met unverified but is no mechanical unmet, and — on the coverage
+detector's stand-in vitest, given per-case results — that only a base-failing
+case's lines count as covered and a file with none is named in the note.
+Where a real vitest is installed (`LEERIE_TEST_VITEST_DIR`) it also pins, on
+two case names one ending the other, that the base status tells them apart
+and `_vitest_case_pattern` selects the base-failing one alone (the same
+pattern unanchored selects both).
+
+Pre-registration amendment 1 (a file the base cannot load) is pinned there too,
+on the same real git and pytest: a run-added module's test whose file fails to
+load on the base gets one more B* pass with its head really rerun, interleaved
+with the base's (`t-unloaded-base1`, `-final2`, …), and counts (`new_on_head`,
+a citation `ok`, and on the stand-in vitest it covers the new module: share
+0.0, nothing uncounted) only when the head passed it in every rerun; the same
+file whose case fails on the head reads `test_not_run_on_base`. A run-written
+file importing a dependency neither side has (`head_load_error`) verifies
+nothing and covers nothing: before the amendment it carried no case at all, so
+a quote into it verified `ok` and coverage ran it whole. A load error naming no
+file admits nothing (`_load_error_files`, `_case_evidence_view`).
+
+A case the run left as it was counts as an existing test does (DESIGN §8 *A
+case the run left as it was counts as an existing test does*), pinned there on
+the real path: on the stand-in vitest, a subtask that only re-indents a line
+its test file's pre-existing, base-passing case executes, and adds a
+base-passing case to that file, goes through the real
+`_redrive_uncovered_subtasks` with no round (`rounds == []`, `final ==
+"covered"`, share 0.0, no untested line) — before the rule its file's every
+case had to fail on the base and both rounds were spent, which the test shows
+(two re-drive notes). The same subtask with the old case rewritten leaves the
+line uncovered; a citation of an edited pre-existing case reads
+`test_passes_on_base`, of an untouched one `ok`. `_unchanged_case_ids` is
+pinned on its layout rule: an edited body, a case appended after the last
+one (not "up to the next declaration"), a new case whose short name lies in an
+old body, a name found twice, a language with no closer line, a file absent
+at the base, a declaration that continues a statement begun above (a title on
+its own line under a parameter table: a body or table edit reads changed), and
+the lines just above a declaration (a decorator's parameter list). Undoing the
+rule (`_unchanged_case_ids` returning nothing) fails 11 of the 14 tests it
+touches (the 12 added with it and the 2 it changed); the 3 that pass assert
+that a case reads changed. Against the code before it, all 14 fail.
+`test_no_kept_base_rerun_stands_in_for_a_measured_one` pins that the
+measurement's base reruns are all real: B\*'s kept rerun history
+(`_base_rerun_served`, `_record_base_rerun`) is neither read nor written under
+`memoize=False`, since a kept rerun has no report to read a case's status or a
+load error from; with that gate dropped the test fails.
+`test_a_decision_in_a_run_written_test_file_is_located_not_gated` pins that
+the rule governs a citation as evidence only (#561's decisions over the run's
+hunks met it on rebase): over the same real measurement, a decision whose `at`
+is an import in no case and whose `excluded_by` is a base-passing case's line
+gives `_delivery_breaks` the `defensive` break on those lines, and
+`_delivery_decide_hunk` reads `unmet` / `met` by its check, while
+`_verify_delivery_cite` still reads the two cites `test_outside_case` /
+`test_passes_on_base`. With `_delivery_breaks` reading `_verify_delivery_cite`
+instead of `_delivery_cite_located` it fails (`None` for the breaks).
+`test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
+normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
+on the lines it returns the window's start (0) instead of line 4.

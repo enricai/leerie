@@ -33,8 +33,8 @@ DELIBERATE = {
     "_node_lockfile_paths": "explicit `:(glob)` magic",
     "_prisma_project": "explicit `:(glob)` magic",
     "_d1_untouched_verdict": "chooses `:(glob)` per path itself",
-    "_verify_delivery_cite": "`ABSENT:<pathspec>` is a git pathspec by "
-                             "contract (prompts/delivery_judge.md)",
+    "_delivery_cite_located": "`ABSENT:<pathspec>` is a git pathspec by "
+                              "contract (prompts/delivery_judge.md)",
     "_conflicted_area_tests": "`git grep -- *.py` globs on purpose",
     "_delivery_enumeration": "a search's `pathspec` is a git pathspec by "
                              "contract (prompts/delivery_enumerator.md)",
