@@ -13384,7 +13384,7 @@ async def _run_script(name: str, *args: str,
     absolute, since a relative `.leerie` would resolve inside that
     repository."""
     env = {**os.environ,
-           "LEERIE_STATE_DIR": str(Path(st.run_dir).resolve().parent.parent),
+           "LEERIE_STATE_DIR": str(_checked_state_root(st)),
            # Named, never discovered (safe.bareRepository=explicit): the
            # scripts' repository-level git goes through `leerie_repo_git`.
            "LEERIE_GIT_DIR": str(_run_repo(st)),
@@ -28203,6 +28203,15 @@ def _tree_git_dirs(tree: Path, run_dir: Path) -> tuple[list[str], list[str]]:
     return [], []
 
 
+def _checked_state_root(st: "State") -> Path:
+    """The run's state root, read from `State.state_root` and asserted to
+    hold the run directory (never derived from its depth)."""
+    root = Path(st.state_root).resolve()
+    assert Path(st.run_dir).resolve().is_relative_to(root), (
+        f"run directory {st.run_dir} is outside the state root {root}")
+    return root
+
+
 def _bash_unrestricted(allowed_tools: str) -> bool:
     """True when the tool list grants bare `Bash` (an acting worker), not
     only `Bash(<verb>:*)` patterns."""
@@ -28212,7 +28221,8 @@ def _bash_unrestricted(allowed_tools: str) -> bool:
 def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                    cwd: str | Path, allowed_tools: str,
                    env: Mapping[str, str], notes_id: str | None = None,
-                   selfcheck_dir: str | Path | None = None) -> WorkerGrants:
+                   selfcheck_dir: str | Path | None = None,
+                   state_root: str | Path | None = None) -> WorkerGrants:
     """THE grant list (DESIGN §6 *A worker writes only where it is granted
     (I5)*), derived from the worker's kind. Every worker: the device nodes,
     its own directories (`_worker_own_dirs`), reads of everything outside
@@ -28227,7 +28237,9 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     self-check directory (`selfcheck_dir`) is read, its `run/` written, and
     its copies (`_selfcheck_copies`) written."""
     run_dir = Path(run_dir).resolve()
-    state_root = run_dir.parent.parent
+    # The caller's explicit state root; the smoke test (no State) has none.
+    state_root = (Path(state_root).resolve() if state_root is not None
+                  else run_dir.parents[1])
     cwd_r = Path(cwd).resolve()
     # Its side's cache set, and only that one (`_worker_cache_dir`).
     cache = _worker_cache_dir(run_dir, schema_key)
@@ -29346,7 +29358,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     if kind not in MEASUREMENT_KINDS:
         raise ValueError(f"no measurement kind {kind!r}")
     run_dir = _run_dir_of(st)
-    state_root = run_dir.parent.parent
+    state_root = _checked_state_root(st)
     t = Path(tree).resolve()
     dirs = _git_dirs_of(t)
     root = _measured_tree_root(t, run_dir, dirs)
@@ -34821,7 +34833,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
         run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
         allowed_tools=allowed_tools, env=_genv,
-        notes_id=notes_id, selfcheck_dir=selfcheck_dir)
+        notes_id=notes_id, selfcheck_dir=selfcheck_dir,
+        state_root=_checked_state_root(st))
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -51366,7 +51379,7 @@ def _host_shared_dir(st: "State") -> Path:
     host = os.environ.get(_HOST_DIR_ENV, "").strip()
     if host and os.path.isdir(host) and os.access(host, os.W_OK | os.X_OK):
         return Path(host)
-    return Path(st.run_dir).parent.parent / ".host"
+    return _checked_state_root(st) / ".host"
 
 
 def _build_sem_dir(st: "State") -> Path:
