@@ -7376,6 +7376,18 @@ sample's probe never counts for the next.
   named (two runs: the older one, which it ran, is finalized), and its own
   traps bring the branch back under SIGINT (round 17 M2). Real git, real
   bash, `jq`.
+- `tests/test_bring_back_after_rewind.py` (3 tests, `HAS_JQ`, #574): a
+  rewind leerie makes after a mid-run bring-back never strands the run's
+  result. The real `_run_phases` delivery stage (real `_run_delivery_redrive`,
+  `_resolve_in_flight_redrive`, `host_bring_back_run_branch`) is killed at a
+  save picked by what it recorded, not by its index: with a re-drive round in
+  flight (the resume rolls it back, so the branch is rewritten below the tip
+  the container left), and after the rollback with the delivery stage still
+  open. Brought back, resumed to its end and brought back again, the final
+  bring-back delivers the final tip (rc 0, `brought_back_sha`, no "does not
+  descend"), because the mid-run one published the round's start; plus an
+  uninterrupted control. With `_host_settled_tip` returning the raw tip (the
+  bring-back before #542) the in-flight case fails with the issue's refusal.
 - `tests/test_run_repo_missing_dies.py` (4 tests, review round 17 H1/L4): a
   helper worktree added with no run repository dies naming it — the add
   itself, CI parity's `_ci_worktree` and `_evaluate_acceptance_sets`, which
