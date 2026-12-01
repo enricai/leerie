@@ -10788,6 +10788,15 @@ def _cpu_worker_live(delta: int) -> None:
     _CPU_LIVE_WORKERS = max(0, _CPU_LIVE_WORKERS + int(delta))
 
 
+def _cpu_run_share(budget: int, runs: int, rank: int) -> int:
+    """The CPUs the run at `rank` (oldest first) of `runs` is entitled to
+    now: `⌊budget / runs⌋`, the oldest runs taking the remainder, with no
+    floor, so the shares of the runs sum to the budget (the newest runs'
+    share is zero when there are more runs than CPUs)."""
+    n = max(1, int(runs))
+    return int(budget) // n + (1 if int(rank) < int(budget) % n else 0)
+
+
 def _cpu_entitlement(budget: int, runs: int, rank: int | None,
                      want: int | None, demand: int) -> int:
     """The CPUs a claim is admitted with, fixed for its life (DESIGN §6 *CPU
@@ -10804,7 +10813,7 @@ def _cpu_entitlement(budget: int, runs: int, rank: int | None,
         n, rank = int(runs) + 1, int(runs)
     else:
         n = max(1, int(runs))
-    share = max(1, int(budget) // n + (1 if rank < int(budget) % n else 0))
+    share = max(1, _cpu_run_share(budget, n, rank))
     u = max(1, share // max(1, int(demand)))
     if want is not None:
         return max(1, min(int(want), u))
@@ -10955,17 +10964,18 @@ def _cpu_record_seq(name: str, prefix: str) -> int | None:
 def _cpu_records(d: Path, mine: dict[str, CpuClaim]
                  ) -> tuple[list[tuple[int, str, dict]], list[tuple[int, str]]]:
     """The live claims and runs, each oldest first, under the ledger lock:
-    `([(seq, name, {want, cpus})], [(seq, name)])`. A record whose lock this
-    process can take has no holder (the kernel dropped a dead one's): it is
-    removed, so a dead claim's CPUs are free and a dead run no longer
-    divides the budget, and so is a temp nobody holds."""
+    `([(seq, name, {want, run, cpus})], [(seq, name)])`. A record whose
+    lock this process can take has no holder (the kernel dropped a dead
+    one's): it is removed, so a dead claim's CPUs are free and a dead run
+    no longer divides the budget, and so is a temp nobody holds."""
     claims: list[tuple[int, str, dict]] = []
     runs: list[tuple[int, str]] = []
     for name in os.listdir(str(d)):
         if name in mine:
             c = mine[name]
             claims.append((int(name[1:13]), name,
-                           {"want": c.want, "cpus": list(c.cpus)}))
+                           {"want": c.want, "run": c.run,
+                            "cpus": list(c.cpus)}))
             continue
         tmp = name.startswith(".t-")
         cseq = _cpu_record_seq(name, "c")
@@ -10992,8 +11002,10 @@ def _cpu_records(d: Path, mine: dict[str, CpuClaim]
                     rec = {}
                 cpus = rec.get("cpus") if isinstance(rec, dict) else None
                 want = rec.get("want") if isinstance(rec, dict) else None
+                run = rec.get("run") if isinstance(rec, dict) else None
                 claims.append((int(cseq or 0), name, {
                     "want": want if isinstance(want, int) else None,
+                    "run": run if isinstance(run, str) else None,
                     "cpus": [int(c) for c in cpus or []
                              if isinstance(c, int)]}))
                 continue
@@ -11207,39 +11219,76 @@ class _CpuAgent:
                         continue
                     self.mine[name] = c
                 mine[name] = c
-                claims.append((seq - 1, name, {"want": c.want, "cpus": []}))
+                claims.append((seq - 1, name, {"want": c.want, "run": c.run,
+                                               "cpus": []}))
             fig = _cpu_budget_figure(self.d, quota)
             budget = fig.get("budget")
             if not isinstance(budget, int) or budget < 1:
                 return
             own = set(_host_cpu_list())
             ids = [int(x) for x in fig.get("cpus") or [] if int(x) in own]
-            taken = {x for r in claims for x in r[2]["cpus"]}
-            free_n = max(0, budget - sum(len(r[2]["cpus"]) for r in claims))
-            free = [x for x in ids if x not in taken][:free_n]
             run = _CPU_RUN_RECORD
             names = [n for _s, n in runs]
             rank = (names.index(run[1])
                     if run is not None and run[0] == self.d
                     and run[1] in names else None)
+            me = names[rank] if rank is not None else None
+            # Every run's share now, and what it holds: a run holding past
+            # its share (admitted while fewer runs shared the host, or its
+            # claims' unit floored at one) keeps those CPUs, never resized,
+            # but they are not its to keep from a run within its share.
+            share = {n: _cpu_run_share(budget, len(names), i)
+                     for i, n in enumerate(names)}
+            held = dict.fromkeys(names, 0)
+            holders: dict[int, list[str | None]] = {}
+            for r in claims:
+                if r[2]["run"] in held:
+                    held[r[2]["run"]] += len(r[2]["cpus"])
+                for x in r[2]["cpus"]:
+                    holders.setdefault(x, []).append(r[2]["run"])
+            used = sum(len(r[2]["cpus"]) for r in claims)
             demand = _cpu_run_demand(mine)
+            passed: set[str] = set()
             # FIFO: the oldest waiter first, admitted only with its whole
             # entitlement, and none past one that cannot be yet, whosever
-            # it is.
+            # it is — but a waiter whose run holds at least its share holds
+            # back none of another run's claims (its own run's later ones
+            # stay behind it).
             for _s, name, r in claims:
                 if r["cpus"]:
                     continue
-                c = mine.get(name)
-                if c is None:
-                    break
-                if c.done:
+                rr = r["run"] if r["run"] in share else None
+                if rr is not None and rr in passed:
                     continue
-                n = _cpu_entitlement(budget, len(names), rank, c.want,
-                                     demand)
-                if len(free) < n:
+                c = mine.get(name)
+                if c is not None and c.done:
+                    continue
+                n = (_cpu_entitlement(budget, len(names), rank, c.want,
+                                      demand) if c is not None else 0)
+                free = [x for x in ids if x not in holders][
+                    :max(0, budget - used)]
+                if c is not None and rr is not None and rr == me \
+                        and held[me] + n <= share[me]:
+                    over = {k for k in names if held[k] > share[k]}
+                    lent = sorted(
+                        (x for x in ids if x in holders
+                         and all(h in over for h in holders[x])),
+                        key=lambda x: (len(holders[x]), x))
+                    offer = free + lent
+                else:
+                    offer = free
+                if c is None or len(offer) < n:
+                    if rr is not None and held[rr] >= share[rr]:
+                        passed.add(rr)
+                        continue
                     break
-                c.cpus, free = free[:n], free[n:]
+                c.cpus = offer[:n]
                 r["cpus"] = list(c.cpus)
+                used += n
+                if rr is not None:
+                    held[rr] += n
+                for x in c.cpus:
+                    holders.setdefault(x, []).append(rr)
                 _cpu_write_record(c)
                 grants.append(c)
             self._log_budget(fig)

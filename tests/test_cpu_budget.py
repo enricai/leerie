@@ -73,24 +73,30 @@ def _runs(d: Path) -> list[str]:
                   if n.startswith("r") and n[1:13].isdigit())
 
 
-def _records(d: Path) -> list[tuple[int, str, dict]]:
-    """The ledger's records as a reader under its lock sees them (shared:
-    no writer is mid-write), without reaping: `(seq, name, record)`."""
+def _ledger_view(d: Path) -> tuple[list[str], list[tuple[int, str, dict]]]:
+    """The runs and the claim records in one view under the ledger lock."""
     import fcntl
-    out = []
     lk = os.open(str(d / "ledger.lock"), os.O_RDONLY | os.O_CREAT, 0o644)
     try:
         fcntl.flock(lk, fcntl.LOCK_SH)
+        runs = _runs(d)
+        recs = []
         for n in sorted(os.listdir(d)):
             if n.startswith("c") and n[1:13].isdigit():
                 try:
-                    out.append((int(n[1:13]), n,
-                                json.loads((d / n).read_text() or "{}")))
+                    recs.append((int(n[1:13]), n,
+                                 json.loads((d / n).read_text() or "{}")))
                 except (OSError, ValueError):
                     continue
     finally:
         os.close(lk)
-    return out
+    return runs, recs
+
+
+def _records(d: Path) -> list[tuple[int, str, dict]]:
+    """The ledger's records as a reader under its lock sees them (shared:
+    no writer is mid-write), without reaping: `(seq, name, record)`."""
+    return _ledger_view(d)[1]
 
 
 # --- the figure ------------------------------------------------------------
@@ -127,6 +133,22 @@ def test_an_entitlement_is_the_runs_share_divided_by_its_live_demand(leerie):
             assert all(x >= 1 for x in shares)
     # Live demand is never below one.
     assert e(32, 1, 0, None, 0) == 32
+
+
+def test_a_runs_share_now_has_no_floor_and_the_shares_sum_to_the_budget(
+        leerie):
+    """The share a run holds against the others right now (#578): the
+    budget divided by the runs, the oldest taking the remainder, and zero
+    for the newest when there are more runs than CPUs, so the shares always
+    sum to the budget. A claim's own size still never drops below one."""
+    s = leerie._cpu_run_share
+    assert [s(32, 1, 0)] == [32]
+    assert [s(32, 5, r) for r in range(5)] == [7, 7, 6, 6, 6]
+    assert [s(2, 3, r) for r in range(3)] == [1, 1, 0]
+    for budget in (1, 2, 5, 17, 32):
+        for runs in (1, 2, 3, 7, 40):
+            assert sum(s(budget, runs, r) for r in range(runs)) == budget
+    assert leerie._cpu_entitlement(2, 3, 2, None, 1) == 1
 
 
 def test_usable_cpus_are_the_cpus_within_the_quota(leerie):
@@ -228,12 +250,16 @@ asyncio.run(main())
 def test_concurrent_runs_never_hold_more_than_the_budget(leerie, tmp_path):
     """Four orchestrator processes, each a registered run running three
     commands at once that would each take every CPU. Sampled throughout:
-    the CPUs held never sum past the budget, no CPU is held twice, a claim
-    is admitted only once every older claim is (FIFO), and a claim's CPUs
-    never change while it is held. Every command saw exactly what it was
-    granted — its affinity, `nproc`, `os.cpu_count()` and Node's
-    `availableParallelism()` — at every sample of its life, never more than
-    its run's quarter of the budget, which its run's live claims divide."""
+    the CPUs each run holds, counted up to its share now, never sum past
+    the budget (#578: what a run holds past its share — here its claims'
+    unit floors at one CPU — is not its to keep from a run within its
+    share, so a CPU may be time-shared between two runs, never between two
+    claims of one run); within a run a claim is admitted only once every
+    older claim of that run is (FIFO); and a claim's CPUs never change while
+    it is held. Every command saw exactly what it was granted — its
+    affinity, `nproc`, `os.cpu_count()` and Node's `availableParallelism()`
+    — at every sample of its life, never more than its run's quarter of the
+    budget, which its run's live claims divide."""
     d = tmp_path / "host" / "cpu-ledger"
     budget = min(8, len(CPUS))
     _fix_budget(d, budget)
@@ -242,16 +268,30 @@ def test_concurrent_runs_never_hold_more_than_the_budget(leerie, tmp_path):
     over, twice, unfair, moved, samples = [], [], [], [], 0
     first: dict[str, list[int]] = {}
     while any(p.poll() is None for p in procs):
-        recs = _records(d)
-        held = [x for r in recs for x in r[2].get("cpus") or []]
+        runs, recs = _ledger_view(d)
         samples += 1
-        if len(held) > budget:
-            over.append(len(held))
-        if len(held) != len(set(held)):
-            twice.append(held)
-        granted = [bool(r[2].get("cpus")) for r in recs]
-        if any(g and not all(granted[:i]) for i, g in enumerate(granted)):
-            unfair.append([(r[0], r[2].get("cpus")) for r in recs])
+        share = {n: leerie._cpu_run_share(budget, len(runs), i)
+                 for i, n in enumerate(runs)}
+        held = {n: 0 for n in runs}
+        for r in recs:
+            if r[2].get("run") in held:
+                held[r[2]["run"]] += len(r[2].get("cpus") or [])
+        if sum(min(held[n], share[n]) for n in runs) > budget:
+            over.append((held, share))
+        per_run: dict[str, list[int]] = {}
+        for r in recs:
+            per_run.setdefault(r[2].get("run"), []).extend(
+                r[2].get("cpus") or [])
+        for run, xs in per_run.items():
+            if len(xs) != len(set(xs)):
+                twice.append((run, xs))
+        for run in per_run:
+            granted = [bool(r[2].get("cpus")) for r in recs
+                       if r[2].get("run") == run]
+            if any(g and not all(granted[:i])
+                   for i, g in enumerate(granted)):
+                unfair.append([(r[0], r[2].get("run"), r[2].get("cpus"))
+                               for r in recs])
         for _s, name, r in recs:
             if r.get("cpus"):
                 if first.setdefault(name, r["cpus"]) != r["cpus"]:
@@ -371,13 +411,16 @@ def _wait_for(pred, timeout: float = 20.0):
 
 
 @needs_cpus
-def test_a_held_claim_never_changes_and_a_waiter_gets_its_whole_share(
+def test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share(
         leerie, ledger, tmp_path):
-    """Another run holds 3 of a budget of 4 with a running process tree.
-    This run registers, so its measurement is entitled to half the budget,
-    2: with 1 free it waits rather than start on 1, and the holder's tree
-    keeps its 3 CPUs the whole time (the superseded rule shrank it to make
-    room). Once the holder releases, the waiter gets exactly 2."""
+    """Another run, alone when it claimed, holds 3 of a budget of 4 with a
+    running process tree. This run registers, so each run's share is now 2
+    and the holder is one past its own: this run's measurement is admitted
+    at once with its whole 2 — the one CPU no claim holds and one of the
+    holder's — never with 1, and never waiting for the holder to end
+    (#578; the superseded rule kept it waiting the holder's whole life).
+    The holder's tree keeps its 3 CPUs the whole time: nothing resizes a
+    held claim, the kernel time-shares the CPU the two now both hold."""
     _fix_budget(ledger, 4)
     out = tmp_path / "holder.json"
     holder = _child(_HOLD, str(ledger), "holder", str(out))
@@ -390,22 +433,75 @@ def test_a_held_claim_never_changes_and_a_waiter_gets_its_whole_share(
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         c = leerie._cpu_claim_start("measurement", None)
-        for _ in range(30):
+        assert c.granted.wait(5.0)
+        assert len(c.cpus) == 2
+        assert len(set(c.cpus) & set(info["cpus"])) == 1
+        for _ in range(10):
             time.sleep(0.05)
-            assert not c.granted.is_set()
             for pid in tree:
                 assert sorted(os.sched_getaffinity(pid)) == info["cpus"]
-        Path(str(out) + ".release").write_text("1")
-        assert c.granted.wait(10.0)
-        assert len(c.cpus) == 2
-        assert (Path(str(out) + ".released")).exists()
+        recs = {r[1]: r[2] for r in _records(ledger)}
+        assert sorted(recs[c.record]["cpus"]) == sorted(c.cpus)
+        assert sorted(x for n, r in recs.items() if n != c.record
+                      for x in r["cpus"]) == info["cpus"]
         leerie._cpu_release(c)
+        Path(str(out) + ".release").write_text("1")
+        assert _wait_for(lambda: (Path(str(out) + ".released")).exists())
     finally:
         holder.kill()
         holder.wait()
         for pid in tree:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
+
+
+_HOLD_ALL_AND_QUEUE = """
+L._cpu_register_run()
+c = L._cpu_claim(mode, None)
+q = L._cpu_claim_start(mode + "-next", None)
+while q.record is None:
+    time.sleep(0.01)
+Path(out).write_text(json.dumps({"cpus": c.cpus, "next": q.record}))
+time.sleep(120)
+"""
+
+
+@needs_cpus
+def test_a_run_arriving_while_another_holds_the_whole_budget_starts_at_once(
+        leerie, ledger, tmp_path):
+    """#578: a run alone on the host had its want-less measurement admitted
+    with the whole budget, then queued its next want-less claim; runs that
+    arrived afterwards waited behind both for the holder's whole life — the
+    first claim of each, a 1-CPU held-out sandbox probe, never granted. Now
+    the second run's probe is admitted at once with 1 CPU, and its
+    measurement after it with its whole share, 2 of the budget of 4, both
+    on CPUs the over-share holder holds (none is free). The holder's CPUs
+    never change, and its own queued claim still waits: its run is over its
+    share, and no CPU is free."""
+    _fix_budget(ledger, 4)
+    out = tmp_path / "holder.json"
+    holder = _child(_HOLD_ALL_AND_QUEUE, str(ledger), "holder", str(out))
+    try:
+        info = _wait_for(lambda: out.exists() and json.loads(out.read_text()))
+        assert len(info["cpus"]) == 4
+        leerie._cpu_register_run()
+        assert len(_runs(ledger)) == 2
+        probe = leerie._cpu_claim_start("held-out sandbox probe", 1)
+        assert probe.granted.wait(5.0)
+        assert len(probe.cpus) == 1 and set(probe.cpus) <= set(info["cpus"])
+        leerie._cpu_release(probe)
+        m = leerie._cpu_claim_start("measurement", None)
+        assert m.granted.wait(5.0)
+        assert len(m.cpus) == 2 and set(m.cpus) <= set(info["cpus"])
+        recs = {r[1]: r[2] for r in _records(ledger)}
+        assert recs[info["next"]]["cpus"] == []
+        assert sorted(x for n, r in recs.items()
+                      if n not in (m.record, info["next"])
+                      for x in r["cpus"]) == info["cpus"]
+        leerie._cpu_release(m)
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 _RUN_ONLY = """

@@ -9488,37 +9488,45 @@ demand (eight runs' capped commands on 32 CPUs get 4 each, where a reserve
 for `max_parallel` absent workers left 1), caps it by a command's ceiling,
 and counts a process with no run record as one run more; `_usable_cpus` is the CPUs within
 the quota; `_cpu_budget_figure` keeps a fresh figure and re-reads a stale one
-under a quota, with no steal term.
+under a quota, with no steal term; `_cpu_run_share` is a run's share now,
+with no floor, so the shares always sum to the budget (zero for the newest
+runs when there are more runs than CPUs).
 Across processes: four registered runs running three commands each through
 `_run_streaming`, sampled under the ledger lock, never hold more than the
-budget or a CPU twice, never admit a claim before an older one, never change
-a held claim's CPUs, and every command's affinity, `nproc`, `os.cpu_count()`
-and Node's `availableParallelism()` equal its grant at every sample of its
-life; two runs' simultaneous uncapped measurements (real `_run_contained`)
-hold disjoint halves of the CPUs, where before the budget each saw every CPU
-(this one fails on the code before the budget); another run's holder of 3 of
-4 CPUs keeps its tree's 3 while a measurement here entitled to 2 waits with 1
-free, and gets exactly 2 once the holder releases; three other runs and this
-one divide 9 CPUs (2 here), and a SIGKILLed run's record is reaped (3 here); a
-measurement beside three live workers keeps one unit each for their
-commands, which are their sessions' and not counted again; a run with no
-worker live gives its capped command its whole share, half once one worker is
-live, and that worker's next command the whole share once it is alone; a SIGKILLed holder's
-waiter is admitted; three processes churning 60 claims each never lose a live
-record to a reader's reap; a record appears only under the ledger lock, and
-locked. The shim pins `--cpus` and sets `PYTHON_CPU_COUNT`; a pin it is
-refused is logged and the command runs on every CPU; a streamed command with
-no cgroup is still held and pinned before it runs. A worker's command claims
-through `worker-shell.py` on the orchestrator's socket, capped at the width,
-and holds the claim while a background child lives; one whose turn comes
-after the claim's send deadline still runs; one that cannot claim exits 126;
-one gone while waiting leaves the queue; `_invoke` claims nothing for the
-session and hands the CLI `--cpu-socket`. Every `_confined_argv` call names
-`cpus` (None only for the CLI and `_run_streaming`'s, pinned at its gate); an
-entry names the ledger in `_host_shared_dir` before `_require_confinement`;
-with no host directory a claim is logged as not budgeted. The broker's `cpu`
-verb reads the tightest `cpu.max` from `leerie.slice` up, and the orchestrator
-caps the budget by it, logging once when none is readable.
+budget counting each run up to its share now, never hold a CPU twice within
+one run, never admit a claim before an older claim of its own run, never
+change a held claim's CPUs, and every command's affinity, `nproc`,
+`os.cpu_count()` and Node's `availableParallelism()` equal its grant at every
+sample of its life; two runs' simultaneous uncapped measurements (real
+`_run_contained`) hold disjoint halves of the CPUs, where before the budget
+each saw every CPU (this one fails on the code before the budget); another
+run's holder of 3 of 4 CPUs, admitted while it was alone, keeps its tree's 3
+while a measurement here entitled to 2 is admitted at once with its whole 2,
+the free CPU and one of the holder's (#578); a run arriving while another
+holds the whole budget and has its next claim queued gets its 1-CPU probe and
+then its measurement's whole share at once, on the holder's CPUs, while the
+holder's queued claim still waits (#578: both fail on the code before, never
+granted); three other runs and this one divide 9 CPUs (2 here), and a
+SIGKILLed run's record is reaped (3 here); a measurement beside three live
+workers keeps one unit each for their commands, which are their sessions' and
+not counted again; a run with no worker live gives its capped command its
+whole share, half once one worker is live, and that worker's next command the
+whole share once it is alone; a SIGKILLed holder's waiter is admitted; three
+processes churning 60 claims each never lose a live record to a reader's reap;
+a record appears only under the ledger lock, and locked. The shim pins
+`--cpus` and sets `PYTHON_CPU_COUNT`; a pin it is refused is logged and the
+command runs on every CPU; a streamed command with no cgroup is still held and
+pinned before it runs. A worker's command claims through `worker-shell.py` on
+the orchestrator's socket, capped at the width, and holds the claim while a
+background child lives; one whose turn comes after the claim's send deadline
+still runs; one that cannot claim exits 126; one gone while waiting leaves the
+queue; `_invoke` claims nothing for the session and hands the CLI
+`--cpu-socket`. Every `_confined_argv` call names `cpus` (None only for the
+CLI and `_run_streaming`'s, pinned at its gate); an entry names the ledger in
+`_host_shared_dir` before `_require_confinement`; with no host directory a
+claim is logged as not budgeted. The broker's `cpu` verb reads the tightest
+`cpu.max` from `leerie.slice` up, and the orchestrator caps the budget by it,
+logging once when none is readable.
 
 ## One probe verdict
 

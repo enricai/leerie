@@ -10921,20 +10921,54 @@ timeout (#506). So:
    workers ever started, and measured (#508, pre-registered) eight runs'
    capped commands ran on 1 CPU each where main's slot gave 6, +22.6% in
    total time (+8.8% for four uncapped runs).
-4. **A command waits for its entitlement, in order, and never runs on CPUs
-   it was not granted.** Claims are admitted strictly in arrival order
-   across the host (FIFO): the oldest waiter is admitted once its
-   entitlement is free, and no claim behind it passes it, so a wide claim
-   is never starved by narrow ones; any free CPUs are grantable, so none is
-   stranded behind a slot size. With more claims than CPUs the newest wait
-   for one to end. Waits remain, each bounded by a holder's life: when the
-   run count grows while holders keep the shares they were admitted with; a
-   worker's second command running beside its first; a worker whose session
-   started after its run's measurement was admitted; a measurement beside
-   its own run's other measurement. Leerie's own command waits before its
-   timeout starts; a worker's command waits inside its tool call, against
-   that call's timeout.
-5. **Every confined command holds a claim for its whole life; a worker's
+4. **A run's share is what is live now, and what a run holds past it is not
+   its to keep from another run.** Shares are recomputed at every
+   admission against the runs on the host at that instant, and a held claim
+   is never resized (2.), so a run can hold more than its share: its claims
+   were admitted while fewer runs shared the host, or its claims' unit
+   floors at one CPU. Those CPUs are not its to keep. A claim whose run
+   would stay within its share (what it holds, plus this claim, at most
+   its share) is admitted with its whole entitlement at once: on CPUs no
+   claim holds, then on CPUs held only by runs over their share, which the
+   kernel then time-shares between the two. The holder's set never
+   changes; it simply runs beside the newcomer on the part of the budget
+   that is no longer its share. So the CPUs each run holds, counted up to
+   its share, never sum past the budget. The share here is
+   `⌊budget / R⌋` (the oldest runs taking the remainder) with no floor:
+   with more runs than CPUs the newest runs' share is zero, and their
+   claims take only CPUs no claim holds (a claim is still sized at least
+   one CPU, 3.). Measured (#578): one run's want-less measurement, admitted
+   while it was alone on a 32-CPU host, held every CPU; four runs that
+   arrived after it waited more than 15 minutes for a 1-CPU probe — their
+   very first claim — while the host's load was about 2. The existing tests
+   that pinned the wait change as follows, and no other: in
+   `tests/test_cpu_budget.py`,
+   `test_a_held_claim_never_changes_and_a_waiter_gets_its_whole_share`
+   becomes `test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share`
+   (the holder's tree still keeps its CPUs; the arriving run's measurement
+   is admitted at once with its whole share instead of waiting for the
+   holder to end), and `test_concurrent_runs_never_hold_more_than_the_budget`
+   counts each run up to its share now, and holds a CPU never twice within
+   one run and FIFO within each run, in place of never twice and FIFO
+   host-wide.
+5. **A command waits for its entitlement, in order, and never runs on CPUs
+   it was not granted.** Claims are admitted in arrival order across the
+   host (FIFO): the oldest waiter is admitted once its entitlement can be,
+   and no claim behind it passes it, so a wide claim is never starved by
+   narrow ones; any free CPUs are grantable, so none is stranded behind a
+   slot size. The one exception is 4.'s: a waiter whose run holds at least
+   its share does not hold back another run's claim (its run's own later
+   claims stay behind it), so a run over its share cannot keep a run within
+   its share from starting. A waiter of a process with no run record has no
+   share to compare and holds back every claim behind it. With more claims
+   than CPUs the newest wait for one to end. Waits remain, each bounded by
+   a holder's life: a worker's second command running beside its first; a
+   worker whose session started after its run's measurement was admitted;
+   a measurement beside its own run's other measurement; a run over its
+   share waiting for CPUs no claim holds. Leerie's own command waits before
+   its timeout starts; a worker's command waits inside its tool call,
+   against that call's timeout.
+6. **Every confined command holds a claim for its whole life; a worker's
    session does not.** Leerie's own commands (every `_run_streaming`
    command: builds, tests, installs, the setup hook, held-out runs,
    measurements; the mise and AST-script runs; the confinement probes) are
@@ -10946,7 +10980,7 @@ timeout (#506). So:
    session holds none: it mostly waits on the model, and a claim held for
    it would keep its CPUs from every command while it thinks. The CLI's
    own processes that are not commands (its search tool) are not claimed.
-6. **What a command sees is what it was granted.** A command leerie spawns
+7. **What a command sees is what it was granted.** A command leerie spawns
    through `_run_streaming` is held behind its spawn gate and pinned by the
    orchestrator before the gate opens (*Enrollment holds the spawn*); a
    command run to completion in one call (a probe, `mise`, an AST script)
@@ -10957,8 +10991,9 @@ timeout (#506). So:
    instead, so the command's environment also carries `PYTHON_CPU_COUNT`.
    No runner has a flag of its own. A pin the kernel refuses is logged and
    the command runs on every CPU, as before the budget; its claim still
-   holds its CPUs, so the ledger never grants more than the budget.
-7. **The ledger is the build slots' mechanism.** Each claim and each run is
+   holds its CPUs, so the ledger never grants more than the budget (each
+   run counted up to its share, 4.).
+8. **The ledger is the build slots' mechanism.** Each claim and each run is
    a record file in `cpu-ledger/` of the host directory, created, locked
    and filled under a temp name and then linked in, all under the ledger's
    lock, so no reader ever sees a record unlocked or half-written; its name
