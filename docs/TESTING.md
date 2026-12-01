@@ -9726,3 +9726,15 @@ measurement's base reruns are all real: B\*'s kept rerun history
 (`_base_rerun_served`, `_record_base_rerun`) is neither read nor written under
 `memoize=False`, since a kept rerun has no report to read a case's status or a
 load error from; with that gate dropped the test fails.
+`test_a_decision_in_a_run_written_test_file_is_located_not_gated` pins that
+the rule governs a citation as evidence only (#561's decisions over the run's
+hunks met it on rebase): over the same real measurement, a decision whose `at`
+is an import in no case and whose `excluded_by` is a base-passing case's line
+gives `_delivery_breaks` the `defensive` break on those lines, and
+`_delivery_decide_hunk` reads `unmet` / `met` by its check, while
+`_verify_delivery_cite` still reads the two cites `test_outside_case` /
+`test_passes_on_base`. With `_delivery_breaks` reading `_verify_delivery_cite`
+instead of `_delivery_cite_located` it fails (`None` for the breaks).
+`test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
+normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
+on the lines it returns the window's start (0) instead of line 4.

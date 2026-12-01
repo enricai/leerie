@@ -58781,11 +58781,16 @@ def _delivery_head_text(tree: str | Path, rel: str,
     return memo[rel]
 
 
-def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
-                          cache: dict | None = None) -> str:
-    """One citation's status against `tree`'s HEAD: `ok` (the quote is in
-    the cited lines, 3 lines of slack, or — however short — is the whole
-    text of exactly those lines), `drift` (elsewhere in that file),
+def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
+                           cache: dict | None = None
+                           ) -> tuple[str, int, int]:
+    """Where one citation is on `tree`'s HEAD, as a status and, for a
+    file `ok` / `drift`, the 0-based span `lo`-`hi` its quote matched in
+    (`(status, 0, 0)` otherwise) — its file, lines and content only, which
+    is all a citation that locates code is checked for (a decision's
+    `at`, `excluded_by`, `asked_by`: `_delivery_breaks`). The status:
+    `ok` (the quote is in the cited lines, 3 lines of slack, or — however
+    short — is the whole text of exactly those lines), `drift` (elsewhere in that file),
     `absent` (not in the file), `no_file`, `short` (under
     `_DELIVERY_CITE_MIN_QUOTE` and not the whole of its lines); for `path: "RECORD"`
     (the executed-commands record) `record_ok` when the quote is in the
@@ -58801,23 +58806,14 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     alone holds back is not inspected (`_delivery_screen_sample`), never
     an unmet vote. Substring checks after NFC/whitespace normalisation
     with backslashes removed from both sides (`_delivery_cite_norm`) —
-    never a parse of the judge's prose.
-
-    A citation of a test file the run wrote, whose cases' base status
-    `record.base_status` carries for the blob HEAD has (DESIGN §8 *A
-    run-written case counts as evidence only if it fails on the base*),
-    keeps `ok` / `drift` only when the case the quote lies in is evidence
-    of the change (`_case_evidence_view`, `_case_declarations`,
-    `_case_base_status_at`); otherwise — and for every quote in a file
-    that does not load on the tree — it is one of
-    `_DELIVERY_CITE_NOT_BASE_FAILING`, which verifies nothing."""
+    never a parse of the judge's prose."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
     if head == "ABSENT" or head.startswith("ABSENT:"):
         raw = quote.strip()
         if not raw:
-            return "bad_regex"
+            return "bad_regex", 0, 0
         spec = path.split(":", 1)[1].strip() if ":" in path else ""
         # Once per regex and pathspec: the same claim is checked by every
         # reader of a verdict, and a cut run costs the whole bound each time.
@@ -58829,7 +58825,7 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
             memo[key] = ("absent_unmeasured" if r is None else
                          {0: "absent_found", 1: "absent_ok"}.get(
                              r.returncode, "bad_regex"))
-        return memo[key]
+        return memo[key], 0, 0
     q = _delivery_cite_norm(quote)
     short = len(q) < _DELIVERY_CITE_MIN_QUOTE
     ls, le = cite.get("line_start"), cite.get("line_end")
@@ -58838,18 +58834,18 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
               and 1 <= ls <= le)
     # A short quote can verify only as the whole of its cited lines.
     if short and (not q or head == "RECORD" or not ranged):
-        return "short"
+        return "short", 0, 0
     if head == "RECORD":
         if q in _delivery_cite_norm(getattr(record, "own", "") or ""):
-            return "record_ok"
+            return "record_ok", 0, 0
         return ("record_worker" if q in _delivery_cite_norm(record)
-                else "record_absent")
+                else "record_absent", 0, 0)
     rel = _delivery_cite_rel(path, tree)
     if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
-        return "short" if short else "no_file"
+        return "short" if short else "no_file", 0, 0
     text = _delivery_head_text(tree, rel, cache)
     if text is None:
-        return "short" if short else "no_file"
+        return "short" if short else "no_file", 0, 0
     lines = text.split("\n")
     # Anchored on file, lines and content: a quote that is the whole text
     # of exactly its cited lines cannot match by accident, however short
@@ -58858,14 +58854,34 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     if ranged and q == _delivery_cite_norm("\n".join(lines[ls - 1:le])):
         status, lo, hi = "ok", ls - 1, le
     elif short:
-        return "short"
+        return "short", 0, 0
     elif ranged and q in _delivery_cite_norm(
             "\n".join(lines[max(0, ls - 4):le + 3])):
         status, lo, hi = "ok", max(0, ls - 4), le + 3
     elif q in _delivery_cite_norm(text):
         status, lo, hi = "drift", 0, len(lines)
     else:
-        return "absent"
+        return "absent", 0, 0
+    return status, lo, hi
+
+
+def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
+                          cache: dict | None = None) -> str:
+    """One citation's status as evidence that a requirement is delivered:
+    `_delivery_cite_located`'s, but for the base-status rule.
+
+    A citation of a test file the run wrote, whose cases' base status
+    `record.base_status` carries for the blob HEAD has (DESIGN §8 *A
+    run-written case counts as evidence only if it fails on the base*),
+    keeps `ok` / `drift` only when the case the quote lies in is evidence
+    of the change (`_case_evidence_view`, `_case_declarations`,
+    `_case_base_status_at`); otherwise — and for every quote in a file
+    that does not load on the tree — it is one of
+    `_DELIVERY_CITE_NOT_BASE_FAILING`, which verifies nothing."""
+    status, lo, hi = _delivery_cite_located(cite, tree, record, cache)
+    if status not in ("ok", "drift"):
+        return status
+    rel = _delivery_cite_rel(str(cite.get("path") or "").strip(), tree)
     memo = cache if cache is not None else {}
     entry = (getattr(record, "base_status", None) or {}).get(rel)
     if isinstance(entry, dict) and (entry.get("cases")
@@ -58885,10 +58901,12 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
             if entry.get("head_load_error"):
                 # It does not load on the tree: no case of it ran anywhere.
                 return _DELIVERY_CITE_ON_BASE["not_run"]
+            lines = (_delivery_head_text(tree, rel, memo) or "").split("\n")
             dkey = ("CASES", rel)
             if dkey not in memo:
                 memo[dkey] = _case_declarations(_case_evidence_view(entry),
                                                 lines)
+            q = _delivery_cite_norm(cite["quote"])
             got = _case_base_status_at(memo[dkey],
                                        _quote_line(lines, q, lo, hi))
             if got not in _CASE_EVIDENCE:
@@ -59532,7 +59550,9 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
     cite is (`_delivery_cite_norm`), is at least `_DELIVERY_CITE_MIN_QUOTE`
     long and in `texts` (the task and the required items) so normalised, or a file cite verifying `ok` on lines no hunk of
     `added` (the item's listed hunks) holds. An absent or unverified cite
-    never makes a break."""
+    never makes a break. Every file cite here locates code, so "verifies"
+    is `_delivery_cite_located`'s status, never the base-status rule of
+    `_verify_delivery_cite`."""
     decisions = part.get("decisions")
     if not isinstance(decisions, list):
         return None
@@ -59544,9 +59564,12 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
              for e in added if isinstance(e, dict) and e.get("addition")]
     task = _delivery_cite_norm(texts)
 
+    # These citations locate code; whether a run-written case is evidence
+    # of the change is no part of where a decision is (DESIGN §8 *A
+    # run-written case counts as evidence only if it fails on the base*).
     def ok(c: object) -> bool:
         return (isinstance(c, dict)
-                and _verify_delivery_cite(c, tree, record, cache) == "ok")
+                and _delivery_cite_located(c, tree, record, cache)[0] == "ok")
 
     def asks(c: object) -> bool:
         if not isinstance(c, dict):

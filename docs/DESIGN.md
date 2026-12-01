@@ -22349,6 +22349,17 @@ Two further disciplines sit at the §12 axis:
     real; only a fabricated quote refutes), and it stays a lead. The status
     is of the file's blob measured: a file changed since is measured again
     at the next judge, and until then is as before.
+    The rule is about a citation offered as **evidence that a requirement
+    is delivered**. A citation that only **locates code** — a decision's
+    own lines, the code it says rules its case out, the text it says asks
+    for it (*A decision the fix adds is decided by code from typed
+    facts*) — is checked for its file, its lines and its content only: a
+    decision in a test file the run wrote is still that file's code, and
+    the case it sits in passing on the base says nothing about where it
+    is. Gating such a citation on the base would leave a hunk of a
+    run-written test file whose decision lies outside a base-failing case
+    unanswerable — asked again every round, never settled — and drop a
+    break whose ruling-out code lies in such a file outside such a case.
   - **Unmeasured is no verdict.** No scoped test command, no report from
     the tree's own run, no base checkout or install, or fewer base reruns
     than B\* requires: nothing is excluded, exactly as before the rule — a

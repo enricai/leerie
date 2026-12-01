@@ -331,6 +331,64 @@ def test_a_met_resting_only_on_a_base_passing_case_is_unverified_not_unmet(
         {**part, "cites": [fake]}, w.staging, record, {}) is True
 
 
+def test_a_decision_in_a_run_written_test_file_is_located_not_gated(
+        leerie, tmp_path):
+    """DESIGN §8 *A run-written case counts as evidence only if it fails on
+    the base*: a citation that locates a decision's code — its `at`, the
+    code its `excluded_by` says rules the case out — is checked for its
+    file, lines and content only. Lines of a run-written test file outside
+    any case or in a case passing on the base still locate code there, so
+    the hunk is answered and the break it shows stands on its check; the
+    same lines offered as evidence stay no evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    rel = "tests/test_run.py"
+    at = _cite(w, rel, "from calc import add")              # in no case
+    at["line_end"] = at["line_start"]
+    rule_out = _cite(w, rel, "def test_zero_is_zero")       # base-passing
+    rule_out["line_end"] = rule_out["line_start"]
+    assert leerie._verify_delivery_cite(at, w.staging, record,
+                                        {}) == "test_outside_case"
+    assert leerie._verify_delivery_cite(rule_out, w.staging, record,
+                                        {}) == "test_passes_on_base"
+    n = len(RUN_TEST.rstrip("\n").split("\n"))
+    entry = {"checklist_index": 1, "member_of": 0, "path": rel, "line": 1,
+             "end": n, "addition": True, "decisions": True,
+             "part": f"{rel}:1 — lines 1–{n} this run added"}
+    part = {"requirement": "hunk", "kind": "static", "status": "met",
+            "checklist_index": 1, "cites": [],
+            "decisions": [{"at": at, "handles": "an import",
+                           "excluded_by": [rule_out], "failure": "none",
+                           "asked_by": []}]}
+    a = at["line_start"]
+    r = rule_out["line_start"]
+    breaks = leerie._delivery_breaks(part, entry, w.staging, record, {})
+    assert breaks == [{"rule": "defensive", "path": rel, "at": [a, a],
+                       "excluded": [[rel, r, r]]}]
+    key = leerie._delivery_break_key(breaks[0])
+    decide = leerie._delivery_decide_hunk
+    assert decide(part, entry, w.staging, record, {},
+                  checks={key: True}) == "unmet"
+    assert decide(part, entry, w.staging, record, {},
+                  checks={key: False}) == "met"
+
+
+def test_a_quote_with_a_backslash_finds_the_line_it_matched(leerie):
+    """`_quote_line` normalises each line as the quote is
+    (`_delivery_cite_norm`, backslashes removed), so a quote whose text
+    carries a backslash finds its own line, not the window's start."""
+    lines = ["def test_a():", "    pass", "", "def test_b():",
+             '    assert "a\\\\b".count("\\\\") == 1']
+    q = leerie._delivery_cite_norm(lines[4].strip())
+    assert leerie._quote_line(lines, q, 0, len(lines)) == 4
+    decl = {0: ["passes"], 3: ["fails"]}
+    assert leerie._case_base_status_at(
+        decl, leerie._quote_line(lines, q, 0, len(lines))) == "fails"
+
+
 def test_a_test_file_changed_since_its_measurement_is_measured_again(
         leerie, tmp_path):
     """The status is of the blob measured: a later commit that makes the
