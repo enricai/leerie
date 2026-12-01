@@ -482,6 +482,9 @@ _LEERIE_OWN = {
     # The names of the host build semaphore's claim and slot files, in the
     # host directory, which no grant reaches (`_reads_outside`, `_apart`).
     "_live_build_claims", "_legacy_high_slots_clear",
+    # The host CPU ledger's records, in the host directory, which no grant
+    # names for writing (DESIGN §6 *CPU is one host-wide budget*).
+    "_cpu_records",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.

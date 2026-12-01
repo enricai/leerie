@@ -1063,6 +1063,18 @@ def _fresh_cgroup_probe(leerie, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _cpu_ledger_per_test(request, monkeypatch):
+    """A test that drives the real `main()` names its run's CPU ledger
+    (`_configure_cpu_ledger`, DESIGN §6 *CPU is one host-wide budget*) and
+    registers its run there (`_cpu_register_run`) in the session's one
+    leerie module: without this, every later test's commands would claim
+    from that test's directory, as that run, with its live workers."""
+    leerie = request.getfixturevalue("leerie")
+    for name in ("_CPU_LEDGER_DIR", "_CPU_RUN_RECORD", "_CPU_LIVE_WORKERS"):
+        monkeypatch.setattr(leerie, name, getattr(leerie, name))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_planning_worktree(request, monkeypatch):
     """Keep `_ensure_planning_worktree` from shelling out to real git.
 

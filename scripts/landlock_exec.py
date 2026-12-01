@@ -7,14 +7,25 @@ Usage: landlock_exec.py [--isolate [--egress SOCK] [--forward PORT=SOCK]...
                          [--link-root DIR]
                          [--worker-root DIR [--cli]]
                          [OVERLAY]...]
-                         [--refusal-fd N]
+                         [--refusal-fd N] [--cpus LIST] [--cpu-socket SOCK]
                         [--rw PATH]... [--ro PATH]... -- CMD [ARGS...]
        landlock_exec.py --sandbox --view TREE [--place SRC REL]...
                         [--replace SRC REL]... [--remove REL]...
                         [--report PATH --report-fd N] [--worker-root DIR]
                         [OVERLAY]...
-                        [--refusal-fd N] [--taken-fd N]
+                        [--refusal-fd N] [--taken-fd N] [--cpus LIST]
                         [--rw PATH]... [--ro PATH]... -- CMD [ARGS...]
+
+`--cpus LIST` (comma-separated CPU numbers): the CPUs the command's claim on
+the host's CPU budget was granted (DESIGN §6 *CPU is one host-wide budget,
+and a command waits for its share of it*). The shim pins itself to them
+first, so the command and everything it starts inherit them, and sets
+`PYTHON_CPU_COUNT` to their count (Python's `os.cpu_count()` reads the
+host, not the affinity). A pin the kernel refuses is logged on stderr and
+the command runs on every CPU, as before the budget. `--cpu-socket SOCK` (a worker's
+CLI): the orchestrator's claim socket, carried into the isolation and named
+to the CLI in `LEERIE_CPU_SOCKET`, on which `worker-shell.py` claims each
+of its commands' CPUs.
 
 `--link-root DIR` (`--isolate`): the write grants beneath DIR are one
 mount rooted at DIR, everything else beneath it read-only, so a hard link
@@ -2186,7 +2197,8 @@ def _parse(argv: list[str]) -> dict | str:
                "report_fd": None, "egress": None, "forward": [],
                "worker_root": None, "cli": False, "refusal_fd": None,
                "taken_fd": None, "link_root": None,
-               "grants_record": None, "overlays": [], "cmd": None}
+               "grants_record": None, "overlays": [], "cpus": None,
+               "cpu_socket": None, "cmd": None}
     opts = argv
     i = 0
     while i < len(opts):
@@ -2211,7 +2223,8 @@ def _parse(argv: list[str]) -> dict | str:
                      "--report-fd", "--egress", "--forward",
                      "--worker-root", "--refusal-fd", "--taken-fd",
                      "--link-root", "--home", "--base", "--overlay", "--lower",
-                     "--upper", "--grants-record") \
+                     "--upper", "--grants-record", "--cpus",
+                     "--cpu-socket") \
                 or i + 1 >= len(opts):
             return f"landlock_exec.py: bad option {k!r}"
         v = opts[i + 1]
@@ -2225,6 +2238,15 @@ def _parse(argv: list[str]) -> dict | str:
             if not os.path.isabs(v):
                 return f"landlock_exec.py: bad --egress {v!r}"
             o["egress"] = v
+        elif k == "--cpus":
+            cpus = v.split(",")
+            if not all(c.isdigit() for c in cpus):
+                return f"landlock_exec.py: bad --cpus {v!r}"
+            o["cpus"] = sorted({int(c) for c in cpus})
+        elif k == "--cpu-socket":
+            if not os.path.isabs(v):
+                return f"landlock_exec.py: bad --cpu-socket {v!r}"
+            o["cpu_socket"] = v
         elif k == "--forward":
             port, eq, sock = v.partition("=")
             if (not eq or not port.isdigit() or not 0 < int(port) < 65536
@@ -2337,6 +2359,20 @@ def main(argv: list[str]) -> int:
                 return 2
     _REFUSAL_FD = o["refusal_fd"]
     _TAKEN_FD = o["taken_fd"]
+    if o["cpus"] is not None:
+        # Before anything else runs: every process from here on inherits
+        # the set.
+        try:
+            os.sched_setaffinity(0, o["cpus"])
+            os.environ["PYTHON_CPU_COUNT"] = str(len(o["cpus"]))
+        except OSError as e:
+            # As before the budget: the command runs on every CPU, and its
+            # claim still holds its own.
+            print(f"leerie: could not set the command's CPU share "
+                  f"({o['cpus']}: {e.strerror or e}); it sees every CPU",
+                  file=sys.stderr)
+    if o["cpu_socket"] is not None:
+        os.environ["LEERIE_CPU_SOCKET"] = o["cpu_socket"]
     why = leave_terminal()
     if why is not None:
         return _refused(
@@ -2362,8 +2398,10 @@ def main(argv: list[str]) -> int:
     if o["isolate"]:
         targets = list(o["forward"]) + ([(0, o["egress"])] if o["egress"]
                                         else [])
+        carried = [t for _p, t in targets] + (
+            [o["cpu_socket"]] if o["cpu_socket"] else [])
         try:
-            _n, view_ro = isolate(rw, ro, sockets=[t for _p, t in targets],
+            _n, view_ro = isolate(rw, ro, sockets=carried,
                                   worker_root=wr,
                                   link_root=o["link_root"],
                                   overlays=o["overlays"])
