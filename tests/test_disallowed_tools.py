@@ -38,6 +38,10 @@ REQUIRED_DENIALS = {
     # Inert once --strict-mcp-config leaves zero servers; denied so the
     # surface stays enumerable rather than partly unclassified.
     "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool",
+    # Asks an MCP server for a background MCP task's status (CLI 2.1.333): a
+    # task-status reader like TaskGet/TaskOutput, reported in every worker's
+    # surface even under --strict-mcp-config, where a worker has no MCP task.
+    "McpTaskCheck",
 }
 
 # NotebookEdit is deliberately NOT here — see ACT_TOOLS in leerie.py. The deny
@@ -101,6 +105,13 @@ def test_observed_tools_fixture_is_fully_partitioned(leerie):
     assert "NotebookEdit" in observed, (
         "fixture must include 'NotebookEdit' — observed in every worker's "
         "reported surface"
+    )
+    # Reported by CLI 2.1.333 in every worker's surface while leerie had
+    # classified it nowhere (#572); without this row the partition is blind
+    # to it again.
+    assert "McpTaskCheck" in observed, (
+        "fixture must include 'McpTaskCheck' — reported by CLI 2.1.333 in "
+        "every worker's surface"
     )
     # mcp__* names are deliberately absent: the partition is over BARE tool
     # names, and MCP exposure is cut off by --strict-mcp-config plus the

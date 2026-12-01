@@ -1101,3 +1101,29 @@ def test_known_tools_only_init_event_stays_silent(leerie, leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
     out = capsys.readouterr().out
     assert "unexpected tool" not in out
+
+
+def test_observed_cli_surface_init_event_stays_silent(leerie, leerie_dir,
+                                                       monkeypatch, capsys):
+    """Every bare tool name the CLI has been observed to report
+    (`tests/fixtures/observed_tools.json`, which carries CLI 2.1.333's
+    `McpTaskCheck`) passes the real `_read_stream` latch without a warning.
+    A name the CLI ships that leerie never classified logs "unexpected tool"
+    on every worker start, burying a real `mcp__*` leak in noise (#572)."""
+    observed = json.loads((Path(__file__).resolve().parent / "fixtures"
+                           / "observed_tools.json").read_text())
+    assert "McpTaskCheck" in observed
+    events = [
+        json.dumps({"type": "system", "subtype": "init", "model": "m",
+                    "tools": observed}),
+        json.dumps({"type": "result", "subtype": "success",
+                    "num_turns": 1, "is_error": False}),
+    ]
+    monkeypatch.setattr("asyncio.create_subprocess_exec",
+                        _make_subprocess_exec_mock(events))
+    asyncio.run(leerie._invoke(
+        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
+        timeout=60, sid="tools-4", leerie_dir=leerie_dir,
+        verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
+    out = capsys.readouterr().out
+    assert "unexpected tool" not in out, out

@@ -1495,6 +1495,13 @@ TREE_READER_TOOLS = (
 # inert once --strict-mcp-config leaves zero servers; denying them costs
 # nothing and keeps the surface enumerable.
 #
+# `McpTaskCheck` (shipped by CLI 2.1.333, reported in every worker's surface
+# even under --strict-mcp-config) asks an MCP server for the status of a
+# background MCP task this session holds. It is a task-status reader, the
+# class TaskGet/TaskOutput belong to, and a worker has no MCP server and so
+# no MCP task for it to read. Left unclassified, it was named by the
+# self-report latch on every worker start (#572).
+#
 # Note what does NOT belong here: a plain file writer. --allowedTools is
 # permission-tier and is bypassed by --dangerously-skip-permissions, but
 # that flag reaches judgment workers only when the operator passes the
@@ -1511,7 +1518,8 @@ DISALLOWED_TOOLS = (
     "Workflow,ReportFindings,Skill,Monitor,"
     "TaskCreate,TaskGet,TaskList,TaskUpdate,TaskOutput,"
     "ListAgents,EnterWorktree,ExitWorktree,DesignSync,ToolSearch,"
-    "ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool"
+    "ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,"
+    "McpTaskCheck"
 )
 
 # KNOWN_TOOLS is the union of every bare tool name leerie ever names, across

@@ -69,13 +69,13 @@ conditionals, not a model interpreting instructions.
 The workers themselves are headless CLI sessions whose tool surface code
 fixes: `--disallowedTools` removes every tool that would start work the
 orchestrator cannot see (subagents under both the live `Task` and the
-retired `Agent` name, messages, timers, workflows, task lists and output
-readers). One task tool stays: `TaskStop`. It acts only on the calling
-session's own background commands — a foreign task ID gets "No task found"
-— so it gives a worker no reach beyond itself, and it is the sanctioned way
-for a worker to stop its own `run_in_background` command instead of a
-pattern kill that reaches its siblings (§9 *A worker never kills a process
-by name*).
+retired `Agent` name, messages, timers, workflows, task lists, output
+readers and MCP task-status checks). One task tool stays: `TaskStop`. It
+acts only on the calling session's own background commands — a foreign
+task ID gets "No task found" — so it gives a worker no reach beyond
+itself, and it is the sanctioned way for a worker to stop its own
+`run_in_background` command instead of a pattern kill that reaches its
+siblings (§9 *A worker never kills a process by name*).
 
 **Why a headless CLI process, not an API library.** The CLI binary runs on
 the interactive Claude Code subscription with only the CLI as a
@@ -26717,7 +26717,7 @@ targets tools that spawn untracked parallel work or set timers the
 orchestrator cannot track (`Agent`, `SendMessage`, `ScheduleWakeup`,
 `CronCreate`/`Delete`/`List`, `RemoteTrigger`, `PushNotification`, plus
 corpus-measured additions like `Workflow`, `Skill`, `Monitor`, the `Task*`
-family, `Task` itself, and the three MCP-resource tools).
+family, `Task` itself, the three MCP-resource tools, and `McpTaskCheck`).
 
 #### Acting-worker isolation — the same deny, scoped to a path
 
