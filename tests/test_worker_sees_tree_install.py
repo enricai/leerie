@@ -290,3 +290,20 @@ def test_a_falsifier_runs_the_pytest_leeries_pip_install_put_in_its_lane(
         assert str(leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores" / lane.name) in r.stdout
     finally:
         leerie._DEPS_INSTALLED.discard(os.path.realpath(lane))
+
+
+def test_n1_branch_names_and_layout_paths_match_the_single_repo_layout(
+        leerie, tmp_path):
+    """N=1 equivalence: the helpers spell the run/subtask branches and the
+    per-repo paths exactly as the single-repo layout always did."""
+    assert leerie._compute_run_branch("r1") == "leerie/runs/r1"
+    assert leerie._compute_subtask_branch("r1", "s1") == "leerie/subtasks/r1/s1"
+    run_dir = tmp_path / "runs" / "r1"
+    assert leerie._run_repo_path(run_dir, "app") == run_dir / "repo.app"
+    assert leerie._run_worktrees(run_dir, "app") == run_dir / "worktrees.app"
+    assert leerie._run_tree_repos(run_dir, "app") == run_dir / "tree-repos.app"
+    assert leerie._run_clone_gits(run_dir, "app") == run_dir / "clone-gits.app"
+    assert (leerie._staging_path(run_dir, "app")
+            == run_dir / "worktrees.app" / "staging")
+    assert leerie._tree_alias(run_dir / "worktrees.app" / "s1") == "app"
+    assert leerie._tree_alias(run_dir / "tree-repos.app" / "s1") == "app"
