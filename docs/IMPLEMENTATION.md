@@ -11545,12 +11545,18 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `absent_found`, anything else `bad_regex`; a run cut at
   `DELIVERY_GREP_TIMEOUT_SEC` = 60 s is `absent_unmeasured`, logged; neither
   it nor `bad_regex` (no search ran: `_ABSENT_UNCHECKED`) is in
-  `_DELIVERY_CITE_OK`, and a met part no other citation verifies is typed
-  `not_inspected` by `_delivery_screen_sample` (`_part_held_by_unchecked_absence`)
-  — but only when no other part of the verdict is a mechanical unmet
+  `_DELIVERY_CITE_OK`. Those two and the base-status rule's four
+  (`_DELIVERY_CITE_NOT_BASE_FAILING`, below) are
+  `_DELIVERY_CITE_SHOWS_NOTHING = _ABSENT_UNCHECKED |
+  _DELIVERY_CITE_NOT_BASE_FAILING`: a real citation that neither shows nor
+  refutes the part (DESIGN §8 *Delivery detection*, #748, #587). A met part
+  no citation verifies, one of them in that set, is typed
+  `not_inspected` by `_delivery_screen_sample` (`_part_held_by_unshown_cite`)
+  — re-asked, then unknown, never an unmet vote — but only when no other
+  part of the verdict is a mechanical unmet
   (`_part_is_mechanical_unmet`: a met part with a citation that verifies
   to a status outside `_DELIVERY_CITE_OK | {record_worker} |
-  _ABSENT_UNCHECKED | _DELIVERY_CITE_NOT_BASE_FAILING`, i.e. a fabricated
+  _DELIVERY_CITE_SHOWS_NOTHING`, i.e. a fabricated
   or wrong citation a check refutes on the tree); such a part's unmet vote stands against the cut, while a
   part held only by a `record_worker` citation does not and rides to human
   verification with the cut (round 3 B: otherwise a cut absence beside a
@@ -11586,7 +11592,10 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`, or
   `test_outside_case` for no declaration above
   (`_DELIVERY_CITE_NOT_BASE_FAILING`): outside `_DELIVERY_CITE_OK`, kept as
-  a lead by `_delivery_unmet_parts`, never a mechanical unmet. A file whose
+  a lead by `_delivery_unmet_parts`, never a mechanical unmet, and in
+  `_DELIVERY_CITE_SHOWS_NOTHING`, so a met part only such citations hold
+  back is typed `not_inspected` (`_part_held_by_unshown_cite`), never an
+  unmet vote. A file whose
   blob differs from the one measured is checked as before — otherwise the verdict
   becomes `met: false, rejected: <no_parts | part_not_met | part_uncited>`.
   Then (DESIGN §8 *Execution-shaped items are judged from the run's own

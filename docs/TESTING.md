@@ -9434,6 +9434,26 @@ five fail on the pre-fix code (barnacle batch 2 #748: item 0 confirmed unmet
 on two `(?i)` citations; 13 of 102 absence citations on met parts across both
 batches).
 
+## A citation that shows nothing is no verdict
+
+`tests/test_unshown_cite_no_verdict.py` (DESIGN §8 *Delivery detection*, #587)
+generalises the section above from the unchecked absence to its class,
+`_DELIVERY_CITE_SHOWS_NOTHING` (`_ABSENT_UNCHECKED |
+_DELIVERY_CITE_NOT_BASE_FAILING`). It runs the real `_verify_delivery_cite`,
+`_delivery_screen_sample`, `_delivery_uninspected` and `_delivery_judge_unmet`
+(only `claude_p` stubbed) over a real git tree with a real `_ExecutedRecord`
+base status for a run-written test file. A citation of its import line is
+`test_outside_case`, and one of a case passing on the base is
+`test_passes_on_base`. A met part held back only by either is `not_inspected`
+and re-asked, never an unmet vote, while a made-up quote beside it still
+refutes. The #587 pass is a constraint item judged hunk by hunk through
+`_sample_entries` (`over: run_additions`), every hunk found met and the test
+file's hunk cited by its own import. Before the fix it was confirmed unmet
+(`unmet_votes 3, rejected 3, unmet_parts []`); now it is unknown,
+`not_inspected`, and listed for a human. As a control, the same pass citing
+verified code is met. With the rule reverted to `_ABSENT_UNCHECKED` alone, two
+of the five fail: the screen test and the #587 pass.
+
 ## A test whose imports reach no production file is coupled by its text
 
 `tests/test_unreached_test_coupling.py` (DESIGN §9 *A command the task
