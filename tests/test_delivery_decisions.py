@@ -184,19 +184,21 @@ def test_a_rule_out_on_its_own_line_or_unverified_is_no_violation(
         _part([forged]), ENTRY, tree, "") == "met"
 
 
-def test_a_decision_from_surface_text_is_not_a_violation_here(
+def test_a_decision_from_surface_text_with_a_source_alone_is_no_violation(
         leerie, tmp_path):
     """#487 pre-registration 9: a decision that reads surface text with a
-    structured source cited broke as many controls as positives, so it is
-    no violation code can show (tracked in #557). Facts no longer in the
-    schema are not read: the hunk is met."""
+    structured source cited broke as many controls as positives, so a
+    source alone is no violation code can show. Facts not in the schema
+    are not read: the hunk is met. A surface-text decision breaks only on a
+    witness (`text_read`, #557; `tests/test_delivery_text_reads.py`)."""
     tree, _ = _tree(tmp_path)
     surface = {**_decision(KEPT), "reads": "surface", "source": [PRODUCER]}
     assert leerie._delivery_decide_hunk(
         _part([surface], status="unmet"), ENTRY, tree, "") == "met"
-    props = leerie.SCHEMAS["delivery_judge"]["$defs"]["decision"]["properties"]
-    assert sorted(props) == ["asked_by", "at", "excluded_by", "failure",
-                             "handles"]
+    decision = leerie.SCHEMAS["delivery_judge"]["$defs"]["decision"]
+    assert sorted(decision["properties"]) == [
+        "asked_by", "at", "excluded_by", "failure", "handles", "text_read"]
+    assert "text_read" not in decision["required"]
 
 
 def test_a_failure_carried_past_is_met_only_when_something_asks(

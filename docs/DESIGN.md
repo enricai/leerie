@@ -14994,14 +14994,47 @@ entry so cited). These two — defensive handling that covers a case that
 cannot happen, and a failure carried past unasked — are the part of the
 definition reviewers label by that a citation can show, and reviewers
 label positive only on a violation they can quote. **A decision from
-surface text is not one of them.** Whether a match on text, a name or a
-string's shape was a defensible choice is not something a cite of the
-structured source can show: a rule breaking every decision that read
-surface text with such a source cited fired on controls as often as on
-positives (#487 pre-registration 8: 10 of the 45 breaking decisions on
-eleven controls). That kind is tracked on its own (#557). Asked to
-vote, the judge rated a hunk by the fix it carries and never examined
-the guard inside it; asked for the facts, it surfaces what it reads, and
+surface text breaks only on a witness**, the third rule. A decision that
+reads a fact from text — a regex or keyword match, a prefix or suffix
+test, a split, a name's shape, a sentinel value — where the program holds
+the same fact as a typed value is the third kind reviewers label. A cite
+of that structured source does not show the choice was wrong: a rule
+breaking every decision that read surface text with such a source cited
+fired on controls as often as on positives (#487 pre-registration 8: 10
+of the 45 breaking decisions on eleven controls) — a finding-id filter by
+a prefix only the program writes, a digest taken back out of a tag the
+launcher built from fixed parts, a line dropped by the prefix the
+module's own formatter writes. In each the typed fact was at hand; what
+those texts lack is content the token does not track. Every value they
+can hold is written by code whose fixed form decides whether the token
+appears — the text is **closed**. The labelled positives' reasons, all
+but one, name an input the match misreads instead (#557): an utterance
+that itself begins with the speaker label it keys on, a selector holding
+the text a regex rewrites, a support file whose name no keyword list
+covers, a placeholder written first and kept open across a resume. The
+one that does not — a prefix match on a `<file>::<case>` id, faulted for
+counting cases and files in one sum — is a finding about units, not about
+the text, and this rule does not catch it. So the judge types such a
+decision's `text_read`: the `token` it keys on, the `source` holding the
+fact as a typed value, the `witness` — the line where content the token
+does not track enters that text, which may be the line reading it from a
+library, a file, a command or a user — and a `misread`, one value of
+that content the decision gets wrong, with its `misread_kind`:
+`false_match` (it holds the token though the fact does not hold) or
+`missed_match` (the fact holds and it lacks the token). The decision
+breaks when `source` and `witness` verify, `token` is in the quote of
+`at`, and `misread` holds `token` exactly for `false_match`. Anything
+short of that breaks nothing: a read with no witness, a cite that does
+not verify, a misread that contradicts its kind. A decision whose typed
+source exists only outside the tree — a library's flag the tree never
+names, such as a parser node's kind matched by a substring of its type
+name — has no `source` code can verify, and stays with the other rules.
+Unmeasured: the rule rests on #487's labelled positives and controls
+read case by case, not on a bench, so its catch and false-flag rates are
+unknown; like the other two, its break counts only once the break check
+confirms it. Asked to vote, the judge rated a hunk by the fix it
+carries and never examined the guard inside it; asked for the facts, it
+surfaces what it reads, and
 the rule is code's (§12 *Language-to-JSON*, *Prompts are advisory, code
 enforces*). An extra part on such an item counts only when code finds it
 `unmet` on a decision overlapping a listed hunk. A clause the tree cannot show —
@@ -15018,10 +15051,12 @@ removing them (#487 pre-registrations 8 and 9). So each decision code would
 let break the item goes, before it counts, to an independent worker
 (`delivery_break_check`) that is shown only what the break rests on: the
 rule it would break, as a fixed text of code's; the hunk and the decision's
-own lines; and, for a defensive decision, the code elsewhere that was cited
-as ruling its case out — every line read by code from HEAD, never the
-judge's quotes. It is not shown the task, the item, or anything the first
-judge said about the decision, so it cannot inherit that judge's reading.
+own lines; for a defensive decision, the code elsewhere that was cited
+as ruling its case out; and, for a surface-text decision, the lines cited
+as the typed source and as the witness — every line read by code from
+HEAD, never the judge's quotes. It is not shown the task, the item, or
+anything the first judge said about the decision, so it cannot inherit
+that judge's reading.
 It answers a typed `violates`; the break stands only on `true`, and on
 `false` the decision is kept as evidence and breaks nothing. A call that
 fails is no answer: the entry is asked again, as for an unverified `at`. It

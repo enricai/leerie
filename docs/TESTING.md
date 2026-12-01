@@ -9738,3 +9738,30 @@ instead of `_delivery_cite_located` it fails (`None` for the breaks).
 `test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
 normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
 on the lines it returns the window's start (0) instead of line 4.
+
+## A decision from surface text breaks only on a witness
+
+`tests/test_delivery_text_reads.py` pins DESIGN §8 *A decision from surface
+text breaks only on a witness* (#557), over a real git tree whose run adds a
+match on text it rendered itself; only `claude_p` is scripted:
+- a decision's `text_read` whose `source` and `witness` verify, whose
+  `token` is in its `at` quote and whose `misread` agrees with
+  `misread_kind` is a `surface` break, `excluded` the source and witness
+  spans; `missed_match` breaks too;
+- eleven ways short of that — no `text_read`, no or an unverified witness,
+  a source that is a record cite or not on HEAD, a token not in `at` or
+  blank, an empty misread, a misread contradicting its kind, an unknown
+  kind — break nothing, and the hunk is met;
+- the break check's prompt holds the `surface` rule and the decision,
+  typed-source and witness lines read from HEAD, never the judge's token,
+  misread or `handles`;
+- the real `_delivery_judge_unmet`: a judge's `met` on a witnessed read is
+  confirmed unmet in all three samples when the check says `violates`, met
+  when it withdraws, and a read with no witness is never checked;
+- `_relative_cites` makes every decision cite (`at`, `excluded_by`,
+  `text_read`'s `source` and `witness`) relative to the judge's checkout,
+  leaving `TASK` cites alone.
+
+On origin/main the real-path test fails by value (`[] == [0]`). Mutation-
+checked: dropping the `surface` break turns 5 tests red; skipping the
+witness check turns 7 red.
