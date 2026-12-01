@@ -6748,7 +6748,7 @@ export NO_VERIFY_PUSH
 
 # 1. The checkout is a git repo (orchestrator's old check at leerie.py:7652).
 if ! git -C "$USER_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  remote_log "error: not inside a git repository"
+  remote_log "error: not inside a git repository; run from one, or name it with --repo <path>"
   exit 1
 fi
 
