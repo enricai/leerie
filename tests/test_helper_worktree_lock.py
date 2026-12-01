@@ -275,3 +275,48 @@ def test_acceptance_tree_raises_typed_error_when_add_fails(
     with pytest.raises(leerie.AcceptanceTreeError, match="boom"):
         asyncio.run(go())
     assert len(calls) == 2
+
+
+# --- LEERIE_REPO_ALIAS layout + shell hygiene -----------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SHELL_FILES = sorted([*(_REPO_ROOT / "scripts").glob("*.sh"),
+                       _REPO_ROOT / "leerie"])
+
+
+def _lib(script: str, alias: str | None) -> subprocess.CompletedProcess:
+    env = {"PATH": "/usr/bin:/bin"}
+    if alias is not None:
+        env["LEERIE_REPO_ALIAS"] = alias
+    return subprocess.run(
+        ["bash", "-c", f". {_REPO_ROOT}/scripts/worktree-lib.sh; {script}"],
+        env=env, capture_output=True, text=True, check=False)
+
+
+def test_worktree_lib_paths_use_repo_alias():
+    r = _lib("leerie_run_worktrees /r; leerie_run_repo /r", "myrepo")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["/r/worktrees.myrepo", "/r/repo.myrepo"]
+
+
+def test_worktree_lib_dies_without_alias():
+    r = _lib("leerie_run_worktrees /r", None)
+    assert r.returncode != 0
+    assert "LEERIE_REPO_ALIAS" in r.stderr
+
+
+@pytest.mark.parametrize("path", _SHELL_FILES, ids=lambda p: p.name)
+def test_shell_files_parse(path):
+    r = subprocess.run(["bash", "-n", str(path)], capture_output=True,
+                       text=True, check=False)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("path", _SHELL_FILES, ids=lambda p: p.name)
+def test_shell_files_shellcheck_clean(path):
+    import shutil
+    if shutil.which("shellcheck") is None:
+        pytest.skip("shellcheck not installed")
+    r = subprocess.run(["shellcheck", "-S", "warning", str(path)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout
