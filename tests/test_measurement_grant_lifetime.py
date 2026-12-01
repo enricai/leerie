@@ -144,7 +144,7 @@ def test_the_kinds_differ_only_where_designed(leerie, layout, tmp_path,
     # entries of the directories on the root's path (`/tmp`, pytest's
     # basetemp), which other processes — `-n 4`'s other workers among
     # them — add to and remove from between the three calls.
-    root = layout.run_dir.parent.parent.resolve()
+    root = layout.st.state_root.resolve()
     above = {str(a) for a in root.parents}
 
     def own(paths):

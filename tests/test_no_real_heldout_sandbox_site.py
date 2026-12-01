@@ -30,8 +30,8 @@ spec.loader.exec_module(m)
 print(m._require_heldout_sandbox.__name__)
 if sys.argv[2] == "call":
     run_dir = m.Path(sys.argv[3])
-    m._require_confinement(run_dir, run_dir.parent.parent,
-                           run_dir.parent.parent.parent / "repo")
+    state_root = m.Path(sys.argv[4])
+    m._require_confinement(run_dir, state_root, state_root.parent / "repo")
     print("ENTRY PASSED")
 """
 
@@ -45,7 +45,7 @@ def _child(*args: str) -> subprocess.CompletedProcess:
 def test_a_child_s_entry_does_not_build_the_sandbox(tmp_path):
     run_dir = tmp_path / "state" / "runs" / "r1"
     run_dir.mkdir(parents=True)
-    r = _child("call", str(run_dir))
+    r = _child("call", str(run_dir), str(tmp_path / "state"))
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["<lambda>", "ENTRY", "PASSED"]
 

@@ -262,13 +262,13 @@ def _post_run(user: Path, state_root: Path, run_id_file: Path,
         capture_output=True, text=True)
 
 
-def test_a_bare_resumes_own_pick_is_brought_back(run):
+def test_a_bare_resumes_own_pick_is_brought_back(run, tmp_path):
     """The gap this closes: a bare `resume` auto-picked the run, so the
     launcher had no `--run-id`, and its cidfile names the NEW container,
     no run at all. The orchestrator's run-id file names the run it ran, and
     that run's branch comes back."""
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     rid.write_text(RUN_ID + "\n")
     r = _post_run(user, state_root, rid, cid="f00dcafe" * 8)
@@ -276,12 +276,12 @@ def test_a_bare_resumes_own_pick_is_brought_back(run):
     assert _git(user, "rev-parse", BRANCH) == _git(repo, "rev-parse", BRANCH)
 
 
-def test_the_file_is_the_one_source_not_the_launchers_guesses(run):
+def test_the_file_is_the_one_source_not_the_launchers_guesses(run, tmp_path):
     """`--run-id` / the cidfile name a run; the file names another (the one
     the container ran). Only the file's run is brought back; with no file,
     nothing is — there is no guess and no scan."""
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     r = _post_run(user, state_root, rid, leerie_run_id=RUN_ID, cid=RUN_ID)
     assert r.returncode == 0, r.stderr
@@ -441,7 +441,7 @@ def test_ctrl_c_still_brings_the_branch_back(run, tmp_path):
     import signal
     import time
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     rid.write_text(RUN_ID + "\n")
     src = LAUNCHER.read_text()
