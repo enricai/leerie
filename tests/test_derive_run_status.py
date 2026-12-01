@@ -9,7 +9,8 @@ Status table (in priority order):
   5. pushed_at set             → `done-pushed-no-pr`
   6. sync_failed_at set        → `sync-failed`
   6½. finished_at set but waves
-      not all integrated        → `incomplete`
+      not all integrated, and not
+      ended with nothing to push → `incomplete`
   7. finished_at set           → `done`
   8. killed_at set             → `killed`
   9. paused_at set             → `paused`
@@ -244,6 +245,22 @@ def test_status_no_work_run_is_done_not_incomplete(leerie):
     rj = {"finished_at": "2026-07-05T23:25:46+00:00"}
     sj = {"completed_waves": 0, "waves": [], "no_work_required": True}
     assert leerie._derive_run_status(rj, sj) == "done"
+
+
+def test_status_a_run_that_ended_with_nothing_to_push_mid_plan_is_done(leerie):
+    """The every-fix-absent exit (DESIGN §8 *A plan whose fixes are all
+    already on HEAD ends as no work*) ends before its remaining waves on
+    purpose; with an `unconverged` outcome `no_work_required` is false, and
+    the run is still finished, not `incomplete` (auto-resumable). A death
+    mid-wave, its `current_phase` still the wave loop's, stays
+    `incomplete`."""
+    rj = {"finished_at": "2026-12-01T10:00:00+00:00"}
+    ended = {"completed_waves": 1, "waves": [["a"], ["b"]],
+             "no_work_required": False,
+             "current_phase": "done: unconverged, nothing to push"}
+    died = dict(ended, current_phase="phase 4-5: implementing")
+    assert leerie._derive_run_status(rj, ended) == "done"
+    assert leerie._derive_run_status(rj, died) == "incomplete"
 
 
 def test_status_incomplete_only_with_waves_state(leerie):
