@@ -7634,8 +7634,9 @@ is rolled back and nothing is merged twice. `completed_waves` stays one
 global list: a wave is complete only when every one of its subtasks, in
 every repo, is integrated, so a wave caught between repos is simply not yet
 in it. With N=1 there is one branch, the set has one member, and the
-paragraph below applies unchanged.
- Within a wave, `phase_execute` skips subtasks whose
+rest of this section applies unchanged.
+
+Within a wave, `phase_execute` skips subtasks whose
 `subtask_status` is already `complete`; when every subtask in a wave is
 already complete, the wave is skipped entirely and `completed_waves` is
 advanced.
