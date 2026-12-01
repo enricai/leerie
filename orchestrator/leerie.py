@@ -1011,6 +1011,11 @@ STATE_FIELDS = (
     # The failing-test-ID diff (DESIGN §9 *Which failures are new*): base and
     # final failing IDs, and the latest B* verdict on their difference.
     "baseline_failing_ids", "final_failing_ids", "test_id_diff",
+    # The base side of a scoped replacement (DESIGN §9 *The base is measured
+    # with the scoped command too*): per test file measured on the base
+    # commit, its verdict, and the base's failing IDs on those files. Absent
+    # until a scoped final result fails.
+    "scoped_base",
     # Run-level memo of the base-side pre_existing determination (DESIGN §9
     # *A settled base verdict is reused, never recomputed*): {memo_key:
     # [test-id, ...]}, keyed by (base_sha, cmd, replace, remove_base). Lets
@@ -45919,16 +45924,25 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
             # base side, B*'s base reruns are the only evidence a failure is
             # not the run's, so one whose reruns disagreed is unmeasured too
             # (*A diff with no base side*); with one, that is the flake
-            # verdict.
+            # verdict. A scoped replacement's failure whose file the base's
+            # scoped measurement left without a verdict has none either
+            # (`no_base_side`, *A command the task forbids*).
+            nb = {str(x) for x in diff.get("no_base_side") or []}
+            disagreed = {str(x) for x in diff.get("resource_affected") or []
+                         if no_base or str(x) in nb}
             unsettled = sorted(
-                {str(x) for k in (("resource_affected",) if no_base
-                                  else ()) + ("budget_short_unsettled",)
-                 for x in diff.get(k) or []} - set(nv))
+                ({str(x) for x in diff.get("budget_short_unsettled") or []}
+                 | disagreed) - set(nv))
             if unsettled:
+                # Said "whose own failing tests were unknown" when that is
+                # why a candidate is unsettled at all: reruns that disagreed
+                # settle nothing with no base side, while one the budget cut
+                # is unsettled with a base side too.
                 out.append(
                     f"{len(unsettled)} test(s) failing on the tree that ships "
                     "were not settled against the base"
-                    + (", whose own failing tests were unknown," if no_base
+                    + (", whose own failing tests were unknown,"
+                       if no_base or disagreed & set(unsettled)
                        else " within the B* budget,")
                     + " so whether the run made them fail is unknown ("
                     + _budget_unsettled_why(diff, unsettled) + ")")
@@ -49196,8 +49210,11 @@ def _append_conformer_context_sections(up: list[str], blt_results: dict[str, dic
     blt_section = _format_blt_results_section(blt_results, blt_scope)
     if blt_section is not None:
         up.append(blt_section)
+    # The baseline the round's own checks judge these results against: a
+    # scoped replacement's with its measured base side folded in (DESIGN §9
+    # *The base is measured with the scoped command too*).
     baseline_section = _format_baseline_section(
-        (st.data.get("conformance") or {}).get("_baseline"))
+        _baseline_for(st, (blt_results or {}).get("tests")))
     if baseline_section is not None:
         up.append(baseline_section)
     recipe_section = _format_provision_recipe_section(
@@ -55174,6 +55191,163 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     return verdict
 
 
+# Scoped-base files whose measurement gave no verdict that would repeat (a
+# failed install, a launch failure, the container's limits, no base
+# checkout), keyed (base sha, file): not measured again by this process,
+# measured again on a resume — as `_BASELINE_RETRIES` does for the baseline.
+_SCOPED_BASE_MISSES: dict[tuple[str, str], str] = {}
+
+
+def _scoped_base_record(st: "State") -> dict | None:
+    """`state.data["scoped_base"]` when it is of the current base commit
+    (`conformance._baseline.sha`), else None."""
+    sha = str(((st.data.get("conformance") or {}).get("_baseline") or {})
+              .get("sha") or "")
+    rec = st.data.get("scoped_base")
+    if not sha or not isinstance(rec, dict) or rec.get("sha") != sha:
+        return None
+    return rec
+
+
+async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
+                               *, log_path: Path, label: str) -> None:
+    """Measure the base side of a scoped replacement (DESIGN §9 *The base is
+    measured with the scoped command too*): every one of `files` not yet
+    recorded for the base commit is run on it with the same scoped runner,
+    once, and kept in `state.data["scoped_base"]`. A baseline measurement —
+    `worker_timeout_sec`, as the final measurement it pairs with — in the
+    kept `confirm-base` tree B* reuses. A file the base lacks is recorded
+    `absent`; one whose measurement gave no verdict, with its reason, kept
+    in state when the same run would give none again, else only for this
+    process (`_SCOPED_BASE_MISSES`)."""
+    sha = str(((st.data.get("conformance") or {}).get("_baseline") or {})
+              .get("sha") or "")
+    if not sha:
+        # No base was recorded: there is no commit to measure.
+        return
+    rec = _scoped_base_record(st)
+    if rec is None:
+        rec = {"sha": sha, "files": {}, "failing_ids": [],
+               "failing_id_files": {}}
+        st.data["scoped_base"] = rec
+    need = sorted({str(f) for f in files if f}
+                  - set(rec["files"])
+                  - {f for (s, f) in _SCOPED_BASE_MISSES if s == sha})
+    if not need:
+        return
+    wt = _helper_worktree_path(st, "confirm-base")
+    add = await _reuse_or_rebuild_kept_tree(st, _run_repo(st), wt, sha)
+    if add is not None and add.returncode != 0:
+        for f in need:
+            _SCOPED_BASE_MISSES[(sha, f)] = "no base checkout"
+        log(f"  scoped-base: could not check out the base {sha[:12]} — "
+            f"{len(need)} test file(s) have no verdict there")
+        return
+    present = [f for f in need if (wt / f).is_file()]
+    for f in need:
+        if f not in present:
+            rec["files"][f] = {"measured": False, "absent": True}
+    cmd = _acceptance_cmd(st, present, str(wt)) if present else None
+    if present and not cmd:
+        for f in present:
+            rec["files"][f] = {"measured": False,
+                               "reason": "no scoped runner"}
+        log(f"  scoped-base: no scoped runner renders the {len(present)} "
+            "test file(s) on the base — no verdict there")
+    elif present:
+        res = (await _measure_axes(
+            str(wt), {"tests": cmd}, st, caps, log_path=log_path,
+            verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+            label_prefix=f"{label}-scoped-base", log_prefix="scoped-base",
+            failing_ids_axes={"tests"}))["tests"]
+        ids = res.get("failing_ids")
+        if _axis_measured(res) and isinstance(ids, list):
+            by_file = res.get("failing_id_files") or {}
+            for f in present:
+                rec["files"][f] = {"measured": True}
+            known = set(rec["failing_ids"])
+            for i in ids:
+                if i not in known:
+                    rec["failing_ids"].append(i)
+                    known.add(i)
+                rec["failing_id_files"][i] = by_file.get(i)
+            log(f"  scoped-base: measured {len(present)} test file(s) of the "
+                f"scoped replacement on the base {sha[:12]} — {len(ids)} "
+                "failing test(s) there")
+        else:
+            reason = ("no report" if _axis_measured(res)
+                      else _unmeasured_reason_text(res))
+            # Not a fact about these files: the same run may give a verdict
+            # (DESIGN §9 *A failed install is no measurement*). A timeout is
+            # one under its budget only: `_measure_axes` keeps it keyed by
+            # the budget, so a resume with the same budget does not run it
+            # again and a larger one does (*A timeout is no verdict*).
+            transient = bool(res.get("deps_failed")
+                             or _axis_launch_failed(res)
+                             or _axis_timed_out(res)
+                             or res.get("unmeasured_reason")
+                             == "resource_killed")
+            for f in present:
+                if transient:
+                    _SCOPED_BASE_MISSES[(sha, f)] = reason
+                else:
+                    rec["files"][f] = {"measured": False, "reason": reason}
+            log(f"  scoped-base: {len(present)} test file(s) of the scoped "
+                f"replacement have no verdict on the base {sha[:12]} "
+                f"({reason})")
+    st.save()
+
+
+def _scoped_base_ids(st: "State", files: Iterable[str]
+                     ) -> tuple[set[str], set[str]]:
+    """`(ids, unsettled)` for `files` at the current base: the base's failing
+    test IDs in those files, and the files with no base verdict (neither
+    measured nor absent there)."""
+    rec = _scoped_base_record(st) or {}
+    recs = rec.get("files") or {}
+    where = rec.get("failing_id_files") or {}
+    fs = set(files)
+    ids = {i for i in rec.get("failing_ids") or [] if where.get(i) in fs}
+    unsettled = {f for f in fs
+                 if not ((recs.get(f) or {}).get("measured")
+                         or (recs.get(f) or {}).get("absent"))}
+    return ids, unsettled
+
+
+def _baseline_for(st: "State", tests: dict | None) -> dict | None:
+    """The baseline `tests` is judged against (DESIGN §9 *The base is
+    measured with the scoped command too*): `conformance._baseline` itself,
+    unless `tests` is a scoped replacement whose failing files the scoped
+    base has measured. Then a copy whose `tests` axis is that measurement:
+    red when the base fails any of their tests, green only when every
+    failing test's file has a base verdict and the base fails none."""
+    base = (st.data.get("conformance") or {}).get("_baseline")
+    if (not isinstance(tests, dict) or not tests.get("scoped_replacement")
+            or not isinstance(base, dict)):
+        return base
+    recs = (_scoped_base_record(st) or {}).get("files") or {}
+    by_file = tests.get("failing_id_files") or {}
+    failing = list(tests.get("failing_ids") or [])
+    files = sorted({str(by_file[i]) for i in failing if by_file.get(i)})
+    if not any(f in recs for f in files):
+        return base
+    ids, unsettled = _scoped_base_ids(st, files)
+    no_file = any(not by_file.get(i) for i in failing)
+    if not ids and (unsettled or no_file):
+        return base
+    summary = (f"{len(ids)} failing test(s) on the base, measured with the "
+               f"scoped replacement over {len(files) - len(unsettled)} of "
+               f"the {len(files)} file(s) failing here")
+    if unsettled:
+        summary += f"; {len(unsettled)} file(s) with no verdict on the base"
+    axis = {"ran": True, "measured": True, "passed": not ids,
+            "command": tests.get("command") or "", "scoped_base": True,
+            "failing_ids": sorted(ids), "summary": summary}
+    red = [a for a in (base.get("red_axes") or []) if a != "tests"]
+    return {**base, "axes": {**(base.get("axes") or {}), "tests": axis},
+            "red_axes": red + (["tests"] if ids else [])}
+
+
 _FINAL_DIFF_SITE = "failing-test-ID diff"
 
 
@@ -55199,16 +55373,22 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     rejects the round, marked `near_stage`. None
     when the axis was not measured. When the final side's IDs are unknown
     there is no diff — the axis verdict stands, and the verdict says so
-    (`ids_unknown`). When the base's are unknown (and the command is not a
-    scoped replacement, which already has no base side), every final
+    (`ids_unknown`). A scoped replacement's base side is the scoped
+    base's, measured first over the final failing files
+    (`_measure_scoped_base`, DESIGN §9 *The base is measured with the scoped
+    command too*): a failure the base shares is no candidate, and one whose
+    file the base left without a verdict, or whose file is unknown, is in
+    `no_base_side`. When the base's IDs are unknown (and the command is not
+    a scoped replacement), every final
     failure is a candidate that B*'s base reruns decide — a diff, so not
     `ids_unknown` — the verdict says `base_ids_unknown`, and
     a candidate they leave unsettled is unmeasured on the tree that ships
-    (`_unmeasured_on_shipping_tree`; DESIGN §9 *A diff with no base side*).
+    (`_unmeasured_on_shipping_tree`; DESIGN §9 *A diff with no base side*),
+    as is one in `no_base_side`.
     With a base side too, a candidate the budget leaves
     `budget_short_unsettled` is unmeasured there (DESIGN §9 step 4, #532);
     the verdict carries the `budget_sec` it had whenever it is
-    `base_ids_unknown` or leaves such a candidate.
+    `base_ids_unknown`, has a `no_base_side`, or leaves such a candidate.
     Discovery runs either way: it needs only the coupled files and the
     base commit (DESIGN §9 *An intermittent failure the run introduced is
     evidence*), and B*'s base reruns alone decide whether the base failed
@@ -55223,17 +55403,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     await _retry_failed_baseline(st, caps, log_path=log_path)
     base_ids = st.data.get("baseline_failing_ids")
     tests = (post or {}).get("tests") or {}
+    scoped = bool(tests.get("scoped_replacement"))
     # The base's IDs unknown (no report on it, a timeout, a failed install,
     # a skipped baseline) is not a reason to take no diff: every final
-    # failure is a candidate and B*'s base reruns decide it, exactly as for
-    # a scoped command the base never ran (DESIGN §9 *Which failures are
-    # new*, *A diff with no base side*).
-    base_unknown = base_ids is None and not tests.get("scoped_replacement")
-    if tests.get("scoped_replacement") or base_unknown:
-        # The base never ran this scoped command (DESIGN §9 *A command the
-        # task forbids*), or its IDs are unknown: every final failure is a
-        # candidate, and B*'s base reruns keep one the base already had
-        # from being called new.
+    # failure is a candidate and B*'s base reruns decide it (DESIGN §9
+    # *Which failures are new*, *A diff with no base side*).
+    base_unknown = base_ids is None and not scoped
+    if base_unknown:
         base_ids = []
     if tests.get("deps_failed"):
         # Every test may fail for want of its dependencies: no final side
@@ -55252,10 +55428,23 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     if final_ids is not None and not near:
         st.data["final_failing_ids"] = list(final_ids)
         st.save()
-    base_ids = list(base_ids or [])
     final_ids = list(final_ids or [])
-    cand = [] if ids_unknown else sorted(set(final_ids) - set(base_ids))
     id_files = dict(tests.get("failing_id_files") or {})
+    no_base: set[str] = set()
+    if scoped:
+        # The base is measured with the command the final tree was, over the
+        # files its failures are in (DESIGN §9 *The base is measured with the
+        # scoped command too*), never a list the base never ran.
+        files = {id_files[i] for i in final_ids if id_files.get(i)}
+        await _measure_scoped_base(st, caps, files, log_path=log_path,
+                                   label=label)
+        shared, unsettled = _scoped_base_ids(st, files)
+        base_ids = sorted(shared)
+        no_base = {i for i in final_ids
+                   if not id_files.get(i) or id_files[i] in unsettled}
+    base_ids = list(base_ids or [])
+    cand = [] if ids_unknown else sorted(set(final_ids) - set(base_ids))
+    no_base_side = sorted(no_base & set(cand))
     # The same candidates on the same tree were already confirmed (a round
     # that committed nothing): a second confirm would only re-measure noise.
     if tree_sha is None:
@@ -55266,6 +55455,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
             and bool(prior.get("ids_unknown")) == ids_unknown
             and bool(prior.get("base_ids_unknown")) == base_unknown
             and bool(prior.get("near_stage")) == near
+            and list(prior.get("no_base_side") or []) == no_base_side
             and prior.get("final_candidates",
                           prior.get("candidates")) == cand)
     if same and not (shipping and prior.get("discovery_deferred")):
@@ -55351,7 +55541,10 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         sized_out=verdict.get("sized_out_files") or [])
     verdict["final_candidates"] = cand
     verdict["tree_sha"] = tree_sha
-    if base_unknown or unsettled:
+    verdict.pop("no_base_side", None)
+    if no_base_side:
+        verdict["no_base_side"] = no_base_side
+    if base_unknown or no_base_side or unsettled:
         # Named in the shipping tree's unmeasured reason (#518, #532); a diff
         # that settled every candidate with a base side is recorded as
         # before.
@@ -81664,6 +81857,25 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                else await _measure_final(c_round, "pre"))
         near_rejected = None
         pre_tree = await _view_tree_sha(st, staging)
+        # A scoped replacement's failures get their base side before any
+        # conformer sees them (DESIGN §9 *The base is measured with the
+        # scoped command too*): the round-start check, the prompt's BASELINE
+        # and the clean check read the same baseline, keeping the previous
+        # round's tests-red refinement.
+        pre_tests = (pre or {}).get("tests") or {}
+        if pre_tests.get("scoped_replacement"):
+            by_file = pre_tests.get("failing_id_files") or {}
+            await _measure_scoped_base(
+                st, caps, {by_file[i]
+                           for i in pre_tests.get("failing_ids") or []
+                           if by_file.get(i)},
+                log_path=_final_axes_log(leerie_dir, c_round),
+                label=f"final-r{c_round}")
+        view = _baseline_for(st, pre_tests)
+        if view is not baseline:
+            clean_baseline = (view if clean_baseline is baseline
+                              else _baseline_with_red_tests(view))
+            baseline = view
 
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (the shared
@@ -81871,7 +82083,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # copy's `red_axes` may count an axis red only for want of
         # dependencies, and would forgive that axis's failure here for the
         # rest of the loop (review round 11).
-        baseline = (st.data.get("conformance") or {}).get("_baseline")
+        baseline = _baseline_for(st, (post or {}).get("tests"))
         clean_baseline = baseline
         if id_diff is not None and id_diff.get("ids_unknown"):
             # No diff (one side's IDs unknown): the axis verdict stands, and
@@ -81920,7 +82132,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             st, caps, str(staging), pre,
             log_path=_final_axes_log(leerie_dir, c_round),
             label=f"final-r{c_round}-pre")
-        fresh = (st.data.get("conformance") or {}).get("_baseline")
+        fresh = _baseline_for(st, (pre or {}).get("tests"))
         if fresh is not baseline:
             # Measured again by that diff, as in the loop: keep the
             # refinement the last round made, on the new baseline.

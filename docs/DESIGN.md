@@ -23369,9 +23369,37 @@ Three layers follow, each derived from that one list:
   import no production file: 87 name one (most of them end-to-end tests
   that spawn a script), and 10 name none.
   The baseline has no changes to couple to, so its test axis is recorded
-  `skip_kind: scoped_at_final`. For the ID diff, a scoped final result
-  starts from an empty base list, and B\* reruns each candidate on the
-  base, so a failure the base already had is still not counted. When no
+  `skip_kind: scoped_at_final`.
+  *The base is measured with the scoped command too.* A failure reaches a
+  repair worker only once it is shown to be the run's, and the base side
+  of a scoped final result is measured the way the full suite's is: the
+  same scoped runner, on the base commit, over the test files that hold
+  the final tree's failing tests and exist on the base. It is a baseline
+  measurement, not a B\* rerun. It runs once per base and file, with the
+  measurement budget the final measurement it pairs with had, not the
+  confirm budget, and it is kept for every later round, diff and resume.
+  - A final failure the base also fails is the base's own. It is never a
+    candidate, and the conformer's BASELINE counts the test axis red on the
+    base, exactly as for a red full-suite base.
+  - A failure in a file the base does not have is a candidate whose base
+    side is known: the base has no such test.
+  - A failure in a file whose base measurement gave no verdict (it timed
+    out, wrote no report, could not install, or has no scoped runner), or
+    whose file is unknown, has no base side. B\* decides it as in *A diff
+    with no base side*, never as pre-existing.
+  The conformer's BASELINE and the round loop's clean and round-start
+  checks read one baseline with that measurement folded in. The test axis
+  counts red when the base fails any of those files' tests, and green only
+  when every failing file has a base side and the base fails none of
+  them. Measured on #510 (leerie on leerie, 0.109.0): the base list was
+  empty, so 518 failures all shared with the base were each a candidate.
+  A conformer was spawned at them within seconds of the pass ending, with
+  no comparison against the base, and committed an unrelated change. Five attempts to settle those
+  failures with B\* reruns could not: 544 shared IDs need about 22,700 s of
+  base/final pairs, and a serial base pass over just their 104 files about
+  3,800 s, against an 1,800 s confirm budget. Pairs answer "does this one
+  failure reproduce"; they are no substitute for measuring the base once
+  with the command the final tree was measured with. When no
   scoped runner exists, or no test file is coupled, the axis stays
   unmeasured. That is logged as a WARNING and listed under "Needs human
   verification", never dropped silently. Measured (barnacle 7cc87f9a, pass
@@ -24346,8 +24374,11 @@ a verdict differs between callers:
 
    - *A diff with no base side.* When the base tree's own failing IDs are
      unknown — no report on it, a timeout, a failed install, a skipped
-     baseline — every final failure is a candidate, as for a scoped
-     command, and B\*'s base reruns alone decide it. There the candidate
+     baseline — every final failure is a candidate, and B\*'s base reruns
+     alone decide it. The same holds for each failure of a scoped command
+     whose file the base's scoped measurement left without a verdict (§9
+     *A command the task forbids*): the diff lists those failures as having
+     no base side, and what follows applies to each of them. There the candidate
      list carries no evidence at all: an unsettled candidate (sized out,
      cut short by the budget, or left with reruns that disagreed) is as
      likely the run's break as a failure the base shared, so the tree that
