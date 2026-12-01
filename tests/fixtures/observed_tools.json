@@ -12,6 +12,7 @@
   "Grep",
   "ListAgents",
   "ListMcpResourcesTool",
+  "McpTaskCheck",
   "Monitor",
   "NotebookEdit",
   "PushNotification",
