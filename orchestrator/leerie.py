@@ -852,6 +852,11 @@ STATE_FIELDS = (
     # know about a subtask that reports itself complete?" — see DESIGN §9
     # *A stale finding is not a bug*.
     "symptom_findings",
+    # sid -> {"falsifier": {...}}: the base-tree falsifier's outcome on a fix
+    # subtask whose implementer reported the symptom absent, read by
+    # `_finish_if_every_fix_absent_on_base` (DESIGN §8 *A plan whose fixes
+    # are all already on HEAD ends as no work*).
+    "symptom_absence",
     # sid -> _collect_subtask_risks entries: every worker self-reported
     # risk (typed `self_reported_risks` plus the production_evidence
     # exercised:false tier); entries the conformer's dispositions cleared
@@ -9781,8 +9786,11 @@ def _derive_run_status(run_json: dict | None, state_json: dict | None) -> str:
       6½. finished_at or
           failed_at set but
           completed_waves <
-          len(waves), and no
-          killed_at/paused_at      → `incomplete` (run died mid-wave; the
+          len(waves), no
+          killed_at/paused_at, and
+          not ended in
+          `_finish_no_work_run`'s
+          terminal state           → `incomplete` (run died mid-wave; the
                                      die-path handler stamped finished_at
                                      for discovery but the waves are not
                                      all integrated — resumable). See
@@ -9836,13 +9844,18 @@ def _derive_run_status(run_json: dict | None, state_json: dict | None) -> str:
     # run whose waves are not all integrated is `incomplete`, not `done`,
     # so list doesn't mislabel it and finalize doesn't push a partial
     # branch. killed_at/paused_at take precedence (an explicitly
-    # stopped/killed run is not "incomplete" in the resumable sense).
+    # stopped/killed run is not "incomplete" in the resumable sense). Nor is
+    # a run that ended in `_finish_no_work_run`'s terminal state, whatever
+    # its outcome: the every-fix-absent exit ends before its remaining waves
+    # on purpose (DESIGN §8 *A plan whose fixes are all already on HEAD ends
+    # as no work*).
     stopped = rj.get("killed_at") or rj.get("paused_at")
     if (rj.get("finished_at") or rj.get("failed_at")) and not stopped:
         sj = state_json or {}
         waves = sj.get("waves")
         if (isinstance(waves, list)
                 and not sj.get("no_work_required")
+                and not _run_has_nothing_to_push(sj)
                 and sj.get("completed_waves", 0) < len(waves)):
             return "incomplete"
     # 6¾. `finished_at` is stamped for discovery by every `die()`, so it
@@ -20559,7 +20572,8 @@ async def _falsify_satisfied_drops(
         st: "State", caps: dict, models: dict[str, str],
         efforts: dict[str, str | None], base_sha: str,
         subtasks: dict[str, dict], dropped: dict[str, dict],
-        cache: dict[str, dict]) -> None:
+        cache: dict[str, dict], *, phase: str = "phase 3",
+        label: str = "satisfied-probe") -> None:
     """Take out of `dropped` every `already_satisfied` drop whose criterion
     the falsifier shows unmet on the base tree `base_sha` (DESIGN §8 *A
     subtask is dropped as already satisfied only when the falsifier cannot
@@ -20567,7 +20581,9 @@ async def _falsify_satisfied_drops(
     already records the falsifier's outcome is decided from it; the rest
     go to one `_falsify_items` call, and each outcome is cached under the
     verdict's base sha. A falsifier that cannot run, or records nothing for
-    a subtask, leaves its drop as the probe decided, uncached."""
+    a subtask, leaves its drop as the probe decided, uncached. `phase` and
+    `label` name the caller in the log (the probe's sweep, or the
+    implementers' symptom check of `_finish_if_every_fix_absent_on_base`)."""
     todo: list[str] = []
     for sid in sorted(dropped):
         if dropped[sid].get("reason") != "already_satisfied":
@@ -20576,14 +20592,14 @@ async def _falsify_satisfied_drops(
         if isinstance(rec, dict) and "confirmed" in rec:
             if rec["confirmed"]:
                 dropped.pop(sid)
-                log(f"  satisfied-probe {sid}: kept — the falsifier showed "
+                log(f"  {label} {sid}: kept — the falsifier showed "
                     "its criterion unmet on the base (cached)")
             continue
         if sid in subtasks:
             todo.append(sid)
     if not todo:
         return
-    log(f"phase 3: falsifier on {len(todo)} subtask(s) the satisfied-probe "
+    log(f"{phase}: falsifier on {len(todo)} subtask(s) the {label} "
         "found already met — a drop stands only when no probe shows the "
         "criterion unmet on the base (DESIGN §8)")
     normalized = [_delivery_norm_item(_satisfied_falsifier_item(subtasks[sid]))
@@ -20601,12 +20617,12 @@ async def _falsify_satisfied_drops(
         # Budget exhaustion is the hard backstop: it stops the run.
         raise
     except Exception as e:
-        log(f"  satisfied-probe: falsifier raised {type(e).__name__}: {e} — "
-            "the probe's drops stand")
+        log(f"  {label}: falsifier raised {type(e).__name__}: {e} — "
+            "its drops stand")
         return
     if meta.get("skipped"):
-        log(f"  satisfied-probe: falsifier not run — {meta['skipped']}; the "
-            "probe's drops stand")
+        log(f"  {label}: falsifier not run — {meta['skipped']}; its "
+            "drops stand")
     for i, sid in enumerate(todo):
         fi = (progress.get("items") or {}).get(str(i))
         if not isinstance(fi, dict):
@@ -20619,7 +20635,7 @@ async def _falsify_satisfied_drops(
             dropped.pop(sid, None)
             s_ = next((x for x in fi.get("samples") or []
                        if isinstance(x, dict) and x.get("confirmed")), {})
-            log(f"  satisfied-probe {sid}: kept — a falsifier probe of "
+            log(f"  {label} {sid}: kept — a falsifier probe of "
                 f"\"{_scope_norm(str(s_.get('item_span_quote') or ''))[:160]}\" "
                 "fails under B* on the base")
     st.save()
@@ -46445,8 +46461,9 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     would fail its non-empty-branch check, and the PLANNING-time callers
     have no run worktree to remove.
 
-    The post-execution caller, whose waves did run, does: `phase_finalize`
-    runs `cleanup.sh --run-id <id>` (worktrees only; no branch is deleted —
+    The post-execution callers, whose waves did run, do: `phase_finalize`
+    and `_finish_if_every_fix_absent_on_base` each run
+    `cleanup.sh --run-id <id>` (worktrees only; no branch is deleted —
     DESIGN §6 *Branch cleanup at finalize*) ITSELF before calling this, and
     a future caller that reaches here after any worktree was created must
     do the same."""
@@ -69583,6 +69600,18 @@ async def _acceptance_passes_on_head(st: "State", caps: dict) -> bool:
             and not _acceptance_work_fails(res, sets))
 
 
+async def _held_out_shows_no_work_on_head(st: "State", caps: dict) -> bool:
+    """DESIGN §8 *A plan whose fixes are all already on HEAD ends as no
+    work*: the held-out sets show no work on HEAD — every set written was
+    discarded because its defect cases already pass at the run's start (the
+    runner's per-case verdict, and what a symptom that no longer happens
+    produces), or the sets measured on HEAD pass. No set, or none
+    measurable, is no evidence."""
+    if _acceptance_all_fixed_by_execution(st.data.get("acceptance") or {}):
+        return True
+    return await _acceptance_passes_on_head(st, caps)
+
+
 def _prior_acceptance_dispute_record(st: "State") -> dict | None:
     """The `acceptance_dispute` of the most recent COMPLETED same-task run,
     or None. Same sibling rules as `_prior_delivery_residual`: exact task
@@ -69678,16 +69707,17 @@ async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
                                               plans: list[dict]) -> bool:
     """DESIGN §8 *A plan whose fixes are all already on HEAD ends as no
     work*: every subtask flagged `fixes_reported_symptom` before the
-    satisfied-probe sweep was dropped by it, and the held-out sets pass on
-    HEAD. Ends the run and returns True; otherwise the plan proceeds. Typed
-    fields and exit codes only. Fail-open: an error proceeds with the plan."""
+    satisfied-probe sweep was dropped by it, and the held-out sets show no
+    work on HEAD (`_held_out_shows_no_work_on_head`). Ends the run and
+    returns True; otherwise the plan proceeds. Typed fields and exit codes
+    only. Fail-open: an error proceeds with the plan."""
     fix_ids_after = {s_["id"] for p_ in plans
                      for s_ in (p_.get("subtasks") or [])
                      if s_.get("fixes_reported_symptom")}
     if not fix_ids_before or fix_ids_after:
         return False
     try:
-        passes = await _acceptance_passes_on_head(st, caps)
+        passes = await _held_out_shows_no_work_on_head(st, caps)
     except Exception as e:
         log(f"acceptance: the already-fixed check raised "
             f"{type(e).__name__}: {e} — proceeding with the plan")
@@ -69697,8 +69727,114 @@ async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
     _finish_no_work_run(st, {
         "<every fix already on HEAD>": (
             "every subtask fixing the reported symptom was dropped as "
-            "already satisfied, and the held-out acceptance sets pass on "
-            "HEAD")})
+            "already satisfied, and the held-out acceptance sets show no "
+            "work on HEAD")})
+    return True
+
+
+def _symptom_absent_fix_ids(st: "State") -> tuple[set[str], set[str]]:
+    """The plan's fix subtasks (`plan_snapshot` entries flagged
+    `fixes_reported_symptom`) and those of them that settled `complete`
+    with their implementer reporting the reported symptom absent on the
+    base (`check_symptom_evidence`'s `SYMPTOM_DID_NOT_REPRODUCE` finding in
+    `symptom_findings` — leerie's own code prefix, a mechanical string).
+    Typed fields and leerie's own finding codes only."""
+    subtasks = (st.data.get("plan_snapshot") or {}).get("subtasks") or {}
+    fix_ids = {sid for sid, s_ in subtasks.items()
+               if isinstance(s_, dict) and s_.get("fixes_reported_symptom")}
+    statuses = st.data.get("subtask_status") or {}
+    findings = st.data.get("symptom_findings") or {}
+    absent = {sid for sid in fix_ids
+              if statuses.get(sid) == "complete"
+              and any(str(f).startswith("SYMPTOM_DID_NOT_REPRODUCE")
+                      for f in findings.get(sid) or [])}
+    return fix_ids, absent
+
+
+async def _cleanup_run_worktrees(st: "State") -> None:
+    """`cleanup.sh --run-id`: the run's worktrees, no branch (DESIGN §6
+    *Branch cleanup at finalize*) — what a run that executed waves and ends
+    with nothing to push owes before `_finish_no_work_run`. Best-effort: a
+    hung cleanup must not keep the terminal state from being recorded."""
+    try:
+        await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
+    except subprocess.TimeoutExpired as _cleanup_exc:
+        log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); continuing")
+
+
+async def _finish_if_every_fix_absent_on_base(
+        st: "State", caps: dict, models: dict[str, str],
+        efforts: dict[str, str | None]) -> bool:
+    """DESIGN §8 *A plan whose fixes are all already on HEAD ends as no
+    work*, from execution: every fix subtask of the plan settled with its
+    implementer reporting the symptom absent on the base, the base-tree
+    falsifier shows none of their criteria unmet there (the probe's own
+    check, `_falsify_satisfied_drops`), and the held-out sets show no work
+    on HEAD. Ends the run as no work — its commits re-fix what was already
+    fixed and are not pushed — and returns True; otherwise False. Run before
+    each wave and after the last, and decided once: a decision to proceed is
+    recorded on every fix subtask's `symptom_absence` entry (`proceeded`),
+    since none of its inputs changes between waves, so no later wave runs
+    the falsifier or the held-out sets again."""
+    fix_ids, absent = _symptom_absent_fix_ids(st)
+    if not fix_ids or absent != fix_ids:
+        return False
+    cache: dict[str, dict] = st.data.setdefault("symptom_absence", {})
+    if all((cache.get(sid) or {}).get("proceeded") for sid in fix_ids):
+        return False
+
+    def _proceed(why: str) -> bool:
+        log(f"phase 5: every fix subtask reported the symptom absent, but "
+            f"{why} — proceeding")
+        for sid_ in fix_ids:
+            cache.setdefault(sid_, {})["proceeded"] = why
+        st.save()
+        return False
+
+    try:
+        base_sha = str(st.data.get("base_sha") or "")
+        probe_cache = st.data.get("satisfied_probe_cache") or {}
+        for sid in fix_ids:
+            entry = cache.setdefault(sid, {})
+            planned = probe_cache.get(sid) or {}
+            # The planning sweep's falsifier on this same base already
+            # answered for this criterion: it is not sampled again.
+            if ("falsifier" not in entry and base_sha
+                    and planned.get("base_sha") == base_sha
+                    and isinstance(planned.get("falsifier"), dict)):
+                entry["falsifier"] = dict(planned["falsifier"])
+        st.save()
+        # Every claim stands as a drop until a falsifier probe takes it out.
+        claims = {sid: {"reason": "already_satisfied"} for sid in fix_ids}
+        await _falsify_satisfied_drops(
+            st, caps, models, efforts, base_sha,
+            (st.data.get("plan_snapshot") or {}).get("subtasks") or {},
+            claims, cache, phase="phase 5", label="symptom check")
+        if set(claims) != fix_ids:
+            return _proceed("a falsifier probe shows "
+                            + ", ".join(sorted(fix_ids - set(claims)))
+                            + " unmet on the base")
+        if not await _held_out_shows_no_work_on_head(st, caps):
+            return _proceed("the held-out sets do not show it gone on HEAD")
+    except WorkerError:
+        # Budget exhaustion is the hard backstop: it stops the run.
+        raise
+    except Exception as e:
+        log(f"phase 5: the symptom-absent check raised {type(e).__name__}: "
+            f"{e} — proceeding")
+        return False
+    await _cleanup_run_worktrees(st)
+    _finish_no_work_run(
+        st,
+        {"<every fix found absent on the base>": (
+            "every subtask fixing the reported symptom ("
+            + ", ".join(sorted(fix_ids)) + ") found it absent on the base, "
+            "no falsifier probe shows it there, and the held-out acceptance "
+            "sets show no work on HEAD")},
+        headline=("phase 5: the reported symptom does not reproduce on the "
+                  "base — nothing to fix; recording the no-work terminal "
+                  "state"),
+        reset_plan_state=False)
     return True
 
 
@@ -90846,9 +90982,13 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
 
 async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                         models: dict[str, str],
-                        efforts: dict[str, str | None]) -> None:
+                        efforts: dict[str, str | None]) -> bool:
     """Phases 4-5: create staging, then run waves sequentially; within a wave,
-    subtasks in parallel (bounded by max_parallel)."""
+    subtasks in parallel (bounded by max_parallel). Returns True when the run
+    ended as no work because every fix subtask found the reported symptom
+    absent on the base (`_finish_if_every_fix_absent_on_base`, checked before
+    each wave and after the last — DESIGN §8 *A plan whose fixes are all
+    already on HEAD ends as no work*), else False."""
     log("phase 4: creating run-branch worktree")
     st.data["current_phase"] = "phase 4-5: implementing"
     st.save()
@@ -90925,6 +91065,12 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     start = st.data.get("completed_waves", 0)
     for wi in range(start, len(waves)):
         wave = waves[wi]
+
+        # Before the wave, so a resume past the wave that settled the last
+        # fix subtask decides here too.
+        if await _finish_if_every_fix_absent_on_base(st, caps, models,
+                                                     efforts):
+            return True
 
         # N30: periodic mid-run headroom check, once per wave — each wave
         # spawns worktrees/logs/calls.ndjson writes, so this is the natural
@@ -91239,6 +91385,9 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         st.data["completed_waves"] = wi + 1
         _settle_wave_entries(st)
         st.save()
+
+    return await _finish_if_every_fix_absent_on_base(st, caps, models,
+                                                     efforts)
 
 
 # `push_and_open_pr` was removed when finalize moved to the host
@@ -93539,7 +93688,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         _validate_plan(subtasks)
         _write_plan(leerie_dir, task, st, subtasks, waves)
 
-    await phase_execute(leerie_dir, st, caps, models, efforts)
+    if await phase_execute(leerie_dir, st, caps, models, efforts):
+        return
     # The delivery stage is one span (DESIGN §6 *Only a settled tip is
     # brought back*): its later steps take back commits its earlier steps
     # kept (a conformer flip, an item flip, a re-drive flip), so nothing it

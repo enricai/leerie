@@ -8619,14 +8619,20 @@ The `except SystemExit` handler stamps `finished_at` on *any* post-setup
 len(waves)` — so a container OOM-killed mid-wave can end up with
 `finished_at` set and only some waves integrated. **The completion
 signal is `completed_waves == len(waves)`** (or the documented
-cleared-but-empty terminal state, `waves = []`); `finished_at` stays
+cleared-but-empty terminal state, `waves = []`, or any run that ended in
+`_finish_no_work_run`'s terminal state — `current_phase` starting `done:`,
+whatever its outcome — which includes the exit before a wave once every
+fix subtask found the reported symptom absent, whose remaining waves are
+deliberately never run, §8 *A plan whose fixes are all already on HEAD
+ends as no work*); `finished_at` stays
 overloaded (the die-path stamp is still needed for discovery) and every
 consumer that treats a run as *terminal* instead cross-checks wave
 completion against `state.json`. Three gates enforce this:
 
 1. `_derive_run_status` returns `incomplete` (not `done`) when
    `finished_at` is set but `completed_waves < len(waves)` and the run is
-   neither killed nor paused.
+   neither killed nor paused, nor ended in `_finish_no_work_run`'s
+   terminal state.
 2. `phase_finalize`'s entry `die()`s rather than writing the real
    `finished_at` when `completed_waves < len(waves)` (a defensive guard —
    the normal wave loop only reaches finalize after all waves integrate).
@@ -9220,9 +9226,12 @@ completely scrub a finished run can do so with
 
 **The run outcome is decided once.** `_decide_outcome` is the single
 writer of state's `outcome` — `done`, `no_work` or `unconverged` — and every
-terminal path reaches it: the planning-time no-work exits and finalize's
-empty-branch exit (both through `_finish_no_work_run`) and the normal
-finalize path. The rule, benched as the P7 outcome simulation (90 historical
+terminal path reaches it: the planning-time no-work exits, the exit
+before a wave once every fix subtask found the reported symptom absent on
+the base (§8 *A plan whose fixes are all already on HEAD ends as no work*;
+its commits re-fix what was already fixed and do not ship, so it decides
+with no commits) and finalize's empty-branch exit (all three through
+`_finish_no_work_run`) and the normal finalize path. The rule, benched as the P7 outcome simulation (90 historical
 runs, 2000 trials each): the run is `unconverged` when a subtask settled
 `unconverged` and either the run branch is empty or final delivery detection
 did not read the required items on the tree that ships (*A subtask that did not converge is reported, not a veto*, below),
@@ -14560,6 +14569,35 @@ the sets are validated on the run's own start (§8), planning's HEAD is
 normally that very commit: every set has a defect case that failed there,
 so the answer is already known and the sets are not run again — the
 fixes are protected and a held no-work confirmation is disputed.
+
+The held-out sets show no work on HEAD when the sets measured there pass,
+or when every set written was discarded because its defect cases already
+pass at the run's start (`fixed_on_head_by_execution`) — the runner's
+per-case verdict, and exactly what a symptom that no longer happens
+produces. Without the second, a truly fixed symptom leaves no valid set to
+pass, and the rule could never fire for the case it exists for. No set
+written, or none measurable, is no evidence: the plan proceeds.
+
+The probe is not the only place a fix subtask learns its symptom is gone.
+Its implementer reproduces the symptom on the base before fixing it (§9 *A
+stale finding is not a bug*), and one that settles reporting it did not
+reproduce has found the same fact the probe finds, later. It counts the
+same: a fix subtask is already on HEAD when the probe dropped it **or** its
+implementer reported the symptom absent, and its claim goes through the
+same base-tree falsifier as the probe's (*A subtask is dropped as already
+satisfied only when the falsifier cannot show its criterion unmet on the
+base*) — a worker's reading either way, and one falsifier probe that fails
+on the base outranks it. Checked before each wave and after the last, and
+decided once, at the first such point where every fix subtask has
+reported — nothing it reads changes between waves, so a decision to go on
+is not measured again: once every fix subtask of the plan is so, and the
+held-out sets show no work on HEAD, the run ends as no work there, without
+the remaining waves or the delivery stage. Nothing it committed is pushed — those commits re-fix what
+was already fixed. Seen on a run of four waves and 224 worker calls whose
+first-wave fix subtask reported the symptom absent, which ended unconverged
+with the finding as a footnote. (On that run only one of its
+three fix subtasks reported it, and its held-out sets failed on the base,
+so the rule does not fire there: the tests outrank the reading.)
 
 **Requirement coverage: every span of the task is accounted for.** The
 classifier used to extract `required_items` only when the task was
@@ -22944,6 +22982,11 @@ Two further disciplines sit at the §12 axis:
   against code that doesn't yet exist trivially fails; the claim wanted is
   behavioural, which is why the field asks for a command and an observation
   rather than a boolean.
+
+  Advisory to the subtask, not to the run: when every fix subtask reports
+  the symptom absent, that decides the run's outcome (§8 *A plan whose
+  fixes are all already on HEAD ends as no work*), instead of being a note
+  on a run that went on fixing it.
 - **No backsliding.** The conformer can add commits but must not write to
   protected paths. The diff-scope check — no writes to `.leerie/`, `.git/`,
   or `.claude/` *except for the user-deliverable subtrees*

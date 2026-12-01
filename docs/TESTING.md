@@ -622,6 +622,33 @@ Three traps:
    measured, an empty subtask dict makes `NO_PLANNED_FILES_TOUCHED` unable
    to fire — so both raise instead, each pinned by its own non-coercion
    test.
+4. **Advisory to the subtask, not to the run** (#575).
+   `tests/test_symptom_absent_ends_no_work.py` drives the real
+   `phase_execute` wave loop, `_falsify_satisfied_drops` and
+   `_finish_no_work_run` on a real `State`: when every fix subtask settles
+   with `SYMPTOM_DID_NOT_REPRODUCE`, the base falsifier keeps none and the
+   held-out sets show no work on HEAD, the run ends `no_work` before the
+   next wave, nothing to push, worktrees cleaned. It keeps going when the
+   falsifier shows one criterion unmet on the base, when valid held-out
+   sets failed on the run's start, when no set was written, when only one
+   of three fix subtasks reported it (the issue's own run), and when the
+   plan has no fix subtask. A planning-time falsifier on the same base is
+   reused, never re-sampled, and a decision to go on is made once: the
+   held-out sets and the falsifier run once across the remaining waves. The shared held-out predicate
+   (`_held_out_shows_no_work_on_head`) also counts every set discarded
+   `fixed_on_head_by_execution` — without that, `_acceptance_passes_on_head`
+   answers False for exactly the evidence an absent symptom produces, at
+   planning time too. `_run_phases` is driven past planning to show it
+   stops after a no-work end of execution (no delivery stage, no finalize)
+   and still runs both otherwise. Mutations (each alone): the
+   `phase_execute` hook removed fails 5 tests, the predicate reverted fails
+   5, the falsifier call removed fails 4, the decide-once short-circuit
+   removed fails 1, `_run_phases`' early return removed fails 1. A run this
+   exit ends with an `unconverged` outcome (a non-fix subtask did not
+   converge) has `completed_waves < len(waves)` and no `no_work_required`,
+   and is still finished: `_derive_run_status` reads it `done`, not the
+   auto-resumable `incomplete` (here and in `tests/test_derive_run_status.py`;
+   removing that exemption fails one test in each file).
 
 The same change wired `check_production_evidence` into
 `_run_final_conformance` — #197 wired the per-subtask site and missed the
