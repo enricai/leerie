@@ -92678,6 +92678,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         st.data["verbosity"] = verbosity
         st.data["inspect_dirs"] = list(getattr(args, "inspect_dirs", []) or [])
         st.data["clarify"] = bool(args.clarify)
+        st.data["repos"] = st.data.get("repos") or {}
+        st.repo_entry()
         st.data["dangerously_skip_permissions"] = bool(
             args.dangerously_skip_permissions)
         # Recorded because this flag changes worker behaviour invisibly: it
@@ -92776,6 +92778,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             die("a task description is required (or use resume)")
         task = resolve_task_argument(args.task)
         st.data = {"task": task, "started_at": now(), "worker_count": 0,
+                   "repos": {_repo_alias(): {"root": str(st.repo_root)}},
                    "source_of_truth_pref": sot_pref,
                    "verbosity": verbosity,
                    "inspect_dirs": list(getattr(args, "inspect_dirs", []) or []),

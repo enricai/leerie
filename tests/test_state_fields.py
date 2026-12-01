@@ -269,3 +269,12 @@ def test_state_fields_has_no_duplicates(leerie):
         f"STATE_FIELDS contains duplicates: "
         f"{sorted(f for f in fields if fields.count(f) > 1)}"
     )
+
+
+def test_repos_map_is_seeded_on_both_init_branches(leerie):
+    """The per-repo state map `repos` must be seeded on the fresh AND the
+    resume arm (derived from the branch walk, not a hand list)."""
+    resume_keys, fresh_keys = _state_init_branch_keys(leerie)
+    assert "repos" in fresh_keys, "fresh arm does not seed st.data['repos']"
+    assert "repos" in resume_keys, "resume arm does not seed st.data['repos']"
+    assert "repos" in leerie.STATE_FIELDS
