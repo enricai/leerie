@@ -353,7 +353,7 @@ def test_setup_run_records_base_sha_through_phase_execute_code(leerie, env):
     src = Path(leerie.__file__).read_text()
     i = src.index('    proc = await _run_script("setup-run.sh"')
     seg = src[i:i + 1500]
-    assert 'st.data["base_sha"] = cut.stdout.strip()' in seg
+    assert 'st.repo_set("base_sha", cut.stdout.strip())' in seg
 
 
 # ------------------------------------------------ base_sha, not the name
