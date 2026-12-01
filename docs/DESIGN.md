@@ -24140,6 +24140,62 @@ Three layers follow, each derived from that one list:
   PR's CI failed on that test. On that repository 97 of 1,442 test files
   import no production file: 87 name one (most of them end-to-end tests
   that spawn a script), and 10 name none.
+  *The replacement runs the tests nearest each change by name, never every
+  importer.* The coupled tests above say which tests *can* reach a changed
+  file. Under a module nearly every test imports, that is nearly every test
+  file, and the replacement would be the forbidden suite under another
+  spelling: the matcher reads spellings, and a list naming every file reads
+  as a scoped run. Measured on this repository (#591, leerie 0.113.37): the
+  replacement ran 920 test files of a 919-file suite plus `conftest.py`.
+  Replayed over six recent commits, each touching the orchestrator module,
+  the coupled tests were 859–892 of 908–925 test files. That is never
+  exactly the whole suite, so a check for equality would not have caught
+  it, and a percentage cut-off would be a number nobody can derive. So the
+  replacement narrows by what changed, not where:
+  - *What a change names.* The changed lines of each changed production
+    file are read on both sides of the diff by a parser for its language
+    (tree-sitter; no table of languages). A line inside a definition names
+    every definition enclosing it, a method and its class alike. A line
+    outside every definition names its top-level statement's definitions
+    when it holds any (a decorator, an export wrapper), else the
+    statement's first identifier (the name it binds) and the line's own
+    first identifier. A comment or a blank line names nothing.
+  - *The nearest tests.* Among the tests coupled to that file (by import,
+    or by text when no import shows their reach), a changed name couples
+    the tests whose text names it. When none does, it couples those naming
+    a definition or statement that names it, and so on outward, stopping at
+    the first ring any test names. The index of who names whom covers
+    production code and test support (fixtures, helpers) alike.
+  - *Where a name says nothing, the file's coupling stands.* A file no
+    parser reads couples all its coupled tests, as does a name still
+    defined that no ring reaches (it is reached some way no name shows: a
+    dispatch, a framework). A name that is gone and that nothing names any
+    more couples nothing. A coupled test naming no definition of the
+    product at all (a guard reading every file; one naming only a module's
+    constants errs the same way) cannot be narrowed by name and stays
+    coupled; so does a reader of a changed data file. A changed path
+    outside the import graphs (data, config, a document) has no names: it
+    couples only those two kinds.
+  Following every ring instead of the first that reaches a test was
+  measured and rejected: in one large module names reach names, and the
+  rings reached 908 of 924 test files. Following none (the changed names
+  only) was rejected too: a test that imports a module and exercises it
+  without naming the changed binding would then run nothing. Over the same
+  six commits the replacement now runs 95 to 346 test files, most of them
+  readers of the documents and the config file those commits also changed
+  (266 of 346 read `.leerie/config.toml`), which the data rule above still
+  couples; the orchestrator change itself couples 19 of them in that one.
+  What this costs is stated, never silent. A test reaching a change only
+  through a caller nearer tests already name is not run, so the test files
+  coupled to the change that the replacement leaves out are counted on the
+  record (`not_run`) and listed under "Needs human verification", to run
+  by hand or in CI. And a selection that still holds every test file of
+  the suite is the forbidden command: it is not run, and that is a gap
+  (`forbidden_whole_suite_selection`), logged and listed like the others.
+  The replacement is rendered with the repo's own scoped template, so it
+  carries the options the repo's CI runs its tests with (a declared
+  `test_scoped`, or the options of a bare canonical command, §8 *Scoped
+  runners*).
   The baseline has no changes to couple to, so its test axis is recorded
   `skip_kind: scoped_at_final`.
   *The base is measured with the scoped command too.* A failure reaches a
