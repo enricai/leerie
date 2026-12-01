@@ -35,6 +35,9 @@ class _St:
     def save(self) -> None:
         pass
 
+    def repo_get(self, key, alias=None):
+        return self.data.get(key)
+
 
 def _abi() -> int:
     import importlib.util
