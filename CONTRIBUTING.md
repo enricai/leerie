@@ -2,8 +2,9 @@
 
 Thanks for considering a contribution. Leerie is small on purpose — a
 single-file Python orchestrator, stdlib-preferred (deps pinned in
-`requirements.txt`, `pytest` the only dev dependency), running inside a
-container (containerd via Colima on macOS, native on Linux; see
+`requirements.txt`, `pytest` and two of its plugins the only dev
+dependencies), running inside a container (containerd via Colima on
+macOS, native on Linux; see
 [`docs/INSTALL.md`](docs/INSTALL.md)). A good contribution preserves that
 shape: a focused fix or clearly-bounded feature that fits the documented
 architecture, with tests and docs updated to match.
@@ -19,7 +20,7 @@ a PR that touches more than a single layer.
 git clone https://github.com/enricai/leerie.git
 cd leerie
 pip install -r requirements.txt   # runtime deps — the test suite imports them
-pip install pytest jsonschema     # pytest is the only dev (host-side) dependency
+pip install pytest pytest-timeout pytest-xdist jsonschema  # dev deps, as CI
 ./leerie version           # smoke-check; uses the launcher's fast path —
                            # does NOT require the container runtime, so
                            # it works on a fresh clone with no Colima.

@@ -1434,3 +1434,56 @@ def test_the_as_written_retry_gets_only_what_is_left(leerie, e3_repo,
         str(e3_repo["staging"]), CMD, st, _caps(leerie), label="t",
         log_path=st.run_dir / "logs" / "t.log", timeout=1.1, serial=True))
     assert got is None and seen == [1.1], seen
+
+
+@pytest.mark.parametrize("cmd, serial_words, contradicting", [
+    # A command that passes xdist its `-n` (#577: this repository's own
+    # commands): the serial form is xdist's `-n 0`, never `-p no:xdist`,
+    # which unloads the plugin owning `-n` and stops the run at a usage
+    # error.
+    (CMD + " -n auto --timeout=600", ["-n", "0"], ["no:xdist"]),
+    (CMD + " -n4", ["-n", "0"], ["no:xdist"]),
+    (CMD + " --numprocesses=2", ["-n", "0"], ["no:xdist"]),
+    # Every option xdist owns, not only `-n`: `-p no:xdist` makes each an
+    # unknown argument.
+    (CMD + " --dist load", ["-n", "0"], ["no:xdist"]),
+    (CMD + " --maxprocesses=2", ["-n", "0"], ["no:xdist"]),
+    # No `-n` of its own: the plain serial flags, so a repository without
+    # xdist still runs.
+    (CMD, ["-p", "no:xdist"], ["0"]),
+])
+def test_the_serial_rerun_never_contradicts_the_commands_flags(
+        leerie, e3_repo, monkeypatch, cmd, serial_words, contradicting):
+    """DESIGN §9 *Which failures are new*, step 2: the first attempt of a
+    serial capture is the command with its runner's serial flags appended,
+    and those flags never contradict one the command already carries."""
+    st = e3_repo["st"]
+    seen: list[list[str]] = []
+
+    async def run(argv, *, timeout, **kw):
+        seen.append(list(argv))
+    monkeypatch.setattr(leerie, "_run_streaming", run)
+    asyncio.run(leerie._capture_failing_test_ids(
+        str(e3_repo["staging"]), cmd, st, _caps(leerie), label="t",
+        log_path=st.run_dir / "logs" / "t.log", timeout=30.0, serial=True))
+    assert len(seen) == 2, seen  # serial form, then as written (no report)
+    first, second = (" ".join(a) for a in seen)
+    tail = " ".join(serial_words)
+    assert tail in first and tail not in second, (first, second)
+    assert cmd in first and cmd in second
+    after = first[first.index(cmd) + len(cmd):]
+    assert after.split()[:len(serial_words)] == serial_words, after
+    for w in contradicting:
+        assert w not in after.split(), after
+
+
+def test_only_the_runners_own_words_call_for_the_override(leerie):
+    """A `-n` that is not pytest's own option leaves the plain serial
+    flags: an operand after `--`, another command's option, or a word
+    inside a substitution."""
+    for cmd in ("pytest x.py -- -n", "head -n 3 f; pytest x.py",
+                "pytest $(echo -n x.py)"):
+        assert leerie._serial_runner_flags(cmd, "pytest") == "-p no:xdist", cmd
+    assert leerie._serial_runner_flags("pytest x.py -n 2", "pytest") == "-n 0"
+    assert leerie._serial_runner_flags("jest a.test.js", "jest") \
+        == "--runInBand"

@@ -54128,6 +54128,23 @@ _SERIAL_RUNNER_FLAGS: dict[str, str] = {
     "vitest": "--no-file-parallelism --maxWorkers=1",
     "playwright": "--workers=1",
 }
+# A runner's serial flags must not contradict a flag the command already
+# passes it (DESIGN §9 *Which failures are new*, step 2): `-p no:xdist`
+# unloads the plugin that owns `-n`, so a command carrying `-n` would stop
+# at a usage error and the confirm would fall back to its parallel form.
+# Such a command gets the plugin's own serial switch instead, which a later
+# `-n` overrides. Keyed by runner: (the options that make the override
+# necessary — every option the plugin the plain flags unload owns, since
+# each is an unknown argument without it — the serial flags then used).
+# pytest's are pytest-xdist 3.8's "distributed and subprocess testing"
+# group. Fixed CLI surface.
+_SERIAL_RUNNER_OVERRIDES: dict[str, tuple[tuple[str, ...], str]] = {
+    "pytest": (("-n", "--numprocesses", "--maxprocesses",
+                "--max-worker-restart", "--dist", "--loadscope-reorder",
+                "--no-loadscope-reorder", "--tx", "--px", "-d",
+                "--rsyncdir", "--rsyncignore", "--testrunuid",
+                "--maxschedchunk", "-f", "--looponfail"), "-n 0"),
+}
 # One confirm at a time per event loop (Q9 ran confirms through a single-
 # slot semaphore), created lazily for the same cross-loop reason as
 # `_BLT_SEMS`.
@@ -54942,8 +54959,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         return None
     attempts = []
     if serial and runner in _SERIAL_RUNNER_FLAGS:
-        flagged = _append_runner_flags(cmd, runner, run_files,
-                                       _SERIAL_RUNNER_FLAGS[runner])
+        flagged = _append_runner_flags(
+            cmd, runner, run_files,
+            _serial_runner_flags(cmd, runner, run_files))
         if flagged is not None:
             attempts.append(flagged)
     # Only the serial form's own wall time is a rerun's serial cost.
@@ -63089,6 +63107,39 @@ def _append_runner_flags(cmd: str, runner: str, files: Iterable[str],
                                        ("word", _PLACEMENT_PROBE, 0)]:
         return None
     return f"{raw} {flags}"
+
+
+def _serial_runner_flags(cmd: str, runner: str,
+                         files: Iterable[str] = ()) -> str | None:
+    """The flags that make `runner` run `cmd` serially
+    (`_SERIAL_RUNNER_FLAGS`), or its `_SERIAL_RUNNER_OVERRIDES` form when
+    the runner's own words in `cmd` already pass one of the options the
+    plain flags would contradict (`-n auto`, `-n4`, `--dist=load`); None
+    for a runner with no serial flags. Words after `--` are operands, and
+    words inside a substitution are not the runner's."""
+    flags = _SERIAL_RUNNER_FLAGS.get(runner)
+    override = _SERIAL_RUNNER_OVERRIDES.get(runner)
+    if flags is None or override is None:
+        return flags
+    scanned = _shell_scan(_strip_trailing_blank(cmd))
+    if scanned is None:
+        return flags
+    tokens = scanned[0]
+    at = _runner_positions(tokens, runner, files)
+    if not at:
+        return flags
+    opts, serial = override
+    for kind, word, depth in tokens[min(at) + 1:]:
+        if kind != "word" or depth != 0:
+            continue
+        if word == "--":
+            break
+        for o in opts:
+            if (word == o or word.startswith(o + "=")
+                    or (not o.startswith("--") and len(word) > len(o)
+                        and word.startswith(o))):
+                return serial
+    return flags
 
 
 def _strip_trailing_blank(cmd: str) -> str:

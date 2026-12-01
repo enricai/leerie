@@ -11,4 +11,17 @@ setup_packages = "python3-pip python3-venv"
 # is DEFERRED to the whole-tree pass — it no longer falls back to the canonical
 # `pytest` (DESIGN §9: that fallback ran the whole suite on 57–64% of this
 # repo's subtasks once tasks started producing docs-only subtasks).
-test_scoped = "python3 -m pytest {test_files} -q"
+test_scoped = "python3 -m pytest {test_files} -q -n auto --timeout=600"
+
+# The whole suite, run as CI runs it (.github/workflows/test.yml): parallel
+# under pytest-xdist and with pytest-timeout's per-test bound, both installed
+# by CONTRIBUTING.md's development setup. Declared rather than left to
+# discovery, which in a leerie-on-leerie run (#577) read CI's `-n 4
+# --timeout=600` and emitted `python -m pytest tests/` without them. Without
+# the two flags every test run of a subtask was serial and a test it broke
+# could hang until the 5400 s command cap: measured, a 118-file sweep's
+# scoped run spent its whole 5400 s on one CPU (~3 s per test) and timed out
+# at 88%, one stretch of 72 tests taking 837 s. `-n auto` sizes from the CPUs
+# leerie grants the command (its affinity; DESIGN §6 *What a command sees is
+# what it was granted*), and the same two flags apply to `test_scoped` above.
+test = "python3 -m pytest tests/ -n auto --timeout=600"

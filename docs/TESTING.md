@@ -3241,6 +3241,16 @@ run base folds in siblings — the first recovery attempt reported 0%
 source-only this way, and so shipped a fixture that could not exercise the
 no-test-file path at all).
 
+This repository's own declared commands are pinned by
+`tests/test_repo_test_commands_match_ci.py` (5) (#577): the canonical `test`
+(`resolve_blt`) and the rendered `test_scoped` proxy (`resolve_blt_scoped`
+then `_render_scoped`) carry CI's per-test `--timeout` and `-n auto`, and
+every pytest plugin those flags need is installed by the development setup
+the provision worker reads (`_gather_provision_fixtures`' `contributing`).
+The expected values are read from `.github/workflows/test.yml`, never
+restated. Measured cause: a 118-file sweep's scoped measurement ran
+serially with no per-test bound for its whole 5400 s and timed out at 88%.
+
 ## The whole suite is orchestrator-owned
 
 `tests/test_full_suite_ownership.py` (155) covers DESIGN §9's two
@@ -6595,6 +6605,17 @@ no rerun, `_confirm_select`'s ranking and sizing, both empty-base-list
 callers of the final diff (a scoped command, unknown baseline IDs — review
 round 6 D-H3), a file sized out of the final diff, and the as-written retry
 bounded by what is left (review round 6 C1).
+
+#577 (a serial form never contradicts the command's own flags; DESIGN §9
+step 2): `test_the_serial_rerun_never_contradicts_the_commands_flags` drives
+the real `_capture_failing_test_ids(serial=True)` (only `_run_streaming`
+stubbed) on commands passing xdist `-n auto`, `-n4`, `--numprocesses=2`,
+`--dist load` and `--maxprocesses=2`. Each one's serial attempt ends `-n 0`,
+never `-p no:xdist`, which would make the option an unknown argument and
+drop the confirm to its parallel form, and a command passing none keeps
+`-p no:xdist`. `test_only_the_runners_own_words_call_for_the_override`
+pins that an operand after `--`, another command's `-n` and one inside a
+substitution leave the plain flags.
 
 #532 (a failure the budget left unsettled on the tree that ships is never
 `done`, base side or not; DESIGN §9 step 4):
