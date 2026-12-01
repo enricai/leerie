@@ -84,6 +84,10 @@ USER_REPO="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
 # The operator's directory below the top level ("" at the top level): a
 # relative path the container reads from /work is prefixed with it.
 OPERATOR_SUBDIR=""
+# The workspace (N=1): the repository's alias is its basename, and the
+# container mounts it read-only at /work/<alias>.
+REPO_ALIAS="$(basename "$USER_REPO")"
+REPO_MOUNT="/work/$REPO_ALIAS"
 case "$OPERATOR_DIR" in
   "$USER_REPO"/*) OPERATOR_SUBDIR="${OPERATOR_DIR#"$USER_REPO"/}" ;;
 esac
@@ -6950,7 +6954,7 @@ collect_inspect_path() {
       # defensiveness is one quote-pair.
       local rel="${resolved#"$user_repo_resolved"}"
       remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
-      REWRITTEN_ARGS+=(--inspect-dir "/work${rel}")
+      REWRITTEN_ARGS+=(--inspect-dir "${REPO_MOUNT}${rel}")
       return 0
       ;;
   esac
@@ -11552,7 +11556,8 @@ else
     # Read-only: nothing in the container writes the user's checkout; what
     # the run gives it reaches it through the host after the container exits
     # (the bring-back, the captured deps). DESIGN §6 *The explicit channel*.
-    -v "$USER_REPO:/work:ro"
+    -v "$USER_REPO:$REPO_MOUNT:ro"
+    -e "LEERIE_REPO_DIR=$REPO_MOUNT"
     # The launch's own copy of leerie's code, never the install itself
     # (DESIGN §6 *A launch runs only the leerie code it started with*).
     -v "$_code_dir:/opt/leerie-image:ro"
@@ -11560,7 +11565,7 @@ else
     ${AUTH_MOUNTS[@]+"${AUTH_MOUNTS[@]}"}
     ${CACHE_MOUNTS[@]+"${CACHE_MOUNTS[@]}"}
     ${INSPECT_MOUNTS[@]+"${INSPECT_MOUNTS[@]}"}
-    -w /work
+    -w "$REPO_MOUNT"
     "${REPO_IMAGE_REF:-$IMAGE_TAG}" ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}
     ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"}
   )

@@ -154,7 +154,9 @@ fi
 # broker the same way (scripts/remote/seed-common.sh) and PID 1 starts none.
 BROKER="/opt/leerie-image/scripts/cgroup-broker.py"
 
-cd /work
+# The launcher mounts the repo at /work/<alias> and names it; remote runs
+# seed /work itself.
+cd "${LEERIE_REPO_DIR:-/work}"
 
 # -- The home: copy the staged host files into place. --
 # The launcher mounts the whole per-run host scratch dir ($STAGE: the CLI's
@@ -230,13 +232,13 @@ fi
 # it needs no ownership: the image sets git's safe.directory '*'.
 _work_is_read_only() {
   # `/proc/self/mounts`: device, mount point, type, options (comma-separated).
-  awk '$2 == "/work" { n = split($4, o, ","); for (i = 1; i <= n; i++)
+  awk -v d="${LEERIE_REPO_DIR:-/work}" '$2 == d { n = split($4, o, ","); for (i = 1; i <= n; i++)
          if (o[i] == "ro") ro = 1 } END { exit ro ? 0 : 1 }' \
     /proc/self/mounts 2>/dev/null
 }
 if [ "$ROOTLESS" != "true" ] && getent passwd leerie >/dev/null 2>&1; then
   if ! _work_is_read_only; then
-    chown leerie: /work 2>/dev/null || true
+    chown leerie: "${LEERIE_REPO_DIR:-/work}" 2>/dev/null || true
   fi
   # The Dockerfile leaves /home/leerie/.local, .cache, and .gnupg
   # root-owned (rootless needs that; see the Dockerfile comment there).
