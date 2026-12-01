@@ -236,3 +236,24 @@ def test_layout_overlay_leaves_orphans_and_finished_runs_alone(leerie):
     assert w("in-progress", None) == "in-progress"
     assert "other-leerie" in leerie.RUN_STATUSES
     assert "other-leerie" not in leerie._AUTO_RESUMABLE_STATUSES
+
+
+# ------------------------------------------- per-repo sibling directories
+
+def test_run_dir_holds_per_repo_siblings_never_the_bare_names(
+        leerie, tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    paths = {
+        "repo.a": leerie._run_repo_path(run, "a"),
+        "worktrees.a": leerie._run_worktrees(run, "a"),
+        "tree-repos.a": leerie._run_tree_repos(run, "a"),
+        "clone-gits.a": leerie._run_clone_gits(run, "a"),
+    }
+    assert {k: v.parent for k, v in paths.items()} == {k: run for k in paths}
+    assert {k: v.name for k, v in paths.items()} == {k: k for k in paths}
+    assert leerie._staging_path(run, "a") == run / "worktrees.a" / "staging"
+    # Two aliases never share a directory.
+    assert leerie._run_worktrees(run, "b") != paths["worktrees.a"]
+    # An alias in the environment is what the unsuffixed call resolves to.
+    monkeypatch.setattr(leerie, "_REPO_ALIAS", "envalias")
+    assert leerie._run_repo_path(run) == run / "repo.envalias"
