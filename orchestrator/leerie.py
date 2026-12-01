@@ -650,6 +650,10 @@ DEFAULT_CAPS = {
 # `state.json` field table in IMPLEMENTATION.md §8 — drift in either
 # direction is caught by tests/test_state_fields.py.
 STATE_FIELDS = (
+    # repos: {alias: {root, working_branch, pr_base_branch, base_sha}} -- the
+    # inherently per-repo keys, read through `State.repo_get` and written by
+    # `State.repo_set` (flat copies are kept for older readers and resume).
+    "repos",
     "task", "started_at", "finished_at",
     "waves", "completed_waves", "subtask_status",
     # Written by the LAUNCHER's `accept-blocked` mutator, not by this
@@ -14201,7 +14205,7 @@ def _run_repo_unusable(st: "State", repo: Path) -> str:
     change (review round 17 H1)."""
     if not (repo / "HEAD").is_file():
         return "it is missing"
-    anchor = st.data.get("base_sha") or _USER_HEAD_REF
+    anchor = st.repo_get("base_sha") or _USER_HEAD_REF
     r = _git_sync(["--git-dir", str(repo), "rev-parse", "--verify", "-q",
                    f"{anchor}^{{commit}}"], timeout=30)
     if r.returncode != 0:
@@ -14535,7 +14539,7 @@ def _working_branch_arg(st: "State") -> list[str]:
     another branch must not re-base the run onto it. Empty — the scripts then
     use the live HEAD — before the branch is recorded, or when the run
     started detached (`git rev-parse --abbrev-ref` printed `HEAD`)."""
-    wb = st.data.get("working_branch") or ""
+    wb = st.repo_get("working_branch") or ""
     return [wb] if wb and wb != "HEAD" else []
 
 
@@ -22507,7 +22511,7 @@ def run_rebaser(
     # repository holds it, while the working branch's name may not resolve
     # there (review round 17 M1). A run from before `base_sha` keeps the
     # name, best-effort as before.
-    run_base = st.data.get("base_sha") or working_branch
+    run_base = st.repo_get("base_sha") or working_branch
     sys_prompt = _load_prompt("rebaser")
     user_prompt = (
         f"The disposable worktree: {worktree}\n"
@@ -35481,6 +35485,35 @@ class State:
         _own_run_dir_until_exit(self.run_dir, self)
 
     @property
+    def state_root(self) -> Path:
+        """The state root (`leerie_root`), stored once."""
+        return self.leerie_root
+
+    @property
+    def repos(self) -> dict:
+        """`st.data["repos"]`: {alias: {root, working_branch,
+        pr_base_branch, base_sha}}. N=1 holds one entry."""
+        return self.data.setdefault("repos", {})
+
+    def repo_entry(self, alias: str | None = None) -> dict:
+        alias = alias or _repo_alias()
+        e = self.repos.setdefault(alias, {})
+        e.setdefault("root", str(self.repo_root))
+        return e
+
+    def repo_get(self, key: str, alias: str | None = None):
+        """A per-repo key: the repos map first, then the flat key an older
+        state.json carries."""
+        e = (self.data.get("repos") or {}).get(alias or _repo_alias())
+        if e and e.get(key) not in (None, ""):
+            return e[key]
+        return self.data.get(key)
+
+    def repo_set(self, key: str, value, alias: str | None = None) -> None:
+        self.repo_entry(alias)[key] = value
+        self.data[key] = value
+
+    @property
     def run_repo(self) -> Path:
         """The run's own repository, `<run-dir>/repo` (DESIGN §6 *The run's
         own repository*): every worktree and branch of the run lives there,
@@ -45997,7 +46030,7 @@ def _diff_base(st: "State") -> str | None:
     it, never the working branch's name, which in the run's repository is a
     ref a worker can move (DESIGN §6 *The run's own repository*). None
     before the cut."""
-    return st.data.get("base_sha") or None
+    return st.repo_get("base_sha") or None
 
 
 def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
@@ -90790,7 +90823,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     # repository*): leerie's own comparisons against the base read this,
     # never a branch name a worker can move. Recorded once, at the cut —
     # nothing is integrated before this save.
-    if not st.data.get("base_sha"):
+    if not st.repo_get("base_sha"):
         cut = await _run_proc(["git", "--git-dir", str(_run_repo(st)),
                               "rev-parse", "--verify", "-q",
                               f"refs/heads/{_compute_run_branch(st.run_id)}"
@@ -90798,7 +90831,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         if cut.returncode != 0 or not cut.stdout.strip():
             die("phase 4: the run branch is missing from the run's "
                 f"repository after setup-run.sh: {cut.stderr.strip()}")
-        st.data["base_sha"] = cut.stdout.strip()
+        st.repo_set("base_sha", cut.stdout.strip())
         st.save()
 
     # On Fly, machine stop SIGKILLs the orchestrator (PID 1 is sleep
@@ -91578,7 +91611,7 @@ async def _compose_pr_via_llm(st: "State",
                 f"not match any template; using default discovery")
 
         # 2. Collect git context. Commits are the spine; diff is sampled.
-        working_branch = st.data.get("working_branch") or "HEAD"
+        working_branch = st.repo_get("working_branch") or "HEAD"
         run_branch = _compute_run_branch(st.run_id)
         # The range is read in the run's own repository, from the commit the
         # run branch was cut from (DESIGN §6 *The run's own repository*).
@@ -92139,7 +92172,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # the moment that string is reworded. A state-only predicate was tried and
     # rejected — it identifies neither run, because `05f65221` recorded no
     # `dropped_subtasks` at all (its subtasks completed on a prior attempt).
-    working_branch = st.data.get("working_branch")
+    working_branch = st.repo_get("working_branch")
     base = _diff_base(st)
     if base:
         # In the run's own repository, from the commit the run branch was
@@ -92910,12 +92943,12 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                     ["git", "rev-parse", "--abbrev-ref", "HEAD"])
                 working_branch = (head_proc.stdout.strip()
                                   if head_proc.returncode == 0 else "")
-                st.data["working_branch"] = working_branch
+                st.repo_set("working_branch", working_branch)
                 # pr_base_branch defaults to working_branch when unset —
                 # the PR base only, never the diff fork-point (base_sha;
                 # see STATE_FIELDS comment).
                 pr_base_branch = getattr(args, "pr_base_branch", None) or working_branch
-                st.data["pr_base_branch"] = pr_base_branch
+                st.repo_set("pr_base_branch", pr_base_branch)
                 st.save()
                 # Refuse to duplicate a task another live run is already
                 # doing. `run_id` is the container id, so byte-identical task
@@ -94639,7 +94672,7 @@ def main() -> int | None:
                 list(st.data.get("run_choice_overrides") or [])
                 + [{**_o, "at": _at} for _o in _overrides])
             if any(_o["choice"] == "pr_base_branch" for _o in _overrides):
-                st.data["pr_base_branch"] = args.pr_base_branch
+                st.repo_set("pr_base_branch", args.pr_base_branch)
                 _write_run_json(st.run_dir, pr_base_branch=args.pr_base_branch)
             st.save()
     caps["strict_conformer"] = bool(args.strict_conformer)

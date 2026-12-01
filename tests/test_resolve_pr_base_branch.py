@@ -203,7 +203,7 @@ class TestRunStartWiring:
 
     def test_pr_base_branch_persisted_to_state(self, leerie):
         src = inspect.getsource(leerie)
-        assert 'st.data["pr_base_branch"] = pr_base_branch' in src
+        assert 'st.repo_set("pr_base_branch", pr_base_branch)' in src
 
     def test_defaults_to_working_branch_via_or(self, leerie):
         src = inspect.getsource(leerie)
