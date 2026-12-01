@@ -140,6 +140,38 @@ def test_a_deleted_case_is_run_from_the_base_and_fails(leerie, tmp_path):
     assert "test_kept" not in str(rec["changed"])
 
 
+def test_the_base_form_run_is_the_command_as_written_and_only_reruns_are_serial(
+        leerie, tmp_path, monkeypatch):
+    """#589: the base-form run only finds the candidates B* then reruns, so
+    it is the repository's scoped command exactly as written — its own
+    parallelism and per-test timeout kept — never the serial form, which
+    costs the sum of every file it names; each B* rerun is serial (DESIGN
+    §9 *Which failures are new*, step 2). Read from the commands that
+    really ran."""
+    w = World(leerie, tmp_path)
+    w.commit({"lib.py": SPENT,
+              "tests/test_cases.py": CASES.split("\n\ndef test_spends")[0]
+              + "\n"})
+    ran: list[str] = []
+    real = leerie._run_streaming
+
+    async def spy(argv, *a, **kw):
+        ran.append(str(kw.get("label")))
+        return await real(argv, *a, **kw)
+    monkeypatch.setattr(leerie, "_run_streaming", spy)
+    rec = w.check()
+    assert [r["file"] for r in rec["changed"]] == ["tests/test_cases.py"]
+    written = "python3 -m pytest -q -p no:cacheprovider tests/test_cases.py"
+    first = [r.split(": ", 1)[1] for r in ran
+             if r.startswith("t-base-form-ids: ")]
+    reruns = [r.split(": ", 1)[1] for r in ran
+              if r.startswith("t-base-form-") and ": " in r
+              and not r.startswith("t-base-form-ids: ")]
+    assert first == [written]
+    # Interleaved base/final pairs, every one serial.
+    assert reruns == [f"{written} -p no:xdist"] * (2 * w.caps["confirm_pairs"])
+
+
 def test_a_loosened_assertion_still_asserts_the_old_value(leerie, tmp_path):
     w = World(leerie, tmp_path)
     w.commit({"lib.py": LIB.replace("return 5", "return 2"),

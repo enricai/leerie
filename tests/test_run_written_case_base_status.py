@@ -214,6 +214,37 @@ def test_each_status_rests_on_every_base_rerun(leerie, tmp_path, monkeypatch):
     assert len(calls) - len(base_runs) == 1
 
 
+def test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial(
+        leerie, tmp_path, monkeypatch):
+    """#589: the tree's own run only names the cases, which the base's
+    reruns then read, so it is the repository's scoped command exactly as
+    written — its own parallelism and per-test timeout kept — and never the
+    serial form, which made a 131-file run take the files one at a time for
+    over an hour. Each base rerun is B*'s, and serial (DESIGN §9 *Which
+    failures are new*, step 2). Read from the commands that really ran."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    ran: list[str] = []
+    real = leerie._run_streaming
+
+    async def spy(argv, *a, **kw):
+        ran.append(str(kw.get("label")))
+        return await real(argv, *a, **kw)
+    monkeypatch.setattr(leerie, "_run_streaming", spy)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    written = ("python3 -m pytest -q -p no:cacheprovider "
+               "tests/test_old.py tests/test_run.py")
+    tree = [r.split(": ", 1)[1] for r in ran if r.startswith("t-cases-ids: ")]
+    base = [r.split(": ", 1)[1] for r in ran
+            if r.startswith("t-cases-base")]
+    assert tree == [written]
+    assert base == [f"{written} -p no:xdist"] * w.caps["confirm_pairs"]
+    # The statuses are the base reruns', as before.
+    assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] == "fails"
+    assert _by_name(rec)["tests/test_run.py::test_zero_is_zero"] == "passes"
+
+
 def test_no_kept_base_rerun_stands_in_for_a_measured_one(leerie, tmp_path,
                                                          monkeypatch):
     """Each status reads a real base rerun's report (which cases ran, which
