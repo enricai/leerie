@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys as _sys0
 from pathlib import Path
 
 import pytest
+
+_sys0.path.insert(0, str(Path(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 
 from tests.conftest import HAS_JQ
 from tests.conftest import run_git_out  # noqa: E402
@@ -46,7 +50,7 @@ def run(tmp_path):
     _git(user, "commit", "-qm", "base")
     run_dir = tmp_path / "state" / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    repo = run_dir / "repo"
+    repo = leerie._run_repo_path(run_dir)
     _git(tmp_path, "init", "-q", "--bare", str(repo))
     _git(repo, "fetch", "-q", str(user), "+refs/heads/main:refs/heads/main")
     wt = tmp_path / "wt"

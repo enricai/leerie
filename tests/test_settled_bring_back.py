@@ -13,6 +13,10 @@ harnesses stub are stubbed. Synthetic text.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import ast
 import asyncio
 import json
@@ -67,7 +71,7 @@ def _bring_back(run_dir: Path, user: Path) -> tuple[int, str, str]:
 def _settled(run_dir: Path, tip: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", "-c", '. "$1"; _host_settled_tip "$2" "$3" "$4"', "_",
-         str(HOST_FINALIZE_SH), str(run_dir / "repo"),
+         str(HOST_FINALIZE_SH), str(leerie._run_repo_path(run_dir)),
          str(run_dir / "state.json"), tip],
         env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
         capture_output=True, text=True)
@@ -295,7 +299,7 @@ def _host_copy(st, staging: Path, user: Path) -> Path:
     run_dir.mkdir(parents=True)
     (run_dir / "state.json").write_text(Path(st.path).read_text())
     subprocess.run(["git", "clone", "-q", "--bare", str(staging),
-                    str(run_dir / "repo")], check=True, capture_output=True)
+                    str(leerie._run_repo_path(run_dir))], check=True, capture_output=True)
     return run_dir
 
 
@@ -630,7 +634,7 @@ def host_run(tmp_path):
     run_id = "c0ffee507507"
     run_dir = tmp_path / "state" / "runs" / run_id
     run_dir.mkdir(parents=True)
-    repo = run_dir / "repo"
+    repo = leerie._run_repo_path(run_dir)
     _git(tmp_path, "init", "-q", "--bare", str(repo))
     _git(repo, "fetch", "-q", str(user), "+refs/heads/main:refs/heads/main")
     wt = tmp_path / "wt"

@@ -133,7 +133,7 @@ def env(leerie, tmp_path, monkeypatch):
              "LEERIE_GIT_DIR": str(run_repo)})
     tree = Path(made.stdout.strip().splitlines()[-1])
     assert tree == leerie._subtask_worktree_path(run_dir, "feat-001")
-    assert tree != run_dir / "worktrees" / "feat-001"
+    assert tree != leerie._run_worktrees(run_dir) / "feat-001"
     _install_fake(tree)
     # Measurements run in the subtask's committed view, which leerie
     # installs from the recipe (DESIGN §8 *Every measurement reads the

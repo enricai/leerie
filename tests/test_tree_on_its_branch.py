@@ -263,7 +263,7 @@ def test_a_no_work_run_with_a_verdict_is_no_work_after_cleanup(
     _git(repo, "update-ref", "-d", "refs/heads/leerie/runs/nowork-001")
     _git(st.run_repo, "branch", "leerie/runs/nowork-001",
          "refs/leerie/user-head")
-    assert not (st.run_dir / "worktrees" / "staging").exists()
+    assert not (leerie._staging_path(st.run_dir)).exists()
     leerie._finish_no_work_run(st, {"<finalize>": "empty"},
                                reset_plan_state=False)
     assert st.data["outcome"] == "no_work", st.data["outcome_reasons"]

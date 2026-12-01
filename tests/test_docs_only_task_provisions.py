@@ -90,7 +90,7 @@ def env(leerie, tmp_path, monkeypatch):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _sh(["git", "worktree", "add", "-q", "-b", f"leerie/runs/{run_id}",
          str(staging), "main"], cwd=repo)
     st = leerie.State(leerie_root, run_id)

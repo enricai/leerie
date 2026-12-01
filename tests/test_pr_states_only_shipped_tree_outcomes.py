@@ -61,7 +61,7 @@ def env(leerie, tmp_path):
     run_dir = leerie_root / "runs" / run_id
     for d in ("subtasks", "logs", "worktrees"):
         (run_dir / d).mkdir(parents=True, exist_ok=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), branch)
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"},

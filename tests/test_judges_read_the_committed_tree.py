@@ -31,7 +31,7 @@ _git = functools.partial(run_git_out, config=("user.email=t@t", "user.name=t"))
 def _staging(leerie, tmp_path):
     st = leerie.State(tmp_path / "state", "r")
     st.data = {"task": "t", "worker_count": 0}
-    staging = _delivery_tree(st.run_dir / "worktrees" / "staging")
+    staging = _delivery_tree(leerie._staging_path(st.run_dir))
     return st, staging
 
 

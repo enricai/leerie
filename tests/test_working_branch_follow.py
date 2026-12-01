@@ -272,7 +272,7 @@ class TestSatisfiedCacheKey:
         st.path = st.run_dir / "state.json"
         st.path.write_text("{}")
         st.data = {
-            "planning_worktree": str(st.run_dir / "worktrees" / "planning"),
+            "planning_worktree": str(leerie._run_worktrees(st.run_dir) / "planning"),
             "telemetry": {"calls": 0, "cost_usd": 0.0,
                           "input_tokens": 0, "output_tokens": 0},
             "verbosity": "quiet", "worker_count": 0,

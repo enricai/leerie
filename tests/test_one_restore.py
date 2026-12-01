@@ -85,7 +85,7 @@ def test_a_nested_repo_does_not_survive_the_resume(leerie, tmp_path,
                         run_id, "main"], cwd=repo, check=True,
                        capture_output=True)
     setup()
-    staging = root / "runs" / run_id / "worktrees" / "staging"
+    staging = root / "runs" / leerie._staging_path(run_id)
     subprocess.run(["git", "init", "-q", str(staging / "upstream")],
                    check=True)
     (staging / "upstream" / "lib.py").write_text("x = 1\n")

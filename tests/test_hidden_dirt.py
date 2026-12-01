@@ -62,7 +62,7 @@ def _staging(tmp_path: Path, leerie) -> tuple[Path, Path, str]:
     run_dir.mkdir(parents=True)
     r = leerie._ensure_run_repo(_St(u, run_dir))
     _git(r, "branch", BR, "main")
-    stg = run_dir / "worktrees" / "staging"
+    stg = leerie._staging_path(run_dir)
     _git(r, "worktree", "add", "-q", str(stg), BR)
     return r, stg, _git(stg, "rev-parse", "HEAD")
 

@@ -175,7 +175,7 @@ def test_the_shim_is_asked_for_the_layers_only_when_isolated(
 
 
 def test_no_tree_may_hold_the_run_layer(leerie):
-    assert {"run-layer", "run-layer.new"} <= set(leerie._MEASURE_PRIVATE)
+    assert {"run-layer", "run-layer.new"} <= set(leerie._measure_private())
 
 
 # ------------------------------------------- leerie's own view of the run
@@ -352,7 +352,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-view"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-view"
 g("worktree", "add", "-q", str(wt), "main", cwd=repo)
 chk = run_dir / "hook-checkout"
 g("worktree", "add", "-q", "--detach", str(chk), "main", cwd=repo)

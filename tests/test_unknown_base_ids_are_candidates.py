@@ -54,7 +54,7 @@ def _make_repo(leerie, tmp_path, base_files, final_files):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "x", "working_branch": "main", "base_sha": base,
                "subtask_status": {"feat-001": "done"},
@@ -62,7 +62,7 @@ def _make_repo(leerie, tmp_path, base_files, final_files):
     st.repo_root = repo
     st.save()
     leerie._ensure_run_repo(st)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(st.run_repo, "worktree", "add", "-q", "-b", f"leerie/runs/{run_id}",
          str(staging), base)
     write(staging, final_files)

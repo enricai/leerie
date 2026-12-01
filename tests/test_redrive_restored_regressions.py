@@ -17,6 +17,10 @@ roll-back through the real `_run_delivery_redrive` on the base-form World
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 
@@ -847,9 +851,9 @@ class RealWorld:
             "acceptance": {"validity_base": base, "sets": [], "gate": {}}}
         st.save()
         leerie._ensure_run_repo(st)
-        run_repo = st.run_dir / "repo"
+        run_repo = leerie._run_repo_path(st.run_dir)
         _git(run_repo, "fetch", "-q", str(repo), f"+{head}:refs/leerie/t")
-        self.staging = st.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(st.run_dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         _git(run_repo, "worktree", "add", "-q", "-B",
              leerie._compute_run_branch(st.run_id), str(self.staging), head)

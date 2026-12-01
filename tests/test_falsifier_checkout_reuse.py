@@ -121,7 +121,7 @@ def test_a_later_call_keeps_the_install(pin, leerie, env, name, writer):
     a = _commit(leerie, staging, {"src/a.txt": "2"})
     wt = _prepare(leerie, st, caps, name, a, writer=writer)
     assert leerie._run_tree_location(wt)[1].parent.name == \
-        leerie.CLONE_GITS_NAME                       # a clone, not a worktree
+        leerie._run_clone_gits("").name                       # a clone, not a worktree
     same = pin(_dep(wt))
     b = _commit(leerie, staging, {"src/a.txt": "3"})
     wt2 = _prepare(leerie, st, caps, name, b, writer=writer)

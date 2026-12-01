@@ -68,7 +68,7 @@ class Run:
         root = tmp_path / "state"
         self.run_dir = root / "runs" / run_id
         (self.run_dir / "logs").mkdir(parents=True)
-        self.staging = self.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(self.run_dir)
         run_git_cwd_first_stdout(repo, "worktree", "add", "-q", str(self.staging),
              f"leerie/runs/{run_id}")
         st = leerie.State(root, run_id)

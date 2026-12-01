@@ -500,7 +500,7 @@ def test_the_runners_browser_is_the_trees_own_store(leerie, tmp_path):
     tree's stores are the tree's, whoever writes it*;
     `tests/test_tree_decides_its_stores.py`)."""
     run_dir = tmp_path / "state" / "runs" / "r1"
-    lane = run_dir / "worktrees" / "falsifier-confirm"
+    lane = leerie._run_worktrees(run_dir) / "falsifier-confirm"
     lane.mkdir(parents=True)
     (lane / ".git").write_text("gitdir: elsewhere\n")
     env = {"PLAYWRIGHT_BROWSERS_PATH": "/elsewhere"}
@@ -533,7 +533,7 @@ def test_an_unexpected_error_in_the_suite_check_is_not_swallowed(
         return "basesha"
     monkeypatch.setattr(leerie, "_branch_head_sha", head)
     run_dir = tmp_path / "runs" / "r1"
-    (run_dir / "worktrees" / "staging").mkdir(parents=True)
+    (leerie._staging_path(run_dir)).mkdir(parents=True)
 
     class St:
         data: dict = {"task": "x"}

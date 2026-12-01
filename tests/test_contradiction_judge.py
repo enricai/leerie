@@ -20,6 +20,10 @@ itself is driven for real on TS tests where node and typescript are present.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 from pathlib import Path
@@ -427,7 +431,7 @@ def test_the_real_facts_verify_a_ts_verdict(leerie, tmp_path):
     _git(repo, "add", "src", "test")
     _git(repo, "commit", "-qm", "ts")
     base = _git(repo, "rev-parse", "HEAD")
-    run_repo = w.st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(w.st.run_dir)
     _git(run_repo, "fetch", "-q", str(repo), f"+{base}:refs/leerie/ts")
     g = leerie._js_source_graph(run_repo, base)
     assert leerie._contradiction_code_files(g, [

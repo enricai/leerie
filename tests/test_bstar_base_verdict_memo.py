@@ -147,14 +147,14 @@ def memo_repo(leerie, tmp_path):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "x", "working_branch": "main", "base_sha": base,
                "conformance": {"_baseline": {"sha": base}}}
     st.repo_root = repo
     st.save()
     leerie._ensure_run_repo(st)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(st.run_repo, "worktree", "add", "-q", "-b", f"leerie/runs/{run_id}",
          str(staging), base)
     (staging / "tests" / "test_b.py").write_text(_SUITE_OK.format(ok="False"))

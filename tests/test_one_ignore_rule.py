@@ -61,7 +61,7 @@ def staging(leerie, tmp_path, monkeypatch):
     run_dir.mkdir(parents=True)
     repo = leerie._ensure_run_repo(_St(user, run_dir))
     _git(repo, "branch", BRANCH, "main")
-    stg = run_dir / "worktrees" / "staging"
+    stg = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(stg), BRANCH)
     return stg
 

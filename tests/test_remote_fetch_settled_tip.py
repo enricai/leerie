@@ -14,6 +14,10 @@ Host-only (jq): the fetch computes the settled tip with host-finalize.sh's
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import json
 import subprocess
 from pathlib import Path
@@ -99,7 +103,7 @@ def _fetch_ec2(tmp_path: Path, unsettled_of) -> tuple[subprocess.CompletedProces
     settled, raw = _machine_repo(work)
     run_dir = work / ".leerie" / "runs" / RUN_ID
     _run_dir_files(run_dir, unsettled_of(settled, raw))
-    (run_dir / "repo").symlink_to(work / ".git")
+    (leerie._run_repo_path(run_dir)).symlink_to(work / ".git")
     user = _user_repo(tmp_path)
     exec_log = tmp_path / "exec_log.txt"
     _make_stub_aws(tmp_path / "aws", exec_log, work)

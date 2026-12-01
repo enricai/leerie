@@ -388,7 +388,7 @@ def test_the_recheck_falsifies_a_met_regression_item_on_the_new_head(
                    "by": ["test_id_diff"], "new": []}]}
     st.save()
     calls = _falsifier_stub(leerie, monkeypatch, st, _probe_writer({}))
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     assert leerie._redrive_met_unread(st, sha) == [0]
     out = asyncio.run(leerie._redrive_recheck_items(
         st.run_dir, st, caps, MODELS, EFFORTS, staging, [0]))
@@ -725,7 +725,7 @@ def test_a_sample_the_base_check_rejects_leaves_the_recheck_the_confirmed_one(
     assert s1["confirmed"] is True
     assert s1["probe_saved"]["file"] == PROBE_REL
     assert [u["item_index"] for u in gate["unmet_final"]] == [0]
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     (staging / "calc.py").write_text(FIXED)
     _git(staging, "commit", "-qam", "restore add")
     out = asyncio.run(leerie._redrive_recheck_items(
@@ -767,7 +767,7 @@ def test_the_recheck_reads_only_a_confirmed_samples_probe(
                         "probe_saved": {"dir": "/nowhere/b",
                                         "file": "b.py"}}]}}]}
     st.save()
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     out = asyncio.run(leerie._redrive_recheck_items(
         st.run_dir, st, {}, MODELS, EFFORTS, staging, [0]))
     assert len(ran) == 1 and "/nowhere/b" in str(ran[0])

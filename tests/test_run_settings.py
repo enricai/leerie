@@ -63,8 +63,8 @@ def trees(tmp_path, monkeypatch, leerie):
     repo = leerie._ensure_run_repo(_St(user, run_dir))
     _git(repo, "branch", BRANCH, "main")
     _git(repo, "branch", SUB, BRANCH)
-    staging = run_dir / "worktrees" / "staging"
-    sub = run_dir / "worktrees" / "sub"
+    staging = leerie._staging_path(run_dir)
+    sub = leerie._run_worktrees(run_dir) / "sub"
     _git(repo, "worktree", "add", "-q", str(staging), BRANCH)
     _git(repo, "worktree", "add", "-q", str(sub), SUB)
     return repo, staging, sub, gcfg
@@ -260,7 +260,7 @@ def test_a_global_ignore_copied_with_the_run_is_honoured(leerie, tmp_path,
     assert (run_dir / "repo-settings" / "host.exclude").read_text() \
         == "*.log\n"
     _git(repo, "branch", BRANCH, "main")
-    stg = run_dir / "worktrees" / "staging"
+    stg = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(stg), BRANCH)
     (stg / "debug.log").write_text("x\n")
     (xdg / "git" / "ignore").write_text("")          # changed afterwards

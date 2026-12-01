@@ -406,7 +406,7 @@ class TestEmptyRunBranchAgainstRealGit:
         equal to it or `ahead` commits past it, using real git."""
         st.data["working_branch"] = "main"
         run_repo = leerie._ensure_run_repo(st)
-        wt = st.run_dir / "worktrees" / "staging"
+        wt = leerie._staging_path(st.run_dir)
         _run(["git", "worktree", "add", "-q", "-b", "leerie/runs/r1",
               str(wt), "main"], run_repo)
         st.data["base_sha"] = subprocess.run(

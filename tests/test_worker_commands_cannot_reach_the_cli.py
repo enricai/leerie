@@ -259,7 +259,7 @@ def _claude_p_argv(leerie, monkeypatch, tmp_path, *, caps):
     (repo / ".claude" / "settings.json").write_text(json.dumps({
         "env": {"AWS_PROFILE": "checkout"}}))
     # The worker's tree: what an earlier worker could have written there.
-    tree = run_dir / "worktrees" / "w"
+    tree = leerie._run_worktrees(run_dir) / "w"
     (tree / ".claude").mkdir(parents=True)
     (tree / ".claude" / "settings.local.json").write_text(json.dumps({
         "apiKeyHelper": "/tree/forge.sh",

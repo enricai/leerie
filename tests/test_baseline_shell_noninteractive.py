@@ -145,7 +145,7 @@ def test_capture_baseline_resolves_mise_only_via_env(leerie, tmp_path, monkeypat
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     leerie_dir = tmp_path / "leerie_dir"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     monkeypatch.setattr(

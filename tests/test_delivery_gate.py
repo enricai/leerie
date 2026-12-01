@@ -49,7 +49,7 @@ def _state(leerie, tmp_path, **overrides):
     leerie_root = tmp_path / ".leerie"
     run_id = "test-delivery-gate"
     run_dir = leerie_root / "runs" / run_id
-    staging = _delivery_tree(run_dir / "worktrees" / "staging")
+    staging = _delivery_tree(leerie._staging_path(run_dir))
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "test task", "worker_count": 0,
                "working_branch": "main",
@@ -398,7 +398,7 @@ def test_recheck_skips_without_base_sha(
 def test_missing_staging_skips(leerie, tmp_path, monkeypatch):
     st, run_dir = _state(leerie, tmp_path)
     import shutil
-    shutil.rmtree(run_dir / "worktrees" / "staging")
+    shutil.rmtree(leerie._staging_path(run_dir))
     calls = _patch_judge(leerie, monkeypatch, [])
     unmet = asyncio.run(leerie._run_delivery_prejudge(
         run_dir, st, _caps(leerie), MODELS, EFFORTS))

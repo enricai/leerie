@@ -67,7 +67,7 @@ def _repo(leerie, tmp_path, monkeypatch, *, ignore: str = "",
     root = tmp_path / "state"
     run_dir = root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{run_id}")
     st = leerie.State(root, run_id)
     st.data = {"task": "x", "working_branch": "main",

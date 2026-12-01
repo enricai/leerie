@@ -182,7 +182,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-provision"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-provision"
 g("branch", "b", "main", cwd=repo)
 g("worktree", "add", "-q", str(wt), "b", cwd=repo)
 leerie._require_confinement(run_dir, state_root, user)

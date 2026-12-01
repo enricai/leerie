@@ -162,7 +162,7 @@ def test_a_trees_install_writes_its_layer_and_the_rest_read_it(
         leerie, run, homes):
     h, layer = homes
     view = _view(run)
-    tree_home = (run["run_dir"] / "worktrees" / ".stores" / "tree-stores"
+    tree_home = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
                  / view.name / leerie.TREE_HOME_NAME)
     m = leerie._measurement_grants(_st(run), view, leerie.MEASURE_KIND)
     # No layer until the install has made it.
@@ -249,7 +249,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-view"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-view"
 g("worktree", "add", "-q", str(wt), "main", cwd=repo)
 leerie._require_confinement(run_dir, state_root, user)
 out = {"isolated": leerie._isolated()}
@@ -353,11 +353,11 @@ rc, tail = cmd('mkdir -p ~/.local/bin && printf "#!/bin/sh\\necho KEPT\\n" '
 out["tree_install"] = {"rc": rc, "tail": tail}
 rc, tail = cmd('~/.local/bin/kept; echo x > ~/.local/bin/scribble')
 out["tree_measure"] = {"rc": rc, "tail": tail}
-layer = (run_dir / "worktrees" / ".stores" / "tree-stores" / wt.name
+layer = (leerie._run_worktrees(run_dir) / ".stores" / "tree-stores" / wt.name
          / leerie.TREE_HOME_NAME)
 out["tree_layer"] = sorted(os.listdir(layer / ".local" / "bin"))
 out["tree_real_home"] = os.path.exists(HOME / ".local" / "bin" / "kept")
-wt2 = run_dir / "worktrees" / f"{RUN}-other"
+wt2 = leerie._run_worktrees(run_dir) / f"{RUN}-other"
 g("worktree", "add", "-q", "--detach", str(wt2), "main", cwd=repo)
 rc, tail = asyncio.run(leerie._run_streaming(
     ["bash", "-c", "test -e ~/.local/bin/kept && echo SEEN || echo ABSENT"],

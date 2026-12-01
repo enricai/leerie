@@ -16,6 +16,10 @@ takes the explicit single-run path that does not consult stdin.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import inspect
 import subprocess
@@ -47,7 +51,7 @@ def test_run_script_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
     assert captured["timeout"] > 0
     # In the run's own repository, with the state root passed absolute
     # (DESIGN §6 *The run's own repository*).
-    assert captured["cwd"] == str(run_dir / "repo")
+    assert captured["cwd"] == str(leerie._run_repo_path(run_dir))
     assert captured["env"]["LEERIE_STATE_DIR"] == str(
         run_dir.resolve().parent.parent)
 

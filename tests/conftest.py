@@ -25,6 +25,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 from _pytest import outcomes as _pytest_outcomes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1105,7 +1107,7 @@ def _no_real_planning_worktree(request, monkeypatch):
 
     async def _stub(st):
         run_dir = Path(getattr(st, "run_dir", "."))
-        path = str(run_dir / "worktrees"
+        path = str(leerie._run_worktrees(run_dir)
                    / leerie._worktree_dirname(run_dir.name, "planning"))
         try:
             st.data["planning_worktree"] = path
@@ -1364,7 +1366,7 @@ def _no_run_repo_without_a_git_repo(request, monkeypatch):
                     f"checkout ({run_dir}): pin the state root to tmp_path "
                     "(State(tmp_path / ..., ...) or LEERIE_STATE_DIR)")
             return await real_ensure(st)
-        return Path(str(getattr(st, "run_dir", "."))) / "repo"
+        return leerie._run_repo_path(str(getattr(st, "run_dir", ".")))
 
     async def refresh(st, where):
         if _has_repo(st):

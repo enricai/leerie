@@ -83,7 +83,7 @@ class Run:
     def __init__(self, leerie, st):
         st.data["working_branch"] = "main"
         self.repo = leerie._ensure_run_repo(st)
-        self.wt = st.run_dir / "worktrees" / "staging"
+        self.wt = leerie._staging_path(st.run_dir)
         run_git_cwd_first_stdout(self.repo, "worktree", "add", "-q", "-b", "leerie/runs/r1",
              str(self.wt), "main")
         run_git_cwd_first_stdout(self.wt, "config", "user.email", "t@t")
