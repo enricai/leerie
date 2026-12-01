@@ -3289,7 +3289,7 @@ def test_an_unmeasurable_repair_whose_reset_fails_says_so(
     d = st.run_dir.parent / "run-next"
     d.mkdir()
     (d / "orchestrator.exit_code").write_text("0")
-    nxt = leerie.State(st.run_dir.parent.parent, "run-next", repo_root=repo)
+    nxt = leerie.State(st.state_root, "run-next", repo_root=repo)
     nxt.data = {"task": st.data["task"]}
     st.save()
     (st.run_dir / "orchestrator.exit_code").write_text("0")

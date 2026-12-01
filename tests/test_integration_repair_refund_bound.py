@@ -35,7 +35,7 @@ class _AlwaysCrash(_Workers):
 
 def _resume(leerie, st):
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id)
+    st2 = leerie.State(st.state_root, st.run_id)
     assert st2.load()
     return st2
 
