@@ -14956,7 +14956,7 @@ change is remade from a tree repository.
 DESIGN §6 *The explicit channel: the user's checkout is mounted read-only*
 is canonical. Locally nothing in the container writes the user's checkout.
 
-- **Mount.** The launcher's `_run_argv` mounts `-v "$USER_REPO:/work:ro"`.
+- **Mount.** The launcher's `_run_argv` mounts `-v "$USER_REPO:$REPO_MOUNT:ro"`. `REPO_MOUNT` is `/work/<basename of USER_REPO>`.
   Fly and EC2 are unchanged: `/work` there is the machine's clone and the
   state root's home, read-write.
 - **`scripts/container-entry.sh`.** The rootful guard's `chown leerie: /work`
