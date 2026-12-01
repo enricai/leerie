@@ -9691,7 +9691,8 @@ than re-running once.
   confirm twice. The final side is never served. With `memoize=False`
   neither the memo nor the kept rerun history is read or written (no
   `_base_rerun_served`, no `_record_base_rerun`): every base rerun is
-  real and has its report. `base_reports`, a
+  real and has its report, but one the files-present filter above leaves
+  with no file, which runs nothing and has none. `base_reports`, a
   list, gets `(units, cases, case_files)` appended by every base rerun that
   produced a report (`units` the files it ran as a tuple, None for
   `files_default`; `cases`/`case_files` from `_capture_failing_test_ids`).
