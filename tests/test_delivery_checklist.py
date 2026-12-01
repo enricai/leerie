@@ -117,12 +117,14 @@ def test_an_unanswered_entry_is_uninspected_not_an_unmet_vote(leerie,
                                          {}, lists)
     assert smp["verdicts"][0]["rejected"] == "checklist_unanswered"
     assert leerie._delivery_uninspected(smp, [0], lists) == [0]
-    # An unmet part is a finding, whatever else is unanswered.
+    # An unmet part leaves the entries it does not answer unanswered: the
+    # item is uninspected, and the unmet part is kept as the finding.
     found = {"item_index": 0, "met": False, "evidence": "e",
              "parts": [_part(0, "unmet")]}
     smp = leerie._delivery_screen_sample({"verdicts": [found]}, tree, "",
                                          {}, lists)
-    assert leerie._delivery_uninspected(smp, [0], lists) == []
+    assert leerie._delivery_uninspected(smp, [0], lists) == [0]
+    assert leerie._delivery_has_unmet_part(smp["verdicts"][0]) is True
     # Every entry answered and met: inspected, met.
     whole = {**met_one, "parts": [_part(0), _part(1)]}
     smp = leerie._delivery_screen_sample({"verdicts": [whole]}, tree, "",
@@ -250,11 +252,14 @@ def test_a_set_past_the_cap_is_one_entry_no_verdict_answers(leerie,
     assert smp["verdicts"][0]["met"] is False
     assert smp["verdicts"][0]["rejected"] == "checklist_unanswered"
     assert leerie._delivery_uninspected(smp, [4], lists) == [4]
-    # A part shown unmet on a declared entry is still a finding.
+    # A part shown unmet on a declared entry is still a finding, kept on
+    # the verdict; the entries it does not answer leave the item
+    # uninspected.
     found = {**every, "met": False, "parts": [_part(0, "unmet")]}
     smp = leerie._delivery_screen_sample({"verdicts": [found]}, tree, "", {},
                                          lists)
-    assert leerie._delivery_uninspected(smp, [4], lists) == []
+    assert leerie._delivery_uninspected(smp, [4], lists) == [4]
+    assert leerie._delivery_has_unmet_part(smp["verdicts"][0]) is True
     # One answering the unlisted entry is dropped: none of its members was
     # shown, so it is no unmet vote; the item is uninspected.
     on_unlisted = {**every, "met": False, "parts": [_part(2, "unmet")]}

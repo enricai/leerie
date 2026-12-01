@@ -30,7 +30,7 @@ WORKERS = ("classifier", "planner", "reconciler", "plan_overlap_judge",
            "classification_judge", "wiring_judge", "provision_judge",
            "task_coverage_judge", "artifact_registry", "integration_judge",
            "no_work_judge", "delivery_judge", "delivery_enumerator",
-           "defect_scope_auditor", "rebaser", "acceptance_writer",
+           "delivery_break_check", "defect_scope_auditor", "rebaser", "acceptance_writer",
            "set_auditor", "surrogate_fixer", "ci_checks", "scope_judge",
            "pr_reviewer",
            "contract_extractor", "falsifier", "verifiability_classifier",
@@ -65,6 +65,7 @@ DEFAULTS = {
     # Lists the members of a set a judged item quantifies over (DESIGN §8
     # *An item is judged on its declared parts*): the MODEL_DEFAULT fallback.
     "delivery_enumerator": "sonnet",
+    "delivery_break_check": "sonnet",
     "defect_scope_auditor": "sonnet",
     "rebaser": "sonnet",
     "acceptance_writer": "sonnet",

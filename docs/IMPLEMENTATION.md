@@ -1250,6 +1250,7 @@ leerie/
 │   ├── contradiction_judge.md     whether an existing test's pinned case and a required item's probe can both pass under an implementation the production code could run — not one relying on cross-invocation state the code does not persist (DESIGN §8 "Delivery re-drive" rule 4)
 │   ├── forbidden_command_extractor.md re-draws the commands the task forbids running, unioned with the classifier's (DESIGN §9 "A command the task forbids")
 │   ├── delivery_enumerator.md     lists the members of every set a judged item's checklist entry quantifies over, with its searches (DESIGN §8 "An item is judged on its declared parts, and a set it quantifies over is listed before it is judged")
+│   ├── delivery_break_check.md    whether the code shown breaks the rule a decision would break the item under (DESIGN §8 "A break stands only when a second judgement of the code shown confirms it")
 │   ├── delivery_ratchet.md        addendum to delivery_judge.md: re-verifying met items after a repair, with evidence_files (same section)
 │   ├── rebaser.md                 finalize-time rebase-onto-base worker (DESIGN §6 "Rebase-onto-base before push"; scoped, fully-agentic §12 exception)
 │   ├── pr_writer.md               Phase 6 PR title + body author worker
@@ -2788,6 +2789,7 @@ judgment/workhorse split once existed and why it no longer applies.
 | defect_scope_auditor | sonnet | pre-planning defect-shape enumeration on defect-fix tasks (DESIGN §5 *Defect-scope audit*): sites sharing the defective decision idiom — or, for an unconfirmed-cause report, the candidate mechanisms — + chokepoint verdict, injected into every planner's ctx; the bug-fixing planner's loop holds the plan to the typed site claims (`_check_site_claims`) |
 | delivery_judge | sonnet | finalize-side required-items verifier on the integrated staging tree (DESIGN §8 *The delivery gate*); one typed verdict per item aligned by `item_index`, judged in root-ancestor packs of at most `d1_pack_items` items (`_d1_judge_packs`), majority-voted per pack by `_delivery_judge_unmet`, unmet items routed into the final-conformer pass and mechanically re-checked |
 | delivery_enumerator | sonnet | lists, before a delivery-judge pack is judged, the members of every set a judged item's checklist entry quantifies over, with the searches code re-runs (DESIGN §8 *An item is judged on its declared parts, and a set it quantifies over is listed before it is judged*) |
+| delivery_break_check | sonnet | confirms or withdraws each break code finds in a decision before it counts, shown only the rule, the hunk and the cited lines (DESIGN §8 *A break stands only when a second judgement of the code shown confirms it*) |
 | rebaser      | sonnet  | finalize-time rebase worker (DESIGN §6 *Finalization*) — a scoped, fully-agentic exception to §12: does the entire rebase workflow itself, mirroring `integrator` |
 | acceptance_writer | sonnet | writes held-out acceptance tests from the report alone, in a disposable ref-less clone at the run's own start — the validity base (DESIGN §8 *Held-out acceptance tests*) — acting, `medium` effort |
 | set_auditor | sonnet | types each failing case of a held-out set still failing after the repair rounds `implementation_gap` or a quote-backed `set_defect` (DESIGN §8 *A set that keeps failing is audited, and rewritten once*) — read-only judgment, `medium` effort |
@@ -2813,7 +2815,7 @@ diverge again later), and `pr_reviewer`, `contradiction_judge`, `intent_resolver
 and `plan_item_checker` as `opus` (the documented exceptions above). `dep_capture`, `fit_judge`, `splitter`, `judge`,
 `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`,
 `artifact_registry`, `task_coverage_judge`, `integration_judge`,
-`no_work_judge`, `delivery_judge`, `delivery_enumerator`, `defect_scope_auditor`, `rebaser`,
+`no_work_judge`, `delivery_judge`, `delivery_enumerator`, `delivery_break_check`, `defect_scope_auditor`, `rebaser`,
 `acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `scope_judge`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor` and `observability_judge` are **absent** from `MODEL_DEFAULT_PER_WORKER` — their `sonnet`
 defaults come from the global `MODEL_DEFAULT` fallback.
 
@@ -2834,7 +2836,7 @@ independently overridable via the mechanical pattern `LEERIE_MODEL_<WORKER>` (en
 reconciler, plan_overlap_judge, satisfied_probe, provision, implementer,
 integrator, conformer, fit_judge, splitter, adherence_judge,
 classification_judge, wiring_judge, provision_judge, task_coverage_judge,
-integration_judge, no_work_judge, delivery_judge, delivery_enumerator, defect_scope_auditor,
+integration_judge, no_work_judge, delivery_judge, delivery_enumerator, delivery_break_check, defect_scope_auditor,
 artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, scope_judge, pr_reviewer, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge, contradiction_judge, intent_resolver, plan_item_checker. Global override: `LEERIE_MODEL` / `--model` / `model`.
 
 `judge`, `heal`, `pr_writer`, and `dep_capture` are post-run / finalize-time
@@ -2905,7 +2907,7 @@ differs:
 
 | Worker       | Default | Notes (where it diverges from the model-table rationale) |
 |--------------|---------|-----|
-| classifier, planner, reconciler, plan_overlap_judge, provision, integrator, pr_writer, dep_capture, fit_judge, splitter, adherence_judge, classification_judge, wiring_judge, provision_judge, task_coverage_judge, integration_judge, no_work_judge, delivery_judge, delivery_enumerator, defect_scope_auditor, artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, scope_judge, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge | medium | judgment/finalize workers; `medium` is the reproducibility dial, not a cost one |
+| classifier, planner, reconciler, plan_overlap_judge, provision, integrator, pr_writer, dep_capture, fit_judge, splitter, adherence_judge, classification_judge, wiring_judge, provision_judge, task_coverage_judge, integration_judge, no_work_judge, delivery_judge, delivery_enumerator, delivery_break_check, defect_scope_auditor, artifact_registry, rebaser, acceptance_writer, set_auditor, surrogate_fixer, ci_checks, scope_judge, contract_extractor, falsifier, verifiability_classifier, delivery_ratchet, forbidden_command_extractor, observability_judge | medium | judgment/finalize workers; `medium` is the reproducibility dial, not a cost one |
 | pr_reviewer | high | the advisory whole-PR review, as benched (bench N2f arm R1, opus high) |
 | contradiction_judge | high | as benched (lane B3, opus high) |
 | intent_resolver, plan_item_checker | high | as benched (B2, B1: opus high) |
@@ -3574,7 +3576,7 @@ track them (same section).
 | `LEERIE_SOURCE_OF_TRUTH` | `source_of_truth` | Sticky source-of-truth preference (`codebase` / `research` / `both`). Overridden by `--source-of-truth`. Unset → default `both`. |
 | `LEERIE_RUNTIME` | — (operator only) | Execution backend for per-subtask worker containers (`local` / `fly` / `ec2`). Overridden by `--runtime`. Unset → default `local`. |
 | `LEERIE_MODEL` | `model` | Model alias applied to every worker. Overridden by `--model` and per-worker overrides. Unset → every worker defaults to `sonnet`, except `pr_reviewer`, `contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
-| `LEERIE_MODEL_<WORKER>` | `model_<worker>` | Per-worker override (e.g. `LEERIE_MODEL_IMPLEMENTER=opus`). Overridden by `--model-<worker>`. `<worker>` ∈ every `WORKER_TYPES` entry: `classifier`, `planner`, `reconciler`, `plan_overlap_judge`, `satisfied_probe`, `provision`, `implementer`, `integrator`, `conformer`, `fit_judge`, `splitter`, `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`, `task_coverage_judge`, `artifact_registry`, `integration_judge`, `no_work_judge`, `delivery_judge`, `delivery_enumerator`, `defect_scope_auditor`, `rebaser`, `acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `scope_judge`, `pr_reviewer`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `contradiction_judge`, `intent_resolver`, `plan_item_checker`. Unset → every worker → `sonnet`, except `pr_reviewer`, `contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
+| `LEERIE_MODEL_<WORKER>` | `model_<worker>` | Per-worker override (e.g. `LEERIE_MODEL_IMPLEMENTER=opus`). Overridden by `--model-<worker>`. `<worker>` ∈ every `WORKER_TYPES` entry: `classifier`, `planner`, `reconciler`, `plan_overlap_judge`, `satisfied_probe`, `provision`, `implementer`, `integrator`, `conformer`, `fit_judge`, `splitter`, `adherence_judge`, `classification_judge`, `wiring_judge`, `provision_judge`, `task_coverage_judge`, `artifact_registry`, `integration_judge`, `no_work_judge`, `delivery_judge`, `delivery_enumerator`, `delivery_break_check`, `defect_scope_auditor`, `rebaser`, `acceptance_writer`, `set_auditor`, `surrogate_fixer`, `ci_checks`, `scope_judge`, `pr_reviewer`, `contract_extractor`, `falsifier`, `verifiability_classifier`, `delivery_ratchet`, `forbidden_command_extractor`, `observability_judge`, `contradiction_judge`, `intent_resolver`, `plan_item_checker`. Unset → every worker → `sonnet`, except `pr_reviewer`, `contradiction_judge`, `intent_resolver` and `plan_item_checker` → `opus`. |
 | `LEERIE_EFFORT` | `effort` | Reasoning-depth dial forwarded to `claude -p --effort` (`low` / `medium` / `high` / `xhigh` / `max`). Applies to every worker; overridden by `--effort` and per-worker overrides. Unset → judgment workers `medium`, implementer/conformer `low`, `pr_reviewer` `high`, everything else inherits Claude default. |
 | `LEERIE_EFFORT_<WORKER>` | `effort_<worker>` | Per-worker override (e.g. `LEERIE_EFFORT_PLANNER=max`). Overridden by `--effort-<worker>`. Same worker set as `LEERIE_MODEL_<WORKER>`. Unset → judgment workers `medium`; `pr_reviewer` `high`; implementer/conformer `low`; `satisfied_probe` unset. |
 | `LEERIE_CONFIDENCE_ROUNDS` | `confidence_rounds` | Evidence-gate rounds per worker (positive integer). Overridden by `--confidence-rounds`. Unset → default `8`. |
@@ -3779,8 +3781,9 @@ which are specified in their own sections.)
 | `classification_judge` | `prompts/classification_judge.md` | sonnet | 0 or 1 (phase 1½, adversarial re-check of the classifier's category set) | `{categories_reviewed[], miscategorizations[], rationale}` — independent verification the classifier's category set covers the task. DESIGN §8 *Independent adversarial verification* |
 | `no_work_judge` | `prompts/no_work_judge.md` | sonnet | 0 or 1 (phase 1½, only when the gate converges with `likely_already_satisfied` + evidence; suppressed by `--skip-satisfied-check`) | `{confirmed: bool, evidence: str, checked?[]}` — independently re-verifies the classifier's already-satisfied claim against the current checkout (SATISFIED_PROBE_TOOLS scope); only `confirmed: true` with non-empty evidence routes to `_finish_no_work_run` — held first as `no_work_pending` when `_acceptance_can_check(st)` holds; a dispute with non-empty evidence persists `state.data["no_work_dispute"]` (consumed by `phase_plan`'s ctx — DESIGN §8 *A dispute's evidence is planning input, not log noise*) and falls through to planning; everything else falls through with nothing persisted. DESIGN §8 *The healthy-path consumer* |
 | `defect_scope_auditor` | `prompts/defect_scope_auditor.md` | sonnet | 0–6 (phase 2, after the artifact registry, only when categories include `bug-fixing`; when the first answer is `applicable: false`, further independent samples up to `caps["applicability_samples"]` (3) votes — the first `applicable: true` is used, false stands only when every vote says so, a crashed sample is no vote and is drawn again within two extra attempts, budget exhaustion propagates — DESIGN §5 *`applicable: false` is honoured only when three samples agree*; plus one call on the one-shot empty-enumeration re-ask below; the first answer's check loop re-asks, within `judgment_check_rounds` (3) calls, while a site's `sweep` matches nothing or is over the sweep limits — `_site_sweep_issues` — or its `reading` is inconsistent — `_reading_issues`) | `{applicable, defect_shape?, reading: {kind: "one_reading"\|"narrow_or_broad", narrow, broad}, sites: [{file, symbol, line_hint?, role, note?, extent: "one_place"\|"pattern", sweep?, reading?: "both"\|"broad_only"}], chokepoint?: {exists, file?, symbol?, rationale?}, ground_truth?: {data_dependent, inputs: [{path, kind: "file"\|"directory", role, resolved_path}], repro_command}, rationale?}` — enumerates every site implementing the task's defective decision idiom on the base tree (roles: decision_site/producer/consumer/bypass) and whether a single-point fix exists; an unconfirmed-cause symptom report with multiple candidate mechanisms IS applicable (shape = the violated behavioral contract, sites = the candidate mechanisms — DESIGN §5 *The applicability trigger includes unconfirmed-cause reports*, measured after 2/2 live declines on a task whose report named multiple candidate mechanisms while each run's plan carried at most one); `ground_truth` is the report's evidence basis (DESIGN §5 *Report-named ground truth is extracted and mechanically checked* / *Resolution is the auditor's judgment*): report-named external input paths verbatim plus the report's own repro command, each input also carrying the schema-REQUIRED `resolved_path` (null = unfound; an attestation the gate's presence check depends on must not be skippable by omission — the `change_shape` precedent; `repro_command` is required for the same reason) — the in-container location the AUDITOR verified it reachable at (the verbatim path when it exists; a mounted /inspect location it confirmed by reading; null when unfound — never invented, the sites' no-fabrication bar; identity between a host path and a mounted copy is semantic judgment, deliberately NOT a Python path heuristic). `phase_defect_scope_audit` existence-checks mechanically (`_check_ground_truth_inputs`, resolved-path-first with verbatim fallback), logging any absence loudly with the `--inspect-dir` remediation and persisting per-input `present`/`resolved_path` on the state; an `applicable: true` result with empty `sites` is re-asked ONCE with a corrective message naming the misfiling (`_REASK_EMPTY_SITES_MSG` — measured: a live audit returned its full 8-site enumeration embedded as JSON text inside `defect_shape` with `sites: []`; the second answer is honored either way, still fail-open — DESIGN §5 *An applicable audit with zero sites is re-asked once*); persisted to `state.data["defect_scope"]`, injected into every planner's ctx (each covering subtask states its site-scoped done-state plus the shape as the campaign contract it serves — informational per DESIGN §9, not a gate), held by the bug-fixing planner's loop to the typed site claims (`_check_site_claims`). Best-effort/non-fatal on the artifact-registry model. DESIGN §5 *Defect-scope audit* |
-| `delivery_judge` | `prompts/delivery_judge.md` | sonnet | 0–6 per pack (phase 5 delivery gate: `_d1_judge_packs` cuts the judge-bound items into root-ancestor packs of at most `d1_pack_items` (20) items, a group over 30 chunked at 30, then `_delivery_repack` moves each item its enumerator listed set members for to a pack of its own; per pack 1 on a clean first pass, 3 when its first sample flags something or leaves an item unknown, plus per sample at most one follow-up (two when it inspected none of its pack) for the items it left uninspected (`_delivery_uninspected`, `_delivery_reask_chunks`), ×2 when a recheck runs after the final-conformer pass; 0 when `required_items` is empty, `--skip-coverage-check`, staging/`working_branch` absent, or every item is `external` or settled by the untouched-paths check with no contract asked) | `{verdicts: [{item_index, met, parts[{requirement, checklist_index?, kind: static|behavioral|test_outcome, status: met|unmet|not_inspected, cites[{path, line_start, line_end, quote}]}], evidence}], contract?: {verdict: "met"|"unmet"|"conflict"|"unverifiable", evidence, conflicting_contracts?[]}, rationale?}` — verifies each required item against the integrated staging tree, and — when the run carries an applicable defect audit with non-empty sites — additionally returns the typed finding-level contract verdict (DESIGN §8 *The gate judges the finding, not only the items*; budget +12 turns when asked); `unverifiable` is the honesty verdict for a data-triggered contract whose report-named ground-truth inputs are absent in-container (the payload states which, from the audit's mechanically-checked `ground_truth`; bench-measured 2/2 flips from a silent `met` on a live run's verbatim payload), and the orchestrator enforces it mechanically — `_downgrade_ungrounded_met` records a `met` majority as `unverifiable` (raw claim preserved in `judge_claimed`) whenever the audit says `data_dependent` and every named input is absent; `unverifiable` never routes to the conformer (nothing on the tree to fix) but persists, steers via `prior_delivery_residual`, and is stated loudly at whichever gate half records it — the pre-pass (the final-tree conformance pass still follows) or, when a recheck forced by the pre-pass's unmet items or unmet contract lands unverifiable, the recheck directly before finalize (`_log_contract_unverifiable` at both call sites — the data-absence narrative and `--inspect-dir` remediation only when the audit's own record established the case, data-dependent with named inputs absent, mirroring `_check_ground_truth_inputs`' warning gate; any other voted unverifiable states the judge's evidence instead); the PRESENT case is the converse duty (DESIGN §8, same paragraph): when every input resolves present and the audit carries a repro command, the availability section names the resolved locations and the judge is directed that the record's repro evidence DECIDES the contract — a met resting only on synthetic fixtures while the repro was never run must state why in-tree evidence suffices, else return an ACTIONABLE unmet naming the unexecuted repro (bench-measured 2/2 on the live recheck payload), which rides the ordinary final-conformer route (an acting worker with execution rights) and shows in the recheck's fresh digest; planners are correspondingly directed (prompts/planner.md `defect_scope` section) that resolved-present inputs mean the plan carries a repro-executing acceptance subtask; the payload carries an executed-commands digest (BLT-verb-matched Bash invocations + verbatim result tails from the per-worker logs; the verb set is widened by the lead verbs of the audit's `repro_command` when one exists — DESIGN §8, measured: a node-led repro on a pnpm-verbed repo would never enter the record the repro-decides rule reads) so execution-shaped items are judged from records, not impossible re-runs (TREE_READER_TOOLS scope, cwd = staging; per-call turn budget derived from the pack's item count and its listed set members, `min(30 + 6*len(pack) + members, 90)` (DESIGN §8 *The turn budget counts the checklist*) — a fixed 30 was measured crashing 4/4 attempts at turns=31 on 9- and 6-item lists, DESIGN §8 *The judge's turn budget scales with the item count*); `_delivery_judge_unmet` majority-votes (2-of-3) per `item_index`, confirmed-unmet items route into the final-conformer pass via `_format_unmet_required_items_section` and are re-judged after it; residuals persist to `state.data["delivery_gate"].unmet_after` (contract verdicts to `.contract_before` / `.contract_after`) and never block finalize; a fresh same-task run's planners receive the most recent COMPLETED run's residual as ctx `prior_delivery_residual` (completion = the run's own orchestrator.exit_code is "0"; `finished_at` is a discovery sentinel the die() path also writes and does not qualify). DESIGN §8 *The delivery gate* |
-| `delivery_enumerator` | `prompts/delivery_enumerator.md` | sonnet | 0 or 1 per delivery-judge pack as `_d1_judge_packs` cut them, all before any judge sample and under the judges' `max_parallel` semaphore; a pack whose items are all sweep-derived or have no checklist gets none (`_enumerate` in `_delivery_judge_unmet`) | `{sets[{item_index, checklist_index, set, members[{path, line, place}], searches[{regex, pathspec}]}]}` |
+| `delivery_judge` | `prompts/delivery_judge.md` | sonnet | 0–6 per pack (phase 5 delivery gate: `_d1_judge_packs` cuts the judge-bound items into root-ancestor packs of at most `d1_pack_items` (20) items, a group over 30 chunked at 30, then `_delivery_repack` moves each item its enumerator listed set members for to a pack of its own; per pack 1 on a clean first pass, 3 when its first sample flags something or leaves an item unknown, plus per sample at most one follow-up (two when it inspected none of its pack) for the items it left uninspected (`_delivery_uninspected`, `_delivery_reask_chunks`) — except that a pack holding an item whose checklist lists the run's own hunks (`_delivery_has_additions`) is that item alone, asked per sample by `_sample_entries`: one call per chunk of at most `d1_pack_items` entries, then the unanswered entries again in chunks half the size, for at most `d1_pack_items` rounds (each call followed by one `delivery_break_check` per break it holds) — ×2 when a recheck runs after the final-conformer pass; 0 when `required_items` is empty, `--skip-coverage-check`, staging/`working_branch` absent, or every item is `external` or settled by the untouched-paths check with no contract asked) | `{verdicts: [{item_index, met, parts[{requirement, checklist_index?, kind: static|behavioral|test_outcome, status: met|unmet|not_inspected, cites[{path, line_start, line_end, quote}]}], evidence}], contract?: {verdict: "met"|"unmet"|"conflict"|"unverifiable", evidence, conflicting_contracts?[]}, rationale?}` — verifies each required item against the integrated staging tree, and — when the run carries an applicable defect audit with non-empty sites — additionally returns the typed finding-level contract verdict (DESIGN §8 *The gate judges the finding, not only the items*; budget +12 turns when asked); `unverifiable` is the honesty verdict for a data-triggered contract whose report-named ground-truth inputs are absent in-container (the payload states which, from the audit's mechanically-checked `ground_truth`; bench-measured 2/2 flips from a silent `met` on a live run's verbatim payload), and the orchestrator enforces it mechanically — `_downgrade_ungrounded_met` records a `met` majority as `unverifiable` (raw claim preserved in `judge_claimed`) whenever the audit says `data_dependent` and every named input is absent; `unverifiable` never routes to the conformer (nothing on the tree to fix) but persists, steers via `prior_delivery_residual`, and is stated loudly at whichever gate half records it — the pre-pass (the final-tree conformance pass still follows) or, when a recheck forced by the pre-pass's unmet items or unmet contract lands unverifiable, the recheck directly before finalize (`_log_contract_unverifiable` at both call sites — the data-absence narrative and `--inspect-dir` remediation only when the audit's own record established the case, data-dependent with named inputs absent, mirroring `_check_ground_truth_inputs`' warning gate; any other voted unverifiable states the judge's evidence instead); the PRESENT case is the converse duty (DESIGN §8, same paragraph): when every input resolves present and the audit carries a repro command, the availability section names the resolved locations and the judge is directed that the record's repro evidence DECIDES the contract — a met resting only on synthetic fixtures while the repro was never run must state why in-tree evidence suffices, else return an ACTIONABLE unmet naming the unexecuted repro (bench-measured 2/2 on the live recheck payload), which rides the ordinary final-conformer route (an acting worker with execution rights) and shows in the recheck's fresh digest; planners are correspondingly directed (prompts/planner.md `defect_scope` section) that resolved-present inputs mean the plan carries a repro-executing acceptance subtask; the payload carries an executed-commands digest (BLT-verb-matched Bash invocations + verbatim result tails from the per-worker logs; the verb set is widened by the lead verbs of the audit's `repro_command` when one exists — DESIGN §8, measured: a node-led repro on a pnpm-verbed repo would never enter the record the repro-decides rule reads) so execution-shaped items are judged from records, not impossible re-runs (TREE_READER_TOOLS scope, cwd = staging; per-call turn budget derived from the pack's item count and its listed set members, `min(30 + 6*len(pack) + members, 90)` (DESIGN §8 *The turn budget counts the checklist*) — a fixed 30 was measured crashing 4/4 attempts at turns=31 on 9- and 6-item lists, DESIGN §8 *The judge's turn budget scales with the item count*); `_delivery_judge_unmet` majority-votes (2-of-3) per `item_index`, confirmed-unmet items route into the final-conformer pass via `_format_unmet_required_items_section` and are re-judged after it; residuals persist to `state.data["delivery_gate"].unmet_after` (contract verdicts to `.contract_before` / `.contract_after`) and never block finalize; a fresh same-task run's planners receive the most recent COMPLETED run's residual as ctx `prior_delivery_residual` (completion = the run's own orchestrator.exit_code is "0"; `finished_at` is a discovery sentinel the die() path also writes and does not qualify). DESIGN §8 *The delivery gate* |
+| `delivery_enumerator` | `prompts/delivery_enumerator.md` | sonnet | 0 or 1 per delivery-judge pack as `_d1_judge_packs` cut them, all before any judge sample and under the judges' `max_parallel` semaphore; a pack whose items are all sweep-derived or have no checklist gets none (`_enumerate` in `_delivery_judge_unmet`) | `{sets[{item_index, checklist_index, over, set, members[{path, line, place}], searches[{regex, pathspec}]}]}` |
+| `delivery_break_check` | `prompts/delivery_break_check.md` | sonnet | one per distinct break `_delivery_verdict_breaks` lists in a judge call's verdict for an item over the run's decisions, after that call and under the judges' `max_parallel` semaphore; none when the verdict holds no break | `{violates, reason}` |
 | `artifact_registry` | `prompts/artifact_registry.md` | sonnet | 0 or 1 (phase 2, before planning) | canonical `{description, tag, path}` artifact vocabulary shared across every planner |
 | `planner` | `prompts/planner.md` | sonnet | one per category (parallel) | subtask list with deps |
 | `reconciler` | `prompts/reconciler.md` | sonnet | 0, 1, or up to 3 (retried up to twice when its first attempt closes a dependency cycle or leaves unresolved tags) | eight arrays — `renames` / `added_provides` / `added_subtasks` / `conditional_drops` / `dropped_requires` (resolution; `conditional_drops` drops a planner-emitted consumer subtask whose own intent declares it conditional on an unresolvable in_plan precondition; `dropped_requires` removes an over-specified `requires` entry — an aggregate or coarser synonym of what the consumer itself provides — and ALSO plays a cycle-breaking role on retry); `dependency_edges` / `merged_subtasks` (cycle-breaking-only, used on retry when leerie's gates detect a cycle); `unresolvable` (escape hatch). DESIGN §5 |
@@ -11111,9 +11114,14 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   (items only, no contract). Every judge sample, in every pass, goes through
   `_delivery_screen_sample`: `_delivery_verdict_check` accepts a met only
   when every part is `met` and carries a citation `_verify_delivery_cite`
-  verifies — the whitespace/NFC-normalised quote (at least
-  `_DELIVERY_CITE_MIN_QUOTE` = 8 characters) is in `git show HEAD:<path>`
-  (`ok` within the cited lines ±3, else `drift`), in one of the record's
+  verifies — the whitespace/NFC-normalised quote is in `git show
+  HEAD:<path>` (`ok` within the cited lines ±3, else `drift`; a quote
+  under `_DELIVERY_CITE_MIN_QUOTE` = 8 characters is `ok` only when it is
+  non-empty and equals the normalised text of exactly lines
+  `line_start`–`line_end`, else `short`; every comparison, and the
+  length, is on the quote and the text with all backslashes removed from
+  both (`_delivery_cite_norm`) — DESIGN §8 *A citation is anchored on its
+  file, its lines and its content*), in one of the record's
   orchestrator entries (`RECORD` → `record_ok` when the quote is in
   `record.own` — `_ExecutedRecord(text, own, workers)`, `own` built by
   `_delivery_record` from `_orchestrator_results_digest` alone, so no
@@ -11196,7 +11204,15 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   chunk, or two halves when the sample inspected none of a pack of more
   than one), `sid="delivery_judge-<label>[-p<k>]-s<n>-r<c>"`; each
   chunk's in-chunk verdicts replace the sample's for those indices
-  (`_delivery_merge_reask`). A follow-up that raises `WorkerError` or
+  (`_delivery_merge_reask(sample, reask, indices, asked)`). For an item
+  with a checklist the follow-up asks only the entries
+  `_delivery_reask_entries(v, entries) -> list[int] | None` names (every
+  listed entry no part of its screened verdict answers `met` or `unmet`;
+  None asks the whole item), and the merge keeps the sample's own parts
+  for the entries not asked again and its own `unmet` parts, drops a part
+  of its own answering no entry, and takes the follow-up's parts for the
+  asked entries; with none of its own parts kept, the follow-up's verdict
+  is the item's, as for an item asked whole. A follow-up that raises `WorkerError` or
   `subprocess.TimeoutExpired` is logged and leaves its chunk uninspected.
   An index still uninspected loses that sample's verdict and is listed in
   the sample's `uninspected`; a first sample with any draws samples 2 and
@@ -11272,6 +11288,101 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   typed `unmet` and either a part typed `not_inspected` or an unanswered
   entry, so it is re-asked and, still so, `unknown`
   (`tests/test_delivery_checklist.py`).
+- **The run's own additions** (DESIGN §8 *A set over the code the run
+  adds is its diff's hunks, and every hunk is answered*, *A decision the
+  fix adds is decided by code from typed facts*). Each enumerator set
+  carries `over` ∈ `places | run_additions | run_decisions`.
+  `_delivery_enumeration(raw, tree, checklists, cwd=None, cap=54,
+  base=None)` lists a `run_additions` or `run_decisions` set from
+  `_run_addition_hunks(tree, base) -> list[{path, line, end}] | None`
+  (one per hunk of `git diff --unified=0 --no-renames <base>..HEAD` that
+  adds lines, paths from `--name-only -z`, `line`–`end` the added lines on
+  HEAD; None with no base or past `DELIVERY_GREP_TIMEOUT_SEC`, which makes
+  the set's one `unmeasured` member), never from the worker's members or
+  searches, every hunk listed (`cap` counts the other sets only); each
+  member is `{member_of, path, line, end, addition: true, place: "lines
+  A–B this run added"}`, plus `decisions: true` for a `run_decisions`
+  set, and `_delivery_checklist` copies `addition`, `end` and `decisions`
+  onto its entry. `_delivery_judge_unmet` passes `base=_diff_base(st)`.
+  An item whose checklist has an `addition` entry
+  (`_delivery_has_additions(entries)`) is judged by `_sample_entries`:
+  round 0 asks its entries in `_delivery_entry_chunks(entries, pending,
+  k) -> list[list[int]]` calls (members in checklist order, at most `k`
+  per call, the declared parts with the first; an `unlisted` entry never
+  asked) with `k = d1_pack_items`, side by side under the judges'
+  `max_parallel` semaphore, each prompt listing only its chunk; each later
+  round asks the still-unanswered entries with `k` halved, rounded up, to
+  a floor of 1; it stops when none is left, when a round at `k = 1`
+  answers none, or after `d1_pack_items` rounds. A call that fails after
+  round 0 leaves its entries unanswered. Each call's verdict for the item
+  goes through `_delivery_decide_verdict(v, entries, asked, tree, record,
+  cache, texts, checks) -> dict | None` (`checks` from the break check
+  below), then `_delivery_merge_entries(prev, new,
+  asked, entries) -> dict | None` (the earlier parts for the other
+  entries, the new parts for `asked`, an extra part kept only when
+  `unmet`; `met` when every part is met and every listed entry answered);
+  `_delivery_answered_entries(v, tree, record, cache) -> set[int]` counts
+  an entry answered by an `unmet` part or a `met` part with a citation in
+  `_DELIVERY_CITE_OK`. The merged verdict is screened; still uninspected
+  and with no `unmet` part, the sample is `{uninspected: [i], verdicts:
+  []}`. The judge's part schema carries an optional `decisions` array of
+  `{at: cite, handles, excluded_by: [cite], failure: none | surfaced |
+  carried_past, asked_by: [cite]}`. `_delivery_decide_verdict` replaces each part answering a
+  `decisions: true` entry of `asked` with `_delivery_decide_hunk(part,
+  entry, tree, record, cache, texts, entries) -> "met" | "unmet" | None` as its
+  `status` (None drops the part), never reading the judge's `status`;
+  drops an extra part (a `checklist_index` not in `asked`) unless that
+  function, given some `decisions` entry of the item, returns `unmet`; and sets `met` from the parts.
+  `_delivery_breaks(part, entry, tree, record, cache, texts, added) ->
+  list[dict] | None` (`added`: the item's checklist entries): None without
+  a `decisions` list, or when a decision's `at` does not verify `ok`; a
+  decision whose `at` lines overlap none of the entry's `line`–`end`
+  (another path, or no line in common) is set aside; else one break
+  `{rule, path, at: [a0, a1], excluded: [[path, lo, hi], …]}` per kept
+  decision (its `at` on the entry's path, sharing at least one line with
+  `line`–`end`) and rule: `rule: "defensive"` when an `excluded_by` cite
+  verifies `ok` on lines outside its `at` lines (`excluded` lists those
+  cites' spans), `rule: "swallowed"` when `failure: "carried_past"` and no
+  `asked_by` cite counts — `path: "TASK"` with a quote that, with
+  `_delivery_cite_norm` applied (backslashes removed), is at least
+  `_DELIVERY_CITE_MIN_QUOTE` long and in `texts` (the task and every
+  required item's text) normalised the same way, or a file cite verifying `ok`
+  on lines no `addition` entry of `added` overlaps; an empty or unverified
+  `excluded_by` never breaks. `_delivery_break_key(brk) -> str` is its
+  canonical JSON. `_delivery_decide_hunk(part, entry, tree, record, cache,
+  texts, added, checks=None) -> "met" | "unmet" | None`: None when
+  `_delivery_breaks` is None; `unmet` when `checks` maps some break's key
+  to `True`; None when a break's key is not in `checks` (not yet checked,
+  or its check failed: the entry is asked again); else `met` when the part
+  has a decision or a citation of the part verifies (`_DELIVERY_CITE_OK`),
+  the verifying `at` cites appended to the part's `cites`, else None.
+  Entries of other sets and declared parts keep the judge's status
+  (`tests/test_delivery_decisions.py`).
+- **The break check** (DESIGN §8 *A break stands only when a second
+  judgement of the code shown confirms it*). Before a judge call's verdict
+  is decided, `_delivery_verdict_breaks(v, entries, asked, tree, record,
+  cache, texts) -> list[tuple[dict, dict]]` lists each distinct break
+  (by key) with the entry it was found on, over exactly the parts
+  `_delivery_decide_verdict` decides — `_delivery_decided_pairs(v,
+  entries, asked) -> list[tuple[part, entry, bool]]`: a part answering a
+  `decisions: true` entry of `asked` (True); an extra part against every
+  `decisions` entry (False). Each
+  goes to one `delivery_break_check` call (`prompts/delivery_break_check.md`,
+  schema `{violates: boolean, reason: string}`), whose user prompt is
+  `_delivery_break_prompt(brk, entry, tree, cache) -> str`: the rule's text
+  (`DELIVERY_BREAK_RULES[rule]`), the hunk's lines read from HEAD
+  (`_delivery_head_text`), numbered, at most `DELIVERY_BREAK_HUNK_LINES`
+  (80) centred on the decision, the decision's `at` lines, and for
+  `defensive` each `excluded` span's lines (at most
+  `DELIVERY_BREAK_CITE_LINES`, 40, each) — no quote of the judge's, no
+  task, item or other field of the verdict. The call runs with `cwd` the
+  empty `<run-dir>/delivery-break-check/` (0700, `_mkdir_private`), `allowed_tools="Read"`,
+  `max_turns=3`, under the judges' `max_parallel` semaphore, after
+  `bump_workers`; sid `<judge call's sid>-b<n>`. `checks[key]` is
+  `violates is True`; a call raising `WorkerError` or `TimeoutExpired`
+  leaves its key out. One log line per judge call with breaks: how many,
+  confirmed, withdrawn, failed. Answers are never reused across judge
+  calls.
 - **Test outcomes** (DESIGN §8 *A test outcome is the failing-test-ID
   diff's to settle*). `_test_outcome_verdict(st, tree_sha)` →
   `{verdict: met | unmet | unknown, new[], reason}` from `state.data
@@ -16669,6 +16780,7 @@ ever spawned without one, and no prompt is shared between call types.
 | `no_work_judge`  | `prompts/no_work_judge.md` | independent verifier of the classifier's already-satisfied claim on the converged gate path, phase 1½ (DESIGN §8 *The healthy-path consumer*) |
 | `delivery_judge` | `prompts/delivery_judge.md` | finalize-side required-items verifier on the integrated staging tree, phase 5 delivery gate (DESIGN §8 *The delivery gate*) |
 | `delivery_enumerator` | `prompts/delivery_enumerator.md` | the members of each set a judged item quantifies over, before the delivery judge (DESIGN §8 *An item is judged on its declared parts*) |
+| `delivery_break_check` | `prompts/delivery_break_check.md` | whether the code shown breaks the rule a decision would break the item under, before that break counts (DESIGN §8 *A break stands only when a second judgement of the code shown confirms it*) |
 | `defect_scope_auditor` | `prompts/defect_scope_auditor.md` | pre-planning defect-shape site enumeration on defect-fix tasks, phase 2 (DESIGN §5 *Defect-scope audit*) |
 | `provision`      | `prompts/provision.md` | LLM fallback when the lockfile table misses (DESIGN §6½) |
 | `implementer`    | `prompts/implementer.md` | read from disk |

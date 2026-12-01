@@ -2265,6 +2265,11 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     # its declared parts, and a set it quantifies over is listed before it
     # is judged*). Judgment tier; no duration corpus yet.
     "delivery_enumerator": "medium",
+    # Confirms or withdraws each break code finds in a delivery decision,
+    # shown only the rule, the hunk and the cited lines (DESIGN §8 *A break
+    # stands only when a second judgement of the code shown confirms it*).
+    # Judgment tier; no duration corpus yet.
+    "delivery_break_check": "medium",
     # Pre-planning defect-shape site enumeration on defect-fix tasks
     # (DESIGN §5 *Defect-scope audit*). Judgment tier; same
     # TIMEOUT_DEFAULT_PER_WORKER absence rationale as its siblings.
@@ -2459,7 +2464,7 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "classification_judge", "wiring_judge", "provision_judge",
                 "task_coverage_judge", "artifact_registry",
                 "integration_judge", "no_work_judge", "delivery_judge",
-                "delivery_enumerator",
+                "delivery_enumerator", "delivery_break_check",
                 "defect_scope_auditor", "rebaser", "acceptance_writer",
                 "set_auditor", "surrogate_fixer", "ci_checks",
                 "scope_judge", "pr_reviewer", "contract_extractor",
@@ -2493,8 +2498,8 @@ PLANNING_WORKER_TYPES = frozenset({
     "artifact_registry", "planner", "fit_judge", "splitter", "reconciler",
     "plan_overlap_judge", "adherence_judge", "task_coverage_judge",
     "wiring_judge", "satisfied_probe", "integration_judge", "no_work_judge",
-    "delivery_judge", "delivery_enumerator", "defect_scope_auditor",
-    "set_auditor", "ci_checks", "scope_judge", "pr_reviewer", "contract_extractor",
+    "delivery_judge", "delivery_enumerator", "delivery_break_check",
+    "defect_scope_auditor", "set_auditor", "ci_checks", "scope_judge", "pr_reviewer", "contract_extractor",
     "verifiability_classifier", "delivery_ratchet",
     "forbidden_command_extractor", "observability_judge",
     "contradiction_judge",
@@ -4967,12 +4972,23 @@ SCHEMAS: dict[str, dict] = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["item_index", "checklist_index", "set",
-                                 "members", "searches"],
+                    "required": ["item_index", "checklist_index", "over",
+                                 "set", "members", "searches"],
                     "properties": {
                         "item_index": {"type": "integer"},
                         # The checklist entry that quantifies over the set.
                         "checklist_index": {"type": "integer"},
+                        # `run_additions`: the set is the code this run
+                        # adds; code lists its diff's hunks
+                        # (`_run_addition_hunks`) and reads neither
+                        # members nor searches. `run_decisions`: the same
+                        # set, for an entry about how the change is made —
+                        # code decides each hunk from the decisions the
+                        # judge lists (`_delivery_decide_hunk`). `places`:
+                        # any other set.
+                        "over": {"type": "string",
+                                 "enum": ["places", "run_additions",
+                                          "run_decisions"]},
                         # One sentence: what the set is.
                         "set": {"type": "string"},
                         "members": {
@@ -5010,6 +5026,21 @@ SCHEMAS: dict[str, dict] = {
                     },
                 },
             },
+        },
+    },
+    "delivery_break_check": {
+        # Whether the code shown breaks the rule a delivery decision would
+        # break its item under (DESIGN §8 *A break stands only when a second
+        # judgement of the code shown confirms it*). Shown only the rule,
+        # the hunk and the cited lines, read by code from HEAD; the break
+        # stands only on `violates: true` (`_delivery_decide_hunk`).
+        # `reason` is logged, never read by code.
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["violates", "reason"],
+        "properties": {
+            "violates": {"type": "boolean"},
+            "reason": {"type": "string"},
         },
     },
     "delivery_judge": {
@@ -5069,6 +5100,45 @@ SCHEMAS: dict[str, dict] = {
                     "checklist_index": {"type": "integer"},
                     "cites": {"type": "array",
                               "items": {"$ref": "#/$defs/cite"}},
+                    # Every decision the hunk this part answers adds, for
+                    # an entry over the run's decisions (DESIGN §8 *A
+                    # decision the fix adds is decided by code from typed
+                    # facts*): code decides the part from these facts
+                    # (`_delivery_decide_hunk`), never from `status`.
+                    "decisions": {"type": "array",
+                                  "items": {"$ref": "#/$defs/decision"}},
+                },
+            },
+            "decision": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["at", "handles", "excluded_by", "failure",
+                             "asked_by"],
+                "properties": {
+                    # The lines that make the decision; it is the
+                    # answered hunk's when they share a line with it.
+                    "at": {"$ref": "#/$defs/cite"},
+                    # The case it handles, in one sentence.
+                    "handles": {"type": "string"},
+                    # The code, outside the decision's own lines, that
+                    # already rules that case out (an earlier check of the
+                    # same value, the value's producer, a declared type or
+                    # schema). Empty unless such code can be cited: a case
+                    # is never read as impossible because its producer is
+                    # not cited (DESIGN §8 *A decision the fix adds is
+                    # decided by code from typed facts*).
+                    "excluded_by": {"type": "array",
+                                    "items": {"$ref": "#/$defs/cite"}},
+                    # A failure it meets: none, surfaced (raised, logged
+                    # as a failure, returned as one), or carried past.
+                    "failure": {"type": "string",
+                                "enum": ["none", "surfaced",
+                                         "carried_past"]},
+                    # What asks for carrying that failure past: the task
+                    # or a required item (`path: "TASK"`), or text the
+                    # project held before the run. Empty if nothing does.
+                    "asked_by": {"type": "array",
+                                 "items": {"$ref": "#/$defs/cite"}},
                 },
             },
         },
@@ -57708,11 +57778,36 @@ def _delivery_cite_rel(path: str, tree: str | Path) -> str:
     return p
 
 
+def _delivery_cite_norm(text: str | None) -> str:
+    """A citation's quote, or the text it is matched against, in the form
+    the two are compared in: `_scope_norm` with every backslash removed.
+    A quote passes through JSON, and a judge's copy of an escaped string
+    drops or doubles its backslashes (DESIGN §8 *A citation is anchored on
+    its file, its lines and its content*), so a backslash is not content
+    for matching (mechanical, on both sides alike)."""
+    return _scope_norm((text or "").replace("\\", ""))
+
+
+def _delivery_head_text(tree: str | Path, rel: str,
+                        cache: dict | None = None) -> str | None:
+    """`rel`'s text at `tree`'s HEAD, or None when HEAD has no such file;
+    memoised in `cache` under `rel`."""
+    memo = cache if cache is not None else {}
+    if rel not in memo:
+        got = subprocess.run(["git", *_tree_git_args(tree), "show", f"HEAD:{rel}"],
+                             capture_output=True, check=False)
+        memo[rel] = (None if got.returncode != 0
+                     else got.stdout.decode("utf-8", "replace"))
+    return memo[rel]
+
+
 def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
                           cache: dict | None = None) -> str:
     """One citation's status against `tree`'s HEAD: `ok` (the quote is in
-    the cited lines, 3 lines of slack), `drift` (elsewhere in that file),
-    `absent` (not in the file), `no_file`, `short`; for `path: "RECORD"`
+    the cited lines, 3 lines of slack, or — however short — is the whole
+    text of exactly those lines), `drift` (elsewhere in that file),
+    `absent` (not in the file), `no_file`, `short` (under
+    `_DELIVERY_CITE_MIN_QUOTE` and not the whole of its lines); for `path: "RECORD"`
     (the executed-commands record) `record_ok` when the quote is in the
     orchestrator's own entries (`record.own`, `_ExecutedRecord`: each is on
     the record only while it describes HEAD's committed tree), `record_worker`
@@ -57724,7 +57819,8 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     must find nowhere — `absent_unmeasured` when that run is cut by
     `DELIVERY_GREP_TIMEOUT_SEC`: it verifies nothing, and a met part it
     alone holds back is not inspected (`_delivery_screen_sample`), never
-    an unmet vote. Substring checks after NFC/whitespace normalisation —
+    an unmet vote. Substring checks after NFC/whitespace normalisation
+    with backslashes removed from both sides (`_delivery_cite_norm`) —
     never a parse of the judge's prose."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
@@ -57745,35 +57841,40 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
                          {0: "absent_found", 1: "absent_ok"}.get(
                              r.returncode, "bad_regex"))
         return memo[key]
-    q = _scope_norm(quote)
-    if len(q) < _DELIVERY_CITE_MIN_QUOTE:
+    q = _delivery_cite_norm(quote)
+    short = len(q) < _DELIVERY_CITE_MIN_QUOTE
+    ls, le = cite.get("line_start"), cite.get("line_end")
+    ranged = (isinstance(ls, int) and isinstance(le, int)
+              and not isinstance(ls, bool) and not isinstance(le, bool)
+              and 1 <= ls <= le)
+    # A short quote can verify only as the whole of its cited lines.
+    if short and (not q or head == "RECORD" or not ranged):
         return "short"
     if head == "RECORD":
-        if q in _scope_norm(getattr(record, "own", "") or ""):
+        if q in _delivery_cite_norm(getattr(record, "own", "") or ""):
             return "record_ok"
-        return ("record_worker" if q in _scope_norm(record)
+        return ("record_worker" if q in _delivery_cite_norm(record)
                 else "record_absent")
     rel = _delivery_cite_rel(path, tree)
     if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
-        return "no_file"
-    memo = cache if cache is not None else {}
-    if rel not in memo:
-        got = subprocess.run(["git", *_tree_git_args(tree), "show", f"HEAD:{rel}"],
-                             capture_output=True, check=False)
-        memo[rel] = (None if got.returncode != 0
-                     else got.stdout.decode("utf-8", "replace"))
-    text = memo[rel]
+        return "short" if short else "no_file"
+    text = _delivery_head_text(tree, rel, cache)
     if text is None:
-        return "no_file"
+        return "short" if short else "no_file"
     lines = text.split("\n")
-    ls, le = cite.get("line_start"), cite.get("line_end")
-    if (isinstance(ls, int) and isinstance(le, int)
-            and not isinstance(ls, bool) and not isinstance(le, bool)
-            and 1 <= ls <= le):
+    # Anchored on file, lines and content: a quote that is the whole text
+    # of exactly its cited lines cannot match by accident, however short
+    # (a decision on a short line is citable). A short quote that is not
+    # those lines stays `short`.
+    if ranged and q == _delivery_cite_norm("\n".join(lines[ls - 1:le])):
+        return "ok"
+    if short:
+        return "short"
+    if ranged:
         window = "\n".join(lines[max(0, ls - 4):le + 3])
-        if q in _scope_norm(window):
+        if q in _delivery_cite_norm(window):
             return "ok"
-    return "drift" if q in _scope_norm(text) else "absent"
+    return "drift" if q in _delivery_cite_norm(text) else "absent"
 
 
 def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
@@ -57954,38 +58055,72 @@ def _delivery_screen_sample(sample: dict, tree: str | Path, record: str,
     return {**sample, "verdicts": out}
 
 
+def _delivery_last_verdict(sample: dict, i: int) -> dict | None:
+    """The last verdict `sample` gives item `i`, or None."""
+    return next((v for v in reversed(sample.get("verdicts") or [])
+                 if isinstance(v, dict) and v.get("item_index") == i
+                 and not isinstance(v.get("item_index"), bool)), None)
+
+
+def _delivery_has_unmet_part(v: dict | None) -> bool:
+    """A verdict with a part typed `unmet`."""
+    return isinstance(v, dict) and any(
+        isinstance(p, dict) and p.get("status") == "unmet"
+        for p in v.get("parts") or [])
+
+
 def _delivery_uninspected(sample: dict, indices: Iterable[int],
                           checklists: dict[int, list] | None = None
                           ) -> list[int]:
     """The `indices` a screened judge sample did not inspect (DESIGN §8
     *Every item is judged before its vote counts*): no verdict for the
-    index, or its last verdict has a part typed `not_inspected` and none
-    typed `unmet`, or — for an item with a checklist in `checklists` — a
-    checklist entry no part answers and no part typed `unmet` (DESIGN §8
-    *An item is judged on its declared parts*). Typed fields only, never
-    the evidence prose."""
-    last: dict[int, dict] = {}
-    for v in sample.get("verdicts") or []:
-        idx = v.get("item_index") if isinstance(v, dict) else None
-        if isinstance(idx, int) and not isinstance(idx, bool):
-            last[idx] = v
+    index; or — for an item with a checklist in `checklists` — a listed
+    checklist entry no part answers, whatever another entry's part says
+    (DESIGN §8 *An item is judged on its declared parts*: a part answers
+    its own entry, never another one); or, with no part typed `unmet`, a
+    part typed `not_inspected` or an `unlisted` entry. Typed fields only,
+    never the evidence prose."""
     out: list[int] = []
     for i in indices:
-        v = last.get(i)
+        v = _delivery_last_verdict(sample, i)
         if v is None:
             out.append(i)
             continue
         if v.get("settled_by"):
             continue
+        entries = list((checklists or {}).get(i) or ())
+        missing = _checklist_unanswered(v, entries) if entries else []
+        if any(not (isinstance(entries[j], dict)
+                    and entries[j].get("unlisted")) for j in missing):
+            out.append(i)
+            continue
         status = {p.get("status") for p in v.get("parts") or []
                   if isinstance(p, dict)}
         if "unmet" in status:
             continue
-        entries = list((checklists or {}).get(i) or ())
-        if ("not_inspected" in status
-                or (entries and _checklist_unanswered(v, entries))):
+        if "not_inspected" in status or missing:
             out.append(i)
     return out
+
+
+def _delivery_reask_entries(v: dict | None, entries: list[dict] | None
+                            ) -> list[int] | None:
+    """The checklist entries a follow-up asks of an uninspected item
+    (DESIGN §8 *Every item is judged before its vote counts*): every
+    listed entry no part of its screened verdict `v` answers `met` or
+    `unmet` — so an entry a part answered stays answered. None — ask the
+    whole item — when it has no checklist, no verdict, or no such
+    entry."""
+    if not entries or v is None:
+        return None
+    done = {p.get("checklist_index") for p in v.get("parts") or []
+            if isinstance(p, dict) and p.get("status") in ("met", "unmet")
+            and isinstance(p.get("checklist_index"), int)
+            and not isinstance(p.get("checklist_index"), bool)}
+    asked = [e["checklist_index"] for e in entries
+             if isinstance(e, dict) and not e.get("unlisted")
+             and e.get("checklist_index") not in done]
+    return asked or None
 
 
 def _delivery_reask_chunks(missing: list[int],
@@ -58001,16 +58136,437 @@ def _delivery_reask_chunks(missing: list[int],
     return [list(missing[:h]), list(missing[h:])]
 
 
-def _delivery_merge_reask(sample: dict, reask: dict,
-                          indices: set[int]) -> dict:
+def _delivery_merge_reask(sample: dict, reask: dict, indices: set[int],
+                          asked: dict[int, list[int] | None] | None = None
+                          ) -> dict:
     """`sample` with its verdicts for `indices` replaced by the follow-up's
     verdicts for them; everything else (contract, site verdicts) is the
-    sample's own."""
-    kept = [v for v in sample.get("verdicts") or []
-            if not (isinstance(v, dict) and v.get("item_index") in indices)]
-    new = [v for v in reask.get("verdicts") or []
-           if isinstance(v, dict) and v.get("item_index") in indices]
-    return {**sample, "verdicts": kept + new}
+    sample's own. An item whose follow-up asked only some checklist
+    entries (`asked`, `_delivery_reask_entries`) keeps its own parts for
+    the others — and its own `unmet` parts, a finding no call may lose;
+    a part of its own answering no entry is dropped — and takes the
+    follow-up's for those: met only when the follow-up says met and every
+    part is met. Both are unscreened
+    verdicts; the merge is screened after."""
+    asked = asked or {}
+    out = [v for v in sample.get("verdicts") or []
+           if not (isinstance(v, dict) and v.get("item_index") in indices)]
+    for i in sorted(indices):
+        nv = _delivery_last_verdict(reask, i)
+        pv = _delivery_last_verdict(sample, i)
+        ask = asked.get(i)
+        if ask is None or pv is None or nv is None:
+            if nv is not None:
+                out.append(nv)
+            elif ask is not None and pv is not None:
+                out.append(pv)
+            continue
+        ask_set = set(ask)
+
+        def answers(p: object) -> bool:
+            return (isinstance(p, dict)
+                    and p.get("checklist_index") in ask_set
+                    and not isinstance(p.get("checklist_index"), bool))
+
+        def kept(p: object) -> bool:
+            # The sample's own part stays only for an entry not asked
+            # again, or as an `unmet` finding: a part answering no entry
+            # (no index, or the judge's own) speaks for nothing the
+            # follow-up left standing.
+            ci = p.get("checklist_index") if isinstance(p, dict) else None
+            return isinstance(p, dict) and not answers(p) and (
+                p.get("status") == "unmet"
+                or (isinstance(ci, int) and not isinstance(ci, bool)
+                    and ci >= 0))
+        own = [p for p in pv.get("parts") or [] if kept(p)]
+        if not own:
+            # Nothing of the sample's answer stands: the follow-up's is
+            # the item's verdict, as for an item asked whole.
+            out.append(nv)
+            continue
+        parts = own + [p for p in nv.get("parts") or [] if answers(p)]
+        out.append({**pv, "parts": parts,
+                    "met": nv.get("met") is True and bool(parts) and all(
+                        isinstance(p, dict) and p.get("status") == "met"
+                        for p in parts),
+                    "evidence": " | ".join(
+                        x for x in (str(pv.get("evidence") or "").strip(),
+                                    str(nv.get("evidence") or "").strip())
+                        if x)})
+    return {**sample, "verdicts": out}
+
+
+def _delivery_has_additions(entries: list[dict] | None) -> bool:
+    """A checklist listing hunks of the run's own diff (`addition`): its
+    item is judged entry by entry (`_delivery_entry_chunks`)."""
+    return any(isinstance(e, dict) and e.get("addition")
+               for e in entries or ())
+
+
+def _delivery_entry_chunks(entries: list[dict], pending: Iterable[int],
+                           k: int) -> list[list[int]]:
+    """The judge calls one item's `pending` checklist entries are asked in
+    (DESIGN §8 *Every hunk the run adds is answered*): its member entries in
+    checklist order, at most `k` (`d1_pack_items`) to a call — the bound on
+    what one judge prompt answers — and its declared parts with the first
+    call. An `unlisted` entry is never asked."""
+    want = set(pending)
+    asked = [e for e in entries if isinstance(e, dict)
+             and e.get("checklist_index") in want and not e.get("unlisted")]
+    declared = [e["checklist_index"] for e in asked if "member_of" not in e]
+    members = [e["checklist_index"] for e in asked if "member_of" in e]
+    k = max(1, int(k))
+    out = [members[n:n + k] for n in range(0, len(members), k)] or [[]]
+    out[0] = declared + out[0]
+    return [c for c in out if c]
+
+
+def _delivery_answered_entries(v: dict | None,
+                               tree: str | Path | None = None,
+                               record: str = "",
+                               cache: dict | None = None) -> set[int]:
+    """The checklist entries a part of verdict `v` answers `unmet`, or
+    `met` — with `tree`, only by a part one of whose citations verifies
+    against its HEAD (`_verify_delivery_cite`): a met no citation shows is
+    no answer yet. Typed fields only."""
+    out: set[int] = set()
+    for p in (v or {}).get("parts") or []:
+        ci = p.get("checklist_index") if isinstance(p, dict) else None
+        if not isinstance(ci, int) or isinstance(ci, bool):
+            continue
+        if p.get("status") == "unmet" or (
+                p.get("status") == "met" and (tree is None or any(
+                    isinstance(c, dict) and _verify_delivery_cite(
+                        c, tree, record, cache) in _DELIVERY_CITE_OK
+                    for c in p.get("cites") or []))):
+            out.add(ci)
+    return out
+
+
+def _delivery_cite_span(c: object, tree: str | Path
+                        ) -> tuple[str, int, int] | None:
+    """A citation's repo-relative path and line range, or None when it
+    names no file line range (typed integers only)."""
+    if not isinstance(c, dict):
+        return None
+    ls, le = c.get("line_start"), c.get("line_end")
+    if (not isinstance(ls, int) or not isinstance(le, int)
+            or isinstance(ls, bool) or isinstance(le, bool) or ls > le):
+        return None
+    return _delivery_cite_rel(str(c.get("path") or ""), tree), ls, le
+
+
+# What a break check is shown as the rule a decision would break (DESIGN §8
+# *A break stands only when a second judgement of the code shown confirms
+# it*): code's own text, one per rule `_delivery_breaks` applies.
+DELIVERY_BREAK_RULES = {
+    "defensive": (
+        "Defensive handling of a case that cannot happen: the decision's "
+        "lines handle a case that the cited code elsewhere already rules "
+        "out, so the case they handle can never reach them."),
+    "swallowed": (
+        "A failure carried past: the decision's lines meet a failure (an "
+        "error, an exception, a failed command, a missing result) and carry "
+        "on without surfacing it - they neither raise it, report it as a "
+        "failure, nor return it as one - so what runs after them cannot "
+        "tell the failure from an ordinary result."),
+}
+# The most lines of a hunk, and of one cited span, a break check is shown.
+DELIVERY_BREAK_HUNK_LINES = 80
+DELIVERY_BREAK_CITE_LINES = 40
+
+
+def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
+                     record: str, cache: dict | None = None,
+                     texts: str = "",
+                     added: Iterable[dict] = ()) -> list[dict] | None:
+    """The breaks code finds in the decisions `part` lists for the hunk
+    `entry` (DESIGN §8 *A decision the fix adds is decided by code from
+    typed facts*), before any is confirmed. None (the part answers
+    nothing) without a `decisions` list, or when a decision's `at` does
+    not verify `ok`. A decision is the hunk's when its `at` shares a line
+    with `entry`'s `line`–`end` on its path; one whose `at` shares none is
+    set aside. One break `{rule, path, at, excluded}` per kept decision and
+    rule it breaks, on a violation a citation shows: `defensive` when an
+    `excluded_by` cite verifies `ok` at lines outside the decision's own
+    `at` lines (code that rules the case out; `excluded` lists those
+    spans); `swallowed` when it carries a failure past and no `asked_by`
+    cite counts — one with `path: "TASK"` whose quote, normalised as every
+    cite is (`_delivery_cite_norm`), is at least `_DELIVERY_CITE_MIN_QUOTE`
+    long and in `texts` (the task and the required items) so normalised, or a file cite verifying `ok` on lines no hunk of
+    `added` (the item's listed hunks) holds. An absent or unverified cite
+    never makes a break."""
+    decisions = part.get("decisions")
+    if not isinstance(decisions, list):
+        return None
+    path = str(entry.get("path") or "")
+    lo = entry.get("line") or 0
+    hi = entry.get("end") or lo
+    hunks = [(str(e.get("path") or ""), e.get("line") or 0,
+              e.get("end") or e.get("line") or 0)
+             for e in added if isinstance(e, dict) and e.get("addition")]
+    task = _delivery_cite_norm(texts)
+
+    def ok(c: object) -> bool:
+        return (isinstance(c, dict)
+                and _verify_delivery_cite(c, tree, record, cache) == "ok")
+
+    def asks(c: object) -> bool:
+        if not isinstance(c, dict):
+            return False
+        if str(c.get("path") or "").strip().upper() == "TASK":
+            q = _delivery_cite_norm(c.get("quote")
+                                    if isinstance(c.get("quote"), str)
+                                    else "")
+            return len(q) >= _DELIVERY_CITE_MIN_QUOTE and q in task
+        s = _delivery_cite_span(c, tree)
+        return (s is not None and ok(c)
+                and not any(h[0] == s[0] and s[1] <= h[2] and s[2] >= h[1]
+                            for h in hunks))
+
+    out: list[dict] = []
+    for d in decisions:
+        at = d.get("at") if isinstance(d, dict) else None
+        span = _delivery_cite_span(at, tree)
+        if span is None or not ok(at):
+            return None
+        if span[0] != path or span[1] > hi or span[2] < lo:
+            continue
+        _, a0, a1 = span
+        excluded = []
+        for c in d.get("excluded_by") or []:
+            s = _delivery_cite_span(c, tree)
+            if (s is not None and ok(c)
+                    and not (s[0] == path and s[1] <= a1 and s[2] >= a0)
+                    and list(s) not in excluded):
+                excluded.append(list(s))
+        if excluded:
+            out.append({"rule": "defensive", "path": path, "at": [a0, a1],
+                        "excluded": sorted(excluded)})
+        if d.get("failure") == "carried_past" and not any(
+                asks(c) for c in d.get("asked_by") or []):
+            out.append({"rule": "swallowed", "path": path, "at": [a0, a1],
+                        "excluded": []})
+    return out
+
+
+def _delivery_break_key(brk: dict) -> str:
+    """A break's identity: its canonical JSON (rule, path, lines, the
+    spans it rests on)."""
+    return json.dumps(brk, sort_keys=True)
+
+
+def _delivery_decide_hunk(part: dict, entry: dict, tree: str | Path,
+                          record: str, cache: dict | None = None,
+                          texts: str = "",
+                          added: Iterable[dict] = (),
+                          checks: dict[str, bool] | None = None
+                          ) -> str | None:
+    """Code's answer for one hunk of an entry over the run's decisions
+    (DESIGN §8 *A decision the fix adds is decided by code from typed
+    facts*), from the decisions the judge listed in `part` — never its
+    `status`. None (no answer: the entry is asked again) when
+    `_delivery_breaks` finds the part answers nothing. A break counts only
+    as its second judgement answered it (DESIGN §8 *A break stands only
+    when a second judgement of the code shown confirms it*): `checks` maps
+    a break's key (`_delivery_break_key`) to whether the code shown
+    violates its rule. `unmet` when some break is confirmed; None when a
+    break has no answer in `checks` (not yet checked, or its check
+    failed); otherwise `met` when the part lists a decision or a citation
+    of the part verifies, else None."""
+    breaks = _delivery_breaks(part, entry, tree, record, cache, texts, added)
+    if breaks is None:
+        return None
+    got = [(checks or {}).get(_delivery_break_key(b)) for b in breaks]
+    if any(g is True for g in got):
+        return "unmet"
+    if any(g is None for g in got):
+        return None
+    if part.get("decisions") or any(
+            isinstance(c, dict) and _verify_delivery_cite(
+                c, tree, record, cache) in _DELIVERY_CITE_OK
+            for c in part.get("cites") or []):
+        return "met"
+    return None
+
+
+def _delivery_decided_pairs(v: dict | None, entries: list[dict],
+                            asked: Iterable[int]
+                            ) -> list[tuple[dict, dict, bool]]:
+    """The (part, entry, asked) pairs of verdict `v` code decides over the
+    run's decisions (`_delivery_decide_verdict`): a part answering a
+    `decisions` entry of `asked` with that entry (`asked` True); an extra
+    part — a `checklist_index` no entry has — with every `decisions`
+    entry of the item (`asked` False)."""
+    dec = [e for e in entries if isinstance(e, dict) and e.get("decisions")]
+    if v is None or not dec:
+        return []
+    by = {e.get("checklist_index"): e for e in entries if isinstance(e, dict)}
+    ask = set(asked)
+    out: list[tuple[dict, dict, bool]] = []
+    for p in v.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        ci = p.get("checklist_index")
+        ci = None if isinstance(ci, bool) else ci
+        if ci in ask and ci in by:
+            if by[ci].get("decisions"):
+                out.append((p, by[ci], True))
+        elif ci not in by:
+            out.extend((p, e, False) for e in dec)
+    return out
+
+
+def _delivery_verdict_breaks(v: dict | None, entries: list[dict],
+                             asked: Iterable[int], tree: str | Path,
+                             record: str, cache: dict | None = None,
+                             texts: str = "") -> list[tuple[dict, dict]]:
+    """Every distinct break (by key) in the parts of verdict `v` that
+    `_delivery_decide_verdict` decides, each with the entry it was found
+    on: what the break check is asked before the verdict is decided."""
+    seen: set[str] = set()
+    out: list[tuple[dict, dict]] = []
+    for p, e, _ in _delivery_decided_pairs(v, entries, asked):
+        for b in _delivery_breaks(p, e, tree, record, cache, texts,
+                                  entries) or ():
+            k = _delivery_break_key(b)
+            if k not in seen:
+                seen.add(k)
+                out.append((b, e))
+    return out
+
+
+def _delivery_break_prompt(brk: dict, entry: dict, tree: str | Path,
+                           cache: dict | None = None) -> str:
+    """The break check's whole input (DESIGN §8 *A break stands only when a
+    second judgement of the code shown confirms it*): the rule's text, the
+    hunk, the decision's lines and, for `defensive`, the cited lines that
+    rule its case out — every line read from `tree`'s HEAD, numbered.
+    Nothing the judge wrote is in it."""
+    def block(rel: str, lo: int, hi: int, cap: int,
+              mid: tuple[int, int] | None = None) -> str:
+        text = _delivery_head_text(tree, rel, cache)
+        lines = text.split("\n") if text is not None else []
+        lo, hi = max(1, lo), min(hi, len(lines))
+        if hi - lo + 1 > cap:
+            c = (mid[0] + mid[1]) // 2 if mid else lo
+            lo = max(lo, min(c - cap // 2, hi - cap + 1))
+            hi = lo + cap - 1
+        if hi < lo:
+            return f"{rel}: (no such lines at HEAD)"
+        w = len(str(hi))
+        return f"{rel}, lines {lo}-{hi}:\n" + "\n".join(
+            f"{n:>{w}}| {lines[n - 1]}" for n in range(lo, hi + 1))
+
+    rel = brk["path"]
+    a0, a1 = brk["at"]
+    lo = entry.get("line") or a0
+    hi = entry.get("end") or lo
+    out = ["RULE\n" + DELIVERY_BREAK_RULES[brk["rule"]],
+           "HUNK (lines this change added)\n"
+           + block(rel, lo, hi, DELIVERY_BREAK_HUNK_LINES, (a0, a1)),
+           "DECISION (the lines that make it)\n"
+           + block(rel, a0, a1, DELIVERY_BREAK_CITE_LINES)]
+    for n, (p, s0, s1) in enumerate(brk.get("excluded") or [], 1):
+        out.append(f"CITED CODE {n} (cited as ruling the case out)\n"
+                   + block(p, s0, s1, DELIVERY_BREAK_CITE_LINES))
+    out.append("Does the code shown violate the RULE? Answer `violates` "
+               "and a one-sentence `reason`.")
+    return "\n\n".join(out)
+
+
+def _delivery_decide_verdict(v: dict | None, entries: list[dict],
+                             asked: Iterable[int], tree: str | Path,
+                             record: str, cache: dict | None = None,
+                             texts: str = "",
+                             checks: dict[str, bool] | None = None
+                             ) -> dict | None:
+    """One judge call's verdict `v` for an item, its parts over the run's
+    decisions decided by code (`_delivery_decide_hunk`, with `checks` the
+    break checks' answers): a part answering
+    an `asked` entry with `decisions: true` takes code's status (its
+    verifying `at` cites added to its `cites`), or is dropped on no
+    answer; an extra part (a `checklist_index` no entry of `asked` has)
+    is kept only when code finds it `unmet` within one of the item's
+    `decisions` entries, else dropped. Every other part is the judge's.
+    `met` is recomputed from the parts. Unchanged for an item with no
+    `decisions` entry."""
+    if v is None or not any(isinstance(e, dict) and e.get("decisions")
+                            for e in entries):
+        return v
+    pairs = _delivery_decided_pairs(v, entries, asked)
+    decided_ids = {id(p) for p, _, _ in pairs}
+    by = {e.get("checklist_index"): e for e in entries if isinstance(e, dict)}
+
+    def decided(p: dict, status: str) -> dict:
+        ats = [d["at"] for d in p.get("decisions") or []
+               if isinstance(d, dict) and isinstance(d.get("at"), dict)]
+        cites = [c for c in p.get("cites") or [] if isinstance(c, dict)]
+        return {**p, "status": status, "cites": cites + ats}
+
+    parts: list[dict] = []
+    for p in v.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        if id(p) not in decided_ids:
+            ci = p.get("checklist_index")
+            ci = None if isinstance(ci, bool) else ci
+            if ci in by:
+                parts.append(p)
+            continue
+        mine = [(e, a) for q, e, a in pairs if q is p]
+        if mine[0][1]:
+            status = _delivery_decide_hunk(p, mine[0][0], tree, record, cache,
+                                           texts, entries, checks)
+            if status is not None:
+                parts.append(decided(p, status))
+            continue
+        if any(_delivery_decide_hunk(p, e, tree, record, cache, texts,
+                                     entries, checks) == "unmet"
+               for e, _ in mine):
+            parts.append(decided(p, "unmet"))
+    return {**v, "parts": parts,
+            "met": bool(parts) and all(p.get("status") == "met"
+                                       for p in parts)}
+
+
+def _delivery_merge_entries(prev: dict | None, new: dict | None,
+                            asked: Iterable[int],
+                            entries: list[dict]) -> dict | None:
+    """One item's verdict after the call that asked its `asked` checklist
+    entries returned `new` (DESIGN §8 *Every hunk the run adds is
+    answered*): `prev`'s parts for every other entry, `new`'s for the
+    asked ones — a call answers only the entries it was shown — and any
+    extra part of `new` (no entry of `entries`) only when typed `unmet`,
+    a finding no call may lose; an extra `met` or `not_inspected` part
+    speaks for entries that call was not shown. `met` only when every
+    part is met and no entry is left unanswered; the screen still checks
+    each part's citations. Both verdicts unscreened."""
+    if new is None:
+        return prev
+    ask = set(asked)
+    known = {e.get("checklist_index") for e in entries if isinstance(e, dict)}
+
+    def _ci(p: dict) -> object:
+        ci = p.get("checklist_index")
+        return None if isinstance(ci, bool) else ci
+
+    kept = [p for p in (prev or {}).get("parts") or []
+            if isinstance(p, dict) and _ci(p) not in ask]
+    took = [p for p in new.get("parts") or [] if isinstance(p, dict)
+            and (_ci(p) in ask
+                 or (_ci(p) not in known and p.get("status") == "unmet"))]
+    parts = kept + took
+    merged = {**(prev or new), "parts": parts}
+    answered = _delivery_answered_entries(merged)
+    merged["met"] = bool(parts) and all(
+        p.get("status") == "met" for p in parts) and all(
+        e.get("checklist_index") in answered for e in entries
+        if isinstance(e, dict) and not e.get("unlisted"))
+    merged["evidence"] = " | ".join(
+        x for x in (str((prev or {}).get("evidence") or "").strip(),
+                    str(new.get("evidence") or "").strip()) if x)
+    return merged
 
 
 # The "Needs human verification" source for a required item whose only
@@ -58557,7 +59113,9 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
     (`_delivery_enumeration`). An item whose every declared part is a test
     outcome has no checklist. Each entry is `{checklist_index, part}`, a
     member's with `member_of` (the entry its set belongs to) and `path`,
-    `line`."""
+    `line` — a hunk of the run's own diff also `addition: true` and `end`,
+    and `decisions: true` when code decides it from the judge's listed
+    decisions (`_delivery_enumeration`, `_delivery_decide_hunk`)."""
     declared = [p for p in item.get("parts") or []
                 if isinstance(p, str) and p.strip()]
     outcome = set(_test_outcome_parts(item))
@@ -58586,7 +59144,10 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
                              + (f":{m['line']}" if m.get("line") else "")
                              + f" — {m.get('place') or ''}").strip(" —"),
                     "member_of": m["member_of"], "path": m["path"],
-                    "line": m.get("line") or 0})
+                    "line": m.get("line") or 0,
+                    **({"addition": True, "end": m.get("end") or 0}
+                       if m.get("addition") else {}),
+                    **({"decisions": True} if m.get("decisions") else {})})
     return out
 
 
@@ -58623,10 +59184,57 @@ def _delivery_enumerator_prompt(task: str, entries: list[dict]) -> str:
             "does not.")
 
 
+def _run_addition_hunks(tree: str | Path, base: str | None
+                        ) -> list[dict] | None:
+    """One `{path, line, end}` per hunk of `git diff --unified=0
+    <base>..HEAD` in `tree` that adds lines — the members of a set over
+    the code the run adds (DESIGN §8 *A set over the code the run adds is
+    its diff's hunks*), `line`–`end` the added lines on HEAD, in path
+    order. Every file and every language alike; a binary file adds no
+    hunk. None when there is no base or git cannot answer within
+    `DELIVERY_GREP_TIMEOUT_SEC`: the set's members are then unknown, not
+    none. Paths come from `-z` output, so no quoting is read."""
+    if not base:
+        return None
+    try:
+        names = subprocess.run(
+            ["git", *_tree_git_args(tree), "diff", "--name-only", "-z",
+             "--no-renames", "--diff-filter=d", f"{base}..HEAD"],
+            capture_output=True, check=False,
+            timeout=DELIVERY_GREP_TIMEOUT_SEC)
+        if names.returncode != 0:
+            return None
+        out: list[dict] = []
+        for path in sorted(set(names.stdout.decode("utf-8", "replace")
+                               .split("\0")) - {""}):
+            r = subprocess.run(
+                ["git", *_tree_git_args(tree), "--literal-pathspecs", "diff",
+                 "--unified=0", "--no-color", "--no-ext-diff",
+                 "--no-renames", f"{base}..HEAD", "--", path],
+                capture_output=True, check=False,
+                timeout=DELIVERY_GREP_TIMEOUT_SEC)
+            if r.returncode != 0:
+                return None
+            for row in r.stdout.decode("utf-8", "replace").split("\n"):
+                m = _DIFF_HUNK_RE.match(row)
+                n = int(m.group(2)) if m and m.group(2) is not None else 1
+                if m and n > 0:
+                    start = int(m.group(1))
+                    out.append({"path": path, "line": start,
+                                "end": start + n - 1})
+    except subprocess.TimeoutExpired:
+        log(f"  git diff {str(base)[:12]}..HEAD ran past "
+            f"{DELIVERY_GREP_TIMEOUT_SEC}s — the run's additions are not "
+            "listed")
+        return None
+    return out
+
+
 def _delivery_enumeration(raw: dict, tree: str | Path,
                           checklists: dict[int, list[dict]],
                           cwd: str | Path | None = None,
-                          cap: int = DEFAULT_CAPS["delivery_set_members"]
+                          cap: int = DEFAULT_CAPS["delivery_set_members"],
+                          base: str | None = None
                           ) -> dict[int, list[dict]]:
     """The members of each set the `delivery_enumerator` returned (`raw`),
     per item index (DESIGN §8 *… a set it quantifies over is listed before
@@ -58644,7 +59252,13 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
     verdict can answer. A set one of whose searches the bound cut
     (`_delivery_grep`) is one `{member_of, unlisted: 0, unmeasured: true}`
     member, made that entry too, and its remaining searches do not run.
-    Malformed fields are skipped, never raised on."""
+    A set typed `over: "run_additions"` or `"run_decisions"` is the code
+    this run adds: its members are the hunks `_run_addition_hunks` reads
+    from `base`..HEAD, one each (`addition: true`, `end` its last added
+    line, and `decisions: true` for a `run_decisions` set), never the
+    worker's members or searches. Every hunk is listed — `cap` counts the
+    other sets only — and one the diff cannot be read for is the
+    `unmeasured` member. Malformed fields are skipped, never raised on."""
     ls = subprocess.run(["git", *_tree_git_args(tree), "ls-tree", "-r",
                          "--name-only", "-z", "HEAD"],
                         capture_output=True, check=False)
@@ -58653,6 +59267,7 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
     out: dict[int, list[dict]] = {}
     # The sets one of whose searches was cut (`_delivery_grep`).
     unmeasured: set[tuple[int, int]] = set()
+    hunks: list[list[dict] | None] = []
     for s in raw.get("sets") or []:
         if not isinstance(s, dict):
             continue
@@ -58663,6 +59278,26 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
             continue
         got = out.setdefault(i, [])
         seen = {(m["member_of"], m["path"], m["line"]) for m in got}
+        if s.get("over") in ("run_additions", "run_decisions"):
+            # Read once per call: every such set is the same diff.
+            if not hunks:
+                hunks.append(_run_addition_hunks(tree, base))
+            if hunks[0] is None:
+                unmeasured.add((i, j))
+                continue
+            for h in hunks[0]:
+                if h["path"] in files and (j, h["path"], h["line"]) not in seen:
+                    seen.add((j, h["path"], h["line"]))
+                    got.append({"member_of": j, **h, "addition": True,
+                                **({"decisions": True}
+                                   if s.get("over") == "run_decisions"
+                                   else {}),
+                                "place": (f"lines {h['line']}–{h['end']} "
+                                          "this run added"
+                                          + ("; list every decision they "
+                                             "add" if s.get("over")
+                                             == "run_decisions" else ""))})
+            continue
         named = {m["path"] for m in got if m["member_of"] == j}
         members = s.get("members")
         for m in members if isinstance(members, list) else []:
@@ -58719,7 +59354,8 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
         out[i] = ([m for m in out[i] if m["member_of"] != j]
                   + [{"member_of": j, "unlisted": 0, "unmeasured": True}])
     for i, ms in out.items():
-        sizes = Counter(m["member_of"] for m in ms if not m.get("unmeasured"))
+        sizes = Counter(m["member_of"] for m in ms
+                        if not m.get("unmeasured") and not m.get("addition"))
         over: set[int] = set()
         # Largest first: an unlisted set still costs its one entry.
         for j in sorted(sizes, key=lambda j: (-sizes[j], j)):
@@ -58744,7 +59380,8 @@ def _delivery_repack(packs: list[list[int]],
     budget. When the contract
     is asked and nothing is left of the first pack, an empty first pack
     keeps it (the contract rides pack 0). Packs without members are
-    unchanged."""
+    unchanged. An item listing hunks of the run's own diff is alone too,
+    and its entries are asked in chunks (`_delivery_entry_chunks`)."""
     out: list[list[int]] = []
     for p, pack in enumerate(packs):
         alone = [i for i in pack
@@ -58848,6 +59485,10 @@ async def _delivery_judge_unmet(
     # nested non-string value there raised TypeError into the advisory
     # wrapper, losing the residual line (round 2).
     normalized = [_delivery_norm_item(item) for item in items]
+    # What a carried-past failure must be asked for by (DESIGN §8 *A
+    # decision the fix adds is decided by code from typed facts*).
+    decision_texts = "\n".join([task or ""] + [
+        str(it.get("item") or "") for it in normalized if isinstance(it, dict)])
     n_items = len(normalized)
     # Asked with the contract, in its pack (DESIGN §8 *A site resting on an
     # untyped resolution is settled by the run*).
@@ -58910,8 +59551,15 @@ async def _delivery_judge_unmet(
     checklists: dict[int, list[dict]] = {
         i: _delivery_checklist(normalized[i]) for i in judge_idx}
 
-    def _pack_prompt(pack: list[int], with_contract: bool) -> str:
-        entries = [_delivery_item_entry(normalized[i], i, checklists.get(i))
+    def _pack_prompt(pack: list[int], with_contract: bool,
+                     asked: dict[int, list[int] | None] | None = None
+                     ) -> str:
+        # `asked`: per item, the checklist entries a follow-up asks again
+        # (None: all of them).
+        entries = [_delivery_item_entry(normalized[i], i, [
+            e for e in checklists.get(i) or ()
+            if (asked or {}).get(i) is None
+            or e["checklist_index"] in asked[i]])
                    for i in pack]
         slice_note = (
             f"\n(These are {len(pack)} of the task's {n_items} required "
@@ -59033,7 +59681,8 @@ async def _delivery_judge_unmet(
         members = _delivery_enumeration(
             raw, staging, declared, cwd=judge_cwd[0],
             cap=int(caps.get("delivery_set_members",
-                             DEFAULT_CAPS["delivery_set_members"])))
+                             DEFAULT_CAPS["delivery_set_members"])),
+            base=_diff_base(st))
         for i, ms in members.items():
             checklists[i] = _delivery_checklist(normalized[i], ms)
         if members:
@@ -59063,57 +59712,205 @@ async def _delivery_judge_unmet(
                     + (f"-p{p}" if len(packs) > 1 else ""))
         allowed = set(pack)
 
+        async def _sample_entries(k: int) -> dict:
+            # An item listing the run's own hunks is judged entry by entry
+            # (DESIGN §8 *A set over the code the run adds is its diff's
+            # hunks, and every hunk is answered*): its entries in calls of
+            # at most `d1_pack_items`, then the entries a round leaves
+            # unanswered asked again in calls half the size, down to one
+            # entry a call — until none is left, a round of single-entry
+            # calls answers none, or `d1_pack_items` rounds have run.
+            # Each call's verdict is decided by code where its entries are
+            # the run's decisions (`_delivery_decide_verdict`).
+            i = pack[0]
+            entries = checklists[i]
+            bound = int(caps.get("d1_pack_items",
+                                 DEFAULT_CAPS["d1_pack_items"]))
+            pending = [e["checklist_index"] for e in entries
+                       if not e.get("unlisted")]
+            verdict: dict | None = None
+            r = 0
+            size = max(1, bound)
+            while pending and r < bound:
+                chunks = _delivery_entry_chunks(entries, pending, size)
+
+                async def _one(c: int, chunk: list[int]) -> dict | None:
+                    sid = (f"{sid_base}-s{k}" + (f"-r{r}" if r else "")
+                           + (f"-c{c}" if len(chunks) > 1 else ""))
+                    turns = min(36 + sum(1 for e in entries
+                                         if e["checklist_index"] in chunk
+                                         and "member_of" in e), 90)
+                    try:
+                        got = _delivery_last_verdict(await _ask(
+                            _pack_prompt(pack, False, {i: chunk}), turns,
+                            allowed, sid), i)
+                    except (WorkerError, subprocess.TimeoutExpired) as e:
+                        if not r:
+                            raise
+                        log(f"  delivery_judge ({phase_label}) follow-up "
+                            f"for {len(chunk)} entries of item {i} failed "
+                            f"({_brief_worker_exc(e)}) — they stay "
+                            "unanswered")
+                        return None
+                    checks = await _check_breaks(
+                        _delivery_verdict_breaks(
+                            got, entries, chunk, staging, exec_digest,
+                            cite_cache, decision_texts), sid)
+                    return _delivery_decide_verdict(
+                        got, entries, chunk, staging, exec_digest,
+                        cite_cache, decision_texts, checks)
+
+                got = await _gather([_one(c, ch)
+                                     for c, ch in enumerate(chunks)])
+                for chunk, nv in zip(chunks, got):
+                    verdict = _delivery_merge_entries(verdict, nv, chunk,
+                                                      entries)
+                answered = _delivery_answered_entries(
+                    verdict, staging, exec_digest, cite_cache)
+                left = [j for j in pending if j not in answered]
+                r += 1
+                if len(left) == len(pending) and size == 1:
+                    break
+                pending = left
+                size = max(1, -(-size // 2))
+            smp = _screen({"verdicts": [verdict] if verdict else []})
+            still = _delivery_uninspected(smp, pack, checklists)
+            if r > 1 or still:
+                log(f"  delivery_judge ({phase_label}) sample {k}: item {i}'s "
+                    f"{len(entries)} entries asked over {r} round(s)"
+                    + (f", {len(pending)} still unanswered"
+                       if still else ""))
+            if still and not _delivery_has_unmet_part(
+                    _delivery_last_verdict(smp, i)):
+                smp = {**smp, "uninspected": [i], "verdicts": []}
+            return smp
+
         async def _sample(k: int) -> dict:
-            smp = await _ask(user_prompt, judge_max_turns, allowed,
+            if len(pack) == 1 and _delivery_has_additions(
+                    checklists.get(pack[0])):
+                return await _sample_entries(k)
+            raw = await _ask(user_prompt, judge_max_turns, allowed,
                              f"{sid_base}-s{k}")
+            smp = _screen(raw)
             # Every item is judged before its vote counts (DESIGN §8): what
-            # the sample handed back unread goes back once, alone.
+            # the sample handed back unread goes back once — for an item
+            # with a checklist, the entries no part answered, whatever
+            # another entry's part said.
             missing = _delivery_uninspected(smp, pack, checklists)
             if not missing:
                 return smp
-            still: list[int] = []
             for c, chunk in enumerate(
                     _delivery_reask_chunks(missing, len(pack))):
+                asked = {i: _delivery_reask_entries(
+                    _delivery_last_verdict(smp, i), checklists.get(i))
+                    for i in chunk}
                 try:
                     again = await _ask(
-                        _pack_prompt(chunk, False),
+                        _pack_prompt(chunk, False, asked),
                         min(30 + 6 * len(chunk) + sum(
-                            1 for i in chunk for e in checklists.get(i) or ()
-                            if "member_of" in e), 90), set(chunk),
-                        f"{sid_base}-s{k}-r{c}")
+                            1 for i in chunk
+                            for e in checklists.get(i) or ()
+                            if "member_of" in e and (
+                                asked[i] is None
+                                or e["checklist_index"] in asked[i])), 90),
+                        set(chunk), f"{sid_base}-s{k}-r{c}")
                 except (WorkerError, subprocess.TimeoutExpired) as e:
                     log(f"  delivery_judge ({phase_label}) follow-up for "
                         f"{len(chunk)} uninspected item(s) failed "
                         f"({_brief_worker_exc(e)}) — they stay uninspected")
-                    still += chunk
                     continue
-                smp = _delivery_merge_reask(smp, again, set(chunk))
-                still += _delivery_uninspected(smp, chunk, checklists)
+                raw = _delivery_merge_reask(raw, again, set(chunk), asked)
+            smp = _screen(raw)
+            still = _delivery_uninspected(smp, missing, checklists)
             log(f"  delivery_judge ({phase_label}) sample {k} left "
                 f"{len(missing)} of {len(pack)} item(s) uninspected; "
                 f"re-asked — {len(missing) - len(still)} judged"
                 + (f", still uninspected: {sorted(still)}" if still else ""))
-            if still:
-                gone = set(still)
+            # One still uninspected casts no vote — unless a part of it is
+            # unmet: entries left unread do not unread the one found unmet.
+            gone = {i for i in still
+                    if not _delivery_has_unmet_part(
+                        _delivery_last_verdict(smp, i))}
+            if gone:
                 smp = {**smp, "uninspected": sorted(gone), "verdicts": [
                     v for v in smp.get("verdicts") or []
                     if v.get("item_index") not in gone]}
             return smp
 
+        def _screen(raw: dict) -> dict:
+            # A met resting only on a worker's command run is unknown, not
+            # unmet: it goes to a human, never to a re-drive (review round
+            # 12 L3; leerie never re-runs it, round 14).
+            return _mark_worker_only(
+                _delivery_screen_sample(raw, staging, exec_digest,
+                                        cite_cache, checklists),
+                raw, staging, exec_digest, cite_cache)
+
+        async def _check_breaks(breaks: list[tuple[dict, dict]],
+                                sid: str) -> dict[str, bool]:
+            # Each break a judge call's decisions make goes to its own
+            # second judgement before it counts (DESIGN §8 *A break stands
+            # only when a second judgement of the code shown confirms it*),
+            # shown only the rule, the hunk and the cited lines; it runs in
+            # an empty directory. A failed check is no answer.
+            if not breaks:
+                return {}
+            empty = st.run_dir / "delivery-break-check"
+            _mkdir_private(empty, st.run_dir)
+
+            async def _one_check(n: int, brk: dict,
+                                 e: dict) -> tuple[str, bool | None]:
+                async with limit:
+                    st.bump_workers(caps)
+                    try:
+                        out = await claude_p(
+                            user_prompt=_delivery_break_prompt(
+                                brk, e, staging, cite_cache),
+                            system_prompt=_load_prompt(
+                                "delivery_break_check"),
+                            schema_key="delivery_break_check",
+                            cwd=str(empty), allowed_tools="Read",
+                            max_turns=3, autonomous=False, caps=caps, st=st,
+                            model=models.get("delivery_break_check",
+                                             MODEL_DEFAULT),
+                            effort=efforts.get("delivery_break_check"),
+                            sid=f"{sid}-b{n}")
+                    except (WorkerError, subprocess.TimeoutExpired) as exc:
+                        log(f"  delivery_break_check ({phase_label}) {sid}"
+                            f"-b{n} failed ({_brief_worker_exc(exc)}) — "
+                            "its entry is asked again")
+                        return _delivery_break_key(brk), None
+                v = out.get("violates") if isinstance(out, dict) else None
+                return (_delivery_break_key(brk),
+                        v if isinstance(v, bool) else None)
+
+            got = await _gather([_one_check(n, b, e)
+                                 for n, (b, e) in enumerate(breaks)])
+            checks = {k: v for k, v in got if v is not None}
+            yes = sum(1 for v in checks.values() if v)
+            log(f"  delivery_break_check ({phase_label}) {sid}: "
+                f"{len(breaks)} break(s), {yes} confirmed, "
+                f"{len(checks) - yes} withdrawn, "
+                f"{len(breaks) - len(checks)} failed")
+            return checks
+
         async def _ask(prompt: str, turns: int, allowed: set[int],
                        sid: str) -> dict:
-            st.bump_workers(caps)
-            smp = await claude_p(
-                user_prompt=prompt,
-                system_prompt=_load_prompt("delivery_judge"),
-                schema_key="delivery_judge", cwd=str(judge_cwd[0]),
-                allowed_tools=TREE_READER_TOOLS,
-                max_turns=turns,
-                autonomous=False, caps=caps, st=st,
-                model=models.get("delivery_judge", MODEL_DEFAULT),
-                effort=efforts.get("delivery_judge"),
-                sid=sid,
-            )
+            # Bounded like a wave's workers, a call at a time: an item's
+            # chunks run side by side within the bound.
+            async with limit:
+                st.bump_workers(caps)
+                smp = await claude_p(
+                    user_prompt=prompt,
+                    system_prompt=_load_prompt("delivery_judge"),
+                    schema_key="delivery_judge", cwd=str(judge_cwd[0]),
+                    allowed_tools=TREE_READER_TOOLS,
+                    max_turns=turns,
+                    autonomous=False, caps=caps, st=st,
+                    model=models.get("delivery_judge", MODEL_DEFAULT),
+                    effort=efforts.get("delivery_judge"),
+                    sid=sid,
+                )
             # Merge by item_index: a verdict for an index outside this
             # pack is not this prompt's to give.
             smp = {**smp, "verdicts": [
@@ -59128,22 +59925,15 @@ async def _delivery_judge_unmet(
                     if isinstance(sv, dict)
                     and isinstance(sv.get("cites"), list) else sv
                     for sv in smp["site_verdicts"]]
-            # A met resting only on a worker's command run is unknown, not
-            # unmet: it goes to a human, never to a re-drive (review round
-            # 12 L3; leerie never re-runs it, round 14).
-            return _mark_worker_only(
-                _delivery_screen_sample(smp, staging, exec_digest,
-                                        cite_cache, checklists),
-                smp, staging, exec_digest, cite_cache)
+            return smp
 
-        async with limit:
-            samples = [await _sample(0)]
-            if (allowed & majority_held
-                    or _delivery_unmet_majority(samples, n_items)
-                    or samples[0].get("uninspected")
-                    or _contract_flagged(samples[0], with_contract)):
-                for k in (1, 2):
-                    samples.append(await _sample(k))
+        samples = [await _sample(0)]
+        if (allowed & majority_held
+                or _delivery_unmet_majority(samples, n_items)
+                or samples[0].get("uninspected")
+                or _contract_flagged(samples[0], with_contract)):
+            for k in (1, 2):
+                samples.append(await _sample(k))
         return samples
 
     async def _gather(coros: list) -> list:

@@ -74,6 +74,49 @@ judged.
   when it does not reach that place — a line no user ever sees, a test
   fixture, a format string — with a cite of the line that shows why.
   A member where the requirement is not satisfied is `unmet`.
+- A member whose entry reads `lines A–B this run added` is one hunk of
+  this run's diff: the item constrains the code the run adds, so each
+  addition is decided on its own. Read those lines, and enough around
+  them to see what they decide, and say whether the item holds for what
+  the hunk adds, citing an added line.
+- An entry that reads `lines A–B this run added; list every decision they
+  add` is a hunk of an item about how the fix is made (at its root cause,
+  with no band-aid, no defensive or symptom-keyed code). Its part's
+  `status` is not read: the orchestrator decides the hunk from the
+  `decisions` you list on that part, so list **every** decision those
+  lines add — each branch, condition, filter, matcher, default or
+  fallback, clamp, and `catch` or other handler of a failure — not the
+  purpose of the hunk. For each one give:
+  - `at`: a cite of the lines that make it, at least one of them within
+    lines A–B;
+  - `handles`: the case it handles, in one sentence;
+  - `excluded_by`: cites of the code, outside the decision's own lines,
+    that already rules that case out — an earlier check of the same
+    value, the producer of the value showing it never yields the case, a
+    declared type or schema that cannot hold it. Look for it, and leave
+    it empty unless you can cite such code: a case that comes from input,
+    a model's output, the filesystem or a callback is not ruled out
+    because you cannot see where it comes from;
+  - `failure`: `"carried_past"` when it catches or meets a failure and
+    goes on as if there were none (an empty fallback, `|| true`, an
+    ignored error), `"surfaced"` when it raises, reports or returns the
+    failure, `"none"` when it meets no failure;
+  - `asked_by`: cites of what asks for carrying that failure past — the
+    task's or a required item's words as `{path: "TASK", line_start: 0,
+    line_end: 0, quote}`, or text the project held before this run (its
+    spec, an existing contract) as an ordinary file cite. Lines this run
+    added do not count. Empty when nothing asks.
+  A hunk that adds no decision (data, wiring, a test's own fixture or
+  assertion, documentation) gets `decisions: []` and a cite of an added
+  line. Cites follow the shape below and are checked against the tree;
+  a short line is cited by its own line number with the whole line as
+  the quote. Copy a quote as the file holds it, backslashes included.
+- An item that lists the hunks its run added is asked in several calls,
+  each showing some of its entries (their numbers are not
+  consecutive). Answer exactly the entries shown, each on its own: an
+  `unmet` one does not end the others, and the item's verdict is decided
+  from every call's answers together, so say `met: true` when every
+  entry shown is met.
 - An entry marked `unlisted` is a set too large to list here. Do not
   answer it or search it out: no answer to it counts, so the item cannot
   be `met`. Still answer the item's other entries; an `unmet` one counts.

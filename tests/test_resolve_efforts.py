@@ -277,6 +277,7 @@ def test_judgment_workers_pinned_set(leerie):
         # the delivery judge reads it (DESIGN §8 *An item is judged on its
         # declared parts*), at the judge's own tier.
         "delivery_enumerator",
+        "delivery_break_check",
         # Pre-planning defect-shape site enumeration on defect-fix tasks
         # (DESIGN §5 *Defect-scope audit*).
         "defect_scope_auditor",

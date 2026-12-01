@@ -9551,3 +9551,31 @@ case (`LEERIE_TEST_VITEST_DIR`) runs the runner's own binary, 300 files of
 With the long form disabled, 9 of the 10 far-leak, large-selection,
 long-command and 2,700-file tests fail; the one that passes is the forbidden
 check, which runs before any launch.
+
+## A decision the fix adds is decided by code, and a break is checked twice
+
+`tests/test_delivery_decisions.py` pins DESIGN §8 *A set over the code the
+run adds is its diff's hunks, and every hunk is answered*, *A decision the
+fix adds is decided by code from typed facts*, *A break stands only when a
+second judgement of the code shown confirms it* and *A citation is
+anchored on its file, its lines and its content* (#487), over real git
+trees; only `claude_p` is scripted. Each rule is asserted on the value
+`_delivery_decide_hunk`, `_delivery_decide_verdict` or the real
+`_delivery_judge_unmet` returns:
+- `defensive` breaks only on an `excluded_by` cite verifying outside the
+  decision's own lines; an empty or unverified one is no violation;
+- `swallowed` breaks unless the task (quoted backslash-insensitively) or
+  text the project held before the run asks for it — never the run's own
+  lines;
+- a decision is the hunk's when its verified `at` overlaps it; one that
+  overlaps none is set aside; an unverified `at` is no answer;
+- a break counts only on the break check's `violates: true`; `false`
+  withdraws it, a failed check is no answer, and the check's prompt holds
+  only the rule and lines read from HEAD;
+- the enumerator's `run_decisions` set lists every diff hunk, and the
+  entries a round leaves unanswered are asked again in smaller calls.
+
+Mutation-checked: skipping the check, counting `false` as a break,
+requiring full containment, keeping backslashes in matching (of a file
+or of the task), and accepting an unverified rule-out each turn at least
+one test red.
