@@ -11137,12 +11137,18 @@ is the host build slot the rules above speak of.
   path: a process opens the slot files once and keeps them, so its next
   fence only locks them, where opening them again took the host
   directory's lock that every count needs too (measured on #504: the
-  fence's 64 creating opens were most of an admission's time). Older runs
+  fence's 64 creating opens were most of an admission's time). It keeps
+  them for the directory it claims in, not for every directory it ever
+  claimed in: opening another directory's closes those of each directory
+  none of its claims holds, whose descriptors no longer fence anything
+  (a process that claimed in one directory after another kept 64 for
+  each until it ran out of descriptors, #568). Older runs
   among themselves keep their own protocol, unchanged. An older run whose
   own `n` exceeds 64 can still take a higher slot beside an admitted
   claim; its build is then under a 64th of its view of the host. The rule
-  costs a process 64 descriptors and can go once no older run can be
-  live.
+  costs a process 64 descriptors for each directory it holds a claim in,
+  plus the one it claimed in last (64 for a run, which has one), and can
+  go once no older run can be live.
 
 The claim files live in a host
 directory the launcher creates and mounts into every run's container
