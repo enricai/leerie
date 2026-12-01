@@ -9549,7 +9549,19 @@ than re-running once.
   files_default>, replace=, remove=<that side's>)` labelled
   `<run_prefix>-<base|final><n>` and returns a `_SideResult`
   (`absent_on_base="pass"`); the final side's messages append to
-  `messages`. When every candidate has a file in `id_files`, the confirm
+  `messages`. The base side names only the files present on the base
+  (DESIGN §9 *Which failures are new*, #563): its file list is kept to
+  `_paths_present_at(_run_repo(st), base_sha, files)` plus the `replace`
+  targets, minus `remove_base`. When files were named and none is present,
+  the base rerun runs nothing and returns an empty `_SideResult` (every
+  candidate absent), neither recorded in `base_rerun_memo` nor counted in
+  `consumed`; when `_paths_present_at` returns None, that rerun has no
+  verdict (None). `_paths_present_at(repo, sha, paths) -> set[str] | None`
+  is the subset of the repo-relative `paths` (files or directories) that
+  name an entry of commit `sha`'s tree (`git --literal-pathspecs ls-tree -r
+  -t -z --name-only --full-tree sha -- paths`, `-t` so a directory is
+  listed too), compared after `os.path.normpath`; None when git exits
+  non-zero. When every candidate has a file in `id_files`, the confirm
   is `_confirm_sized` over `test_file_durations` (rank 1 for a file
   holding only `intermittent` IDs, else 0; `overhead, per_file =
   _rerun_cost_or_default(st)`); otherwise one unsized pass. The engine is
