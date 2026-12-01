@@ -84,6 +84,10 @@ USER_REPO="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
 # The operator's directory below the top level ("" at the top level): a
 # relative path the container reads from /work is prefixed with it.
 OPERATOR_SUBDIR=""
+# The workspace (N=1): the repository's alias is its basename, and the
+# container mounts it read-only at /work/<alias>.
+REPO_ALIAS="$(basename "$USER_REPO")"
+REPO_MOUNT="/work/$REPO_ALIAS"
 case "$OPERATOR_DIR" in
   "$USER_REPO"/*) OPERATOR_SUBDIR="${OPERATOR_DIR#"$USER_REPO"/}" ;;
 esac
@@ -1101,6 +1105,7 @@ fi
 unset _cli_state_dir _prev_was_state_dir
 
 # Expand leading ~ in the final resolved value.
+# shellcheck disable=SC2088  # literal "~/" prefix match, expanded manually
 case "$LEERIE_STATE_HOST_DIR" in
   "~")   LEERIE_STATE_HOST_DIR="$HOME" ;;
   "~/"*) LEERIE_STATE_HOST_DIR="$HOME/${LEERIE_STATE_HOST_DIR#"~/"}" ;;
@@ -1179,6 +1184,7 @@ fi
 unset _cli_log_file _prev_was_log_file
 
 # Expand leading ~ in the final resolved value.
+# shellcheck disable=SC2088  # literal "~/" prefix match, expanded manually
 case "$LEERIE_LOG_FILE_RESOLVED" in
   "~")   LEERIE_LOG_FILE_RESOLVED="$HOME" ;;
   "~/"*) LEERIE_LOG_FILE_RESOLVED="$HOME/${LEERIE_LOG_FILE_RESOLVED#"~/"}" ;;
@@ -6360,6 +6366,7 @@ export LEERIE_EC2_AMI LEERIE_EC2_INSTANCE_TYPE LEERIE_EC2_KEY_NAME \
 
 # DRY_RUN is referenced by scripts/runtime-install.sh; default to false
 # in the launcher (the launcher has no --dry-run flag — that's install.sh).
+# shellcheck disable=SC2034  # used by sourced scripts/runtime-install.sh
 DRY_RUN=false
 
 # Source the shared runtime-install helpers. LEERIE_REPO points at the
@@ -6930,6 +6937,7 @@ collect_inspect_path() {
   local host_path expanded resolved base mount_target user_repo_resolved
   host_path="$1"
   # Expand leading ~ — `cd` won't on its own.
+  # shellcheck disable=SC2088  # literal "~/" prefix match
   case "$host_path" in
     "~")   expanded="$HOME" ;;
     "~/"*) expanded="$HOME/${host_path#~/}" ;;
@@ -6950,7 +6958,7 @@ collect_inspect_path() {
       # defensiveness is one quote-pair.
       local rel="${resolved#"$user_repo_resolved"}"
       remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
-      REWRITTEN_ARGS+=(--inspect-dir "/work${rel}")
+      REWRITTEN_ARGS+=(--inspect-dir "${REPO_MOUNT}${rel}")
       return 0
       ;;
   esac
@@ -9688,6 +9696,7 @@ CACHE_MOUNTS=(
 resolve_fly_image_tag() {
   local fly_app region version tag
   fly_app="$LEERIE_FLY_APP"
+  # shellcheck disable=SC2034
   region="${FLY_REGION:-iad}"
   version="$LEERIE_VERSION"
   tag="registry.fly.io/$fly_app:$version"
@@ -11390,6 +11399,7 @@ else
       fi
       # In the background, so a signal interrupts the `wait` and its trap
       # runs at once; holding none of the launcher's stdio.
+      # shellcheck disable=SC2217  # sleep ignores stdin; only detaching stdio
       sleep 2 </dev/null >/dev/null 2>&1 &
       _poll_pid=$!
       wait "$_poll_pid" 2>/dev/null || :
@@ -11503,6 +11513,7 @@ else
   # Assemble the run argv once; the two call forms below differ only in whether
   # stdout/stderr go to the decouple run-log file (redirections can't be built
   # via variable expansion in bash, so the run is spelled out in each branch).
+  # shellcheck disable=SC2206  # TTY_FLAGS is a deliberate word-split flag list
   _run_argv=(
     --rm $TTY_FLAGS
     --name "$_container_name"
@@ -11552,7 +11563,8 @@ else
     # Read-only: nothing in the container writes the user's checkout; what
     # the run gives it reaches it through the host after the container exits
     # (the bring-back, the captured deps). DESIGN §6 *The explicit channel*.
-    -v "$USER_REPO:/work:ro"
+    -v "$USER_REPO:$REPO_MOUNT:ro"
+    -e "LEERIE_REPO_DIR=$REPO_MOUNT"
     # The launch's own copy of leerie's code, never the install itself
     # (DESIGN §6 *A launch runs only the leerie code it started with*).
     -v "$_code_dir:/opt/leerie-image:ro"
