@@ -30,6 +30,8 @@ member is fixed.
    excludes.
 3. Return one `sets` entry per such checklist entry:
    - `item_index` and `checklist_index`: the numbers from the payload.
+   - `over`: `"run_decisions"` or `"run_additions"` for a set over the
+     code this run adds (see below), `"places"` for every other set.
    - `set`: one sentence saying what the set is.
    - `members`: one per place — `path` (repo-relative, a file of this
      tree), `line` (1-based, or `0` when the member is the whole file)
@@ -42,6 +44,22 @@ member is fixed.
      The orchestrator re-runs each one on this commit, and **every file
      it matches becomes a member** whether or not you listed it — so
      write searches as narrow as the set, not broader.
+
+## A set over the code this run adds
+
+Some entries constrain **the code this run adds**, wherever it lands.
+Their set is every hunk this run's diff adds, which a search of this
+tree cannot list. Return such an entry with `members: []` and
+`searches: []`; the orchestrator lists each hunk of the run's diff as a
+member itself. Its `over` is:
+- `"run_decisions"` when the entry constrains **how the change is
+  made**: at its root cause, with no band-aid, no workaround, no
+  defensive or symptom-keyed code. An entry any clause of which
+  constrains how the change is made is such an entry, even when its
+  other clauses ask about something else;
+- `"run_additions"` when it constrains what no part of the change may
+  contain ("no hard-coded values in the fix", "no name from the report
+  anywhere in the change").
 
 Inspect only this tree: `git show HEAD:<path>`, `git grep`, `git
 ls-files` and reading files on disk. Never use another ref or history.

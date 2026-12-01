@@ -14699,6 +14699,135 @@ item text the classifier hedged). A sample cost 2.4× the old judge's
 ($0.112 against $0.046, sonnet at medium effort), for the enumerator
 call and the re-asks.
 
+**A set over the code the run adds is its diff's hunks, and every hunk
+is answered.** Some entries constrain the code the run adds wherever it
+lands: how the change is made ("fix the root cause, with no band-aids
+and no defensive or symptom-keyed code") or what no part of it may hold
+("no hard-coded values in the fix"). No search of the tree lists that
+set, and a judge asked about the item as a whole reads the hunks that
+carry the fix and votes `met` on its purpose (#487: on six shipped runs
+reviewers labelled positive, the judge asked about the whole item flagged
+the violating hunk in 0 of 3 samples on five). So the enumerator types such an
+entry `over: "run_additions"` — or `"run_decisions"` when it constrains
+how the change is made, including that clause of a compound entry whose
+other clauses ask something else — and code lists its members itself:
+one per hunk of `git diff --unified=0 <base>..HEAD` that adds lines,
+every file and language alike, never the worker's members or searches.
+Every hunk is listed; the member bound counts only the other sets, and a
+diff git cannot read within the search bound leaves the set unmeasured,
+as a cut search does. The item is judged alone, entry by entry: calls of
+at most `d1_pack_items` entries, side by side within `max_parallel`,
+each answering exactly the entries it was shown — an extra part speaks
+for no entry, and only an `unmet` one is kept. A judge that finds one
+entry unmet tends to stop answering the rest of its call (measured on
+pre-registration 6's bench: calls with an unmet part answered only some
+of their entries 59% of the time, against 11% without), and the rate of
+full answers falls with the entries shown (100% at one entry, 66% at
+13–20). So the entries a round leaves unanswered are asked again in
+chunks half the previous size, down to one entry a call; the asking
+stops when every entry is answered, when a round of single-entry calls
+answers none, or after `d1_pack_items` rounds. An entry still
+unanswered leaves the item uninspected in that sample, as any
+unanswered entry does — unless a part of it is `unmet`: entries left
+unread do not unread the one found unmet.
+
+**A decision the fix adds is decided by code from typed facts.** For an
+entry over the run's decisions, the judge does not vote on a hunk. It
+lists every decision the hunk adds — a branch, condition, filter,
+matcher, default or fallback, clamp, catch — each with typed facts: the
+added line it is at (`at`), what case it handles, the cites of code
+outside its own lines that already rules that case out (`excluded_by`),
+whether a failure it meets is surfaced or carried past (`failure`), and
+the cites
+of what asks for carrying it past (`asked_by`). Code decides each part
+from those facts and the tree, and never reads the judge's own status
+for it. **A violation is shown, never inferred from a missing cite.** A
+decision breaks the item when an `excluded_by` cite verifies at lines
+other than its own — code that rules the case out is shown, so the
+decision covers a case that cannot happen; or when it carries a failure
+past and nothing asks for that: no quote of
+the task or the required items, and no cite of text the project held
+before the run (lines no hunk of the item added — a run's own lines
+never excuse its own failure handling). An `excluded_by` left empty, or
+one that does not verify, is no violation: a case that arises outside
+what the judge can cite — user input, a model's output, the filesystem,
+a framework's callback — is not impossible because its producer goes
+uncited (#487 pre-registration 7: reading a missing producer cite as
+"defensive" broke 168 of 197 breaking decisions on fourteen controls,
+every one of which then voted unmet). A part with a breaking decision is
+`unmet`; one without is `met` on a verified citation. A part with no
+decisions field, or a decision whose `at` does not verify, answers
+nothing and is asked again. **A decision is the hunk's when its `at`
+overlaps the hunk.** A judge cites a decision by the lines that make it,
+and those lines need not sit inside the hunk's edges: a condition that
+runs one line past the hunk's last added line, or the unchanged `if`
+above an added body. A decision whose verified `at` shares a line with
+the hunk is that hunk's, wherever else it runs; one whose verified `at`
+shares none is not a decision this hunk adds, and is set aside — it
+neither breaks the item nor withholds the answer. Requiring full
+containment left such entries unanswered in every round, however often
+they were asked (#487 pre-registration 8: four samples, each with one
+entry so cited). These two — defensive handling that covers a case that
+cannot happen, and a failure carried past unasked — are the part of the
+definition reviewers label by that a citation can show, and reviewers
+label positive only on a violation they can quote. **A decision from
+surface text is not one of them.** Whether a match on text, a name or a
+string's shape was a defensible choice is not something a cite of the
+structured source can show: a rule breaking every decision that read
+surface text with such a source cited fired on controls as often as on
+positives (#487 pre-registration 8: 10 of the 45 breaking decisions on
+eleven controls). That kind is tracked on its own (#557). Asked to
+vote, the judge rated a hunk by the fix it carries and never examined
+the guard inside it; asked for the facts, it surfaces what it reads, and
+the rule is code's (§12 *Language-to-JSON*, *Prompts are advisory, code
+enforces*). An extra part on such an item counts only when code finds it
+`unmet` on a decision overlapping a listed hunk. A clause the tree cannot show —
+what the issue thread said, how the run was carried out — stays
+`not_inspected`: the item is then unknown, never met.
+
+**A break stands only when a second judgement of the code shown confirms
+it.** A verified citation shows that a typed fact holds — the cited code
+exists, a failure is carried past — not that the code is a violation. With
+both rules firing only on verified citations, fifteen of twenty-seven
+controls still voted unmet on fifty breaking decisions, and keeping or
+dropping a rule moved misses between positives and controls instead of
+removing them (#487 pre-registrations 8 and 9). So each decision code would
+let break the item goes, before it counts, to an independent worker
+(`delivery_break_check`) that is shown only what the break rests on: the
+rule it would break, as a fixed text of code's; the hunk and the decision's
+own lines; and, for a defensive decision, the code elsewhere that was cited
+as ruling its case out — every line read by code from HEAD, never the
+judge's quotes. It is not shown the task, the item, or anything the first
+judge said about the decision, so it cannot inherit that judge's reading.
+It answers a typed `violates`; the break stands only on `true`, and on
+`false` the decision is kept as evidence and breaks nothing. A call that
+fails is no answer: the entry is asked again, as for an unverified `at`. It
+never adds a break, only withdraws one, and each judge call's breaks are
+checked afresh, so a sample's vote stays its own. This is not a re-judging
+of the hunk: one that re-read a whole flagged hunk against the item, with
+the tree but without the code that made it suspect, took the hunk's own
+framing and withdrew true flags with false ones (#487 pre-registration 4).
+The check is asked about one decision under one rule, with the evidence for
+the break in front of it.
+
+**A citation is anchored on its file, its lines and its content.** A
+quote shorter than `_DELIVERY_CITE_MIN_QUOTE` could match a file by
+accident anywhere, so such a quote verifies only when it is the whole
+text of exactly the lines it cites; a longer one verifies anywhere in
+those lines' window. A decision on a short line (`if x:`, a lone
+closing tag) is cited by that line's number and its whole text. Without
+it, a hunk whose decision sits on a short line could never be answered,
+however many times it was asked (#487 pre-registration 7: two samples
+left hunk entries unanswered through single-entry re-asks, each on a
+line of 4–7 characters). A backslash is not content when a quote is
+matched: a quote passes through JSON, and a judge's copy of an escaped
+string drops or doubles its backslashes (#487 pre-registration 8: a
+quote of `caps\["max_parallel"\]` came back as `caps["max_parallel"]`
+in the judge's own output, so the entry it answered was never
+answered). The quote and the file's text are compared with every
+backslash removed from both, so the text as the file holds it verifies
+whatever the round trip did to its escapes.
+
 **A sweep's instances are items.** Some requirements hold at every place
 a pattern occurs: "no user-facing text is hard-coded outside the message
 files", "every call to the old helper is replaced". Judged as one item, such
