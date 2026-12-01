@@ -8977,6 +8977,52 @@ of the previous section); a one-sided confirm that ignores the start (the
 over-read and B\* tests); and a start that need not record the case as
 passed (the did-not-load test).
 
+## An item's confirmed probe that a kept repair made pass is watched from that repair on
+
+`tests/test_ratchet_watches_probe_made_pass.py` (DESIGN §8, issue #484) on
+the same harness: the real re-drive and acceptance gate, the real falsifier
+gates confirming item 1's probe on the start, and the watch's real B\*
+reruns on pristine checkouts; only `claude_p` and the TS AST facts are
+stubbed, plus one replaced function where a test needs a check to raise or
+time out (named in its docstring).
+
+- The incident shape: round 1's kept group makes item 1's probe pass; round
+  2 fixes item 0 and breaks item 1 while the ratchet's judge reads it met.
+  Round 2 is rolled back at its keep point by the watch (`watch_flipped`,
+  B\* `new`), round 3 runs on round 1's tree with the flip's note and is
+  kept, and the end of the pass takes nothing back (no `flip_rollbacks`).
+  Only item 1 is watched; item 0, met by the judge alone, never is.
+- Rounds that break nothing: the watch reads pass on both sides and every
+  group is kept, as before it.
+- A probe that gives no verdict decides nothing: the watch's run of item 1's
+  probe on round 2's commit times out (`_run_streaming` raises as on a
+  timeout) or the install before it fails (`_ensure_worktree_deps` False).
+  Round 2 is kept, its row records the typed reason (`timed_out` with the
+  `worker_timeout_sec` budget, or `deps_failed`) and is not accepted; the
+  same probe on the same commit is then served from the `flip-probe` timeout
+  record and never run again, while a failed install installs again. With
+  the commit side timing out on every later group, no group is rolled back
+  and the re-drive ends with every item met.
+- A watch whose probe run raises, and a ratchet that raises with a watched
+  item, roll the group back with the reason named and the next round goes
+  on; on the acceptance path a raising ratchet keeps its round only with
+  nothing watched.
+- A probe whose re-runs time out never joins; a re-check re-run that failed
+  only outside its quoted assertion (`unmeasured: False`, shared verdict
+  `unmeasured`) never joins; a crashed, unknown or unmet re-check never
+  joins; a start measured failing drops the item whatever its commit read;
+  the end-of-pass culprit search skips a group whose watch accepted the
+  item's probe, and only that probe.
+
+Falsified, on this file's first version, by two mutations: the watch never
+run (5 tests red); the culprit search not skipping accepted groups, together
+with a raised ratchet not marking its watch unchecked (5 tests red). On the
+current file, by four more, one per rule
+of the no-verdict and join fixes, each run over the tests that target it: the re-check joining on any re-run that
+did not fail (1 red); a side with no verdict rolling the group back as
+unchecked (4 red); the stale drop skipped behind an unmeasured side (1 red);
+no timeout record (1 red).
+
 ## A fix that keeps both, on opus when sonnet could not
 
 `tests/test_base_form_redrive.py` (DESIGN §8 *A fix that keeps both, on opus

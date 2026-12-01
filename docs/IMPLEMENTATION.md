@@ -9604,7 +9604,7 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   or it executed no test and recorded no load failure.
 - `async _capture_failing_test_ids(tree, cmd, st, caps, *, label, log_path,
   timeout, serial=False, files=None, db=False, place=(), replace=(),
-  remove=()) -> dict | None`
+  remove=(), suite=None, why=None) -> dict | None`
   (with any of `place`, `replace` or `remove`, each attempt runs in
   `_held_out_section` in a `HeldOutSandbox` carrying them, § *Isolation and
   the held-out sandbox (I3)*; `place` and `replace` sources are read in place
@@ -11866,8 +11866,11 @@ else `"broke an existing test"`) becomes the round's `rollback_reason` and
 `_undo_round` resets it like a no-gain round; a kept round calls
 `_ratchet_kept` (unless the ratchet raised) and then
 `_ratchet_mark_unverified(st, _ratchet_unverified(st, rat), sha, label)`.
-A ratchet that raises is recorded as `{error}`, the round is kept, and
-every prior met item is unverified on its commit (below). The test IDs
+A ratchet that raises is recorded as `_ratchet_raised(st, e, label=)`:
+`{error}`, the round is kept, and every prior met item is unverified on
+its commit (below) — unless the watched set (below) is not empty, when the
+record also carries `watch_unchecked` (every watched item) and the round is
+rolled back with `_ratchet_rollback_reason`'s words. The test IDs
 come from `_ids_at(sha, label)`: one `_ratchet_test_ids` run per commit,
 in staging's committed view (`_capture_failing_test_ids`), kept in `gate.test_ids[sha]` (`{ids, files, kind,
 messages, command}` or `{unmeasured: true}`). It measures only while
@@ -11923,7 +11926,9 @@ proceeds). `_acceptance_kept_rounds(gate) -> list[dict]` is every
 with `verdict: "unmet"` and a sample `_redrive_flip_probe(row)` returns
 goes to `_probe_flip_culprit(st, caps, steps, i, smp, where=) -> dict |
 None`, the culprit search `_redrive_flip_culprit` also calls, over `steps
-= [({round}, "acc-r<round>", pre_sha, sha)]`: `_redrive_probe_flips` per
+= [({round}, "acc-r<round>", pre_sha, sha)]` less every round whose
+`ratchet` accepted the item's probe (`(item_index, case_id)` in
+`_ratchet_watch_accepted(entry.ratchet)`): `_redrive_probe_flips` per
 step in order, the first `flip` returned as `{item_index, round, pre_sha,
 post_sha, case_id, probe_saved, b_star}`. With no culprit,
 `gate.item_flip_checked = HEAD`. Otherwise the earliest culprit's round
@@ -12057,10 +12062,45 @@ nor void.
   applied by `_redrive_apply_item_verdicts` (which also appends an item
   re-read unmet that `unmet_final` lacks) and removed from `unverified`.
   The `final_sha` re-key requires `unverified` to be empty.
+- **Watch** (DESIGN §8 *An item's confirmed probe that a kept repair made
+  pass is watched from that repair on*). `_ratchet_watch(st) -> dict[int,
+  dict]` reads `delivery_ratchet.watch` (`{"<i>": {sample, sha, since}}`,
+  entries whose `sample` passes `_redrive_flip_probe` only).
+  `_ratchet_watch_join(st, passed, sha, since) -> list[int]` adds each
+  `{i: sample}` of `passed` with a confirmed saved probe; it is called with
+  measured passes only: by `_run_delivery_redrive` after a group is kept,
+  for every item whose `probes_after` is `pass` (sample: the confirmed
+  sample of its `delivery_gate.items` row whose `probe_saved` `{dir, file}`
+  is the probe the group was handed, `_redrive_handed_sample`; `since`
+  "re-drive group r<r>g<g>"), and by `_redrive_apply_read` for every
+  verdict with `probe_pass` and none of `crashed`, `unmet`, `unknown`
+  (`since` "the re-check of <sha12>"). `_redrive_recheck_items` sets
+  `probe_pass` to the sample whose saved probe it re-ran, only when
+  `_saved_probe_rerun_verdict` reads `pass` and that sample passes
+  `_redrive_flip_probe` — never on `unmeasured` (a timeout, or a failure
+  only outside the quoted assertion, whose run reads `unmeasured: false`).
+  After the merge checks and unless
+  `new_failures` or `base_form_changed` is non-empty, a non-empty watch
+  runs `_ratchet_run_watch(st, caps, pre_sha, post_sha, label=) -> {watch[],
+  watch_flipped[], watch_unchecked[], watch_unmeasured[]}` before the `not
+  prior` exit: per item `_redrive_probe_flips(st, caps, sample, pre_sha,
+  post_sha, label="<label>-watch-i<i>")` as `{item_index, case_id,
+  probe_saved, pre, post, flip, b_star?, pre_unmeasured?, post_unmeasured?,
+  error?, unchecked, unmeasured, accepted}`. `unchecked` only when it raised
+  (`watch_unchecked`, a rollback). Without a flip, a side that is
+  `unmeasured` — or a `post` of `fail` with `pre` `unmeasured`, or the case
+  in B\*'s `no_verdict` or `budget_short_unsettled` (then `post_unmeasured`
+  is `{reason: "b_star_unsettled", budget_sec}`, `confirm_budget_sec`) — puts
+  the item in `watch_unmeasured`: no rollback, the row not `accepted`.
+  `accepted` when the row is neither flipped, unchecked nor unmeasured. A
+  flipped item joins `regressed`; any row whose `pre` is `fail` leaves the
+  watch (`_ratchet_watch_drop`), whatever its `post` read.
+  `_ratchet_watch_accepted(rat) -> set[tuple[int, str]]` is the
+  `(item_index, case_id)` of a ratchet record's `accepted` rows.
 - **Result.** `{pre_sha, post_sha, prior_met[], untouched[], execution[],
   exec_flagged[], exec_unchecked[], judge, regressed[], unverified[],
   new_failures[], intermittent_regression[], merge_checks?,
-  merge_checks_broke?[]}`. `exec_unchecked` lists the `execution`
+  merge_checks_broke?[], watch?[], watch_flipped?[], watch_unchecked?[], watch_unmeasured?[]}`. `exec_unchecked` lists the `execution`
   items when `exec_result` was `unmeasured` (no ID diff on either side) or
   carries `budget_short_unsettled` candidates — not a rollback, but logged, so an unmeasured execution route never reads
   as the items holding (DESIGN §8 *A held case that fails again*).
@@ -12068,8 +12108,12 @@ nor void.
   item a route read on `post_sha` (the `untouched` ones; with the
   classifier's kinds, the `execution` ones not in `exec_unchecked` and the
   judged ones not in the judge's `unverified`) and less `regressed` — so
-  an `exec_unchecked` item is `unverified` (review round 14 M3). `regressed` or `new_failures` non-empty is
-  a rollback (`_ratchet_rollback_reason`). `_ratchet_kept(st, rat)` stores
+  an `exec_unchecked` item is `unverified` (review round 14 M3). `regressed`, `watch_unchecked` or `new_failures` non-empty is
+  a rollback (`_ratchet_rollback_reason`: `regressed` adds "; its watched
+  confirmed probe turned from passing to failing (B*): item <i>
+  (<case_id>)" for flipped watch rows; `watch_unchecked` is "could not
+  check the watched confirmed probe of required item(s) <items>", with "
+  (the ratchet raised: <error>)" when it raised). `_ratchet_kept(st, rat)` stores
   the judge's `met_evidence` under `delivery_ratchet.evidence[i] = {sha,
   evidence}` and appends new `intermittent_regression` rows to
   `delivery_ratchet.intermittent_regression`, which
@@ -12077,7 +12121,17 @@ nor void.
 - **Re-drive.** A group whose ratchet regressed an item records
   `ratchet_regressed`, is void and rolled back, and each such item becomes
   a pending note `{kind: control_regression, key: met-item-<i>, test:
-  "required item <i>", detail}`. A group whose ratchet has
+  "required item <i>", detail}` — for an item in `watch_flipped`, the
+  flip's note `_redrive_flip_note(i, item, watched sample)`. A group whose
+  ratchet has `watch_unmeasured` records it as `watch_unmeasured` and is
+  decided by every other rule as without the watch. A group whose ratchet
+  has `watch_unchecked` (a watch that raised, or a ratchet that raised with
+  a non-empty watch) records it as `watch_unchecked`, is void and rolled
+  back (`_redrive_rollback_reason` adds "the watched
+  confirmed probe of item(s) <items> could not be checked on it", and for
+  flipped watch rows "its commit turned the watched confirmed probe of
+  item(s) from passing on its start to failing on its commit (B*): item <i>
+  (<case_id>)"); the loop goes on with its next group. A group whose ratchet has
   `merge_checks_broke` records their ids as `merge_checks_broke`, is void
   and rolled back (`_redrive_rollback_reason` adds "it turned the
   repository's merge check(s) red: <_ci_broke_text>"), and each check not
@@ -12584,7 +12638,7 @@ its charge back, once*), and the evidence keys it was charged
   counts as one)" when the group has `probes_after`. A group that is none of the below then
   runs `_delivery_ratchet` (`ratchet`). A group that is worse, zero-progress,
   committed staged material (`committed_staged`), fails the escalation gate, or whose ratchet
-  regressed a previously met item or turned a merge check red is
+  regressed a previously met item, has `watch_unchecked` or turned a merge check red is
   rolled back (`_roll_back_round(st, staging, pre_sha, ...)`, *A rollback says why*); the controls it broke become pending `control_regression`
   notes. A `trade` (something fixed and something broken) records its
   `(fixed, broken)` pairs in `trade_pairs`; a pair seen before is a
@@ -12765,7 +12819,8 @@ its charge back, once*), and the evidence keys it was charged
   first sample with `confirmed`, `case_id` and `probe_saved{dir, file}`),
   `_redrive_flip_culprit(st, caps, rec, i, smp)` walks
   `_redrive_kept_groups(rec)` — every group with `pre_sha`, a different
-  `post_sha` and no `rolled_back`, in landing order — through
+  `post_sha` and no `rolled_back`, in landing order, less those whose
+  `ratchet` accepted item `i`'s probe (`(i, case_id)` in `_ratchet_watch_accepted`) — through
   `_probe_flip_culprit` (steps `({round, group}, "r<r>g<g>", pre_sha,
   post_sha)`) and returns the first
   whose `_redrive_probe_flips(st, caps, smp, pre_sha, post_sha, label=)`
@@ -12781,7 +12836,27 @@ its charge back, once*), and the evidence keys it was charged
   <pre runner>, <post runner>, caps, observed="pair",
   absent_on_base="fail")` (the pre runner returns a `_SideResult`); `flip`
   when the case is `new`.
-  Returns `{flip, pre, post, b_star?}`. With any culprit, the closure
+  Returns `{flip, pre, post, b_star?, pre_unmeasured?, post_unmeasured?}`:
+  a side that gives no verdict carries `<side>_unmeasured = {reason,
+  budget_sec?}`, `reason` one of `worktree_failed` (no checkout),
+  `deps_failed` (`_ensure_worktree_deps` False), `no_browser_suite`,
+  `placement_failed` (the saved probe unreadable), `timed_out` (with the
+  `worker_timeout_sec` budget its run spent), `no_runner_verdict` (no
+  command, no report, forbidden or a spawn failure), `outside_assertion`
+  (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`)
+  or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
+  no verdict*: before a side runs, a record in `blt_timeouts` under
+  `_flip_probe_timeout_key(probe bytes, case_id, channel, sha, budget)`
+  (axis `flip-probe`) serves it as `timed_out` without its checkout,
+  install or run, and a side whose run timed out writes that record
+  `{unmeasured_reason: "timed_out", timeout_sec, axis: "flip-probe", sha,
+  case_id}`; a failed install is never recorded there (the next checkout
+  installs again, up to `deps_install_retries`). The typed reason of a run
+  comes from `_capture_failing_test_ids(..., why=)`: given a dict, it is
+  filled with `{reason: "timed_out", budget_sec}` when the run hit its
+  budget (`subprocess.TimeoutExpired`), else `{reason:
+  "no_runner_verdict"}`, whenever the function returns None. The install's
+  `label_prefix` is `flip-<label>-<side>`. With any culprit, the closure
   `roll_back_flips` resets staging to the earliest culprit's `pre_sha`
   through `_roll_back_round` (reason "its commit turned the confirmed
   falsifier probe of met item(s) from passing on its start to failing on
@@ -16081,7 +16156,7 @@ command line overrides it.
 | `under_scope_warnings` | dict[str, dict] | `{touched, declared, reason}` per subtask that committed work but touched **none** of its `files_likely_touched`, from `check_diff_scope` (non-fatal signal log; DESIGN §9 *Scope is checked in both directions*). Comparison via `_declared_path_covers` — component-wise, absorbs a repo-root prefix on either side, and a directory-shaped declaration covers files beneath it. |
 | `conformance` | dict[str, dict] | per-subtask conformer output and `conformance_warnings` (non-fatal signal log). `conformance["_final"] = {result, warnings, blocked, tree_sha, round_starts[], end_sha, residual_defects?[]}` (`round_starts`: each round's starting HEAD; `end_sha`: staging's HEAD after the pass — read by `_conformer_flip_check`); `conformance["_shipped"] = {sha, tree, result?, residual_defects?[], error?}` is that verdict decided again on the tree that ships (`_redecide_final_defects`; its `tree` being `_shipping_tree(st)` is its resume sentinel; read by `_final_defects_record`) is the final-tree pass's record (`residual_defects`: the actionable solution defects still unfixed after the last round — re-drive notes and an `unconverged` reason, never a stop) and its resume sentinel: `_run_final_conformance` skips on resume only when `_final` is present with `blocked` false (or absent — an orchestrator-exception record), and runs again when `blocked` is true (DESIGN §9, final-tree pass). |
 | `blt_results` | dict[str, dict] | Per-run memo of orchestrator-measured build/lint/test verdicts (DESIGN §9). |
-| `blt_timeouts` | dict[str, dict] | Per-run record of axes whose measurement timed out (unmeasured, never a verdict), kept beside `blt_results` (DESIGN §9). |
+| `blt_timeouts` | dict[str, dict] | Per-run record of axes whose measurement timed out (unmeasured, never a verdict), kept beside `blt_results` (DESIGN §9), and of saved-probe runs `_redrive_probe_flips` saw time out (axis `flip-probe`, keyed by `_flip_probe_timeout_key`). |
 | `unreviewed_subtasks` | list[str] | subtask ids whose conformer produced no result at all (worker crash, or the 5400 s timeout), so a subtask that was never reviewed is distinguishable from one that passed. |
 | `symptom_findings` | dict[str, list[str]] | subtask id -> `check_symptom_evidence` findings, for subtasks whose plan entry declares `fixes_reported_symptom: true` (NOT those whose id begins `bugfix-`: ids are re-homed by plan merges and synthesised for verification-only work, so the prefix is not evidence a symptom exists) (DESIGN §9 *A stale finding is not a bug*). |
 | `risk_register` | dict[str, list[dict]] | subtask id -> `_collect_subtask_risks` entries after `_verify_risk_paths` (`{kind, detail, where?, source, gap, where_paths[], where_paths_unverified?, settle_by?, resource?, simulated_interleaving?, disposition?, addressed}`): every worker self-reported risk (typed `self_reported_risks`, `process_note` excluded, plus the `production_evidence.exercised == false` tier, typed `unverified_external` with its `resource` only when it names `unexercisable_resource`, else `test_missing`); entries the conformer's `risk_dispositions` cleared through a verifiable act carry `addressed: true` and the rest stay unaddressed (DESIGN §9 *Self-reported risk is routed, not read*). Set and popped on the same settle path as `symptom_findings`. Routed by `gap`: `unverified_external` with a non-empty `resource` (or `simulated_interleaving`) to the PR's "Needs human verification", grouped by that resource (an `unverified_external` entry stored with none, by an older leerie, is not rendered); `test_missing` / `test_weak` to the coverage re-drive. Also carries `integration_content_loss` entries (`_record_integration_loss`), rendered under the PR's "Integration content loss". |
@@ -16093,9 +16168,9 @@ command line overrides it.
 | `round_charges` | dict[str, dict] | the open draw of every round-charged round (`_charge_round`, DESIGN §13 *A round a crash interrupted hands its charge back, once*), by draw ids: `{cells: [{path, n}], undecided?: {path, equals}}`, one record per group, written in the draw's save and dropped by the round's verdict (`_close_round_charge`) or its refund (`_refund_round_charge`; `State.load()` refunds every record left open). |
 | `round_refunds` | dict[str, str] | draw id → when it was handed back; a draw found here when its round is interrupted again stays spent (`_refund_round_charge`). |
 | `integration_unjudged` | dict[str, str] | per-sid write-ahead marker of an integrator merge not yet judged (`_mark_integration_unjudged`, DESIGN §6 *A committed resolution is not a judged one*): the merge's first parent, saved before the integrator is spawned and dropped once the integration is decided (`_clear_integration_unjudged`); a resume that finds it with no `integration_gate[sid]` and the sid merged runs the integration gate on the committed merge. |
-| `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
+| `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}, watch?{item_index: {sample, sha, since}}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`; `watch`: the watched set, `_ratchet_watch_join`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
 | `round_rollbacks` | list[dict] \| absent | every worker round rolled back (`_record_round_rollback`, DESIGN §8 *A rollback says why*): `[{site, worker, label, reason, pre_sha, post_sha, rolled_back}]`; `rolled_back` false when the reset did not land. |
-| `delivery_redrive` | dict \| absent | the delivery re-drive record (`_run_delivery_redrive`, DESIGN §8 *Delivery re-drive*): `{start_sha, rounds[{round, held_mode, groups[{group, members[], notes[kinds], skipped?, extra_swing? (its owners' shared counter was spent, but it held a drivable evidence key never handed to a worker, so DESIGN §8 rule 8 admitted it for one swing — `_redrive_never_handed`, `_redrive_time_left`), rollback_pass?[item indices whose probe passed on the group's commit when it was rolled back — `_redrive_passing_rollback`], escalation_swing? (its live notes are a scheduled base-form or keep-both escalation, driven while `_redrive_time_left` whatever its owners' counters read and drawing no round from them — DESIGN §8 rule 8's second exception bounds it by its own record, `_redrive_escalation_open`), escalated?, pre_sha?, post_sha?, implementer?{status?, summary?, error?}, fixed[], broke[], ctl_new[], new_failures[], resource_affected[] (B\* mixed evidence only), pre_existing[], unmeasured[] (a set or the test IDs with no verdict, and B\* `no_verdict` IDs), selfcheck_calls?[{args[], subset[], name_filter, rc, secs_total}] (the group's self-check calls, first 50), unclean_tree?[] (the porcelain lines a group's implementer left past `clean_tree_reasks`; the group is then `rolled_back`), rollback_reason? (why a group was rolled back, in words: `_redrive_rollback_reason`, or the unclean tree), committed_staged[] (shown set paths a commit names — `git log --name-only -m pre..post` — and paths whose committed blob holds a span of a shown set's source — `_history_heldout_hits`), worse?, zero_progress?, trade?, gate?{void, weakened[], schema[], ast[] \| null}, intermittent_regression?[], ratchet?, ratchet_regressed?[], base_form_fixed?[case IDs], test_closure_breach?[paths in words], dropped_cases?[case IDs], items_driven[item indices a group drove], items_budget_skipped[item indices a group held with no member left a re-drive round], evidence_handed["<item index>:<evidence key>" a driven group's notes carried, `_redrive_evidence_keys`, charged when the group is driven], handed_draws{"<item index>:<evidence key>": n} (the key's draws, `_redrive_charge_handed`), handed_refunds["<item index>:<evidence key>@<n>"] (draws handed back once after an interruption, `_redrive_refund_handed`), unrouted_items?[{item_index, item, reason: no_owner | budget | unreproducible | no_code_target | after_last_round, probed?}] (at the end, `_redrive_unrouted_items(open_items, handed, budget_skipped, stopped_on_budget, seen=None)` over `_redrive_unrouted_entries(notes, records)` — `_redrive_item_notes`' own output, per still-open note or record `{item_index, item, keys, drivable, reason, probed}`: `keys` the note's or record's `keys`, `drivable` a note's `evidence_keys` (none for a record), `reason` and `probed` a record's own, else the note's `undriven` — in item order: an item with every key in `handed` (`evidence_handed`) is not listed; else, when a missing key is `drivable`, `budget` if the item is in `budget_skipped` or `stopped_on_budget`, else `after_last_round` if `seen` is not None and a missing drivable key is not in it, else `no_owner`; else the entry's `reason`, with `probed` when `unreproducible`; read by `_decide_outcome`'s reasons — one line naming every unrouted item and reason, then per item: `unreproducible`, that a confirmed falsifier probe of the item's words `probed` fails under B\* and the probe is held-out content no fixer could see, so no re-drive round was spent on it, or, for an item in `items_driven`, so no re-drive worker was handed it (the item's other evidence was driven); `no_code_target`, "item <i> is a constraint over the whole change whose unmet evidence names no code a subtask changed, so no re-drive worker could be handed it"; `after_last_round`, "item <i>'s unmet evidence was confirmed on the tree that ships after the re-drive's last round, so no re-drive worker was handed it"; any other reason for an item in `items_driven`, "item <i> was driven on earlier evidence; its latest confirmed evidence reached no re-drive worker (<reason>)" — and `_prior_delivery_residual`'s `unrouted_items`), kept_unsettled?[], probes_after?{"<item>": pass \| fail \| unmeasured} (`_redrive_probe_verdicts`), probe_conflict?{items[], tests[{id, file}]} (`_redrive_pinned_breaks`), probe_objections?[] (`_redrive_probe_objections`), flip_regressed?[{item_index, round, group, pre_sha, post_sha, case_id, probe_saved{dir, file}, b_star}] (`_redrive_flip_culprit`: a met item's confirmed probe passed on the group's start and failed on its commit under B\*, read after the last round; the group is then `rolled_back`), defects_closed?[] (`solution_defect` keys an earlier kept group drove, not handed on), defects_driven?[] (the `solution_defect` keys the group was handed, when it was not rolled back), rolled_back?, rollback_failed?}]}], pending_controls[], rollback_passes{"<item index>:<evidence key>": [{round, group, commit, reason}]} (each probe-passing rollback of a key; the first un-hands it, DESIGN §8 rule 8), trade_pairs[[fixed, broken]], contradiction_verdicts[] (every `_contradiction_verdict`, DESIGN §8 *Delivery re-drive* rule 4; a group's `task_required?[{id, item_index}]` names the pinned cases it broke that every one settled `exclusive`), contested_probes[{item_index, probe_test_file, tests[{id, file}], round, group}] (a measured conflict: a group's commit made the probe pass and broke a case an existing test pins; the item is passed to `_redrive_item_notes(contested=)`, so its probe is never handed on again; `_decide_outcome` adds, per still-unmet item, `_redrive_contest_text` of its first record — "item <i>: its falsifier probe <file> conflicts with existing tests — the re-drive change that made it pass (round <r>, group <g>) broke <n> case(s) they pin: <ids> …; the change was rolled back and the probe is not driven again — a person decides; the item stays unmet" — and `_collect_unmet_evidence` its `conflicts_with`), probe_objections[{item_index, probe_test_file, kind, reason, round, group}] (every kept objection, unverified; `_decide_outcome` adds, per still-unmet item, `_redrive_objection_text` of each of its first 3 — "item <i>: a re-drive fixer objected to its falsifier probe <file> (<kind>): "<reason>" — its own words, not verified by leerie; it exempts nothing" — and `_collect_unmet_evidence` its `objections`), held_round_done?, flip_rollbacks?[{group, pre_sha, items[], landed}] (each reset a flip caused: staging back to the earliest culprit group's `pre_sha`), conflict?{pairs[], round, reason}, contradictions[{fixed, tracked_test, file, round}], defects_driven?[keys of `conformance._final.residual_defects` driven by a group that was not rolled back: a group not rolled back adds the `solution_defect` keys it was handed, also recorded as its own `defects_driven[]`; a flip's rollback (`roll_back_flips`) then drops, through `_redrive_defects_unkept(rec)`, every key a now rolled-back group's `defects_driven` names and no group still not rolled back does], base_form_open[`_redrive_base_form_notes`], base_form_driven{key: {file, cases[], fixed[], outcome, attempts[{round, group, cases[], escalation, model, effort, outcome: interrupted | kept | no_change | rolled_back | rollback_failed, fixed[], reason?}]}}, kept_unsettled?[{group, ids[], sized_out[], files{id: file}, unchecked_items[]}] (a kept group's `budget_short_unsettled` candidates and its ratchet's `exec_unchecked` items, listed by `_set_redrive_unsettled_gap`), items_rechecked_sha?, in_flight?{pre_sha, round, group, handed[{key, n}]}, rollback_failed?, final_sha?, done}` (`rollback_failed`: a group's reset did not land; the re-drive stopped with its commits on staging); `done` is the resume sentinel; `conflict.reason` is `_decide_outcome`'s reason verbatim. |
+| `delivery_redrive` | dict \| absent | the delivery re-drive record (`_run_delivery_redrive`, DESIGN §8 *Delivery re-drive*): `{start_sha, rounds[{round, held_mode, groups[{group, members[], notes[kinds], skipped?, extra_swing? (its owners' shared counter was spent, but it held a drivable evidence key never handed to a worker, so DESIGN §8 rule 8 admitted it for one swing — `_redrive_never_handed`, `_redrive_time_left`), rollback_pass?[item indices whose probe passed on the group's commit when it was rolled back — `_redrive_passing_rollback`], escalation_swing? (its live notes are a scheduled base-form or keep-both escalation, driven while `_redrive_time_left` whatever its owners' counters read and drawing no round from them — DESIGN §8 rule 8's second exception bounds it by its own record, `_redrive_escalation_open`), escalated?, pre_sha?, post_sha?, implementer?{status?, summary?, error?}, fixed[], broke[], ctl_new[], new_failures[], resource_affected[] (B\* mixed evidence only), pre_existing[], unmeasured[] (a set or the test IDs with no verdict, and B\* `no_verdict` IDs), selfcheck_calls?[{args[], subset[], name_filter, rc, secs_total}] (the group's self-check calls, first 50), unclean_tree?[] (the porcelain lines a group's implementer left past `clean_tree_reasks`; the group is then `rolled_back`), rollback_reason? (why a group was rolled back, in words: `_redrive_rollback_reason`, or the unclean tree), committed_staged[] (shown set paths a commit names — `git log --name-only -m pre..post` — and paths whose committed blob holds a span of a shown set's source — `_history_heldout_hits`), worse?, zero_progress?, trade?, gate?{void, weakened[], schema[], ast[] \| null}, intermittent_regression?[], ratchet?, ratchet_regressed?[], watch_unchecked?[] (watched items whose check raised, or every watched item when its ratchet raised; the group is then `rolled_back`), watch_unmeasured?[] (watched items whose probe gave no verdict on a side; decides nothing), base_form_fixed?[case IDs], test_closure_breach?[paths in words], dropped_cases?[case IDs], items_driven[item indices a group drove], items_budget_skipped[item indices a group held with no member left a re-drive round], evidence_handed["<item index>:<evidence key>" a driven group's notes carried, `_redrive_evidence_keys`, charged when the group is driven], handed_draws{"<item index>:<evidence key>": n} (the key's draws, `_redrive_charge_handed`), handed_refunds["<item index>:<evidence key>@<n>"] (draws handed back once after an interruption, `_redrive_refund_handed`), unrouted_items?[{item_index, item, reason: no_owner | budget | unreproducible | no_code_target | after_last_round, probed?}] (at the end, `_redrive_unrouted_items(open_items, handed, budget_skipped, stopped_on_budget, seen=None)` over `_redrive_unrouted_entries(notes, records)` — `_redrive_item_notes`' own output, per still-open note or record `{item_index, item, keys, drivable, reason, probed}`: `keys` the note's or record's `keys`, `drivable` a note's `evidence_keys` (none for a record), `reason` and `probed` a record's own, else the note's `undriven` — in item order: an item with every key in `handed` (`evidence_handed`) is not listed; else, when a missing key is `drivable`, `budget` if the item is in `budget_skipped` or `stopped_on_budget`, else `after_last_round` if `seen` is not None and a missing drivable key is not in it, else `no_owner`; else the entry's `reason`, with `probed` when `unreproducible`; read by `_decide_outcome`'s reasons — one line naming every unrouted item and reason, then per item: `unreproducible`, that a confirmed falsifier probe of the item's words `probed` fails under B\* and the probe is held-out content no fixer could see, so no re-drive round was spent on it, or, for an item in `items_driven`, so no re-drive worker was handed it (the item's other evidence was driven); `no_code_target`, "item <i> is a constraint over the whole change whose unmet evidence names no code a subtask changed, so no re-drive worker could be handed it"; `after_last_round`, "item <i>'s unmet evidence was confirmed on the tree that ships after the re-drive's last round, so no re-drive worker was handed it"; any other reason for an item in `items_driven`, "item <i> was driven on earlier evidence; its latest confirmed evidence reached no re-drive worker (<reason>)" — and `_prior_delivery_residual`'s `unrouted_items`), kept_unsettled?[], probes_after?{"<item>": pass \| fail \| unmeasured} (`_redrive_probe_verdicts`), probe_conflict?{items[], tests[{id, file}]} (`_redrive_pinned_breaks`), probe_objections?[] (`_redrive_probe_objections`), flip_regressed?[{item_index, round, group, pre_sha, post_sha, case_id, probe_saved{dir, file}, b_star}] (`_redrive_flip_culprit`: a met item's confirmed probe passed on the group's start and failed on its commit under B\*, read after the last round; the group is then `rolled_back`), defects_closed?[] (`solution_defect` keys an earlier kept group drove, not handed on), defects_driven?[] (the `solution_defect` keys the group was handed, when it was not rolled back), rolled_back?, rollback_failed?}]}], pending_controls[], rollback_passes{"<item index>:<evidence key>": [{round, group, commit, reason}]} (each probe-passing rollback of a key; the first un-hands it, DESIGN §8 rule 8), trade_pairs[[fixed, broken]], contradiction_verdicts[] (every `_contradiction_verdict`, DESIGN §8 *Delivery re-drive* rule 4; a group's `task_required?[{id, item_index}]` names the pinned cases it broke that every one settled `exclusive`), contested_probes[{item_index, probe_test_file, tests[{id, file}], round, group}] (a measured conflict: a group's commit made the probe pass and broke a case an existing test pins; the item is passed to `_redrive_item_notes(contested=)`, so its probe is never handed on again; `_decide_outcome` adds, per still-unmet item, `_redrive_contest_text` of its first record — "item <i>: its falsifier probe <file> conflicts with existing tests — the re-drive change that made it pass (round <r>, group <g>) broke <n> case(s) they pin: <ids> …; the change was rolled back and the probe is not driven again — a person decides; the item stays unmet" — and `_collect_unmet_evidence` its `conflicts_with`), probe_objections[{item_index, probe_test_file, kind, reason, round, group}] (every kept objection, unverified; `_decide_outcome` adds, per still-unmet item, `_redrive_objection_text` of each of its first 3 — "item <i>: a re-drive fixer objected to its falsifier probe <file> (<kind>): "<reason>" — its own words, not verified by leerie; it exempts nothing" — and `_collect_unmet_evidence` its `objections`), held_round_done?, flip_rollbacks?[{group, pre_sha, items[], landed}] (each reset a flip caused: staging back to the earliest culprit group's `pre_sha`), conflict?{pairs[], round, reason}, contradictions[{fixed, tracked_test, file, round}], defects_driven?[keys of `conformance._final.residual_defects` driven by a group that was not rolled back: a group not rolled back adds the `solution_defect` keys it was handed, also recorded as its own `defects_driven[]`; a flip's rollback (`roll_back_flips`) then drops, through `_redrive_defects_unkept(rec)`, every key a now rolled-back group's `defects_driven` names and no group still not rolled back does], base_form_open[`_redrive_base_form_notes`], base_form_driven{key: {file, cases[], fixed[], outcome, attempts[{round, group, cases[], escalation, model, effort, outcome: interrupted | kept | no_change | rolled_back | rollback_failed, fixed[], reason?}]}}, kept_unsettled?[{group, ids[], sized_out[], files{id: file}, unchecked_items[]}] (a kept group's `budget_short_unsettled` candidates and its ratchet's `exec_unchecked` items, listed by `_set_redrive_unsettled_gap`), items_rechecked_sha?, in_flight?{pre_sha, round, group, handed[{key, n}]}, rollback_failed?, final_sha?, done}` (`rollback_failed`: a group's reset did not land; the re-drive stopped with its commits on staging); `done` is the resume sentinel; `conflict.reason` is `_decide_outcome`'s reason verbatim. |
 | `provision` | dict | output of `phase_provision` (DESIGN §6½), plus `gate` (`skipped` \| `degraded` \| `passed`, `_record_provision_gate`) once `phase_provision_gate` has a result. `_run_phases` runs both after the `plans_after_classify` block, keyed on `recipe` and on `gate` (DESIGN §6 *Resumable planning*). |
 | `external_preconditions` | list[dict] | planner-declared `extent: external` `requires` entries collected during `phase_reconcile` (DESIGN §5 `requires.extent`). Each item is `{tag, reasons: [{sid, reason}, …], originating_subtasks: [sid, …]}`, deduped by tag. |
 | `dropped_subtasks` | dict[str, dict] | subtasks soft-dropped pre-schedule, and subtasks settled `complete` without a diff (`_settle_already_satisfied`). A no-diff settle's `reason` is one of `already_satisfied_pre_spawn`, `settled_by_execution`, `satisfied_by_sibling` (`satisfied_by: [{sid, commit, files}]`, `executed?`; §*Sibling-delivered no-op*) or `satisfied_on_base` (`executed?`, `claimed_locations?`). |
