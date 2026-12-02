@@ -26579,7 +26579,16 @@ the evidence, and its answer is applied by code:
    and the repository and outside sources pull apart. Code checks every
    `code`, `task`, `report` and `history` quote verbatim (whitespace
    collapsed) against the file at the base, the task, the referenced file or
-   the commit it names; a `web` quote is not checked. A verdict is trusted
+   the commit it names; a `web` quote is not checked. Where that text embeds
+   a unified diff, each hunk line's first column (`+`, `-` or space) is the
+   diff's format, not its content, so the quote is also checked against the
+   text with that column removed from every hunk line: a quote spanning two
+   lines of a diff pasted into a task holds, as does one from a commit's
+   diff. A hunk is recognised by its `@@ -a[,b] +c[,d] @@` header and the
+   marker column of the lines under it — a mechanical format in §12's
+   sense, never by reading what the hunk or the task around it says. No
+   line outside a hunk is changed, so a quote the source does not contain
+   still fails. A verdict is trusted
    only when it carries at least one checkable quote and every checkable
    quote holds: an untrusted verdict is `unsettled`. Measured (bench B2,
    six samples per question): on 5ddc1d67's 303 question opus at effort

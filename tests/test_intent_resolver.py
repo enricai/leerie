@@ -740,6 +740,75 @@ def test_history_and_path_rules(env):  # noqa: F811
         [{"source": "web", "ok": None}]) is False
 
 
+# A task that pastes a unified diff (#596): the hunk's `+` column is the
+# diff's format, and a resolver quoting two of its lines leaves it out.
+DIFF_TASK = (TASK + "\n\nThe current code:\n\n```diff\n"
+             "@@ -40,3 +40,5 @@ async function step(page) {\n"
+             "   await page.click(button);\n"
+             "+        // Let the listener write the response first.\n"
+             "+        await new Promise((resolve) => setTimeout(resolve, 1500));\n"
+             "   return next(page);\n"
+             "```\n\n- keep the retry\n- drop the sleep\n")
+DIFF_QUOTE = ("        // Let the listener write the response first.\n"
+              "        await new Promise((resolve) => setTimeout(resolve, "
+              "1500));")
+
+
+def test_a_quote_spanning_lines_of_a_diff_in_the_task_settles(
+        env, monkeypatch):  # noqa: F811
+    """The real settle path: a settled verdict whose task quote spans two
+    `+` lines of a diff the task embeds is trusted and decides the
+    question; on the exact-match check it stayed open (exit 10)."""
+    leerie = env["leerie"]
+    st = _setup(env)
+    st.data["task"] = DIFF_TASK
+    st.save()
+    verdict = _verdict()
+    verdict["evidence"].append({"source": "task", "quote": DIFF_QUOTE,
+                                "locator": "task"})
+    _stub(leerie, monkeypatch, verdict=verdict)
+    got = asyncio.run(leerie.resolve_intent_conflict(
+        st, "intent-contradiction-diff", "Does the task require dropping the "
+        "fixed sleep?", {}, env["caps"], _models(leerie), _efforts(leerie)))
+    rec = st.data["intent_questions"]["intent-contradiction-diff"]["verdict"]
+    assert [(e["source"], e["ok"]) for e in rec["evidence"]] == [
+        ("report", True), ("task", True), ("code", True), ("web", None),
+        ("task", True)]
+    assert rec["trusted"] is True
+    assert got == "yes"
+
+
+def test_a_diffs_markers_are_dropped_only_inside_its_hunks(env):  # noqa: F811
+    """Reading an embedded diff as its content never loosens what the
+    source holds: lines outside a hunk keep their first column, and a quote
+    the source does not contain still fails."""
+    leerie = env["leerie"]
+    st = _setup(env)
+    kw = dict(task=DIFF_TASK, task_files=leerie._task_file_copies(st),
+              files_root=env["run_dir"] / "task-files", tree=env["staging"],
+              base=st.data["base_sha"])
+    v = leerie._verify_intent_evidence
+
+    def task(q: str) -> bool | None:
+        return v({"source": "task", "quote": q, "locator": "task"}, **kw)
+
+    assert task(DIFF_QUOTE) is True
+    assert task("+        await new Promise((resolve)") is True  # as written
+    assert task("await page.click(button); // Let the listener") is True
+    # The closing fence ends the hunk: the bullets below keep their `-`.
+    assert task("keep the retry drop the sleep") is False
+    assert task("- keep the retry\n- drop the sleep") is True
+    assert task("await page.click(button); return next(page);") is False
+    assert leerie._diff_content_view(DIFF_TASK).splitlines()[-2:] == [
+        "- keep the retry", "- drop the sleep"]
+    # A diff in a referenced report reads the same way.
+    (env["run_dir"] / "task-files" / "docs" / "patch.md").write_text(
+        DIFF_TASK)
+    kw["task_files"] = leerie._task_file_copies(st)
+    assert v({"source": "report", "quote": DIFF_QUOTE,
+              "locator": "docs/patch.md"}, **kw) is True
+
+
 def test_the_resolver_reads_the_task_files_and_writes_nothing(env):  # noqa: F811
     leerie = env["leerie"]
     _setup(env)
