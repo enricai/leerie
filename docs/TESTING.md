@@ -9485,24 +9485,35 @@ unchanged `pkg/other.py`, and `tests/test_one_measurement_per_change.py`'s
 `src/helped.test.ts` a production import, since a test importing nothing is
 now coupled to, and reached by, every change.
 
-## A forbidden suite's replacement runs the tests nearest each change by name
+## A forbidden suite's replacement runs the tests of what changed
 
 `tests/test_scoped_replacement_by_name.py` (DESIGN §9 *A command the task
 forbids*, #591) runs the real `_measure_axes`, `_scoped_test_replacement` and
 `_name_coupled_tests` over a real git tree whose one module every test imports
 (plus a guard that reads it), so file coupling selects the whole suite (the
 premise test pins that). Only the command run and the install are stubbed. A
-changed function runs only the tests naming it (and the guard), rendered in the
-repo's CI form (`-n 4 --timeout=600`), with the two importers left out counted
-(`not_run`) and named in the "Needs human verification" entry; a helper no test
-names runs the tests of its nearest caller; a changed module-level binding runs
-the test naming it; a binding nothing names couples every test of the file; a
-selection holding every test file is never run (`forbidden_whole_suite_selection`);
-a comment names nothing; a decorator line names its function and a method body
-its method and class; a file no parser reads has unknown names. Needs
-tree-sitter (skipped without it). Eight of the nine fail on origin/main (it
-ran all five files, and the helpers do not exist there); restoring file coupling in
-`_scoped_test_replacement` fails two, dropping the whole-suite check fails one.
+changed function runs only the tests referencing it (and the guard), rendered in
+the repo's CI form (`-n 4 --timeout=600`), with the two importers left out
+counted (`not_run`) and named in the "Needs human verification" entry; a helper
+no test references runs none of its caller's tests; a changed module-level
+binding runs the test naming it; a binding nothing references couples no test
+(never the file's importers); a selection holding every test file is never run
+(`forbidden_whole_suite_selection`); a comment names nothing; a decorator line
+names its function, a method body its class, a nested function its top-level
+function, an import nothing, a continuation line its statement's binding; a word
+in a string or a comment is no reference; a changed file is read by its path, or
+by a file name that is no word of code, never by a word (`bin/area`, named like
+a function) or its directory (`scripts`); a file no parser reads has unknown
+names. Needs tree-sitter (skipped without it). Seven of the twelve fail on
+origin/main 543eb1ec (0.113.40, #592's rule). Mutations, each failing tests of
+the file: naming every enclosing definition (2), `_data_readers`' needles in
+place of `_path_readers` (1), words of the text in place of identifiers (1), an import's first
+identifier (1), falling back to the file's whole coupling when no test
+references a changed name (3).
+`tests/test_data_file_test_coupling.py::test_scoped_replacement_includes_the_reader`
+now pins that a reader naming only the data file's directory (`join("zeta",
+name)`) is not run by the replacement and is named in the "Needs human
+verification" entry instead.
 Three fixtures whose every test file was coupled to the change — so their
 replacement was the whole suite, which a forbid now refuses — each gained one
 test file coupled to no change, their assertions unchanged:

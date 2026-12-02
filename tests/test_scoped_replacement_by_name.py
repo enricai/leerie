@@ -1,6 +1,6 @@
-"""A forbidden suite's replacement runs the tests nearest each change by
-name, never every importer of a changed file (DESIGN §9 *A command the task
-forbids*, #591).
+"""A forbidden suite's replacement runs the tests of what changed, never
+every importer of a changed file (DESIGN §9 *A command the task forbids*,
+#591).
 
 The repository here has one module, `core.py`, that EVERY test file
 imports: import coupling covers the whole suite, so a replacement over the
@@ -146,15 +146,17 @@ def test_a_changed_function_runs_only_the_tests_naming_it(
     assert entry["source"] == "regression_check"
     assert entry["detail"].startswith("Run by hand or in CI the 2 test "
                                       "file(s)")
+    assert "ran only the 3 test file(s) referencing what the changes " \
+        "define" in entry["detail"]
     assert entry["detail"].endswith(
         "Not run: tests/test_perimeter.py, tests/test_report.py")
 
 
-def test_a_name_no_test_holds_runs_the_tests_naming_its_nearest_caller(
+def test_a_helper_no_test_references_runs_none_of_its_callers_tests(
         leerie, tmp_path):
-    """`perimeter` is named by its own test; a change to it does not run
-    `report`'s. A change to a helper no test names reaches the tests of
-    the caller that names it: the first ring any test names."""
+    """`_fmt` is named by no test. Its caller `report` is, but a caller's
+    tests are not the helper's: following callers is how one private helper
+    reached 358 test files of this repository. Only the guard runs."""
     core = CORE.replace("def report(w, h):",
                         "def _fmt(a, b):\n    return f'{a} {b}'\n\n\n"
                         "def report(w, h):").replace(
@@ -167,8 +169,10 @@ def test_a_name_no_test_holds_runs_the_tests_naming_its_nearest_caller(
          "change helper")
     new = _git(root, "rev-parse", "HEAD")
     leerie._SOURCE_GRAPHS.clear()
+    assert leerie._changed_definition_names(root, head, new,
+                                            "core.py") == {"_fmt"}
     got = leerie._name_coupled_tests(root, head, new, ["core.py"])
-    assert got == {"tests/test_report.py": ["_fmt"], GUARD: ["core.py"]}
+    assert got == {GUARD: ["core.py"]}
 
 
 def test_a_changed_binding_runs_the_tests_naming_it(
@@ -181,21 +185,25 @@ def test_a_changed_binding_runs_the_tests_naming_it(
         GUARD: ["core.py"], "tests/test_limit.py": ["LIMIT"]}
 
 
-def test_a_name_nothing_reaches_falls_back_to_the_importers(
-        leerie, tmp_path):
-    """A binding no test and no definition names is reached some way no
-    name shows: every test coupled to the file stays coupled, as before."""
+def test_a_name_nothing_references_couples_no_test(leerie, tmp_path):
+    """A binding no test references couples no test: falling back to the
+    file's importers would be the forbidden suite again (#592's rule did,
+    and selected every importer)."""
     root, base = _repo(tmp_path, {"core.py": CORE + "UNUSED = 1\n"})
     leerie._SOURCE_GRAPHS.clear()
     head = _git(root, "rev-parse", "HEAD")
     got = leerie._name_coupled_tests(root, base, head, ["core.py"])
-    assert got == {t: ["core.py"] for t in TESTS}
+    assert got == {GUARD: ["core.py"]}
 
 
 def test_a_selection_holding_every_test_file_is_never_run(
         leerie, tmp_path, monkeypatch):
-    ran, rec, st = _measure(leerie, tmp_path, monkeypatch, {
-        "core.py": CORE + "UNUSED = 1\n"})
+    """Every test references a changed function: the tests of the change
+    are the suite, which the task forbids."""
+    core = (CORE.replace("return w * h", "return h * w")
+            .replace("return 2 * (w + h)", "return 2 * (h + w)")
+            .replace('return f"{area(w, h)}', 'return f"{area(h, w)}'))
+    ran, rec, st = _measure(leerie, tmp_path, monkeypatch, {"core.py": core})
     assert ran == []
     assert rec["ran"] is False and rec["measured"] is False
     assert rec["skip_kind"] == "forbidden_whole_suite_selection"
@@ -221,8 +229,8 @@ def test_a_method_and_a_decorated_function_are_named(leerie, tmp_path):
     units = leerie._code_units("m.py", src)
     # The decorator line sits outside the def's span: its statement's def.
     assert leerie._line_names(units, [5]) == {"wrapped"}
-    # A method's body names the method and its class.
-    assert leerie._line_names(units, [12]) == {"Box", "size"}
+    # A method's body names its outermost unit, the class a test references.
+    assert leerie._line_names(units, [12]) == {"Box"}
     # A blank line names nothing.
     assert leerie._line_names(units, [3]) == set()
 
@@ -230,3 +238,108 @@ def test_a_method_and_a_decorated_function_are_named(leerie, tmp_path):
 def test_a_file_no_parser_reads_has_unknown_names(leerie):
     """No language detected: None, so its file couples as before."""
     assert leerie._code_units("notes.unknownext", "x = 1\n") is None
+
+
+def test_a_nested_function_import_and_continuation_line_name_their_unit(
+        leerie):
+    """A nested function's change is its top-level function's; an import
+    names nothing the file defines; a continuation line of a top-level
+    statement names the statement's binding, never its own first word."""
+    src = ("import os\n"
+           "\n"
+           "\n"
+           "def outer():\n"
+           "    def run():\n"
+           "        return 1\n"
+           "    return run()\n"
+           "\n"
+           "\n"
+           "TABLE = {\n"
+           "    'k': len('x'),\n"
+           "}\n")
+    units = leerie._code_units("m.py", src)
+    assert leerie._line_names(units, [6]) == {"outer"}
+    assert leerie._line_names(units, [1]) == set()
+    assert leerie._line_names(units, [11]) == {"TABLE"}
+
+
+def test_a_word_in_a_string_or_comment_is_not_a_reference(leerie, tmp_path):
+    """A test stubbing `area` by its name in a string, or mentioning it in
+    a comment, does not run `area`: it is not a reference."""
+    root = tmp_path / "repo"
+    extra = {"tests/test_stub.py": "import core\n\n"
+                                   "# area is stubbed here\n"
+                                   "def test_s(monkeypatch):\n"
+                                   "    monkeypatch.setattr(core, 'area', "
+                                   "lambda w, h: 0)\n"
+                                   "    assert core.perimeter(1, 1) == 4\n"}
+    for rel, text in {"core.py": CORE, **TESTS, **extra}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm",
+         "base")
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "core.py").write_text(CORE.replace("return w * h",
+                                               "return h * w"))
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam",
+         "change")
+    leerie._SOURCE_GRAPHS.clear()
+    head = _git(root, "rev-parse", "HEAD")
+    got = leerie._name_coupled_tests(root, base, head, ["core.py"])
+    assert got == {"tests/test_area.py": ["area"], GUARD: ["core.py"],
+                   "tests/test_limit.py": ["area"]}
+
+
+def test_a_changed_file_is_read_by_its_path_never_by_a_word_or_a_directory(
+        leerie, tmp_path):
+    """`bin/area` (a launcher named like the function two tests reference)
+    and `scripts/run.sh` change. Those tests hold the word `area`, and two
+    more name the `scripts` directory without naming the changed script.
+    Only the tests naming a changed file by its path, or by a file name
+    that is no word of code, are its readers."""
+    root = tmp_path / "repo"
+    use = "import core\n\n"
+    extra = {"bin/area": "#!/bin/sh\necho area\n",
+             "scripts/run.sh": "#!/bin/sh\necho run\n",
+             "scripts/other.sh": "#!/bin/sh\n",
+             "tests/test_launcher.py":
+                 use + "def test_launch():\n"
+                 "    assert core.LIMIT\n"
+                 "    open('bin/area').read()\n",
+             "tests/test_run_script.py":
+                 use + "def test_rs():\n"
+                 "    assert core.LIMIT\n"
+                 "    open('scripts/' + 'run.sh').read()\n",
+             "tests/test_other_script.py":
+                 use + "def test_o():\n"
+                 "    assert core.LIMIT\n"
+                 "    open('scripts/other.sh').read()\n",
+             "tests/test_each_script.py":
+                 "import os\n" + use + "def test_e():\n"
+                 "    assert core.LIMIT\n"
+                 "    for n in os.listdir('scripts'):\n"
+                 "        open(os.path.join('scripts', n)).read()\n"}
+    for rel, text in {"core.py": CORE, **TESTS, **extra}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm",
+         "base")
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "bin/area").write_text("#!/bin/sh\necho area 2\n")
+    (root / "scripts/run.sh").write_text("#!/bin/sh\necho run 2\n")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam",
+         "change")
+    leerie._SOURCE_GRAPHS.clear()
+    head = _git(root, "rev-parse", "HEAD")
+    got = leerie._name_coupled_tests(root, base, head,
+                                     ["bin/area", "scripts/run.sh"])
+    assert got == {"tests/test_launcher.py": ["bin/area"],
+                   "tests/test_run_script.py": ["scripts/run.sh"]}
+    assert leerie._path_needles("bin/area") == ["bin/area"]
+    assert leerie._path_needles("area") == []
+    assert leerie._path_needles("scripts/run.sh") == ["scripts/run.sh",
+                                                      "run.sh"]
