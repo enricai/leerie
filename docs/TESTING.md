@@ -2494,6 +2494,24 @@ finding is still shown and counted; the standing-defects note asks for an answer
 `defect-<j>` and says an unanswered one leaves once its code changed, which
 is what a silent re-judge of #495's two fixed defects then does (`done`).
 
+### A resolver quote out of an embedded diff verifies (#596)
+
+Two tests in `tests/test_intent_resolver.py` pin DESIGN §11's quote check
+for the `intent_resolver`: a unified diff's `+`/`-`/space column is its
+format, not its content. `test_a_quote_spanning_lines_of_a_diff_in_the_task_settles`
+drives the real `resolve_intent_conflict` (real git, State and checkout;
+only `claude_p` stubbed) on a task that pastes a diff, with a settled
+verdict whose task quote spans two of its `+` lines without that column:
+every evidence item's `ok` is the expected value, the verdict is trusted
+and the question is decided `yes`. `test_a_diffs_markers_are_dropped_only_inside_its_hunks`
+checks that this does not loosen the check: after the diff's closing fence,
+two `- ` bullets keep their column, so a quote joining them without it
+fails; a quote that skips a hunk's lines fails; and a referenced report
+holding the same diff verifies the same quote. On origin/main both fail;
+with `_intent_quote_holds` matching the raw text only, both fail; with the
+column stripped from every line rather than only hunk lines, the second
+fails.
+
 ### Delivery verdict is of the tree that ships
 
 `tests/test_delivery_verdict_tree.py` pins DESIGN §6 *Every statement

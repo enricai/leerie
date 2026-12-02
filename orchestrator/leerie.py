@@ -72170,23 +72170,53 @@ def _intent_resolver_prompt(st: "State", question: str, base: str,
             f"THE TASK (verbatim):\n\n{st.data.get('task', '')}\n")
 
 
+_DIFF_HUNK_HEADER_RE = re.compile(r"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+
+
+def _diff_content_view(text: str) -> str:
+    """`text` with the marker column dropped from every unified-diff hunk
+    line. The `+`/`-`/space column is the diff's format, not its content, so
+    a quote spanning two hunk lines is the lines without it. Only lines under
+    a hunk header are touched: stripping a leading `-` elsewhere would let a
+    quote join lines the source never shows together."""
+    out: list[str] = []
+    in_hunk = False
+    for ln in text.split("\n"):
+        if _DIFF_HUNK_HEADER_RE.match(ln):
+            in_hunk = True
+        elif in_hunk and (ln == "" or ln[0] in " +-\\"):
+            ln = ln[1:]
+        else:
+            in_hunk = False
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _intent_quote_holds(quote: str, text: str) -> bool:
+    """The whitespace-collapsed quote is in `text`, as written or as its
+    embedded diffs' content (`_diff_content_view`)."""
+    q = _ws_norm(quote)
+    return bool(q) and (q in _ws_norm(text)
+                        or q in _ws_norm(_diff_content_view(text)))
+
+
 def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
                             files_root: Path, tree: Path,
                             base: str) -> bool | None:
-    """One resolver quote, whitespace-collapsed containment (B2
-    `verify.py`): `code` in the file the locator names at `base`; `task` in
-    the task; `report` in the task file the locator names, else in any;
-    `history` in `git show <sha>`, raw or with diff markers stripped. `web`
-    is not checked (None)."""
+    """One resolver quote, by `_intent_quote_holds` (B2 `verify.py`, with
+    embedded diffs read as their content): `code` in the file the locator
+    names at `base`; `task` in the task; `report` in the task file the
+    locator names, else in any; `history` in `git show <sha>`. `web` is not
+    checked (None)."""
     src = item.get("source")
     if src == "web":
         return None
-    quote = _ws_norm(str(item.get("quote") or ""))
+    quote = str(item.get("quote") or "")
     loc = str(item.get("locator") or "").strip()
-    if not quote:
+    if not _ws_norm(quote):
         return False
     if src == "task":
-        return quote in _ws_norm(task)
+        return _intent_quote_holds(quote, task)
     if src == "report":
         named = [f for f in task_files
                  if f.name in loc or str(f.relative_to(files_root)) in loc]
@@ -72195,7 +72225,7 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
                 text = _read_text_beneath(files_root, f, limit=READ_LIMIT_TEXT)
             except OSError:
                 continue
-            if quote in _ws_norm(text):
+            if _intent_quote_holds(quote, text):
                 return True
         return False
     if src == "code":
@@ -72209,7 +72239,7 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
         p = subprocess.run(["git", *_tree_git_args(tree), "show",
                             f"{base}:{path}"], capture_output=True, text=True,
                            errors="replace", check=False)
-        return p.returncode == 0 and quote in _ws_norm(p.stdout)
+        return p.returncode == 0 and _intent_quote_holds(quote, p.stdout)
     if src == "history":
         m = re.search(r"\b[0-9a-f]{7,40}\b", loc)
         if not m:
@@ -72217,11 +72247,7 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
         p = subprocess.run(["git", *_tree_git_args(tree), "show", m.group(0)],
                            capture_output=True, text=True, errors="replace",
                            check=False)
-        if p.returncode != 0:
-            return False
-        stripped = "\n".join(ln[1:] if ln[:1] in "+- " else ln
-                             for ln in p.stdout.splitlines())
-        return quote in _ws_norm(p.stdout) or quote in _ws_norm(stripped)
+        return p.returncode == 0 and _intent_quote_holds(quote, p.stdout)
     return False
 
 
