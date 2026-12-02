@@ -13423,6 +13423,43 @@ answer is recorded with the recipe (`provision.blt`) and applied again on
 `resume`. A declared axis still wins. There is no table. Benched before
 it shipped (lane LG2: ten fixtures, OLD = the table's output).
 
+**A command read from the repository keeps every option it is run with,
+and the run installs what those options need.** *Designed 2026-12-02
+(#594).* *Root cause.* Every test command leerie builds — the scoped
+replacement of a forbidden suite, the delivery gate's measurement, the
+final conformer's tests — is derived from the canonical one, and that
+derivation keeps its options (`-n 4 --timeout=600` stays). But the
+canonical command was held only to being runnable: "as CI runs it" was a
+prompt's request (§12). On a run against this repository the worker cited
+`.github/workflows/test.yml:98`, wrote in its own evidence that CI runs the
+suite "with -n 4 --timeout=600", and answered `pytest tests/ -ra`. That
+canonical command is what every test command is derived from where the
+repository declares no scoped template, so each would run serially with no
+per-test bound. (That run's scoped commands came instead from its
+checkout's stale declared `test_scoped`, which lacked the flags too: a
+~900-file scoped replacement ran for hours, and one hung test would have
+held the measurement indefinitely — #577, #589, #591.) The same run's install
+steps came from a second, independent read (the provision worker followed
+`CONTRIBUTING.md`) that did not install the plugins CI installs inline
+before its test step, so the command and its environment could not have
+agreed even had the command kept its flags. *Invariant.* The worker
+returns, per axis, the invocation its command was read from — the file and
+the invocation as that file writes it — the options it leaves out, each
+typed as output format or coverage (the only two a measurement drops), and
+the install steps that same file runs which the command needs and the
+run's install steps do not. Code holds the answer to it, on words alone (no
+table of runners): the invocation occurs in the file, not cut short before
+an option; every option it names is the command's own or one of the typed
+omissions; each install step occurs in the file and passes the recipe's own
+checks. A miss is asked again. Install steps that pass are normalized like
+the recipe's and appended to it before it is recorded, so every tree
+installs them and the provision gate attacks them. A command still dropping
+an option after the re-asks is kept and logged, unlike an unrunnable one: it
+measures correctly, only slower, while an empty test axis measures nothing,
+and restoring an option mechanically cannot tell its value from an operand
+without a table. A declared axis, and a declared scoped template, still win:
+the declaration is the repository's own.
+
 ### Per-repo container image
 
 System packages requiring root (C libraries for native gems, fonts,

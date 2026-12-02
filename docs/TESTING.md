@@ -3278,6 +3278,25 @@ The expected values are read from `.github/workflows/test.yml`, never
 restated. Measured cause: a 118-file sweep's scoped measurement ran
 serially with no per-test bound for its whole 5400 s and timed out at 88%.
 
+For every other repository, the canonical command `blt_discovery` reads is
+held to the invocation it cites (#594, DESIGN §6½ *A command read from the
+repository keeps every option it is run with*): 15 tests at the end of
+`tests/test_blt_discovery.py`. `_blt_source_issues` names exactly the
+options the observed answer dropped (`-n`, `--timeout`, and `--cov*` absent
+a typed omission), refuses a citation cut short before an option, one from
+outside the repository or through a link, and an install step the file
+does not run or the recipe's checks refuse; a JSON manifest's quoted script
+and a README's code span are read as one invocation. Driven through `_discover_blt` with only
+`claude_p` stubbed, the observed flag-dropping answer is asked again and
+the recorded command, `resolve_blt_scoped`'s template and the
+`_acceptance_cmd` rendered over a named test file all carry `-n 4
+--timeout=600`, with CI's own plugin install step returned; a command
+still dropping an option after the rounds is kept, not emptied; and
+`phase_provision` records the recipe with those steps after its own. On
+origin/main all 15 fail; with `_blt_source_issues` returning nothing, 13
+fail, and with the recipe append removed the `phase_provision` test fails
+(the remaining one asserts a clean answer raises nothing).
+
 ## The whole suite is orchestrator-owned
 
 `tests/test_full_suite_ownership.py` (155) covers DESIGN §9's two

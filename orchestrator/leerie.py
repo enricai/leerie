@@ -2656,10 +2656,36 @@ _REQUIRES_ITEM = {
 }
 
 
-_BLT_AXIS_SCHEMA: dict = {"type": "object", "required": ["command", "evidence"],
-                  "additionalProperties": False,
-                  "properties": {"command": {"type": "string"},
-                                 "evidence": {"type": "string"}}}
+# One axis of a `blt_discovery` answer. `source_file`/`source` are the file
+# and the invocation the command was read from, verbatim; `omitted_options`
+# the only options it may leave out, typed; `install` the steps that file
+# runs which the command needs and the run's install steps do not. Code holds
+# the command to them (`_blt_source_issues`; DESIGN §6½ *A command read from
+# the repository keeps every option it is run with*).
+_BLT_AXIS_SCHEMA: dict = {
+    "type": "object",
+    "required": ["command", "evidence", "source_file", "source",
+                 "omitted_options", "install"],
+    "additionalProperties": False,
+    "properties": {
+        "command": {"type": "string"},
+        "evidence": {"type": "string"},
+        "source_file": {"type": "string"},
+        "source": {"type": "string"},
+        "omitted_options": {
+            "type": "array",
+            "items": {"type": "object",
+                      "required": ["option", "reason"],
+                      "additionalProperties": False,
+                      "properties": {
+                          "option": {"type": "string"},
+                          "reason": {"type": "string",
+                                     "enum": ["output_format",
+                                              "coverage"]}}}},
+        "install": {"type": "array",
+                    "items": {"type": "array", "minItems": 1,
+                              "items": {"type": "string"}}},
+    }}
 def _blt_discovery_user_prompt(recipe: list) -> str:
     """The `blt_discovery` worker's user prompt: the repository is its
     working directory, and the install steps the run ran in every tree it
@@ -36607,9 +36633,157 @@ def _blt_command_issues(found: dict, repo_root: Path, bin_paths: list[str],
     return issues
 
 
+def _blt_words(text: str) -> list[str]:
+    """`text` as shell words, or split on whitespace where it does not
+    parse as them (a mechanical string, DESIGN §12)."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _blt_source_lines(text: str) -> list[list[list[str]]]:
+    """Each line of a repository file, backslash-newline continuations
+    joined, as the word sequences an invocation on it can be read as: its
+    shell words, and its whitespace words with what wraps a command in a
+    manifest or a doc stripped from their ends: quotes, commas and brackets
+    (`"test": "vitest run"},`), a code span's backticks and the sentence's
+    punctuation (``Run `pytest -x`.``). A leading `.` or `-` is the word's
+    own (`./gradlew`, `--timeout`)."""
+    joined = re.sub(r"\\\r?\n\s*", " ", text)
+    out: list[list[list[str]]] = []
+    for line in joined.splitlines():
+        forms = [[w.rstrip("\"'`,;:.)]}").lstrip("\"'`([{")
+                  for w in line.split()]]
+        try:
+            forms.insert(0, shlex.split(line, comments=False))
+        except ValueError:
+            pass
+        out.append([[w for w in f if w] for f in forms])
+    return out
+
+
+def _blt_option_shaped(word: str) -> bool:
+    """`word` is an option (`-n`, `--timeout=600`): not `--`, which ends
+    them, nor a negative number."""
+    return (len(word) > 1 and word.startswith("-") and word != "--"
+            and not word[1:2].isdigit())
+
+
+def _blt_option_names(words: Iterable[str]) -> set[str]:
+    """The option names among `words`: each option-shaped word up to its
+    `=`, so `--timeout=600` and `--timeout 600` name the same option.
+    Compared by name, never value: a value may rightly differ (`-n 4` in
+    CI, `-n auto` sized to the CPUs leerie grants), and which word is an
+    option's value cannot be told without a table of runners."""
+    return {w.split("=", 1)[0] for w in words if _blt_option_shaped(w)}
+
+
+def _blt_cited(lines: list[list[list[str]]], words: list[str]) -> bool:
+    """`words` occur, in order and adjacent, on one of `lines`, and the word
+    after them there (if any) is not an option: a citation cut short before
+    an option does not count as the invocation."""
+    n = len(words)
+    if not n:
+        return False
+    for forms in lines:
+        for f in forms:
+            for i in range(len(f) - n + 1):
+                if f[i:i + n] == words and not (
+                        i + n < len(f) and _blt_option_shaped(f[i + n])):
+                    return True
+    return False
+
+
+def _blt_source_file_lines(repo_root: Path, rel: str
+                           ) -> list[list[list[str]]] | None:
+    """`_blt_source_lines` of the repository file `rel`, or None when it is
+    not a regular file inside the repository reached without a link."""
+    if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
+        return None
+    try:
+        text = _read_text_beneath(repo_root, repo_root / rel,
+                                  limit=READ_LIMIT_CONFIG)
+    except (OSError, ValueError):
+        return None
+    return _blt_source_lines(text)
+
+
+def _blt_install_step_issues(ax: str, argv: object, lines: list | None,
+                             source_file: str, repo_root: Path,
+                             bin_paths: list[str], path: str,
+                             run_dir: Path | None = None) -> list[str]:
+    """Issues with one install step a `blt_discovery` axis names: it must
+    occur in the axis's source file as that file runs it, and pass the
+    recipe's own checks as an `install` entry."""
+    if (not isinstance(argv, list) or not argv
+            or any(not isinstance(a, str) for a in argv)):
+        return [f"INSTALL_INVALID: {ax} install step {argv!r} — give it as "
+                "an argv list"]
+    if lines is None or not _blt_cited(lines, list(argv)):
+        return [f"INSTALL_NOT_FOUND: {ax} install step {shlex.join(argv)!r} "
+                f"— not run as written in {source_file!r}; give a step that "
+                "file runs, word for word"]
+    entry = {"kind": "install", "command": list(argv), "working_dir": "."}
+    try:
+        _validate_provision_recipe([entry])
+    except ValueError as e:
+        return [f"INSTALL_INVALID: {ax} install step {shlex.join(argv)!r} — "
+                f"{e}"]
+    return [i.replace("recipe[0]", f"the {ax} install step")
+            for i in _recipe_program_issues([entry], repo_root, bin_paths,
+                                            path, run_dir)]
+
+
+def _blt_source_issues(found: dict, repo_root: Path, bin_paths: list[str],
+                       path: str, run_dir: Path | None = None) -> list[str]:
+    """Issues holding a `blt_discovery` answer to the invocation each
+    command was read from (DESIGN §6½ *A command read from the repository
+    keeps every option it is run with, and the run installs what those
+    options need*): `NO_SOURCE` for a command with no cited invocation;
+    `SOURCE_NOT_FOUND` for one its file does not run as written;
+    `DROPPED_OPTION` for each option of it the command leaves out that is
+    not a typed omission; and the install steps' issues
+    (`_blt_install_step_issues`). Words only — no table of runners."""
+    issues: list[str] = []
+    for ax in ("build", "lint", "test"):
+        entry = found.get(ax) or {}
+        cmd = (entry.get("command") or "").strip()
+        if not cmd:
+            continue
+        source = (entry.get("source") or "").strip()
+        rel = (entry.get("source_file") or "").strip()
+        if not source or not rel:
+            issues.append(f"NO_SOURCE: {ax} command {cmd!r} — name the file "
+                          "it was read from and the invocation there, "
+                          "verbatim")
+            continue
+        lines = _blt_source_file_lines(repo_root, rel)
+        src_words = _blt_words(source)
+        if lines is None or not _blt_cited(lines, src_words):
+            issues.append(f"SOURCE_NOT_FOUND: {ax} source {source!r} — "
+                          f"{rel!r} does not run it as written; quote the "
+                          "whole invocation, with every option it passes")
+        omitted = {str(o.get("option") or "").split("=", 1)[0]
+                   for o in entry.get("omitted_options") or []
+                   if isinstance(o, dict)
+                   and o.get("reason") in ("output_format", "coverage")}
+        dropped = sorted(_blt_option_names(src_words)
+                         - _blt_option_names(_blt_words(cmd)) - omitted)
+        if dropped:
+            issues.append(f"DROPPED_OPTION: {ax} command {cmd!r} leaves out "
+                          f"{', '.join(dropped)}, which {rel!r} runs it "
+                          "with — keep each, or name it omitted as only "
+                          "output format or coverage")
+        for argv in entry.get("install") or []:
+            issues.extend(_blt_install_step_issues(
+                ax, argv, lines, rel, repo_root, bin_paths, path, run_dir))
+    return issues
+
+
 async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
                         efforts: dict[str, str | None],
-                        repo_root: Path, recipe: list) -> None:
+                        repo_root: Path, recipe: list) -> list[dict]:
     """Phase 1½'s build/lint/test discovery (DESIGN §6½ *A repository's
     build, lint and test commands are read from it*): the `blt_discovery`
     worker reads how the repository builds, lints and tests itself, told
@@ -36617,7 +36791,10 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     what the run can run (`_blt_command_issues`, asked again on a miss).
     Recorded at `provision.blt` and set as `_DISCOVERED_BLT`. A worker that
     gives no answer leaves every undeclared axis empty, as it was for a
-    repository the old table did not know."""
+    repository the old table did not know. Each command is also held to the
+    invocation it was read from (`_blt_source_issues`), and the install
+    steps that file runs for it are returned (recorded at
+    `provision.blt_install`) for the recipe."""
     global _DISCOVERED_BLT
     prov = st.data.setdefault("provision", {})
     parts: list[str] = [_blt_discovery_user_prompt(recipe)]
@@ -36649,9 +36826,13 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     try:
         result, warnings = await _run_checked_loop(
             invoke=_invoke,
-            check=lambda r: _blt_command_issues(
-                r, repo_root, bin_paths, os.environ.get("PATH", ""),
-                _run_dir_of(st)),
+            check=lambda r: (
+                _blt_command_issues(r, repo_root, bin_paths,
+                                    os.environ.get("PATH", ""),
+                                    _run_dir_of(st))
+                + _blt_source_issues(r, repo_root, bin_paths,
+                                     os.environ.get("PATH", ""),
+                                     _run_dir_of(st))),
             name="blt_discovery",
             max_rounds=caps["judgment_check_rounds"],
             make_feedback_prompt=_on_fb,
@@ -36676,12 +36857,46 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
             log(f"  blt_discovery: {ax} command {found[ax]!r} cannot run "
                 "here; the axis is left empty")
             found[ax] = ""
+    # The install steps each kept command needs, those that pass; a command
+    # still leaving out an option is kept and said so: it measures
+    # correctly, only slower, where an empty axis measures nothing (DESIGN
+    # §6½ *A command read from the repository keeps every option it is run
+    # with*).
+    install: list[dict] = []
+    for ax in ("build", "lint", "test"):
+        entry = (result or {}).get(ax) or {}
+        if not found[ax] or not isinstance(entry, dict):
+            continue
+        for issue in _blt_source_issues(
+                {ax: {**entry, "install": []}}, repo_root, bin_paths,
+                os.environ.get("PATH", ""), _run_dir_of(st)):
+            log(f"  blt_discovery: kept as read — {issue}")
+        rel = (entry.get("source_file") or "").strip()
+        lines = _blt_source_file_lines(repo_root, rel)
+        for argv in entry.get("install") or []:
+            bad_step = _blt_install_step_issues(
+                ax, argv, lines, rel, repo_root, bin_paths,
+                os.environ.get("PATH", ""), _run_dir_of(st))
+            if bad_step:
+                for issue in bad_step:
+                    log(f"  blt_discovery: install step not added — {issue}")
+                continue
+            step = {"kind": "install", "command": list(argv),
+                    "working_dir": "."}
+            if step not in install:
+                install.append(step)
+    install = _normalize_node_threadpool(_normalize_pip_installs(install))
     prov["blt"] = found
+    prov["blt_install"] = install
     st.save()
     _DISCOVERED_BLT = dict(found)
     log("  the repository's own commands: " + ", ".join(
         f"{ax}={found[ax] or '(none)'}" for ax in ("build", "lint", "test")))
+    for step in install:
+        log("  installed for them, as the repository does: "
+            + shlex.join(step["command"]))
     _resolve_memory_caps(caps, repo_root)
+    return install
 
 
 def _resolve_memory_caps(caps: dict, repo_root: Path) -> None:
@@ -39198,7 +39413,12 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
     # the run knows how it installs (DESIGN §6½ *A repository's build, lint
     # and test commands are read from it*). Before the recipe is recorded:
     # a resume skips this phase only when both are.
-    await _discover_blt(st, caps, models, efforts, repo_root, recipe)
+    # The install steps its commands need that the recipe does not run join
+    # the recipe, so every tree installs them (DESIGN §6½ *A command read
+    # from the repository keeps every option it is run with, and the run
+    # installs what those options need*).
+    recipe = recipe + await _discover_blt(st, caps, models, efforts,
+                                          repo_root, recipe)
     _finalize_process_constraints(st, repo_root)
 
     prov["recipe"] = recipe
