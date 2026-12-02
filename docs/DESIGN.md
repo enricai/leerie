@@ -24140,58 +24140,70 @@ Three layers follow, each derived from that one list:
   PR's CI failed on that test. On that repository 97 of 1,442 test files
   import no production file: 87 name one (most of them end-to-end tests
   that spawn a script), and 10 name none.
-  *The replacement runs the tests nearest each change by name, never every
-  importer.* The coupled tests above say which tests *can* reach a changed
-  file. Under a module nearly every test imports, that is nearly every test
-  file, and the replacement would be the forbidden suite under another
-  spelling: the matcher reads spellings, and a list naming every file reads
-  as a scoped run. Measured on this repository (#591, leerie 0.113.37): the
-  replacement ran 920 test files of a 919-file suite plus `conftest.py`.
-  Replayed over six recent commits, each touching the orchestrator module,
-  the coupled tests were 859–892 of 908–925 test files. That is never
-  exactly the whole suite, so a check for equality would not have caught
-  it, and a percentage cut-off would be a number nobody can derive. So the
-  replacement narrows by what changed, not where:
-  - *What a change names.* The changed lines of each changed production
+  *The replacement runs the tests of what changed, never every importer.*
+  The coupled tests above say which tests *can* reach a changed file. Under
+  a module nearly every test imports, that is nearly every test file, and
+  the replacement would be the forbidden suite under another spelling: the
+  matcher reads spellings, and a list naming every file reads as a scoped
+  run. Measured on this repository (#591, leerie 0.113.37): the replacement
+  ran 920 test files of a 919-file suite plus `conftest.py`. That is never
+  exactly the whole suite, so a check for equality would not catch it, and
+  a percentage cut-off would be a number nobody can derive. So the
+  replacement runs what the change itself names, and only that:
+  - *The changed tests.* A test file the run changed runs.
+  - *What a change defines.* The changed lines of each changed production
     file are read on both sides of the diff by a parser for its language
     (tree-sitter; no table of languages). A line inside a definition names
-    every definition enclosing it, a method and its class alike. A line
-    outside every definition names its top-level statement's definitions
-    when it holds any (a decorator, an export wrapper), else the
-    statement's first identifier (the name it binds) and the line's own
-    first identifier. A comment or a blank line names nothing.
-  - *The nearest tests.* Among the tests coupled to that file (by import,
-    or by text when no import shows their reach), a changed name couples
-    the tests whose text names it. When none does, it couples those naming
-    a definition or statement that names it, and so on outward, stopping at
-    the first ring any test names. The index of who names whom covers
-    production code and test support (fixtures, helpers) alike.
-  - *Where a name says nothing, the file's coupling stands.* A file no
-    parser reads couples all its coupled tests, as does a name still
-    defined that no ring reaches (it is reached some way no name shows: a
-    dispatch, a framework). A name that is gone and that nothing names any
-    more couples nothing. A coupled test naming no definition of the
-    product at all (a guard reading every file; one naming only a module's
-    constants errs the same way) cannot be narrowed by name and stays
-    coupled; so does a reader of a changed data file. A changed path
-    outside the import graphs (data, config, a document) has no names: it
-    couples only those two kinds.
-  Following every ring instead of the first that reaches a test was
-  measured and rejected: in one large module names reach names, and the
-  rings reached 908 of 924 test files. Following none (the changed names
-  only) was rejected too: a test that imports a module and exercises it
-  without naming the changed binding would then run nothing. Over the same
-  six commits the replacement now runs 95 to 346 test files, most of them
-  readers of the documents and the config file those commits also changed
-  (266 of 346 read `.leerie/config.toml`), which the data rule above still
-  couples; the orchestrator change itself couples 19 of them in that one.
+    its outermost one: a method's or a nested function's change is a change
+    to the top-level unit holding it, the name a test can reference. A line
+    outside every definition names its top-level statement's outermost
+    definitions when it holds any (a decorator, an export wrapper), else
+    the name the statement binds (its first identifier). An import binds
+    nothing the file defines, and a comment or a blank line names nothing.
+  - *The tests referencing it.* Among the tests coupled to that file (by
+    import, or by text when no import shows their reach), a changed name
+    couples the tests that reference it: the name is an identifier of the
+    test's code, as its parser reads it (a word in a string or a comment
+    is not a reference; a test no parser reads is read by its words).
+  - *The readers of a changed path, by its path.* A changed path outside
+    the import graphs (data, config, a document) has no names: it couples
+    the tests whose text holds its path, or its file name when that is not
+    shaped like an identifier: a file name that is also a word of code
+    (`leerie`, `Makefile`) cannot tell a read of the file from a use of the
+    word. Nor does a test naming the path's directory read it: a directory
+    names every file under it, and is named for other reasons (a state
+    root, a scripts folder); a test computing a file name there is listed,
+    not run.
+  - *Tests that reference nothing.* A test coupled to a changed file that
+    references no definition of the product at all (a guard reading the
+    file) cannot be narrowed by name and stays coupled.
+  Nothing else is followed. Tests naming the callers of a changed name are
+  not its tests: in one large module the callers' tests were 358 test files
+  for one private helper, and following them outward reached 908 of 924. A
+  name no test references, and a file whose names cannot be read, couple no
+  test: falling back to the file's importers would be the forbidden suite
+  again. #592 did both and, on a 142-file run that changed the orchestrator
+  module, its replacement still held 909 of 920 test files. Replayed over
+  the same ~147 changed files (origin/main~100..0.113.40), origin/main's rule
+  selected 925 of 926 test files: 901 through the launcher `leerie`, whose
+  file name every test holds as the module's name, 179 more through the
+  `scripts` directory for one script, and hundreds through nested helpers
+  and methods named `run`, `commit` or `start`, and through `list` and `re`
+  read off a continuation line. Under this rule the same range selects
+  425, most of them readers of the documents, config and scripts it changed
+  (`CLAUDE.md` 109, `.leerie/config.toml` 86) and the 112 test files it
+  changed. Per commit, the replacement went from 509, 197 and 201 test
+  files to 82, 76 and 152 (8ad422fa, d834a9b7, 2c8cb76b): readers of the
+  documents those commits changed, and the tests of the functions they
+  changed.
   What this costs is stated, never silent. A test reaching a change only
-  through a caller nearer tests already name is not run, so the test files
-  coupled to the change that the replacement leaves out are counted on the
-  record (`not_run`) and listed under "Needs human verification", to run
-  by hand or in CI. And a selection that still holds every test file of
-  the suite is the forbidden command: it is not run, and that is a gap
-  (`forbidden_whole_suite_selection`), logged and listed like the others.
+  through a caller, a dispatch, or a file name shaped like a word is not
+  run, so the test files coupled to the change that the replacement leaves
+  out are counted on the record (`not_run`) and listed under "Needs human
+  verification", to run by hand or in CI. And a selection that still holds
+  every test file of the suite is the forbidden command: it is not run, and
+  that is a gap (`forbidden_whole_suite_selection`), logged and listed like
+  the others.
   The replacement is rendered with the repo's own scoped template, so it
   carries the options the repo's CI runs its tests with (a declared
   `test_scoped`, or the options of a bare canonical command, §8 *Scoped

@@ -133,9 +133,15 @@ def test_scoped_replacement_includes_the_reader(leerie, tmp_path, monkeypatch):
         verbosity="quiet", memo=False))
     (cmd,) = ran
     assert "src/by-path.test.ts" in cmd.split()
-    assert "src/by-dir.test.ts" in cmd.split()
     assert "src/plain.test.ts" not in cmd.split()
     assert "src/by-path.test.ts" in res["tests"]["scoped_replacement"]["files"]
+    # A reader naming only the directory is not run under a forbid (DESIGN
+    # §9 *A command the task forbids*: a directory names every file under
+    # it), but it is listed for a human, never dropped.
+    assert "src/by-dir.test.ts" not in cmd.split()
+    (entry,) = [e for e in st.data["needs_human_verification"]
+                if e["source"] == "regression_check"]
+    assert "src/by-dir.test.ts" in entry["detail"]
 
 
 def test_fixture_under_a_test_dir_and_a_deleted_data_file_are_coupled(
