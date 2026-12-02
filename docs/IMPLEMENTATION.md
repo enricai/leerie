@@ -5618,7 +5618,8 @@ repo_root, recipe)`, called by `phase_provision` after the recipe is
 validated and normalized and before it is recorded (so a resume skips the
 phase only when both are). Spawns `blt_discovery`
 (`prompts/blt_discovery.md`, `SCHEMAS["blt_discovery"]`: `build`, `lint`,
-`test`, each `{command, evidence}`, `command` empty for no step) with
+`test`, each `{command, evidence, source_file, source, omitted_options,
+install}`, `command` empty for no step) with
 `_blt_discovery_user_prompt(recipe)` (the recipe's non-`none` steps,
 `(<working_dir>) <argv>` one per line, or `(none)`), `cwd=_judgment_cwd(st)`,
 `INSPECT_TOOLS`, `max_turns=30`, `autonomous=False`, through
@@ -5627,10 +5628,33 @@ bin_paths, PATH)`: per non-empty command, `SHELL_OPERATOR` when it holds
 any of `_BLT_SHELL_OPERATORS` (`&&`, `||`, `|`, `;`, `>`, `<`, backtick,
 `$(`), `UNPARSEABLE` when `shlex.split` fails, `NO_PROGRAM` when nothing
 but `NAME=value` words remain or the program is `cd`, else
-`_recipe_program_issues` on the words. An axis whose command still has an
-issue after the rounds is logged and left empty. The three commands are
-recorded at `st.data["provision"]["blt"]`, set as `_DISCOVERED_BLT`, and
-logged; a worker with no answer records three empty commands. Then
+`_recipe_program_issues` on the words; plus `_blt_source_issues(result,
+repo_root, bin_paths, PATH, run_dir)` (DESIGN §6½ *A command read from the
+repository keeps every option it is run with*): per non-empty command,
+`NO_SOURCE` when `source` or `source_file` is empty; `SOURCE_NOT_FOUND`
+when `source_file` is not a file inside the repository, or `source` does
+not occur in it as adjacent words with no option-shaped word right after
+them on their line (`_blt_cited` over `_blt_source_lines`: backslash-newline
+continuations joined, each line read both as its shell words and as its
+whitespace words with what wraps a command in a manifest or a doc stripped
+from their ends: quotes, commas, brackets, a code span's backticks and
+sentence punctuation, never a leading `.` or `-`); `DROPPED_OPTION` naming every option of `source`
+(`_blt_option_names`: a `-`-prefixed word, up to its `=`) that is neither an
+option of `command` nor an `omitted_options` entry (`reason`
+`output_format` or `coverage`); per `install` step, `INSTALL_NOT_FOUND`
+when its words do not occur in that file the same way, and
+`_validate_provision_recipe` / `_recipe_program_issues` on it as a recipe
+entry. An axis whose command still has a `_blt_command_issues` issue after
+the rounds is logged and left empty; one with only `_blt_source_issues`
+issues (`NO_SOURCE`, `SOURCE_NOT_FOUND`, `DROPPED_OPTION`) is kept, each
+issue logged as `kept as read`, and its install steps are kept only if
+they pass. The kept install steps (`kind: install`, `working_dir: "."`),
+through `_normalize_pip_installs` and `_normalize_node_threadpool`, are
+recorded at `st.data["provision"]["blt_install"]` and returned;
+`phase_provision` appends them to the recipe before recording it. The three
+commands are recorded at `st.data["provision"]["blt"]`, set as
+`_DISCOVERED_BLT`, and logged; a worker with no answer records three empty
+commands and no install step. Then
 `_resolve_memory_caps(caps, repo_root)` resolves the memory ceiling and
 demand again: the declared Node heap is read from the scripts those
 commands run, which the start-of-run resolution could not see.

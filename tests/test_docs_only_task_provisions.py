@@ -135,7 +135,7 @@ def env(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
 
     async def _no_blt(*a, **k):
-        return None
+        return []          # no install step for the recipe
     # The build/lint/test discovery is its own worker (tests/
     # test_blt_discovery.py), not the subject here.
     monkeypatch.setattr(leerie, "_discover_blt", _no_blt)
