@@ -2,6 +2,7 @@
 span two (DESIGN §6 *The workspace*)."""
 from __future__ import annotations
 
+import asyncio
 import copy
 
 import pytest
@@ -84,3 +85,43 @@ def test_synthesised_subtask_takes_the_one_repo_or_declines(leerie, two_repos):
     sid = leerie._repair_prescribed_commands(plans, prescribed)
     assert plans[0]["subtasks"][-1]["id"] == sid
     assert plans[0]["subtasks"][-1]["repo"] == "svc-b"
+
+
+class _SplitState:
+    def __init__(self):
+        self.data = {"worker_count": 0, "planning_worktree": "/nonexistent"}
+
+    def save(self):
+        pass
+
+    def bump_workers(self, caps):
+        self.data["worker_count"] += 1
+
+
+@pytest.mark.parametrize("retry_repo,calls,leaf_ids", [
+    ("svc-b", 2, ["c-1"]),
+    ("svc-a", 3, ["bugfix-001"]),
+])
+def test_splitter_repo_mismatch_is_fed_back_then_refused(
+        leerie, two_repos, monkeypatch, tmp_path, retry_repo, calls,
+        leaf_ids):
+    """The splitter first answers the wrong repo, then `retry_repo`."""
+    prompts = []
+
+    async def fake_claude_p(*args, schema_key, sid="", user_prompt="", **kw):
+        if schema_key == "fit_judge":
+            return {"score": 0.1 if sid.endswith("-d0") else 0.9}
+        prompts.append(user_prompt)
+        repo = "svc-a" if len(prompts) == 1 else retry_repo
+        return {"children": [_sub("c-1", repo)]}
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    parent = _sub("bugfix-001", "svc-b")
+    leaves = asyncio.run(leerie._recursive_decompose(
+        parent, 0, _SplitState(), {**leerie.DEFAULT_CAPS,
+                                   "judgment_check_rounds": 3},
+        {}, {}, tmp_path))
+    assert len(prompts) == calls
+    assert "SPLIT_REPO_MISMATCH" in prompts[1]
+    assert [leaf["id"] for leaf in leaves] == leaf_ids
+    assert all(leaf["repo"] == "svc-b" for leaf in leaves)
