@@ -5761,7 +5761,7 @@ test  = "pytest -x"
 # setup_packages = "libvips-dev fonts-noto"
 ```
 
-`plan.json` carries `{task, waves, subtasks, preconditions}`. The
+`plan.json` carries `{task, waves, subtasks, preconditions, repo_merge_order}`. The
 `preconditions` array is the deduped list of `extent: external` `requires`
 entries collected during phase 2½ (see DESIGN §5 `requires.extent`); each
 entry is `{tag, reasons: [{sid, reason}, …], originating_subtasks: [sid, …]}`.
@@ -17014,6 +17014,7 @@ command line overrides it.
 | `active_oauth_token` | str \| None | the raw `CLAUDE_CODE_OAUTH_TOKEN` value currently selected for this run's `claude -p` spawns (DESIGN §6 *Multi-token rotation*; IMPLEMENTATION.md §3 *Multi-token rotation*). |
 | `waves` | list[list[str]] | scheduled subtask ids per wave (from `_schedule`) |
 | `completed_waves` | int | index of the next wave to run (resume cursor) |
+| `repo_merge_order` | list[str] | the repository aliases in the order their PRs should merge, provider first; resolved by `_resolve_repo_merge_order` just before `_write_plan` (`[alias]` at N=1). |
 | `outcome` | str | `done` / `no_work` / `unconverged`, written only by `_decide_outcome` (DESIGN §6 *The run outcome is decided once*); mirrored into `run.json`. `unconverged` opens a draft PR whose end-state section starts with `## Unconverged`. A `done` run with `unconverged` subtasks (DESIGN §6 *A subtask that did not converge is reported, not a veto*) also starts with `## Unconverged`. In either case `_format_pr_end_state_section` lists the subtasks after the line `_PR_UNCONVERGED_NOT_IN_PR` (after the decider's reasons on a draft), each with its reason. |
 | `outcome_reasons` | list[str] | why `_decide_outcome` chose `unconverged` (empty otherwise). |
 | `unmet_evidence` | dict | written only by `_record_unmet_evidence` — in `phase_finalize` after `_decide_outcome`, and at the dispute-bound no-work exit before `_finish_no_work_run`: `{dir, entries[{kind: falsifier \| held_out, label, file, item_index?, item?, set_index?, cases[{case, line?, assertion?, message?}], bstar, conflicts_with?[], objections?[{kind, reason}], artifact, lines_total?, excerpt_start?, excerpt?, cmd?}]}`; absent when nothing is unmet. Read only by `_pr_unmet_evidence_lines` (DESIGN §6 *What is still unmet when the run ends is shown as tests the reader can run*). |

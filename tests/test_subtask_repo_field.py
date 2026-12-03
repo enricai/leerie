@@ -149,3 +149,49 @@ def test_splitter_off_repo_child_is_fed_back_then_stops_the_run(
             {}, {}, tmp_path))
     assert len(prompts) == 2
     assert "OFF_REPO_PATH" in prompts[1]
+
+
+def _edge_plans(*subs, order=("svc-b", "svc-a")):
+    return [{"domain": "bug-fixing", "subtasks": list(subs),
+             "repo_merge_order": list(order)}]
+
+
+def test_merge_order_is_checked_and_resolved(leerie, two_repos, tmp_path):
+    plans = _edge_plans(
+        _sub("bugfix-001", "svc-a"),
+        _sub("bugfix-002", "svc-b", depends_on=["bugfix-001"]))
+    schema = leerie._workspace_schema("planner", ("svc-a", "svc-b"))
+    assert "repo_merge_order" in schema["required"]
+    issues = leerie.check_planner_output(plans[0], tmp_path, "bug-fixing")
+    assert any(i.startswith("MERGE_ORDER_INVALID") for i in issues)
+    subtasks, waves = leerie._schedule(plans)
+    assert waves == [["bugfix-001"], ["bugfix-002"]]
+    preds = leerie._build_predecessor_graph(subtasks)[0]
+    assert leerie._resolve_repo_merge_order(
+        plans, subtasks, preds, ("svc-a", "svc-b")) == ["svc-a", "svc-b"]
+
+
+def test_repo_cycle_dies_with_acyclic_subtasks(leerie, two_repos):
+    plans = _edge_plans(
+        _sub("bugfix-001", "svc-a"),
+        _sub("bugfix-002", "svc-b", depends_on=["bugfix-001"]),
+        _sub("bugfix-003", "svc-a", depends_on=["bugfix-002"]))
+    subtasks, _ = leerie._schedule(plans)
+    preds = leerie._build_predecessor_graph(subtasks)[0]
+    with pytest.raises(SystemExit):
+        leerie._resolve_repo_merge_order(
+            plans, subtasks, preds, ("svc-a", "svc-b"))
+
+
+def test_declared_order_breaks_ties_between_independent_repos(
+        leerie, two_repos):
+    plans = _edge_plans(
+        _sub("bugfix-001", "svc-a"), _sub("bugfix-002", "svc-b"))
+    subtasks, _ = leerie._schedule(plans)
+    preds = leerie._build_predecessor_graph(subtasks)[0]
+    assert leerie._resolve_repo_merge_order(
+        plans, subtasks, preds, ("svc-a", "svc-b")) == ["svc-b", "svc-a"]
+
+
+def test_one_repository_orders_itself(leerie):
+    assert leerie._resolve_repo_merge_order([], {}, {}, ("app",)) == ["app"]
