@@ -23916,8 +23916,11 @@ def run_rebaser(
     # there (review round 17 M1). A run from before `base_sha` keeps the
     # name, best-effort as before.
     # Host-side, on a run of any layout: read by the layout it recorded.
-    run_base = _recorded_repo_field(st.data, "base_sha",
-                                    _repo_alias()) or working_branch
+    # A map of several names its entry by the seam's own repository.
+    run_base = _recorded_repo_field(
+        st.data, "base_sha",
+        _repo_alias() if len(st.data.get("repos") or {}) > 1
+        else None) or working_branch
     sys_prompt = _load_prompt("rebaser")
     user_prompt = (
         f"The disposable worktree: {worktree}\n"
