@@ -13973,7 +13973,7 @@ def _subtask_repo(subtask: Mapping) -> str:
     return subtask["repo"] if _multi_repo() else _repo_alias()
 
 
-def _repo_roots(st: "State") -> dict[str, str]:
+def _recorded_repo_roots(st: "State") -> dict[str, str]:
     """{alias: root} of the run's repositories, as recorded; empty at one
     repository, whose readers keep `st.repo_root`."""
     if not _multi_repo():
@@ -13985,7 +13985,8 @@ def _repo_read_trees(st: "State") -> dict[str, str]:
     """{alias: tree} planning reads each repository at: its planning tree,
     else its checkout."""
     planning = st.data.get("planning_worktrees") or {}
-    return {a: planning.get(a) or root for a, root in _repo_roots(st).items()}
+    return {a: planning.get(a) or root
+            for a, root in _recorded_repo_roots(st).items()}
 
 
 def _planning_sweep_tree(st: "State") -> "str | Path | dict[str, str]":
@@ -13997,11 +13998,12 @@ def _planning_sweep_tree(st: "State") -> "str | Path | dict[str, str]":
 def _planning_path_issues(schema_key: str, result: dict,
                           st: "State") -> list[str]:
     """`_repo_path_issues` against the run's recorded repositories."""
-    return _repo_path_issues(schema_key, result, _repo_roots(st),
+    return _repo_path_issues(schema_key, result, _recorded_repo_roots(st),
                              st.data.get("inspect_dirs") or ())
 
 
-def _die_on_off_repo(schema_key: str, result: dict, st: "State") -> None:
+def _die_on_off_repo_result(schema_key: str, result: dict,
+                            st: "State") -> None:
     """die() on an off-repo path left when a planning worker's check rounds
     are spent."""
     left = _planning_path_issues(schema_key, result, st)
@@ -14021,6 +14023,35 @@ def _subtask_repo_field(subtask: Mapping) -> dict:
     """`{"repo": ...}` for a record built from `subtask`, when it carries
     one (only a run of several repositories asks for it)."""
     return {"repo": subtask["repo"]} if "repo" in subtask else {}
+
+
+def _repo_path_label(repo: str, path: str) -> str:
+    """How a repository path is printed: `path` in a run of one repository,
+    `<repo>:<path>` in a run of several. For reading only: code keys on the
+    `(repo, path)` tuple and never parses a label back."""
+    return f"{repo}:{path}" if _multi_repo() else path
+
+
+def _subtask_path_keys(subtask: Mapping) -> set[tuple[str, str]]:
+    """`{(repo, path)}` of a subtask's `files_likely_touched`: what every
+    plan check compares, so equal relative paths in two repositories are
+    different files (DESIGN §6 *The workspace*)."""
+    return {(_subtask_repo(subtask), n)
+            for f in subtask.get("files_likely_touched") or []
+            if isinstance(f, str) and (n := _normalize_artifact_path(f))}
+
+
+def _repo_root_in(base: str | Path, repo: str) -> Path:
+    """Repository `repo`'s root under `base`, which is read as
+    `_workspace_roots` reads it."""
+    return Path(_workspace_roots(base)[repo])
+
+
+def _plan_check_base(st: "State") -> Path:
+    """The `base` plan checks resolve repository paths under
+    (`_repo_root_in`): the one repository, or with several the directory
+    holding them."""
+    return Path(st.config_root if _multi_repo() else st.repo_root)
 
 
 def _crosses_repos(a: Mapping, b: Mapping) -> bool:
@@ -16828,11 +16859,13 @@ def _grep_old_pattern(pattern: str, repo_root: Path) -> set[str]:
 def _check_migration_surface(
     subtasks: list[dict], repo_root: Path,
 ) -> list[str]:
-    """UNCOVERED_MIGRATION_SURFACE check (DESIGN §5)."""
+    """UNCOVERED_MIGRATION_SURFACE check (DESIGN §5). Each pattern is
+    searched in, and covered by the files of, its subtask's repository
+    (`repo_root` is the `_repo_root_in` base)."""
     issues: list[str] = []
-    all_touched: set[str] = set()
+    all_touched: set[tuple[str, str]] = set()
     for s in subtasks:
-        all_touched.update(s.get("files_likely_touched") or [])
+        all_touched.update(_subtask_path_keys(s))
 
     for s in subtasks:
         sid = s.get("id", "?")
@@ -16865,12 +16898,16 @@ def _check_migration_surface(
             # replaced without trusting an absent value as consent.
             if not target.get("is_real_identifier"):
                 continue
-            grep_hits = _grep_old_pattern(old_pattern, repo_root)
+            repo = _subtask_repo(s)
+            grep_hits = _grep_old_pattern(
+                old_pattern, _repo_root_in(repo_root, repo))
             if not grep_hits:
                 continue
-            uncovered = grep_hits - all_touched
+            uncovered = {f for f in grep_hits
+                         if (repo, f) not in all_touched}
             if len(uncovered) > _MIGRATION_SURFACE_THRESHOLD:
-                sample = sorted(uncovered)[:10]
+                sample = [_repo_path_label(repo, f)
+                          for f in sorted(uncovered)[:10]]
                 issues.append(
                     f"UNCOVERED_MIGRATION_SURFACE: {sid} introduces "
                     f"replacement for {old_pattern!r} but {len(uncovered)} "
@@ -17568,6 +17605,7 @@ def _subfile_split(subtask: dict, repo_root: Path,
     if len(files) != 1:
         return []
     file = files[0]
+    root = _repo_root_in(repo_root, _subtask_repo(subtask))
     base_id = subtask.get("id", "split")
     cluster = subtask.get("_cofile_cluster") or base_id
     owned = subtask.get("owned_region")
@@ -17608,15 +17646,15 @@ def _subfile_split(subtask: dict, repo_root: Path,
                 f"— not tiling {file!r} intra-file (sub-file split is for "
                 "independent-site sweeps; see DESIGN §5½ (P1) *Sub-file*)")
             return []
-        abs_path = repo_root / file
+        abs_path = root / file
         try:
             total_lines = _read_text_beneath(
-                repo_root, abs_path, limit=READ_LIMIT_TEXT).count("\n") + 1
+                root, abs_path, limit=READ_LIMIT_TEXT).count("\n") + 1
         except OSError:
             return []  # file unreadable — can't region-split; leave as leaf
         if total_lines <= max_span:
             return []  # whole file already within the cap — leaf
-        ranges = _extract_symbol_ranges(repo_root, abs_path)
+        ranges = _extract_symbol_ranges(root, abs_path)
         regions = _partition_symbols_by_line(ranges, total_lines, max_span)
         if len(regions) <= 1:
             # No usable boundaries (or one span covers the file): tier-2 fallback
@@ -17637,7 +17675,7 @@ def _subfile_split(subtask: dict, repo_root: Path,
     # of the sweep's located sites has nothing to change, and a child for it
     # would only invent work. The full tiling passed the backstop above; the
     # children are the regions that hold a site.
-    sites = _sweep_site_lines(subtask, repo_root, file)
+    sites = _sweep_site_lines(subtask, root, file)
     keep = [i for i, (lo, hi) in enumerate(regions)
             if any(lo <= n <= hi for n in sites)]
     if len(keep) < len(regions):
@@ -17689,11 +17727,12 @@ def _peel_oversized_file(subtask: dict, repo_root: Path,
     files = subtask.get("files_likely_touched") or []
     if not (1 < len(files) <= chunk_size):
         return []
+    root = _repo_root_in(repo_root, _subtask_repo(subtask))
 
     def _line_count(f: str) -> int:
         try:
             return _read_text_beneath(
-                repo_root, repo_root / f, limit=READ_LIMIT_TEXT).count("\n") + 1
+                root, root / f, limit=READ_LIMIT_TEXT).count("\n") + 1
         except OSError:
             return 0  # unreadable → treat as not-oversized (leaf-safe)
 
@@ -17729,7 +17768,7 @@ def _peel_oversized_file(subtask: dict, repo_root: Path,
     # the paths, never the prose. Run c33bef9e's f2 (the end-to-end test)
     # ran beside f1 (the generator it tests) and blocked `upstream_missing`.
     # Both children holding tests, or neither, is no signal: no edge.
-    globs = resolve_test_file_globs(repo_root)
+    globs = resolve_test_file_globs(root)
     dense_tests = _is_test_case_file(dense, globs)
     rest_tests = any(_is_test_case_file(f, globs) for f in rest)
     if rest_tests and not dense_tests:
@@ -18369,30 +18408,34 @@ def check_planner_output(
     roots: Mapping[str, str | Path] | None = None,
     inspect_dirs: Sequence[str] = (),
 ) -> list[str]:
-    """Rich mechanical checks on a single planner domain's output. `roots`
-    (`_repo_roots`) is required in a run of several repositories; one
-    repository's is `repo_root`."""
+    """Rich mechanical checks on a single planner domain's output.
+    `repo_root` is the `_repo_root_in` base: each path is checked in its
+    subtask's repository. `roots` (`_repo_roots`), for the off-repo check,
+    defaults to the roots under that base."""
     issues: list[str] = []
     subtasks = result.get("subtasks", [])
     issues.extend(_off_repo_issues(
-        subtasks, roots or {_repo_alias(): repo_root}, inspect_dirs))
+        subtasks, roots or _workspace_roots(repo_root), inspect_dirs))
     prefix = CATEGORY_ABBREV.get(domain, "") + "-"
 
     for s in subtasks:
         sid = s.get("id", "?")
         for f in s.get("files_likely_touched", []):
-            full = repo_root / f
+            repo = _subtask_repo(s)
+            root = _repo_root_in(repo_root, repo)
+            full = root / f
             if not full.exists() and not full.parent.exists():
                 has_ancestor = False
                 ancestor = full.parent.parent
-                while ancestor != repo_root and ancestor != ancestor.parent:
+                while ancestor != root and ancestor != ancestor.parent:
                     if ancestor.exists():
                         has_ancestor = True
                         break
                     ancestor = ancestor.parent
                 if not has_ancestor:
                     issues.append(
-                        f"PHANTOM_PATH: {sid} lists {f!r} in "
+                        f"PHANTOM_PATH: {sid} lists "
+                        f"{_repo_path_label(repo, f)!r} in "
                         "files_likely_touched but no ancestor "
                         "directory exists under the repo root")
 
@@ -18424,12 +18467,12 @@ def check_planner_output(
     # warning still fires when the owners are NOT a single coherent cluster — an
     # accidental overlap between unrelated subtasks, or two different clusters on
     # one file.
-    file_owners: dict[str, list[tuple[str, str | None]]] = {}
+    file_owners: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
     for s in subtasks:
-        for f in s.get("files_likely_touched", []):
-            file_owners.setdefault(f, []).append(
+        for key in sorted(_subtask_path_keys(s)):
+            file_owners.setdefault(key, []).append(
                 (s.get("id", "?"), s.get("_cofile_cluster")))
-    for f, owners in file_owners.items():
+    for key, owners in file_owners.items():
         if len(owners) <= 1:
             continue
         clusters = {c for (_sid, c) in owners}
@@ -18437,7 +18480,7 @@ def check_planner_output(
         if len(clusters) == 1 and None not in clusters:
             continue
         issues.append(
-            f"INTRA_DOMAIN_OVERLAP: {f!r} touched by "
+            f"INTRA_DOMAIN_OVERLAP: {_repo_path_label(*key)!r} touched by "
             f"{[sid for (sid, _c) in owners]} — consider merging or splitting")
 
     for s in subtasks:
@@ -18721,7 +18764,8 @@ def _normalize_artifact_path(path: str) -> str:
 
 def _paths_designate_same_file(a: str, b: str) -> bool:
     """True when two independently-authored repo-relative paths name the same
-    file even though one carries a repo-root prefix the other omits.
+    file even though one carries a repo-root prefix the other omits. Both
+    must be of one repository; the caller compares the repos.
 
     Both sides are authored without coordination — by two planners, or by a
     planner and `git diff --name-only`. When the repo leerie is pointed at is
@@ -18876,7 +18920,10 @@ def check_overlap_judge_output(
     output: dict, plans: list[dict], repo_root: Path | None,
     roots: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Mechanical checks on the overlap judge's collision list."""
+    """Mechanical checks on the overlap judge's collision list. `repo_root`
+    is the `_repo_root_in` base; `roots`, when given, is used instead of the
+    roots under it. An `artifact_paths` entry is a path string in a run of
+    one repository, `{repo, path}` in a run of several."""
     issues: list[str] = []
     collisions = output.get("collisions", []) or []
 
@@ -18894,15 +18941,10 @@ def check_overlap_judge_output(
     # the prompt ties the confidence floor to artifact verifiability,
     # also pushes the judge to self-downgrade below the
     # LOW_CONFIDENCE threshold on findings that were correct.
-    # At several repositories `artifact_paths` entries are `{repo, path}`
-    # and a file is known by both (`roots`).
-    multi = _multi_repo()
     planned_files: set[tuple[str, str]] = set()
     for plan in plans:
         for s in plan.get("subtasks", []):
-            for f in s.get("files_likely_touched", []) or []:
-                planned_files.add((_subtask_repo(s) if multi else "",
-                                   _normalize_artifact_path(f)))
+            planned_files.update(_subtask_path_keys(s))
 
     for c in collisions:
         # `artifact` is a LOGICAL name the prompt asks for in prose ("the
@@ -18926,29 +18968,29 @@ def check_overlap_judge_output(
         paths = c.get("artifact_paths") or []
         if not paths:
             continue
+        multi = _multi_repo()
+        named = [(p["repo"], p["path"]) if multi else (_repo_alias(), p)
+                 for p in paths]
         if multi:
             pair = {_subtask_repo(by_id[k]) for k in
                     (c.get("a_sid"), c.get("b_sid")) if k in by_id}
-            for e in paths:
-                if pair and e["repo"] not in pair:
+            for repo, p in named:
+                if pair and repo not in pair:
                     issues.append(
                         f"ARTIFACT_REPO_MISMATCH: collision "
                         f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
-                        f"names {e['repo']}:{e['path']}, a repository "
+                        f"names {_repo_path_label(repo, p)}, a repository "
                         "neither subtask is in")
-            keyed = [(e["repo"], e["path"], Path((roots or {})[e["repo"]]))
-                     for e in paths]
-            shown = sorted(f"{e['repo']}:{e['path']}" for e in paths)
-        else:
-            keyed = [("", p, repo_root) for p in paths]
-            shown = sorted(paths)
-        if any((r, _normalize_artifact_path(p)) in planned_files
-               or (root / p).exists() for r, p, root in keyed):
+        at = roots or _workspace_roots(repo_root)
+        if any((repo, _normalize_artifact_path(p)) in planned_files
+               or (Path(at[repo]) / p).exists()
+               for repo, p in named):
             continue
+        labels = sorted(_repo_path_label(repo, p) for repo, p in named)
         issues.append(
             f"PHANTOM_ARTIFACT: collision "
             f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
-            f"names artifact path(s) {shown!r} which do not "
+            f"names artifact path(s) {labels!r} which do not "
             "exist in the repo and are not in any subtask's "
             "files_likely_touched")
 
@@ -18989,10 +19031,8 @@ def check_overlap_judge_output(
         b = by_id.get(c.get("b_sid", ""), {})
         # Normalized: both sides are planner-authored strings, so
         # `./src/x.ts` and `src/x.ts` must not read as disjoint.
-        a_files = {_normalize_artifact_path(f)
-                   for f in (a.get("files_likely_touched", []) or [])}
-        b_files = {_normalize_artifact_path(f)
-                   for f in (b.get("files_likely_touched", []) or [])}
+        a_files = _subtask_path_keys(a)
+        b_files = _subtask_path_keys(b)
         # A SHARED `provides` TAG IS ITS OWN GROUNDING, so this check must not
         # reject a collision that has one. Two subtasks declaring the same tag
         # are a defect whether or not their paths intersect (see
@@ -19009,8 +19049,9 @@ def check_overlap_judge_output(
                        & {t for t in (b.get("provides") or []) if t})
         # Path comparison is component-wise so a repo-root prefix on one side
         # does not read as disjoint (`_paths_designate_same_file`).
-        files_intersect = any(_paths_designate_same_file(fa, fb)
-                              for fa in a_files for fb in b_files)
+        files_intersect = any(
+            ra == rb and _paths_designate_same_file(fa, fb)
+            for ra, fa in a_files for rb, fb in b_files)
         if a_files and b_files and not files_intersect and not shared_tags:
             issues.append(
                 f"NO_FILE_OVERLAP: collision "
@@ -20641,13 +20682,13 @@ def _warn_cross_planner_file_overlap(plans: list[dict]) -> None:
     sometimes legitimate (one planner adds scaffolding the other consumes)
     and the integrator is still the backstop. The future-work item is to
     extend the reconciler to resolve overlaps automatically (DESIGN §5)."""
-    file_owners: dict[str, list[tuple[str, str]]] = {}
+    file_owners: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for plan in plans:
         domain = plan.get("domain") or "?"
         for s in plan.get("subtasks", []):
             sid = s.get("id", "?")
-            for f in s.get("files_likely_touched", []):
-                file_owners.setdefault(f, []).append((domain, sid))
+            for key in _subtask_path_keys(s):
+                file_owners.setdefault(key, []).append((domain, sid))
     overlaps = {f: owners for f, owners in file_owners.items()
                 if len({d for d, _ in owners}) > 1}
     if not overlaps:
@@ -20656,9 +20697,9 @@ def _warn_cross_planner_file_overlap(plans: list[dict]) -> None:
         "multiple planners. Two planners decomposing the same surface "
         "produces contradictory subtask criteria the integrator may not "
         "be able to reconcile. Review the plan before proceeding.")
-    for f, owners in sorted(overlaps.items()):
+    for key, owners in sorted(overlaps.items()):
         per = ", ".join(f"{d}({sid})" for d, sid in sorted(owners))
-        log(f"     {f}: {per}")
+        log(f"     {_repo_path_label(*key)}: {per}")
 
 
 def _flatten_plans_to_subtasks(plans: list[dict]) -> dict[str, dict]:
@@ -20716,18 +20757,18 @@ def _warn_provider_subset_subtasks(plans: list[dict]) -> list[str]:
 
     flagged: list[tuple[str, list[str], list[str]]] = []
     for sid, s in subtasks.items():
-        own_files = {f for f in (s.get("files_likely_touched") or []) if f}
+        own_files = _subtask_path_keys(s)
         if not own_files:
             continue  # nothing to be a subset of
         pred_ids = preds.get(sid, set())
         if not pred_ids:
             continue
-        pred_files: set[str] = set()
+        pred_files: set[tuple[str, str]] = set()
         for p in pred_ids:
-            pred_files.update(
-                f for f in (subtasks[p].get("files_likely_touched") or []) if f)
+            pred_files.update(_subtask_path_keys(subtasks[p]))
         if own_files <= pred_files:
-            flagged.append((sid, sorted(pred_ids), sorted(own_files)))
+            flagged.append((sid, sorted(pred_ids), sorted(
+                _repo_path_label(*k) for k in own_files)))
 
     if not flagged:
         return []
@@ -20974,7 +21015,8 @@ def _iter_duplicate_provider_pairs(
       - `"no_overlap"` — only the tag is shared (`shared_files` empty).
 
     File comparison is `_paths_designate_same_file` (component-wise), so a
-    repo-root prefix on one side does not read as disjoint.
+    repo-root prefix on one side does not read as disjoint, and only within
+    one repository (`_subtask_path_keys`).
 
     Three exclusions, each naming a structure that makes "same tag" true by
     construction rather than by defect — all LOAD-BEARING, not optimizations;
@@ -20993,19 +21035,6 @@ def _iter_duplicate_provider_pairs(
         for tag in s.get("provides", []) or []:
             if isinstance(tag, str) and tag.strip():
                 providers.setdefault(tag, []).append(sid)
-
-    def _files(s: dict) -> set[str]:
-        # `_normalize_artifact_path`, not `os.path.normpath`: both sides are
-        # planner-authored repo-relative strings, which is exactly what that
-        # helper is for, and it is what the sibling NO_FILE_OVERLAP check in
-        # `check_overlap_judge_output` already uses. It additionally strips a
-        # leading `/`, which normpath keeps — so `/src/x.ts` and `src/x.ts`
-        # read as the same file instead of as a missed duplicate.
-        return {
-            _normalize_artifact_path(f)
-            for f in (s.get("files_likely_touched") or [])
-            if isinstance(f, str) and f.strip()
-        }
 
     # Transitive predecessors, for the no-overlap tier's ordering exclusion
     # below. `_build_predecessor_graph` is the one definition of "edge" every
@@ -21082,10 +21111,12 @@ def _iter_duplicate_provider_pairs(
                 # duplicate work, which is what this floor exists to stop.
                 ordered = (sids[j] in preds.get(sids[i], set())
                            or sids[i] in preds.get(sids[j], set()))
+                b_keys = _subtask_path_keys(b)
                 shared = {
-                    fa for fa in _files(a)
-                    if any(_paths_designate_same_file(fa, fb)
-                           for fb in _files(b))
+                    _repo_path_label(ra, fa)
+                    for ra, fa in _subtask_path_keys(a)
+                    if any(ra == rb and _paths_designate_same_file(fa, fb)
+                           for rb, fb in b_keys)
                 }
                 # Two tiers. Sharing a file is the historical rule. Sharing
                 # only the TAG is the shape that let three subtasks in run
@@ -21147,10 +21178,6 @@ def _duplicate_provider_merge_collisions(plans: list[dict]) -> list[dict]:
         # the call.
         if kind != "overlap":
             continue
-        # Same tag and relative path in two repositories is not one piece
-        # of work, and a merge of them would span both.
-        if _crosses_repos(subtasks[sid_a], subtasks[sid_b]):
-            continue
         collisions.append({
             "a_sid": sid_a, "b_sid": sid_b,
             "resolution": "merge",
@@ -21201,20 +21228,12 @@ def check_test_ownership_overlap(plans: list[dict]) -> list[str]:
     `testing`; `bugfix-`/`feat-`/`refactor-` for the three
     `_TEST_OWNERSHIP_RISK_CODE_CATS` categories), the same convention
     `_warn_test_subtask_missing_producer_edge` already relies on for the
-    testing side. Paths are compared via `_normalize_artifact_path`, per
-    that function's own docstring recommendation and matching the sibling
-    `check_duplicate_providers`/`NO_FILE_OVERLAP` checks.
+    testing side. Paths are compared as `_subtask_path_keys`, matching the
+    sibling `check_duplicate_providers`/`NO_FILE_OVERLAP` checks.
 
     Advisory as shipped — logged, never gating, matching this repo's
     disposition for `check_duplicate_providers` (DESIGN §5)."""
     subtasks = _flatten_plans_to_subtasks(plans)
-
-    def _files(s: dict) -> set[str]:
-        return {
-            _normalize_artifact_path(f)
-            for f in (s.get("files_likely_touched") or [])
-            if isinstance(f, str) and f.strip()
-        }
 
     # Domain, not id prefix — see `_sid_domain_map`.
     domains = _sid_domain_map(plans)
@@ -21226,17 +21245,18 @@ def check_test_ownership_overlap(plans: list[dict]) -> list[str]:
 
     issues: list[str] = []
     for test_sid in test_sids:
-        test_files = _files(subtasks[test_sid])
+        test_files = _subtask_path_keys(subtasks[test_sid])
         if not test_files:
             continue
         for code_sid in code_sids:
-            shared = test_files & _files(subtasks[code_sid])
+            shared = test_files & _subtask_path_keys(subtasks[code_sid])
             if not shared:
                 continue
             issues.append(
                 f"TEST_OWNERSHIP_OVERLAP: {test_sid} (testing) and "
                 f"{code_sid} (code) both touch "
-                f"{', '.join(sorted(shared))} — running blind to each "
+                f"{', '.join(sorted(_repo_path_label(*k) for k in shared))}"
+                " — running blind to each "
                 "other, both can author or rewrite the same test file with "
                 "incompatible contracts (DESIGN §5 *Cross-domain surface "
                 f"overlap*). {code_sid} should own the file unless the "
@@ -21260,42 +21280,46 @@ _ENV_TAG_KEYWORDS = frozenset({"env", "bootstrap", "secret", "config-key"})
 def _warn_layer_gaps(plans: list[dict]) -> None:
     """Advisory cross-domain layer-gap warnings (DESIGN §5).
 
-    Runs on the reconciled plan before scheduling. Two heuristics:
+    Runs on the reconciled plan before scheduling, once per repository: a
+    seed file or env template in one covers nothing in another. Two
+    heuristics:
     1. schema.prisma touched but no seed/migration files in any subtask.
     2. provides tags with env/bootstrap/secret keywords but no .env.example
        touched."""
-    all_files: set[str] = set()
-    all_provides: list[tuple[str, str]] = []
+    by_repo: dict[str, list[dict]] = {}
     for plan in plans:
         for s in plan.get("subtasks", []):
-            sid = s.get("id", "?")
-            all_files.update(s.get("files_likely_touched") or [])
-            for tag in s.get("provides") or []:
-                all_provides.append((sid, tag))
+            by_repo.setdefault(_subtask_repo(s), []).append(s)
 
-    # Heuristic 1: DB schema without seed/migration
-    touches_schema = any(
-        "schema.prisma" in f for f in all_files)
-    touches_seed = any(
-        "seed.ts" in f or "seed.js" in f or "seed.py" in f
-        for f in all_files)
-    touches_migration = any("migrations/" in f for f in all_files)
-    if touches_schema and not (touches_seed or touches_migration):
-        log("⚠  LAYER_GAP: schema.prisma modified but no subtask "
-            "touches seed or migration files — database initialization "
-            "may be incomplete")
+    for repo, subtasks in by_repo.items():
+        all_files = {f for s in subtasks for _, f in _subtask_path_keys(s)}
+        all_provides = [(s.get("id", "?"), tag)
+                        for s in subtasks for tag in s.get("provides") or []]
 
-    # Heuristic 2: env-contract provider without env docs
-    env_provider_sids = [
-        sid for sid, tag in all_provides
-        if any(kw in tag.lower() for kw in _ENV_TAG_KEYWORDS)]
-    touches_env_template = any(
-        ".env.example" in f or ".env.local.example" in f
-        or ".env.template" in f for f in all_files)
-    if env_provider_sids and not touches_env_template:
-        log(f"⚠  LAYER_GAP: subtasks {env_provider_sids} provide "
-            "env/bootstrap/secret capabilities but no subtask updates "
-            ".env.example or env documentation")
+        # Heuristic 1: DB schema without seed/migration
+        touches_schema = any(
+            "schema.prisma" in f for f in all_files)
+        touches_seed = any(
+            "seed.ts" in f or "seed.js" in f or "seed.py" in f
+            for f in all_files)
+        touches_migration = any("migrations/" in f for f in all_files)
+        if touches_schema and not (touches_seed or touches_migration):
+            log(f"⚠  LAYER_GAP: {_repo_path_label(repo, 'schema.prisma')} "
+                "modified but no subtask touches seed or migration files — "
+                "database initialization may be incomplete")
+
+        # Heuristic 2: env-contract provider without env docs
+        env_provider_sids = [
+            sid for sid, tag in all_provides
+            if any(kw in tag.lower() for kw in _ENV_TAG_KEYWORDS)]
+        touches_env_template = any(
+            ".env.example" in f or ".env.local.example" in f
+            or ".env.template" in f for f in all_files)
+        if env_provider_sids and not touches_env_template:
+            log(f"⚠  LAYER_GAP: subtasks {env_provider_sids} provide "
+                "env/bootstrap/secret capabilities but no subtask updates "
+                f"{_repo_path_label(repo, '.env.example')} or env "
+                "documentation")
 
 
 def _resolves_under(path_str: str, root: Path) -> bool:
@@ -39453,7 +39477,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
         log(f"  classifier: {w}")
     if result is None:
         die("classifier crashed and produced no result")
-    _die_on_off_repo("classifier", result, st)
+    _die_on_off_repo_result("classifier", result, st)
     cats = [c for c in result.get("categories", []) if c in CATEGORIES]
     if not cats:
         die("classifier returned no recognized categories")
@@ -40696,7 +40720,7 @@ def _select_best_planner_sample(
 
     # A sample with a path outside its repository cannot be scheduled
     # (`_die_on_off_repo`), so any sample without one outranks it.
-    roots = roots or {_repo_alias(): repo_root}
+    roots = roots or _workspace_roots(repo_root)
     on_repo = [s for s in ranked if not _off_repo_issues(
         s.get("subtasks") or [], roots, inspect_dirs)]
     ranked = on_repo or ranked
@@ -40822,7 +40846,7 @@ async def phase_artifact_registry(
         log("  artifact-registry: worker crashed every round; degrading "
             "(planners run without the shared vocabulary) — non-fatal")
         return []
-    _die_on_off_repo("artifact_registry", result, st)
+    _die_on_off_repo_result("artifact_registry", result, st)
     artifacts = [
         a for a in (result.get("artifacts") or [])
         if isinstance(a, dict) and a.get("tag") and a.get("path")
@@ -40961,7 +40985,7 @@ async def phase_defect_scope_audit(
             return {"applicable": False}
 
     def _valid_sites(r: dict) -> list[dict]:
-        _die_on_off_repo("defect_scope_auditor", r, st)
+        _die_on_off_repo_result("defect_scope_auditor", r, st)
         return [s for s in (r.get("sites") or [])
                 if isinstance(s, dict) and s.get("file") and s.get("symbol")]
 
@@ -41635,7 +41659,8 @@ async def phase_plan(task: str, st: State, caps: dict,
 
             def _check_planner(r: dict) -> list[str]:
                 issues = check_planner_output(
-                    r, repo_root, category, _repo_roots(st, repo_root),
+                    r, _plan_check_base(st), category,
+                    _repo_roots(st, repo_root),
                     st.data.get("inspect_dirs") or [])
                 # Site claims are the bug-fixing planner's to settle: the
                 # audit belongs to that domain (DESIGN §5 *Every `fix` site
@@ -41701,7 +41726,7 @@ async def phase_plan(task: str, st: State, caps: dict,
                 die(f"all {n_samples} planner samples for {c} crashed "
                     "— no plan produced")
             best = _select_best_planner_sample(
-                samples, repo_root, c, _repo_roots(st, repo_root),
+                samples, _plan_check_base(st), c, _repo_roots(st, repo_root),
                 st.data.get("inspect_dirs") or [])
             plans.append(best)
 
@@ -41763,8 +41788,8 @@ async def phase_plan(task: str, st: State, caps: dict,
         async def expand_one(subtask: dict) -> None:
             async with sem:
                 expanded = await _recursive_decompose(
-                    subtask, 0, st, caps, models, efforts, repo_root,
-                    repo_map=repo_map)
+                    subtask, 0, st, caps, models, efforts,
+                    _plan_check_base(st), repo_map=repo_map)
             pid = subtask.get("id")
             leaf_ids = [c.get("id") for c in expanded if c.get("id")]
             if pid and pid not in leaf_ids:
@@ -43501,12 +43526,12 @@ def _shared_files_in_scc(
     consumes."""
     if len(scc) < 2:
         return []
-    file_owners: dict[str, list[str]] = {}
+    file_owners: dict[tuple[str, str], list[str]] = {}
     for sid in scc:
-        s = subtasks.get(sid) or {}
-        for f in (s.get("files_likely_touched") or []):
-            file_owners.setdefault(f, []).append(sid)
-    return sorted(f for f, owners in file_owners.items() if len(owners) >= 2)
+        for key in _subtask_path_keys(subtasks.get(sid) or {}):
+            file_owners.setdefault(key, []).append(sid)
+    return sorted(_repo_path_label(*key)
+                  for key, owners in file_owners.items() if len(owners) >= 2)
 
 
 def _original_tag_for_rename_edge(edge: dict, output: dict) -> str:
@@ -46846,7 +46871,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         "collisions exist, return {\"collisions\": []}."
     )
 
-    repo_root = None if _multi_repo() else Path(st.repo_root)
+    check_base = _plan_check_base(st)
     oj_up_parts: list[str] = [user_prompt]
 
     async def _invoke_oj() -> dict:
@@ -46874,8 +46899,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         invoke=_invoke_oj,
         check=lambda r: (
             _planning_path_issues("plan_overlap_judge", r, st)
-            or check_overlap_judge_output(r, plans, repo_root,
-                                          _repo_roots(st))),
+            or check_overlap_judge_output(r, plans, check_base)),
         name="plan_overlap_judge",
         max_rounds=caps["judgment_check_rounds"],
         make_feedback_prompt=_on_oj_fb,
@@ -46886,7 +46910,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         log(f"  overlap-judge: {w}")
     if output is None:
         die("plan overlap judge crashed and produced no result")
-    _die_on_off_repo("plan_overlap_judge", output, st)
+    _die_on_off_repo_result("plan_overlap_judge", output, st)
 
     # Persist the raw judge output for audit, even before applying —
     # if a later die() fires (unresolvable, or _validate_overlap_judge_output),
@@ -47933,10 +47957,8 @@ def _serialize_planned_overlap(
     if cap <= 0:
         return [list(w) for w in waves], []
 
-    def _files(sid: str) -> set[str]:
-        return {str(f).strip().removeprefix("./")
-                for f in subtasks.get(sid, {}).get("files_likely_touched")
-                or [] if str(f).strip()}
+    def _files(sid: str) -> set[tuple[str, str]]:
+        return _subtask_path_keys(subtasks.get(sid, {}))
 
     cand: list[tuple[int, int, str, str]] = []
     for wi, wave in enumerate(waves):
@@ -91613,7 +91635,7 @@ async def _integration_judge_verdict(
     prior findings shown). `(gating, advisories)`, or None when the judge
     crashed every round."""
     repo = _sid_repo(st, sid)
-    repo_root = Path(_repo_roots(st).get(repo) or st.repo_root)
+    repo_root = Path(_recorded_repo_roots(st).get(repo) or st.repo_root)
     sys_prompt_judge = _load_prompt("integration_judge")
     merge_diff = (await _run_proc(["git", *_tree_git_args(staging), "show", "--format=%B", rev],
                                  cwd=str(staging))).stdout

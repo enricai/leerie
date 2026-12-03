@@ -1504,7 +1504,9 @@ This is enforced mechanically at two levels:
   `provides` tags contain env/bootstrap/secret/credential keywords but
   no subtask touches `.env.example` or env documentation (env-contract
   gap). These are advisory `log()` warnings following the same pattern
-  as `_warn_cross_planner_file_overlap()`.
+  as `_warn_cross_planner_file_overlap()`. Both are judged per
+  repository: a file or template in one repository of a workspace covers
+  nothing in another (§6 *The workspace*).
 
 ### Provider-subset subtasks (advisory)
 
