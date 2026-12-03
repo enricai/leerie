@@ -75834,8 +75834,19 @@ def _redrive_probe_sets(notes: Iterable[dict]) -> list[dict]:
     return [out[i] for i in sorted(out)]
 
 
-# The most conflicting test cases a contested probe's record and words name.
+# The most pinned cases a re-drive group's break is judged on: a bound on the
+# contradiction judge's calls, never a verdict.
 _REDRIVE_CONTEST_TESTS_MAX = 10
+
+
+def _redrive_break_judged(pinned: list[dict]) -> bool:
+    """Whether a group's broken pinned cases are few enough for the
+    contradiction judge to read (`_REDRIVE_CONTEST_TESTS_MAX`, base and
+    run-written together). Only such a break can contest a probe: one past
+    the bound is not adjudicated, so it is no evidence that the test and the
+    item conflict — it is the commit's regression, and the item is driven
+    again (DESIGN §8 *A break too wide to judge contests nothing*)."""
+    return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
 
 
 def _falsifier_probe_set(item_index: int, dir_: str, rel: str, *,
@@ -76399,14 +76410,15 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     (`_redrive_keep_both_schedule`) needs a verdict on every broken case, and
     stopping at the first would leave a second case unjudged and the swing
     unreachable (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*). More cases than `_REDRIVE_CONTEST_TESTS_MAX`, base and
-    run-written together, are not judged. A case of a test the run wrote
+    contested*). Cases `_redrive_break_judged` refuses (more than
+    `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written together) are not
+    judged. A case of a test the run wrote
     (`form: run`) is judged against `run_probes` when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
     none ends the route like a case no item settles."""
     base = _diff_base(st) or ""
-    if not pinned or not (probes or run_probes) or not base or len(
-            pinned) > _REDRIVE_CONTEST_TESTS_MAX:
+    if (not pinned or not (probes or run_probes) or not base
+            or not _redrive_break_judged(pinned)):
         return {}
     out: dict[str, dict] = {}
     settled_all = True
@@ -84433,7 +84445,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             void = True
                     if v["worse"] or void:
                         contested: list[dict] = []
-                        if pinned:
+                        if pinned and not _redrive_break_judged(pinned):
+                            # A break too wide for the judge to read is no
+                            # evidence of a conflict: the commit's regression,
+                            # rolled back with its new failures handed on, and
+                            # the items driven again (DESIGN §8 *A break too
+                            # wide to judge contests nothing*).
+                            ge["pinned_unjudged"] = {"items": list(probe_fixed),
+                                                     "cases": len(pinned)}
+                            log(f"  delivery re-drive r{rnd} g{gi}: probe(s) of "
+                                f"item(s) {probe_fixed} made to pass, but the "
+                                f"change broke {len(pinned)} pinned case(s), "
+                                "more than the contradiction judge reads — a "
+                                "regression of this change, not a conflict: "
+                                "rolled back, driven again")
+                        elif pinned:
                             # A probe whose made-to-pass form broke only pinned
                             # cases a judge found reconcilable (`both_can_hold`)
                             # gets one escalated keep-both swing before it is
@@ -84458,15 +84484,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             contest = [i for i in probe_fixed if i not in kb_sched]
                             if contest:
                                 ge["probe_conflict"] = {
-                                    "items": contest,
-                                    "tests": pinned[:_REDRIVE_CONTEST_TESTS_MAX]}
+                                    "items": contest, "tests": pinned}
                                 by_item = {p_["item_index"]: p_
                                            for p_ in probe_sets}
                                 contested = [{
                                     "item_index": i,
                                     "probe_test_file":
                                         by_item[i]["defect_files"][0],
-                                    "tests": pinned[:_REDRIVE_CONTEST_TESTS_MAX],
+                                    "tests": pinned,
                                     "round": rnd, "group": gi} for i in contest]
                         for c_ in contested:
                             rec["contested_probes"].append(c_)

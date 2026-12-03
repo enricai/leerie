@@ -16998,8 +16998,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    failure in a test file the run itself added or changed before the
    group started (a *run-written* case, *A test the run wrote is judged
    too*, below). When the probe now
-   passes and any such case fails, satisfying the probe is measured to
-   break what an existing test pins: the group is rolled back, and the
+   passes and any such case fails (no more of them than the judge reads:
+   *A break too wide to judge contests nothing*, below), satisfying the
+   probe is measured to break what an existing test pins: the group is
+   rolled back, and the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
    `{item_index, probe_test_file, tests[], round, group}`). The probe is
    never handed to a later group, so no round is spent against it again;
@@ -17009,6 +17011,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the existing tests named, for a person to decide. A probe that still
    fails is no conflict, whatever else broke: that commit is rolled back
    as worse, or as zero progress (below), and the probe stays shown.
+
+   *A break too wide to judge contests nothing.* The contest rests on the
+   adjudication below: a contradiction judge is asked, per broken pinned
+   case, whether the case and the probe can both hold, and a reconcilable
+   break first earns a keep-both swing. The judge reads at most
+   `_REDRIVE_CONTEST_TESTS_MAX` cases per group, a bound on its cost and
+   nothing more. A commit that breaks more pinned cases than that is not
+   adjudicated, and an unadjudicated break is no evidence that the test
+   and the item conflict: it is evidence against that implementation. So
+   such a group contests no probe and schedules no swing; it is rolled
+   back like any group whose new failures make it worse, its new failures
+   are handed to the next group as regressions to keep passing, the
+   rolled-back commit is handed on with why it was undone (rule 8), and
+   the probe stays shown, the item driven again within its rounds
+   (`delivery_redrive.rounds[].groups[].pinned_unjudged`, `{items,
+   cases}`, records it). A later group whose commit breaks no more than
+   the bound is judged as usual and can still contest. Measured (#602,
+   two runs of a TypeScript repository on 0.113.39/40): one round broke
+   13 pinned cases, another 21; each probe was contested with no judge
+   and no swing, "not driven again" — and a later session met the same
+   items without touching those test files, its CI green. Reading the
+   bound as a verdict sent exactly the rounds most likely to be bad
+   implementations to a person.
 
    Nothing else contests a probe. A fixer may still say why it thinks a
    probe is itself wrong — an input the product never gives the entry
@@ -17196,7 +17221,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    task-required on the tree that ships (`_redrive_task_required_cases`
    reads base-form verdicts only). The judge-call cap is the same
    `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
-   together. In a keep-both swing (whose notes are `keep_both_case`, not
+   together, and a break over it contests nothing (*A break too wide to
+   judge contests nothing*, above). In a keep-both swing (whose notes
+   are `keep_both_case`, not
    `unmet_item`), a run-written case is judged against the swing's probes
    too; a base case is judged against `unmet_item` probes only, as before.
 
