@@ -20,8 +20,10 @@ _REPO_OBJECTS = (
     ("reconciler", ("added_subtasks",)),
     ("splitter", ("children",)),
     ("integrator", ()),
+    ("integrator", ("superseded",)),
     ("conformer", ("solution_defects",)),
     ("conformer", ("file_updates",)),
+    ("conformer", ("rules_files_read",)),
 )
 
 
