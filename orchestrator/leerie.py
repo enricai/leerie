@@ -7857,8 +7857,9 @@ async def _rmtree_fallback_and_prune(worktree: Path, leerie_dir: Path) -> None:
 def _drop_view(leerie_dir: Path, tree: Path) -> None:
     """Remove the committed view of the worker tree `tree` and its own
     stores (DESIGN §8 *A view lives no longer than its tree*): the view at
-    `<run-dir>/worktrees/<prefix>-view-<tree name>` — a checkout of the run
-    repository — and `<run-dir>/worktrees/.stores/tree-stores/<view name>`, with every record
+    `<run-dir>/worktrees.<alias>/<prefix>-view-<tree name>`, the tree's own
+    alias (`_tree_alias`) — a checkout of that run repository — and
+    `<run-dir>/worktrees.<alias>/.stores/tree-stores/<view name>`, with every record
     this process keeps of it. Derived from the tree's name alone, so a view
     a process before a resume made goes too. Absent ones are the idempotent
     case."""
