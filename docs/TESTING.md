@@ -7335,7 +7335,7 @@ sample's probe never counts for the next.
   real scripts and helpers.
 - `tests/test_work_read_only.py` (17 tests, DESIGN §6 *The explicit
   channel: the user's checkout is mounted read-only*): the launcher mounts
-  `$USER_REPO:/work:ro` and keeps the state root out of it; a worker-style
+  each repository read-only at `/work/<alias>` and keeps the state root out of it; a worker-style
   write to a read-only bind mount fails while the run's reads work (skipped
   where unprivileged user namespaces are refused) and, with
   `LEERIE_TEST_CONTAINER_IMAGE` set, the same through the real
@@ -8174,7 +8174,7 @@ sample's probe never counts for the next.
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
-- `tests/test_workspace_resolution.py` (12 functions, 13 cases; DESIGN §6
+- `tests/test_workspace_resolution.py` (DESIGN §6
   *The workspace*, *Workspace manifest is operator authority*), the real
   launcher over a stub container runtime (`tests/launcher_stub_run.py`): a
   single git repository is mounted read-only at `/work/<alias>` (alias its
@@ -8182,8 +8182,11 @@ sample's probe never counts for the next.
   `~/.leerie/<basename>`; a non-git directory dies
   naming `--repo`; `--repo` names the repository from any directory, with an
   explicit alias or a derived one; a malformed alias and a path that is not
-  a git work tree stop before any container; more than one repository stops
-  as stage 2; no workspace at all dies naming both ways and the repositories
+  a git work tree stop before any container; several repositories are each mounted at
+  `/work/<alias>`, never pushed (a `resume --push` included), with a
+  manifest's PR bases passed unless the operator named one; `chain`,
+  `re-seed` and the Fly and EC2 runtimes die before any container; each
+  repository's configuration is checked; no workspace at all dies naming both ways and the repositories
   seen; a `leerie-workspace.toml` is used only once trusted and only as
   trusted (its alias is the mount's, its `name` the state root's, and an edit
   after trust is refused); a manifest inside a work tree is

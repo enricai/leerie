@@ -370,3 +370,87 @@ def test_workspace_init_writes_and_trusts_a_manifest(tmp_path: Path):
     assert "manifest trusted" in out
     rc, out = run_to_end(w, ["workspace", "init", "repo"], cwd=w["world"])
     assert rc == 1 and "already exists" in out, out
+
+
+# --- the run over several repositories (DESIGN §6 *N>1 before stages 3–5*)
+
+_TWO = ["--repo", "repo", "--repo", "api"]
+
+
+def _env_values(argv: list[str]) -> list[str]:
+    return [argv[i + 1] for i, t in enumerate(argv) if t == "-e"]
+
+
+@pytest.mark.parametrize("tail", [["a task"], ["resume", "--push"]])
+def test_several_repositories_are_mounted_and_never_pushed(tmp_path: Path,
+                                                           tail):
+    """Each repository read-only at `/work/<alias>`, the container in /work,
+    the aliases named, no one repository named, and the run non-pushing
+    whatever the command line says."""
+    w = make_world(tmp_path)
+    repo, api = _two_repos(w)
+    args = [*tail, *_TWO] if tail[0] == "resume" else [*_TWO, *tail]
+    rc, out = run_to_end(w, args, cwd=w["world"])
+    assert rc == 0, out
+    argv = run_argv(w)
+    assert [t for t in argv if ":/work/" in t] == [
+        f"{api}:/work/api:ro", f"{repo}:/work/repo:ro"]
+    assert argv[argv.index("-w") + 1] == "/work"
+    env = _env_values(argv)
+    assert "LEERIE_REPO_ALIASES=api,repo" in env
+    assert "USER_REPO=api+repo" in env
+    assert not [e for e in env if e.startswith(
+        ("LEERIE_REPO_ALIAS=", "LEERIE_REPO_DIR="))]
+    assert "--no-push" in argv
+    assert "delivery of a run over more than one repository" in out
+
+
+@pytest.mark.parametrize("flag, crosses", [
+    ([], True), (["--pr-base-branch", "x"], False)])
+def test_manifest_pr_bases_cross_unless_the_operator_names_one(
+        tmp_path: Path, flag, crosses):
+    w = make_world(tmp_path)
+    _two_repos(w)
+    _manifest(w, '[repos.web]\npath = "repo"\npr_base = "develop"\n'
+                 '[repos.api]\npath = "api"\n')
+    rc, out = run_to_end(w, ["workspace", "trust"], cwd=w["world"])
+    assert rc == 0, out
+    rc, out = run_to_end(w, [*flag, "a task"], cwd=w["world"])
+    assert rc == 0, out
+    assert ("LEERIE_REPO_PR_BASES=web=develop" in run_argv(w)) is crosses
+
+
+@pytest.mark.parametrize("args, env, says", [
+    (["--runtime", "fly", "a task"], {}, "the fly runtime"),
+    (["--runtime=ec2", "a task"], {}, "the ec2 runtime"),
+    (["a task"], {"LEERIE_RUNTIME": "fly"}, "the fly runtime"),
+    (["chain", "a task"], {}, "leerie chain"),
+    (["re-seed", "r1"], {}, "leerie re-seed"),
+])
+def test_what_stage_5_delivers_dies_before_any_container(
+        tmp_path: Path, args, env, says):
+    w = make_world(tmp_path)
+    _two_repos(w)
+    rc, out = run_to_end(w, [*_TWO, *args], cwd=w["world"], env_extra=env)
+    assert rc == 1, out
+    assert says in out and "stage 5" in out
+    assert not (w["world"] / "nerdctl.calls").exists()
+
+
+@pytest.mark.parametrize("bad, says", [
+    ("link", "is a symbolic link"),
+    ("key", "leerie.toml sets runtime"),
+])
+def test_each_repositorys_config_is_checked(tmp_path: Path, bad, says):
+    w = make_world(tmp_path)
+    repo, _ = _two_repos(w)
+    # `repo` sorts after `api`: not only the first repository is checked.
+    if bad == "link":
+        (repo / "leerie.toml").symlink_to(repo / "README.md")
+    else:
+        (repo / "leerie.toml").write_text('runtime = "fly"\n')
+    rc, out = run_to_end(w, [*_TWO, "a task"], cwd=w["world"])
+    assert rc == 1, out
+    assert says in out and str(repo) in out
+    assert run_argv(w) == []
+
