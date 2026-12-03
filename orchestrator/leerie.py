@@ -6168,11 +6168,16 @@ async def _resend_repo_mismatches(
 
 def _carry_defects(earlier: dict, latest: dict) -> dict:
     """`latest`, plus each defect of `earlier` it does not restate at the
-    same `where` / `location`."""
+    same `where` / `location`. Where `latest` names a location fewer times
+    than `earlier` did, which one it restated is unknown, so every earlier
+    defect there that it does not repeat verbatim is carried."""
     out = latest
     for field, at in (("solution_defects", "where"), ("defects", "location")):
-        seen = {d.get(at) for d in latest.get(field) or []}
-        lost = [d for d in earlier.get(field) or [] if d.get(at) not in seen]
+        now = latest.get(field) or []
+        seen = Counter(d.get(at) for d in now)
+        had = Counter(d.get(at) for d in earlier.get(field) or [])
+        lost = [d for d in earlier.get(field) or []
+                if seen[d.get(at)] < had[d.get(at)] and d not in now]
         if lost:
             out = {**out, field: [*(out.get(field) or []), *lost]}
     return out

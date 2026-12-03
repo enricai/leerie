@@ -200,3 +200,14 @@ def test_deferred_schema_is_not_spawned(leerie, two_repos):
             "u", "s", schema_key="provision", cwd=".", allowed_tools="",
             max_turns=1, autonomous=False, caps={}, st=None, model="m",
             effort=None, sid="provision"))
+
+
+def test_resend_keeps_a_second_defect_at_a_restated_location():
+    import leerie
+    first = {"where": "a.py:1", "concrete_case": "empty input"}
+    second = {"where": "a.py:1", "concrete_case": "missing guard"}
+    restated = {"where": "a.py:1", "concrete_case": "empty list input"}
+    out = leerie._carry_defects(
+        {"solution_defects": [first, second]},
+        {"solution_defects": [restated]})
+    assert out["solution_defects"] == [restated, first, second]
