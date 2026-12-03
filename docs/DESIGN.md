@@ -9451,8 +9451,7 @@ creates no ref, so the launcher runs it during host preflight and warns
 (never refuses — a hook can legitimately fail on a tree the run is about to
 fix, and preflight must never become a new way to decline to start). A
 chain probes once per *wave* (its jobs share one checkout, so N probes would
-compute one answer N times concurrently); a group probes per member, since
-its members are separate repositories. Same "fail fast at the cheapest
+compute one answer N times concurrently). Same "fail fast at the cheapest
 moment" reasoning as §13's budget feasibility.
 
 **A fresh run refuses a stale base.** The complementary t=0 hazard is the
@@ -25241,7 +25240,7 @@ first place the repo's build/lint/test suite ran at all, so a red base tree
 container/provisioning unable to run the suite — a missing dep, an OOM kill)
 was indistinguishable from a genuine regression: the conformer labels
 pre-existing failures "technical debt" and ships a PR on a baseline nobody
-established was green. In chain/group flows this compounds, since the base
+established was green. In chain flows this compounds, since the base
 is often a prior run's branch.
 
 The fix is a **base-health checkpoint**, code-computed and advisory (never a
