@@ -658,6 +658,10 @@ STATE_FIELDS = (
     "repos",
     "task", "started_at", "finished_at",
     "waves", "completed_waves", "subtask_status",
+    # repo_merge_order: the aliases in the order their PRs should merge,
+    # provider first, resolved from the merged plan's cross-repo edges
+    # (`_resolve_repo_merge_order`).
+    "repo_merge_order",
     # Written by the LAUNCHER's `accept-blocked` mutator, not by this
     # module -- declared here because it is a state.json field and
     # STATE_FIELDS is the file's inventory.
@@ -5963,7 +5967,8 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
 def _workspace_schema(schema_key: str, aliases: Sequence[str]) -> dict:
     """The schema a worker is sent and held to: `SCHEMAS[schema_key]` itself
     for one repository; for several, a copy with every `REPO_SCOPED_FIELDS`
-    location rewritten, `repo` an enum of the run's aliases."""
+    location rewritten, `repo` an enum of the run's aliases. The planner's
+    copy also requires `repo_merge_order`, a list of that enum."""
     if len(aliases) == 1:
         return SCHEMAS[schema_key]
     schema = copy.deepcopy(SCHEMAS[schema_key])
@@ -5975,6 +5980,13 @@ def _workspace_schema(schema_key: str, aliases: Sequence[str]) -> dict:
             raise ValueError(f"unknown repo rewrite {rewrite!r}")
         node["properties"]["repo"] = {"type": "string", "enum": list(aliases)}
         node["required"] = [*node["required"], "repo"]
+    if schema_key == "planner":
+        schema["properties"]["repo_merge_order"] = {
+            "type": "array",
+            "items": {"type": "string", "enum": list(aliases)},
+            "minItems": len(aliases), "maxItems": len(aliases),
+        }
+        schema["required"] = [*schema["required"], "repo_merge_order"]
     return schema
 
 
@@ -18171,6 +18183,8 @@ def check_planner_output(
 
     issues.extend(_check_migration_surface(subtasks, repo_root))
     issues.extend(_check_migration_targets_declared(subtasks))
+    if _multi_repo():
+        issues.extend(_check_merge_order(result, subtasks, _repo_aliases()))
 
     # `decomposition_quality` and `task_understanding` are retained in the
     # planner schema as advisory self-reports, but neither is a gating axis
@@ -47488,6 +47502,111 @@ def _settle_blocked_domains(st: State, plans: list[dict]) -> list[dict]:
     return rows
 
 
+def _repo_dependency_graph(
+    subtasks: dict[str, dict], preds: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    """{repo: repos it depends on}: every edge of the predecessor graph whose
+    two subtasks differ in repository (DESIGN §6 *The workspace*)."""
+    graph: dict[str, set[str]] = {
+        _subtask_repo(s): set() for s in subtasks.values()}
+    for sid, deps in preds.items():
+        consumer = _subtask_repo(subtasks[sid])
+        graph[consumer].update(
+            {_subtask_repo(subtasks[d]) for d in deps} - {consumer})
+    return graph
+
+
+def _merge_order_violations(
+    order: Sequence[str], graph: dict[str, set[str]],
+) -> list[tuple[str, str]]:
+    """The `(consumer, provider)` edges of `graph` that `order` inverts."""
+    pos = {a: i for i, a in enumerate(order)}
+    return [(c, p) for c in sorted(graph) for p in sorted(graph[c])
+            if c in pos and p in pos and pos[c] < pos[p]]
+
+
+def _check_merge_order(result: dict, subtasks: list[dict],
+                       aliases: Sequence[str]) -> list[str]:
+    """MERGE_ORDER_INVALID findings on one planner's `repo_merge_order`:
+    it must list every repository once, provider before consumer for the
+    dependencies within this plan. Dependencies on another planner's
+    subtasks are `_resolve_repo_merge_order`'s, on the merged schedule."""
+    order = result.get("repo_merge_order") or []
+    issues: list[str] = []
+    if sorted(order) != sorted(aliases):
+        issues.append(
+            f"MERGE_ORDER_INVALID: repo_merge_order {order} must list each "
+            f"of {', '.join(aliases)} exactly once")
+    by_id = {s["id"]: s for s in subtasks}
+    preds, _, _ = _build_predecessor_graph(by_id, quiet=True)
+    for consumer, provider in _merge_order_violations(
+            order, _repo_dependency_graph(by_id, preds)):
+        issues.append(
+            f"MERGE_ORDER_INVALID: repo_merge_order places {consumer!r} "
+            f"before {provider!r}, which its subtasks depend on — the "
+            "provider merges first")
+    return issues
+
+
+def _resolve_repo_merge_order(
+    plans: list[dict], subtasks: dict[str, dict],
+    preds: dict[str, set[str]], aliases: Sequence[str],
+) -> list[str]:
+    """The order the repositories' PRs should merge in: a topological order
+    of the cross-repo dependency graph, covering every alias. The planners'
+    declared lists only break ties among repositories ready at once. A cycle
+    between repositories `die()`s, since one PR per repository cannot
+    express it, even when the subtask graph is acyclic."""
+    if len(aliases) == 1:
+        return list(aliases)
+    graph = _repo_dependency_graph(subtasks, preds)
+    declared = [p["repo_merge_order"] for p in plans
+                if p.get("subtasks") and p.get("repo_merge_order")]
+
+    def rank(alias: str) -> tuple[int, str]:
+        # An alias a list omits (a MERGE_ORDER_INVALID left standing when the
+        # planner's rounds ran out) ranks after every listed one.
+        return (sum(o.index(alias) if alias in o else len(aliases)
+                    for o in declared), alias)
+
+    order: list[str] = []
+    remaining = set(aliases)
+    while remaining:
+        ready = [a for a in remaining if not graph.get(a, set()) & remaining]
+        if not ready:
+            # Trim the repositories that only consume the cycle.
+            cycle = set(remaining)
+            while True:
+                provided = {p for c in cycle for p in graph[c]}
+                if cycle <= provided:
+                    break
+                cycle &= provided
+            edges = sorted(
+                f"{d} ({_subtask_repo(subtasks[d])}) -> "
+                f"{sid} ({_subtask_repo(subtasks[sid])})"
+                for sid, deps in preds.items() for d in deps
+                if _subtask_repo(subtasks[sid]) in cycle
+                and _subtask_repo(subtasks[d]) in cycle
+                and _subtask_repo(subtasks[d]) != _subtask_repo(subtasks[sid]))
+            die(
+                "dependency cycle between repositories "
+                f"{', '.join(sorted(cycle))}: each repository gets one PR, so "
+                "no merge order exists. Edges (provider -> consumer):\n" +
+                "\n".join(f"  • {e}" for e in edges) +
+                "\nSplit the work expand/contract: provider additions and "
+                "consumer changes in this run, removals in a follow-up run.")
+        chosen = min(ready, key=rank)
+        order.append(chosen)
+        remaining.remove(chosen)
+
+    for listed in declared:
+        for consumer, provider in _merge_order_violations(listed, graph):
+            log(f"  merge order: a planner listed {consumer} before "
+                f"{provider}, which it depends on — the dependency wins")
+    log(f"  repository merge order: {', '.join(order)}")
+    return order
+
+
 def _schedule(plans: list[dict], overlap_extra_waves: int = 0
               ) -> tuple[dict, list[list[str]]]:
     """Phase 3 (pure Python): merge plans, resolve intra- and cross-domain
@@ -47966,7 +48085,8 @@ def _write_plan(leerie_dir: Path, task: str, st: State,
     preconditions = st.data.get("external_preconditions", []) or []
     (leerie_dir / "plan.json").write_text(json.dumps(
         {"task": task, "waves": waves, "subtasks": subtasks,
-         "preconditions": preconditions}, indent=2))
+         "preconditions": preconditions,
+         "repo_merge_order": st.data.get("repo_merge_order")}, indent=2))
     # N6: the full task text is persisted once, and `_task_ref` points every
     # subtask spec at it instead of inlining a copy (measured 90.8-97.8% of
     # brief bytes on large task docs, causing CLI spill-to-Read-cap
@@ -95024,6 +95144,13 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         _stop_for_intent_questions(st)
         _apply_plan_intent_rulings(st, subtasks)
         _validate_plan(subtasks)
+        # After every mutation of the plan's edges, on a fresh schedule, a
+        # repaired one and a snapshot resume alike (DESIGN §6 *The
+        # workspace*). `_write_plan` persists it.
+        st.data["repo_merge_order"] = _resolve_repo_merge_order(
+            plans, subtasks,
+            _build_predecessor_graph(subtasks, quiet=True)[0],
+            _repo_aliases())
         _write_plan(leerie_dir, task, st, subtasks, waves)
 
     if await phase_execute(leerie_dir, st, caps, models, efforts):
