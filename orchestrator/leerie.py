@@ -6853,15 +6853,15 @@ def _subtask_worktree_path(leerie_dir: Path, sid: str) -> Path:
 def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     """Clean up after an abnormal exit (signal, exception, WorkerError).
 
-    Always: remove every git worktree under `_run_worktrees(st.run_dir)`,
-    then `_prune_leerie_worktrees` (scoped) to clear stale metadata.
-    Per-worktree
+    Always: remove every git worktree under each repository's
+    `_run_worktrees(st.run_dir, alias)`, then `_prune_leerie_worktrees`
+    (scoped) to clear stale metadata. Per-worktree
     failures are caught — one bad worktree shouldn't block the others.
 
     If `full_purge` is True (the user's explicit Ctrl-C gesture):
-    additionally remove `st.run_dir` recursively, the run's own repository
-    (`<run-dir>/repo`) with it — the run and subtask branches live there,
-    never in the user's repository (DESIGN §6 *The run's own repository*).
+    additionally remove `st.run_dir` recursively, the run's own repositories
+    (`<run-dir>/repo.<alias>`) with it — the run and subtask branches live
+    there, never in the user's repository (DESIGN §6 *The run's own repository*).
     The run is gone; `resume` can't recover it.
 
     If `full_purge` is False (SIGTERM/SIGHUP/exception): state.json and
@@ -6870,8 +6870,10 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     process killed me, user probably wants to recover.\""""
     if st is None or st.run_id is None:
         return
-    worktrees_dir = _run_worktrees(st.run_dir)
-    has_worktrees = worktrees_dir.is_dir() and any(worktrees_dir.iterdir())
+    aliases = _run_dir_aliases(st.run_dir)
+    has_worktrees = any(
+        w.is_dir() and any(w.iterdir())
+        for w in (_run_worktrees(st.run_dir, a) for a in aliases))
     # full_purge requires a log line (it's removing the whole run dir);
     # worktrees-only with nothing to do is silent (e.g., preflight died
     # before setup-run.sh — no worktrees ever existed).
@@ -6898,79 +6900,90 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     worktree_remove_timeout = 240
     cleanup_deadline = time.monotonic() + worktree_remove_timeout
     failed_removals = 0
-    worktrees_dir_resolved = worktrees_dir.resolve() if worktrees_dir.is_dir() else None
-    # The registry the worktrees are in: the run's own repository. Without
-    # one (a run made before per-run repositories) the directories are
-    # removed and the registrations, in the user's repository, are left to
-    # the host's `leerie prune`: the container never writes the user's
-    # checkout (DESIGN §6 *The explicit channel*).
-    try:
-        own_repo = _run_repo_of(st.run_dir)
-    except (OSError, subprocess.TimeoutExpired):
-        own_repo = None
-    if worktrees_dir.is_dir():
-        for entry in worktrees_dir.iterdir():
-            if not entry.is_dir():
-                continue
-            # A committing tree of its own repository: its branch taken,
-            # then the tree and its repository removed; kept when the take
-            # fails (DESIGN §6 *A repository per committing tree (I6)*).
-            if (_run_tree_repos(st.run_dir) / entry.name / "HEAD").is_file():
-                if _drop_tree_repo(st.run_dir, entry.name, take=True):
-                    _rmtree_owned(entry)
+    unfinished: list[str] = []
+    for alias in aliases:
+        worktrees_dir = _run_worktrees(st.run_dir, alias)
+        failed_before = failed_removals
+        worktrees_dir_resolved = worktrees_dir.resolve() if worktrees_dir.is_dir() else None
+        # The registry the worktrees are in: the run's own repository. Without
+        # one (a run made before per-run repositories) the directories are
+        # removed and the registrations, in the user's repository, are left to
+        # the host's `leerie prune`: the container never writes the user's
+        # checkout (DESIGN §6 *The explicit channel*).
+        try:
+            own_repo = _run_repo_of(st.run_dir, alias)
+        except (OSError, subprocess.TimeoutExpired):
+            own_repo = None
+        if worktrees_dir.is_dir():
+            for entry in worktrees_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                # A committing tree of its own repository: its branch taken,
+                # then the tree and its repository removed; kept when the take
+                # fails (DESIGN §6 *A repository per committing tree (I6)*).
+                if (_run_tree_repos(st.run_dir, alias)
+                        / entry.name / "HEAD").is_file():
+                    if _drop_tree_repo(st.run_dir, entry.name, take=True,
+                                       alias=alias):
+                        _rmtree_owned(entry)
+                    if entry.exists():
+                        failed_removals += 1
+                        log(f"  cleanup: worktree {entry} survived removal")
+                    continue
+                remaining = cleanup_deadline - time.monotonic()
+                if own_repo is not None and remaining > 0:
+                    try:
+                        subprocess.run(
+                            ["git", "--git-dir", str(own_repo), "worktree",
+                             "remove", "--force", str(entry)],
+                            capture_output=True, check=False,
+                            timeout=remaining,
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as e:
+                        log(f"  cleanup: git worktree remove failed for {entry}: {e}")
+                elif own_repo is not None:
+                    log(f"  cleanup: worktree-removal budget ({worktree_remove_timeout}s) "
+                        f"exhausted; skipping git worktree remove for {entry}, "
+                        "falling back to rm -rf")
+                # Fall back to direct removal if the directory still exists.
+                # Two real cases this catches:
+                #   1) `git worktree remove` succeeded administratively
+                #      (deregistered from git) but timed out mid-rmtree —
+                #      directory survives with partial contents.
+                #   2) git no longer tracks the worktree (already pruned)
+                #      so `git worktree remove` returns nonzero without
+                #      raising — directory survives untouched.
+                # The user hit case 2 after an overnight run that crashed
+                # while the old 30s timeout was still in place: cleanup
+                # logged "failed", git later pruned the entry on its own
+                # bookkeeping pass, and the surviving directory blocked
+                # `resume`'s new-worktree.sh from re-creating the
+                # worktree at the same path. Safe to rm because the path
+                # is sandboxed under
+                # <state-root>/runs/<run-id>/worktrees/<run-id[:12]>-<sid>;
+                # we re-check via .resolve() to make sure a symlink or
+                # refactor hasn't escaped the sandbox.
+                if entry.exists():
+                    try:
+                        resolved = entry.resolve()
+                        if (worktrees_dir_resolved is not None
+                                and resolved.parent == worktrees_dir_resolved):
+                            _rmtree_owned(entry)
+                    except OSError as e:
+                        log(f"  cleanup: fallback rm failed for {entry}: {e}")
                 if entry.exists():
                     failed_removals += 1
                     log(f"  cleanup: worktree {entry} survived removal")
-                continue
-            remaining = cleanup_deadline - time.monotonic()
-            if own_repo is not None and remaining > 0:
-                try:
-                    subprocess.run(
-                        ["git", "--git-dir", str(own_repo), "worktree",
-                         "remove", "--force", str(entry)],
-                        capture_output=True, check=False,
-                        timeout=remaining,
-                    )
-                except (OSError, subprocess.TimeoutExpired) as e:
-                    log(f"  cleanup: git worktree remove failed for {entry}: {e}")
-            elif own_repo is not None:
-                log(f"  cleanup: worktree-removal budget ({worktree_remove_timeout}s) "
-                    f"exhausted; skipping git worktree remove for {entry}, "
-                    "falling back to rm -rf")
-            # Fall back to direct removal if the directory still exists.
-            # Two real cases this catches:
-            #   1) `git worktree remove` succeeded administratively
-            #      (deregistered from git) but timed out mid-rmtree —
-            #      directory survives with partial contents.
-            #   2) git no longer tracks the worktree (already pruned)
-            #      so `git worktree remove` returns nonzero without
-            #      raising — directory survives untouched.
-            # The user hit case 2 after an overnight run that crashed
-            # while the old 30s timeout was still in place: cleanup
-            # logged "failed", git later pruned the entry on its own
-            # bookkeeping pass, and the surviving directory blocked
-            # `resume`'s new-worktree.sh from re-creating the
-            # worktree at the same path. Safe to rm because the path
-            # is sandboxed under
-            # <state-root>/runs/<run-id>/worktrees/<run-id[:12]>-<sid>;
-            # we re-check via .resolve() to make sure a symlink or
-            # refactor hasn't escaped the sandbox.
-            if entry.exists():
-                try:
-                    resolved = entry.resolve()
-                    if (worktrees_dir_resolved is not None
-                            and resolved.parent == worktrees_dir_resolved):
-                        _rmtree_owned(entry)
-                except OSError as e:
-                    log(f"  cleanup: fallback rm failed for {entry}: {e}")
-            if entry.exists():
-                failed_removals += 1
-                log(f"  cleanup: worktree {entry} survived removal")
+        if failed_removals > failed_before:
+            unfinished.append(alias)
     if failed_removals:
+        listed = (f"{REPO_ALIASES_ENV}={os.environ.get(REPO_ALIASES_ENV)} "
+                  if _multi_repo() else "")
+        commands = " and ".join(
+            f"`{listed}LEERIE_REPO_ALIAS={a} scripts/cleanup.sh "
+            f"--run-id {st.run_id}`" for a in unfinished)
         log(f"  cleanup: {failed_removals} worktree(s) not removed within "
-            f"{worktree_remove_timeout}s — run "
-            f"`LEERIE_REPO_ALIAS={_repo_alias()} scripts/cleanup.sh "
-            f"--run-id {st.run_id}` to finish manually")
+            f"{worktree_remove_timeout}s — run {commands} to finish manually")
     # Scoped: a bare prune here is repository-global against the shared,
     # bind-mounted `.git` and drops the host's own registrations (F19).
     # Scoped to THIS run's directory, not the whole state root — every
@@ -7653,8 +7666,9 @@ def _prune_leerie_worktrees(leerie_root: Path | str) -> None:
     accident this exists to prevent. Best-effort throughout: pruning is
     housekeeping, and a failure here must never take down the caller.
 
-    The registry pruned is the run directory's own repository
-    (`<run-dir>/repo`, DESIGN §6 *The run's own repository*). Without one —
+    The registries pruned are the run directory's own repositories
+    (`<run-dir>/repo.<alias>`, DESIGN §6 *The run's own repository*).
+    Without one —
     a run made before per-run repositories, or one that died before making
     it — nothing is pruned: the fallback was the process cwd's registry,
     the user's `.git`, which the container never writes (DESIGN §6 *The
@@ -7662,8 +7676,14 @@ def _prune_leerie_worktrees(leerie_root: Path | str) -> None:
     pre-change run's registrations are the host `leerie prune`'s. The
     attribution stays: in the run's repository it is merely conservative."""
     root = str(Path(leerie_root).resolve())
+    for alias in _run_dir_aliases(leerie_root):
+        _prune_run_repo_worktrees(Path(leerie_root), alias, root)
+
+
+def _prune_run_repo_worktrees(run_dir: Path, alias: str, root: str) -> None:
+    """`_prune_leerie_worktrees` of the one run repository of `alias`."""
     try:
-        own = _run_repo_of(Path(leerie_root))
+        own = _run_repo_of(run_dir, alias)
     except (OSError, subprocess.TimeoutExpired):
         return
     if own is None:
@@ -13690,6 +13710,58 @@ def _recorded_repo_field(data: Mapping, key: str) -> str | None:
     return _repo_field(data, key, alias) if alias else None
 
 
+def _repo_record(data: dict, alias: str | None = None) -> dict:
+    """Where `st.data` holds what describes one repository's run repository
+    and checkout (`run_repo`, `repo_state_before_planning`,
+    `repo_change_warned`, `unsettled`): `data` itself in a run of one repository,
+    `data["repos"][alias]` in a run of several (DESIGN §6 *The workspace*,
+    *Per-repo state*)."""
+    if not _multi_repo():
+        return data
+    return data.setdefault("repos", {}).setdefault(alias or _repo_alias(), {})
+
+
+def _user_checkouts(st: "State") -> list[str]:
+    """Every repository of the user's in this run (DESIGN §6 I4): what no
+    worker may write and no judgment worker may run in. A replay's state has
+    no workspace (`config_root`), only the directory it stands in for one."""
+    config_root = getattr(st, "config_root", None)
+    if not _multi_repo() or config_root is None:
+        return [str(st.repo_root)]
+    return list(_workspace_roots(config_root).values())
+
+
+def _run_dir_aliases(run_dir: str | Path) -> list[str]:
+    """The aliases whose per-repo siblings `run_dir` holds, read from their
+    names. What releases, reaps or cleans a run reads these, not the
+    launch's aliases: a reaped run may be another workspace's."""
+    try:
+        names = os.listdir(run_dir)
+    except OSError:
+        return []
+    found = {_alias_suffix(n, base) for n in names
+             for base in (RUN_REPO_NAME, TREES_DIRNAME, TREE_REPOS_NAME,
+                          CLONE_GITS_NAME)}
+    return sorted(a for a in found if a and _REPO_ALIAS_RE.fullmatch(a))
+
+
+def _run_repo_settings(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/repo-settings`, or `repo-settings.<alias>` in a run of several
+    repositories: leerie's copy of one run repository's settings. The shell
+    half is `leerie_run_settings`."""
+    name = RUN_REPO_SETTINGS_NAME
+    if _multi_repo():
+        name = f"{name}.{alias or _repo_alias()}"
+    return Path(run_dir) / name
+
+
+def _settings_dir_of(repo: str | Path) -> Path:
+    """`_run_repo_settings` of the run repository at `repo`."""
+    repo = Path(repo)
+    return _run_repo_settings(repo.parent,
+                              _alias_suffix(repo.name, RUN_REPO_NAME))
+
+
 def _run_repo_path(run_dir: str | Path, alias: str | None = None) -> Path:
     """`<run>/repo.<alias>`: the run's own repository."""
     return Path(run_dir) / f"{RUN_REPO_NAME}.{alias or _repo_alias()}"
@@ -13887,12 +13959,12 @@ def _tree_git_args(tree: str | Path) -> list[str]:
             *_GIT_VIEW_PINS]
 
 
-def _run_repo_of(run_dir: Path) -> Path | None:
-    """`<run_dir>/repo` when it is a repository, else None (a run made
+def _run_repo_of(run_dir: Path, alias: str | None = None) -> Path | None:
+    """`<run_dir>/repo.<alias>` when it is a repository, else None (a run made
     before per-run repositories, or one not yet started). Read by naming
     the repository explicitly, never through a setting a worker can change
     (`core.bare`, review round 17 H1)."""
-    repo = _run_repo_path(Path(run_dir))
+    repo = _run_repo_path(Path(run_dir), alias)
     if not (repo / "HEAD").is_file():
         return None
     r = _git_sync(["--git-dir", str(repo), "rev-parse", "--git-dir"],
@@ -13943,7 +14015,7 @@ def _tree_repo_of(tree: str | Path) -> Path | None:
     common = _common_dir_of(tree)
     if common is None or not _is_tree_repos_dir(common.parent):
         return None
-    if _run_repo_of(common.parent.parent) is None:
+    if _run_repo_of(common.parent.parent, _tree_alias(common)) is None:
         return None
     return common
 
@@ -13956,9 +14028,10 @@ def _run_repo_for_tree(tree: str | Path) -> Path | None:
     if common is None:
         return None
     if _is_tree_repos_dir(common.parent):
-        return _run_repo_of(common.parent.parent)
+        return _run_repo_of(common.parent.parent, _tree_alias(common))
     if _is_run_repo_dir(common):
-        return _run_repo_of(common.parent)
+        return _run_repo_of(common.parent,
+                            _alias_suffix(common.name, RUN_REPO_NAME))
     return None
 
 
@@ -14025,13 +14098,14 @@ async def _branch_commit_for_tree_async(tree: str | Path, name: str) -> str:
     return await asyncio.to_thread(_branch_commit_for_tree, tree, name)
 
 
-def _drop_tree_repo(run_dir: Path, name: str, *, take: bool) -> bool:
+def _drop_tree_repo(run_dir: Path, name: str, *, take: bool,
+                    alias: str | None = None) -> bool:
     """Remove the tree repository of the tree `<run_dir>/worktrees/<name>`
     (its tree is removed by the caller), after taking its branch when
     `take` — a subtask tree pruned after integration keeps its work; one
     reset for a retry does not (its branch is deleted). False, with
     everything kept, when the take fails."""
-    tr = _run_tree_repos(Path(run_dir)) / name
+    tr = _run_tree_repos(Path(run_dir), alias) / name
     if not (tr / "HEAD").is_file():
         return True
     if take:
@@ -14154,7 +14228,7 @@ def _carry_repo_config(user: Path, repo: Path) -> None:
                       hooks.stdout.strip()])
 
 
-# `<run-dir>/repo-settings/`: leerie's copy of the settings git reads to
+# `<run-dir>/repo-settings/` (`_run_repo_settings`): leerie's copy of the settings git reads to
 # report a tree of the run (DESIGN §8 *The settings are leerie's*). `config`
 # and `info/` are the run repository's own, copied once when it is made and
 # compared on every read; `host.*` are the settings outside it, copied once
@@ -14173,7 +14247,7 @@ def _take_run_settings(repo: Path) -> None:
     """Copy the run repository's `config` and `info/` to its settings
     directory, once: a copy that exists is never retaken (a resume must
     not adopt a worker's change as leerie's)."""
-    s = Path(repo).parent / RUN_REPO_SETTINGS_NAME
+    s = _settings_dir_of(repo)
     if (s / "config").is_file():
         return
     s.mkdir(parents=True, exist_ok=True)
@@ -14192,7 +14266,7 @@ def _take_host_settings(repo: Path) -> None:
     system and global attributes files concatenated into `host.attributes`
     (system first, as git reads them), and the global ignore file into
     `host.exclude`. Mechanical: config keys and file paths only."""
-    s = Path(repo).parent / RUN_REPO_SETTINGS_NAME
+    s = _settings_dir_of(repo)
     if str(s) in _HOST_SETTINGS_TAKEN:
         return
     s.mkdir(parents=True, exist_ok=True)
@@ -14269,7 +14343,7 @@ def _take_settings(repo: Path, *, fresh: bool) -> None:
     copy a crash left is dropped first. Otherwise (a recorded or adopted
     repository) the copy is taken only when missing — a run made before
     leerie kept one, or a crash between the rename and the copy."""
-    s = Path(repo).parent / RUN_REPO_SETTINGS_NAME
+    s = _settings_dir_of(repo)
     if fresh:
         _rmtree_owned(s)
         _HOST_SETTINGS_TAKEN.discard(str(s))
@@ -14291,13 +14365,15 @@ def _run_settings_of(tree: str | Path) -> tuple[Path, Path] | None:
         # committing tree (I6)*): its `config` and `info/` were copied from
         # the run's settings, and are read and restored against them.
         run_dir = common.parent.parent
+        alias = _tree_alias(common)
     elif _is_run_repo_dir(common):
         run_dir = common.parent
+        alias = _alias_suffix(common.name, RUN_REPO_NAME)
     else:
         return None
-    if _run_repo_of(run_dir) is None:
+    if _run_repo_of(run_dir, alias) is None:
         return None
-    return common, run_dir / RUN_REPO_SETTINGS_NAME
+    return common, _run_repo_settings(run_dir, alias)
 
 
 def _git_view(tree: str | Path) -> tuple[list[str], dict[str, str] | None]:
@@ -14497,7 +14573,8 @@ def _ensure_run_repo(st: "State") -> Path:
     a crash left behind are removed (creation holds the run's flock, so
     none is live; round 17 L2). Raises RunRepoError; the callers die()."""
     repo = _run_repo_path(Path(st.run_dir))
-    if st.data.get("run_repo"):
+    record = _repo_record(st.data)
+    if record.get("run_repo"):
         why = _run_repo_unusable(st, repo)
         if why:
             raise RunRepoError(
@@ -14517,7 +14594,7 @@ def _ensure_run_repo(st: "State") -> Path:
                 f"recorded repository ({why}); leerie will not delete it — "
                 "move it aside to start the run's repository afresh")
         _take_settings(repo, fresh=False)
-        st.data["run_repo"] = repo.name
+        record["run_repo"] = repo.name
         st.save()
         return repo
     user = str(Path(st.repo_root).resolve())
@@ -14542,7 +14619,7 @@ def _ensure_run_repo(st: "State") -> Path:
     except BaseException:
         _rmtree_owned(tmp)
         raise
-    st.data["run_repo"] = repo.name
+    record["run_repo"] = repo.name
     st.save()
     return repo
 
@@ -15144,7 +15221,23 @@ def _execute_check_porcelain_only(st: "State") -> bool:
 
 async def _assert_repo_unchanged(st: "State", phase: str, *,
                                  porcelain_only: bool = False) -> None:
-    """The §12 guarantee: verify no worker has touched the user's checkout.
+    """The §12 guarantee, for every repository of the user's: each one's
+    checkout is compared with its own baseline
+    (`_assert_checkout_unchanged`), bound in turn in a run of several."""
+    if not _multi_repo():
+        await _assert_checkout_unchanged(st, phase,
+                                         porcelain_only=porcelain_only)
+        return
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _assert_checkout_unchanged(
+                st, f"{phase} in repository {alias}",
+                porcelain_only=porcelain_only)
+
+
+async def _assert_checkout_unchanged(st: "State", phase: str, *,
+                                     porcelain_only: bool = False) -> None:
+    """Verify no worker has touched the bound repository's checkout.
 
     Judgment workers no longer carry `--dangerously-skip-permissions`, which
     restores the CLI's working-directory boundary — but that boundary is
@@ -15176,7 +15269,8 @@ async def _assert_repo_unchanged(st: "State", phase: str, *,
     lists `node_modules/`, so the in-checkout dependency installs observed in
     the run corpus stay invisible here. That is an accepted residual, recorded
     rather than assumed away."""
-    before = st.data.get("repo_state_before_planning")
+    record = _repo_record(st.data)
+    before = record.get("repo_state_before_planning")
     if not before:
         return
     if not before.get("ok", True):
@@ -15194,14 +15288,14 @@ async def _assert_repo_unchanged(st: "State", phase: str, *,
     if not deltas:
         return
     if not st.data.get("stop_on_repo_change"):
-        warned = st.data.setdefault("repo_change_warned", {})
+        warned = record.setdefault("repo_change_warned", {})
         root = Path(st.repo_root)
         fps = {d: await asyncio.to_thread(_delta_fingerprint, root, d)
                for d in deltas}
         if isinstance(warned, list):
             # Written by an earlier build that kept only the delta strings;
             # those were warned already, so adopt their current prints.
-            warned = st.data["repo_change_warned"] = {
+            warned = record["repo_change_warned"] = {
                 d: fps.get(d, "") for d in warned}
         new: list[str] = []
         prints: dict[str, str] = {}
@@ -15450,7 +15544,7 @@ def _remove_worker_dirs(run_dir: Path) -> bool:
 _OWNED_RUN_DIRS: dict[str, tuple[Callable[[], object] | None, int]] = {}
 
 
-def _run_scratch_names() -> tuple[str, ...]:
+def _run_scratch_names(run_dir: str | Path) -> tuple[str, ...]:
     # The ref-less clones' git directories (`_run_clone_gits`) too: each
     # belongs to a checkout a later process makes again (the falsifier's
     # are kept, but only within one process: `_KEPT_TREES`).
@@ -15458,9 +15552,12 @@ def _run_scratch_names() -> tuple[str, ...]:
     # than every finished run keeping a store until it is pruned (DESIGN §6
     # *The stores a view installs from are leerie's*).
     # A self-check's copies too: one outlives only a killed call.
-    wt = _run_worktrees("").name
-    return (MEASURE_DIRNAME, f"{wt}/{STORES_HOME_NAME}",
-            f"{wt}/{SELFCHECK_COPIES_NAME}", _run_clone_gits("").name)
+    names = [MEASURE_DIRNAME]
+    for alias in _run_dir_aliases(run_dir):
+        wt = _run_worktrees("", alias).name
+        names += [f"{wt}/{STORES_HOME_NAME}", f"{wt}/{SELFCHECK_COPIES_NAME}",
+                  _run_clone_gits("", alias).name]
+    return tuple(names)
 
 
 def _release_run_dir(run_dir: Path) -> bool:
@@ -15472,7 +15569,7 @@ def _release_run_dir(run_dir: Path) -> bool:
     # measurement directories (DESIGN §6 *A confined command's scratch is
     # short and private*), whose sidecars name them.
     _remove_trees_private_tmps(Path(run_dir) / MEASURE_DIRNAME)
-    for name in _run_scratch_names():
+    for name in _run_scratch_names(run_dir):
         path = Path(run_dir) / name
         if not _rmtree_owned(path):
             gone = False
@@ -15736,7 +15833,8 @@ def _run_last_activity(run_dir: Path) -> float:
         with contextlib.suppress(OSError):
             ts.append((run_dir / f).stat().st_mtime)
     for p in (run_dir / "logs", _transcripts_dir(run_dir / "logs"),
-              _run_worktrees(run_dir)):
+              *(_run_worktrees(run_dir, a)
+                for a in _run_dir_aliases(run_dir))):
         with contextlib.suppress(OSError):
             ts.append(p.stat().st_mtime)
             with os.scandir(p) as it:
@@ -15768,7 +15866,7 @@ def _tree_bytes(root: Path) -> int:
 def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                          idle_days: float = WORKTREE_REAP_IDLE_DAYS,
                          now: float | None = None) -> dict:
-    """Delete `<run>/worktrees/` of every run that is neither this one, nor
+    """Delete every `<run>/worktrees.<alias>/` of every run that is neither this one, nor
     live, nor touched within `idle_days`, and its workers' directories and
     configuration template (copies of the credentials: DESIGN §6 *No copy
     of the credentials outlives its run's process*). State, logs and
@@ -15799,19 +15897,19 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                     report["bytes"] += _tree_bytes(trash)
                     if not _rmtree_owned(trash):
                         report["errors"] += 1
-            wt = _run_worktrees(d)
-            has_wt = (wt.is_dir() and not wt.is_symlink()
-                      and any(wt.iterdir()))
+            aliases = _run_dir_aliases(d)
+            wts = [w for w in (_run_worktrees(d, a) for a in aliases)
+                   if w.is_dir() and not w.is_symlink() and any(w.iterdir())]
             has_creds = any(os.path.lexists(d / n) for n in
                             (WORKERS_DIR, CLAUDE_CONFIG_TEMPLATE))
-            if not has_wt and not has_creds:
+            if not wts and not has_creds:
                 continue
             if _run_last_activity(d) >= cutoff:
                 report["skipped_recent"].append(d.name)
                 continue
             fd = os.open(str(d), os.O_RDONLY)
             trs: list[Path] = []
-            trash = None
+            trashes: list[Path] = []
             try:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -15822,7 +15920,8 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                 # repository first (DESIGN §6 *A repository per committing
                 # tree (I6)*): a run that died mid-worker may hold work only
                 # there. One that cannot be taken keeps the run as it is.
-                trs = sorted(p for p in (_run_tree_repos(d)).glob("*")
+                trs = sorted(p for a in aliases
+                             for p in _run_tree_repos(d, a).glob("*")
                              if (p / "HEAD").is_file())
                 try:
                     for tr in trs:
@@ -15830,14 +15929,17 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                 except (RunRepoError, subprocess.TimeoutExpired):
                     report["errors"] += 1
                     continue
-                if has_wt:
-                    trash = d / f"{_REAP_TRASH_PREFIX}{os.getpid()}"
+                for wt in wts:
+                    suffix = (f"-{_alias_suffix(wt.name, TREES_DIRNAME)}"
+                              if len(wts) > 1 else "")
+                    trash = d / f"{_REAP_TRASH_PREFIX}{os.getpid()}{suffix}"
                     os.rename(wt, trash)
+                    trashes.append(trash)
                 if not _remove_worker_dirs(d):
                     report["errors"] += 1
             finally:
                 os.close(fd)
-            for gone in ([trash] if trash is not None else []) + trs:
+            for gone in trashes + trs:
                 report["bytes"] += _tree_bytes(gone)
                 if not _rmtree_owned(gone):
                     report["errors"] += 1
@@ -28936,11 +29038,12 @@ _PRIVATE_TMPS: dict[str, int] = {}
 # granting such a tree would grant them.
 def _measure_private() -> tuple[str, ...]:
     rd = Path("")
-    return ("state.json", "acceptance", "logs", WORKERS_DIR,
-            f"{_run_worktrees(rd).name}/{STORES_HOME_NAME}", "tmp",
-            RUN_REPO_SETTINGS_NAME, _run_tree_repos(rd).name,
-            _run_repo_path(rd).name, MEASURE_DIRNAME, RUN_LAYER_NAME,
-            RUN_LAYER_NEW_NAME)
+    per_repo = [name for a in _repo_aliases() for name in (
+        f"{_run_worktrees(rd, a).name}/{STORES_HOME_NAME}",
+        _run_repo_settings(rd, a).name, _run_tree_repos(rd, a).name,
+        _run_repo_path(rd, a).name)]
+    return ("state.json", "acceptance", "logs", WORKERS_DIR, "tmp",
+            *per_repo, MEASURE_DIRNAME, RUN_LAYER_NAME, RUN_LAYER_NEW_NAME)
 
 
 def _use_run_tmp(st: "State") -> Path:
@@ -35064,8 +35167,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # which legitimately runs in a SUBTASK worktree — passes unchanged.
     if schema_key in PLANNING_WORKER_TYPES:
         try:
-            _same = (os.path.realpath(cwd)
-                     == os.path.realpath(str(st.repo_root)))
+            _same = os.path.realpath(cwd) in {
+                os.path.realpath(root) for root in _user_checkouts(st)}
         except Exception:
             _same = False
         if _same:
@@ -35187,7 +35290,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                 schema=schema, allowed_tools=allowed_tools,
                 max_turns=max_turns, model=model,
                 deny_extra=",".join(d for d in (
-                    _repo_write_denials(st.repo_root, st.run_dir),
+                    *(_repo_write_denials(root, st.run_dir)
+                      for root in _user_checkouts(st)),
                     guard["deny"]) if d),
                 settings=(_host_cli_settings(hook_settings) if grants is None
                           else _confined_cli_settings(
@@ -63653,7 +63757,7 @@ def _acceptance_report_base(st: "State") -> str | None:
     `_prior_delivery_residual` (mechanical string equality). Informational
     only since sets are validated at the own start (`report_reproduced`,
     DESIGN §8 *The validity tree is the run's own start*)."""
-    own = (st.data.get("repo_state_before_planning") or {}).get("head")
+    own = (_repo_record(st.data).get("repo_state_before_planning") or {}).get("head")
     task = (st.data.get("task") or "").strip()
     best: tuple[str, str] | None = None
     try:
@@ -66312,7 +66416,7 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
 def _acceptance_own_start(st: "State") -> str | None:
     """The validity tree (DESIGN §8 *The validity tree is the run's own
     start*): the HEAD this run started from."""
-    return (st.data.get("repo_state_before_planning") or {}).get("head")
+    return (_repo_record(st.data).get("repo_state_before_planning") or {}).get("head")
 
 
 async def _record_report_reproduced(st: "State", caps: dict,
@@ -68615,7 +68719,7 @@ def _record_settled_change(st: "State", leerie_root: Path,
     its run branch (the gate's final tree when it has no branch)."""
     acc = st.data.get("acceptance") or {}
     own = (acc.get("validity_base")
-           or (st.data.get("repo_state_before_planning") or {}).get("head"))
+           or (_repo_record(st.data).get("repo_state_before_planning") or {}).get("head"))
     repo = _run_repo(st)
     got = _git_bytes(repo, "rev-parse", "-q", "--verify",
                      f"refs/heads/{_compute_run_branch(st.run_id)}")
@@ -70260,7 +70364,8 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
 
 # --- What the bring-back may publish (DESIGN §6 *Only a settled tip is
 # brought back*) ---------------------------------------------------------
-# `st.data["unsettled"]`: key -> the commit a pending step may still take the
+# `st.data["unsettled"]` (`repos[alias]["unsettled"]` in a run of several
+# repositories, `_repo_record`): key -> the commit a pending step may still take the
 # run branch back to. The host publishes the merge base of the tip and every
 # value (`_host_settled_tip`), so an entry must reach disk before the step can
 # move the branch: these helpers change `st.data` only, and the caller's own
@@ -70274,37 +70379,57 @@ def _unsettle(st: "State", key: str, sha: str | None, *,
     data = getattr(st, "data", None)
     if not isinstance(data, dict):
         return
-    reg = data.get("unsettled")
+    record = _repo_record(data)
+    reg = record.get("unsettled")
     if not isinstance(reg, dict):
-        reg = data["unsettled"] = {}
+        reg = record["unsettled"] = {}
     if keep and key in reg:
         return
     reg[key] = str(sha or "")
 
 
+def _settle_records(st: "State") -> list[dict]:
+    """The records a settle drops entries from (`_repo_record`): in a run of
+    several repositories the bound one's, else every repository's."""
+    data = getattr(st, "data", None)
+    if not isinstance(data, dict):
+        return []
+    if not _multi_repo():
+        return [data]
+    bound = _BOUND_REPO.get()
+    return [_repo_record(data, a)
+            for a in ([bound] if bound else _repo_aliases())]
+
+
 def _settle_prefixed(st: "State", *prefixes: str) -> None:
     """Drop every entry whose key starts with one of `prefixes` (a key given
     whole drops that key alone, as long as no other key extends it)."""
-    data = getattr(st, "data", None)
-    reg = data.get("unsettled") if isinstance(data, dict) else None
-    if not isinstance(reg, dict):
-        return
-    for k in [k for k in reg if k.startswith(prefixes)]:
-        reg.pop(k, None)
-    if not reg:
-        data.pop("unsettled", None)
+    for record in _settle_records(st):
+        reg = record.get("unsettled")
+        if not isinstance(reg, dict):
+            continue
+        for k in [k for k in reg if k.startswith(prefixes)]:
+            reg.pop(k, None)
+        if not reg:
+            record.pop("unsettled", None)
 
 
 def _settle(st: "State", key: str) -> None:
     """Drop `key`: the step it named has its outcome (kept, rolled back, or a
     rollback that did not land, whose commits ship)."""
-    data = getattr(st, "data", None)
-    reg = data.get("unsettled") if isinstance(data, dict) else None
-    if not isinstance(reg, dict):
-        return
-    reg.pop(key, None)
-    if not reg:
-        data.pop("unsettled", None)
+    for record in _settle_records(st):
+        reg = record.get("unsettled")
+        if not isinstance(reg, dict):
+            continue
+        reg.pop(key, None)
+        if not reg:
+            record.pop("unsettled", None)
+
+
+def _settle_all(st: "State") -> None:
+    """Every entry is settled: the registry goes (`_settle_records`)."""
+    for record in _settle_records(st):
+        record.pop("unsettled", None)
 
 
 def _settle_wave_entries(st: "State") -> None:
@@ -70693,14 +70818,18 @@ def _symptom_absent_fix_ids(st: "State") -> tuple[set[str], set[str]]:
 
 
 async def _cleanup_run_worktrees(st: "State") -> None:
-    """`cleanup.sh --run-id`: the run's worktrees, no branch (DESIGN §6
-    *Branch cleanup at finalize*) — what a run that executed waves and ends
-    with nothing to push owes before `_finish_no_work_run`. Best-effort: a
-    hung cleanup must not keep the terminal state from being recorded."""
-    try:
-        await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
-    except subprocess.TimeoutExpired as _cleanup_exc:
-        log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); continuing")
+    """`cleanup.sh --run-id`, once per repository: the run's worktrees, no
+    branch (DESIGN §6 *Branch cleanup at finalize*) — what a run that
+    executed waves and ends with nothing to push owes before
+    `_finish_no_work_run`. Best-effort: a hung cleanup must not keep the
+    terminal state from being recorded."""
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
+            except subprocess.TimeoutExpired as _cleanup_exc:
+                log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
+                    "continuing")
 
 
 async def _finish_if_every_fix_absent_on_base(
@@ -91974,27 +92103,31 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     log("phase 4: creating run-branch worktree")
     st.data["current_phase"] = "phase 4-5: implementing"
     st.save()
-    await _ensure_run_repo_or_die(st)
-    await _refresh_run_repo_base_or_die(st, "phase 4")
-    proc = await _run_script("setup-run.sh", st.run_id,
-                             *_working_branch_arg(st), st=st)
-    if proc.returncode != 0:
-        die(f"run setup failed: {proc.stderr.strip()}")
-    _log_working_branch_fallback(proc, "phase 4")
-    # The commit the run branch was cut from (DESIGN §6 *The run's own
-    # repository*): leerie's own comparisons against the base read this,
-    # never a branch name a worker can move. Recorded once, at the cut —
-    # nothing is integrated before this save.
-    if not st.repo_get("base_sha"):
-        cut = await _run_proc(["git", "--git-dir", str(_run_repo(st)),
-                              "rev-parse", "--verify", "-q",
-                              f"refs/heads/{_compute_run_branch(st.run_id)}"
-                              "^{commit}"])
-        if cut.returncode != 0 or not cut.stdout.strip():
-            die("phase 4: the run branch is missing from the run's "
-                f"repository after setup-run.sh: {cut.stderr.strip()}")
-        st.repo_set("base_sha", cut.stdout.strip())
-        st.save()
+    # Every repository gets its own run repository, run branch (one name
+    # in all) and staging, whether or not a subtask is planned in it.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _ensure_run_repo_or_die(st)
+            await _refresh_run_repo_base_or_die(st, "phase 4")
+            proc = await _run_script("setup-run.sh", st.run_id,
+                                     *_working_branch_arg(st), st=st)
+            if proc.returncode != 0:
+                die(f"run setup failed: {proc.stderr.strip()}")
+            _log_working_branch_fallback(proc, "phase 4")
+            # The commit the run branch was cut from (DESIGN §6 *The run's own
+            # repository*): leerie's own comparisons against the base read this,
+            # never a branch name a worker can move. Recorded once, at the cut —
+            # nothing is integrated before this save.
+            if not st.repo_get("base_sha"):
+                cut = await _run_proc(["git", "--git-dir", str(_run_repo(st)),
+                                      "rev-parse", "--verify", "-q",
+                                      f"refs/heads/{_compute_run_branch(st.run_id)}"
+                                      "^{commit}"])
+                if cut.returncode != 0 or not cut.stdout.strip():
+                    die("phase 4: the run branch is missing from the run's "
+                        f"repository after setup-run.sh: {cut.stderr.strip()}")
+                st.repo_set("base_sha", cut.stdout.strip())
+                st.save()
 
     # On Fly, machine stop SIGKILLs the orchestrator (PID 1 is sleep
     # infinity; SIGTERM reaps it, kernel SIGKILLs children) — the
@@ -93372,11 +93505,13 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
             # *The run's own repository*). Best-effort: a hung cleanup.sh
             # must not block the no-work terminal state from being recorded
             # (same swallow-and-continue pattern as `_record_run_health`).
-            try:
-                await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
-            except subprocess.TimeoutExpired as _cleanup_exc:
-                log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
-                    "continuing")
+            for alias in _repo_aliases():
+                with _bound_repo(alias):
+                    try:
+                        await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
+                    except subprocess.TimeoutExpired as _cleanup_exc:
+                        log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
+                            "continuing")
             _finish_no_work_run(
                 st,
                 {"<finalize>": (
@@ -93412,10 +93547,13 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # Worktrees only: cleanup deletes no branch — the subtask branches stay
     # in the run's own repository and go with it (DESIGN §6 *The run's own
     # repository*), so nothing here can take the run branch with it.
-    try:
-        await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
-    except subprocess.TimeoutExpired as _cleanup_exc:
-        log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); continuing")
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
+            except subprocess.TimeoutExpired as _cleanup_exc:
+                log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
+                    "continuing")
 
     wc = st.data.get("worker_count", 0)
     nsub = len(st.data.get("subtask_status", {}))
@@ -94050,8 +94188,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # whatever a prior invocation already completed and checkpointed.
     # The run's own repository (DESIGN §6 *The run's own repository*),
     # before any tree a worker gets: every one hangs off it. Idempotent, so
-    # a resume re-establishes it at whichever phase it re-enters.
-    await _ensure_run_repo_or_die(st)
+    # a resume re-establishes it at whichever phase it re-enters. One per
+    # repository of the run.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _ensure_run_repo_or_die(st)
     # The toolchains are the host's, not run state: every entry makes sure
     # they are installed (idempotent), outside the `waves` and recipe
     # guards, before any phase that measures.
@@ -94087,10 +94228,13 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # tree as it was before ANY judgment worker ran, or a modification
         # made by an earlier pass is laundered into the new baseline and
         # never reported.
-        if "repo_state_before_planning" not in st.data:
-            st.data["repo_state_before_planning"] = (
-                await _snapshot_repo_state(str(st.repo_root)))
-            st.save()
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                record = _repo_record(st.data)
+                if "repo_state_before_planning" not in record:
+                    record["repo_state_before_planning"] = (
+                        await _snapshot_repo_state(str(st.repo_root)))
+                    st.save()
         if "plans_after_classify" not in st.data:
             # Run-start backstop (DESIGN §6½): before phase_classify, scan
             # prior runs that produced logs but whose dep_capture.done
@@ -94882,7 +95026,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "— surfaced as advisory, finalize proceeds")
     # The stage is over and nothing after it moves the run branch: every
     # entry is settled, the stage's span and any a step that raised left.
-    st.data.pop("unsettled", None)
+    _settle_all(st)
     st.save()
     await phase_finalize(leerie_dir, st,
                         no_push=getattr(args, "no_push", False),

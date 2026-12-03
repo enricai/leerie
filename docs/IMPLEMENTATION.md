@@ -4925,8 +4925,10 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   `TREE_STORES_DIRNAME`/`<tree>` (`_tree_stores_dir`, `_tree_store_env`),
   `WORKER_CACHE_DIR` and `HELD_OUT_CACHE_DIR` (`_worker_cache_dir`,
   `_granted_cache_dir`, `_worker_cache_env`). `_MEASURE_PRIVATE` names
-  `worktrees.<alias>/.stores`, and `_run_scratch_names()` is `(MEASURE_DIRNAME,
-  "worktrees.<alias>/.stores", "worktrees.<alias>/.selfcheck", CLONE_GITS_NAME)`. The
+  `worktrees.<alias>/.stores`, and `_run_scratch_names(run_dir)` is
+  `MEASURE_DIRNAME` plus, for each alias `_run_dir_aliases(run_dir)` reads from
+  the run directory's names, `worktrees.<alias>/.stores`,
+  `worktrees.<alias>/.selfcheck` and `clone-gits.<alias>`. The
   re-drive's self-check makes its copies beneath it too:
   `_selfcheck_copies(run_dir, label) = <run-dir>/worktrees.<alias>/.selfcheck/<label>`
   (`SELFCHECK_COPIES_NAME = ".selfcheck"`), so a copy and the tree it
@@ -9471,7 +9473,11 @@ DESIGN §8 *The settings are leerie's* and *One ignore rule*.
 ### What the bring-back may publish — the `unsettled` registry
 
 DESIGN §6 *Only a settled tip is brought back*. `st.data["unsettled"]` maps
-a key to the commit a pending step may still take the run branch back to.
+a key to the commit a pending step may still take the run branch back to. In
+a run of several repositories each has its own, `repos[alias]["unsettled"]`
+(`_repo_record`): `_unsettle` writes the bound repository's, and `_settle`,
+`_settle_prefixed` and `_settle_all` (the end of the post-wave stage) drop
+from the bound one, or from every repository's when none is bound.
 The host's `_host_settled_tip` publishes the merge base of the tip and every
 value. Python only writes it.
 
@@ -14890,7 +14896,7 @@ repository receives only `leerie/runs/<id>`, by the host-side bring-back.
 - `_shipping_tree`, `_falsify_items`' `diff --stat`;
 - `_worktree_add_detached` (default `repo`; with no `repo` given and `_run_repo_of(st.run_dir)` None it `die()`s — the run's repository is missing only through a leerie bug, never degraded into a gate's "no evidence");
 - `_cleanup_on_abnormal_exit`'s removals;
-- `_prune_leerie_worktrees(root)` (the registry of `_run_repo_of(root)`, else the cwd's; the `git worktree prune` argv is unchanged, the repository passed as `GIT_DIR` in its environment).
+- `_prune_leerie_worktrees(root)` (the registry of `_run_repo_of(root, alias)` for each alias `_run_dir_aliases(root)` finds, none without one; the `git worktree prune` argv is unchanged, the repository passed as `GIT_DIR` in its environment).
 - reads of a commit's objects:
   - `_record_settled_head` and `_fork_point` (the implementer's base);
   - the acceptance audit's `_js_source_graph` / `_repo_test_harness`;
@@ -16334,7 +16340,7 @@ in a thread (DESIGN §6 *Idle runs' worktrees are reaped at preflight*).
 | `_run_last_activity(run_dir)` | Newest mtime of the run directory, `state.json`, `run.json`, `orchestrator.log`, `calls.ndjson`, `memory.ndjson`, `orchestrator.exit_code`, and `logs/` / `worktrees/` and their entries. |
 | `_tree_bytes(root)` | Bytes under `root`, each `(st_dev, st_ino)` once, symlinks not followed. |
 | `_reap_launcher_logs(state_root, idle_days=WORKTREE_REAP_IDLE_DAYS, now=None)` | Removes `<state_root>/logs/leerie-<digits>.log` and `<state_root>/.runlog-<digits>` regular files (`lstat`, never following a link) whose mtime is older than `idle_days` (DESIGN §6 *A launcher's logs go with the same retention*). Returns `{removed, bytes, errors}`; never raises. `preflight` step 0.4 calls it after `_reap_idle_worktrees` with `leerie_dir.parent.parent` and logs one line when it removed any. `leerie prune` does the same on the host for logs older than `--older-than` whose launcher PID `os.kill(pid, 0)` reports gone (`ProcessLookupError`; `PermissionError` reads as live), and prints `{verb} N launcher log(s)`. |
-| `_reap_idle_worktrees(runs_dir, self_id, idle_days, now=None)` | For every run directory other than `self_id`: deletes leftover `.worktrees.reap-*`; skips a run with no non-empty `worktrees.<alias>/`; skips (`skipped_recent`) one whose last activity is within `idle_days`; takes the run-directory `flock` non-blocking — held means live (`skipped_live`) — and while holding it renames `worktrees.<alias>/` to `.worktrees.reap-<pid>`, then releases, deletes it, and runs `_prune_leerie_worktrees(<run-dir>)`. Returns `{reaped[], skipped_live[], skipped_recent[], bytes, errors}`; never raises. |
+| `_reap_idle_worktrees(runs_dir, self_id, idle_days, now=None)` | For every run directory other than `self_id`: deletes leftover `.worktrees.reap-*`; skips a run with no non-empty `worktrees.<alias>/`; skips (`skipped_recent`) one whose last activity is within `idle_days`; takes the run-directory `flock` non-blocking — held means live (`skipped_live`) — and while holding it renames each non-empty `worktrees.<alias>/` to `.worktrees.reap-<pid>` (`.worktrees.reap-<pid>-<alias>` when there are several), then releases, deletes them, and runs `_prune_leerie_worktrees(<run-dir>)`. Returns `{reaped[], skipped_live[], skipped_recent[], bytes, errors}`; never raises. |
 
 `preflight` logs one line when anything was reaped or freed (`reaped the
 worktrees of N run(s) idle >= 7d, freed X MiB (skipped L live, R
