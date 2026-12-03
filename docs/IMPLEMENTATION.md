@@ -4935,8 +4935,12 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   copies are one mount (DESIGN §8 *The self-check's copy is a tree of its
   own*).
 - `_worker_grants(*, run_dir, state, schema_key, cwd, allowed_tools, env,
-  notes_id=None, selfcheck_dir=None) -> WorkerGrants` — the state root is
-  `run_dir.parent.parent`. Every worker: `rw` `_WORKER_DEVICES`,
+  notes_id=None, selfcheck_dir=None, state_root, extra_reads=()) ->
+  WorkerGrants` — `state_root` is required (*Explicit state root*);
+  `extra_reads` adds `_extra_view_reads(run_dir, extra_reads)` to `ro`: for
+  each planning tree or peer view of this run, the view and its alias's run
+  repository, any other path `die()`ing (*Stage 2: execution across
+  repositories*, **Grants**). Every worker: `rw` `_WORKER_DEVICES`,
   `_worker_own_dirs(env, run_dir)` (each `_WORKER_ENV_DIRS` variable —
   `TMPDIR`, `TMP`, `TEMP`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_CONFIG_DIR`, as
   every confined spawn sets from `_confined_cli_env` — whose realpath lies beneath
@@ -5225,7 +5229,8 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   are confined too*). `WorkerGrants(rw, ro, env=())`: `env` is the
   `(name, value)` pairs the grant names, laid over the command's
   environment last; a worker's grant leaves it empty.
-  `_measurement_grants(st, tree, kind=MEASURE_KIND) -> WorkerGrants`,
+  `_measurement_grants(st, tree, kind=MEASURE_KIND, extra_reads=()) ->
+  WorkerGrants` (`extra_reads` as `_worker_grants`', `ro` only),
   kinds `MEASURE_KIND = "measure"`, `SETUP_HOOK_KIND = "setup_hook"`,
   `TOOLCHAIN_KIND = "toolchain"`, `INSTALL_KIND = "install"` (every
   install leerie runs on a repository's code: `MEASURE_KIND`'s paths and
