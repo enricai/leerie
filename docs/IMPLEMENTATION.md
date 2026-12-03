@@ -130,7 +130,8 @@ log file and the host-side task-file check do this inline. `_from_checkout
 PATH` does it for `--inspect-dir`, `--brief` and the
 chain's job files. A path the container reads relative to `/work` is
 rewritten to be relative to the top level (`OPERATOR_SUBDIR`, the
-operator's directory below `USER_REPO`, prefixed): a relative task file
+operator's directory below `USER_REPO`, prefixed; with more than one
+repository, §0.5 *Stage 2: the launcher at N>1*): a relative task file
 (`LEERIE_TASK_ARG`, the same single-token `.txt`/`.md` rule as the
 host-side check) and a relative `--answers` value. Pinned by
 `tests/test_launcher_repo_top_level.py`. Local git calls
@@ -1052,7 +1053,7 @@ Maps to DESIGN §6 *The workspace* (*Resolution*, *Mounts*, *State root name*, *
 
 **Resolved set.** The launcher's workspace block keeps stage 1's precedence (`--repo` flags, else the trusted manifest, else the enclosing git repository, else `_workspace_none_die`) and accepts any number of repositories. The first source that applies supplies the whole set; sources are never merged. There is no auto-discovery: the child repositories `_workspace_none_die` lists are help text and never enter the set, and the current directory is in a `--repo` set only if named (`--repo .`). It sets three parallel bash arrays, ordered by alias in byte order (`LC_ALL=C`): `WORKSPACE_ALIASES`, `WORKSPACE_PATHS` (each repository's top level) and `WORKSPACE_PR_BASES` (a manifest's `pr_base`, else empty), plus `WORKSPACE_NAME`, `WORKSPACE_FROM` and `WORKSPACE_MANIFEST`. With one repository it also sets `USER_REPO`, `REPO_ALIAS` and `REPO_MOUNT` as in stage 1. With more than one, all three are empty: every launcher step that reads one of them either loops over the arrays or is in the die table below, and none picks an element on the workspace's behalf.
 
-**Alias uniqueness.** Two entries with one alias (written or derived) `die()` naming both paths and `--repo <alias>=<path>`. Two entries whose top levels have the same real path `die()` naming both. The pattern and derivation rules are stage 1's.
+**Alias uniqueness.** A `--repo` path ending in `.` or `..` derives its alias from the repository's top level. Two entries with one alias (written or derived) `die()` naming both paths and `--repo <alias>=<path>`. Two entries whose top levels have the same real path `die()` naming both. The pattern and derivation rules are stage 1's.
 
 **Every verb resolves the same set**, before verb dispatch:
 
@@ -2035,13 +2036,15 @@ Then, before the verb dispatch, the launcher runs
 `_validate_state_ownership` against the resolved path:
 
 - **Fresh dir (does not exist):** create it and write `.owner` containing
-  `$USER_REPO`.
+  `$WORKSPACE_OWNER`: `$USER_REPO` for one repository, else one
+  `<alias>=<path>` line per repository (§0.5 *Stage 2: the launcher at
+  N>1*, *State root name*).
 - **Dir exists with matching `.owner`:** continue.
 - **Dir exists with mismatched `.owner`:** error and exit. Two different
-  repos share a basename; the operator must pick an explicit override
+  workspaces share a name (such as two repos sharing a basename); the operator must pick an explicit override
   (`--state-dir` / `LEERIE_STATE_DIR`).
 - **Dir exists, no `.owner`, contains `runs/` or `worktrees/`:** backfill
-  the `.owner` sidecar from `$USER_REPO` (covers operators upgrading from
+  the `.owner` sidecar from `$WORKSPACE_OWNER` (covers operators upgrading from
   the pre-`.owner` layout).
 - **Dir exists, no `.owner`, contains `.git/` at top level or a `leerie`
   executable at top level:** error and exit. The dir looks like the

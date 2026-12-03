@@ -81,13 +81,15 @@ def _harness() -> str:
 
 
 # Bash harness wrapper for the ownership check: sets USER_REPO/
-# LEERIE_STATE_HOST_DIR, sources the real function, and calls it.
+# LEERIE_STATE_HOST_DIR/WORKSPACE_OWNER, sources the real function, and calls it.
 def _ownership_harness() -> str:
     return (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         'USER_REPO="$1"\n'
         'LEERIE_STATE_HOST_DIR="$2"\n'
+        # Workspace resolution's .owner content for one repository
+        'WORKSPACE_OWNER="$USER_REPO"\n'
         f"{_extract_ownership_function()}\n"
         "_validate_state_ownership\n"
     )
