@@ -17,6 +17,7 @@ catches drift — it is not a declared dependency.
 """
 from __future__ import annotations
 
+import os
 import asyncio
 import copy
 import re
@@ -1488,6 +1489,7 @@ def test_backstop_die_on_logic_bug(leerie, monkeypatch, capsys):
 
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             # judgment workers run in a disposable worktree
             # (DESIGN §12), never the user's checkout
             self.data = {"planning_worktree": "/tmp/leerie-test-wt"}
@@ -2395,6 +2397,7 @@ def test_phase_overlap_judge_dies_on_unresolvable(leerie, monkeypatch,
 
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             # Pre-set: the scoped re-plan has already been attempted, so this
             # is the second verdict — the one that must still be terminal.
             self.data = {"overlap_replan_done": True,
@@ -2479,6 +2482,7 @@ def _run_phase_overlap_judge(leerie, monkeypatch, plans, collisions):
     rather than reproduced in the test."""
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             # judgment workers run in a disposable worktree
             # (DESIGN §12), never the user's checkout
             self.data = {"planning_worktree": "/tmp/leerie-test-wt"}
@@ -2838,6 +2842,7 @@ def _plan(domain, subs, status="ready"):
 
 class _RecordingState:
     def __init__(self, data=None):
+        self.repo_root = os.getcwd()
         self.data = dict(data or {})
 
     def save(self):
@@ -2958,6 +2963,7 @@ class _CovSt:
         base.update(data or {})
         self.data = base
         self._worker_count = 0
+        self.repo_root = os.getcwd()
 
     def save(self):
         pass
@@ -3211,6 +3217,7 @@ def _bs_st(sid, files, depends_on=()):
 def _bs_run(leerie, monkeypatch, plans, collisions):
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             self.data = {"planning_worktree": "/tmp/leerie-test-wt"}
 
         def save(self):

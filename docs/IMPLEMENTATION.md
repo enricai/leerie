@@ -1163,7 +1163,7 @@ Maps to DESIGN §6 *The workspace* (*Per-repo state*, *The state root is explici
 | `integrate_wave`'s per-repository group | that repository |
 | run-repository creation and base refresh, planning trees, `setup-run.sh`, the checkout sentinel, resume's tree restore, `phase_finalize`'s per-repository loop, abnormal-exit and finalize cleanup | each alias in turn |
 
-**`State.repo_root` and `State.config_root`.** `State.config_root` is where run-level `leerie.toml` is looked for: the directory `State` was constructed with, at every N. At N>1 that is `/work`, which is no repository and holds no `leerie.toml` or `.leerie/`, so every run-level knob comes from flags, the environment and `DEFAULT_CAPS`. `State.repo_root` is a repository: at N=1 the constructor's value (so the two are equal), at N>1 `st.data["repos"][_repo_alias()]["root"]`, raising `RepoUnbound` when nothing is bound.
+**`State.repo_root` and `State.config_root`.** `_run_config_root()` is the orchestrator's one read of its working directory as a path to configuration: `main()` resolves every run-level knob against it and constructs `State` with it. `State.config_root` is where run-level `leerie.toml` is looked for: the directory `State` was constructed with, at every N. At N>1 that is `/work`, which is no repository and holds no `leerie.toml` or `.leerie/`, so every run-level knob comes from flags, the environment and `DEFAULT_CAPS`. `State.repo_root` is a repository: at N=1 the constructor's value (so the two are equal), at N>1 `st.data["repos"][_repo_alias()]["root"]`, raising `RepoUnbound` when nothing is bound.
 
 Each `.repo_root` use is one of three kinds:
 
@@ -2066,7 +2066,7 @@ bind-mount volume argument once resolved. Tested by
 The **container-side** counterpart is `resolve_leerie_root(repo_root)`
 in `leerie.py` (constant `STATE_DIR_ENV = "LEERIE_STATE_DIR"`), which
 every `leerie_root` assignment in `main()` calls via
-`resolve_leerie_root(Path(os.getcwd()))`. It mirrors the same resolution
+`resolve_leerie_root(_run_config_root())`. It mirrors the same resolution
 order and default path above, evaluated inside the container rather
 than by the launcher: the launcher resolves `LEERIE_STATE_HOST_DIR`
 before container launch via `_state_dir_default()`, passes it as the
@@ -4822,12 +4822,13 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   `tests/test_confinement_refusal_stops_the_run.py`.
 - `_require_landlock()` — `die()` unless `abi() >= MIN_ABI`; on every
   runtime, first in `_require_confinement`.
-- `_require_confinement(run_dir: Path, state_root: Path, checkout: Path)
+- `_require_confinement(run_dir: Path, state_root: Path, config_root: Path)
   -> None` — the one entry every invocation that runs a worker or a
   repository command passes through: `_require_landlock()`, then
-  `_require_state_root_apart(state_root, checkout)`, then
+  `_require_state_root_apart(state_root, checkout)` for each
+  repository root (`_workspace_roots(config_root)`), then
   `_require_heldout_sandbox(run_dir)`, then `_require_worker_view()`.
-  `main()` calls it with `st.run_dir`, `leerie_root` and `repo_root` as an unconditional statement of its
+  `main()` calls it with `st.run_dir`, `leerie_root` and `config_root` as an unconditional statement of its
   body, right after `_install_run_log_tee(st.run_dir)` and before the
   `--phase judge|heal` branch and `_orchestrate` (so fresh runs, `resume`
   and both phases; `list` and `--report` return earlier and spawn

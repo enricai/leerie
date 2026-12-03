@@ -13,7 +13,7 @@ import inspect
 
 
 def test_phase_finalize_calls_capture_repo_deps(leerie):
-    """phase_finalize must call capture_repo_deps with Path(os.getcwd()) and st.
+    """phase_finalize must call capture_repo_deps with Path(st.repo_root) and st.
 
     If this assertion fails, the DESIGN §6½ finalize hook has been dropped
     or renamed — auto-capture of repo deps will silently stop firing."""
@@ -23,8 +23,8 @@ def test_phase_finalize_calls_capture_repo_deps(leerie):
         "The call was removed or renamed — DESIGN §6½ capture-and-bake "
         "at finalize will silently stop firing."
     )
-    assert "Path(os.getcwd())" in src, (
-        "phase_finalize must pass Path(os.getcwd()) as the repo_root "
+    assert "Path(st.repo_root)" in src, (
+        "phase_finalize must pass Path(st.repo_root) as the repo_root "
         "argument to capture_repo_deps(). "
         "The argument was changed or removed."
     )

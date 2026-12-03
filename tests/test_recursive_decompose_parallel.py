@@ -28,6 +28,7 @@ def _make_phase_plan_state(leerie, skip_repo_map: bool = False) -> MagicMock:
         "skip_repo_map": skip_repo_map,
     }
     st.leerie_root = Path("/tmp/fake-leerie-root")
+    st.repo_root = Path.cwd()
     st.save = MagicMock()
     st.bump_workers = MagicMock()
     return st

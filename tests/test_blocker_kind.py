@@ -281,7 +281,7 @@ def test_phase_classify_keeps_blocker_entries(leerie, tmp_path, monkeypatch):
     async def fake_claude_p(**kw):
         return clean
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
-    monkeypatch.chdir(tmp_path)
+    st.repo_root = tmp_path
     asyncio.run(leerie.phase_classify(rc.TASK, st, dict(leerie.DEFAULT_CAPS),
                                       False, rc.MODELS, rc.EFFORTS))
     assert st.data["needs_human_verification"] == [
