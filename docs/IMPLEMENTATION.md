@@ -1160,7 +1160,7 @@ Maps to DESIGN §6 *The workspace* (*Per-repo state*, *The state root is explici
 
 | Boundary | Bound to |
 |---|---|
-| `_settle_subtask` and a wave-end re-drive of a sid | `_subtask_repo(spec)` |
+| `_settle_subtask` and a wave-end re-drive of a sid (`phase_execute`'s `settle_one`, through the settled head and the released trees); `_reset_subtask_worktree`, `_prune_subtask_worktree`, `_evaluate_subtask_coverage`, the coverage re-drive's ref read, diff and rollback, `_undo_interrupted_redrives` | `_bound_subtask(leerie_dir, sid)`: `_sid_repo`, the one alias at N=1, else `_subtask_repo` of the spec at `<run-dir>/subtasks/<sid>.json` |
 | `integrate_wave`'s per-repository group | that repository |
 | run-repository creation and base refresh, planning trees, `setup-run.sh`, the checkout sentinel, resume's tree restore, `phase_finalize`'s per-repository loop, abnormal-exit and finalize cleanup | each alias in turn |
 
@@ -16249,7 +16249,8 @@ tests, where a bare `flock` exited 127 and every `setup-run.sh` failed. The
 interpreter is named by path for the reason in DESIGN §6 *Leerie names its
 own Python by path*) and `leerie_worktree_name <run-id> <name>` (prints
 `<run-id[:12]>-<name>`; Python mirror `_worktree_dirname(run_id, name)`,
-with `_subtask_worktree_path(leerie_dir, sid)` for a subtask's path).
+with `_subtask_worktree_path(leerie_dir, sid)` for a subtask's path, under
+`worktrees.<alias>` of the subtask's own repository, `_sid_repo`).
 Every Python site that needs a subtask's worktree takes it from
 `_subtask_worktree_path`; none joins `worktrees / <sid>` by hand, which
 names the pre-prefix layout no real run has (the coverage re-drive did, and
