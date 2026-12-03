@@ -62545,7 +62545,7 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
     intermittent-regression rule — and no changed test file on its own
     (on barnacle one module's closure reached 864-956 of ~1,200 test files).
     Without `direct`, a test file whose imports reach no production file is
-    coupled by its text (`_unreached_test_coupling`).
+    coupled to every changed production file (`_unreached_test_coupling`).
     Never raises: a graph that cannot be read couples nothing through it."""
     changed = [c for c in changed if isinstance(c, str) and c]
     out: dict[str, set[str]] = {} if direct else {
@@ -62817,10 +62817,12 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
     the task forbids*): the tests of what changed, never every importer.
     Test file -> what couples it. A changed test file is coupled by itself
     (`[]`). Each changed production file's candidates are the tests
-    `_coupled_test_files` couples to it — by import, or by text when no
-    import shows their reach — and among them a name the change defines
-    (`_changed_definition_names`) couples the tests referencing it as code
-    (`_code_identifiers`). Nothing else is followed: a name no candidate
+    `_coupled_test_files` couples to it — by import, or to every change when
+    no import shows their reach — and among the import-coupled ones a name
+    the change defines (`_changed_definition_names`) couples the tests
+    referencing it as code (`_code_identifiers`). A test whose imports
+    reach no production file references no product definition, so no name
+    narrows it: it stays coupled. Nothing else is followed: a name no candidate
     references, and a file whose names cannot be read, couple no test,
     since the file's candidates would be the forbidden suite again. A
     candidate referencing no definition of the product at all (a guard
@@ -62867,6 +62869,12 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
             if product is None:
                 product = _product_definitions(graphs, globs)
             for t in pool:
+                # Importing no product definition, its identifiers reference
+                # none: one matching a product name is a coincidence, never
+                # a reference to narrow by.
+                if t in unreached:
+                    out.setdefault(t, set()).add(prod)
+                    continue
                 if t not in held:
                     held[t] = _code_identifiers(t, src.get(t) or "")
                 refs = held[t] & names
@@ -62898,20 +62906,18 @@ def _graph_test_cases(repo: str | Path, rev: str,
 def _unreached_test_coupling(g: dict, prods: list[str],
                              globs: list[str] | None) -> dict[str, set[str]]:
     """The test case files of graph `g` whose import closure reaches no
-    production file, coupled by their text (DESIGN §9 *A command the task
-    forbids*): test file -> the changed production files (`prods`) whose
-    basename it names, or every one of `prods` when it names no production
-    file's basename at all. Such a test reads the product by a file read, a
-    spawned script or a tree listing, which no import shows."""
+    production file, each coupled to every changed production file of
+    `prods` (DESIGN §9 *A command the task forbids*). Such a test reads the
+    product by a file read, a spawned script or a tree listing, which no
+    import shows, and its text cannot bound it either: a file it names is
+    not the bound of what it reads (a guard names the files it exempts and
+    reads every other one, barnacle #920)."""
     imp = g.get("imp") or {}
-    src = g.get("src") or {}
     support = set(g.get("support") or ())
 
     def test_side(p: str) -> bool:
         return p in support or _is_test_file(p, globs)
 
-    production = {os.path.basename(p) for p in (g.get("files") or ())
-                  if not test_side(p)}
     out: dict[str, set[str]] = {}
     for t in g.get("files") or ():
         if not _is_test_case_file(t, globs):
@@ -62926,13 +62932,7 @@ def _unreached_test_coupling(g: dict, prods: list[str],
                     reaches = True
                     break
                 stack.append(q)
-        if reaches:
-            continue
-        text = src.get(t) or ""
-        named = {p for p in prods if os.path.basename(p) in text}
-        if named:
-            out[t] = named
-        elif not any(b in text for b in production):
+        if not reaches:
             out[t] = set(prods)
     return out
 
@@ -62944,9 +62944,10 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     measured once per change that can affect it*): `(the test files it
     reaches, the changed paths whose reach nobody can say)`. A test file is
     reached by being changed, by importing a changed file through any chain
-    (test helpers included, which `_coupled_test_files` does not walk), or by
-    a test file or test helper naming a changed file's basename in its text:
-    a read of a source file, a spawned script.
+    (test helpers included, which `_coupled_test_files` does not walk), by
+    a test file or test helper naming a changed file's basename in its text
+    (a read of a source file, a spawned script), or, for a changed
+    production file, by importing no production file at all.
 
     A path's reach is unknown, and the caller must then measure everything,
     when no import graph holds it (a manifest, lockfile, config, fixture,

@@ -504,8 +504,11 @@ def js(tmp_path):
 
 def test_reach_follows_the_closure(leerie, js):
     d, rev = js
+    # With the test that reads a source as text and imports nothing: no
+    # import bounds its reach, so every change reaches it (#605).
     assert leerie._change_reach(d, rev, ["src/hub.ts"]) == (
-        {"src/hub.test.ts", "src/mid.test.ts"}, [])
+        {"src/hub.test.ts", "src/mid.test.ts", "src/source-reader.test.ts"},
+        [])
 
 
 def test_reach_of_a_test_case_is_itself(leerie, js):

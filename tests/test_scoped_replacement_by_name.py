@@ -338,8 +338,11 @@ def test_a_changed_file_is_read_by_its_path_never_by_a_word_or_a_directory(
     head = _git(root, "rev-parse", "HEAD")
     got = leerie._name_coupled_tests(root, base, head,
                                      ["bin/area", "scripts/run.sh"])
+    # The guard imports nothing of the product: whatever it names, every
+    # change couples it (#605). The others read by path only.
     assert got == {"tests/test_launcher.py": ["bin/area"],
-                   "tests/test_run_script.py": ["scripts/run.sh"]}
+                   "tests/test_run_script.py": ["scripts/run.sh"],
+                   GUARD: ["bin/area", "scripts/run.sh"]}
     assert leerie._path_needles("bin/area") == ["bin/area"]
     assert leerie._path_needles("area") == []
     assert leerie._path_needles("scripts/run.sh") == ["scripts/run.sh",

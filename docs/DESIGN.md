@@ -18328,10 +18328,12 @@ all, since a `conftest.py` or `setupFiles` entry is reached through the runner,
 never an import. A run whose report does not account for its verdict (a red exit
 with no failing case, a failing case with no file) empties the ledger. A test
 that finds source files by a directory walk or a tree listing, without importing
-or naming any production file, has a reach nobody can say. It is reached by every
-change, as it is coupled to every change under a forbidden command (§9 *A command
-the task forbids*). The replay below found none. Barnacle #800 has one: its
-vocabulary guard lists `src/` and reads every file.
+any production file, has a reach nobody can say, whatever files its text names.
+It is reached by every change, as it is coupled to every change under a
+forbidden command (§9 *A command the task forbids*). The replay below found
+none. Barnacle #800 has one: its vocabulary guard lists `src/` and reads every
+file. Barnacle #920 has another, whose allowlist names nine files it does not
+read for that reason (#605).
 
 **The replay**, mechanical and with no worker call, of the selection over the
 actual commits and failures of the 40 recorded runs with two or more measurements
@@ -24517,10 +24519,12 @@ Three layers follow, each derived from that one list:
   `ast`. These are *the coupled tests*.
   A test whose import closure reaches no production file reaches the
   product some other way: it reads files, spawns a script, or lists the
-  tree. The graph cannot say what it reads, so its text decides. It is
-  coupled to a changed file whose basename it names. When it names no
-  production file at all, it is coupled to every change. An unknown reach
-  is measured, never assumed empty.
+  tree. The graph cannot say what it reads, and neither can its text: a
+  file it names is not the bound of what it reads. A guard names the files
+  it exempts and reads every other one; a test that spawns a script runs
+  whatever that script loads. So it is coupled to every change of a
+  production file, whatever it names. An unknown reach is measured, never
+  assumed empty.
   *A changed file outside both import graphs couples by its text too.* A
   data, config or fixture file, of any language, is in no graph, so no
   import reaches it. Every test case whose text names it, by its path, its
@@ -24531,8 +24535,8 @@ Three layers follow, each derived from that one list:
   however far its import closure reaches. Importing a production file
   never exempts a test from reading a data file. The rule names no file
   format. Reading a data file never takes the place of the rule above: a
-  test whose imports reach no production file and that names none is still
-  coupled to every change, the data file included. The path itself stays a path whose reach is unknown (§8 *A
+  test whose imports reach no production file is still coupled to every
+  change, the data file included. The path itself stays a path whose reach is unknown (§8 *A
   change's reach is never guessed*), so it still runs whole where the
   selection cannot scope it. Measured on barnacle #800 (leerie
   0.95.0): the run added a comment carrying a word the repository's own
@@ -24541,7 +24545,17 @@ Three layers follow, each derived from that one list:
   coupled tests the scoped run measured. The run shipped `done`, and the
   PR's CI failed on that test. On that repository 97 of 1,442 test files
   import no production file: 87 name one (most of them end-to-end tests
-  that spawn a script), and 10 name none.
+  that spawn a script), and 10 name none. Each of the 97 now runs on every
+  change of a production file. *Measured on barnacle #920 (leerie 0.113.42,
+  run b13-891, #605):* the rule as first written coupled such a test only to
+  the changed files whose basename its text names, and to every change only
+  when it named none. The repository's redirect guard walks `src/`, imports
+  nothing of the product, and keeps an allowlist naming nine production
+  files it exempts. The run changed nineteen paths, none of them on the
+  allowlist, and added a bare request to one of them: the guard was coupled
+  to nothing, never ran, and the PR's CI failed on it. Its text named files,
+  so it was taken to read only those; naming says nothing of what a test
+  reads.
   *The replacement runs the tests of what changed, never every importer.*
   The coupled tests above say which tests *can* reach a changed file. Under
   a module nearly every test imports, that is nearly every test file, and
@@ -24578,7 +24592,13 @@ Three layers follow, each derived from that one list:
     not run.
   - *Tests that reference nothing.* A test coupled to a changed file that
     references no definition of the product at all (a guard reading the
-    file) cannot be narrowed by name and stays coupled.
+    file) cannot be narrowed by name and stays coupled. Nor can a test whose
+    imports reach no production file, whatever its identifiers: it imports
+    no definition of the product, so a name of its own that matches one is
+    a coincidence, not a reference. It stays coupled to every changed
+    production file. The barnacle #920 guard above held `push` (`out.push`),
+    which a production file there defines; read as a reference, it dropped
+    the guard from the replacement even once its coupling was right.
   Nothing else is followed. Tests naming the callers of a changed name are
   not its tests: in one large module the callers' tests were 358 test files
   for one private helper, and following them outward reached 908 of 924. A
