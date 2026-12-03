@@ -116,7 +116,7 @@ class TestCheckpointFollowsItsPhaseCall:
 
     def test_filters_checkpoint_follows_both_filter_calls(self, leerie):
         src = _phases_src(leerie)
-        offtree = src.find("_filter_offtree_subtasks(plans, Path(st.repo_root),")
+        offtree = src.find("_filter_offtree_subtasks(plans, _repo_roots(st),")
         satisfied = src.find(
             "satisfied_no_work = await _filter_satisfied_subtasks(")
         key = src.find('st.data["plans_after_filters"]')

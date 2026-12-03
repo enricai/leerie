@@ -2044,7 +2044,10 @@ killed a real run after full planner spend), a dep on an unexpanded
 subtask left untouched, dedup when a sibling already names a leaf.
 `tests/test_filter_satisfied_subtasks.py` and
 `tests/test_filter_offtree_subtasks.py` cover the two phase-3 soft-drop
-filters, which vanish ids the same way: dropped-id inbound refs pruned,
+filters, which vanish ids the same way (the off-tree file also pins the
+`OFF_REPO_PATH` check: every escaping form reported by the planner,
+reconciler and splitter checks, the inspect-dir exception, and the die on a
+residual): dropped-id inbound refs pruned,
 `_validate_plan` survives end-to-end, and a no-drop run leaves
 `depends_on` byte-identical.
 
