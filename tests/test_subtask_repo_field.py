@@ -157,3 +157,17 @@ def test_repo_cycle_dies_with_acyclic_subtasks(leerie, two_repos):
     with pytest.raises(SystemExit):
         leerie._resolve_repo_merge_order(
             plans, subtasks, preds, ("svc-a", "svc-b"))
+
+
+def test_declared_order_breaks_ties_between_independent_repos(
+        leerie, two_repos):
+    plans = _edge_plans(
+        _sub("bugfix-001", "svc-a"), _sub("bugfix-002", "svc-b"))
+    subtasks, _ = leerie._schedule(plans)
+    preds = leerie._build_predecessor_graph(subtasks)[0]
+    assert leerie._resolve_repo_merge_order(
+        plans, subtasks, preds, ("svc-a", "svc-b")) == ["svc-b", "svc-a"]
+
+
+def test_one_repository_orders_itself(leerie):
+    assert leerie._resolve_repo_merge_order([], {}, {}, ("app",)) == ["app"]
