@@ -23,6 +23,7 @@ from test_redrive_test_id_diff_refresh import (CMD, ITEM, SUITE, _git,  # noqa: 
                                                redriven)
 
 from tests.conftest import relocate_into_run_repo  # noqa: E402
+from tests.conftest import per_repo
 
 
 @pytest.fixture
@@ -48,10 +49,10 @@ def broken_run(leerie, tmp_path, monkeypatch):
     root = repo / ".leerie"
     run_dir = root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{run_id}")
     st = leerie.State(root, run_id)
-    st.data = {"task": "x", "working_branch": "main",
+    st.data = {"task": "x", **per_repo(working_branch="main"),
                "conformance": {"_baseline": {"sha": base}},
                "baseline_failing_ids": [], "subtask_status": {"a": "done"},
                "required_items": [{"item": "fix y"}]}

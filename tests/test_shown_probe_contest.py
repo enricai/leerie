@@ -22,6 +22,10 @@ failing-test-ID diff confirmed under B*, the base-form check. Only
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -31,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
+from tests.conftest import per_repo
 
 BUGGY = "def add(a, b):\n    return a - b\n"
 HONEST = "def add(a, b):\n    return a + b\n"
@@ -224,8 +229,9 @@ class World:
                 {"item_index": 0, "kind": "deliverable"}]}}}}
         (st.run_dir / "plan.json").write_text(json.dumps(plan))
         st.data = {
-            "task": TASK, "verbosity": "quiet", "working_branch": "main",
-            "worker_count": 0, "base_sha": base,
+            "task": TASK, "verbosity": "quiet",
+            **per_repo(working_branch="main", base_sha=base),
+            "worker_count": 0,
             "repo_state_before_planning": {"head": base},
             "subtask_status": {"s1": "complete"},
             "required_items": [{"item": ITEM, "span": "S1",
@@ -243,9 +249,9 @@ class World:
         # The run's own repository (DESIGN §6 *The run's own repository*),
         # with staging on the run branch, as setup-run.sh leaves it.
         leerie._ensure_run_repo(st)
-        run_repo = st.run_dir / "repo"
+        run_repo = leerie._run_repo_path(st.run_dir)
         _git(run_repo, "fetch", "-q", str(repo), f"+{head}:refs/leerie/t")
-        self.staging = st.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(st.run_dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         _git(run_repo, "worktree", "add", "-q", "-B",
              leerie._compute_run_branch(st.run_id), str(self.staging), head)

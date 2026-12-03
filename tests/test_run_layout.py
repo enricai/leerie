@@ -111,6 +111,28 @@ def test_resume_of_an_old_layout_is_refused_and_leaves_it_untouched(
     assert not launcher_file.exists()
 
 
+def test_resume_of_a_layout_4_run_the_workspace_moved_is_refused(
+        leerie, repo, monkeypatch, capsys):
+    """A run directory of layout 4 — its repository at the flat `repo`, its
+    trees in `worktrees/` — is the layout the workspace's sibling layout
+    replaced (DESIGN §6 *The workspace*): the resume is refused by the one
+    layout record, naming layout 4 and the leerie that made it, and the
+    directory is left exactly as it was."""
+    d = _make_run(repo, "flat-run", "2026-01-01T00:00:00+00:00",
+                  run_layout=4, run_repo="repo", leerie_version="0.113.43")
+    subprocess.run(["git", "init", "-q", "--bare", str(d / "repo")],
+                   check=True)
+    (d / "worktrees" / "staging").mkdir(parents=True)
+    before = _snapshot(d)
+    code, seen = _main(leerie, monkeypatch, ["resume", "flat-run"])
+    assert (code, seen) == (1, {})
+    err = capsys.readouterr().err
+    assert ("run flat-run was made by an older leerie (recorded as "
+            "0.113.43): its run directory has run layout 4,") in err
+    assert "reads only layout 5" in err
+    assert _snapshot(d) == before
+
+
 def test_resume_of_a_newer_layout_is_refused(leerie, repo, monkeypatch,
                                              capsys):
     _make_run(repo, "new-run", "2026-01-01T00:00:00+00:00",
@@ -236,3 +258,44 @@ def test_layout_overlay_leaves_orphans_and_finished_runs_alone(leerie):
     assert w("in-progress", None) == "in-progress"
     assert "other-leerie" in leerie.RUN_STATUSES
     assert "other-leerie" not in leerie._AUTO_RESUMABLE_STATUSES
+
+
+# ------------------------------------------- per-repo sibling directories
+
+def test_run_dir_holds_per_repo_siblings_never_the_bare_names(
+        leerie, tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    paths = {
+        "repo.a": leerie._run_repo_path(run, "a"),
+        "worktrees.a": leerie._run_worktrees(run, "a"),
+        "tree-repos.a": leerie._run_tree_repos(run, "a"),
+        "clone-gits.a": leerie._run_clone_gits(run, "a"),
+    }
+    assert {k: v.parent for k, v in paths.items()} == {k: run for k in paths}
+    assert {k: v.name for k, v in paths.items()} == {k: k for k in paths}
+    assert leerie._staging_path(run, "a") == run / "worktrees.a" / "staging"
+    # Two aliases never share a directory.
+    assert leerie._run_worktrees(run, "b") != paths["worktrees.a"]
+    # The launcher's LEERIE_REPO_ALIAS is what the unsuffixed call resolves
+    # to, and nothing else: not the working directory's name.
+    monkeypatch.setenv("LEERIE_REPO_ALIAS", "envalias")
+    monkeypatch.chdir(tmp_path)
+    assert leerie._run_repo_path(run) == run / "repo.envalias"
+    monkeypatch.delenv("LEERIE_REPO_ALIAS")
+    with pytest.raises(KeyError):
+        leerie._run_repo_path(run)
+
+
+def test_main_without_the_launchers_alias_stops_before_any_run_dir(
+        leerie, repo, tmp_path, monkeypatch, capsys):
+    """Only the launcher derives an alias (DESIGN §6 *The workspace*): an
+    orchestrator started without `LEERIE_REPO_ALIAS` stops naming it, before
+    it makes a state root or a run directory, never guessing one from its
+    working directory."""
+    state = tmp_path / "state"
+    monkeypatch.setenv("LEERIE_STATE_DIR", str(state))
+    monkeypatch.delenv("LEERIE_REPO_ALIAS")
+    code, seen = _main(leerie, monkeypatch, ["a task", "--run-id", "r1"])
+    assert code == 1 and seen == {}
+    assert "LEERIE_REPO_ALIAS is not set" in capsys.readouterr().err
+    assert not state.exists()

@@ -87,7 +87,7 @@ def _fetch_fly(tmp_path: Path, unsettled_of) -> tuple[subprocess.CompletedProces
     _flyctl_stub(tmp_path, machine_runs, machine)
     result = run_bash(
         f"source {FETCH_SH}; fetch_branch",
-        env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie",
+        env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
              "USER_REPO": str(user),
              "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin"},
     )
@@ -99,7 +99,7 @@ def _fetch_ec2(tmp_path: Path, unsettled_of) -> tuple[subprocess.CompletedProces
     settled, raw = _machine_repo(work)
     run_dir = work / ".leerie" / "runs" / RUN_ID
     _run_dir_files(run_dir, unsettled_of(settled, raw))
-    (run_dir / "repo").symlink_to(work / ".git")
+    (run_dir / "repo.app").symlink_to(work / ".git")
     user = _user_repo(tmp_path)
     exec_log = tmp_path / "exec_log.txt"
     _make_stub_aws(tmp_path / "aws", exec_log, work)
@@ -167,7 +167,7 @@ def test_an_earlier_fetch_is_replaced_by_the_settled_tip(tmp_path):
     state.write_text(json.dumps({"task": "t"}))
     again = run_bash(
         f"source {FETCH_SH}; fetch_branch",
-        env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie",
+        env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
              "USER_REPO": str(user),
              "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin"},
     )

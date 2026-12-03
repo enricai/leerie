@@ -71,7 +71,7 @@ def test_an_install_and_a_measurement_share_paths_env_and_egress(leerie,
     written, as a measurement's are: the run's in a tree no worker writes,
     the fixers' cache in a subtask's tree), and both reach the outside."""
     st = _St(run["user"], run["run_dir"])
-    home = run["run_dir"] / "worktrees" / ".stores"
+    home = leerie._run_worktrees(run["run_dir"]) / ".stores"
     for tree, stores in ((_view(run), home / "stores"),
                          (run["wts"]["wt-a"], home / "cache")):
         m = leerie._measurement_grants(st, tree, leerie.MEASURE_KIND)

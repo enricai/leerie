@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import register_worker_transcript, transcript_path
+from tests.conftest import state_root_of
 
 
 def _registered(log_dir: Path) -> Path:
@@ -519,6 +520,7 @@ def _make_depcap_state(leerie, run_dir: Path) -> object:
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-depcap-payload"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -568,12 +570,12 @@ def test_capture_repo_deps_payload_travels_via_stdin_not_argv(
 
     # Commands corpus: many distinct install commands, well past
     # _DEPCAP_TOTAL_BUDGET on their own.
-    log_dir = tmp_path / "run" / "logs"
+    log_dir = tmp_path / "state" / "runs" / "run" / "logs"
     pad = "x" * 200
     cmds = [f"pip install pkg{i}-{pad}" for i in range(2000)]
     _write_log(log_dir, cmds, "w-001.log")
 
-    st = _make_depcap_state(leerie, tmp_path / "run")
+    st = _make_depcap_state(leerie, tmp_path / "state" / "runs" / "run")
 
     captured: dict = {}
 
@@ -637,10 +639,10 @@ def test_capture_repo_deps_small_corpus_stdin_under_argv_ceiling(
     repo.mkdir()
     (repo / "requirements.txt").write_text("requests==2.31.0\nflask==3.0.0\n")
 
-    log_dir = tmp_path / "run" / "logs"
+    log_dir = tmp_path / "state" / "runs" / "run" / "logs"
     _write_log(log_dir, ["pip install -r requirements.txt"], "w-001.log")
 
-    st = _make_depcap_state(leerie, tmp_path / "run")
+    st = _make_depcap_state(leerie, tmp_path / "state" / "runs" / "run")
 
     captured: dict = {}
 

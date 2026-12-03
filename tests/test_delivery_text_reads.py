@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out
+from tests.conftest import per_repo
 
 MODELS = {"delivery_judge": "sonnet", "delivery_enumerator": "sonnet",
           "delivery_break_check": "sonnet"}
@@ -174,7 +175,7 @@ def _run(leerie, tmp_path, monkeypatch, decisions: list,
     tree, base = _tree(tmp_path)
     st = leerie.State(tmp_path / ".leerie", "txt")
     st.data = {"task": "label the agent's lines", "worker_count": 0,
-               "required_items": [ITEM], "base_sha": base}
+               "required_items": [ITEM], **per_repo(base_sha=base)}
     st.save()
     checks: list = []
 

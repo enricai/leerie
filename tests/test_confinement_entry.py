@@ -141,7 +141,8 @@ def test_preflight_no_longer_runs_either_check(leerie, monkeypatch,
     run_dir = tmp_path / "runs" / "r1"
     run_dir.mkdir(parents=True)
     with pytest.raises(Stop):
-        asyncio.run(leerie.preflight(run_dir, st=SimpleNamespace(data={}), caps={}))
+        asyncio.run(leerie.preflight(run_dir, st=SimpleNamespace(
+            state_root=tmp_path, run_dir=run_dir, data={}), caps={}))
     assert calls == []
 
 

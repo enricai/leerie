@@ -124,6 +124,7 @@ def _st(tmp_path, repo_root):
     run_dir = measure_run_dir(tmp_path)
     (run_dir / "logs").mkdir(parents=True)
     st = types.SimpleNamespace(
+        state_root=tmp_path / "state",
         run_dir=run_dir,
         repo_root=repo_root,
         data={},
@@ -145,7 +146,7 @@ def test_capture_baseline_resolves_mise_only_via_env(leerie, tmp_path, monkeypat
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     leerie_dir = tmp_path / "leerie_dir"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     monkeypatch.setattr(

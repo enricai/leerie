@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.conftest import register_worker_transcript, transcript_path
+from tests.conftest import state_root_of
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +86,7 @@ def _make_state(leerie, run_dir: Path) -> object:
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-dep-capture"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -125,8 +127,8 @@ def _make_jsonl_log_in(log_dir: Path, commands: list[str]) -> None:
 
 def _make_fake_state(leerie, tmp_path: Path, commands: list[str]) -> object:
     """Return a State-like object whose run_dir/logs contains worker logs."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
+    run_dir = tmp_path / "state" / "runs" / "run"
+    run_dir.mkdir(parents=True)
     _make_jsonl_log_in(run_dir / "logs", commands)
     return _make_state(leerie, run_dir)
 
@@ -561,7 +563,7 @@ def test_missing_logs_dir_is_silent_noop(leerie, tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
 
-    run_dir = tmp_path / "nonexistent-run"
+    run_dir = tmp_path / "state" / "runs" / "nonexistent-run"
     st = _make_state(leerie, run_dir)
     # Overwrite run_dir to a path with no logs subdir.
     nonexistent = tmp_path / "does-not-exist"

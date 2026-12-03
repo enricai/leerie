@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 from tests.conftest import relocate_into_run_repo  # noqa: E402
 from tests.conftest import run_git_cwd_first_stdout  # noqa: E402
+from tests.conftest import per_repo  # noqa: E402
 
 CMD = "python3 -m pytest -q -p no:cacheprovider tests"
 SCOPED = "python3 -m pytest -q -p no:cacheprovider {test_files}"
@@ -68,11 +69,11 @@ class Run:
         root = tmp_path / "state"
         self.run_dir = root / "runs" / run_id
         (self.run_dir / "logs").mkdir(parents=True)
-        self.staging = self.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(self.run_dir)
         run_git_cwd_first_stdout(repo, "worktree", "add", "-q", str(self.staging),
              f"leerie/runs/{run_id}")
         st = leerie.State(root, run_id)
-        st.data = {"task": "x", "working_branch": "main",
+        st.data = {"task": "x", **per_repo(working_branch="main"),
                    "conformance": {"_baseline": {"sha": base}},
                    "baseline_failing_ids": [], "subtask_status": {"a": "done"}}
         if forbidden:

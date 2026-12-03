@@ -188,6 +188,7 @@ def _fetch_home(tmp_path: Path, run_dir: Path) -> Path:
     host = tmp_path / "fetched-host-state"
     r = run_bash(f"source {FETCH_SH}; fetch_branch", env={
         "LEERIE_MACHINE_ID": RUN_ID, "LEERIE_FLY_APP": "app",
+        "REPO_ALIAS": "app",
         "USER_REPO": str(branch_repo), "LEERIE_STATE_HOST_DIR": str(host),
         "PATH": f"{bindir}:/usr/bin:/bin:/usr/local/bin"})
     assert r.returncode == 0, r.stderr

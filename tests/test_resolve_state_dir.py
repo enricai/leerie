@@ -72,6 +72,8 @@ def _harness() -> str:
         'USER_REPO="$1"\n'
         'HOME="$2"\n'
         "export HOME\n"
+        # Workspace resolution's name for a repository no manifest names
+        'WORKSPACE_NAME="$(basename "$USER_REPO")"\n'
         "shift 2   # remaining args are simulated CLI\n"
         f"{_extract_state_dir_block()}\n"
         'echo "$LEERIE_STATE_HOST_DIR"\n'

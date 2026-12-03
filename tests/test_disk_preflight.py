@@ -11,18 +11,21 @@ Two call sites reuse one helper, `_disk_free_ratio`, against
 
 A healthy disk is a no-op at both checkpoints.
 """
+import functools
 import asyncio
 import shutil
 import sys
 import textwrap
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "orchestrator"))
 import leerie  # noqa: E402
+from tests.conftest import fake_run_state  # noqa: E402
+
+from tests.conftest import PerRepoFields, per_repo
 
 
 def _fake_usage(free_ratio: float, total: int = 100 * 1024 ** 3):
@@ -95,8 +98,9 @@ class TestPreflightDiskCheck:
         with mock.patch.object(leerie.shutil, "disk_usage",
                                 return_value=_fake_usage(0.01)):
             with pytest.raises(SystemExit):
-                asyncio.run(leerie.preflight(tmp_path, skip_smoke=True,
-                                             st=SimpleNamespace(data={}), caps={}))
+                st = fake_run_state(tmp_path / "state", data={})
+                asyncio.run(leerie.preflight(st.run_dir, skip_smoke=True,
+                                             st=st, caps={}))
         assert not called
 
     def test_healthy_disk_is_a_noop_at_preflight(self, tmp_path, monkeypatch):
@@ -122,8 +126,9 @@ class TestPreflightDiskCheck:
                                 return_value=_fake_usage(0.90)):
             # skip_smoke=True skips the live claude -p call; no SystemExit
             # anywhere means every check, including the disk gate, passed.
-            asyncio.run(leerie.preflight(tmp_path, skip_smoke=True,
-                                         st=SimpleNamespace(data={}), caps={}))
+            st = fake_run_state(tmp_path / "state", data={})
+            asyncio.run(leerie.preflight(st.run_dir, skip_smoke=True,
+                                         st=st, caps={}))
 
 
 class TestPhaseExecuteDiskLowSpace:
@@ -144,8 +149,10 @@ class TestPhaseExecuteDiskLowSpace:
         st = mock.Mock()
         st.data = {"waves": [["feat-001"]], "completed_waves": 0,
                    "subtask_status": {}, "integration_gate": {},
-                   "base_sha": "0" * 40}
+                   **per_repo(base_sha="0" * 40)}
         st.save = mock.Mock()
+        st.repo_get = functools.partial(PerRepoFields.repo_get, st)
+        st.repo_set = functools.partial(PerRepoFields.repo_set, st)
 
         caps = {"max_parallel": 5}
 
@@ -173,8 +180,10 @@ class TestPhaseExecuteDiskLowSpace:
         st.data = {"waves": [["feat-001"]], "completed_waves": 0,
                    "subtask_status": {"feat-001": "complete"},
                    "integration_gate": {}, "skip_base_baseline": True,
-                   "base_sha": "0" * 40}
+                   **per_repo(base_sha="0" * 40)}
         st.save = mock.Mock()
+        st.repo_get = functools.partial(PerRepoFields.repo_get, st)
+        st.repo_set = functools.partial(PerRepoFields.repo_set, st)
         caps = {"max_parallel": 5}
 
         with mock.patch.object(leerie, "_run_script",

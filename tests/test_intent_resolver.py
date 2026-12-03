@@ -23,6 +23,7 @@ import inspect
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -170,7 +171,7 @@ def test_a_settled_yes_amends_the_spec_the_implementer_reads(
     (res,) = [c for c in calls if c["schema_key"] == "intent_resolver"]
     assert (res["model"], res["effort"]) == ("opus", "high")
     assert res["autonomous"] is False
-    assert res["head"] == st.data["base_sha"]
+    assert res["head"] == st.repo_get("base_sha")
     assert res["cwd"] != str(env["staging"])
     assert res["add_dirs"] == [str(env["run_dir"] / "task-files")]
     assert "303->GET" in res["user_prompt"] and TASK in res["user_prompt"]
@@ -465,7 +466,8 @@ def fresh(leerie, tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("LEERIE_STATE_DIR", str(state))
     st = leerie.State(state, "fresh-plan-1", repo_root=repo)
-    st.data.update(task=TASK, working_branch="main",
+    st.repo_set("working_branch", "main")
+    st.data.update(task=TASK,
                    answers={"source_of_truth": "codebase"},
                    required_items=[
                        {"item": "preserves method, headers and body across "
@@ -496,8 +498,8 @@ def test_a_fresh_runs_plan_conflict_is_settled_on_the_planning_commit(
     plan conflict to the user unsettled ("no base commit or tree to check
     out")."""
     leerie, st = fresh["leerie"], fresh["st"]
-    assert not st.data.get("base_sha")
-    assert not (st.run_dir / "worktrees" / "staging").exists()
+    assert not st.repo_get("base_sha")
+    assert not (leerie._staging_path(st.run_dir)).exists()
     assert fresh["tip"] != fresh["head"]
     calls = _stub(leerie, monkeypatch, verdict=_verdict(
         code_quote="// 303 is followed as a GET", code_path="client.ts"))
@@ -713,7 +715,7 @@ def test_history_and_path_rules(env):  # noqa: F811
     leerie = env["leerie"]
     st = _setup(env)
     tree = env["staging"]
-    base = st.data["base_sha"]
+    base = st.repo_get("base_sha")
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree,
                           capture_output=True, text=True).stdout.strip()
     files = leerie._task_file_copies(st)
@@ -786,7 +788,7 @@ def test_a_diffs_markers_are_dropped_only_inside_its_hunks(env):  # noqa: F811
     st = _setup(env)
     kw = dict(task=DIFF_TASK, task_files=leerie._task_file_copies(st),
               files_root=env["run_dir"] / "task-files", tree=env["staging"],
-              base=st.data["base_sha"])
+              base=st.repo_get("base_sha"))
     v = leerie._verify_intent_evidence
 
     def task(q: str) -> bool | None:
@@ -813,7 +815,7 @@ def test_the_resolver_reads_the_task_files_and_writes_nothing(env):  # noqa: F81
     leerie = env["leerie"]
     _setup(env)
     g = leerie._worker_grants(
-        run_dir=env["run_dir"], state={}, schema_key="intent_resolver",
+        run_dir=env["run_dir"], state_root=Path(env["run_dir"]).resolve().parent.parent, state={}, schema_key="intent_resolver",
         cwd=env["staging"], allowed_tools=leerie.INTENT_RESOLVER_TOOLS,
         env={})
     tf = str((env["run_dir"] / "task-files").resolve())

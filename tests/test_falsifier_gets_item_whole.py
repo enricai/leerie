@@ -132,7 +132,7 @@ def test_a_recheck_whose_probe_passes_falsifies_the_item_again(
         return _claim(probe_path=OTHER_REL,
                       item_span_quote="for every caller of the module")
     calls = _falsifier_stub(leerie, monkeypatch, st, again)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     out = asyncio.run(leerie._redrive_recheck_items(
         st.run_dir, st, caps, MODELS, EFFORTS, staging, [0]))
     assert [c["sid"] for c in calls if c["schema_key"] == "falsifier"] == [
@@ -154,7 +154,7 @@ def test_a_recheck_the_fresh_falsifier_cannot_break_reads_met(
     st, caps, old = _detect_then_fix(leerie, tmp_path, monkeypatch)
     calls = _falsifier_stub(leerie, monkeypatch, st, lambda kw, n: _claim(
         verdict="could_not_demonstrate", probe_path=""))
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     out = asyncio.run(leerie._redrive_recheck_items(
         st.run_dir, st, caps, MODELS, EFFORTS, staging, [0]))
     assert len([c for c in calls if c["schema_key"] == "falsifier"]) == 3

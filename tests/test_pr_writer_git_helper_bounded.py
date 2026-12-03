@@ -74,7 +74,7 @@ class _HangingProc:
 
 def test_git_helper_bounded_by_timeout_not_unbounded_hang(
         leerie, monkeypatch, st, repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     monkeypatch.setattr(leerie, "PR_WRITER_GIT_TIMEOUT_SEC", 0.05)
 
     async def _fake_create_subprocess_exec(*args, **kwargs):
@@ -122,7 +122,7 @@ def test_risk_section_is_appended_to_the_llm_body(leerie, monkeypatch, st, repo)
     write, so the handed-off pr_body already carries the section verbatim —
     the launcher needs no section logic on this path (and must not add
     any, or the section renders twice)."""
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     st.data["risk_register"] = {"feat-001": [
         {"kind": "external_contract_assumption",
          "detail": "matches the provider's error-message wording",
@@ -148,7 +148,7 @@ def test_risk_section_is_appended_to_the_llm_body(leerie, monkeypatch, st, repo)
 
 def test_no_risk_section_appended_when_register_empty(leerie, monkeypatch,
                                                       st, repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
 
     async def _fake_claude_p(**kwargs):
         return {"title": "add a feature", "body": "## Summary\n\nworker body"}
@@ -167,7 +167,7 @@ def test_worker_emitted_risk_section_is_stripped_not_doubled(
     the prompt; code must enforce (§12 — the _strip_leerie_prefix
     precedent). A worker body carrying its own section gets it stripped,
     and the final body carries exactly one."""
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     st.data["risk_register"] = {"feat-001": [
         {"kind": "external_contract_assumption",
          "detail": "no test covers the branch",
@@ -195,7 +195,7 @@ def test_mid_body_worker_section_strip_preserves_trailing_content(
     worker-emitted copy mid-body must not take the legitimate sections
     after it down with it (the naive truncate-at-heading did; a merge-
     ordering section was silently lost)."""
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     st.data["risk_register"] = {"feat-001": [
         {"kind": "external_contract_assumption",
          "detail": "real register entry",
@@ -225,7 +225,7 @@ def test_worker_section_is_stripped_even_with_empty_register(
     """With an EMPTY register, a worker-fabricated section
     is the one shape where the section would be worker-owned — strip
     unconditionally, append nothing."""
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
 
     async def _fake_claude_p(**kwargs):
         return {"title": "t",

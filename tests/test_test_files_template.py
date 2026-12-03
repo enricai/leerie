@@ -39,11 +39,12 @@ def _repo(tmp_path: Path, config: str, toml: str | None = None) -> Path:
 
 
 def _st(root: Path, data: dict | None = None):
+    # Beside the tree: a measured tree holding the run directory is refused
+    # (DESIGN §6 *Leerie's runs of the repository's commands are confined
+    # too*).
+    run_dir = measure_run_dir(root, beside=True)
     return types.SimpleNamespace(
-        # Beside the tree: a measured tree holding the run directory is
-        # refused (DESIGN §6 *Leerie's runs of the repository's commands are
-        # confined too*).
-        repo_root=root, run_dir=measure_run_dir(root, beside=True),
+        repo_root=root, state_root=run_dir.parent.parent, run_dir=run_dir,
         run_id="r1",
         data={"verbosity": "quiet", **(data or {})}, save=lambda: None)
 

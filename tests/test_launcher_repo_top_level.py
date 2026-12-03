@@ -29,8 +29,10 @@ def _run_from_sub(w: dict, args: list[str]) -> tuple[list[str], str]:
 
 
 def _mount_of_work(argv: list[str]) -> str:
-    return next(a for a in argv if a.endswith(":/work:ro")).rsplit(
-        ":/work:ro", 1)[0]
+    """The host side of the repository's mount, `/work/<alias>` (DESIGN §6
+    *The workspace*): this world's checkout is `repo`, its alias `repo`."""
+    return next(a for a in argv if a.endswith(":/work/repo:ro")).rsplit(
+        ":/work/repo:ro", 1)[0]
 
 
 def test_a_run_from_a_subdirectory_mounts_the_top_level(tmp_path: Path):

@@ -85,7 +85,7 @@ def test_a_nested_repo_does_not_survive_the_resume(leerie, tmp_path,
                         run_id, "main"], cwd=repo, check=True,
                        capture_output=True)
     setup()
-    staging = root / "runs" / run_id / "worktrees" / "staging"
+    staging = root / "runs" / leerie._staging_path(run_id)
     subprocess.run(["git", "init", "-q", str(staging / "upstream")],
                    check=True)
     (staging / "upstream" / "lib.py").write_text("x = 1\n")
@@ -179,7 +179,7 @@ def test_a_back_out_whose_reset_does_not_land_never_says_the_work_left(
     from tests.test_integrate_wave_judge_gate import (
         _conflicting_staging, _state)
     st = _state(leerie, tmp_path)
-    staging, pre = _conflicting_staging(tmp_path / ".leerie")
+    staging, pre = _conflicting_staging(leerie, tmp_path / ".leerie")
     subprocess.run(["git", "merge", "-q", "--no-ff", "-X", "theirs", "-m",
                     "merge", "incoming"], cwd=str(staging), check=True,
                    capture_output=True)

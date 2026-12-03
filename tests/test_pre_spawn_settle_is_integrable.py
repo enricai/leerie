@@ -36,7 +36,7 @@ RUN_ID = "run-abc123"
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(leerie, tmp_path: Path) -> Path:
     """A checkout with a run branch and its staging worktree, as
     `setup-run.sh` would leave it just before a wave runs."""
     d = tmp_path / "repo"
@@ -48,7 +48,7 @@ def repo(tmp_path: Path) -> Path:
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", "base")
     _git(d, "branch", f"leerie/runs/{RUN_ID}")
-    staging = d / ".leerie" / "runs" / RUN_ID / "worktrees" / "staging"
+    staging = leerie._staging_path(d / ".leerie" / "runs" / RUN_ID)
     staging.parent.mkdir(parents=True)
     _git(d, "worktree", "add", "-q", str(staging), f"leerie/runs/{RUN_ID}")
     return d

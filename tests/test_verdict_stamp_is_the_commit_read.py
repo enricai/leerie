@@ -15,6 +15,10 @@ they read too.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import sys
 from pathlib import Path
@@ -36,7 +40,7 @@ ITEMS = [{"item": "add(2, 3) returns 5", "verifiability": "tree"}]
 def _move_run_branch(st) -> str:
     """Point the run branch in the run repository at a new commit of the
     empty tree, without touching staging's checkout; returns that tree."""
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     branch = f"refs/heads/leerie/runs/{st.run_id}"
     tip = _git_out(run_repo, "rev-parse", branch)
     empty = _git_out(run_repo, "hash-object", "-w", "-t", "tree", "/dev/null")
@@ -48,7 +52,7 @@ def _move_run_branch(st) -> str:
 
 
 def _tree_of(st, sha: str) -> str:
-    return _git(st.run_dir / "repo", "rev-parse", f"{sha}^{{tree}}")
+    return _git(leerie._run_repo_path(st.run_dir), "rev-parse", f"{sha}^{{tree}}")
 
 
 def test_stamp_reads_the_commit_not_the_ref(leerie, tmp_path):

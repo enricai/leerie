@@ -20,6 +20,7 @@ import pytest
 
 from tests.conftest import needs_landlock, skip_without_landlock
 
+from tests.conftest import state_root_of
 from tests.test_held_out_relays import _claude_p_state, _Proc
 from tests.test_worker_confinement import _St, run  # noqa: F401
 
@@ -42,7 +43,7 @@ def _spawn_worker(leerie, monkeypatch, run_dir: Path, sid: str,
                   lines: list[str]) -> None:
     """The real `claude_p` → `_invoke_admitted` → `_invoke`; only the
     process is faked, its stdout being `lines` then a result event."""
-    st = _claude_p_state(leerie, run_dir)
+    st = _claude_p_state(leerie, run_dir, state_root_of(run_dir))
     out = lines + [json.dumps({
         "type": "result", "subtype": "success", "is_error": False,
         "num_turns": 1, "result": "{}", "structured_output": {},
@@ -236,7 +237,7 @@ def test_run_health_counts_workers_never_a_commands_output(
     written = {}
     monkeypatch.setattr(leerie, "_write_run_json",
                         lambda d, **kw: written.update(kw))
-    st = _claude_p_state(leerie, run_dir)
+    st = _claude_p_state(leerie, run_dir, state_root_of(run_dir))
     leerie._record_run_health(st)
     # The worker's own result event is the spawn's (`_spawn_worker` adds one
     # with no duration) plus the 60 s one; nothing else counts.

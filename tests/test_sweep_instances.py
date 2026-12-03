@@ -335,7 +335,7 @@ def test_a_task_without_a_sweep_is_unchanged(leerie, tmp_path, monkeypatch):
 def test_the_judge_sees_the_instances_and_what_is_left(leerie, tmp_path,
                                                        monkeypatch):
     run_dir = tmp_path / ".leerie" / "runs" / "sweep-judge"
-    staging = _repo(run_dir / "worktrees" / "staging")
+    staging = _repo(leerie._staging_path(run_dir))
     st = leerie.State(tmp_path / ".leerie", "sweep-judge")
     parent = {"span": "S1", "item": "UI text is translated",
               "parts": [UI_SWEEP["part"]], "verifiability": "tree",

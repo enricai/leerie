@@ -52,7 +52,12 @@ def _state(leerie, tmp_path, **overrides):
                "needs_source_of_truth": False,
                "source_of_truth_pref": "both",
                "skip_repo_map": True,
-               "planning_worktree": str(run_dir / "worktrees" / "planning")}
+               "planning_worktree": str(leerie._run_worktrees(run_dir) / "planning")}
+    # The per-repo keys live in `repos[<alias>]`, never flat (DESIGN §6 *The
+    # workspace*, *Per-repo state*).
+    for key in ("working_branch", "base_sha", "pr_base_branch"):
+        if key in overrides:
+            st.repo_set(key, overrides.pop(key))
     st.data.update(overrides)
     st.save()
     return st

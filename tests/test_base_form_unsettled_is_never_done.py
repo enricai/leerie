@@ -32,8 +32,8 @@ def test_a_base_form_case_the_budget_cuts_is_never_done(leerie, tmp_path):
     w = World(leerie, tmp_path)
     # The base the run starts from has the slow existing case...
     w.commit({"tests/test_slow.py": SLOW}, msg="base: a slow existing case")
-    w.st.data["base_sha"] = asyncio.run(leerie._branch_head_sha(
-        str(w.staging)))
+    w.st.repo_set("base_sha", asyncio.run(leerie._branch_head_sha(
+        str(w.staging))))
     # ...and the run deletes it and changes what it pinned.
     w.commit({"lib.py": LIB.replace("return 5", "return 2", 1),
               "tests/test_slow.py": None})
@@ -89,8 +89,8 @@ def _task_requires_the_slow_case(w) -> None:
 def _slow_world(leerie, tmp_path, budget: float):
     w = World(leerie, tmp_path)
     w.commit({"tests/test_slow.py": SLOW}, msg="base: a slow existing case")
-    w.st.data["base_sha"] = asyncio.run(leerie._branch_head_sha(
-        str(w.staging)))
+    w.st.repo_set("base_sha", asyncio.run(leerie._branch_head_sha(
+        str(w.staging))))
     w.commit({"lib.py": LIB.replace("return 5", "return 2", 1),
               "tests/test_slow.py": None})
     w.caps["confirm_budget_sec"] = budget

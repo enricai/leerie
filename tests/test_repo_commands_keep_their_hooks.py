@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT
+from tests.conftest import REPO_ROOT, state_root_of
 
 # A test command that creates a temporary repository, installs a
 # pre-commit hook in it and asserts the hook ran.
@@ -72,6 +72,7 @@ class _St:
     commands are confined too*), which lives there."""
     def __init__(self, run_dir: Path):
         self.run_dir = run_dir
+        self.state_root = state_root_of(run_dir)
         self.run_id = run_dir.name
         self.data = {"provision": {"recipe": []}, "blt_results": {}}
 

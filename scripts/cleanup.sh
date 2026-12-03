@@ -10,7 +10,7 @@
 #
 # Modes:
 #   cleanup.sh --run-id <id> [--branches | --subtask-branches]
-#     Remove <state-root>/runs/<id>/worktrees/* and prune git metadata.
+#     Remove <state-root>/runs/<id>/worktrees.<alias>/* and prune git metadata.
 #     With --branches also delete leerie/runs/<id> and
 #     leerie/subtasks/<id>/* branches.
 #     With --subtask-branches delete only the subtask branches and keep
@@ -29,6 +29,9 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/worktree-lib.sh"
 # No git command of leerie's own runs a repository hook (DESIGN §6½).
 leerie_git_hooks_off
+# Every run-directory path below is the repository alias's (DESIGN §6 *The
+# workspace*).
+leerie_require_alias
 
 # Honor LEERIE_STATE_DIR — matches setup-run.sh:25 and finalize.sh.
 # Without this, in-container invocations (LEERIE_STATE_DIR=/leerie-state)
@@ -51,7 +54,7 @@ clean_one_run() {
   #                                branch (--subtask-branches; operator use —
   #                                finalize passes no branch flag).
   #
-  # Removes ${run_dir}/worktrees/* (the worktree directories), prunes git
+  # Removes ${run_dir}/worktrees.<alias>/* (the worktree directories), prunes git
   # worktree metadata, and optionally deletes branches. The state dir
   # itself (state.json, run.json, notes/, logs/) is KEPT
   # as an audit trail. Full nuke-the-run-entirely is the Ctrl-C
@@ -60,15 +63,15 @@ clean_one_run() {
   local branch_scope="$2"
   local run_dir="${LEERIE_ROOT}/runs/${run_id}"
   # The registry and branches of a run live in its own repository
-  # (`<run-dir>/repo`, DESIGN §6 *The run's own repository*), whatever the
-  # caller's cwd; a run from before per-run repositories has them in the
-  # repository at the cwd.
-  if [ -f "${run_dir}/repo/HEAD" ]; then
+  # (`<run-dir>/repo.<alias>`, DESIGN §6 *The run's own repository*,
+  # *The workspace*), whatever the caller's cwd; a run from before per-run
+  # repositories has them in the repository at the cwd.
+  if [ -f "$(leerie_run_repo "$run_dir")/HEAD" ]; then
     run_dir="$(cd "$run_dir" && pwd -P)"
     # Named, never discovered (safe.bareRepository=explicit). A temporary
     # assignment: in effect for the function and every command it runs,
     # gone after it, so no subshell is needed.
-    LEERIE_GIT_DIR="${run_dir}/repo" \
+    LEERIE_GIT_DIR="$(leerie_run_repo "$run_dir")" \
       _clean_one_run_here "$run_id" "$branch_scope" "$run_dir"
     return
   fi
@@ -78,16 +81,17 @@ clean_one_run() {
 _clean_one_run_here() {
   local run_id="$1"
   local branch_scope="$2"
-  local run_dir="$3"
+  local run_dir="$3" wts
+  wts="$(leerie_run_worktrees "$run_dir")"
 
-  if [ -d "${run_dir}/worktrees" ]; then
-    for d in "${run_dir}/worktrees"/*/; do
+  if [ -d "$wts" ]; then
+    for d in "$wts"/*/; do
       [ -d "$d" ] || continue
       # A committing tree of its own repository (DESIGN §6 *A repository
       # per committing tree (I6)*): its branch is taken into the run
       # repository, then the tree and its repository go.
       d="${d%/}"
-      tr="${run_dir}/tree-repos/${d##*/}"
+      tr="$(leerie_run_tree_repos "$run_dir")/${d##*/}"
       if [ -n "${LEERIE_GIT_DIR:-}" ] && [ -f "$tr/HEAD" ]; then
         if leerie_take_tree_branch "$tr" \
             "$(leerie_tree_branch_of "$run_id" "${d##*/}")"; then
@@ -112,7 +116,7 @@ _clean_one_run_here() {
       # stale worktree directory persists across cleanups and blocks
       # `resume`'s new-worktree.sh from re-creating the worktree at
       # the same path. Path is sandboxed under
-      # .leerie/runs/<run-id>/worktrees/<run-id[:12]>-<sid>; the leading `[ -d ]` plus
+      # .leerie/runs/<run-id>/worktrees.<alias>/<run-id[:12]>-<sid>; the leading `[ -d ]` plus
       # the glob restricts scope to that directory's children.
       if [ -d "$d" ] && ! leerie_rm_owned "$d"; then
         echo "cleanup: could not remove ${d}" >&2
@@ -120,7 +124,7 @@ _clean_one_run_here() {
     done
     # Remove the now-empty worktrees dir if everything went; harmless if
     # something stayed behind (rmdir refuses non-empty).
-    rmdir "${run_dir}/worktrees" 2>/dev/null || true
+    rmdir "$wts" 2>/dev/null || true
   fi
   # Scoped prune: leerie's OWN registrations only. A bare
   # `git worktree prune` is repository-global with no grace period, so

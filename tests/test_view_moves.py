@@ -9,6 +9,10 @@ when that differs, and counts its runs.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 import sys
@@ -141,7 +145,7 @@ def test_a_new_tip_with_the_same_inputs_keeps_the_install(
     (v1 / "dist" / "stale.txt").write_text("old")
     (v1 / "node_modules" / ".cache").mkdir()
     (v1 / "node_modules" / ".cache" / "x").write_text("old")
-    poison = v1.parent.parent / "worktrees" / ".stores" / "tree-stores" / v1.name / "uv" / "old"
+    poison = leerie._run_worktrees(v1.parent.parent) / ".stores" / "tree-stores" / v1.name / "uv" / "old"
     poison.parent.mkdir(parents=True, exist_ok=True)
     poison.write_text("old")
     measured = leerie._measure_dir(st, v1)
@@ -285,7 +289,7 @@ def test_a_rewritten_dot_git_is_pointed_back(leerie, env, tmp_path):
     assert (v2 / "src" / "a.txt").read_text() == "3"
     assert _git(other, "rev-parse", "--verify", "-q", "HEAD",
                 check=False) == ""
-    admin = leerie._admin_dir_of(st.run_dir / "repo", v2)
+    admin = leerie._admin_dir_of(leerie._run_repo_path(st.run_dir), v2)
     assert admin is not None
     assert (v2 / ".git").read_text() == f"gitdir: {admin}\n"
 
@@ -520,7 +524,7 @@ def test_the_install_key_is_what_the_install_read(leerie, env):
     assert "package.json" in files
     assert "src/a.txt" not in files    # the build read it, not the install
     b = _commit(leerie, staging, {"src/a.txt": "3"})
-    repo = st.run_dir / "repo"
+    repo = leerie._run_repo_path(st.run_dir)
     recipe = st.data["provision"]["recipe"]
     reads = (frozenset({"cfg/lock.txt", "cfg/absent.txt"}),
              frozenset({"pkgs"}))

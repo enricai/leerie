@@ -932,6 +932,7 @@ def test_an_entry_names_the_host_wide_ledger(leerie, tmp_path, monkeypatch):
     shares: the launcher's mount locally, the state root's `.host` where
     there is none (Fly, EC2) — never a per-run or `/tmp` path."""
     class _St:
+        state_root = tmp_path / "state"
         run_dir = tmp_path / "state" / "runs" / "r1"
     host = tmp_path / "hostmount"
     host.mkdir()

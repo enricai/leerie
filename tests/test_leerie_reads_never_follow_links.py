@@ -23,6 +23,10 @@ read through the filesystem reads whatever it points at. These pin:
   primitive is classified, so a new one cannot appear unexamined."""
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import ast
 import asyncio
 import json
@@ -35,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.conftest import PerRepoFields, per_repo
 from tests.conftest import run_git_cwd_first_stdout as _git  # noqa: E402
 
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -83,7 +88,11 @@ def test_no_link_beneath_glob_and_listdir(leerie, tmp_path):
 
 # --- I1: the PR template -----------------------------------------------------
 
-def _checkout_and_run(tmp_path: Path, plant) -> tuple[Path, types.SimpleNamespace]:
+class _St(PerRepoFields, types.SimpleNamespace):
+    """A stand-in State with the per-repo accessors."""
+
+
+def _checkout_and_run(tmp_path: Path, plant) -> tuple[Path, _St]:
     """A checkout whose committed content `plant(checkout)` shapes, and a
     run of it: its own repository (a bare clone) and `base_sha`."""
     co = tmp_path / "work"
@@ -97,12 +106,12 @@ def _checkout_and_run(tmp_path: Path, plant) -> tuple[Path, types.SimpleNamespac
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     subprocess.run(["git", "clone", "-q", "--bare", str(co),
-                    str(run_dir / "repo")], check=True, timeout=60)
+                    str(leerie._run_repo_path(run_dir))], check=True, timeout=60)
     (run_dir / "run.json").write_text(json.dumps({"no_push": False}))
-    st = types.SimpleNamespace(
+    st = _St(
         run_dir=run_dir, run_id="r26",
         data={"task": "t", "worker_count": 0,
-              "base_sha": _git(co, "rev-parse", "HEAD")},
+              **per_repo(base_sha=_git(co, "rev-parse", "HEAD"))},
         bump_workers=lambda caps: None)
     return co, st
 
@@ -219,7 +228,7 @@ def test_a_link_in_the_multi_template_directory_is_not_a_template(
 
     _co, st = _checkout_and_run(tmp_path, plant)
     assert leerie._find_pr_template(
-        st.run_dir / "repo", st.data["base_sha"]) == (
+        leerie._run_repo_path(st.run_dir), st.repo_get("base_sha")) == (
         ".github/PULL_REQUEST_TEMPLATE/b.md", "b\n", False)
 
 

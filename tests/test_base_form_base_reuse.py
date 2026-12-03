@@ -85,7 +85,7 @@ def env(leerie, tmp_path, monkeypatch):
     monkeypatch.setenv("LEERIE_STATE_DIR", str(state))
     monkeypatch.setattr(leerie, "_cgroup_create", lambda *a, **k: None)
     st = _St(repo, state)
-    st.data["base_sha"] = base               # _diff_base reads this
+    st.repo_set("base_sha", base)               # _diff_base reads this
     st.data["provision"] = {"recipe": [
         {"kind": "install", "command": [sys.executable, "-c", INSTALL],
          "working_dir": "."}]}

@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import state_root_of
 
 # ---------------------------------------------------------------------------
 # shared constants
@@ -178,6 +179,7 @@ def _make_state(leerie, run_dir: Path):
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "e2e-test-run"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -256,7 +258,7 @@ class TestHealPipelineE2E:
 
     def _run(self, leerie, tmp_path: Path):
         """Execute the pipeline and return (run_dir, judge_dir, heal_dir, records)."""
-        run_dir = tmp_path / "run"
+        run_dir = tmp_path / "state" / "runs" / "run"
         judge_dir = tmp_path / "judge-results"
         heal_dir = tmp_path / "healing"
 

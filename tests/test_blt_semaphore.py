@@ -19,7 +19,7 @@ import types
 
 import pytest
 
-from tests.conftest import measure_run_dir
+from tests.conftest import measure_run_dir, measure_state_root
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +96,8 @@ def _peak_under(leerie, monkeypatch, tmp_path, cap, n=6, tag=""):
         sts = [types.SimpleNamespace(data={"provision": {"recipe": []},
                                            "blt_peak": {"memory_bytes": 1}},
                                      save=lambda: None,
-                                     run_dir=measure_run_dir(tmp_path))
+                                     run_dir=measure_run_dir(tmp_path),
+                               state_root=measure_state_root(tmp_path))
                for _ in trees]
         await asyncio.gather(*[
             leerie._measure_axes(str(t), {"tests": "pytest"}, st,
@@ -138,7 +139,8 @@ def test_a_memo_hit_does_not_take_the_gate(leerie, monkeypatch, tmp_path):
     d = _git_repo(tmp_path, "wt")
     st = types.SimpleNamespace(data={"provision": {"recipe": []}},
                                save=lambda: None,
-                               run_dir=measure_run_dir(tmp_path))
+                               run_dir=measure_run_dir(tmp_path),
+                               state_root=measure_state_root(tmp_path))
 
     async def _go():
         await leerie._measure_axes(str(d), {"tests": "pytest"}, st,

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import needs_landlock, skip_without_landlock, run_git_out  # noqa: E402
+from tests.conftest import per_repo
 
 
 class _Clock:
@@ -673,16 +674,16 @@ def e3_repo(leerie, tmp_path):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     st = leerie.State(leerie_root, run_id)
-    st.data = {"task": "x", "working_branch": "main", "base_sha": base,
+    st.data = {"task": "x", **per_repo(working_branch="main", base_sha=base),
                "conformance": {"_baseline": {"sha": base}}}
     st.repo_root = repo
     st.save()
     # Staging on the run branch in the run's own repository (DESIGN §6
     # *The run's own repository*), as setup-run.sh leaves it.
     leerie._ensure_run_repo(st)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(st.run_repo, "worktree", "add", "-q", "-b", f"leerie/runs/{run_id}",
          str(staging), base)
     (staging / "tests" / "test_suite.py").write_text(
@@ -992,9 +993,9 @@ def coupled_repo(leerie, tmp_path):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     st = leerie.State(leerie_root, run_id)
-    st.data = {"task": "x", "working_branch": "main", "base_sha": base,
+    st.data = {"task": "x", **per_repo(working_branch="main", base_sha=base),
                "conformance": {"_baseline": {"sha": base}},
                "baseline_failing_ids": []}
     st.repo_root = repo
@@ -1002,7 +1003,7 @@ def coupled_repo(leerie, tmp_path):
     # Staging on the run branch in the run's own repository (DESIGN §6
     # *The run's own repository*), as setup-run.sh leaves it.
     leerie._ensure_run_repo(st)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(st.run_repo, "worktree", "add", "-q", "-b", f"leerie/runs/{run_id}",
          str(staging), base)
     (staging / "app" / "core.py").write_text("VALUE = 2\n")

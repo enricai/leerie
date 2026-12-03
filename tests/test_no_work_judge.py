@@ -34,7 +34,7 @@ def _minimal_state(leerie, tmp_path, run_id="test-no-work-judge-aaa"):
                "categories": ["documentation"],
                # _judgment_cwd raises without it (DESIGN §12
                # *Judgment-worker isolation*).
-               "planning_worktree": str(run_dir / "worktrees" / "planning")}
+               "planning_worktree": str(leerie._run_worktrees(run_dir) / "planning")}
     st.save()
     return st
 

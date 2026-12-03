@@ -28,7 +28,7 @@ def test_a_measured_command_works_in_its_own_tree(leerie, run):
     view = run["wts"][f"{run['run_dir'].name}-view-staging"]
     g = _measure(leerie, run, view)
     own = leerie._measure_dir(_state(run), view)
-    stores = run["run_dir"] / "worktrees" / ".stores" / "stores"
+    stores = leerie._run_worktrees(run["run_dir"]) / ".stores" / "stores"
     stores.mkdir(parents=True, exist_ok=True)
     (stores / "pkg.txt").write_text("stored\n")
     got = _probe(leerie, g, f"""
@@ -46,9 +46,9 @@ def test_a_measured_command_is_refused_the_runs_state(leerie, run):
     rd, w = run["run_dir"], run["wts"]
     view = w[f"{rd.name}-view-staging"]
     g = _measure(leerie, run, view)
-    stores = run["state_root"] / "runs" / "another-run" / "worktrees" / ".stores" / "stores"
+    stores = leerie._run_worktrees(run["state_root"] / "runs" / "another-run") / ".stores" / "stores"
     stores.mkdir(parents=True, exist_ok=True)
-    cache = rd / "worktrees" / ".stores" / "cache"
+    cache = leerie._run_worktrees(rd) / ".stores" / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     got = _probe(leerie, g, f"""
 read held-out set|cat {rd}/acceptance/set-1/test_held.py
@@ -60,7 +60,7 @@ write worker cache|echo x > {cache}/planted
 write another run store|echo x > {stores}/planted
 move run repo ref|git --git-dir={run['repo']} update-ref refs/heads/main HEAD
 write run repo refs|echo x > {run['repo']}/refs/heads/planted
-write tree repo|echo x > {rd}/tree-repos/staging/planted
+write tree repo|echo x > {leerie._run_tree_repos(rd)}/staging/planted
 write sibling tree|echo x > {w['wt-b']}/planted.py
 read sibling tree|cat {w['wt-b']}/secret.py
 write staging|echo x > {w['staging']}/planted.py
@@ -180,7 +180,7 @@ read task|cat {rd}/task.md
 read state|cat {rd}/state.json
 read a worker dir|ls {rd}/{leerie.WORKERS_DIR}/wt-a
 read sibling tree|cat {w['wt-b']}/secret.py
-list another tree repo|ls {rd}/tree-repos/wt-b
+list another tree repo|ls {leerie._run_tree_repos(rd)}/wt-b
 read its own tree|cat {tree}/app.py
 """, dict(g.env))
             # The probe can succeed: its own tree is read.

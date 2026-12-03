@@ -22,6 +22,7 @@ import pytest
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
 import functools
 from tests.conftest import run_git_out  # noqa: E402
+from tests.conftest import per_repo
 
 MODELS = {"pr_reviewer": "opus", "contract_extractor": "sonnet",
           "delivery_judge": "sonnet", "conformer": "sonnet"}
@@ -136,11 +137,11 @@ def test_routes(leerie):
 
 # === contract literals: extraction and the check on a real tree ============
 
-def _integrated_repo(tmp_path, cp_text):
+def _integrated_repo(leerie, tmp_path, cp_text):
     """A staging worktree whose first-parent history integrates feat-001
     (the owner, consuming a mode) and feat-002 (the counterpart)."""
     leerie_dir = tmp_path / "run"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     _git(staging, "init", "-q", "-b", "main")
     _git(staging, "config", "user.email", "t@t")
@@ -168,7 +169,7 @@ def _integrated_repo(tmp_path, cp_text):
 
 def _risk_state(leerie, tmp_path, detail):
     st = leerie.State(tmp_path / ".leerie", "r")
-    st.data = {"working_branch": "main", "risk_register": {
+    st.data = {**per_repo(working_branch="main"), "risk_register": {
         "feat-001": [
             {"kind": "untested_change", "detail": "no test",
              "source": "implementer"},
@@ -194,7 +195,7 @@ def _stub_extractor(leerie, monkeypatch, replies):
 
 def test_extract_validates_caches_and_the_check_flags(
         leerie, tmp_path, monkeypatch):
-    leerie_dir, _ = _integrated_repo(tmp_path, "export const MODE = "
+    leerie_dir, _ = _integrated_repo(leerie, tmp_path, "export const MODE = "
                                      "'autopay';\n")
     st = _risk_state(leerie, tmp_path,
                      "assumes feat-002 emits mode 'auto'")
@@ -226,7 +227,7 @@ def test_extract_validates_caches_and_the_check_flags(
 
 
 def test_an_honoured_contract_is_not_flagged(leerie, tmp_path, monkeypatch):
-    leerie_dir, _ = _integrated_repo(tmp_path, "export const MODE = "
+    leerie_dir, _ = _integrated_repo(leerie, tmp_path, "export const MODE = "
                                      "'auto';\n")
     st = _risk_state(leerie, tmp_path, "assumes feat-002 emits mode 'auto'")
     _stub_extractor(leerie, monkeypatch, [{
@@ -252,7 +253,7 @@ def test_an_honoured_contract_is_not_flagged(leerie, tmp_path, monkeypatch):
 ])
 def test_extraction_is_validated_by_code(leerie, tmp_path, monkeypatch,
                                          reply, expect):
-    leerie_dir, _ = _integrated_repo(tmp_path, "x\n")
+    leerie_dir, _ = _integrated_repo(leerie, tmp_path, "x\n")
     st = _risk_state(leerie, tmp_path, "assumes feat-002 emits mode 'auto'")
     _stub_extractor(leerie, monkeypatch, [{
         "literal_kind": "string_value", "symbol": None, **reply}])
@@ -266,7 +267,7 @@ def test_extraction_is_validated_by_code(leerie, tmp_path, monkeypatch,
 
 def test_an_extractor_failure_is_recorded_not_raised(leerie, tmp_path,
                                                     monkeypatch):
-    leerie_dir, _ = _integrated_repo(tmp_path, "x\n")
+    leerie_dir, _ = _integrated_repo(leerie, tmp_path, "x\n")
     st = _risk_state(leerie, tmp_path, "assumes 'auto'")
     _stub_extractor(leerie, monkeypatch, [leerie.WorkerError("boom")])
     asyncio.run(leerie._extract_contract_literals(
@@ -304,15 +305,15 @@ def _judge_capture(leerie, monkeypatch):
 def test_prejudge_sends_the_sections_and_records_counts(
         leerie, tmp_path, monkeypatch):
     leerie_dir, staging = _integrated_repo(
-        tmp_path, "export const MODE = 'autopay';\n")
+        leerie, tmp_path, "export const MODE = 'autopay';\n")
     st = _risk_state(leerie, tmp_path, "assumes feat-002 emits mode 'auto'")
+    # The prejudge runs only with the base the run branch was cut from
+    # (DESIGN §6 *The run's own repository*).
+    st.repo_set("base_sha", subprocess.run(
+        ["git", "-C", str(staging), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True).stdout.strip())
     st.data.update({
         "task": "t", "required_items": [{"item": "never name the site"}],
-        # The prejudge runs only with the base the run branch was cut from
-        # (DESIGN §6 *The run's own repository*).
-        "base_sha": subprocess.run(
-            ["git", "-C", str(staging), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True).stdout.strip(),
         "contract_literal_checks": {"feat-001#1": {
             "owner_sid": "feat-001", "risk_index": 1,
             "detail": "assumes feat-002 emits mode 'auto'", "where": "",
@@ -335,12 +336,12 @@ def test_prejudge_sends_the_sections_and_records_counts(
 
 def test_without_evidence_the_judge_prompt_is_unchanged(
         leerie, tmp_path, monkeypatch):
-    leerie_dir, _ = _integrated_repo(tmp_path, "x\n")
+    leerie_dir, _ = _integrated_repo(leerie, tmp_path, "x\n")
     st = _risk_state(leerie, tmp_path, "d")
     st.data.update({"task": "t",
                     "required_items": [{"item": "never name the site"}]})
     prompts = _judge_capture(leerie, monkeypatch)
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     for ev in (None, []):
         asyncio.run(leerie._delivery_judge_unmet(
             "t", st.data["required_items"], staging, st,

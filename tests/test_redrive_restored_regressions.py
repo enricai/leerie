@@ -22,6 +22,7 @@ import json
 
 import pytest
 
+from tests.conftest import per_repo
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_base_form_redrive import CASE_A, CASE_B, PIN, _world
 
@@ -833,8 +834,9 @@ class RealWorld:
         (st.run_dir / "plan.json").write_text(json.dumps(plan))
         st.data = {
             "task": "make add return the sum of its arguments",
-            "verbosity": "quiet", "working_branch": "main",
-            "worker_count": 0, "base_sha": base,
+            "verbosity": "quiet",
+            **per_repo(working_branch="main", base_sha=base),
+            "worker_count": 0,
             "repo_state_before_planning": {"head": base},
             "subtask_status": {"s1": "complete"},
             "required_items": [{"item": ITEM, "span": "S1",
@@ -847,9 +849,9 @@ class RealWorld:
             "acceptance": {"validity_base": base, "sets": [], "gate": {}}}
         st.save()
         leerie._ensure_run_repo(st)
-        run_repo = st.run_dir / "repo"
+        run_repo = leerie._run_repo_path(st.run_dir)
         _git(run_repo, "fetch", "-q", str(repo), f"+{head}:refs/leerie/t")
-        self.staging = st.run_dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(st.run_dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         _git(run_repo, "worktree", "add", "-q", "-B",
              leerie._compute_run_branch(st.run_id), str(self.staging), head)

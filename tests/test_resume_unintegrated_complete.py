@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import worker_exit
+from tests.conftest import per_repo
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_out  # noqa: E402
 
@@ -52,7 +53,7 @@ def _setup(leerie, tmp_path: Path, monkeypatch):
     st.repo_root = repo
     st.data = {"task": "t", "waves": [["a", "b"]], "completed_waves": 0,
                "skip_base_baseline": True, "subtask_status": {},
-               "working_branch": "main"}
+               **per_repo(working_branch="main")}
     st.save()
     # `repo` below is the run's own repository (DESIGN §6 *The run's own
     # repository*): the run's branches, the scripts' working directory.
@@ -222,7 +223,7 @@ def test_not_integrated_is_exit_one_only(leerie, tmp_path, monkeypatch):
     subprocess.run(["bash", str(REPO_ROOT / "scripts" / "setup-run.sh"),
                     RUN_ID, "main"], cwd=repo, check=True,
                    capture_output=True)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     _git(repo, "branch", f"leerie/subtasks/{RUN_ID}/merged",
          f"leerie/runs/{RUN_ID}")
     wt = tmp_path / "side"

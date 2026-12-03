@@ -66,7 +66,7 @@ def _repo(tmp_path: Path) -> tuple[Path, str]:
 def _state(leerie, tmp_path, **data):
     root = tmp_path / ".leerie"
     run_id = "test-d1"
-    (root / "runs" / run_id / "worktrees" / "staging").mkdir(parents=True)
+    (root / "runs" / leerie._staging_path(run_id)).mkdir(parents=True)
     st = leerie.State(root, run_id)
     st.data = {"task": "t", "worker_count": 0, **data}
     st.save()

@@ -370,7 +370,7 @@ def _integ(leerie, tmp_path, monkeypatch):
     st = tij._state(leerie, tmp_path)
     st.data["skip_integration_check"] = True
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = tij._conflicting_staging(leerie_dir)
+    staging, pre = tij._conflicting_staging(leerie, leerie_dir)
     monkeypatch.setattr(leerie, "_run_script",
                         tij._real_conflict_script(staging))
     monkeypatch.setattr(leerie, "_log_session_id", lambda p: "sess-1")

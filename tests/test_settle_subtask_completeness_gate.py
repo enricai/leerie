@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import relocate_into_run_repo
+from tests.conftest import per_repo
 
 
 # === Tier 1: _settle_subtask source-coupling ================================
@@ -143,11 +144,11 @@ def env(leerie, tmp_path):
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    (run_dir / "worktrees").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
+    staging = leerie._staging_path(run_dir)
     _run(["git", "worktree", "add", "-q", str(staging), run_branch], cwd=repo)
     st = leerie.State(leerie_root, run_id)
-    st.data = {"task": "x", "working_branch": "main"}
+    st.data = {"task": "x", **per_repo(working_branch="main")}
     st.save()
     # The run's own repository (DESIGN §6 *The run's own repository*).
     relocate_into_run_repo(leerie, st)

@@ -650,6 +650,12 @@ DEFAULT_CAPS = {
 # `state.json` field table in IMPLEMENTATION.md §8 — drift in either
 # direction is caught by tests/test_state_fields.py.
 STATE_FIELDS = (
+    # repos: {alias: {root, working_branch, pr_base_branch, base_sha}} -- the
+    # inherently per-repo keys, read through `State.repo_get` and written by
+    # `State.repo_set`, held only here, never flat (DESIGN §6 *The
+    # workspace*, *Per-repo state*). The rows below for those keys document
+    # the fields of a `repos` entry.
+    "repos",
     "task", "started_at", "finished_at",
     "waves", "completed_waves", "subtask_status",
     # Written by the LAUNCHER's `accept-blocked` mutator, not by this
@@ -1113,25 +1119,27 @@ STATE_FIELDS = (
     # rolled back*): the cached verifiability classification, the prior
     # evidence kept repairs re-verified, their intermittent regressions.
     "delivery_ratchet",
-    # working_branch: the user's branch at the moment phase_classify
+    # working_branch (per repo, in `repos`): the user's branch at the moment phase_classify
     # runs (`git rev-parse --abbrev-ref HEAD`). Mirrored to run.json
     # and to `<state-root>/runs/<id>/working-branch` (setup-run.sh writes
     # the on-disk copy later). The PR-facing name; leerie's own diffs
     # against the base read `base_sha` (below).
     "working_branch",
-    # run_repo: "repo" once the run's own repository `<run-dir>/repo`
-    # exists (DESIGN §6 *The run's own repository*).
+    # run_repo: the name of the run's own repository in its run directory,
+    # `repo.<alias>` (`repo` before layout 5), once it exists (DESIGN §6
+    # *The run's own repository*, *The workspace*). Host tools read it to
+    # find the repository of a run of any layout.
     "run_repo",
     # run_layout: RUN_LAYOUT_VERSION at the run's fresh start, never
     # rewritten. Absent = a layout from before the field. `resume` and
     # `--phase` refuse any other value (`_refuse_other_run_layout`).
     "run_layout",
-    # base_sha: the commit setup-run.sh cut the run branch from, recorded
+    # base_sha (per repo, in `repos`): the commit setup-run.sh cut the run branch from, recorded
     # once by phase_execute. Every comparison leerie makes against the base
     # reads it, never the working branch's name, which in the run's
     # repository is a ref a worker can move.
     "base_sha",
-    # pr_base_branch: the final branch this run's PR merges into. Defaults
+    # pr_base_branch (per repo, in `repos`): the final branch this run's PR merges into. Defaults
     # to working_branch when the user does not override it via
     # --pr-base-branch / LEERIE_PR_BASE_BRANCH / leerie.toml. This is the
     # PR base ONLY — never the diff fork-point, which is base_sha
@@ -6839,13 +6847,13 @@ def _subtask_worktree_path(leerie_dir: Path, sid: str) -> Path:
     """`<run-dir>/worktrees/<prefix>-<sid>` — where `new-worktree.sh` puts a
     subtask's worktree. The run directory's own name is the run id."""
     leerie_dir = Path(leerie_dir)
-    return leerie_dir / "worktrees" / _worktree_dirname(leerie_dir.name, sid)
+    return _run_worktrees(leerie_dir) / _worktree_dirname(leerie_dir.name, sid)
 
 
 def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     """Clean up after an abnormal exit (signal, exception, WorkerError).
 
-    Always: remove every git worktree under `st.run_dir / "worktrees"`,
+    Always: remove every git worktree under `_run_worktrees(st.run_dir)`,
     then `_prune_leerie_worktrees` (scoped) to clear stale metadata.
     Per-worktree
     failures are caught — one bad worktree shouldn't block the others.
@@ -6862,7 +6870,7 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     process killed me, user probably wants to recover.\""""
     if st is None or st.run_id is None:
         return
-    worktrees_dir = st.run_dir / "worktrees"
+    worktrees_dir = _run_worktrees(st.run_dir)
     has_worktrees = worktrees_dir.is_dir() and any(worktrees_dir.iterdir())
     # full_purge requires a log line (it's removing the whole run dir);
     # worktrees-only with nothing to do is silent (e.g., preflight died
@@ -6907,7 +6915,7 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
             # A committing tree of its own repository: its branch taken,
             # then the tree and its repository removed; kept when the take
             # fails (DESIGN §6 *A repository per committing tree (I6)*).
-            if (st.run_dir / TREE_REPOS_NAME / entry.name / "HEAD").is_file():
+            if (_run_tree_repos(st.run_dir) / entry.name / "HEAD").is_file():
                 if _drop_tree_repo(st.run_dir, entry.name, take=True):
                     _rmtree_owned(entry)
                 if entry.exists():
@@ -6961,7 +6969,8 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     if failed_removals:
         log(f"  cleanup: {failed_removals} worktree(s) not removed within "
             f"{worktree_remove_timeout}s — run "
-            f"`scripts/cleanup.sh --run-id {st.run_id}` to finish manually")
+            f"`LEERIE_REPO_ALIAS={_repo_alias()} scripts/cleanup.sh "
+            f"--run-id {st.run_id}` to finish manually")
     # Scoped: a bare prune here is repository-global against the shared,
     # bind-mounted `.git` and drops the host's own registrations (F19).
     # Scoped to THIS run's directory, not the whole state root — every
@@ -6996,7 +7005,7 @@ def _helper_worktree_path(st: "State", name: str) -> Path:
     admin entry never competes with another run's for one name (DESIGN §6
     *Never a repository-global git operation*). The run directory's own
     name is the run id, as for `_subtask_worktree_path`."""
-    return st.run_dir / "worktrees" / _worktree_dirname(st.run_dir.name,
+    return _run_worktrees(st.run_dir) / _worktree_dirname(st.run_dir.name,
                                                         name)
 
 
@@ -7284,11 +7293,11 @@ def _tree_stores_dir(cwd: str | Path | None) -> tuple[Path, Path] | None:
     if cwd is None:
         return None
     p = Path(os.path.abspath(cwd))
-    ups = [d for d in (p, *p.parents) if d.parent.name == "worktrees"
+    ups = [d for d in (p, *p.parents) if _is_worktrees_dir(d.parent)
            and d.name not in (STORES_HOME_NAME, SELFCHECK_COPIES_NAME)]
     for d in (*[d for d in reversed(ups)
                 if os.path.realpath(d) in _CLONE_CACHES
-                or _is_git_dir(d.parent.parent / RUN_REPO_NAME)],
+                or _is_git_dir(_repo_of_tree(d))],
               *[d for d in ups if (d / ".git").exists()]):
         return d, _stores_home(d.parent.parent) / TREE_STORES_DIRNAME / d.name
     return None
@@ -7370,7 +7379,7 @@ def _tree_cache(cwd: str | Path | None) -> Path | None:
     run_dir = tree.parent.parent
     # The directory, not what is in it: its committing worker writes the
     # repository's contents, never the entry in `tree-repos/`.
-    if (run_dir / TREE_REPOS_NAME / tree.name).is_dir():
+    if (_run_tree_repos(run_dir) / tree.name).is_dir():
         return _stores_home(run_dir) / WORKER_CACHE_DIR
     return None
 
@@ -7783,9 +7792,9 @@ def _drop_view(leerie_dir: Path, tree: Path) -> None:
     a process before a resume made goes too. Absent ones are the idempotent
     case."""
     run_dir = Path(leerie_dir)
-    view = run_dir / "worktrees" / _worktree_dirname(
+    view = _run_worktrees(run_dir) / _worktree_dirname(
         run_dir.name, f"view-{Path(tree).name}")
-    subprocess.run(["git", "--git-dir", str(run_dir / RUN_REPO_NAME),
+    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir)),
                     "worktree", "remove", "--force", str(view)],
                    capture_output=True, check=False)
     if view.exists() or view.is_symlink():
@@ -7823,7 +7832,7 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
     branch = f"leerie/subtasks/{run_id}/{sid}"
     # Named explicitly, not `cwd=`: a repository that is gone is a git
     # error here (the idempotent case), never an exception.
-    repo = str(Path(leerie_dir) / RUN_REPO_NAME)
+    repo = str(_run_repo_path(Path(leerie_dir)))
     try:
         await _run_proc(["git", "--git-dir", repo, "worktree", "remove",
                         "--force", str(worktree)], timeout=240)
@@ -7855,7 +7864,7 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
     # A tree of its own repository: its branch is taken, then the tree and
     # its repository go (DESIGN §6 *A repository per committing tree (I6)*).
     # A take that fails keeps both, and the view of what it holds.
-    if (Path(leerie_dir) / TREE_REPOS_NAME / worktree.name / "HEAD").is_file():
+    if (_run_tree_repos(Path(leerie_dir)) / worktree.name / "HEAD").is_file():
         if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
                                    worktree.name, take=True):
             await asyncio.to_thread(_rmtree_owned, worktree)
@@ -7863,7 +7872,7 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
         return
     try:
         await _run_proc(["git", "--git-dir",
-                        str(Path(leerie_dir) / RUN_REPO_NAME),
+                        str(_run_repo_path(Path(leerie_dir))),
                         "worktree", "remove", "--force", str(worktree)],
                        timeout=240)
     except subprocess.TimeoutExpired:
@@ -9210,7 +9219,7 @@ def compose_pr_body(state: dict, run_id: str) -> str:
     wave_count = len(waves)
     subtask_count = sum(len(w) for w in waves)
     worker_count = state.get("worker_count")
-    working_branch = state.get("working_branch")
+    working_branch = _repo_field(state, "working_branch")
     leerie_version = state.get("leerie_version")
     # The commit disambiguates the version: plugin.json only moves on a
     # release commit while install.sh tracks `main`, so `v0.11.1` alone cannot
@@ -13507,20 +13516,115 @@ async def _run_script(name: str, *args: str,
     absolute, since a relative `.leerie` would resolve inside that
     repository."""
     env = {**os.environ,
-           "LEERIE_STATE_DIR": str(Path(st.run_dir).resolve().parent.parent),
+           "LEERIE_STATE_DIR": str(_checked_state_root(st)),
            # Named, never discovered (safe.bareRepository=explicit): the
            # scripts' repository-level git goes through `leerie_repo_git`.
-           "LEERIE_GIT_DIR": str(_run_repo(st))}
+           "LEERIE_GIT_DIR": str(_run_repo(st)),
+           "LEERIE_REPO_ALIAS": _repo_alias()}
     return await _run_proc(["bash", str(SCRIPTS / name), *args],
                           cwd=str(_run_repo(st)), env=env,
                           timeout=RUN_SCRIPT_TIMEOUT)
 
 
 # The run's own repository (DESIGN §6 *The run's own repository*, RC4/I4):
-# `<run-dir>/repo`, a bare, self-contained repository every tree a worker
-# gets hangs off, so no worker's git verb reaches the user's refs, stash,
-# config, `info/exclude`, hooks or worktree registry.
-RUN_REPO_NAME = "repo"
+# `<run-dir>/repo.<alias>`, a bare, self-contained repository every tree a
+# worker gets hangs off, so no worker's git verb reaches the user's refs,
+# stash, config, `info/exclude`, hooks or worktree registry. These are the
+# prefixes of a run directory's per-repo siblings, each joined with
+# `.<alias>` (DESIGN §6 *The workspace*).
+RUN_REPO_NAME, TREES_DIRNAME = "repo", "worktrees"
+TREE_REPOS_NAME, CLONE_GITS_NAME = "tree-repos", "clone-gits"
+
+
+def _repo_alias() -> str:
+    """The run's one repository alias, `LEERIE_REPO_ALIAS`: the launcher
+    resolves the workspace and is the only place an alias is derived
+    (DESIGN §6 *The workspace*); `main()` dies before any phase without it."""
+    return os.environ["LEERIE_REPO_ALIAS"]
+
+
+# The first run layout that holds the per-repo keys in `repos` (DESIGN §6
+# *A run directory is continued only by a leerie of its layout*).
+REPOS_MAP_LAYOUT = 5
+
+
+def _repo_field(data: Mapping, key: str,
+                alias: str | None = None) -> str | None:
+    """A per-repo key of a run's own `state.json` data: `repos[alias][key]`
+    (DESIGN §6 *The workspace*, *Per-repo state*)."""
+    return (((data.get("repos") or {}).get(alias or _repo_alias()) or {})
+            .get(key))
+
+
+def _recorded_repo_field(data: Mapping, key: str) -> str | None:
+    """A per-repo key of ANOTHER run's `state.json` data, read by the layout
+    that run recorded: from layout 5 its one `repos` entry (the one its
+    `run_repo`, `repo.<alias>`, names), before it the flat key."""
+    layout = data.get("run_layout")
+    if not isinstance(layout, int) or layout < REPOS_MAP_LAYOUT:
+        return data.get(key)
+    alias = _alias_suffix(str(data.get("run_repo") or ""), RUN_REPO_NAME)
+    return _repo_field(data, key, alias) if alias else None
+
+
+def _run_repo_path(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/repo.<alias>`: the run's own repository."""
+    return Path(run_dir) / f"{RUN_REPO_NAME}.{alias or _repo_alias()}"
+
+
+def _run_worktrees(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/worktrees.<alias>`: every tree of the run."""
+    return Path(run_dir) / f"{TREES_DIRNAME}.{alias or _repo_alias()}"
+
+
+def _run_tree_repos(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/tree-repos.<alias>`."""
+    return Path(run_dir) / f"{TREE_REPOS_NAME}.{alias or _repo_alias()}"
+
+
+def _run_clone_gits(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/clone-gits.<alias>`."""
+    return Path(run_dir) / f"{CLONE_GITS_NAME}.{alias or _repo_alias()}"
+
+
+def _staging_path(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run>/worktrees.<alias>/staging`: the one spelling of the staging
+    worktree's path."""
+    return _run_worktrees(run_dir, alias) / "staging"
+
+
+def _alias_suffix(name: str, base: str) -> str | None:
+    """`<alias>` of a directory named `<base>.<alias>`, else None."""
+    pre = base + "."
+    return name[len(pre):] if name.startswith(pre) and len(name) > len(pre) \
+        else None
+
+
+def _is_worktrees_dir(p: Path) -> bool:
+    return _alias_suffix(p.name, TREES_DIRNAME) is not None
+
+
+def _is_tree_repos_dir(p: Path) -> bool:
+    return _alias_suffix(p.name, TREE_REPOS_NAME) is not None
+
+
+def _is_run_repo_dir(p: Path) -> bool:
+    return _alias_suffix(p.name, RUN_REPO_NAME) is not None
+
+
+def _tree_alias(tree: str | Path) -> str | None:
+    """The alias a tree belongs to: the suffix of `tree.parent.name`
+    (`worktrees.<alias>` or `tree-repos.<alias>`)."""
+    n = Path(tree).parent.name
+    return (_alias_suffix(n, TREES_DIRNAME)
+            or _alias_suffix(n, TREE_REPOS_NAME))
+
+
+def _repo_of_tree(tree: str | Path) -> Path:
+    """A tree's run repository: `tree.parent.parent / repo.<alias>`, the
+    alias from `tree.parent.name`."""
+    t = Path(tree)
+    return _run_repo_path(t.parent.parent, _tree_alias(t))
 
 # Repository-local config keys that describe where and what kind of
 # repository a config file belongs to, not how git behaves in it: copied,
@@ -13535,7 +13639,7 @@ _RUN_REPO_UNCARRIED_PREFIXES = ("extensions.", "include.", "includeif.")
 def _run_repo(st: "State") -> Path:
     """`<run-dir>/repo`: the one spelling of the run's own repository's
     path (also `State.run_repo`)."""
-    return Path(st.run_dir) / RUN_REPO_NAME
+    return _run_repo_path(Path(st.run_dir))
 
 
 class RunRepoError(RuntimeError):
@@ -13607,14 +13711,15 @@ def _run_tree_location(tree: str | Path
     checkout, a test's repository); False for one inside a run that matches
     none of these (no git command may then read it)."""
     t = Path(os.path.realpath(tree))
-    if t.parent.name != "worktrees":
+    if not _is_worktrees_dir(t.parent):
         return None
     run_dir = t.parent.parent
-    tr = run_dir / TREE_REPOS_NAME / t.name
+    al = _tree_alias(t)
+    tr = _run_tree_repos(run_dir, al) / t.name
     if _is_git_dir(tr):
         common = tr
-    elif _is_git_dir(run_dir / RUN_REPO_NAME):
-        common = run_dir / RUN_REPO_NAME
+    elif _is_git_dir(_run_repo_path(run_dir, al)):
+        common = _run_repo_path(run_dir, al)
     else:
         return None
     # A worktree whatever its `.git` now is: the repository's own record
@@ -13623,8 +13728,8 @@ def _run_tree_location(tree: str | Path
     if admin is None:
         # A ref-less clone: its leerie-owned git directory, never the `.git`
         # inside it, which its confined worker writes.
-        shadow = run_dir / CLONE_GITS_NAME / t.name
-        if common == run_dir / RUN_REPO_NAME and _is_git_dir(shadow):
+        shadow = _run_clone_gits(run_dir, al) / t.name
+        if common == _run_repo_path(run_dir, al) and _is_git_dir(shadow):
             return shadow, shadow, run_dir
         return False
     try:
@@ -13664,7 +13769,7 @@ def _run_repo_of(run_dir: Path) -> Path | None:
     before per-run repositories, or one not yet started). Read by naming
     the repository explicitly, never through a setting a worker can change
     (`core.bare`, review round 17 H1)."""
-    repo = Path(run_dir) / RUN_REPO_NAME
+    repo = _run_repo_path(Path(run_dir))
     if not (repo / "HEAD").is_file():
         return None
     r = _git_sync(["--git-dir", str(repo), "rev-parse", "--git-dir"],
@@ -13672,7 +13777,6 @@ def _run_repo_of(run_dir: Path) -> Path | None:
     return repo if r.returncode == 0 else None
 
 
-TREE_REPOS_NAME = "tree-repos"
 # A ref-less clone's leerie-owned git directory (DESIGN §6 *Leerie's git never
 # takes a tree's repository from the tree*): `<run>/clone-gits/<tree name>`.
 # The clone keeps its own `.git` inside the tree, where its confined worker
@@ -13680,13 +13784,12 @@ TREE_REPOS_NAME = "tree-repos"
 # reads go through this one, which borrows the run repository's objects, holds
 # an index of the commit the clone was made at, and was written by leerie
 # alone, in a directory no worker's grant names.
-CLONE_GITS_NAME = "clone-gits"
 
 
 def _clone_git_dir(tree: str | Path) -> Path:
     """Where `_ref_less_clone` keeps `tree`'s leerie-owned git directory."""
     t = Path(os.path.realpath(tree))
-    return t.parent.parent / CLONE_GITS_NAME / t.name
+    return _run_clone_gits(t.parent.parent, _tree_alias(t)) / t.name
 
 
 def _common_dir_of(tree: str | Path) -> Path | None:
@@ -13715,7 +13818,7 @@ def _tree_repo_of(tree: str | Path) -> Path | None:
     and the run has its repository; else None — a tree of the run
     repository itself, or of no run."""
     common = _common_dir_of(tree)
-    if common is None or common.parent.name != TREE_REPOS_NAME:
+    if common is None or not _is_tree_repos_dir(common.parent):
         return None
     if _run_repo_of(common.parent.parent) is None:
         return None
@@ -13729,9 +13832,9 @@ def _run_repo_for_tree(tree: str | Path) -> Path | None:
     common = _common_dir_of(tree)
     if common is None:
         return None
-    if common.parent.name == TREE_REPOS_NAME:
+    if _is_tree_repos_dir(common.parent):
         return _run_repo_of(common.parent.parent)
-    if common.name == RUN_REPO_NAME:
+    if _is_run_repo_dir(common):
         return _run_repo_of(common.parent)
     return None
 
@@ -13766,7 +13869,7 @@ def _take_tree_repo(tr: Path) -> str | None:
     """`_take_tree_branch` by the tree repository's path (its tree may be
     gone)."""
     branch = _tree_branch_of(tr)
-    run_repo = tr.parent.parent / RUN_REPO_NAME
+    run_repo = _repo_of_tree(tr)
     f = _git_sync(["--git-dir", str(run_repo), "fetch", "--quiet",
                    "--no-tags", "--no-write-fetch-head",
                    "--no-auto-maintenance", str(tr),
@@ -13788,7 +13891,7 @@ def _branch_commit_for_tree(tree: str | Path, name: str) -> str:
     tr = _tree_repo_of(tree)
     if tr is None:
         return name
-    r = _git_sync(["--git-dir", str(tr.parent.parent / RUN_REPO_NAME),
+    r = _git_sync(["--git-dir", str(_repo_of_tree(tr)),
                    "rev-parse", "--verify", "-q",
                    f"refs/heads/{name}^{{commit}}"], timeout=30)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() \
@@ -13805,7 +13908,7 @@ def _drop_tree_repo(run_dir: Path, name: str, *, take: bool) -> bool:
     `take` — a subtask tree pruned after integration keeps its work; one
     reset for a retry does not (its branch is deleted). False, with
     everything kept, when the take fails."""
-    tr = Path(run_dir) / TREE_REPOS_NAME / name
+    tr = _run_tree_repos(Path(run_dir)) / name
     if not (tr / "HEAD").is_file():
         return True
     if take:
@@ -14060,12 +14163,12 @@ def _run_settings_of(tree: str | Path) -> tuple[Path, Path] | None:
     if not loc:
         return None
     common = loc[0]
-    if common.parent.name == TREE_REPOS_NAME:
+    if _is_tree_repos_dir(common.parent):
         # A tree of a tree repository (DESIGN §6 *A repository per
         # committing tree (I6)*): its `config` and `info/` were copied from
         # the run's settings, and are read and restored against them.
         run_dir = common.parent.parent
-    elif common.name == RUN_REPO_NAME:
+    elif _is_run_repo_dir(common):
         run_dir = common.parent
     else:
         return None
@@ -14227,7 +14330,7 @@ def _run_repo_commit(st: "State", sha: str, ref: str) -> bool:
     a commit leerie read in the user's checkout (the run's own start, a
     sibling run's start) is measured in the run's repository. Never
     raises."""
-    at = ["--git-dir", str(Path(st.run_dir) / RUN_REPO_NAME)]
+    at = ["--git-dir", str(_run_repo_path(Path(st.run_dir)))]
 
     def _has() -> bool:
         return _git_sync([*at, "cat-file", "-e", f"{sha}^{{commit}}"],
@@ -14251,7 +14354,7 @@ def _run_repo_unusable(st: "State", repo: Path) -> str:
     change (review round 17 H1)."""
     if not (repo / "HEAD").is_file():
         return "it is missing"
-    anchor = st.data.get("base_sha") or _USER_HEAD_REF
+    anchor = st.repo_get("base_sha") or _USER_HEAD_REF
     r = _git_sync(["--git-dir", str(repo), "rev-parse", "--verify", "-q",
                    f"{anchor}^{{commit}}"], timeout=30)
     if r.returncode != 0:
@@ -14270,7 +14373,7 @@ def _ensure_run_repo(st: "State") -> Path:
     there unrecorded is adopted after the same check. Scratch directories
     a crash left behind are removed (creation holds the run's flock, so
     none is live; round 17 L2). Raises RunRepoError; the callers die()."""
-    repo = Path(st.run_dir) / RUN_REPO_NAME
+    repo = _run_repo_path(Path(st.run_dir))
     if st.data.get("run_repo"):
         why = _run_repo_unusable(st, repo)
         if why:
@@ -14281,7 +14384,7 @@ def _ensure_run_repo(st: "State") -> Path:
                 f"it with `git --git-dir {_operator_path(repo)} log --all`")
         _take_settings(repo, fresh=False)
         return repo
-    for stale in Path(st.run_dir).glob(f".{RUN_REPO_NAME}.tmp-*"):
+    for stale in Path(st.run_dir).glob(f".{repo.name}.tmp-*"):
         _rmtree_owned(stale)
     if repo.exists():
         why = _run_repo_unusable(st, repo)
@@ -14291,11 +14394,11 @@ def _ensure_run_repo(st: "State") -> Path:
                 f"recorded repository ({why}); leerie will not delete it — "
                 "move it aside to start the run's repository afresh")
         _take_settings(repo, fresh=False)
-        st.data["run_repo"] = RUN_REPO_NAME
+        st.data["run_repo"] = repo.name
         st.save()
         return repo
     user = str(Path(st.repo_root).resolve())
-    tmp = Path(st.run_dir) / f".{RUN_REPO_NAME}.tmp-{os.getpid()}"
+    tmp = Path(st.run_dir) / f".{repo.name}.tmp-{os.getpid()}"
     fmt = _git_sync([*_tree_git_args(user), "rev-parse",
                      "--show-object-format"],
                    timeout=30)
@@ -14316,7 +14419,7 @@ def _ensure_run_repo(st: "State") -> Path:
     except BaseException:
         _rmtree_owned(tmp)
         raise
-    st.data["run_repo"] = RUN_REPO_NAME
+    st.data["run_repo"] = repo.name
     st.save()
     return repo
 
@@ -14328,7 +14431,7 @@ async def _ensure_run_repo_or_die(st: "State") -> Path:
         return await asyncio.to_thread(_ensure_run_repo, st)
     except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
         die(f"the run's own repository under "
-            f"{_operator_path(Path(st.run_dir) / RUN_REPO_NAME)}: {e}\n"
+            f"{_operator_path(_run_repo_path(Path(st.run_dir)))}: {e}\n"
             "leerie runs every worker in a repository of the run's own, "
             "never in yours (DESIGN §6 *The run's own repository*).")
         raise  # unreachable: die() exits
@@ -14376,8 +14479,10 @@ def _record_run_id_for_launcher(run_id: str) -> None:
 # back. The layout before the field, which recorded nothing, counts as 1.
 # 4: every store a tree installs from moved beside the trees, into
 # `<run-dir>/worktrees/.stores/` (DESIGN §6 *The write grants on one mount
-# are one mount*).
-RUN_LAYOUT_VERSION = 4
+# are one mount*). 5: the workspace's sibling layout, `repo.<alias>`,
+# `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
+# per-repo keys held only in `repos` (DESIGN §6 *The workspace*).
+RUN_LAYOUT_VERSION = 5
 
 
 def _refuse_other_run_layout(st: "State", verb: str) -> None:
@@ -14585,7 +14690,7 @@ def _working_branch_arg(st: "State") -> list[str]:
     another branch must not re-base the run onto it. Empty — the scripts then
     use the live HEAD — before the branch is recorded, or when the run
     started detached (`git rev-parse --abbrev-ref` printed `HEAD`)."""
-    wb = st.data.get("working_branch") or ""
+    wb = st.repo_get("working_branch") or ""
     return [wb] if wb and wb != "HEAD" else []
 
 
@@ -14656,7 +14761,8 @@ async def _ensure_planning_worktree(st: "State") -> str:
             "without the worktree they would plan against, and can write to, "
             "the branch you are sitting on (DESIGN §12).\n"
             "If a previous run left a stale registration behind:\n"
-            f"  bash scripts/cleanup.sh --run-id {st.run_id}\n"
+            f"  LEERIE_REPO_ALIAS={_repo_alias()} bash scripts/cleanup.sh "
+            f"--run-id {st.run_id}\n"
             "  ./leerie prune --apply")
     _log_working_branch_fallback(proc, "planning worktree")
     # The script echoes `planning-worktree: <abs path>` as its last line.
@@ -15198,15 +15304,16 @@ _OWNED_RUN_DIRS: dict[str, tuple[Callable[[], object] | None, int]] = {}
 
 
 def _run_scratch_names() -> tuple[str, ...]:
-    # The ref-less clones' git directories (`CLONE_GITS_NAME`) too: each
+    # The ref-less clones' git directories (`_run_clone_gits`) too: each
     # belongs to a checkout a later process makes again (the falsifier's
     # are kept, but only within one process: `_KEPT_TREES`).
     # The run's stores too: a resumed process installs again, cold, rather
     # than every finished run keeping a store until it is pruned (DESIGN §6
     # *The stores a view installs from are leerie's*).
     # A self-check's copies too: one outlives only a killed call.
-    return (MEASURE_DIRNAME, f"worktrees/{STORES_HOME_NAME}",
-            f"worktrees/{SELFCHECK_COPIES_NAME}", CLONE_GITS_NAME)
+    wt = _run_worktrees("").name
+    return (MEASURE_DIRNAME, f"{wt}/{STORES_HOME_NAME}",
+            f"{wt}/{SELFCHECK_COPIES_NAME}", _run_clone_gits("").name)
 
 
 def _release_run_dir(run_dir: Path) -> bool:
@@ -15338,7 +15445,7 @@ def _judgment_cwd(st: "State") -> str:
         raise RuntimeError(
             "cannot derive a judgment-worker cwd: state has neither "
             "`planning_worktree` nor `run_dir`")
-    return str(Path(run_dir) / "worktrees"
+    return str(_run_worktrees(Path(run_dir))
                / _worktree_dirname(Path(run_dir).name, "planning"))
 
 
@@ -15482,7 +15589,7 @@ def _run_last_activity(run_dir: Path) -> float:
         with contextlib.suppress(OSError):
             ts.append((run_dir / f).stat().st_mtime)
     for p in (run_dir / "logs", _transcripts_dir(run_dir / "logs"),
-              run_dir / "worktrees"):
+              _run_worktrees(run_dir)):
         with contextlib.suppress(OSError):
             ts.append(p.stat().st_mtime)
             with os.scandir(p) as it:
@@ -15545,7 +15652,7 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                     report["bytes"] += _tree_bytes(trash)
                     if not _rmtree_owned(trash):
                         report["errors"] += 1
-            wt = d / "worktrees"
+            wt = _run_worktrees(d)
             has_wt = (wt.is_dir() and not wt.is_symlink()
                       and any(wt.iterdir()))
             has_creds = any(os.path.lexists(d / n) for n in
@@ -15568,7 +15675,7 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                 # repository first (DESIGN §6 *A repository per committing
                 # tree (I6)*): a run that died mid-worker may hold work only
                 # there. One that cannot be taken keeps the run as it is.
-                trs = sorted(p for p in (d / TREE_REPOS_NAME).glob("*")
+                trs = sorted(p for p in (_run_tree_repos(d)).glob("*")
                              if (p / "HEAD").is_file())
                 try:
                     for tr in trs:
@@ -15677,7 +15784,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
     # The launchers' logs, by the same idle bound (DESIGN §6 *A launcher's
     # logs go with the same retention*). Never raises.
     logs = await asyncio.to_thread(_reap_launcher_logs,
-                                   leerie_dir.parent.parent)
+                                   _checked_state_root(st))
     if logs["removed"] or logs["errors"]:
         log(f"preflight: removed {logs['removed']} launcher log(s) idle >= "
             f"{WORKTREE_REAP_IDLE_DAYS}d, freed "
@@ -15772,7 +15879,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
         smoke_cwd = str(
             Path(_system_temp_dir())
             / ("leerie-smoke-" + hashlib.sha256(
-                str(leerie_dir.parent.parent).encode()).hexdigest()[:12]))
+                str(_checked_state_root(st)).encode()).hexdigest()[:12]))
         try:
             os.makedirs(smoke_cwd, mode=0o700, exist_ok=True)
         except OSError as e:
@@ -15790,6 +15897,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
                 f"(to {os.path.realpath(smoke_cwd)}); refusing to run the "
                 "smoke test in it. Remove it and re-run.")
         grants = _worker_grants(run_dir=leerie_dir, state={},
+                                state_root=_checked_state_root(st),
                                 schema_key="smoke", cwd=smoke_cwd,
                                 allowed_tools=SMOKE_TOOLS,
                                 env={**os.environ, **smoke_env})
@@ -22559,7 +22667,8 @@ def run_rebaser(
     # repository holds it, while the working branch's name may not resolve
     # there (review round 17 M1). A run from before `base_sha` keeps the
     # name, best-effort as before.
-    run_base = st.data.get("base_sha") or working_branch
+    # Host-side, on a run of any layout: read by the layout it recorded.
+    run_base = _recorded_repo_field(st.data, "base_sha") or working_branch
     sys_prompt = _load_prompt("rebaser")
     user_prompt = (
         f"The disposable worktree: {worktree}\n"
@@ -28195,7 +28304,6 @@ def _worker_own_dirs(env: Mapping[str, str], run_dir: Path) -> list[str]:
     return out
 
 
-TREE_REPOS_DIRNAME = "tree-repos"
 
 
 def _git_dirs(tree: Path) -> tuple[Path, Path] | None:
@@ -28219,7 +28327,7 @@ def _tree_repo_read(tree: Path, run_dir: Path) -> list[str]:
     if dirs is None or dirs[0].is_relative_to(tree):
         return []
     common = dirs[1]
-    if common.parent == (run_dir / TREE_REPOS_DIRNAME).resolve():
+    if common.parent == (_run_tree_repos(run_dir)).resolve():
         return [str(common)]
     return []
 
@@ -28238,10 +28346,10 @@ def _tree_git_dirs(tree: Path, run_dir: Path) -> tuple[list[str], list[str]]:
     if dirs is None:
         return [], []
     git_dir, common = dirs
-    run_repo = (run_dir / RUN_REPO_NAME).resolve()
+    run_repo = (_run_repo_path(run_dir)).resolve()
     if git_dir.is_relative_to(tree):
         return [], []
-    if common.parent == (run_dir / TREE_REPOS_DIRNAME).resolve():
+    if common.parent == (_run_tree_repos(run_dir)).resolve():
         return [str(common)], [str(run_repo / "objects")]
     if common == run_repo:
         die(f"{tree} is a worktree of the run's repository, not of its own: "
@@ -28250,6 +28358,19 @@ def _tree_git_dirs(tree: Path, run_dir: Path) -> tuple[list[str], list[str]]:
             "this; `leerie resume` remakes the tree from its own "
             "repository.")
     return [], []
+
+
+def _checked_state_root(st: "State") -> Path:
+    """The run's state root, read from `State.state_root` and asserted to
+    equal its derivation, the run directory's grandparent (DESIGN §6 *The
+    workspace*, *The state root is explicit*): the derivation is checked,
+    never used in its place."""
+    root = Path(st.state_root).resolve()
+    run_dir = Path(st.run_dir).resolve()
+    assert run_dir == root / "runs" / run_dir.name, (
+        f"run directory {_operator_path(st.run_dir)} is not a run of the "
+        f"state root {_operator_path(root)}")
+    return root
 
 
 def _bash_unrestricted(allowed_tools: str) -> bool:
@@ -28261,7 +28382,8 @@ def _bash_unrestricted(allowed_tools: str) -> bool:
 def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                    cwd: str | Path, allowed_tools: str,
                    env: Mapping[str, str], notes_id: str | None = None,
-                   selfcheck_dir: str | Path | None = None) -> WorkerGrants:
+                   selfcheck_dir: str | Path | None = None,
+                   state_root: str | Path) -> WorkerGrants:
     """THE grant list (DESIGN §6 *A worker writes only where it is granted
     (I5)*), derived from the worker's kind. Every worker: the device nodes,
     its own directories (`_worker_own_dirs`), reads of everything outside
@@ -28276,7 +28398,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     self-check directory (`selfcheck_dir`) is read, its `run/` written, and
     its copies (`_selfcheck_copies`) written."""
     run_dir = Path(run_dir).resolve()
-    state_root = run_dir.parent.parent
+    state_root = Path(state_root).resolve()
     cwd_r = Path(cwd).resolve()
     # Its side's cache set, and only that one (`_worker_cache_dir`).
     cache = _worker_cache_dir(run_dir, schema_key)
@@ -28309,7 +28431,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         git_rw, git_ro = _tree_git_dirs(cwd_r, run_dir)
         rw += git_rw
         # A clone borrows the run repository's objects (`--shared`).
-        ro += git_ro or [str(run_dir / RUN_REPO_NAME / "objects")]
+        ro += git_ro or [str(_run_repo_path(run_dir) / "objects")]
         if not git_ro:
             # And its CLI's own git reads the clone through leerie's git
             # directory for it (DESIGN §6 *The CLI's own git runs on
@@ -28317,7 +28439,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro.append(str(_clone_git_dir(cwd_r)))
     else:
         (rw if _bash_unrestricted(allowed_tools) else ro).append(str(cwd_r))
-        ro.append(str(run_dir / RUN_REPO_NAME))
+        ro.append(str(_run_repo_path(run_dir)))
         # A tree of its own repository: that repository read, never
         # written, so the worker's `git` reads the tree it is in.
         ro += _tree_repo_read(cwd_r, run_dir)
@@ -28382,7 +28504,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         tuple(dict.fromkeys(_apart(rw, state_root))),
         tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
                             + _apart(ro, state_root))),
-        egress=True, link=str(run_dir / TREES_DIRNAME),
+        egress=True, link=str(_run_worktrees(run_dir)),
         overlays=_grant_overlays(own_home, layers, layers=run_mise))
 
 
@@ -28632,14 +28754,13 @@ RUN_STORES_DIRNAME = "stores"
 # process's grants beneath `<run-dir>/worktrees` are one mount rooted
 # there, so a tree hard-links from its store, and nothing of leerie's own
 # record (`state.json`, the logs) is on that mount.
-TREES_DIRNAME = "worktrees"
 STORES_HOME_NAME = ".stores"
 
 
 def _stores_home(run_dir: str | Path) -> Path:
     """`<run-dir>/worktrees/.stores`: where every store a tree installs
     from lives."""
-    return Path(run_dir) / TREES_DIRNAME / STORES_HOME_NAME
+    return _run_worktrees(Path(run_dir)) / STORES_HOME_NAME
 
 
 # The re-drive's self-check makes its copies of a tree beside the trees, on
@@ -28651,7 +28772,7 @@ SELFCHECK_COPIES_NAME = ".selfcheck"
 def _selfcheck_copies(run_dir: str | Path, label: str) -> Path:
     """`<run-dir>/worktrees/.selfcheck/<label>`: where the self-check of the
     group `label` makes its copies (its config's `snap_root`)."""
-    return Path(run_dir) / TREES_DIRNAME / SELFCHECK_COPIES_NAME / label
+    return _run_worktrees(Path(run_dir)) / SELFCHECK_COPIES_NAME / label
 _MEASURE_ID_FILE = "leerie-measure-id"
 _MEASURE_ID_RE = re.compile(r"[0-9a-f]{16}")
 _MEASURE_SUBDIRS = ("mise-state", "reports", "coverage")
@@ -28666,11 +28787,13 @@ PRIVATE_TMP_ROOT = SHARED_TMP / "l"
 _PRIVATE_TMPS: dict[str, int] = {}
 # The run directory's entries no measured tree may hold or lie beneath:
 # granting such a tree would grant them.
-_MEASURE_PRIVATE = ("state.json", "acceptance", "logs", WORKERS_DIR,
-                    f"{TREES_DIRNAME}/{STORES_HOME_NAME}", "tmp",
-                    RUN_REPO_SETTINGS_NAME, TREE_REPOS_DIRNAME,
-                    RUN_REPO_NAME, MEASURE_DIRNAME, RUN_LAYER_NAME,
-                    RUN_LAYER_NEW_NAME)
+def _measure_private() -> tuple[str, ...]:
+    rd = Path("")
+    return ("state.json", "acceptance", "logs", WORKERS_DIR,
+            f"{_run_worktrees(rd).name}/{STORES_HOME_NAME}", "tmp",
+            RUN_REPO_SETTINGS_NAME, _run_tree_repos(rd).name,
+            _run_repo_path(rd).name, MEASURE_DIRNAME, RUN_LAYER_NAME,
+            RUN_LAYER_NEW_NAME)
 
 
 def _use_run_tmp(st: "State") -> Path:
@@ -29182,7 +29305,7 @@ def _measured_tree_root(tree: Path, run_dir: Path,
     """The tree a grant names for a command run at `tree`: its git toplevel
     when that is one of the run's checkouts (a recipe entry's
     `working_dir`, a CI check's `cwd`), else `tree` as given."""
-    if dirs is not None and dirs[2].is_relative_to(run_dir / "worktrees"):
+    if dirs is not None and dirs[2].is_relative_to(_run_worktrees(run_dir)):
         return dirs[2]
     return tree
 
@@ -29248,7 +29371,7 @@ def _measure_id_dir(run_dir: Path, tree: Path,
         except OSError:
             return None
         return Path(run_dir) / Path(loc[1]).relative_to(loc[2])
-    if loc is None and dirs[0].is_relative_to(run_dir / RUN_REPO_NAME):
+    if loc is None and dirs[0].is_relative_to(_run_repo_path(run_dir)):
         return dirs[0]
     return None
 
@@ -29351,12 +29474,12 @@ def _measured_git_reads(tree: Path, run_dir: Path,
     if dirs is None:
         return []
     git_dir, common, _top = dirs
-    run_repo = (run_dir / RUN_REPO_NAME).resolve()
+    run_repo = (_run_repo_path(run_dir)).resolve()
     if git_dir.is_relative_to(tree):
         return [str(run_repo / "objects")]
     if common == run_repo:
         return [str(run_repo)]
-    if common.parent == (run_dir / TREE_REPOS_DIRNAME).resolve():
+    if common.parent == (_run_tree_repos(run_dir)).resolve():
         return [str(common), str(run_repo / "objects")]
     if not common.is_relative_to(run_dir):
         return [str(git_dir), str(common)]
@@ -29394,13 +29517,13 @@ def _measurement_grants(st: "State", tree: str | Path,
     if kind not in MEASUREMENT_KINDS:
         raise ValueError(f"no measurement kind {kind!r}")
     run_dir = _run_dir_of(st)
-    state_root = run_dir.parent.parent
+    state_root = _checked_state_root(st)
     t = Path(tree).resolve()
     dirs = _git_dirs_of(t)
     root = _measured_tree_root(t, run_dir, dirs)
     if root != t:
         t, dirs = root, _git_dirs_of(root)
-    for name in _MEASURE_PRIVATE:
+    for name in _measure_private():
         p = run_dir / name
         if p.is_relative_to(t) or t.is_relative_to(p):
             die(f"leerie was about to run a repository command in {t}, "
@@ -29417,7 +29540,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     _mkdir_private(stores, run_dir)
     rw: list[str] = list(_WORKER_DEVICES) + [str(t), str(own), str(stores)]
     tree_home: Path | None = None
-    if t.parent == (run_dir / "worktrees").resolve():
+    if t.parent == (_run_worktrees(run_dir)).resolve():
         # The tree's own stores (`_tree_store_env`), which no other tree
         # reads.
         tree_stores = _stores_home(run_dir) / TREE_STORES_DIRNAME / t.name
@@ -29533,7 +29656,7 @@ def _measurement_grants(st: "State", tree: str | Path,
         tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
                             + _apart(ro, state_root))),
         tuple(env.items()), egress=True,
-        link=str(run_dir.resolve() / TREES_DIRNAME), drop=drop,
+        link=str(_run_worktrees(run_dir.resolve())), drop=drop,
         overlays=_grant_overlays(own_home, layers, upper, run_mise,
                                  layer_uppers, base=_command_home()))
 
@@ -34869,7 +34992,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
         run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
         allowed_tools=allowed_tools, env=_genv,
-        notes_id=notes_id, selfcheck_dir=selfcheck_dir)
+        notes_id=notes_id, selfcheck_dir=selfcheck_dir,
+        state_root=_checked_state_root(st))
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -35531,6 +35655,32 @@ class State:
         # This process owns the run directory now: whatever it leaves there
         # for its own use goes when it exits (`_release_run_dir`).
         _own_run_dir_until_exit(self.run_dir, self)
+
+    @property
+    def state_root(self) -> Path:
+        """The state root (`leerie_root`), stored once."""
+        return self.leerie_root
+
+    @property
+    def repos(self) -> dict:
+        """`st.data["repos"]`: {alias: {root, working_branch,
+        pr_base_branch, base_sha}}. N=1 holds one entry."""
+        return self.data.setdefault("repos", {})
+
+    def repo_entry(self, alias: str | None = None) -> dict:
+        alias = alias or _repo_alias()
+        e = self.repos.setdefault(alias, {})
+        e.setdefault("root", str(self.repo_root))
+        return e
+
+    def repo_get(self, key: str, alias: str | None = None) -> str | None:
+        """A per-repo key of `repos[alias]` (DESIGN §6 *The workspace*,
+        *Per-repo state*): held only there, never flat."""
+        return _repo_field(self.data, key, alias)
+
+    def repo_set(self, key: str, value: str,
+                 alias: str | None = None) -> None:
+        self.repo_entry(alias)[key] = value
 
     @property
     def run_repo(self) -> Path:
@@ -46210,7 +46360,7 @@ def _run_repo_rev(st: "State", rev: str) -> str:
     when it does not resolve or the run has no directory."""
     if not getattr(st, "run_dir", None):
         return ""
-    r = subprocess.run(["git", "--git-dir", str(Path(st.run_dir) / RUN_REPO_NAME),
+    r = subprocess.run(["git", "--git-dir", str(_run_repo_path(Path(st.run_dir))),
                         "rev-parse",
                         "--verify", "-q", rev],
                        capture_output=True, text=True, check=False)
@@ -46243,7 +46393,7 @@ def _diff_base(st: "State") -> str | None:
     it, never the working branch's name, which in the run's repository is a
     ref a worker can move (DESIGN §6 *The run's own repository*). None
     before the cut."""
-    return st.data.get("base_sha") or None
+    return st.repo_get("base_sha") or None
 
 
 def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
@@ -51607,7 +51757,7 @@ def _host_shared_dir(st: "State") -> Path:
     host = os.environ.get(_HOST_DIR_ENV, "").strip()
     if host and os.path.isdir(host) and os.access(host, os.W_OK | os.X_OK):
         return Path(host)
-    return Path(st.run_dir).parent.parent / ".host"
+    return _checked_state_root(st) / ".host"
 
 
 def _build_sem_dir(st: "State") -> Path:
@@ -53058,7 +53208,7 @@ def _move_view(repo: Path, wt: Path, tip: str,
     admin = _admin_dir_of(repo, wt)
     loc = _run_tree_location(wt) if admin is None else None
     clone = (isinstance(loc, tuple) and loc[0] == loc[1]
-             and loc[1].parent.name == CLONE_GITS_NAME)
+             and _alias_suffix(loc[1].parent.name, CLONE_GITS_NAME) is not None)
     if admin is None and not clone:
         return False
     # Read before the `.git` goes: a move that stops with none leaves a
@@ -53487,7 +53637,7 @@ def _view_repo(st: "State", tree: str | Path) -> Path | None:
     if reg is not None:
         return reg
     run_dir = getattr(st, "run_dir", None)
-    own = Path(run_dir) / RUN_REPO_NAME if run_dir else None
+    own = _run_repo_path(Path(run_dir)) if run_dir else None
     if own is not None and not os.path.lexists(tree) \
             and (own / "HEAD").is_file():
         return own
@@ -53548,8 +53698,8 @@ async def _view_ref(st: "State", tree: str | Path) -> str | None:
     if not run_dir or not run_id:
         return None
     t = Path(os.path.realpath(tree))
-    wts = Path(os.path.realpath(Path(run_dir) / "worktrees"))
-    if t == wts / "staging":
+    wts = Path(os.path.realpath(_run_worktrees(Path(run_dir))))
+    if t == Path(os.path.realpath(_staging_path(Path(run_dir)))):
         return _compute_run_branch(run_id)
     if t.parent != wts:
         return None
@@ -56737,7 +56887,7 @@ async def _capture_conformance_baseline(
         # this process resolved at startup do not know it yet.
         _apply_blt_peak(st, caps)
         return
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         log("phase 4: base-health baseline skipped — staging worktree absent")
         return
@@ -57726,7 +57876,7 @@ async def _capture_ci_parity_baseline(
     ci = st.data.get("ci_parity")
     if isinstance(ci, dict) and ci.get("baseline_done"):
         return
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     log("phase 4: CI parity — discovering the repository's own merge checks")
@@ -57951,7 +58101,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     if not isinstance(ci, dict) or not ci.get("checks"):
         return []
     recs = _ci_gating_recs(st)
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not recs or not staging.is_dir():
         return []
     sha = await _branch_head_sha(str(staging))
@@ -60701,7 +60851,7 @@ def _delivery_record(leerie_dir: Path, st: "State",
         entries = []
     workers = _executed_commands_digest(entries)
     own = _orchestrator_results_digest(st,
-                                       leerie_dir / "worktrees" / "staging")
+                                       _staging_path(leerie_dir))
     bs = (st.data.get("run_written_base_status") or {}).get("delivery")
     files = (bs.get("files") if isinstance(bs, dict) and bs.get("measured")
              else None)
@@ -60718,7 +60868,7 @@ async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
     it fails on the base*). Memoised: the same test files on the same base
     are not measured again. Never raises but a BaseException."""
     try:
-        staging = (Path(leerie_dir) / "worktrees" / "staging").resolve()
+        staging = (_staging_path(Path(leerie_dir))).resolve()
         base = _diff_base(st)
         got: dict = {"measured": False, "files": {}}
         if not staging.is_dir() or not base:
@@ -65632,9 +65782,9 @@ def _ref_less_clone(src: Path, wt: Path, rev: str, *,
     if keep:
         return "" if ok else (clone.stderr.strip()
                               or "the clone's .git could not be made")[:200]
-    if ok and Path(os.path.realpath(wt)).parent.name == "worktrees":
+    if ok and _is_worktrees_dir(Path(os.path.realpath(wt)).parent):
         # The run's own clone: leerie's reads of it go through a git
-        # directory leerie alone writes (`CLONE_GITS_NAME`), made before
+        # directory leerie alone writes (`_run_clone_gits`), made before
         # any worker runs there.
         ok = _make_clone_git_dir(src, wt, rev)
     if ok:
@@ -65738,7 +65888,7 @@ def _commit_checkout_change(st: "State", wt: Path, parent: str,
     run repository: `_tree_git_dirs` stops the run first)."""
     loc = _run_tree_location(wt)
     if not (isinstance(loc, tuple) and loc[0] == loc[1]
-            and loc[1].parent.name == CLONE_GITS_NAME):
+            and _alias_suffix(loc[1].parent.name, CLONE_GITS_NAME) is not None):
         return None
 
     def _git(*args: str, stdin: bytes | None = None
@@ -68262,11 +68412,14 @@ def _settled_change_backfill(st: "State", key: str, task: str,
             except (OSError, ValueError, TypeError):
                 continue
         own = ((data.get("repo_state_before_planning") or {}).get("head")
-               or data.get("base_sha"))
-        repo = d / RUN_REPO_NAME
+               or _recorded_repo_field(data, "base_sha"))
+        # That run's repository by the name it recorded, in its own layout;
+        # a run from before per-run repositories recorded none.
+        rr = data.get("run_repo")
+        repo = d / str(rr) if rr else None
         tip = (_git_bytes(repo, "rev-parse", "-q", "--verify",
                           f"refs/heads/{_compute_run_branch(d.name)}")
-               if _is_git_dir(repo) else None)
+               if repo is not None and _is_git_dir(repo) else None)
         if not own or tip is None or tip.returncode != 0:
             log(f"  settled bar: run {d.name[:12]} ended done on this task, "
                 "but its own start or branch is gone — its change cannot be "
@@ -69102,7 +69255,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
     sets = acc.get("sets") or []
     if not sets:
         return
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     done = acc.get("gate") or {}
@@ -70410,7 +70563,7 @@ async def _finish_if_every_fix_absent_on_base(
         return False
 
     try:
-        base_sha = str(st.data.get("base_sha") or "")
+        base_sha = str(st.repo_get("base_sha") or "")
         probe_cache = st.data.get("satisfied_probe_cache") or {}
         for sid in fix_ids:
             entry = cache.setdefault(sid, {})
@@ -70825,7 +70978,7 @@ def _warn_site_token_leaks(st: "State", leerie_dir: Path) -> list[dict]:
     ds = st.data.get("defect_scope")
     tokens = _site_tokens_from_scope(ds)
     base = _diff_base(st)
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = _staging_path(leerie_dir)
     if not tokens or not base or not staging.is_dir():
         return []
     # Provenance: the inline example each token came from, preferring one
@@ -70953,7 +71106,7 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
         # Resumed between the two halves: reuse the recorded verdict so
         # the recheck still runs without re-spending the pre-judge.
         return list(existing.get("unmet_before") or [])
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         log("phase 5: delivery gate skipped — staging worktree absent")
         return []
@@ -71068,7 +71221,7 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
             "state (no final-conformer pass ran to re-verify against)")
         return
     items = st.data.get("required_items") or []
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not items or not staging.is_dir():
         log("  delivery gate recheck skipped — items or staging absent")
         return
@@ -71373,7 +71526,7 @@ def _check_contract_literals(st: "State", leerie_dir: Path) -> list[dict]:
     as it is now, writing `flag` / `why` onto each `contract_literal_checks`
     record; returns the flagged records. Never raises."""
     records = st.data.get("contract_literal_checks") or {}
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = _staging_path(leerie_dir)
     if not records or not staging.is_dir():
         return []
     try:
@@ -71527,7 +71680,7 @@ def _delivery_typed_evidence(st: "State", leerie_dir: Path, *,
         sections.append(sec)
         counts["intermittent_regressions"] = len(rows)
     items = st.data.get("required_items") or []
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = _staging_path(leerie_dir)
     if staging.is_dir() and any(isinstance(it, dict) and it.get("sweep_of")
                                 for it in items):
         try:
@@ -71700,7 +71853,7 @@ async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
     if (st.data.get("conformance") or {}).get("_final") is not None:
         return None
     base = _diff_base(st)
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not base or not staging.is_dir():
         return None
     log("phase 5: advisory whole-PR review (DESIGN §9)")
@@ -71739,7 +71892,7 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
     A resume returns the record while it is of that tree."""
     first = st.data.get("pr_review")
     base = _diff_base(st)
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if (not isinstance(first, dict) or not first.get("head") or not base
             or not staging.is_dir()):
         return None
@@ -72284,7 +72437,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     if (_intent_decision(st, qid) is not None
             or (isinstance(v, dict) and "error" not in v)):
         return q
-    staging = (st.run_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(st.run_dir)).resolve()
     planning = st.data.get("planning_worktree")
     tree = (staging if staging.is_dir()
             else Path(planning) if planning else None)
@@ -74470,7 +74623,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     `final_sha` is staging's HEAD; on any other commit it is dropped and
     detection runs again (DESIGN §8 *A finished verdict is reused only on
     the commit it was measured on*). Advisory: never stops a run."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if st.data.get("skip_coverage_check"):
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
         return
@@ -80920,7 +81073,7 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     cause is a change the run made is a question first*), and moved text a
     question allowed is checked to stay out of production
     (`_base_form_literals_restored`)."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     base = _diff_base(st)
@@ -82515,7 +82668,7 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
     `delivery_redrive.pending_controls`, and the sets, the shipping diff and
     detection are measured again on the restored commit — then the check
     repeats over the rounds left. Advisory: never stops a run."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     items = st.data.get("required_items") or []
@@ -82965,7 +83118,7 @@ async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
     test-outcome part is then re-read from the diff of that tree
     (`_resettle_test_outcome_rows`). Advisory: never raises past its
     caller's guard."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     tree_sha = await _refresh_test_id_diff(
@@ -83119,7 +83272,7 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
     # A crash mid-group: what it left is unknown, so it is undone; its
     # self-check directory (never in staging) goes too.
     _rmtree_owned(st.run_dir / "selfcheck")
-    _rmtree_owned(st.run_dir / TREES_DIRNAME / SELFCHECK_COPIES_NAME)
+    _rmtree_owned(_run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
     if flight.get("pre_sha"):
         await _roll_back_round(
             st, staging, flight["pre_sha"],
@@ -83230,7 +83383,7 @@ async def _settle_delivery_verdict(leerie_dir: Path, st: "State", caps: dict,
     judged, then make the verdict of the tree that ships
     (`_restamp_verdict_on_head`). Advisory: an exception is logged and
     finalize proceeds."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     try:
         if staging.is_dir():
             await _resolve_in_flight_redrive(st, staging)
@@ -83253,7 +83406,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec = dict(st.data.get("delivery_redrive") or {})
     if rec.get("done"):
         return
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
 
@@ -84740,7 +84893,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     worktree, WorkerError, malformed result, exhausted rounds) is
     recorded under `st.data["conformance"]["_final"]["warnings"]`,
     never raised."""
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         log("phase 5: final conformance skipped — staging worktree absent")
         return
@@ -85478,7 +85631,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     if isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree):
         return prev
     working_branch = _diff_base(st)
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     if not working_branch or not staging.is_dir():
         return None
     why_now = ("the run branch ships " + tree[:12] if moved else
@@ -88997,7 +89150,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
     # probe fails safe to None, so anything short of a confident `satisfied`
     # falls through to the implementer untouched.
     if sid in (st.data.get("provider_subset_sids") or []):
-        staging = leerie_dir / "worktrees" / "staging"
+        staging = _staging_path(leerie_dir)
         if staging.is_dir():
             pre_drop = await _probe_criteria_satisfied_on_head(
                 subtask, str(staging), st, caps, models, efforts,
@@ -91316,7 +91469,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
       like a verdict, with the rescue refs in its reason. Never a `die()`:
       the run is meant to finish without a `resume`."""
     integrated: list[str] = []
-    staging = (leerie_dir / "worktrees" / "staging").resolve()
+    staging = (_staging_path(leerie_dir)).resolve()
     # Sids of this wave a PRIOR invocation already merged (a resumed wave
     # only carries results for what it re-ran): without them a resumed gate
     # and integrator would be told nothing was integrated before.
@@ -91662,7 +91815,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     # repository*): leerie's own comparisons against the base read this,
     # never a branch name a worker can move. Recorded once, at the cut —
     # nothing is integrated before this save.
-    if not st.data.get("base_sha"):
+    if not st.repo_get("base_sha"):
         cut = await _run_proc(["git", "--git-dir", str(_run_repo(st)),
                               "rev-parse", "--verify", "-q",
                               f"refs/heads/{_compute_run_branch(st.run_id)}"
@@ -91670,7 +91823,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         if cut.returncode != 0 or not cut.stdout.strip():
             die("phase 4: the run branch is missing from the run's "
                 f"repository after setup-run.sh: {cut.stderr.strip()}")
-        st.data["base_sha"] = cut.stdout.strip()
+        st.repo_set("base_sha", cut.stdout.strip())
         st.save()
 
     # On Fly, machine stop SIGKILLs the orchestrator (PID 1 is sleep
@@ -91848,7 +92001,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # subtask never skips its integration*).
         in_flight = st.data.get("redrive_in_flight") or {}
         unintegrated_sids = await _wave_sids_not_integrated(
-            leerie_dir / "worktrees" / "staging", st.run_id,
+            _staging_path(leerie_dir), st.run_id,
             [sid for sid in wave if sid not in remaining
              and prior.get(sid) == "complete" and not gate.get(sid)
              # Never a branch a re-drive left mid-round (review round 2 M2).
@@ -91980,7 +92133,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # conflict marker means integration broke the tree. Per-subtask
         # quality is the implementer's §8 confidence gate — there is no
         # LLM wave-level re-validation (see DESIGN §8, §9).
-        staging_path = leerie_dir / "worktrees" / "staging"
+        staging_path = _staging_path(leerie_dir)
         marker_err = await _scan_conflict_markers(staging_path)
         if marker_err:
             die(f"wave {wi + 1}: {marker_err}\n"
@@ -92459,7 +92612,7 @@ async def _compose_pr_via_llm(st: "State",
                 f"not match any template; using default discovery")
 
         # 2. Collect git context. Commits are the spine; diff is sampled.
-        working_branch = st.data.get("working_branch") or "HEAD"
+        working_branch = st.repo_get("working_branch") or "HEAD"
         run_branch = _compute_run_branch(st.run_id)
         # The range is read in the run's own repository, from the commit the
         # run branch was cut from (DESIGN §6 *The run's own repository*).
@@ -93020,7 +93173,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # the moment that string is reworded. A state-only predicate was tried and
     # rejected — it identifies neither run, because `05f65221` recorded no
     # `dropped_subtasks` at all (its subtasks completed on a prior attempt).
-    working_branch = st.data.get("working_branch")
+    working_branch = st.repo_get("working_branch")
     base = _diff_base(st)
     if base:
         # In the run's own repository, from the commit the run branch was
@@ -93593,6 +93746,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             die("a task description is required (or use resume)")
         task = resolve_task_argument(args.task)
         st.data = {"task": task, "started_at": now(), "worker_count": 0,
+                   "repos": {_repo_alias(): {"root": str(st.repo_root)}},
                    "source_of_truth_pref": sot_pref,
                    "verbosity": verbosity,
                    "inspect_dirs": list(getattr(args, "inspect_dirs", []) or []),
@@ -93791,12 +93945,12 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                     ["git", "rev-parse", "--abbrev-ref", "HEAD"])
                 working_branch = (head_proc.stdout.strip()
                                   if head_proc.returncode == 0 else "")
-                st.data["working_branch"] = working_branch
+                st.repo_set("working_branch", working_branch)
                 # pr_base_branch defaults to working_branch when unset —
                 # the PR base only, never the diff fork-point (base_sha;
                 # see STATE_FIELDS comment).
                 pr_base_branch = getattr(args, "pr_base_branch", None) or working_branch
-                st.data["pr_base_branch"] = pr_base_branch
+                st.repo_set("pr_base_branch", pr_base_branch)
                 st.save()
                 # Refuse to duplicate a task another live run is already
                 # doing. `run_id` is the container id, so byte-identical task
@@ -94380,7 +94534,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # A re-drive round a crash interrupted is undone before ANY phase-5
     # judge reads the tree (prejudge, recheck, acceptance, detection).
     try:
-        staging_wt0 = (leerie_dir / "worktrees" / "staging").resolve()
+        staging_wt0 = (_staging_path(leerie_dir)).resolve()
         if staging_wt0.is_dir():
             await _resolve_in_flight_redrive(st, staging_wt0)
     except Exception as e:
@@ -94448,7 +94602,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # A re-drive round a crash interrupted is undone before anything judges
     # the tree, so detection's verdict is of the head that is kept.
     try:
-        staging_wt = (leerie_dir / "worktrees" / "staging").resolve()
+        staging_wt = (_staging_path(leerie_dir)).resolve()
         if staging_wt.is_dir() and not (st.data.get("delivery_redrive")
                                         or {}).get("done"):
             await _resolve_in_flight_redrive(st, staging_wt)
@@ -95204,6 +95358,10 @@ def main() -> int | None:
     # is the container/machine ID — the launcher always passes it via
     # --run-id.
     repo_root = Path(os.getcwd())
+    if not os.environ.get("LEERIE_REPO_ALIAS"):
+        die("LEERIE_REPO_ALIAS is not set: the launcher resolves the "
+            "workspace and names its repository's alias (DESIGN §6 *The "
+            "workspace*); start leerie with the `leerie` launcher")
     leerie_root = resolve_leerie_root(repo_root)
     leerie_root.mkdir(parents=True, exist_ok=True)
     (leerie_root / "runs").mkdir(parents=True, exist_ok=True)
@@ -95519,7 +95677,7 @@ def main() -> int | None:
                 list(st.data.get("run_choice_overrides") or [])
                 + [{**_o, "at": _at} for _o in _overrides])
             if any(_o["choice"] == "pr_base_branch" for _o in _overrides):
-                st.data["pr_base_branch"] = args.pr_base_branch
+                st.repo_set("pr_base_branch", args.pr_base_branch)
                 _write_run_json(st.run_dir, pr_base_branch=args.pr_base_branch)
             st.save()
     caps["strict_conformer"] = bool(args.strict_conformer)

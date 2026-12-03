@@ -53,7 +53,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -255,6 +255,7 @@ def _worker_argv(leerie, monkeypatch) -> list[str]:
 
     st = SimpleNamespace(
         path=fake_run_dir() / "state.json",
+        state_root=fake_state_root(),
         run_dir=fake_run_dir(),
         # `repo_root` is real, not decorative: claude_p derives the
         # path-scoped write denial from it (`_repo_write_denials`). An
@@ -284,6 +285,20 @@ def _worker_argv(leerie, monkeypatch) -> list[str]:
     return captured["cmd"]
 
 
+def _laid_out_run_dir(tmp_path: Path) -> Path:
+    """A run directory as leerie lays one out: `<state-root>/runs/<id>`."""
+    d = tmp_path / "state" / "runs" / "r1"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _preflight_st(run_dir: Path) -> SimpleNamespace:
+    """The state `preflight` reads, its state root the one the test laid
+    `run_dir` out under (DESIGN §6 *The state root is explicit*)."""
+    return SimpleNamespace(state_root=run_dir.parent.parent, run_dir=run_dir,
+                           data={})
+
+
 def _smoke_argv(leerie, monkeypatch, tmp_path) -> list[str]:
     """The argv `preflight`'s smoke test produces."""
     captured: dict = {}
@@ -301,10 +316,11 @@ def _smoke_argv(leerie, monkeypatch, tmp_path) -> list[str]:
     monkeypatch.setattr(leerie, "_sigchld_is_ignored", lambda: False)
     monkeypatch.setattr(leerie, "_disk_free_ratio", lambda _p: 0.9)
     # Same reaping as _run_preflight, same `finally` reasoning.
+    run_dir = _laid_out_run_dir(tmp_path)
     try:
-        asyncio.run(leerie.preflight(tmp_path, skip_smoke=False,
+        asyncio.run(leerie.preflight(run_dir, skip_smoke=False,
                                      model="sonnet",
-                                     st=SimpleNamespace(data={}), caps={}))
+                                     st=_preflight_st(run_dir), caps={}))
     finally:
         with contextlib.suppress(OSError, KeyError):
             shutil.rmtree(captured["cwd"])
@@ -382,7 +398,7 @@ def _run_preflight(leerie, monkeypatch, leerie_dir, envelope=None, model="sonnet
     # a cleanup placed after the call would be skipped for exactly those.
     try:
         asyncio.run(leerie.preflight(leerie_dir, skip_smoke=False, model=model,
-                                     st=SimpleNamespace(data={}), caps={}))
+                                     st=_preflight_st(leerie_dir), caps={}))
     finally:
         with contextlib.suppress(OSError, KeyError):
             shutil.rmtree(captured["cwd"])
@@ -394,7 +410,8 @@ def test_smoke_argv_equals_the_derived_builder_output(leerie, monkeypatch,
     """Compared against the builder's own output, never a written-down list —
     a hard-coded expectation would have to be edited in lockstep and would
     stop failing the moment someone edited it."""
-    cap = _run_preflight(leerie, monkeypatch, tmp_path)
+    run_dir = _laid_out_run_dir(tmp_path)
+    cap = _run_preflight(leerie, monkeypatch, run_dir)
     expected = leerie._contained_claude_argv(
         schema=leerie.SMOKE_SCHEMA, allowed_tools=leerie.SMOKE_TOOLS,
         max_turns=leerie.SMOKE_MAX_TURNS, model="sonnet",
@@ -402,7 +419,7 @@ def test_smoke_argv_equals_the_derived_builder_output(leerie, monkeypatch,
         # Confined like a worker, so its settings are a confined worker's
         # (DESIGN §6 *A worker's commands cannot reach its CLI*).
         # from the run's template its own configuration was made from.
-        settings=leerie._confined_cli_settings(None, run_dir=tmp_path,
+        settings=leerie._confined_cli_settings(None, run_dir=run_dir,
                                                repo_root=None),
         settings_only=True)
     assert cap["cmd"] == expected
@@ -412,7 +429,7 @@ def test_smoke_argv_equals_the_derived_builder_output(leerie, monkeypatch,
 def test_smoke_runs_in_an_empty_directory(leerie, monkeypatch, tmp_path):
     """Empty is necessary but NOT sufficient — see the outside-the-repo test
     below, which is the property that actually bounds the prompt."""
-    cap = _run_preflight(leerie, monkeypatch, tmp_path)
+    cap = _run_preflight(leerie, monkeypatch, _laid_out_run_dir(tmp_path))
     assert cap["cwd"] != os.getcwd()
     assert cap["listdir"] == [], (
         f"smoke cwd must be empty, held {cap['listdir']}")
@@ -498,7 +515,7 @@ INCIDENT_ENVELOPE = {
 def test_context_overflow_is_classified_not_printed_bare(leerie, monkeypatch,
                                                          tmp_path):
     with pytest.raises(leerie.ContextOverflow):
-        _run_preflight(leerie, monkeypatch, tmp_path,
+        _run_preflight(leerie, monkeypatch, _laid_out_run_dir(tmp_path),
                        envelope=INCIDENT_ENVELOPE)
 
 
@@ -516,7 +533,7 @@ def test_a_generic_error_still_dies_with_the_log_path(leerie, monkeypatch,
 
     monkeypatch.setattr(leerie, "die", capturing_die)
     with pytest.raises(SystemExit):
-        _run_preflight(leerie, monkeypatch, tmp_path, envelope=env)
+        _run_preflight(leerie, monkeypatch, _laid_out_run_dir(tmp_path), envelope=env)
     joined = "\n".join(messages)
     # The name of this test is the assertion: without these, deleting the
     # interpolation leaves it green.
@@ -531,7 +548,7 @@ def test_max_turns_refusal_is_not_treated_as_context_overflow(leerie,
     the trap `_is_context_overflow`'s own docstring records."""
     env = dict(INCIDENT_ENVELOPE, terminal_reason="max_turns")
     with pytest.raises(SystemExit):
-        _run_preflight(leerie, monkeypatch, tmp_path, envelope=env)
+        _run_preflight(leerie, monkeypatch, _laid_out_run_dir(tmp_path), envelope=env)
 
 
 def test_call_site_passes_the_resolved_classifier_model():

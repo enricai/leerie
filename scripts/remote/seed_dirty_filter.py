@@ -54,7 +54,8 @@ def main() -> None:
         elif line == ".leerie":
             continue
         # Defensive: drop worktree paths if they ever surface.
-        if "/.leerie/runs/" in line and "/worktrees/" in line:
+        if "/.leerie/runs/" in line and ("/worktrees/" in line
+                                          or "/worktrees." in line):
             continue
         if _is_editor_temp(line):
             continue

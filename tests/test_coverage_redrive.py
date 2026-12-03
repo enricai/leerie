@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import worker_exit
+from tests.conftest import per_repo
 from tests.conftest import REPO_ROOT, _run
 from tests.conftest import run_git_out  # noqa: E402
 
@@ -120,7 +121,7 @@ def env(leerie, tmp_path, monkeypatch):
     # (DESIGN §6 *The run's own repository*): the subtask tree's own
     # repository borrows from it, and leerie takes the tree's branch into it.
     st0 = leerie.State(leerie_root, run_id, repo_root=repo)
-    st0.data = {"working_branch": "main"}
+    st0.data = per_repo(working_branch="main")
     run_repo = leerie._ensure_run_repo(st0)
     _git(run_repo, "branch", f"leerie/runs/{run_id}", "main")
     # Created by the real script, so the fixture lives where a real run puts
@@ -133,7 +134,7 @@ def env(leerie, tmp_path, monkeypatch):
              "LEERIE_GIT_DIR": str(run_repo)})
     tree = Path(made.stdout.strip().splitlines()[-1])
     assert tree == leerie._subtask_worktree_path(run_dir, "feat-001")
-    assert tree != run_dir / "worktrees" / "feat-001"
+    assert tree != leerie._run_worktrees(run_dir) / "feat-001"
     _install_fake(tree)
     # Measurements run in the subtask's committed view, which leerie
     # installs from the recipe (DESIGN §8 *Every measurement reads the

@@ -43,19 +43,21 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run(runs: Path, repo: Path, rid: str, *, old: bool) -> Path:
+def _run(leerie, runs: Path, repo: Path, rid: str, *, old: bool) -> Path:
     d = runs / rid
     (d / "logs").mkdir(parents=True)
     (d / "state.json").write_text("{}")
     (d / "logs" / "w.log").write_text("log\n")
     # The run's own repository, where its worktrees are registered (DESIGN
     # §6 *The run's own repository*): the reap prunes that registry, never
-    # the user's (§6 *The explicit channel*).
-    _git("clone", "-q", "--bare", str(repo), str(d / "repo"), cwd=repo)
-    wt = d / "worktrees" / f"{rid}-feat-001"
+    # the user's (§6 *The explicit channel*). This run's layout (§6 *The
+    # workspace*).
+    run_repo = leerie._run_repo_path(d)
+    _git("clone", "-q", "--bare", str(repo), str(run_repo), cwd=repo)
+    wt = leerie._run_worktrees(d) / f"{rid}-feat-001"
     wt.parent.mkdir()
     _git("worktree", "add", "-q", "-b", f"leerie/subtasks/{rid}/feat-001",
-         str(wt), "main", cwd=d / "repo")
+         str(wt), "main", cwd=run_repo)
     (wt / "node_modules").mkdir()
     (wt / "node_modules" / "big.js").write_text("y" * 10000)
     if old:
@@ -72,44 +74,47 @@ def env(tmp_path, monkeypatch):
     return repo, runs
 
 
-def _snapshot_outside_worktrees(d: Path) -> dict:
+def _snapshot_outside_worktrees(leerie, d: Path) -> dict:
     out = {}
+    trees = leerie._run_worktrees(d).name
+    lock = leerie._run_repo_path(d) / "leerie-worktree.lock"
     for dirpath, dirnames, filenames in os.walk(d):
-        dirnames[:] = [n for n in dirnames if n != "worktrees"
+        # The run's trees, and the registry of them in the run's repository,
+        # which the reap prunes (asserted below).
+        dirnames[:] = [n for n in dirnames if n not in (trees, "worktrees")
                        and not n.startswith(".worktrees.reap-")]
         for f in filenames:
             p = Path(dirpath, f)
-            rel = str(p.relative_to(d))
             # The prune's own lock in the run's repository is housekeeping.
-            if rel != "repo/leerie-worktree.lock":
-                out[rel] = p.read_bytes()
+            if p != lock:
+                out[str(p.relative_to(d))] = p.read_bytes()
     return out
 
 
 def test_idle_dead_runs_lose_worktrees_only(leerie, env):
     repo, runs = env
-    idle = _run(runs, repo, "idle1", old=True)
-    before = _snapshot_outside_worktrees(idle)
+    idle = _run(leerie, runs, repo, "idle1", old=True)
+    before = _snapshot_outside_worktrees(leerie, idle)
     rep = leerie._reap_idle_worktrees(runs, "self")
     assert rep["reaped"] == ["idle1"]
-    assert not (idle / "worktrees").exists()
+    assert not leerie._run_worktrees(idle).exists()
     assert not list(idle.glob(".worktrees.reap-*"))
-    assert _snapshot_outside_worktrees(idle) == before
+    assert _snapshot_outside_worktrees(leerie, idle) == before
     assert rep["bytes"] >= 10000
     assert rep["errors"] == 0
     # Its registration in the run's repository went with it; its branch
     # stays.
-    assert "idle1-feat-001" not in os.listdir(idle / "repo" / "worktrees")
+    assert "idle1-feat-001" not in os.listdir(leerie._run_repo_path(idle) / "worktrees")
     assert _git("show-ref", "--verify", "-q",
                 "refs/heads/leerie/subtasks/idle1/feat-001",
-                cwd=idle / "repo").returncode == 0
+                cwd=leerie._run_repo_path(idle)).returncode == 0
 
 
 def test_live_recent_and_self_runs_are_untouched(leerie, env):
     repo, runs = env
-    live = _run(runs, repo, "live1", old=True)
-    recent = _run(runs, repo, "recent1", old=False)
-    me = _run(runs, repo, "self", old=True)
+    live = _run(leerie, runs, repo, "live1", old=True)
+    recent = _run(leerie, runs, repo, "recent1", old=False)
+    me = _run(leerie, runs, repo, "self", old=True)
     fd = os.open(str(live), os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)     # what State.__init__ holds
@@ -120,18 +125,19 @@ def test_live_recent_and_self_runs_are_untouched(leerie, env):
     assert rep["skipped_live"] == ["live1"]
     assert rep["skipped_recent"] == ["recent1"]
     for d in (live, recent, me):
-        assert (d / "worktrees" / f"{d.name}-feat-001" / "f.txt").exists()
+        assert (leerie._run_worktrees(d) / f"{d.name}-feat-001"
+                / "f.txt").exists()
 
 
 def test_a_recent_log_keeps_an_old_run(leerie, env):
     """Activity is the newest of several files, not the directory mtime: a
     run still writing its log is not idle."""
     repo, runs = env
-    d = _run(runs, repo, "busy1", old=True)
+    d = _run(leerie, runs, repo, "busy1", old=True)
     os.utime(d / "logs" / "w.log", None)
     rep = leerie._reap_idle_worktrees(runs, "self")
     assert rep["skipped_recent"] == ["busy1"]
-    assert (d / "worktrees").is_dir()
+    assert leerie._run_worktrees(d).is_dir()
 
 
 def test_leftover_trash_from_an_interrupted_reap_is_deleted(leerie, env):
@@ -155,14 +161,15 @@ def test_a_resumed_run_rebuilds_its_worktree(leerie, env, tmp_path):
     # reap takes the tree's branch into it before the tree goes (§6 *A
     # repository per committing tree (I6)*), and the resume's tree is made
     # from it.
-    run_repo = d / "repo"
+    run_repo = leerie._run_repo_path(d)
     _git("clone", "-q", "--bare", str(repo), str(run_repo), cwd=repo)
     _git("branch", f"leerie/runs/{rid}", "main", cwd=run_repo)
     import subprocess
     script = Path(__file__).resolve().parents[1] / "scripts" / "new-worktree.sh"
     envv = {"PATH": "/usr/bin:/bin", "HOME": str(repo),
             "LEERIE_STATE_DIR": str(runs.parent),
-            "LEERIE_GIT_DIR": str(run_repo)}
+            "LEERIE_GIT_DIR": str(run_repo),
+            "LEERIE_REPO_ALIAS": os.environ["LEERIE_REPO_ALIAS"]}
     r = subprocess.run(["bash", str(script), "feat-001", rid], cwd=run_repo,
                        capture_output=True, text=True, env=envv)
     assert r.returncode == 0, r.stderr
@@ -173,8 +180,8 @@ def test_a_resumed_run_rebuilds_its_worktree(leerie, env, tmp_path):
     tip = _git("rev-parse", "HEAD", cwd=wt).stdout.strip()
     _age(d)
     assert leerie._reap_idle_worktrees(runs, "self")["reaped"] == [rid]
-    assert not (d / "tree-repos").exists() or not any(
-        (d / "tree-repos").iterdir())
+    assert not leerie._run_tree_repos(d).exists() or not any(
+        leerie._run_tree_repos(d).iterdir())
     r = subprocess.run(["bash", str(script), "feat-001", rid], cwd=run_repo,
                        capture_output=True, text=True, env=envv)
     assert r.returncode == 0, r.stderr
@@ -184,7 +191,7 @@ def test_a_resumed_run_rebuilds_its_worktree(leerie, env, tmp_path):
 
 def test_preflight_reaps_before_the_disk_check(leerie, env, monkeypatch):
     repo, runs = env
-    idle = _run(runs, repo, "idle9", old=True)
+    idle = _run(leerie, runs, repo, "idle9", old=True)
     me = runs / "me"
     me.mkdir()
     order: list[str] = []
@@ -204,9 +211,10 @@ def test_preflight_reaps_before_the_disk_check(leerie, env, monkeypatch):
     monkeypatch.setattr(leerie, "_check_claude_cli_version", lambda: None)
     monkeypatch.setattr(leerie, "log", lambda m: logs.append(m))
     asyncio.run(leerie.preflight(me, skip_smoke=True,
-                                 st=SimpleNamespace(data={}), caps={}))
+                                 st=SimpleNamespace(state_root=me.parent.parent, run_dir=me,
+                                                data={}), caps={}))
     assert order == ["reap:me", "disk"]
-    assert not (idle / "worktrees").exists()
+    assert not leerie._run_worktrees(idle).exists()
     (line,) = [m for m in logs if "reaped the worktrees" in m]
     assert "1 run(s) idle >= 7d" in line and "MiB" in line
 
@@ -223,7 +231,8 @@ def test_a_reap_failure_never_stops_preflight(leerie, env, monkeypatch):
     me = env[1] / "me"
     me.mkdir()
     asyncio.run(leerie.preflight(me, skip_smoke=True,
-                                 st=SimpleNamespace(data={}), caps={}))
+                                 st=SimpleNamespace(state_root=me.parent.parent, run_dir=me,
+                                                data={}), caps={}))
     assert any("worktree reap skipped" in m for m in logs)
 
 
@@ -254,7 +263,8 @@ def test_preflight_reaps_idle_launcher_logs(leerie, env, monkeypatch):
     monkeypatch.setattr(leerie, "_check_claude_cli_version", lambda: None)
     monkeypatch.setattr(leerie, "log", lambda m: logs.append(m))
     asyncio.run(leerie.preflight(me, skip_smoke=True,
-                                 st=SimpleNamespace(data={}), caps={}))
+                                 st=SimpleNamespace(state_root=me.parent.parent, run_dir=me,
+                                                data={}), caps={}))
     assert not old_log.exists() and not old_runlog.exists()
     assert new_log.exists() and other.exists()
     assert link.is_symlink() and target.exists()

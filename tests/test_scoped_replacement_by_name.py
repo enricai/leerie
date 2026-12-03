@@ -16,7 +16,7 @@ import types
 
 import pytest
 
-from tests.conftest import HAS_TREESITTER, measure_run_dir
+from tests.conftest import HAS_TREESITTER, measure_run_dir, measure_state_root
 from tests.conftest import run_git_out as _git
 
 pytestmark = pytest.mark.skipif(
@@ -104,7 +104,8 @@ def _measure(leerie, tmp_path, monkeypatch, change: dict[str, str]):
               "conformance": {"_baseline": {"sha": base}},
               "process_constraints": {"entries": SUITE}},
         save=lambda: None, run_id="r1", repo_root=root,
-        run_dir=measure_run_dir(root, beside=True))
+        run_dir=measure_run_dir(root, beside=True),
+        state_root=measure_state_root(root, beside=True))
     res = asyncio.run(leerie._measure_axes(
         str(root), {"tests": CMD}, st, dict(leerie.DEFAULT_CAPS),
         log_path=tmp_path / "l.log", verbosity="quiet", memo=False))

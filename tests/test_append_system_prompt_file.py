@@ -33,7 +33,7 @@ import types
 import unittest.mock as mock
 
 import pytest
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 
 @pytest.fixture(autouse=True)
@@ -135,7 +135,7 @@ def test_probe_writes_and_cleans_up_temp_file(leerie, monkeypatch, tmp_path):
 def _make_state():
     return types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
-        run_dir=fake_run_dir(),
+        run_dir=fake_run_dir(), state_root=fake_state_root(),
         # claude_p derives the checkout write-denial from this
         # (_repo_write_denials) and the §12 cwd guard compares against it;
         # a stub without it silently disables both.
@@ -366,7 +366,7 @@ def test_claude_p_stages_in_the_run_dir_and_cleans_up(
                 "result": "{}", "structured_output": {"categories": []}}
 
     st = types.SimpleNamespace(
-        path=run_dir / "state.json", run_dir=run_dir,
+        path=run_dir / "state.json", run_dir=run_dir, state_root=tmp_path,
         repo_root=tmp_path / "repo", data={"verbosity": "quiet"},
         run_id="r1", bump_workers=lambda *a, **k: None,
         add_telemetry=lambda *a, **k: None)
@@ -398,7 +398,7 @@ def _deny_for(leerie, tmp_path, monkeypatch, allowed_tools, autonomous):
                 "result": "{}", "structured_output": {"categories": []}}
 
     st = types.SimpleNamespace(
-        path=run_dir / "state.json", run_dir=run_dir,
+        path=run_dir / "state.json", run_dir=run_dir, state_root=tmp_path,
         repo_root=tmp_path / "repo", data={"verbosity": "quiet"},
         run_id="r1", bump_workers=lambda *a, **k: None,
         add_telemetry=lambda *a, **k: None)

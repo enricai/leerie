@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import worker_exit
+from tests.conftest import per_repo
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_out  # noqa: E402
 
@@ -56,7 +57,7 @@ def _midmerge(leerie, tmp_path, monkeypatch):
     st.repo_root = repo
     st.data = {"task": "t", "waves": [["a", "b"]], "completed_waves": 0,
                "subtask_status": {"a": "complete", "b": "complete"},
-               "working_branch": "main"}
+               **per_repo(working_branch="main")}
     st.save()
     # The scripts run in the run's own repository (DESIGN §6 *The run's own
     # repository*); `repo` below is that repository, where the branches are.
@@ -64,7 +65,7 @@ def _midmerge(leerie, tmp_path, monkeypatch):
     subprocess.run(["bash", str(REPO_ROOT / "scripts" / "setup-run.sh"),
                     RUN_ID, "main"], cwd=repo, check=True,
                    capture_output=True)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     # b conflicts with the run branch (a commit integrated earlier).
     _branch(repo, "b", "f.txt", "b\n")
     _branch(repo, "a", "a.txt", "a\n")

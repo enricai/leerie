@@ -19,13 +19,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import types
 
 import pytest
-from tests.conftest import fake_run_dir, measure_run_dir
+from tests.conftest import PerRepoFields, fake_run_dir, fake_state_root, measure_run_dir, measure_state_root
 from tests.conftest import run_git_out  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -391,6 +392,7 @@ def _spawn(leerie, monkeypatch, repo_root, *, data=None,
 
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
+        state_root=fake_state_root(),
         run_dir=fake_run_dir(),
         repo_root=repo_root, data={"verbosity": "quiet", **(data or {})},
         run_id="r1", bump_workers=lambda *a, **k: None,
@@ -543,9 +545,11 @@ def test_measure_axes_does_not_run_a_forbidden_command(leerie, tmp_path,
 
     monkeypatch.setattr(leerie, "_measure_blt", fake_measure_blt)
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", no_deps)
+    run_dir = measure_run_dir(tmp_path, beside=True)
     st = types.SimpleNamespace(data={**_pc("pnpm test", "pnpm run lint")},
                                save=lambda: None, run_id="r1",
-                               run_dir=measure_run_dir(tmp_path, beside=True))
+                               state_root=run_dir.parent.parent,
+                               run_dir=run_dir)
     res = asyncio.run(leerie._measure_axes(
         str(tmp_path), {"build": "pnpm run build",
                         "lint": "timeout 600 pnpm run lint",
@@ -1063,6 +1067,10 @@ def test_coupled_test_files_follow_the_import_closure(leerie, tmp_path):
     assert "src/other.test.ts" not in got and "tests/test_other.py" not in got
 
 
+class _PerRepoNamespace(types.SimpleNamespace, PerRepoFields):
+    """A stand-in State with `repo_get` / `repo_set`."""
+
+
 def _measure_st(leerie, root, base, data=None):
     saved = []
     st = types.SimpleNamespace(
@@ -1073,7 +1081,9 @@ def _measure_st(leerie, root, base, data=None):
         # Beside the tree, never in it: a measured tree holding the run
         # directory is refused (DESIGN §6 *Leerie's runs of the repository's
         # commands are confined too*).
-        run_dir=measure_run_dir(root, beside=True))
+        run_dir=measure_run_dir(root, beside=True),
+        state_root=measure_state_root(root, beside=True))
+    st.state_root = st.run_dir.parent.parent
     return st
 
 
@@ -1179,9 +1189,11 @@ def test_final_id_diff_uses_an_empty_base_for_a_scoped_replacement(
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t",
                     "-c", "user.name=t", "commit", "-q", "--allow-empty",
                     "-m", "base"], check=True)
-    st = types.SimpleNamespace(
+    st = _PerRepoNamespace(
         data={"baseline_failing_ids": None}, save=lambda: None,
-        run_dir=tmp_path, repo_root=tmp_path)
+        state_root=tmp_path / "state",
+        run_dir=tmp_path / "state" / "runs" / "r1", repo_root=tmp_path)
+    st.run_dir.mkdir(parents=True)
     post = {"tests": {"measured": True, "failing_ids": ["a :: x"],
                       "failing_id_files": {"a :: x": "a.test.ts"},
                       "command": "npx vitest related --run a.test.ts",
@@ -1299,12 +1311,17 @@ def test_worker_guard_drops_the_suite_notice_when_the_suite_is_forbidden(
 
 def test_the_fly_guard_script_reads_the_typed_scope(leerie, tmp_path):
     repo = _repo(tmp_path, test="")
-    state = tmp_path / "state.json"
+    # The run's state.json in its run directory under the state root that
+    # `collect-subtrees.sh` exports (DESIGN §6 *The state root is explicit*).
+    root = tmp_path / "state-root"
+    state = root / "runs" / "r1" / "state.json"
+    state.parent.mkdir(parents=True)
     state.write_text(json.dumps(_SUITE_STATE))
     p = subprocess.run(
         [sys.executable, "-I", str(REPO / "scripts" / "worker-guard.py"),
          leerie.ACT_TOOLS, str(repo), str(state), "integrator-x"],
-        capture_output=True, text=True, timeout=120)
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "LEERIE_STATE_DIR": str(root)})
     assert p.returncode == 0, p.stderr
     got = subprocess.run(
         ["bash", "-c", p.stdout + '\nprintf "%s\\n--\\n%s" '
@@ -1316,6 +1333,30 @@ def test_the_fly_guard_script_reads_the_typed_scope(leerie, tmp_path):
     assert disallowed == leerie.DISALLOWED_TOOLS + "," + guard["deny"]
     assert "Bash(pnpm run test *)" not in disallowed.split(",")
     assert "specific test files" in notice
+
+
+@pytest.mark.parametrize("named", [None, "other-root"])
+def test_the_fly_guard_script_refuses_a_run_not_of_its_state_root(
+        leerie, tmp_path, named):
+    """The state root is the one its caller names, never derived: with none
+    named, or one the run directory is not a run of, the guard emits no
+    guard and exits 1 (DESIGN §6 *The state root is explicit*)."""
+    repo = _repo(tmp_path, test="")
+    state = tmp_path / "state-root" / "runs" / "r1" / "state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps(_SUITE_STATE))
+    env = {k: v for k, v in os.environ.items() if k != "LEERIE_STATE_DIR"}
+    if named:
+        (tmp_path / named / "runs").mkdir(parents=True)
+        env["LEERIE_STATE_DIR"] = str(tmp_path / named)
+    p = subprocess.run(
+        [sys.executable, "-I", str(REPO / "scripts" / "worker-guard.py"),
+         leerie.ACT_TOOLS, str(repo), str(state), "integrator-x"],
+        capture_output=True, text=True, timeout=120, env=env)
+    assert p.returncode == 1
+    assert p.stdout == ""
+    assert ("worker-guard: the run directory is not a run of the state root "
+            "LEERIE_STATE_DIR names") in p.stderr
 
 
 # --- a here-document's body is input, not commands (DESIGN §6) -------------

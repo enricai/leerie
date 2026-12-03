@@ -16,6 +16,10 @@ takes the explicit single-run path that does not consult stdin.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import inspect
 import subprocess
@@ -38,7 +42,7 @@ def test_run_script_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
 
     run_dir = Path("/state-root/runs/r1")
-    st = types.SimpleNamespace(run_dir=run_dir)
+    st = types.SimpleNamespace(state_root=Path("/state-root"), run_dir=run_dir)
     asyncio.run(leerie._run_script("cleanup.sh", "--run-id", "r1", st=st))
 
     assert captured.get("timeout") is not None, (
@@ -47,7 +51,7 @@ def test_run_script_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
     assert captured["timeout"] > 0
     # In the run's own repository, with the state root passed absolute
     # (DESIGN §6 *The run's own repository*).
-    assert captured["cwd"] == str(run_dir / "repo")
+    assert captured["cwd"] == str(leerie._run_repo_path(run_dir))
     assert captured["env"]["LEERIE_STATE_DIR"] == str(
         run_dir.resolve().parent.parent)
 
@@ -170,7 +174,7 @@ def test_phase_finalize_survives_a_cleanup_sh_timeout(
     st.data["completed_waves"] = 1
     st.data["worker_count"] = 2
     st.data["subtask_status"] = {"feat-001": "complete"}
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     caps = dict(leerie.DEFAULT_CAPS)
     caps["max_total_workers"] = 100
     try:

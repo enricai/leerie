@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import run_git_repo_first
+from tests.conftest import PerRepoFields, run_git_repo_first
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -41,12 +41,13 @@ def _init(repo):
     return repo
 
 
-class _St:
+class _St(PerRepoFields):
     """Only the attributes the two functions touch."""
 
     def __init__(self, repo, state_root, run_id="r1"):
         self.repo_root = repo
         self.run_id = run_id
+        self.state_root = state_root
         self.run_dir = state_root / "runs" / run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.data: dict = {}
@@ -76,7 +77,7 @@ class TestEnsurePlanningWorktree:
     def test_creates_the_worktree_and_records_the_path(self, leerie, env):
         repo, state, st = env
         path = _run(leerie, st)
-        assert (state / "runs" / "r1" / "worktrees" / "r1-planning").is_dir()
+        assert (leerie._run_worktrees(state / "runs" / "r1") / "r1-planning").is_dir()
         assert st.data["planning_worktree"] == path
         assert st.saves >= 1, "the path must be persisted, not just returned"
 
@@ -158,7 +159,7 @@ class TestEnsurePlanningWorktree:
         (repo / "brief.md").write_text("the spec\n")     # untracked
         st.data["task"] = "implement what brief.md says"
         _run(leerie, st)
-        wt = state / "runs" / "r1" / "worktrees" / "r1-planning"
+        wt = leerie._run_worktrees(state / "runs" / "r1") / "r1-planning"
         assert (wt / "brief.md").exists()
         _run(leerie, st)
         assert (wt / "brief.md").exists(), (

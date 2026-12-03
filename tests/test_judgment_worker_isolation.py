@@ -148,6 +148,7 @@ class _FakeState:
     def __init__(self, tmp_path, repo_root, *, skip_perms=False):
         self.path = tmp_path / "runs" / "r1" / "state.json"
         self.run_dir = self.path.parent
+        self.state_root = tmp_path
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.run_id = "r1"
         self.repo_root = repo_root

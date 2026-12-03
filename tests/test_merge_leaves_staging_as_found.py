@@ -54,12 +54,12 @@ def _world(leerie, tmp_path, monkeypatch, hooks_path=None):
     monkeypatch.chdir(repo)
     st = leerie.State(root, RUN_ID)
     st.repo_root = repo
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     # The scripts run in the run's own repository (DESIGN §6 *The run's own
     # repository*); `repo` below is that repository.
     run_repo = leerie._ensure_run_repo(st)
     _sh(run_repo, "setup-run.sh", RUN_ID, "main")
-    staging = root / "runs" / RUN_ID / "worktrees" / "staging"
+    staging = root / "runs" / leerie._staging_path(RUN_ID)
     wt = Path(_sh(run_repo, "new-worktree.sh", "feat-001",
                   RUN_ID).stdout.strip().splitlines()[-1])
     return run_repo, staging, wt, st

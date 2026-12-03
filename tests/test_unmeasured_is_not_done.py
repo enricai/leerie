@@ -18,16 +18,18 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.conftest import PerRepoFields, per_repo
 
 RUN_ID = "r19unmeas01"
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(self, user: Path, run_dir: Path):
         self.repo_root = user
         self.run_dir = run_dir
         self.run_id = RUN_ID
-        self.data: dict = {"working_branch": "main", "verbosity": "quiet",
+        self.data: dict = {**per_repo(working_branch="main"),
+                           "verbosity": "quiet",
                            "subtask_status": {"feat-001": "done"}}
         self.path = run_dir / "state.json"
 
@@ -98,7 +100,7 @@ def test_a_failed_install_on_the_tree_that_ships_is_not_done(
         return _shipping(leerie, st)
     monkeypatch.setattr(leerie, "_view_tree_sha", tree)
     asyncio.run(leerie._refresh_test_id_diff(
-        st, {}, st.run_dir / "worktrees" / "staging",
+        st, {}, leerie._staging_path(st.run_dir),
         log_path=st.run_dir / "logs" / "t.log", label="t", log_prefix="t"))
     gap = st.data["shipping_tests_gap"]
     assert gap["tree_sha"] == _shipping(leerie, st)

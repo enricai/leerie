@@ -102,6 +102,8 @@ set -euo pipefail
 # Stub every var the array interpolates; USER_REPO is the one under test.
 USER_REPO=/Users/andres/src/enric/sibling-service
 LEERIE_REPO=/opt/leerie
+REPO_ALIAS=sibling-service
+REPO_MOUNT=/work/sibling-service
 _code_dir=/home/test/.cache/leerie/cfg-1-x/leerie-code
 LEERIE_STATE_HOST_DIR=/tmp/state
 HOME=/home/test
@@ -148,7 +150,7 @@ def test_user_repo_delivered_to_container():
     """The boundary guard this whole class of bug fell through.
 
     `log()` renders `[leerie] [<repo>]` from USER_REPO, falling back to cwd —
-    which is /work inside the container. USER_REPO does not match `^LEERIE_`,
+    which is /work inside the container (repo at /work/<alias>). USER_REPO does not match `^LEERIE_`,
     so the forwarding loop cannot carry it; it needs an explicit `-e`. Without
     it every local run prints `[leerie] [work]` regardless of the repo.
     """
@@ -159,7 +161,7 @@ def test_user_repo_delivered_to_container():
     )
     assert pairs["USER_REPO"] == "sibling-service", (
         f"expected the basename 'sibling-service', got {pairs['USER_REPO']!r} — "
-        "the host path does not exist inside the container (repo is at /work), "
+        "the host path does not exist inside the container (repo is at /work/<alias>), "
         "so a path value would be misleading to any future reader"
     )
 
@@ -332,6 +334,10 @@ _JUSTIFIED_DENYLISTED = {
     # orchestrator stops one with no worker root). A host value would
     # contradict the image the launcher actually started.
     "LEERIE_REPO_IMAGE",
+    # Launcher-computed: the alias workspace resolution gave the repository
+    # (DESIGN §6 *The workspace*), passed with its own `-e`. A host value
+    # would name a run layout the launcher did not mount.
+    "LEERIE_REPO_ALIAS",
 }
 
 

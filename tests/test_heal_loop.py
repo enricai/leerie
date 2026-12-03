@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import state_root_of
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +100,7 @@ def _make_state(leerie, run_dir: Path):
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-heal-run"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -187,7 +189,7 @@ def test_heal_state_load_missing(leerie, tmp_path):
 
 def test_heal_baseline_writes_state_json(leerie, tmp_path, monkeypatch):
     """_heal_baseline with 2 failing captures, n=3 writes state.json."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -208,7 +210,7 @@ def test_heal_baseline_writes_state_json(leerie, tmp_path, monkeypatch):
 
 def test_heal_baseline_baseline_covers_both_samples(leerie, tmp_path, monkeypatch):
     """_heal_baseline baseline dict contains entries for both call_ids."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -231,7 +233,7 @@ def test_heal_baseline_baseline_covers_both_samples(leerie, tmp_path, monkeypatc
 
 def test_heal_baseline_writes_6_verdict_files(leerie, tmp_path, monkeypatch):
     """_heal_baseline with 2 records and n=3 writes exactly 6 verdict files."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -249,7 +251,7 @@ def test_heal_baseline_writes_6_verdict_files(leerie, tmp_path, monkeypatch):
 
 def test_heal_baseline_sets_best_so_far(leerie, tmp_path, monkeypatch):
     """_heal_baseline sets best_so_far from the baseline pass_rate."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -265,7 +267,7 @@ def test_heal_baseline_sets_best_so_far(leerie, tmp_path, monkeypatch):
 
 def test_heal_baseline_history_is_empty(leerie, tmp_path, monkeypatch):
     """_heal_baseline does not write any iteration history (that's for replay)."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -335,7 +337,7 @@ def test_heal_apply_patch_creates_dir(leerie, tmp_path):
 
 def _setup_for_replay(leerie, tmp_path, monkeypatch, n_replays: int = 2):
     """Shared setup: run baseline then apply_patch, ready for replay."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)

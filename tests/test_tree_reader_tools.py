@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT, fake_run_dir, run_git_out
+from tests.conftest import REPO_ROOT, fake_run_dir, fake_state_root, run_git_out
 
 HOOK = REPO_ROOT / "scripts" / "tree-reader-hook.py"
 WORKER_SHELL = REPO_ROOT / "scripts" / "worker-shell.py"
@@ -169,7 +169,7 @@ def _spawn(leerie, monkeypatch, tmp_path, *, allowed_tools, schema_key,
     repo = tmp_path / "user"
     repo.mkdir(exist_ok=True)
     st = types.SimpleNamespace(
-        path=fake_run_dir() / "state.json", run_dir=fake_run_dir(),
+        path=fake_run_dir() / "state.json", run_dir=fake_run_dir(), state_root=fake_state_root(),
         repo_root=repo, data={"verbosity": "quiet", **(data or {})},
         run_id="r1", bump_workers=lambda *a, **k: None,
         add_telemetry=lambda *a, **k: None)

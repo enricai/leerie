@@ -200,8 +200,9 @@ def _transcript(sid: str) -> list[str]:
          "usage": {"input_tokens": 1, "output_tokens": 1}})]
 
 
-def _claude_p_state(leerie, run_dir: Path):
+def _claude_p_state(leerie, run_dir: Path, state_root: Path):
     st = leerie.State.__new__(leerie.State)
+    st.leerie_root = state_root
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "relay-run"
     st.run_dir = run_dir
@@ -221,7 +222,7 @@ def test_held_out_transcripts_never_reach_the_record(leerie, tmp_path,
     transcripts of the workers that read a set stay out of the delivery
     judge's record; a fix-side worker's run stays in it."""
     run_dir = tmp_path / "runs" / "relay-run"
-    st = _claude_p_state(leerie, run_dir)
+    st = _claude_p_state(leerie, run_dir, tmp_path)
 
     async def fake_exec(*cmd, **kw):
         return _Proc(_transcript(fake_exec.sid))

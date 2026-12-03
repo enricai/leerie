@@ -104,6 +104,7 @@ def test_the_ec2_bake_makes_the_same_link():
 _DRIVER = r'''
 import asyncio, importlib.util, json, os, subprocess, sys
 from pathlib import Path
+from tests.conftest import PerRepoFields, per_repo
 
 spec = importlib.util.spec_from_file_location("leerie", sys.argv[1])
 leerie = importlib.util.module_from_spec(spec)
@@ -111,10 +112,10 @@ spec.loader.exec_module(leerie)
 RUN = "pinnedrt0"
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(s, user, run_dir):
         s.repo_root, s.run_id, s.run_dir = user, RUN, run_dir
-        s.data = {"working_branch": "main", "verbosity": "quiet"}
+        s.data = {**per_repo(working_branch="main"), "verbosity": "quiet"}
 
     def save(s):
         pass
@@ -148,7 +149,7 @@ st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
 wts = {}
 for name, sha in shas.items():
-    wt = run_dir / "worktrees" / f"{RUN}-{name}"
+    wt = leerie._run_worktrees(run_dir) / f"{RUN}-{name}"
     g("branch", f"b-{name}", sha, cwd=repo)
     g("worktree", "add", "-q", str(wt), f"b-{name}", cwd=repo)
     wts[name] = wt

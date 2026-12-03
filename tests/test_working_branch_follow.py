@@ -24,6 +24,7 @@ from types import ModuleType
 import pytest
 
 from tests.conftest import run_git_cwd_kw as _git
+from tests.conftest import PerRepoFields, per_repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETUP_RUN = REPO_ROOT / "scripts" / "setup-run.sh"
@@ -122,7 +123,7 @@ class TestSetupRun:
 # --- planning-worktree.sh -----------------------------------------------------
 
 def _planning_head(state: Path) -> str:
-    wt = state / "runs" / "r1" / "worktrees" / "r1-planning"
+    wt = state / "runs" / "r1" / f"worktrees.{os.environ['LEERIE_REPO_ALIAS']}" / "r1-planning"
     return _git("rev-parse", "HEAD", cwd=wt).stdout.strip()
 
 
@@ -168,7 +169,7 @@ class TestPlanningWorktree:
 
 # --- orchestrator wiring ----------------------------------------------------
 
-class _St:
+class _St(PerRepoFields):
     def __init__(self, data: dict) -> None:
         self.data = data
         self.run_id = "r1"
@@ -185,7 +186,7 @@ class TestWiring:
         (None, []),
     ])
     def test_working_branch_arg(self, leerie, wb, expected):
-        data = {} if wb is None else {"working_branch": wb}
+        data = {} if wb is None else per_repo(working_branch=wb)
         assert leerie._working_branch_arg(_St(data)) == expected
 
     @pytest.mark.real_planning_worktree
@@ -199,7 +200,7 @@ class TestWiring:
                 [], 0, stdout=f"planning-worktree: {tmp_path}\n", stderr="")
 
         monkeypatch.setattr(leerie, "_run_script", fake)
-        st = _St({"working_branch": "main"})
+        st = _St(per_repo(working_branch="main"))
         st.run_dir = tmp_path
         asyncio.run(leerie._ensure_planning_worktree(st))
         assert calls == [("planning-worktree.sh", ("r1", "main"))]
@@ -223,7 +224,7 @@ class TestSatisfiedCacheKey:
         repo = _make_repo(tmp_path)
         main_sha = _sha(repo, "main")
         other_sha = _switch_to_other_branch(repo)
-        st = _St({"working_branch": "main"})
+        st = _St(per_repo(working_branch="main"))
         key = asyncio.run(leerie._base_tree_sha(str(repo), st))
         assert key == main_sha
         assert key != other_sha
@@ -232,7 +233,7 @@ class TestSatisfiedCacheKey:
     def test_key_falls_back_to_head(self, leerie, tmp_path, wb):
         repo = _make_repo(tmp_path)
         other_sha = _switch_to_other_branch(repo)
-        data = {} if wb is None else {"working_branch": wb}
+        data = {} if wb is None else per_repo(working_branch=wb)
         key = asyncio.run(leerie._base_tree_sha(str(repo), _St(data)))
         assert key == other_sha
 
@@ -242,7 +243,7 @@ class TestSatisfiedCacheKey:
         repo = _make_repo(tmp_path)
         state = tmp_path / "state"
         _switch_to_other_branch(repo)
-        st = _St({"working_branch": "main"})
+        st = _St(per_repo(working_branch="main"))
         r = _run(PLANNING_WT, repo, state, *leerie._working_branch_arg(st))
         assert r.returncode == 0, r.stderr
         key = asyncio.run(leerie._base_tree_sha(str(repo), st))
@@ -272,11 +273,11 @@ class TestSatisfiedCacheKey:
         st.path = st.run_dir / "state.json"
         st.path.write_text("{}")
         st.data = {
-            "planning_worktree": str(st.run_dir / "worktrees" / "planning"),
+            "planning_worktree": str(leerie._run_worktrees(st.run_dir) / "planning"),
             "telemetry": {"calls": 0, "cost_usd": 0.0,
                           "input_tokens": 0, "output_tokens": 0},
             "verbosity": "quiet", "worker_count": 0,
-            "working_branch": "main",
+            **per_repo(working_branch="main"),
         }
         calls: list[str] = []
 
@@ -350,7 +351,7 @@ class TestTagShadowedBranch:
 
     def test_base_tree_sha_follows_it(self, leerie, tmp_path):
         repo, feat_sha = _repo_with_tag_shadowed_branch(tmp_path)
-        st = _St({"working_branch": "heads/feat"})
+        st = _St(per_repo(working_branch="heads/feat"))
         assert asyncio.run(leerie._base_tree_sha(str(repo), st)) == feat_sha
 
 
@@ -369,7 +370,7 @@ class TestFallbackWarningSurfaced:
         logs: list[str] = []
         monkeypatch.setattr(leerie, "_run_script", fake)
         monkeypatch.setattr(leerie, "log", logs.append)
-        st = _St({"working_branch": "gone"})
+        st = _St(per_repo(working_branch="gone"))
         st.run_dir = tmp_path
         st.repo_root = tmp_path
         asyncio.run(leerie._ensure_planning_worktree(st))
@@ -408,10 +409,10 @@ def _repo_on_switched_branch(tmp_path: Path) -> Path:
     return repo
 
 
-class _TaskSt:
+class _TaskSt(PerRepoFields):
     def __init__(self, repo: Path, task: str, wb: str = "main") -> None:
         self.repo_root = repo
-        self.data = {"task": task, "working_branch": wb}
+        self.data = {"task": task, **per_repo(working_branch=wb)}
 
 
 def _stage(leerie: ModuleType, tmp_path: Path, repo: Path,
@@ -419,7 +420,7 @@ def _stage(leerie: ModuleType, tmp_path: Path, repo: Path,
     state = tmp_path / "state"
     r = _run(PLANNING_WT, repo, state, "main")
     assert r.returncode == 0, r.stderr
-    wt = state / "runs" / "r1" / "worktrees" / "r1-planning"
+    wt = state / "runs" / "r1" / f"worktrees.{os.environ['LEERIE_REPO_ALIAS']}" / "r1-planning"
     leerie._stage_worktree_extras(_TaskSt(repo, task), str(wt))
     return wt
 
@@ -490,7 +491,7 @@ class TestStagingSkipsSwitchedBranchContent:
         (repo / "report.md").write_text("committed later\n")
         _git("add", "report.md", cwd=repo)
         _git("commit", "-q", "-m", "report", cwd=repo)
-        wt = state / "runs" / "r1" / "worktrees" / "r1-planning"
+        wt = state / "runs" / "r1" / f"worktrees.{os.environ['LEERIE_REPO_ALIAS']}" / "r1-planning"
         leerie._stage_worktree_extras(_TaskSt(repo, "see report.md"), str(wt))
         assert (wt / "report.md").read_text() == "committed later\n"
 

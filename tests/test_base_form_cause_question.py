@@ -152,7 +152,7 @@ def world(env, monkeypatch):  # noqa: F811
         pytest.skip("node or the typescript package unavailable")
     leerie, st, staging = env["leerie"], env["st"], env["staging"]
     base = _write_commit(staging, BASE, "base")
-    st.data["base_sha"] = base
+    st.repo_set("base_sha", base)
     st.data["task"] = TASK
     st.save()
     after = _write_commit(staging, RUN, "run")

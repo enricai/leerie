@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys as _sys0
 from pathlib import Path
 
 import pytest
+
+_sys0.path.insert(0, str(Path(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 
 from tests.conftest import HAS_JQ
 from tests.conftest import run_git_out  # noqa: E402
@@ -32,10 +36,12 @@ BRANCH = f"leerie/runs/{RUN_ID}"
 _git = run_git_out
 
 
-@pytest.fixture()
-def run(tmp_path):
-    """A user repository and a run directory whose `repo/` holds a run
-    branch one commit past the user's main."""
+@pytest.fixture(params=["repo.app", "repo"])
+def run(tmp_path, request):
+    """A user repository and a run directory whose own repository holds a
+    run branch one commit past the user's main — named as its `state.json`
+    records it (`run_repo`): `repo.<alias>` from run layout 5, `repo` before,
+    since finalize serves a run of any layout."""
     user = tmp_path / "user"
     user.mkdir()
     _git(user, "init", "-q", "-b", "main")
@@ -46,7 +52,9 @@ def run(tmp_path):
     _git(user, "commit", "-qm", "base")
     run_dir = tmp_path / "state" / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    repo = run_dir / "repo"
+    repo = run_dir / request.param
+    (run_dir / "state.json").write_text(json.dumps(
+        {"run_repo": request.param}))
     _git(tmp_path, "init", "-q", "--bare", str(repo))
     _git(repo, "fetch", "-q", str(user), "+refs/heads/main:refs/heads/main")
     wt = tmp_path / "wt"
@@ -145,6 +153,24 @@ def test_a_run_without_its_own_repository_is_a_no_op(run, tmp_path):
     (old / "run.json").write_text("{}")
     r = _bring_back(user, old)
     assert r.returncode == 0 and r.stderr == ""
+
+
+@pytest.mark.parametrize("name", ["../escape", "repo.x/../../escape"])
+def test_a_recorded_name_outside_the_run_dir_brings_nothing_back(run, name):
+    """`run_repo` names an entry of the run directory (`repo` or
+    `repo.<alias>`); a name that resolves elsewhere — here to a real
+    repository holding the run branch — is refused, never followed."""
+    user, run_dir, repo, _wt = run
+    escape = run_dir.parent / "escape"
+    repo.rename(escape)
+    (run_dir / "repo.x").mkdir()
+    (run_dir / "state.json").write_text(json.dumps({"run_repo": name}))
+    r = _bring_back(user, run_dir)
+    assert r.returncode == 1, r.stderr
+    assert "not one of a run directory's — nothing brought back" in r.stderr
+    assert _git(user, "rev-parse", "--verify", "-q", BRANCH,
+                check=False) == ""
+    assert _recorded(run_dir) is None
 
 
 def test_every_launcher_path_calls_the_bring_back():
@@ -258,13 +284,13 @@ def _post_run(user: Path, state_root: Path, run_id_file: Path,
         capture_output=True, text=True)
 
 
-def test_a_bare_resumes_own_pick_is_brought_back(run):
+def test_a_bare_resumes_own_pick_is_brought_back(run, tmp_path):
     """The gap this closes: a bare `resume` auto-picked the run, so the
     launcher had no `--run-id`, and its cidfile names the NEW container,
     no run at all. The orchestrator's run-id file names the run it ran, and
     that run's branch comes back."""
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     rid.write_text(RUN_ID + "\n")
     r = _post_run(user, state_root, rid, cid="f00dcafe" * 8)
@@ -272,12 +298,12 @@ def test_a_bare_resumes_own_pick_is_brought_back(run):
     assert _git(user, "rev-parse", BRANCH) == _git(repo, "rev-parse", BRANCH)
 
 
-def test_the_file_is_the_one_source_not_the_launchers_guesses(run):
+def test_the_file_is_the_one_source_not_the_launchers_guesses(run, tmp_path):
     """`--run-id` / the cidfile name a run; the file names another (the one
     the container ran). Only the file's run is brought back; with no file,
     nothing is — there is no guess and no scan."""
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     r = _post_run(user, state_root, rid, leerie_run_id=RUN_ID, cid=RUN_ID)
     assert r.returncode == 0, r.stderr
@@ -437,7 +463,7 @@ def test_ctrl_c_still_brings_the_branch_back(run, tmp_path):
     import signal
     import time
     user, run_dir, repo, _wt = run
-    state_root = run_dir.parent.parent
+    state_root = tmp_path / "state"
     rid = state_root / ".runid-test"
     rid.write_text(RUN_ID + "\n")
     src = LAUNCHER.read_text()

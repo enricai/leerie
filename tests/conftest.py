@@ -14,6 +14,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import types
 import re
 import shutil
 import signal
@@ -25,6 +26,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 from _pytest import outcomes as _pytest_outcomes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -494,6 +497,38 @@ def register_worker_transcript(log_path: Path) -> Path:
         f.write(json.dumps({"sid": log_path.stem, "log": log_path.name})
                 + "\n")
     return log_path
+
+
+def per_repo(**keys: str) -> dict:
+    """A state's per-repo keys as leerie holds them: in `repos[<alias>]`,
+    never flat (DESIGN §6 *The workspace*, *Per-repo state*)."""
+    return {"repos": {os.environ["LEERIE_REPO_ALIAS"]: dict(keys)}}
+
+
+def fake_run_state(state_root: Path, run_id: str = "r1",
+                   **attrs) -> "types.SimpleNamespace":
+    """A stand-in State for code that reads the run's state root: its run
+    directory is `<state_root>/runs/<run_id>` (made), and the root is held
+    explicitly, as `State` holds it — never derived from the run directory
+    (DESIGN §6 *The workspace*, *The state root is explicit*)."""
+    run_dir = Path(state_root) / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return types.SimpleNamespace(state_root=Path(state_root), run_dir=run_dir,
+                                 run_id=run_id, **attrs)
+
+
+class PerRepoFields:
+    """`State.repo_get` / `State.repo_set` for a test's stand-in State."""
+
+    def repo_get(self, key: str, alias: str | None = None) -> str | None:
+        return (((self.data.get("repos") or {})
+                 .get(alias or os.environ["LEERIE_REPO_ALIAS"]) or {})
+                .get(key))
+
+    def repo_set(self, key: str, value: str,
+                 alias: str | None = None) -> None:
+        (self.data.setdefault("repos", {})
+         .setdefault(alias or os.environ["LEERIE_REPO_ALIAS"], {}))[key] = value
 
 
 @pytest.fixture(scope="session")
@@ -972,10 +1007,17 @@ def measure_run_dir(tmp_path: Path, *, beside: bool = False) -> Path:
     it (a tree, a fake binary) stay readable and the tree stays outside.
     `beside`: for a test whose tree is `tmp_path` itself, the run directory
     goes beside it rather than inside it."""
-    base = (tmp_path.parent / f"{tmp_path.name}-run") if beside else tmp_path
-    d = base / "state" / "runs" / "r1"
+    d = measure_state_root(tmp_path, beside=beside) / "runs" / "r1"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def measure_state_root(tmp_path: Path, *, beside: bool = False) -> Path:
+    """The state root `measure_run_dir` is a run of, for a test double to
+    name explicitly, as `State` does (DESIGN §6 *The workspace*, *The state
+    root is explicit*)."""
+    base = (tmp_path.parent / f"{tmp_path.name}-run") if beside else tmp_path
+    return base / "state"
 
 
 def measured_tmp_files(run_dir: Path, name: str) -> list[Path]:
@@ -995,6 +1037,7 @@ def measured_tmp_files(run_dir: Path, name: str) -> list[Path]:
 
 
 _FAKE_RUN_DIR: Path | None = None
+_FAKE_STATE_ROOT: Path | None = None
 
 
 def fake_run_dir() -> Path:
@@ -1006,6 +1049,23 @@ def fake_run_dir() -> Path:
     template and workers into the next."""
     assert _FAKE_RUN_DIR is not None
     return _FAKE_RUN_DIR
+
+
+def state_root_of(run_dir: Path) -> Path:
+    """The state root a test laid `run_dir` out under, `<root>/runs/<id>`,
+    for a test double of the state to hold explicitly, as `State` does
+    (DESIGN §6 *The workspace*, *The state root is explicit*)."""
+    run_dir = Path(run_dir)
+    assert run_dir.parent.name == "runs", run_dir
+    return run_dir.parent.parent
+
+
+def fake_state_root() -> Path:
+    """The state root `fake_run_dir()` is a run of: a test double of the
+    state names it explicitly, as `State` does (DESIGN §6 *The workspace*,
+    *The state root is explicit*)."""
+    assert _FAKE_STATE_ROOT is not None
+    return _FAKE_STATE_ROOT
 
 
 @pytest.fixture(autouse=True)
@@ -1024,10 +1084,14 @@ def _own_temp_dir_restored():
 
 @pytest.fixture(autouse=True)
 def _fresh_fake_run_dir(tmp_path_factory):
-    global _FAKE_RUN_DIR
-    _FAKE_RUN_DIR = tmp_path_factory.mktemp("fake-run")
+    # Laid out as leerie lays a run out, `<state-root>/runs/<id>`, so the
+    # root is this test's own and never the shared base temp directory.
+    global _FAKE_RUN_DIR, _FAKE_STATE_ROOT
+    _FAKE_STATE_ROOT = tmp_path_factory.mktemp("fake-state")
+    _FAKE_RUN_DIR = _FAKE_STATE_ROOT / "runs" / "r1"
+    _FAKE_RUN_DIR.mkdir(parents=True)
     yield
-    _FAKE_RUN_DIR = None
+    _FAKE_RUN_DIR = _FAKE_STATE_ROOT = None
 
 
 @pytest.fixture(autouse=True)
@@ -1105,7 +1169,7 @@ def _no_real_planning_worktree(request, monkeypatch):
 
     async def _stub(st):
         run_dir = Path(getattr(st, "run_dir", "."))
-        path = str(run_dir / "worktrees"
+        path = str(leerie._run_worktrees(run_dir)
                    / leerie._worktree_dirname(run_dir.name, "planning"))
         try:
             st.data["planning_worktree"] = path
@@ -1313,12 +1377,12 @@ def relocate_into_run_repo(leerie, st) -> Path:
         else:
             git(repo, "worktree", "add", "-q", "--detach", t["path"],
                 t["head"])
-    wb = st.data.get("working_branch")
+    wb = st.repo_get("working_branch")
     run_branch = f"refs/heads/leerie/runs/{st.run_id}"
-    if wb and not st.data.get("base_sha") and git(
+    if wb and not st.repo_get("base_sha") and git(
             repo, "rev-parse", "-q", "--verify", run_branch, check=False):
-        st.data["base_sha"] = git(repo, "merge-base", run_branch,
-                                  f"refs/heads/{wb}")
+        st.repo_set("base_sha", git(repo, "merge-base", run_branch,
+                                    f"refs/heads/{wb}"))
         st.save()
     return repo
 
@@ -1364,7 +1428,7 @@ def _no_run_repo_without_a_git_repo(request, monkeypatch):
                     f"checkout ({run_dir}): pin the state root to tmp_path "
                     "(State(tmp_path / ..., ...) or LEERIE_STATE_DIR)")
             return await real_ensure(st)
-        return Path(str(getattr(st, "run_dir", "."))) / "repo"
+        return leerie._run_repo_path(str(getattr(st, "run_dir", ".")))
 
     async def refresh(st, where):
         if _has_repo(st):

@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import fake_run_state
+
 WORKFLOW = """\
 name: e2e
 on:
@@ -421,11 +423,10 @@ def test_a_probe_runs_through_the_suites_command_and_environment(
                         lambda st, tree: tmp_path / "measure")
     monkeypatch.setattr(leerie, "_test_db_argv", lambda *a, **k: [])
 
-    class St:
-        data = {"task": "x"}
-    st = St()
-    st.repo_root = tree
-    st.run_dir = tmp_path / "run"
+    # A run directory under its state root, which is held explicitly
+    # (DESIGN §6 *The workspace*, *The state root is explicit*).
+    st = fake_run_state(tmp_path / "state", data={"task": "x"},
+                        repo_root=tree)
     got = asyncio.run(leerie._capture_failing_test_ids(
         str(tree), "unused", st, {}, label="probe", log_path=tmp_path / "l",
         timeout=60, serial=True, files=["e2e/nav.spec.ts"], suite=suite))
@@ -500,7 +501,7 @@ def test_the_runners_browser_is_the_trees_own_store(leerie, tmp_path):
     tree's stores are the tree's, whoever writes it*;
     `tests/test_tree_decides_its_stores.py`)."""
     run_dir = tmp_path / "state" / "runs" / "r1"
-    lane = run_dir / "worktrees" / "falsifier-confirm"
+    lane = leerie._run_worktrees(run_dir) / "falsifier-confirm"
     lane.mkdir(parents=True)
     (lane / ".git").write_text("gitdir: elsewhere\n")
     env = {"PLAYWRIGHT_BROWSERS_PATH": "/elsewhere"}
@@ -533,7 +534,7 @@ def test_an_unexpected_error_in_the_suite_check_is_not_swallowed(
         return "basesha"
     monkeypatch.setattr(leerie, "_branch_head_sha", head)
     run_dir = tmp_path / "runs" / "r1"
-    (run_dir / "worktrees" / "staging").mkdir(parents=True)
+    (leerie._staging_path(run_dir)).mkdir(parents=True)
 
     class St:
         data: dict = {"task": "x"}

@@ -107,14 +107,14 @@ def _flyctl_stub(
         # --verify refs/heads/<branch>" (the run's own repository, named
         # explicitly, DESIGN §6) → "git -C $REPO ..." so the probe consults
         # the fixture's refs.
-        '    NEWCMD="$(printf %s "$CMD" | sed -E "s#--git-dir=/work/\\.leerie/runs/[^ ]+/repo#-C $REPO#g")"\n'
+        '    NEWCMD="$(printf %s "$CMD" | sed -E "s#--git-dir=/work/\\.leerie/runs/[^ ]+/repo\\.app#-C $REPO#g")"\n'
         '    eval "$NEWCMD"\n'
         '    exit $?\n'
         '    ;;\n'
         '  git*bundle*create*)\n'
         # rewrite "git --git-dir=/work/.leerie/runs/<id>/repo bundle create - <branch>"
         # → "git -C $REPO bundle create - <branch>"
-        '    NEWCMD="$(printf %s "$CMD" | sed -E "s#--git-dir=/work/\\.leerie/runs/[^ ]+/repo#-C $REPO#g")"\n'
+        '    NEWCMD="$(printf %s "$CMD" | sed -E "s#--git-dir=/work/\\.leerie/runs/[^ ]+/repo\\.app#-C $REPO#g")"\n'
         '    eval "$NEWCMD"\n'
         '    exit $?\n'
         '    ;;\n'
@@ -225,6 +225,7 @@ def test_fetch_branch_fails_when_no_completed_run(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "test-machine-001",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -266,6 +267,7 @@ def test_fetch_branch_streams_bundle_and_state(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "test-machine-abc",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -340,6 +342,7 @@ def test_fetch_branch_skips_bundle_when_branch_missing(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "no-work-machine",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -421,6 +424,7 @@ def test_fetch_branch_keeps_no_push_when_branch_present(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "test-machine",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -491,6 +495,7 @@ def test_fetch_branch_picks_normal_run_over_no_push(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "mixed-machine",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -534,6 +539,7 @@ def test_fetch_branch_exports_run_id(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "m1",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -593,6 +599,7 @@ def test_step4_streams_nothing_from_the_machines_leerie_dir(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "m-streamback",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -628,6 +635,7 @@ def test_step4_never_clobbers_existing_host_file(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "m-noclobber",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -655,6 +663,7 @@ def test_step4_nonfatal_when_machine_file_absent(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "m-nofail",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
@@ -685,6 +694,7 @@ def test_step4_writes_no_dockerfile_under_leerie_state_host_dir(tmp_path):
         env={
             "LEERIE_MACHINE_ID": "m-hostdir",
             "LEERIE_FLY_APP": "leerie",
+            "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
             "LEERIE_STATE_HOST_DIR": str(custom_host_dir),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",

@@ -20,6 +20,10 @@ itself is driven for real on TS tests where node and typescript are present.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 from pathlib import Path
@@ -181,7 +185,7 @@ def test_an_exclusive_verdict_keeps_the_fix_and_the_test_update(
     assert not any("existing_behaviour_changed" in r
                    for r in w.st.data.get("outcome_reasons") or [])
     asyncio.run(leerie._store_tracked_test_report(
-        w.st, w.st.data["base_sha"]))
+        w.st, w.st.repo_get("base_sha")))
     lines = leerie._pr_tracked_test_lines(w.st.data)
     [line] = [x for x in lines if x.startswith("- existing test changed")]
     assert line.startswith(
@@ -427,7 +431,7 @@ def test_the_real_facts_verify_a_ts_verdict(leerie, tmp_path):
     _git(repo, "add", "src", "test")
     _git(repo, "commit", "-qm", "ts")
     base = _git(repo, "rev-parse", "HEAD")
-    run_repo = w.st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(w.st.run_dir)
     _git(run_repo, "fetch", "-q", str(repo), f"+{base}:refs/leerie/ts")
     g = leerie._js_source_graph(run_repo, base)
     assert leerie._contradiction_code_files(g, [

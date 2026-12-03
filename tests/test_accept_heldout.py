@@ -25,7 +25,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.conftest import (HAS_JQ, init_git_repo, relocate_into_run_repo,
+from tests.conftest import (HAS_JQ, init_git_repo, per_repo,
+                            relocate_into_run_repo,
                             run_git_repo_first)
 from tests.test_accept_blocked import _run_accept
 
@@ -105,7 +106,8 @@ def finished_run(leerie, tmp_path):
     run_git_repo_first(user, "checkout", "-q", "main")
     root = tmp_path / "state"
     st = leerie.State(root, RUN, repo_root=user)
-    st.data = {"task": TASK, "worker_count": 3, "working_branch": "main",
+    st.data = {**per_repo(working_branch="main"),
+               "task": TASK, "worker_count": 3,
                "waves": [["bugfix-001"]], "completed_waves": 1,
                "subtask_status": {"bugfix-001": "complete"},
                "finished_at": "2026-11-12T10:00:00Z",

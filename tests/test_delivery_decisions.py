@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 
 from tests.conftest import run_git_out
+from tests.conftest import per_repo
 
 MODELS = {"delivery_judge": "sonnet", "delivery_enumerator": "sonnet",
           "delivery_break_check": "sonnet"}
@@ -375,7 +376,7 @@ def _run(leerie, tmp_path, monkeypatch, judge, check=True,
     root = tmp_path / ".leerie"
     st = leerie.State(root, "dec")
     st.data = {"task": "fix the kind dispatch", "worker_count": 0,
-               "required_items": [ITEM], "base_sha": base}
+               "required_items": [ITEM], **per_repo(base_sha=base)}
     st.save()
     prompts: list[str] = []
 
@@ -517,7 +518,7 @@ def test_a_decision_cited_beside_its_hunk_still_answers_it(
     tree, base = _tree(tmp_path)
     st = leerie.State(tmp_path / ".leerie", "beside")
     st.data = {"task": "t", "worker_count": 0, "required_items": [ITEM],
-               "base_sha": base}
+               **per_repo(base_sha=base)}
     st.save()
 
     async def fake(**kw):
@@ -556,7 +557,7 @@ def test_entries_a_round_leaves_are_asked_in_smaller_calls(
     root = tmp_path / ".leerie"
     st = leerie.State(root, "two")
     st.data = {"task": "t", "worker_count": 0, "required_items": [ITEM],
-               "base_sha": base}
+               **per_repo(base_sha=base)}
     st.save()
     shown: list[list[int]] = []
     lines = {1: (2, "xray_nine = 9"), 2: (5, "yankee_eight = 8")}

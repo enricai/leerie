@@ -10,6 +10,8 @@ Critical properties:
 """
 from __future__ import annotations
 
+import os
+
 
 def _full_state() -> dict:
     return {
@@ -20,7 +22,8 @@ def _full_state() -> dict:
         "answers": {"source_of_truth": "both"},
         "waves": [["feat-001", "feat-002"], ["test-001"]],
         "worker_count": 17,
-        "working_branch": "main",
+        # Per repo (DESIGN §6 *The workspace*, *Per-repo state*).
+        "repos": {os.environ["LEERIE_REPO_ALIAS"]: {"working_branch": "main"}},
     }
 
 

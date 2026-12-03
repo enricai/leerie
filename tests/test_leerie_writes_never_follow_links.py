@@ -358,12 +358,12 @@ def test_each_worker_kind_writes_its_sides_cache_set_only(leerie, tmp_path):
     environment `_invoke` gives it follows its grant."""
     run_dir = tmp_path / "state" / "runs" / "r1"
     run_dir.mkdir(parents=True)
-    shared = run_dir / "worktrees" / ".stores" / leerie.WORKER_CACHE_DIR
-    held = run_dir / "worktrees" / ".stores" / leerie.HELD_OUT_CACHE_DIR
+    shared = leerie._run_worktrees(run_dir) / ".stores" / leerie.WORKER_CACHE_DIR
+    held = leerie._run_worktrees(run_dir) / ".stores" / leerie.HELD_OUT_CACHE_DIR
     assert leerie.HELD_OUT_LOG_WORKERS <= set(leerie.WORKER_TYPES)
     for kind in leerie.WORKER_TYPES:
         g = leerie._worker_grants(
-            run_dir=run_dir, state={}, schema_key=kind, cwd=tmp_path,
+            run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={}, schema_key=kind, cwd=tmp_path,
             allowed_tools=leerie.PAYLOAD_ONLY_TOOLS, env={})
         rw = {os.path.realpath(p) for p in g.rw}
         own, other = ((held, shared) if kind in leerie.HELD_OUT_LOG_WORKERS
@@ -384,7 +384,7 @@ def test_a_held_out_side_workers_cache_is_never_a_fixers(leerie, run):
     `GOCACHE`, and cannot read the writer's."""
     run_dir = run["run_dir"]
     secret = f"HELD_BACK_ASSERTION_{uuid.uuid4().hex[:12]}"
-    writer_cwd = run_dir / "worktrees" / "acc-writer-clone"
+    writer_cwd = leerie._run_worktrees(run_dir) / "acc-writer-clone"
     writer_cwd.mkdir(parents=True)
 
     def env_for(wid: str, g) -> dict:
@@ -398,7 +398,7 @@ def test_a_held_out_side_workers_cache_is_never_a_fixers(leerie, run):
             leerie._granted_cache_dir(g, run_dir))
 
     gw = leerie._worker_grants(
-        run_dir=run_dir, state={}, schema_key="acceptance_writer",
+        run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={}, schema_key="acceptance_writer",
         cwd=writer_cwd, allowed_tools=leerie.ACT_TOOLS,
         env={"TMPDIR": str(run_dir / "workers" / "acc-w" / "tmp")})
     wenv = env_for("acc-w", gw)
