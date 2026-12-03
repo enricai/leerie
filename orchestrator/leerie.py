@@ -885,8 +885,8 @@ STATE_FIELDS = (
     # phase_* entry. Empty string before phase 1.
     "current_phase",
     # dropped_subtasks: subtasks soft-dropped by _filter_offtree_subtasks
-    # because their files_likely_touched resolved off-tree (most commonly
-    # into an inspect-dir mount). Map of sid → {reasons: [str], files:
+    # because a files_likely_touched path resolved under a reference-only
+    # inspect dir. Map of sid → {reasons: [str], files:
     # [str]}. Empty/absent when no drop fired. Audit trail only — the
     # run proceeds with the surviving subtasks.
     "dropped_subtasks",
@@ -16878,19 +16878,25 @@ def _inherit_split_fields(parent: dict, children: list[dict]) -> None:
             child.pop("verification_only", None)
 
 
-def check_splitter_output(output: dict, parent: dict) -> list[str]:
+def check_splitter_output(
+    output: dict, parent: dict, *,
+    roots: Mapping[str, str | Path], inspect_dirs: Sequence[str] = (),
+) -> list[str]:
     """Mechanical checks on a splitter's children against the subtask it
-    split. A child stays in its parent's repository."""
-    if not _multi_repo():
-        return []
-    return [
-        f"SPLIT_REPO_MISMATCH: {child.get('id', '?')} — repo "
-        f"{child.get('repo')!r}, but the subtask being split "
-        f"({parent.get('id', '?')}) is in {_subtask_repo(parent)!r}; every "
-        "child keeps its parent's repo"
-        for child in (output.get("children") or [])
-        if isinstance(child, dict)
-        and child.get("repo") != _subtask_repo(parent)]
+    split. A child stays in its parent's repository, and so do its paths."""
+    children = [c for c in (output.get("children") or [])
+                if isinstance(c, dict)]
+    issues = _off_repo_issues(children, roots, inspect_dirs,
+                              repo=_subtask_repo(parent))
+    if _multi_repo():
+        issues += [
+            f"SPLIT_REPO_MISMATCH: {child.get('id', '?')} — repo "
+            f"{child.get('repo')!r}, but the subtask being split "
+            f"({parent.get('id', '?')}) is in {_subtask_repo(parent)!r}; "
+            "every child keeps its parent's repo"
+            for child in children
+            if child.get("repo") != _subtask_repo(parent)]
+    return issues
 
 
 def _site_claim_fields(subtask: dict) -> dict:
@@ -17721,13 +17727,18 @@ async def _recursive_decompose(
                 log(f"_recursive_decompose: splitter crashed for "
                     f"{subtask.get('id', '?')}; accepting as leaf")
                 return [subtask]
-            issues = check_splitter_output(split_result, subtask)
+            issues = check_splitter_output(
+                split_result, subtask, roots=_repo_roots(st, repo_root),
+                inspect_dirs=st.data.get("inspect_dirs") or [])
             if not issues:
                 break
             for issue in issues:
                 log(f"  splitter: {issue}")
             feedback = "\n\n" + _format_check_feedback(issues, rnd, rounds)
         else:
+            _die_on_off_repo(
+                issues, f"splitter for {subtask.get('id', '?')}, after "
+                f"{rounds} round(s)")
             # A split that leaves the parent's repository is refused whole.
             log(f"_recursive_decompose: splitter output for "
                 f"{subtask.get('id', '?')} still fails its checks; "
@@ -18061,10 +18072,16 @@ def check_declared_commands_executed(
 
 def check_planner_output(
     result: dict, repo_root: Path, domain: str,
+    roots: Mapping[str, str | Path] | None = None,
+    inspect_dirs: Sequence[str] = (),
 ) -> list[str]:
-    """Rich mechanical checks on a single planner domain's output."""
+    """Rich mechanical checks on a single planner domain's output. `roots`
+    (`_repo_roots`) is required in a run of several repositories; one
+    repository's is `repo_root`."""
     issues: list[str] = []
     subtasks = result.get("subtasks", [])
+    issues.extend(_off_repo_issues(
+        subtasks, roots or {_repo_alias(): repo_root}, inspect_dirs))
     prefix = CATEGORY_ABBREV.get(domain, "") + "-"
 
     for s in subtasks:
@@ -18344,7 +18361,8 @@ def _expand_conformer_output(out: dict) -> dict:
 
 
 def check_reconciler_output(
-    output: dict, plans: list[dict],
+    output: dict, plans: list[dict], *,
+    roots: Mapping[str, str | Path], inspect_dirs: Sequence[str] = (),
 ) -> list[str]:
     """Mechanical checks on the reconciler's output beyond the existing
     acyclicity / size / unresolved gates."""
@@ -18361,6 +18379,9 @@ def check_reconciler_output(
                 f"RENAME_TO_NOWHERE: rename on {r.get('sid', '?')} "
                 f"from {r.get('from', '?')!r} to {r['to']!r} but "
                 "no subtask provides that tag")
+
+    issues.extend(_off_repo_issues(
+        output.get("added_subtasks") or [], roots, inspect_dirs))
 
     for s in output.get("added_subtasks", []) or []:
         sid = s.get("id", "")
@@ -20968,6 +20989,86 @@ def _resolves_under(path_str: str, root: Path) -> bool:
         return False
 
 
+def _repo_roots(st: "State", repo_root: Path | None = None,
+                ) -> dict[str, str | Path]:
+    """`{alias: root}` of every repository in the run, for the off-repo
+    check. A run of one takes `repo_root`, else `st.repo_root`; a run of
+    several reads the recorded roots, with no repository bound."""
+    if not _multi_repo():
+        return {_repo_alias(): repo_root or st.repo_root}
+    return {a: st.data["repos"][a]["root"] for a in _repo_aliases()}
+
+
+def _inspect_dir_of(repo: str, path: str,
+                    roots: Mapping[str, str | Path],
+                    inspect_dirs: Sequence[str]) -> str | None:
+    """The reference-only inspect dir `path`, read from repository `repo`,
+    resolves under. None when it resolves under none, or under a repository
+    of the run (an inspect dir that contains one does not make its files
+    reference-only)."""
+    full = str(Path(roots[repo]) / path)  # an absolute `path` replaces it
+    if any(_resolves_under(full, Path(r)) for r in roots.values()):
+        return None
+    return next((d for d in inspect_dirs
+                 if _resolves_under(full, Path(d))), None)
+
+
+def _off_repo_paths(repo: str, paths: Sequence[str],
+                    roots: Mapping[str, str | Path],
+                    inspect_dirs: Sequence[str]) -> list[str]:
+    """The `paths` that escape repository `repo` (DESIGN §6 *The workspace*,
+    *Every path that crosses a worker boundary names its repo*): not
+    resolving under its root, and, in a run of several repositories,
+    absolute or written as `alias:rel/path` (a form that would otherwise
+    resolve as a file name inside the repository). A path under a
+    reference-only inspect dir is not listed; `_filter_offtree_subtasks`
+    drops its subtask."""
+    several = len(roots) > 1
+    out: list[str] = []
+    for path in paths:
+        if several and path.startswith(tuple(f"{a}:" for a in roots)):
+            out.append(path)
+            continue
+        if (not (several and Path(path).is_absolute())
+                and _resolves_under(path, Path(roots[repo]))):
+            continue
+        if _inspect_dir_of(repo, path, roots, inspect_dirs) is None:
+            out.append(path)
+    return out
+
+
+def _off_repo_issues(subtasks: Iterable[Mapping],
+                     roots: Mapping[str, str | Path],
+                     inspect_dirs: Sequence[str],
+                     repo: str | None = None) -> list[str]:
+    """One gating `OFF_REPO_PATH` issue per path of `subtasks` that escapes
+    its repository: `repo` when given, else each subtask's own."""
+    issues: list[str] = []
+    for s in subtasks:
+        own = repo or _subtask_repo(s)
+        for path in _off_repo_paths(own, s.get("files_likely_touched") or [],
+                                    roots, inspect_dirs):
+            issues.append(
+                f"OFF_REPO_PATH: {s.get('id', '?')} — {path!r} in "
+                f"files_likely_touched is not a path inside its repository "
+                f"{own!r}; list only files of that repository, relative to "
+                "its root, and put work on another repository in a separate "
+                "subtask of that repository")
+    return issues
+
+
+def _die_on_off_repo(issues: Sequence[str], where: str) -> None:
+    """die() on `OFF_REPO_PATH` issues no further round can answer. The
+    subtask is never dropped: its work would vanish from the plan."""
+    left = [i for i in issues if i.startswith("OFF_REPO_PATH:")]
+    if left:
+        die(f"{where}: {len(left)} path(s) outside their subtask's "
+            "repository:\n" + "\n".join(f"  • {i}" for i in left) +
+            "\nA subtask changes files of its one repository only (DESIGN "
+            "§6 *The workspace*). Refine the task, add the repository the "
+            "work belongs to, or re-run.")
+
+
 def _apply_subtask_drop_propagation(
     plans: list[dict], dropped: dict[str, dict], st: "State") -> None:
     """Shared 'apply an id-vanishing subtask drop' tail (DESIGN §5
@@ -21003,62 +21104,53 @@ def _apply_subtask_drop_propagation(
     st.save()
 
 
-def _filter_offtree_subtasks(plans: list[dict], repo_root: Path,
-                            inspect_dirs: list[str], st: "State") -> None:
-    """Mutate `plans` in place: drop any subtask whose `files_likely_touched`
-    contains a path that does not resolve under `repo_root`. Record drops
-    in `st.data["dropped_subtasks"]` and log a per-subtask warning. Soft
-    drop — the run continues with the surviving subtasks, `_schedule()`
-    runs after this and sees a clean plan.
+def _filter_offtree_subtasks(plans: list[dict],
+                             roots: Mapping[str, str | Path],
+                             inspect_dirs: Sequence[str],
+                             st: "State") -> None:
+    """Mutate `plans` in place: drop any subtask with a
+    `files_likely_touched` path resolving under a reference-only inspect
+    dir. Record drops in `st.data["dropped_subtasks"]` and log a
+    per-subtask warning. Soft drop — the run continues with the surviving
+    subtasks, and `_schedule()` runs after this and sees a clean plan.
 
-    Motivation: cross-repo `--inspect-dir` runs let the planner read
-    files in mounts like `/inspect/api/...`, and the planner sometimes
-    names those paths in `files_likely_touched` for an implementer that
-    can only modify the run's primary worktree. The implementer either
-    fails outright or clones the inspected repo into `/tmp` and edits
-    there — those edits never reach the subtask branch, and
-    `check_branch_has_commits` correctly fails the subtask.
+    Motivation: `--inspect-dir` runs let the planner read files in mounts
+    like `/inspect/api/...`, and the planner sometimes names those paths in
+    `files_likely_touched` for an implementer that can only modify its own
+    worktree. The implementer either fails outright or clones the inspected
+    repo into `/tmp` and edits there — those edits never reach the subtask
+    branch, and `check_branch_has_commits` correctly fails the subtask.
 
-    Why a soft drop and not `die()`: a hard fail here is unrecoverable
-    via `resume`. The resume branch in `_run_phases` does not re-run
-    `phase_plan` or this filter, and `state.json["waves"]` is only
-    written by `_write_plan` which runs after `_schedule()`. Soft drop
-    matches the existing `_warn_cross_planner_file_overlap` pattern at
-    the same pre-_schedule layer."""
-    inspect_roots = [Path(d).resolve() for d in (inspect_dirs or [])]
+    Only inspect dirs are dropped: nothing in the run can ever change them.
+    Any other path outside its subtask's repository is the gating
+    `OFF_REPO_PATH` check (`_off_repo_paths`), which sends the plan back to
+    its author."""
     dropped: dict[str, dict] = {}
     for plan in plans:
         survivors = []
         for s in plan.get("subtasks", []):
             sid = s.get("id", "?")
-            offtree_paths = [
-                f for f in (s.get("files_likely_touched") or [])
-                if not _resolves_under(f, repo_root)
+            leaks = [
+                (f, d) for f in (s.get("files_likely_touched") or [])
+                if (d := _inspect_dir_of(_subtask_repo(s), f, roots,
+                                         inspect_dirs)) is not None
             ]
-            if not offtree_paths:
+            if not leaks:
                 survivors.append(s)
                 continue
-            reasons = []
-            for f in offtree_paths:
-                leaked = next((str(r) for r in inspect_roots
-                               if _resolves_under(f, r)), None)
-                if leaked:
-                    reasons.append(
-                        f"{f!r} resolves under inspect-dir {leaked!r} "
-                        "(read-only; implementer cannot modify)")
-                else:
-                    reasons.append(
-                        f"{f!r} does not resolve under repo root "
-                        f"{str(repo_root)!r}")
             # Capture provides here, before the survivor-filter below drops
             # the subtask object — needed to prune the tag channel (DESIGN §5).
-            dropped[sid] = {"reasons": reasons, "files": offtree_paths,
-                            "provides": list(s.get("provides") or [])}
+            dropped[sid] = {
+                "reasons": [f"{f!r} resolves under inspect-dir {d!r} "
+                            "(read-only; implementer cannot modify)"
+                            for f, d in leaks],
+                "files": [f for f, _d in leaks],
+                "provides": list(s.get("provides") or [])}
         plan["subtasks"] = survivors
     if not dropped:
         return
     log(f"⚠  _filter_offtree_subtasks: dropped {len(dropped)} subtask(s) "
-        "with off-tree files_likely_touched:")
+        "with files_likely_touched under a reference-only inspect dir:")
     for sid, info in sorted(dropped.items()):
         for r in info["reasons"]:
             log(f"     {sid}: {r}")
@@ -40206,7 +40298,8 @@ def _planner_sample_is_empty_ready(sample: dict, sibling_subtask_counts: list[in
 
 def _select_best_planner_sample(
     samples: list[dict], repo_root: Path, domain: str,
-) -> dict:
+    roots: Mapping[str, str | Path] | None = None,
+    inspect_dirs: Sequence[str] = ()) -> dict:
     """Mechanically select the best planner sample for a domain.
 
     Validity gate (DESIGN §5 *Selection separates validity from quality*),
@@ -40252,6 +40345,13 @@ def _select_best_planner_sample(
         # Every sample is empty: a real no-work verdict, not a degenerate one.
         ranked = samples
 
+    # A sample with a path outside its repository cannot be scheduled
+    # (`_die_on_off_repo`), so any sample without one outranks it.
+    roots = roots or {_repo_alias(): repo_root}
+    on_repo = [s for s in ranked if not _off_repo_issues(
+        s.get("subtasks") or [], roots, inspect_dirs)]
+    ranked = on_repo or ranked
+
     scored: list[tuple[int, int, int, dict]] = []
     for sample in ranked:
         # Rank on GATING findings only. Advisory findings fire once per
@@ -40260,7 +40360,8 @@ def _select_best_planner_sample(
         # a large plan would have to be flawless to beat a small plan with one
         # flaw (DESIGN §"Findings carry a severity").
         issues, _advisory = _partition_issues_by_severity(
-            check_planner_output(sample, repo_root, domain))
+            check_planner_output(sample, repo_root, domain, roots,
+                                 inspect_dirs))
         n_subtasks = len(sample.get("subtasks", []))
         # Index into the ORIGINAL `samples`, not into `ranked` — the gate above
         # can drop entries, and renumbering would make the logged sample id
@@ -41158,7 +41259,9 @@ async def phase_plan(task: str, st: State, caps: dict,
                 return {}
 
             def _check_planner(r: dict) -> list[str]:
-                issues = check_planner_output(r, repo_root, category)
+                issues = check_planner_output(
+                    r, repo_root, category, _repo_roots(st, repo_root),
+                    st.data.get("inspect_dirs") or [])
                 # Site claims are the bug-fixing planner's to settle: the
                 # audit belongs to that domain (DESIGN §5 *Every `fix` site
                 # is claimed*). A residual after the rounds is logged and
@@ -41223,8 +41326,17 @@ async def phase_plan(task: str, st: State, caps: dict,
                 die(f"all {n_samples} planner samples for {c} crashed "
                     "— no plan produced")
             best = _select_best_planner_sample(
-                samples, repo_root, c)
+                samples, repo_root, c, _repo_roots(st, repo_root),
+                st.data.get("inspect_dirs") or [])
             plans.append(best)
+
+    # The planners' rounds are spent: a path still outside its repository
+    # stops the run before any of it is decomposed.
+    _die_on_off_repo(
+        _off_repo_issues(
+            _flatten_plans_to_subtasks(plans).values(),
+            _repo_roots(st, repo_root), st.data.get("inspect_dirs") or []),
+        "phase 2: a planner's rounds are spent")
 
     # Recorded from the first-pass plan, before recursive decomposition
     # re-homes subtask ids (DESIGN §5 *Every `fix` site is claimed*). A
@@ -42351,6 +42463,27 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
                 "subtask absent from added_subtasks")
         return out
 
+    def _recon_off_repo(out: dict) -> list[str]:
+        return _off_repo_issues(
+            out.get("added_subtasks") or [],
+            _repo_roots(st), st.data.get("inspect_dirs") or [])
+
+    async def _respawn_reconciler(up: str) -> dict:
+        """A structured retry attempt, with an off-repo path in its answer
+        sent back to it like the first attempt's."""
+        rounds = caps["judgment_check_rounds"]
+        feedback = ""
+        for rnd in range(rounds):
+            out = await _spawn_reconciler(up + feedback)
+            issues = _recon_off_repo(out)
+            if not issues:
+                return out
+            for issue in issues:
+                log(f"  reconciler retry: {issue}")
+            feedback = "\n\n" + _format_check_feedback(issues, rnd, rounds)
+        _die_on_off_repo(issues, f"reconciler retry, after {rounds} round(s)")
+        return out
+
     def _check_unresolvable(out: dict) -> None:
         """Fail closed on unresolvable BEFORE mutating anything — the
         user gets the worker's diagnosis without phantom mutations on
@@ -42418,7 +42551,9 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
 
     output, recon_warnings = await _run_checked_loop(
         invoke=_invoke_recon,
-        check=lambda r: check_reconciler_output(r, plans),
+        check=lambda r: check_reconciler_output(
+            r, plans, roots=_repo_roots(st),
+            inspect_dirs=st.data.get("inspect_dirs") or []),
         name="reconciler",
         max_rounds=caps["judgment_check_rounds"],
         make_feedback_prompt=_on_recon_fb,
@@ -42429,6 +42564,8 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         log(f"  reconciler: {w}")
     if output is None:
         die("reconciler crashed and produced no result")
+    _die_on_off_repo(_recon_off_repo(output),
+                     "phase 2½: the reconciler's rounds are spent")
     # Dead-subtask elimination (DESIGN §5): prune fully-speculative
     # subtasks before _check_unresolvable can die(). A subtask is
     # fully speculative when every one of its in_plan requires tags
@@ -42502,9 +42639,11 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
 
         log("phase 2½: respawning reconciler with size-resolution "
             "retry prompt")
-        output2 = await _spawn_reconciler(size_retry_prompt)
+        output2 = await _respawn_reconciler(size_retry_prompt)
         _check_unresolvable(output2)
-        for w in check_reconciler_output(output2, plans):
+        for w in check_reconciler_output(
+                output2, plans, roots=_repo_roots(st),
+                inspect_dirs=st.data.get("inspect_dirs") or []):
             log(f"  reconciler size-retry: {w}")
         _apply_reconciler_output(
             plans, output2, attempt_1_renames=output.get("renames"))
@@ -42565,7 +42704,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
         # apply, check acyclic. If still cyclic → die. ===
         log("phase 2½: respawning reconciler with cycle-resolution "
             "retry prompt")
-        output2 = await _spawn_reconciler(retry_prompt)
+        output2 = await _respawn_reconciler(retry_prompt)
         _check_unresolvable(output2)
 
         # Must-include validation: did the revised output address every
@@ -42584,7 +42723,9 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
                 "constraint. Refine the task or re-run."
             )
 
-        for w in check_reconciler_output(output2, plans):
+        for w in check_reconciler_output(
+                output2, plans, roots=_repo_roots(st),
+                inspect_dirs=st.data.get("inspect_dirs") or []):
             log(f"  reconciler cycle-retry: {w}")
         _apply_reconciler_output(
             plans, output2, attempt_1_renames=output.get("renames"))
@@ -42698,7 +42839,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
 
         log("phase 2½: respawning reconciler with unresolved-tags "
             "retry prompt")
-        output3 = await _spawn_reconciler(retry_prompt)
+        output3 = await _respawn_reconciler(retry_prompt)
         _check_unresolvable(output3)
 
         # Must-include validation: did the revised output address every
@@ -42724,7 +42865,9 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
                 "task or re-run."
             )
 
-        for w in check_reconciler_output(output3, plans):
+        for w in check_reconciler_output(
+                output3, plans, roots=_repo_roots(st),
+                inspect_dirs=st.data.get("inspect_dirs") or []):
             log(f"  reconciler unresolved-retry: {w}")
         _apply_reconciler_output(
             plans, output3, attempt_1_renames=output.get("renames"))
@@ -94769,6 +94912,17 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         else:
             plans = copy.deepcopy(st.data["plans_after_coverage_gate"])
 
+        # Every planning worker's own loop already answered for its paths;
+        # this is the merged plan, on every path to _schedule() (a resume
+        # included), and ahead of the soft drops so none of them can
+        # remove a subtask this must stop the run for.
+        _die_on_off_repo(
+            _off_repo_issues(
+                _flatten_plans_to_subtasks(plans).values(),
+                _repo_roots(st),
+                st.data.get("inspect_dirs") or []),
+            "before scheduling")
+
         if "plans_after_filters" not in st.data:
             # Surface cross-planner file-claim overlaps. Warning only —
             # the reconciler handles capability-tag drift but not
@@ -94795,12 +94949,12 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # is what closes that class (DESIGN §5).
             _warn_test_subtask_missing_producer_edge(plans)
             # Drop subtasks whose files_likely_touched leak into
-            # inspect-dir mounts (read-only) or other off-tree paths. Soft
+            # reference-only inspect-dir mounts. Soft
             # drop so the surviving subtasks proceed; the drop is
             # recorded in state.data["dropped_subtasks"] for audit. Must
             # run BEFORE _schedule() so the resulting waves do not
             # reference dropped sids.
-            _filter_offtree_subtasks(plans, Path(st.repo_root),
+            _filter_offtree_subtasks(plans, _repo_roots(st),
                                     st.data.get("inspect_dirs") or [], st)
             # Already-satisfied subtask elimination (DESIGN §8).
             # Per-subtask probe of the base tree; drops subtasks already

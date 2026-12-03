@@ -52,14 +52,15 @@ def test_split_children_keep_repo(leerie, two_repos):
 def test_splitter_child_in_another_repo_is_an_issue(leerie, two_repos):
     parent = _sub("bugfix-001", "svc-b")
     issues = leerie.check_splitter_output(
-        {"children": [_sub("c-1", "svc-a"), _sub("c-2", "svc-b")]}, parent)
+        {"children": [_sub("c-1", "svc-a"), _sub("c-2", "svc-b")]}, parent,
+        roots={"svc-a": "/nonexistent/a", "svc-b": "/nonexistent/b"})
     assert len(issues) == 1 and issues[0].startswith("SPLIT_REPO_MISMATCH: c-1")
 
 
 def test_cross_repo_merges_are_reported_and_refused(leerie, two_repos):
     merged = {"merged_subtasks": [{"into": "bugfix-001", "from": "bugfix-002"}]}
     assert any(i.startswith("CROSS_REPO_MERGE") for i in
-               leerie.check_reconciler_output(merged, _plans()))
+               leerie.check_reconciler_output(merged, _plans(), roots={}))
     with pytest.raises(SystemExit):
         leerie._apply_reconciler_output(_plans(), merged)
     for resolution in ("merge", "drop_a", "drop_b"):

@@ -677,13 +677,13 @@ class TestCheckReconcilerOutput:
         output = {"renames": [], "added_subtasks": [],
                   "confidence": _conf(reconciliation=9.0)}
         plans = self._plans_with_provides(["tag-a"])
-        assert leerie.check_reconciler_output(output, plans) == []
+        assert leerie.check_reconciler_output(output, plans, roots={}) == []
 
     def test_rename_to_nowhere(self, leerie):
         output = {"renames": [{"sid": "x", "from": "a", "to": "ghost"}],
                   "added_subtasks": []}
         plans = self._plans_with_provides(["tag-a"])
-        issues = leerie.check_reconciler_output(output, plans)
+        issues = leerie.check_reconciler_output(output, plans, roots={})
         assert any("RENAME_TO_NOWHERE" in i for i in issues)
 
     def test_rename_to_existing_clean(self, leerie):
@@ -691,19 +691,19 @@ class TestCheckReconcilerOutput:
                   "added_subtasks": [],
                   "confidence": _conf(reconciliation=9.0)}
         plans = self._plans_with_provides(["tag-a"])
-        assert leerie.check_reconciler_output(output, plans) == []
+        assert leerie.check_reconciler_output(output, plans, roots={}) == []
 
     def test_bad_prefix(self, leerie):
         output = {"renames": [],
                   "added_subtasks": [{"id": "zz-001", "depends_on": []}]}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(output, [{"subtasks": []}], roots={})
         assert any("BAD_PREFIX" in i for i in issues)
 
     def test_self_dep(self, leerie):
         output = {"renames": [],
                   "added_subtasks": [{"id": "feat-001",
                                       "depends_on": ["feat-001"]}]}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(output, [{"subtasks": []}], roots={})
         assert any("SELF_DEP" in i for i in issues)
 
 
@@ -997,7 +997,8 @@ class TestLowConfidenceGating:
         produce LOW_CONFIDENCE."""
         output = {"renames": [], "added_subtasks": [],
                   "confidence": _conf(reconciliation=2.0)}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(
+            output, [{"subtasks": []}], roots={})
         assert not any("LOW_CONFIDENCE" in i for i in issues)
 
     def test_overlap_judge_self_score_does_not_gate(self, leerie, tmp_path):
