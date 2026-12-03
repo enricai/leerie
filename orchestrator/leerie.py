@@ -1217,6 +1217,9 @@ STATE_FIELDS = (
     # as a skip check: the worktree is a filesystem fact, so it is
     # re-established unconditionally on every entry.
     "planning_worktree",
+    # planning_worktrees: {alias: path}, the same trees in a run of several
+    # repositories, one per repository (`_planning_trees`).
+    "planning_worktrees",
     # repo_state_before_planning: HEAD + porcelain + refs of the USER'S REAL
     # CHECKOUT, captured before phase_classify and re-checked after each
     # planning phase (`_assert_repo_unchanged`). This is the mechanical half
@@ -5975,6 +5978,7 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("properties", "sites", "items"), "object"),
         (("properties", "chokepoint"), "object")),
     "plan_item_checker": ((("properties", "conflicts", "items"), "object"),),
+    "satisfied_probe": ((("$defs", "gap"), "object"),),
     "intent_resolver": ((("properties", "evidence", "items"), "object"),),
     "implementer": (
         (("$defs", "location"), "object"),
@@ -6007,7 +6011,7 @@ REPO_EXEMPT_FIELDS: dict[tuple[str, str], str] = {
 # delivers their step adds their `REPO_SCOPED_FIELDS` rows.
 REPO_DEFERRED_SCHEMAS: frozenset[str] = frozenset({
     "provision", "blt_discovery", "ci_checks", "acceptance_writer",
-    "set_auditor", "surrogate_fixer", "falsifier", "satisfied_probe",
+    "set_auditor", "surrogate_fixer", "falsifier",
     "delivery_enumerator", "delivery_judge", "delivery_ratchet",
     "observability_judge", "pr_reviewer",
 })
@@ -13867,6 +13871,10 @@ async def _run_script(name: str, *args: str, st: "State",
 # `.<alias>` (DESIGN §6 *The workspace*).
 RUN_REPO_NAME, TREES_DIRNAME = "repo", "worktrees"
 TREE_REPOS_NAME, CLONE_GITS_NAME = "tree-repos", "clone-gits"
+# The judgment cwd of a run of several repositories: an empty directory of
+# the run's, since no repository is primary (IMPLEMENTATION §0.5 *Stage 2:
+# planning across repositories*).
+PLANNING_CWD_NAME = "planning-cwd"
 
 
 # The launcher-to-orchestrator workspace contract (DESIGN §6 *The
@@ -13925,10 +13933,14 @@ def _require_workspace_contract() -> None:
             "with the `leerie` launcher")
 
 
-def _workspace_roots(base: str | Path) -> dict[str, str]:
+def _workspace_roots(
+        base: "str | Path | Mapping[str, str | Path]") -> dict[str, str]:
     """{alias: root} of every repository of the run. `base` is the
     orchestrator's working directory: the repository itself when there is
-    one, else the directory (`/work`) holding each at `<base>/<alias>`."""
+    one, else the directory (`/work`) holding each at `<base>/<alias>`. A
+    `base` already keyed by alias (`_planning_roots`) names the roots."""
+    if isinstance(base, Mapping):
+        return {a: str(r) for a, r in base.items()}
     aliases = _repo_aliases()
     if len(aliases) == 1:
         return {aliases[0]: str(base)}
@@ -14053,7 +14065,8 @@ def _subtask_path_keys(subtask: Mapping) -> set[tuple[str, str]]:
             if isinstance(f, str) and (n := _normalize_artifact_path(f))}
 
 
-def _repo_root_in(base: str | Path, repo: str) -> Path:
+def _repo_root_in(base: "str | Path | Mapping[str, str | Path]",
+                  repo: str) -> Path:
     """Repository `repo`'s root under `base`, which is read as
     `_workspace_roots` reads it."""
     return Path(_workspace_roots(base)[repo])
@@ -15351,8 +15364,11 @@ def _log_working_branch_fallback(proc: subprocess.CompletedProcess,
 
 
 async def _ensure_planning_worktree(st: "State") -> str:
-    """Create (or reset) this run's disposable judgment-worker worktree and
-    return its absolute path, recording it in `st.data["planning_worktree"]`.
+    """Create (or reset) this run's disposable judgment-worker worktrees, one
+    per repository (`_ensure_planning_tree`), and return the judgment cwd
+    (`_judgment_cwd`). With one repository that is its tree, recorded in
+    `st.data["planning_worktree"]`; with several the trees are recorded in
+    `st.data["planning_worktrees"]` and the cwd is none of them.
 
     Called before `phase_classify`, again by
     `_confirm_no_work_on_converged_gate` before the `no_work_judge`
@@ -15369,6 +15385,26 @@ async def _ensure_planning_worktree(st: "State") -> str:
     still die() despite real spend already sunk by then; the "cheapest
     possible moment to refuse" argument applies only to the first,
     pre-phase-1 call (DESIGN §13)."""
+    if not _multi_repo():
+        path = await _ensure_planning_tree(st)
+        st.data["planning_worktree"] = path
+        st.save()
+        # After the reset, not before: `git clean -fd` would remove anything
+        # staged by a previous call.
+        _stage_worktree_extras(st, path)
+        return path
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            path = await _ensure_planning_tree(st)
+            st.data.setdefault("planning_worktrees", {})[alias] = path
+            st.save()
+            _stage_worktree_extras(st, path)
+    return _judgment_cwd(st)
+
+
+async def _ensure_planning_tree(st: "State") -> str:
+    """Create or reset the planning tree of the bound repository, from its
+    run repository; die()s when it cannot (`_ensure_planning_worktree`)."""
     await _ensure_run_repo_or_die(st)
     await _refresh_run_repo_base_or_die(st, "planning worktree")
     proc = await _run_script("planning-worktree.sh", st.run_id,
@@ -15391,11 +15427,6 @@ async def _ensure_planning_worktree(st: "State") -> str:
     if not path or not os.path.isdir(path):
         die("planning-worktree.sh reported no usable path "
             f"(stdout: {proc.stdout.strip()!r}).")
-    st.data["planning_worktree"] = path
-    st.save()
-    # After the reset, not before: `git clean -fd` would remove anything
-    # staged by a previous call.
-    _stage_worktree_extras(st, path)
     return path
 
 
@@ -16066,7 +16097,16 @@ def _judgment_cwd(st: "State") -> str:
     Raises rather than falling back to the real checkout. `claude_p` also
     refuses a judgment worker whose cwd is the checkout, so a fallback here
     would only convert a clear failure into a confusing one two frames later.
+
+    With several repositories it is `<run-dir>/planning-cwd/`, an empty
+    directory: the workers read every repository's planning tree through
+    `_planning_add_dirs`.
     """
+    if _multi_repo():
+        run_dir = Path(st.run_dir)
+        neutral = run_dir / PLANNING_CWD_NAME
+        _mkdir_private(neutral, run_dir)
+        return str(neutral)
     path = st.data.get("planning_worktree")
     if path:
         return str(path)
@@ -16085,8 +16125,96 @@ def _judgment_cwd(st: "State") -> str:
         raise RuntimeError(
             "cannot derive a judgment-worker cwd: state has neither "
             "`planning_worktree` nor `run_dir`")
-    return str(_run_worktrees(Path(run_dir))
+    return _conventional_planning_tree(run_dir)
+
+
+def _conventional_planning_tree(run_dir: str | Path,
+                                alias: str | None = None) -> str:
+    """Where `planning-worktree.sh` puts a repository's planning tree."""
+    return str(_run_worktrees(Path(run_dir), alias)
                / _worktree_dirname(Path(run_dir).name, "planning"))
+
+
+def _planning_trees(st: "State") -> dict[str, str]:
+    """{alias: planning tree} of every repository of the run."""
+    if not _multi_repo():
+        return {_repo_alias(): _judgment_cwd(st)}
+    recorded = st.data.get("planning_worktrees") or {}
+    return {a: str(recorded.get(a)
+                   or _conventional_planning_tree(st.run_dir, a))
+            for a in _repo_aliases()}
+
+
+def _planning_tree(st: "State") -> str:
+    """The planning tree of the bound repository (the one repository's, in a
+    run of one)."""
+    return _planning_trees(st)[_repo_alias()]
+
+
+def _planning_add_dirs(st: "State") -> list[str]:
+    """The `add_dirs` of a planning-phase judgment worker: with several
+    repositories every planning tree, then the inspect dirs; with one, whose
+    tree is the cwd, the inspect dirs alone."""
+    trees = list(_planning_trees(st).values()) if _multi_repo() else []
+    return trees + list(st.data.get("inspect_dirs") or [])
+
+
+def _is_planning_cwd(st: "State", cwd: str | Path) -> bool:
+    """True when `cwd` is the neutral judgment cwd of a run of several
+    repositories."""
+    return (_multi_repo()
+            and os.path.realpath(cwd) == os.path.realpath(
+                Path(st.run_dir) / PLANNING_CWD_NAME))
+
+
+def _workspace_block(st: "State") -> str:
+    """The `## Workspace repositories` block of a planning worker's prompt in
+    a run of several repositories."""
+    return "## Workspace repositories\n" + "\n".join(
+        f"{alias}: {tree}" for alias, tree in _planning_trees(st).items())
+
+
+def _planning_roots(st: "State") -> "Path | dict[str, Path]":
+    """The repository the planning-phase facts are read from: the one
+    repository's root, or {alias: root} of every repository."""
+    if not _multi_repo():
+        return Path(st.repo_root)
+    return {a: Path(st.repo_entry(a)["root"]) for a in _repo_aliases()}
+
+
+def _planning_repo_maps(roots: "Path | Mapping[str, Path]",
+                        leerie_root: Path) -> dict[str, dict]:
+    """{alias: repo map}, one built per repository."""
+    if not isinstance(roots, Mapping):
+        return {_repo_alias(): _build_repo_map(roots, leerie_root)}
+    return {a: _build_repo_map(r, leerie_root) for a, r in roots.items()}
+
+
+def _label_repo_map(alias: str, text: str) -> str:
+    """A ranked repo-map subgraph with each line's file labelled."""
+    return "\n".join(_repo_path_label(alias, ln) for ln in text.splitlines())
+
+
+def _planning_repo_map_text(maps: Mapping[str, dict],
+                            seeds: Mapping[str, list[str]]) -> str:
+    """The ranked subgraph a planning worker is given: each repository's,
+    ranked to its own seed files within an equal share of the token budget,
+    labelled by alias."""
+    budget = (DEFAULT_CAPS["repo_map_tokens"] // len(maps)
+              if len(maps) > 1 else None)
+    share = () if budget is None else (budget,)
+    ranked = (
+        _label_repo_map(a, _rank_repo_map(m, seeds.get(a, []), [], *share))
+        for a, m in maps.items())
+    return "\n".join(t for t in ranked if t)
+
+
+def _planning_task_files(task: str, roots: "Path | Mapping[str, Path]"
+                         ) -> dict[str, list[Path]]:
+    """{alias: files the task references in that repository}."""
+    if not isinstance(roots, Mapping):
+        return {_repo_alias(): _glob_task_references(task, roots)}
+    return {a: _glob_task_references(task, r) for a, r in roots.items()}
 
 
 # =========================================================================
@@ -16724,9 +16852,11 @@ def _category_evidence_summary(cat: str) -> str:
 
 
 def check_classifier_output(
-        result: dict, repo_root: Path,
+        result: dict, repo_root: "Path | Mapping[str, Path]",
         judge_confirmed: frozenset[str] = frozenset()) -> list[str]:
-    """Thin mechanical checks on the classifier's category selection.
+    """Thin mechanical checks on the classifier's category selection. With
+    several repositories (`repo_root` keyed by alias) a category's evidence
+    may be in any of them.
 
     `judge_confirmed` (default empty — no behavior change for the first
     classify call or any caller other than `phase_classification_gate`'s
@@ -16747,6 +16877,8 @@ def check_classifier_output(
       alone."""
     issues: list[str] = []
     cats = result.get("categories", [])
+    roots = (list(repo_root.values()) if isinstance(repo_root, Mapping)
+             else [repo_root])
 
     for cat in CATEGORY_EVIDENCE:
         # Yields to the independent judge for the same reason the two RISK
@@ -16755,7 +16887,8 @@ def check_classifier_output(
         # advisory strips a category the judge just confirmed and the two
         # pull against each other until the budget runs out (DESIGN §8).
         if (cat in cats and cat not in judge_confirmed
-                and not _category_evidence_found(repo_root, cat)):
+                and not any(_category_evidence_found(r, cat)
+                            for r in roots)):
             issues.append(
                 f"CATEGORY_NO_DIR: classified as {cat!r} but this repo "
                 f"carries none of: {_category_evidence_summary(cat)}")
@@ -16869,7 +17002,7 @@ def _grep_old_pattern(pattern: str, repo_root: Path) -> set[str]:
 
 
 def _check_migration_surface(
-    subtasks: list[dict], repo_root: Path,
+    subtasks: list[dict], repo_root: "Path | Mapping[str, Path]",
 ) -> list[str]:
     """UNCOVERED_MIGRATION_SURFACE check (DESIGN §5). Each pattern is
     searched in, and covered by the files of, its subtask's repository
@@ -17902,6 +18035,9 @@ async def _recursive_decompose(
             node_files = [str(Path(f)) for f in
                           (subtask.get("files_likely_touched") or [])]
             node_map_text = _rank_repo_map(repo_map, node_files, [])
+            if _multi_repo():
+                node_map_text = _label_repo_map(
+                    _subtask_repo(subtask), node_map_text)
         except Exception:
             node_map_text = ""  # degrade silently; worker runs without it
 
@@ -18416,7 +18552,7 @@ def check_declared_commands_executed(
 
 
 def check_planner_output(
-    result: dict, repo_root: Path, domain: str,
+    result: dict, repo_root: "Path | Mapping[str, Path]", domain: str,
     roots: Mapping[str, str | Path] | None = None,
     inspect_dirs: Sequence[str] = (),
 ) -> list[str]:
@@ -18449,7 +18585,9 @@ def check_planner_output(
                         f"PHANTOM_PATH: {sid} lists "
                         f"{_repo_path_label(repo, f)!r} in "
                         "files_likely_touched but no ancestor "
-                        "directory exists under the repo root")
+                        "directory exists under the repo root"
+                        + (f" of {_subtask_repo(s)}"
+                           if isinstance(repo_root, Mapping) else ""))
 
     all_ids = {s["id"] for s in subtasks}
     for s in subtasks:
@@ -18931,7 +19069,8 @@ def _integration_defect_label(d: dict) -> str:
 
 
 def check_overlap_judge_output(
-    output: dict, plans: list[dict], repo_root: Path | None,
+    output: dict, plans: list[dict],
+    repo_root: "Path | Mapping[str, Path] | None",
     roots: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Mechanical checks on the overlap judge's collision list. `repo_root`
@@ -19779,7 +19918,8 @@ def _repo_rel(path: Path, repo_root: Path) -> str:
 
 
 def _format_task_file_references(
-    files: list[Path], repo_root: Path,
+    files: "list[Path] | Mapping[str, list[Path]]",
+    repo_root: "Path | Mapping[str, Path]",
 ) -> str | None:
     """Name the files the task references so the planner reads them.
 
@@ -19788,10 +19928,17 @@ def _format_task_file_references(
     checklist — parsing prose to decide what a document requires, which is
     the planner's job and, for the plan as a whole, `task_coverage_judge`'s
     (CLAUDE.md *Language-to-JSON*). Returns None when the task names no
-    files, so the section is omitted rather than empty."""
-    if not files:
+    files, so the section is omitted rather than empty. With several
+    repositories both arguments are keyed by alias and each path is
+    labelled."""
+    if isinstance(repo_root, Mapping):
+        listed = [_repo_path_label(a, _repo_rel(f, repo_root[a]))
+                  for a, found in files.items() for f in found]
+    else:
+        listed = [_repo_rel(f, repo_root) for f in files]
+    if not listed:
         return None
-    listing = "\n".join(f"- {_repo_rel(f, repo_root)}" for f in files)
+    listing = "\n".join(f"- {p}" for p in listed)
     return (
         "FILES THIS TASK REFERENCES\n"
         "Read each one before decomposing — they carry requirements the "
@@ -19993,7 +20140,8 @@ def _unreachable_task_references(task: str, repo_root: Path) -> list[str]:
     return unreachable
 
 
-def _log_unreachable_task_references(task: str, repo_root: Path) -> list[str]:
+def _log_unreachable_task_references(
+        task: str, repo_root: "Path | Mapping[str, Path]") -> list[str]:
     """Advisory-only wrapper around `_unreachable_task_references`.
 
     The check gates nothing — it emits one operator warning — so a raise
@@ -20006,7 +20154,14 @@ def _log_unreachable_task_references(task: str, repo_root: Path) -> list[str]:
     takes one phase earlier ("Best-effort — never die()s and returns []
     on any failure")."""
     try:
-        refs = _unreachable_task_references(task, repo_root)
+        if isinstance(repo_root, Mapping):
+            # Unreachable only when no repository reaches it.
+            per_repo = [_unreachable_task_references(task, r)
+                        for r in repo_root.values()]
+            refs = [t for t in per_repo[0]
+                    if all(t in other for other in per_repo[1:])]
+        else:
+            refs = _unreachable_task_references(task, repo_root)
     except Exception as exc:  # advisory only — never gate on it
         log(f"  unreachable-reference advisory skipped "
             f"({type(exc).__name__}: {exc})")
@@ -21592,6 +21747,10 @@ async def _falsify_satisfied_drops(
             todo.append(sid)
     if not todo:
         return
+    if _multi_repo() and "falsifier" in REPO_DEFERRED_SCHEMAS:
+        log(f"  {label}: falsifier not run — it is not run over several "
+            "repositories yet; its drops stand")
+        return
     log(f"{phase}: falsifier on {len(todo)} subtask(s) the {label} "
         "found already met — a drop stands only when no probe shows the "
         "criterion unmet on the base (DESIGN §8)")
@@ -21721,7 +21880,14 @@ async def _filter_satisfied_subtasks(
     # — e.g. a sibling run merged its own PR) and must be treated as
     # absent, never trusted stale. It names the tree the probe judges (the
     # working branch's tip, see `_base_tree_sha`), not the live HEAD.
-    base_sha = await _base_tree_sha(str(repo_root), st)
+    # Each repository's subtasks are judged in its own planning tree, against
+    # its own base; `repo_root` is the one repository's, unread with several.
+    roots = _planning_roots(st) if _multi_repo() else {_repo_alias(): repo_root}
+    base_shas: dict[str, str] = {}
+    for alias, repo_root in roots.items():
+        with _bound_repo(alias):
+            base_sha = await _base_tree_sha(str(repo_root), st)
+            base_shas[alias] = base_sha
     cache: dict[str, dict] = st.data.setdefault("satisfied_probe_cache", {})
 
     sys_prompt = _load_prompt("satisfied_probe")
@@ -21764,7 +21930,12 @@ async def _filter_satisfied_subtasks(
         sibling_surface[sid_s] = others
 
     async def probe_one(s: dict) -> None:
+        with _bound_repo(_subtask_repo(s)):
+            await _probe_bound(s)
+
+    async def _probe_bound(s: dict) -> None:
         sid = s.get("id", "?")
+        base_sha = base_shas[_repo_alias()]
         cached = cache.get(sid)
         if cached is not None and cached.get("base_sha") == base_sha:
             # Resume fast path: this subtask was already judged against
@@ -21814,7 +21985,7 @@ async def _filter_satisfied_subtasks(
             try:
                 out = await claude_p(
                     user_prompt=user_prompt, system_prompt=sys_prompt,
-                    schema_key="satisfied_probe", cwd=_judgment_cwd(st),
+                    schema_key="satisfied_probe", cwd=_planning_tree(st),
                     allowed_tools=TREE_READER_TOOLS, max_turns=20,
                     autonomous=False, caps=caps, st=st,
                     model=models["satisfied_probe"],
@@ -21873,10 +22044,18 @@ async def _filter_satisfied_subtasks(
     await _gather_or_cancel(*(probe_one(s) for s in probeable))
     st.save()
 
-    if dropped and base_sha:
-        await _falsify_satisfied_drops(
-            st, caps, models, efforts, base_sha,
-            {s.get("id", "?"): s for s in probeable}, dropped, cache)
+    for alias, base_sha in base_shas.items():
+        mine = {s.get("id", "?"): s for s in probeable
+                if _subtask_repo(s) == alias}
+        drops = {sid: d for sid, d in dropped.items() if sid in mine}
+        if not (drops and base_sha):
+            continue
+        with _bound_repo(alias):
+            await _falsify_satisfied_drops(
+                st, caps, models, efforts, base_sha, mine, drops, cache)
+        for sid in mine:
+            if sid not in drops:
+                dropped.pop(sid, None)
 
     if not dropped:
         return None
@@ -29308,10 +29487,14 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro.append(str(_clone_git_dir(cwd_r)))
     else:
         (rw if _bash_unrestricted(allowed_tools) else ro).append(str(cwd_r))
-        ro.append(str(_run_repo_path(run_dir)))
-        # A tree of its own repository: that repository read, never
-        # written, so the worker's `git` reads the tree it is in.
-        ro += _tree_repo_read(cwd_r, run_dir)
+        # The neutral judgment cwd of a run of several repositories is no
+        # repository's tree: `extra_reads` names each tree and its
+        # repository.
+        if not (_multi_repo() and cwd_r == run_dir / PLANNING_CWD_NAME):
+            ro.append(str(_run_repo_path(run_dir)))
+            # A tree of its own repository: that repository read, never
+            # written, so the worker's `git` reads the tree it is in.
+            ro += _tree_repo_read(cwd_r, run_dir)
     if schema_key in _RUN_NOTES_READERS:
         ro += [str(run_dir / "subtasks"), str(run_dir / "task.md"),
                str(run_dir / NOTES_DIRNAME)]
@@ -34389,7 +34572,8 @@ def _blt_shell_argv(cmd: str | list, forbidden: list[str | dict], *,
 
 def _process_constraints(result: dict, prescribed: dict | None,
                          sources: list[str] | None = None,
-                         repo_root: str | Path | None = None) -> dict:
+                         repo_root: "str | Path | Mapping[str, Path] | None"
+                         = None) -> dict:
     """`state.data["process_constraints"]` from the classifier's typed field.
 
     An entry counts only when its `evidence_quote` (`_scope_norm`) is a
@@ -34406,12 +34590,19 @@ def _process_constraints(result: dict, prescribed: dict | None,
     pc = pc if isinstance(pc, dict) else {}
     keep = sorted(_prescribed_commands(prescribed))
     hay = [_scope_norm(x) for x in (sources or []) if isinstance(x, str)]
+    # Every repository's, in a run of several (keyed by alias).
+    repos: dict[str | None, str | Path] = (
+        dict(repo_root) if isinstance(repo_root, Mapping)
+        else {} if repo_root is None else {None: repo_root})
     try:
-        roots = _test_roots(repo_root) if repo_root is not None else []
+        roots = list(dict.fromkeys(
+            t for r in repos.values() for t in _test_roots(r)))
     except Exception:
         roots = []
-    pkg_name = (_package_json_name(Path(repo_root))
-                if repo_root is not None else None)
+    # One name only: an entry carries one, and none is primary.
+    names = {n for r in repos.values()
+             if (n := _package_json_name(Path(r)))}
+    pkg_name = names.pop() if len(names) == 1 else None
     entries: list[dict] = []
     dropped: list[dict] = []
     for e in pc.get("forbidden_commands") or []:
@@ -34445,8 +34636,10 @@ def _process_constraints(result: dict, prescribed: dict | None,
                 entry["package_name"] = pkg_name
         entries.append(entry)
     originals = [x["command"] for x in entries]
-    if repo_root is not None:
-        for d in _forbidden_script_derived(entries, repo_root):
+    for alias, root in repos.items():
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            derived = _forbidden_script_derived(entries, root)
+        for d in derived:
             if any(x["command"] == d["command"] for x in entries):
                 continue
             if any(_forbidden_command_hit(p, [d]) for p in keep):
@@ -35609,6 +35802,24 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     }
 
 
+def _workspace_guard(allowed_tools: str, st: "State", *,
+                     worker: str | None = None) -> dict:
+    """`_worker_guard` of a worker that reads every repository of the run:
+    the union of each repository's deny rules and notices, each read under
+    that repository's binding. The hook and env come from the run's state,
+    the same for each."""
+    guards = []
+    for alias, root in _workspace_roots(st.config_root).items():
+        with _bound_repo(alias):
+            guards.append(_worker_guard(allowed_tools, root, st.data,
+                                        worker=worker))
+    return {**guards[0],
+            "deny": ",".join(dict.fromkeys(
+                g["deny"] for g in guards if g["deny"])),
+            "notices": list(dict.fromkeys(
+                n for g in guards for n in g["notices"]))}
+
+
 def _host_cli_settings(hook_settings: str | None) -> str:
     """A host-side CLI's `--settings`: the hook's, if any, with
     `HOST_CLI_ENV_PIN` laid over its `env` (a flag's settings override the
@@ -35767,6 +35978,12 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     reach sibling repos referenced in the task description. Resolved by
     `resolve_inspect_dirs()` and persisted under `st.data["inspect_dirs"]`
     so `resume` honors the original choice.
+
+    A worker started in the neutral judgment cwd of a run of several
+    repositories (`_is_planning_cwd`) is additionally given every planning
+    tree (`_planning_add_dirs`, read-granted through `extra_reads`) and the
+    `## Workspace repositories` block, and its guard layers are every
+    repository's.
     """
     # Drift guard: typos in `schema_key` would write orphan rows into
     # calls.ndjson (judge/heal filter by call_type, so an orphan is
@@ -35790,6 +36007,15 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     schema = json.dumps(worker_schema, separators=(",", ":"))
     leerie_dir = st.path.parent
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
+
+    # The repositories this worker's guard layers are read from.
+    across = _is_planning_cwd(st, cwd)
+    if across:
+        trees = list(_planning_trees(st).values())
+        add_dirs = list(dict.fromkeys(
+            [*_planning_add_dirs(st), *(add_dirs or ())]))
+        extra_reads = list(dict.fromkeys([*extra_reads, *trees]))
+        user_prompt = f"{user_prompt.rstrip()}\n\n{_workspace_block(st)}"
 
     # §12 containment gate. A judgment worker must never be handed the real
     # checkout as its cwd: without --dangerously-skip-permissions the CLI's
@@ -35825,8 +36051,15 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         # tooling is asking on behalf of the planner, not the probe.
         if (st.data.get("dangerously_skip_permissions", False)
                 and allowed_tools == INSPECT_TOOLS):
-            allowed_tools = _widen_inspect_tools(
-                allowed_tools, Path(st.repo_root))
+            if across:
+                for root in _user_checkouts(st):
+                    widened = _widen_inspect_tools(INSPECT_TOOLS, Path(root))
+                    allowed_tools = ",".join(dict.fromkeys(
+                        f"{allowed_tools}{widened[len(INSPECT_TOOLS):]}"
+                        .split(",")))
+            else:
+                allowed_tools = _widen_inspect_tools(
+                    allowed_tools, Path(st.repo_root))
 
     # The per-worker guard layers — whole-suite, database, forbidden-command
     # and process-kill deny rules, each with its notice, plus the hook and
@@ -35834,8 +36067,9 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # integrator also uses (`_worker_guard`), so no caller can send a deny
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
-    guard = _worker_guard(allowed_tools, st.repo_root, st.data,
-                          worker=schema_key)
+    guard = (_workspace_guard(allowed_tools, st, worker=schema_key) if across
+             else _worker_guard(allowed_tools, st.repo_root, st.data,
+                                worker=schema_key))
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
@@ -35873,11 +36107,20 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     if caps.get(HOST_SEAM_CAP):
         env_extra = {**(env_extra or {}), **HOST_CLI_ENV_PIN}
     _genv = {**os.environ, **(env_extra or {})}
-    grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
-        run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
-        allowed_tools=allowed_tools, env=_genv,
-        notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-        state_root=_checked_state_root(st), extra_reads=extra_reads)
+
+    def _stores_bound() -> contextlib.AbstractContextManager:
+        # A run's cache sets lie beside one repository's trees. A worker
+        # across repositories belongs to none, so its caches are kept with
+        # the first alias's; its grants and guard layers name every one.
+        return (_bound_repo(_repo_aliases()[0]) if across
+                else contextlib.nullcontext())
+
+    with _stores_bound():
+        grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
+            run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
+            allowed_tools=allowed_tools, env=_genv,
+            notes_id=notes_id, selfcheck_dir=selfcheck_dir,
+            state_root=_checked_state_root(st), extra_reads=extra_reads)
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -35931,7 +36174,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                 settings=(_host_cli_settings(hook_settings) if grants is None
                           else _confined_cli_settings(
                               hook_settings, run_dir=_wrun_dir,
-                              repo_root=getattr(st, "repo_root", None))),
+                              # No repository is primary, so none supplies
+                              # settings to a worker across them.
+                              repo_root=(None if across else
+                                         getattr(st, "repo_root", None)))),
                 settings_only=grants is not None)
             if grants is None:
                 cmd.extend(_host_cli_extra_args(cmd))
@@ -35987,31 +36233,32 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # once at claude_p entry) so a mid-run rotation (below) takes
             # effect on the very next _invoke call, including a retry
             # inside this same claude_p invocation.
-            envelope = await _invoke_admitted(db_argv + build(retry_note),
-                                     cwd, timeout,
-                                     sid, leerie_dir, verbosity,
-                                     stdin_data=user_prompt + retry_note,
-                                     progress=lambda: _get_progress(st),
-                                     idle_warn_sec=caps.get(
-                                         "worker_idle_warn_sec",
-                                         DEFAULT_CAPS["worker_idle_warn_sec"]),
-                                     worker_memory_max_bytes=caps.get(
-                                         "worker_memory_max_bytes"),
-                                     worker_pids_max=caps.get(
-                                         "worker_pids_max",
-                                         DEFAULT_CAPS["worker_pids_max"]),
-                                     run_id=st.run_id,
-                                     active_token=st.data.get(
-                                         "active_oauth_token"),
-                                     max_parallel=caps.get("max_parallel"),
-                                     worker_demand_estimate_bytes=caps.get(
-                                         "worker_demand_estimate_bytes"),
-                                     grants=grants,
-                                     **({"env_extra": env_extra}
-                                        if env_extra else {}),
-                                     **({"log_dir": _held_out_logs(leerie_dir)}
-                                        if schema_key in HELD_OUT_LOG_WORKERS
-                                        else {}))
+            with _stores_bound():
+                envelope = await _invoke_admitted(db_argv + build(retry_note),
+                                         cwd, timeout,
+                                         sid, leerie_dir, verbosity,
+                                         stdin_data=user_prompt + retry_note,
+                                         progress=lambda: _get_progress(st),
+                                         idle_warn_sec=caps.get(
+                                             "worker_idle_warn_sec",
+                                             DEFAULT_CAPS["worker_idle_warn_sec"]),
+                                         worker_memory_max_bytes=caps.get(
+                                             "worker_memory_max_bytes"),
+                                         worker_pids_max=caps.get(
+                                             "worker_pids_max",
+                                             DEFAULT_CAPS["worker_pids_max"]),
+                                         run_id=st.run_id,
+                                         active_token=st.data.get(
+                                             "active_oauth_token"),
+                                         max_parallel=caps.get("max_parallel"),
+                                         worker_demand_estimate_bytes=caps.get(
+                                             "worker_demand_estimate_bytes"),
+                                         grants=grants,
+                                         **({"env_extra": env_extra}
+                                            if env_extra else {}),
+                                         **({"log_dir": _held_out_logs(leerie_dir)}
+                                            if schema_key in HELD_OUT_LOG_WORKERS
+                                            else {}))
             _latency_ms = int((time.monotonic() - _t0) * 1000)
 
             # record run-weight telemetry
@@ -38458,13 +38705,19 @@ def _d1_report_sources(task: str, repo_root: Path) -> dict[str, str]:
     return out
 
 
-def _d1_units(task: str, repo_root: Path) -> dict:
+def _d1_units(task: str, repo_root: "Path | Mapping[str, Path]") -> dict:
     """The task's spans and its reports' sections, IDs assigned:
     {spans[], sections[], reports{path: [section ids]}}."""
     spans = _d1_split_spans(task)
     sections: list[dict] = []
     reports: dict[str, list[str]] = {}
-    for rel, body in _d1_report_sources(task, repo_root).items():
+    if isinstance(repo_root, Mapping):
+        sources = {_repo_path_label(a, rel): body
+                   for a, r in repo_root.items()
+                   for rel, body in _d1_report_sources(task, r).items()}
+    else:
+        sources = _d1_report_sources(task, repo_root)
+    for rel, body in sources.items():
         secs = _d1_split_sections(body, rel, len(sections) + 1)
         sections += secs
         reports[rel] = [s_["id"] for s_ in secs]
@@ -39347,20 +39600,32 @@ def _d1_untouched_verdict(cwd: str | Path, own_start: str | None,
 
 
 def _forbidden_extractor_prompt(sources: list[str], units: dict,
-                                repo_root: Path) -> str:
+                                repo_root: "Path | Mapping[str, Path]"
+                              ) -> str:
     """The forbidden-command extractor's user prompt: the task and the
     reports it references verbatim (the texts the quote check reads), and
-    the repo's resolved test command, which a whole-suite forbid names."""
-    try:
-        test_cmd = (resolve_blt(repo_root) or {}).get("test") or ""
-    except Exception:
-        test_cmd = ""
+    the repo's resolved test command, which a whole-suite forbid names — one
+    line per repository in a run of several."""
+    def _command(root: Path) -> str:
+        try:
+            cmd = (resolve_blt(root) or {}).get("test") or ""
+        except Exception:
+            cmd = ""
+        return f"`{cmd}`" if cmd else "(none resolved)"
+
     parts = ["TASK (verbatim):\n\n" + sources[0]]
     for rel, text in zip(units.get("reports") or [], sources[1:]):
         parts.append(f"REPORT REFERENCED BY THE TASK ({rel}, verbatim):"
                      f"\n\n{text}")
-    parts.append("REPO TEST COMMAND (resolved by the orchestrator): "
-                 + (f"`{test_cmd}`" if test_cmd else "(none resolved)"))
+    if isinstance(repo_root, Mapping):
+        for alias, root in repo_root.items():
+            # Bound: a repository's own `leerie.toml` names its command.
+            with _bound_repo(alias):
+                parts.append(f"REPO TEST COMMAND of {alias} (resolved by the "
+                             f"orchestrator): {_command(root)}")
+    else:
+        parts.append("REPO TEST COMMAND (resolved by the orchestrator): "
+                     + _command(repo_root))
     parts.append("Return every command the task forbids running, per your "
                  "schema.")
     return "\n\n".join(parts)
@@ -39388,7 +39653,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     st.data["current_phase"] = "phase 1: classify"
     st.save()
     sys_prompt = _load_prompt("classifier")
-    repo_root = Path(st.repo_root)
+    repo_root = _planning_roots(st)
     # Requirement coverage (DESIGN §8): the classifier sees the task cut
     # into numbered spans (and each untracked referenced report into
     # sections); the check below holds it to accounting for every ID.
@@ -40684,7 +40949,7 @@ def _planner_sample_is_empty_ready(sample: dict, sibling_subtask_counts: list[in
 
 
 def _select_best_planner_sample(
-    samples: list[dict], repo_root: Path, domain: str,
+    samples: list[dict], repo_root: "Path | Mapping[str, Path]", domain: str,
     roots: Mapping[str, str | Path] | None = None,
     inspect_dirs: Sequence[str] = ()) -> dict:
     """Mechanically select the best planner sample for a domain.
@@ -40803,7 +41068,6 @@ async def phase_artifact_registry(
     # one (matches phase_plan, which stamps for the same reason).
     st.data["current_phase"] = "phase 2: artifact registry"
     st.save()
-    repo_root = Path(st.repo_root)
     sys_prompt = _load_prompt("artifact_registry")
 
     # Reuse the P6 repo-map for grounding, ranked to fit the token budget only —
@@ -40813,8 +41077,8 @@ async def phase_artifact_registry(
     ctx_dict: dict = {"task": task}
     if not st.data.get("skip_repo_map"):
         try:
-            repo_map = _build_repo_map(repo_root, st.leerie_root)
-            ranked = _rank_repo_map(repo_map, [], [])
+            ranked = _planning_repo_map_text(
+                _planning_repo_maps(_planning_roots(st), st.leerie_root), {})
             if ranked:
                 ctx_dict["repo_map"] = ranked
         except Exception:
@@ -41511,7 +41775,8 @@ async def phase_plan(task: str, st: State, caps: dict,
 
     sem = asyncio.Semaphore(caps["max_parallel"])
 
-    repo_root = Path(st.repo_root)
+    # One root, or {alias: root} of every repository.
+    repo_root = _planning_roots(st)
 
     # Files the task string names, resolved by glob (a mechanical
     # path operation). The planner is TOLD which files these are and
@@ -41525,10 +41790,12 @@ async def phase_plan(task: str, st: State, caps: dict,
     # feedback rounds on a ratio no planner could move. Coverage of the
     # task's actual requirements is `task_coverage_judge`'s job (phase
     # 2⅞½), which reads these files itself.
-    task_files = _glob_task_references(task, repo_root)
-    task_file_section = _format_task_file_references(task_files, repo_root)
-    if task_files:
-        log(f"  task references {len(task_files)} file(s); "
+    task_files = _planning_task_files(task, repo_root)
+    task_file_section = _format_task_file_references(
+        task_files if _multi_repo() else task_files[_repo_alias()], repo_root)
+    n_task_files = sum(len(f) for f in task_files.values())
+    if n_task_files:
+        log(f"  task references {n_task_files} file(s); "
             "planner will read them")
     _log_unreachable_task_references(task, repo_root)
 
@@ -41615,18 +41882,21 @@ async def phase_plan(task: str, st: State, caps: dict,
     # The built global symbol graph is reused (once) for BOTH the planner ctx
     # (ranked to the task seeds) and the P1 recursion (re-ranked per node —
     # DESIGN §5½). None when skipped or the build fails → graceful degrade.
-    repo_map: dict | None = None
+    repo_maps: dict[str, dict] = {}
     if not st.data.get("skip_repo_map"):
         try:
-            repo_map = _build_repo_map(repo_root, st.leerie_root)
-            seed_files = [_repo_rel(f, repo_root) for f in task_files]
-            ranked = _rank_repo_map(repo_map, seed_files, [])
+            repo_maps = _planning_repo_maps(repo_root, st.leerie_root)
+            seed_files = {
+                a: [_repo_rel(f, repo_root[a] if _multi_repo() else repo_root)
+                    for f in found]
+                for a, found in task_files.items()}
+            ranked = _planning_repo_map_text(repo_maps, seed_files)
             if ranked:
                 ctx_dict["repo_map"] = ranked
                 log(f"  injected ranked repo-map subgraph "
                     f"({len(ranked.splitlines())} files) into planner ctx")
         except Exception:
-            repo_map = None  # degrade silently; planner runs without repo-map
+            repo_maps = {}  # degrade silently; planner runs without repo-map
     ctx = json.dumps(ctx_dict, indent=2)
 
     async def plan_one(category: str, sample_idx: int = 0) -> dict | None:
@@ -41803,7 +42073,8 @@ async def phase_plan(task: str, st: State, caps: dict,
             async with sem:
                 expanded = await _recursive_decompose(
                     subtask, 0, st, caps, models, efforts,
-                    _plan_check_base(st), repo_map=repo_map)
+                    _plan_check_base(st),
+                    repo_map=repo_maps.get(_subtask_repo(subtask)))
             pid = subtask.get("id")
             leaf_ids = [c.get("id") for c in expanded if c.get("id")]
             if pid and pid not in leaf_ids:
@@ -47913,10 +48184,14 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     # that would leak a full checkout copy until `leerie prune` reaps it 14
     # days later. And a no-work run is the shape most likely to take it, since
     # it terminates *during* planning.
-    _wt = st.data.get("planning_worktree")
-    if _wt and os.path.isdir(_wt):
+    recorded = (st.data.get("planning_worktrees") or {} if _multi_repo()
+                else {_repo_alias(): st.data.get("planning_worktree")})
+    for alias, _wt in recorded.items():
+        if not (_wt and os.path.isdir(_wt)):
+            continue
         try:
-            subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree",
+            subprocess.run(["git", "--git-dir",
+                            str(_run_repo_path(st.run_dir, alias)), "worktree",
                             "remove", "--force", str(_wt)],
                            capture_output=True, check=False, timeout=120)
             if os.path.isdir(_wt):
@@ -48770,7 +49045,14 @@ def _stage_task_files(st: "State", run_dir: Path, task: str) -> None:
     try:
         dst = run_dir / TASK_FILES_DIRNAME
         _mkdir_private(dst, run_dir)
-        _copy_task_references(st, dst, task)
+        if not _multi_repo():
+            _copy_task_references(st, dst, task)
+            return
+        # One directory per repository, so each copy is named by its alias.
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                _mkdir_private(dst / alias, run_dir)
+                _copy_task_references(st, dst / alias, task)
     except Exception as e:
         log(f"task files: could not copy the files the task references "
             f"(non-fatal): {e}")
@@ -95554,7 +95836,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             protect = await _fix_ids_held_out_sets_protect(
                 st, caps, fix_ids_before)
             satisfied_no_work = await _filter_satisfied_subtasks(
-                plans, Path(st.repo_root), st, caps, models, efforts,
+                plans, st.config_root if _multi_repo() else Path(st.repo_root),
+                st, caps, models, efforts,
                 protect=protect)
             if satisfied_no_work is not None:
                 _mark_dispute_unacted(st)
