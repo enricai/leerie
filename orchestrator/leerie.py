@@ -8786,11 +8786,13 @@ def _pr_operator_accepted_lines(state: dict) -> list[str]:
             "counts them as unfinished work.", "", *rows]
 
 
-def _pr_paths(paths: object) -> str:
-    """` (`a`, `b`)` for a non-empty list of path strings, else ""."""
+def _pr_paths(paths: object, repo: str | None = None) -> str:
+    """` (`a`, `b`)` for a non-empty list of path strings, else "". `repo`
+    is the repository the paths are relative to (`_shown_path`)."""
     if not isinstance(paths, list):
         return ""
-    shown = [_pr_code(p) for p in paths if isinstance(p, str) and p.strip()]
+    shown = [_pr_code(_shown_path(p, repo)) for p in paths
+             if isinstance(p, str) and p.strip()]
     return f" ({', '.join(shown)})" if shown else ""
 
 
@@ -8853,7 +8855,7 @@ def _pr_needs_human(state: dict, in_pr: Callable[[str], bool]
         # path external) is a gap the run's own checks answer (DESIGN §9).
         if e.get("gap") == "unverified_external" and resource:
             add(resource, f"- [ ] **{sid}**: {_pr_entry(e.get('detail'))}"
-                + _pr_paths(e.get("where_paths"))
+                + _pr_paths(e.get("where_paths"), _planned_repo(state, sid))
                 + (" — tests simulate the interleaving"
                    if e.get("simulated_interleaving") is True else ""))
     return groups
@@ -8924,7 +8926,7 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
                          and _pr_entry(e.get("resource")))):
             add("Concurrency the tests only simulate",
                 f"- [ ] **{sid}**: {_pr_entry(e.get('detail'))}"
-                + _pr_paths(e.get("where_paths"))
+                + _pr_paths(e.get("where_paths"), _planned_repo(state, sid))
                 + " — tests simulate the interleaving")
     for line in _untyped_site_lines(state):
         add("Fix sites resting on an untyped change the run did not settle",
@@ -9469,7 +9471,8 @@ def _format_pr_end_state_section(state: dict) -> str:
             if not nums:
                 continue
             more = len(nums) - _PR_LINES_SHOWN
-            lines.append(f"- **{sid}**: {_pr_code(f)} lines "
+            shown = _shown_path(f, _planned_repo(state, sid))
+            lines.append(f"- **{sid}**: {_pr_code(shown)} lines "
                          + ", ".join(nums[:_PR_LINES_SHOWN])
                          + (f" (and {more} more)" if more > 0 else ""))
         gaps = rec.get("open_gaps")
@@ -9477,7 +9480,8 @@ def _format_pr_end_state_section(state: dict) -> str:
             if isinstance(g, dict) and _pr_entry(g.get("detail")):
                 lines.append(f"- **{sid}**: [{_pr_entry(g.get('gap'))}] "
                              f"{_pr_entry(g.get('detail'))}"
-                             + _pr_paths(g.get("where_paths")))
+                             + _pr_paths(g.get("where_paths"),
+                                         _planned_repo(state, sid)))
     if lines:
         sections.append(("## Untested after re-drive", [
             "Changed lines no test executes, and reported test gaps still "
@@ -14079,10 +14083,9 @@ def _subtask_repo_field(subtask: Mapping) -> dict:
 
 
 def _repo_path_label(repo: str, path: str) -> str:
-    """How a repository path is printed: `path` in a run of one repository,
-    `<repo>:<path>` in a run of several. For reading only: code keys on the
-    `(repo, path)` tuple and never parses a label back."""
-    return f"{repo}:{path}" if _multi_repo() else path
+    """`_shown_path` taking a `(repo, path)` key's order. For reading only:
+    code keys on the tuple and never parses a label back."""
+    return _shown_path(path, repo)
 
 
 def _subtask_path_keys(subtask: Mapping) -> set[tuple[str, str]]:
@@ -14106,6 +14109,32 @@ def _plan_check_base(st: "State") -> Path:
     (`_repo_root_in`): the one repository, or with several the directory
     holding them."""
     return Path(st.config_root if _multi_repo() else st.repo_root)
+
+
+def _shown_path(path: str, repo: str | None) -> str:
+    """How logs, worker prompts and PR text show a repository path (DESIGN
+    §6 *The workspace*): `alias:rel/path` in a run of several repositories,
+    the bare path with one. Absolute paths, and paths whose repository the
+    record does not name, are shown as they are. Display only: never open
+    the result or store it where a path is read."""
+    if not _multi_repo() or not repo or os.path.isabs(path):
+        return path
+    return f"{repo}:{path}"
+
+
+def _shown_paths(paths: Iterable[str], repo: str | None) -> list[str]:
+    """`_shown_path` over the paths of one repository."""
+    return [_shown_path(p, repo) for p in paths]
+
+
+def _planned_repo(data: Mapping, sid: str) -> str | None:
+    """The `repo` of subtask `sid` in a run's own `state.json` data, from
+    its `plan_snapshot`; None when it records none."""
+    snap = data.get("plan_snapshot")
+    subtasks = snap.get("subtasks") if isinstance(snap, dict) else None
+    spec = subtasks.get(sid) if isinstance(subtasks, dict) else None
+    repo = spec.get("repo") if isinstance(spec, dict) else None
+    return repo if isinstance(repo, str) else None
 
 
 def _crosses_repos(a: Mapping, b: Mapping) -> bool:
@@ -17501,7 +17530,7 @@ def _deterministic_chunk_label(subtask: dict, chunk: list[str],
     per chunk BY CONSTRUCTION (idx + file list) so children never collide."""
     parent_title = subtask.get("title", "migration")
     title = f"{parent_title} (part {idx + 1}/{total})"
-    files_txt = ", ".join(chunk)
+    files_txt = ", ".join(_shown_paths(chunk, subtask.get("repo")))
     criteria = (
         f"{subtask.get('success_criteria_seed', '')}\n"
         f"Scope: only these files — {files_txt}."
@@ -17537,6 +17566,7 @@ def _subfile_child(subtask: dict, file: str, region: tuple[int, int],
       (the parent's own inbound/outbound edges are inherited by every child, as on
       the migration path)."""
     lo, hi = region
+    shown_file = _shown_path(file, subtask.get("repo"))
     parent_title = subtask.get("title", "file change")
     sym_txt = ", ".join(symbols) if symbols else "(no named symbols in range)"
     title = f"{parent_title} (region {idx + 1}/{total}: lines {lo}-{hi})"
@@ -17557,7 +17587,7 @@ def _subfile_child(subtask: dict, file: str, region: tuple[int, int],
     criteria = _apply_newfile_clause(
         (
             f"{subtask.get('success_criteria_seed', '')}\n"
-            f"Scope: only lines {lo}-{hi} of {file} "
+            f"Scope: only lines {lo}-{hi} of {shown_file} "
             f"(symbols: {sym_txt}). Do not edit outside this range; a sibling "
             f"subtask owns the rest of the file."
         ).strip(),
@@ -17573,7 +17603,7 @@ def _subfile_child(subtask: dict, file: str, region: tuple[int, int],
     # guarantee.
     intent = (
         f"{subtask.get('intent', '')} This subtask's slice: only lines "
-        f"{lo}-{hi} of {file} (symbols: {sym_txt}). A sibling subtask "
+        f"{lo}-{hi} of {shown_file} (symbols: {sym_txt}). A sibling subtask "
         f"owns the rest of the file."
     ).strip()
     return {
@@ -17925,17 +17955,19 @@ def _peel_oversized_file(subtask: dict, repo_root: Path,
     # is an ancestor's and no child's cid can match it — so neither peel child
     # claims ownership, and both keep naming the real owner.
     newfile_owner, _ = _newfile_designation(subtask, f"{base_id}-f1")
+    shown_dense = _shown_path(dense, subtask.get("repo"))
+    shown_rest = ", ".join(_shown_paths(rest, subtask.get("repo")))
     dense_child = _migration_child(
         subtask, [dense], f"{base_id}-f1",
-        f"{parent_title} (dense file: {dense})",
-        (f"{seed}\nScope: only {dense}. A sibling subtask owns the "
+        f"{parent_title} (dense file: {shown_dense})",
+        (f"{seed}\nScope: only {shown_dense}. A sibling subtask owns the "
          f"remaining file(s).").strip(),
         newfile_owner_id=newfile_owner)
     rest_child = _migration_child(
         subtask, rest, f"{base_id}-f2",
-        f"{parent_title} (remaining: {', '.join(rest)})",
-        (f"{seed}\nScope: only these files — {', '.join(rest)}. A sibling "
-         f"subtask owns {dense}.").strip(),
+        f"{parent_title} (remaining: {shown_rest})",
+        (f"{seed}\nScope: only these files — {shown_rest}. A sibling "
+         f"subtask owns {shown_dense}.").strip(),
         newfile_owner_id=newfile_owner)
     # A test child runs after the code child it was peeled from (DESIGN §5½
     # *Oversized-file peel*): by leerie's own test-file classification of
@@ -18668,7 +18700,7 @@ def check_planner_output(
         if bad:
             issues.append(
                 f"PROTECTED_PATH: {s.get('id', '?')} lists "
-                f"protected path(s) {bad}")
+                f"protected path(s) {_shown_paths(bad, s.get('repo'))}")
 
     # Intra-domain cycle via simple DFS.
     deps: dict[str, list[str]] = {}
@@ -19457,7 +19489,7 @@ def check_implementer_output(
             issues.append(
                 f"NO_PLANNED_FILES_TOUCHED: none of the planned "
                 f"files were modified — planned: "
-                f"{sorted(planned)[:5]}")
+                f"{_shown_paths(sorted(planned)[:5], subtask.get('repo'))}")
 
     # OWNED_REGION_FILE_ESCAPE — GATING, unlike NO_PLANNED_FILES_TOUCHED above.
     # The distinction is the provenance of the expectation, not its shape:
@@ -19488,13 +19520,14 @@ def check_implementer_output(
             # the implementer as the list to revert, so a silent cap tells a
             # worker that escaped into ten files to revert five and burn
             # another retry on the rest.
-            sample = escaped[:5]
+            sample = _shown_paths(escaped[:5], subtask.get("repo"))
             more = "" if len(escaped) == len(sample) else \
                 f" (showing {len(sample)} of {len(escaped)})"
             issues.append(
                 f"OWNED_REGION_FILE_ESCAPE: this subtask owns only lines "
                 f"{owned_region.get('start', '?')}-{owned_region.get('end', '?')} "
-                f"of {owned_file}, but the commit touches "
+                f"of {_shown_path(owned_file, subtask.get('repo'))}, "
+                "but the commit touches "
                 f"{len(escaped)} other path(s){more}: {sample} — revert them; "
                 f"a sibling region subtask owns them")
 
@@ -19964,7 +19997,8 @@ def _format_task_file_references(
         listed = [_repo_path_label(a, _repo_rel(f, repo_root[a]))
                   for a, found in files.items() for f in found]
     else:
-        listed = [_repo_rel(f, repo_root) for f in files]
+        listed = [_shown_path(_repo_rel(f, repo_root), _BOUND_REPO.get())
+                  for f in files]
     if not listed:
         return None
     listing = "\n".join(f"- {p}" for p in listed)
@@ -20852,7 +20886,8 @@ def _validate_plan(subtasks: dict) -> None:
         if bad_paths:
             errors.append(
                 f"{sid}: files_likely_touched names protected meta-"
-                f"directory path(s) {bad_paths} — implementers cannot "
+                f"directory path(s) {_shown_paths(bad_paths, s.get('repo'))}"
+                " — implementers cannot "
                 "commit there (.leerie/, .git/, and top-level .claude/ "
                 "are off-limits). For coordination artifacts (research "
                 "specs, design summaries) use the implementer's "
@@ -21687,7 +21722,8 @@ def _filter_offtree_subtasks(plans: list[dict],
             # Capture provides here, before the survivor-filter below drops
             # the subtask object — needed to prune the tag channel (DESIGN §5).
             dropped[sid] = {
-                "reasons": [f"{f!r} resolves under inspect-dir {d!r} "
+                "reasons": [f"{_shown_path(f, s.get('repo'))!r} resolves "
+                            f"under inspect-dir {d!r} "
                             "(read-only; implementer cannot modify)"
                             for f, d in leaks],
                 "files": [f for f, _d in leaks],
@@ -21948,7 +21984,8 @@ async def _filter_satisfied_subtasks(
             if o.get("id", "?") == sid_s:
                 continue
             prov = list(o.get("provides") or [])
-            files = list(o.get("files_likely_touched") or [])
+            files = _shown_paths(o.get("files_likely_touched") or [],
+                                 o.get("repo"))
             if prov or files:
                 others.append({
                     "id": o.get("id", "?"),
@@ -46783,9 +46820,12 @@ async def phase_planning_coverage_gate(plans: list[dict], task: str, st: State,
     payload = {
         "task": task,
         "subtasks": [
-            {k: s.get(k) for k in
-             ("id", "title", "intent", "success_criteria_seed",
-              "files_likely_touched", "provides", "requires", "depends_on")}
+            {**{k: s.get(k) for k in
+                ("id", "title", "intent", "success_criteria_seed",
+                 "files_likely_touched", "provides", "requires",
+                 "depends_on")},
+             "files_likely_touched": _shown_paths(
+                 s.get("files_likely_touched") or [], s.get("repo"))}
             for s in subtasks
         ],
     }
@@ -48834,7 +48874,7 @@ def _format_owned_region_section(leerie_dir: Path, sid: str) -> str | None:
     region = spec.get("owned_region")
     if not region:
         return None
-    file = region.get("file", "?")
+    file = _shown_path(region.get("file", "?"), spec.get("repo"))
     lo, hi = region.get("start", "?"), region.get("end", "?")
     symbols = region.get("symbols") or []
     sym_txt = ", ".join(symbols) if symbols else "(no named symbols in range)"
@@ -48973,6 +49013,11 @@ def _write_plan(leerie_dir: Path, task: str, st: State,
         spec["_task_ref_bytes"] = task_bytes
         spec["_source_of_truth"] = sot
         spec["_clarification_answers"] = answers
+        if _multi_repo():
+            # For the worker to read; `files_likely_touched` and `repo`
+            # stay the fields code reads (`_shown_path`).
+            spec["_files_shown"] = _shown_paths(
+                s.get("files_likely_touched") or [], s.get("repo"))
         (sub_dir / f"{sid}.json").write_text(json.dumps(spec, indent=2))
     st.data["waves"] = waves
     st.data["completed_waves"] = st.data.get("completed_waves", 0)
@@ -92173,8 +92218,9 @@ def _record_integration_loss(st: State, sid: str, detail: str,
     entries = reg.get(sid)
     if not isinstance(entries, list):
         entries = []
+    shown = _shown_paths(sorted(set(where))[:5], _planned_repo(st.data, sid))
     entries.append({"kind": "integration_content_loss", "detail": detail,
-                    "where": ", ".join(sorted(set(where))[:5])})
+                    "where": ", ".join(shown)})
     reg[sid] = entries
 
 
