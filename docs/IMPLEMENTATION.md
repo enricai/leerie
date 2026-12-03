@@ -1059,6 +1059,7 @@ Maps to DESIGN §6 *The workspace* (*Resolution*, *Mounts*, *State root name*, *
 | Verb | At N>1 |
 |---|---|
 | a run, `resume` | Every repository mounted (below). The orchestrator's `resume` path `die()`s, naming both sets, unless `set(st.data["repos"])` equals `set(_repo_aliases())`. |
+| `attach` | The workspace's state root. |
 | `list`, `--report` | The workspace's state root; still exec'd on the host by `_exec_readonly_on_host`. |
 | `status`, `stop`, `kill` | The workspace's state root; local runs only. The group-id fallbacks and `list --groups` are removed with `group`. |
 | `accept-blocked`, `accept-integration`, `accept-heldout` | The workspace's state root; the `state.json` mutation is the one used at N=1. A run with no held-out gate record gets `accept-heldout`'s existing refusal. |
@@ -1067,7 +1068,7 @@ Maps to DESIGN §6 *The workspace* (*Resolution*, *Mounts*, *State root name*, *
 | `workspace`, `workspace trust`, `workspace init` | Host-only, unchanged; bare `workspace` prints one `<alias>  <path>` line per repository. |
 | `config` (all forms) | `die()`: it edits one repository's configuration; name one with `--repo`. |
 | `chain` | `die()` (stage 5). `chain` still runs from a directory with no workspace. |
-| any verb with `--runtime fly` or `ec2` (flag or `LEERIE_RUNTIME`) | `die()` (stage 5). |
+| any verb with `--runtime fly` or `ec2` (flag or `LEERIE_RUNTIME`), and `re-seed` (Fly only, with or without the flag) | `die()` (stage 5). |
 | `version`, `--help` | Unaffected. |
 
 The `chain` and remote-runtime dies come before any container, image, machine or cloud step.
@@ -1118,10 +1119,11 @@ Maps to DESIGN §6 *The workspace* (*One repo per subtask; cross-repo `depends_o
 | `intent_resolver.evidence[]` | object; the repository a code quote is verified in |
 | `implementer` `$defs/location`, `$defs/risk.where_paths`, `probe_objections[]` | object, list, object |
 | `integrator` result and its `superseded[]` | object |
-| `integration_judge.defects[].coverage_elsewhere` | object |
+| `integration_judge.defects[]` and its `coverage_elsewhere` | object; covers `location` |
+| `conformer.solution_defects[]` | object; covers `where` |
 | `conformer.file_updates[]`, `.rules_files_read` | object, list |
 
-`REPO_EXEMPT_FIELDS` names, with a reason each, the path-like fields that are not repository paths (`implementer.checkpoint_path`, a run-directory path; `dep_capture.dockerfile_notes`, prose; `defect_scope_auditor.ground_truth.inputs[]`, report-named external data). `REPO_DEFERRED_SCHEMAS` names the workers an N>1 run does not spawn until the stage that delivers their step adds their rows (provisioning, discovery, held-out, falsifier and satisfied-probe, delivery gate and ratchet, observability, PR review). A test walks `SCHEMAS` and requires every path-bearing property to be in exactly one of the three, and `claude_p` raises on an N>1 spawn of a deferred schema.
+`REPO_EXEMPT_FIELDS` names, with a reason each, the path-like fields that are not repository paths (`implementer.checkpoint_path`, a run-directory path; `implementer` `$defs/risk.where`, prose whose paths are `where_paths`; `implementer` `$defs/external_resource_claim.path`, a resource the environment lacks; `dep_capture.dockerfile_notes`, prose; `defect_scope_auditor.ground_truth.inputs[]`, report-named external data). `REPO_DEFERRED_SCHEMAS` names the workers an N>1 run does not spawn until the stage that delivers their step adds their rows (provisioning, discovery, CI-check extraction, held-out, falsifier and satisfied-probe, delivery gate and ratchet, observability, PR review). A test walks `SCHEMAS` and requires every path-bearing property to be in exactly one of the three, and `claude_p` raises on an N>1 spawn of a deferred schema.
 
 Children built by code (`_migration_child`, `_subfile_child`) take `repo` from `_inherited_subtask_fields`. A `splitter.children[]` entry whose `repo` differs from its parent's is a `SPLIT_REPO_MISMATCH` issue. A subtask has exactly one repository, so a merge or drop across repositories is refused: `check_reconciler_output` (`merged_subtasks`) and `check_overlap_judge_output` (`merge`, `drop_a`, `drop_b`) report `CROSS_REPO_MERGE`, and the deterministic duplicate-provider merge never pairs subtasks of different repositories. At N=1 no subtask carries `repo`; `_subtask_repo(subtask)` returns `subtask["repo"]` at N>1 and the one alias at N=1.
 
