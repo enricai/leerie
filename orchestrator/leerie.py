@@ -13713,7 +13713,7 @@ def _recorded_repo_field(data: Mapping, key: str) -> str | None:
 def _repo_record(data: dict, alias: str | None = None) -> dict:
     """Where `st.data` holds what describes one repository's run repository
     and checkout (`run_repo`, `repo_state_before_planning`,
-    `repo_change_warned`): `data` itself in a run of one repository,
+    `repo_change_warned`, `unsettled`): `data` itself in a run of one repository,
     `data["repos"][alias]` in a run of several (DESIGN §6 *The workspace*,
     *Per-repo state*)."""
     if not _multi_repo():
@@ -70364,7 +70364,8 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
 
 # --- What the bring-back may publish (DESIGN §6 *Only a settled tip is
 # brought back*) ---------------------------------------------------------
-# `st.data["unsettled"]`: key -> the commit a pending step may still take the
+# `st.data["unsettled"]` (`repos[alias]["unsettled"]` in a run of several
+# repositories, `_repo_record`): key -> the commit a pending step may still take the
 # run branch back to. The host publishes the merge base of the tip and every
 # value (`_host_settled_tip`), so an entry must reach disk before the step can
 # move the branch: these helpers change `st.data` only, and the caller's own
@@ -70378,37 +70379,57 @@ def _unsettle(st: "State", key: str, sha: str | None, *,
     data = getattr(st, "data", None)
     if not isinstance(data, dict):
         return
-    reg = data.get("unsettled")
+    record = _repo_record(data)
+    reg = record.get("unsettled")
     if not isinstance(reg, dict):
-        reg = data["unsettled"] = {}
+        reg = record["unsettled"] = {}
     if keep and key in reg:
         return
     reg[key] = str(sha or "")
 
 
+def _settle_records(st: "State") -> list[dict]:
+    """The records a settle drops entries from (`_repo_record`): in a run of
+    several repositories the bound one's, else every repository's."""
+    data = getattr(st, "data", None)
+    if not isinstance(data, dict):
+        return []
+    if not _multi_repo():
+        return [data]
+    bound = _BOUND_REPO.get()
+    return [_repo_record(data, a)
+            for a in ([bound] if bound else _repo_aliases())]
+
+
 def _settle_prefixed(st: "State", *prefixes: str) -> None:
     """Drop every entry whose key starts with one of `prefixes` (a key given
     whole drops that key alone, as long as no other key extends it)."""
-    data = getattr(st, "data", None)
-    reg = data.get("unsettled") if isinstance(data, dict) else None
-    if not isinstance(reg, dict):
-        return
-    for k in [k for k in reg if k.startswith(prefixes)]:
-        reg.pop(k, None)
-    if not reg:
-        data.pop("unsettled", None)
+    for record in _settle_records(st):
+        reg = record.get("unsettled")
+        if not isinstance(reg, dict):
+            continue
+        for k in [k for k in reg if k.startswith(prefixes)]:
+            reg.pop(k, None)
+        if not reg:
+            record.pop("unsettled", None)
 
 
 def _settle(st: "State", key: str) -> None:
     """Drop `key`: the step it named has its outcome (kept, rolled back, or a
     rollback that did not land, whose commits ship)."""
-    data = getattr(st, "data", None)
-    reg = data.get("unsettled") if isinstance(data, dict) else None
-    if not isinstance(reg, dict):
-        return
-    reg.pop(key, None)
-    if not reg:
-        data.pop("unsettled", None)
+    for record in _settle_records(st):
+        reg = record.get("unsettled")
+        if not isinstance(reg, dict):
+            continue
+        reg.pop(key, None)
+        if not reg:
+            record.pop("unsettled", None)
+
+
+def _settle_all(st: "State") -> None:
+    """Every entry is settled: the registry goes (`_settle_records`)."""
+    for record in _settle_records(st):
+        record.pop("unsettled", None)
 
 
 def _settle_wave_entries(st: "State") -> None:
@@ -95005,7 +95026,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "— surfaced as advisory, finalize proceeds")
     # The stage is over and nothing after it moves the run branch: every
     # entry is settled, the stage's span and any a step that raised left.
-    st.data.pop("unsettled", None)
+    _settle_all(st)
     st.save()
     await phase_finalize(leerie_dir, st,
                         no_push=getattr(args, "no_push", False),
