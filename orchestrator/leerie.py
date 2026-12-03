@@ -73,7 +73,7 @@ import xml.etree.ElementTree as ElementTree
 import zlib
 from collections import Counter, deque
 from collections.abc import (AsyncIterator, Awaitable, Callable, Iterable,
-                             Iterator, Mapping, MutableMapping)
+                             Iterator, Mapping, MutableMapping, Sequence)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, NoReturn, TextIO
@@ -28628,11 +28628,45 @@ def _bash_unrestricted(allowed_tools: str) -> bool:
     return "Bash" in [t.strip() for t in allowed_tools.split(",")]
 
 
+def _extra_view_reads(run_dir: Path,
+                      extra_reads: Sequence[str | Path]) -> list[str]:
+    """The read grants of `extra_reads` (DESIGN §6 *A worker writes only
+    where it is granted (I5)*): each view, and the run repository it is a
+    worktree of. A view is a planning tree or a peer view of this run,
+    directly under one of its `worktrees.<alias>/`, that the run repository
+    of that alias records as its own worktree (`_run_tree_location`);
+    anything else under the state root or outside it die()s."""
+    if not extra_reads:
+        return []
+    run_dir = Path(run_dir).resolve()
+    planning = _worktree_dirname(run_dir.name, "planning")
+    peer = _worktree_dirname(run_dir.name, "peer-")
+    out: list[str] = []
+    for path in extra_reads:
+        view = Path(path).resolve()
+        alias = _tree_alias(view)
+        loc = None
+        if (alias in _repo_aliases()
+                and view.parent == _run_worktrees(run_dir, alias).resolve()
+                and (view.name == planning
+                     or (view.name.startswith(peer) and view.name != peer))):
+            loc = _run_tree_location(view)
+        repo = _run_repo_path(run_dir, alias).resolve() if loc else None
+        if not loc or loc[0].resolve() != repo:
+            die(f"leerie was about to grant a read of {path}, which is no "
+                "planning tree or peer view of this run — leerie's own "
+                "invariant is broken (DESIGN §6 *A worker writes only where "
+                "it is granted (I5)*). Report this.")
+        out += [str(view), str(repo)]
+    return out
+
+
 def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                    cwd: str | Path, allowed_tools: str,
                    env: Mapping[str, str], notes_id: str | None = None,
                    selfcheck_dir: str | Path | None = None,
-                   state_root: str | Path) -> WorkerGrants:
+                   state_root: str | Path,
+                   extra_reads: Sequence[str | Path] = ()) -> WorkerGrants:
     """THE grant list (DESIGN §6 *A worker writes only where it is granted
     (I5)*), derived from the worker's kind. Every worker: the device nodes,
     its own directories (`_worker_own_dirs`), reads of everything outside
@@ -28645,7 +28679,9 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     reads the run's specs and notes reads `subtasks/`, `task.md` and
     `notes/`; `notes_id` names its own notes directory, written. The re-drive's
     self-check directory (`selfcheck_dir`) is read, its `run/` written, and
-    its copies (`_selfcheck_copies`) written."""
+    its copies (`_selfcheck_copies`) written. `extra_reads`, planning trees
+    and peer views of this run, are read, never written
+    (`_extra_view_reads`)."""
     run_dir = Path(run_dir).resolve()
     state_root = Path(state_root).resolve()
     cwd_r = Path(cwd).resolve()
@@ -28715,6 +28751,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         copies = _selfcheck_copies(run_dir, sc.name)
         _mkdir_private(copies, run_dir)
         rw.append(str(copies))
+    ro += _extra_view_reads(run_dir, extra_reads)
     # The stores of a tree leerie installed for, as the tree itself is
     # granted: the worker sees that install (DESIGN §6 *A worker started in
     # a tree leerie installed for runs on that tree's stores*). In a tree a
@@ -29737,7 +29774,9 @@ def _measured_git_reads(tree: Path, run_dir: Path,
 
 
 def _measurement_grants(st: "State", tree: str | Path,
-                        kind: str = MEASURE_KIND) -> WorkerGrants:
+                        kind: str = MEASURE_KIND,
+                        extra_reads: Sequence[str | Path] = ()
+                        ) -> WorkerGrants:
     """THE grant of a command leerie runs on a repository's code (DESIGN §6
     *Leerie's runs of the repository's commands are confined too*): write
     the tree, its measurement directory (`_measure_dir`), the run's own
@@ -29747,7 +29786,9 @@ def _measurement_grants(st: "State", tree: str | Path,
     (`<run-dir>/worktrees/.stores/tree-stores/<tree>/`, `_tree_store_env`; DESIGN §6 *The
     stores a view installs from are leerie's*, *Which stores an install may
     share*); read its git metadata (`_measured_git_reads`), the run's mise
-    overrides and everything outside the state root.
+    overrides and everything outside the state root. `extra_reads`, planning
+    trees and peer views of this run, are read, never written
+    (`_extra_view_reads`).
     `INSTALL_KIND` is `MEASURE_KIND` whose home keeps what it writes.
     Every kind reaches the outside through the egress proxy (DESIGN §6
     *A measurement reaches its inputs too*).
@@ -29768,6 +29809,7 @@ def _measurement_grants(st: "State", tree: str | Path,
         raise ValueError(f"no measurement kind {kind!r}")
     run_dir = _run_dir_of(st)
     state_root = _checked_state_root(st)
+    views = _extra_view_reads(run_dir, extra_reads)
     t = Path(tree).resolve()
     dirs = _git_dirs_of(t)
     root = _measured_tree_root(t, run_dir, dirs)
@@ -29802,7 +29844,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     # may lie beneath it.
     home = os.path.realpath(os.environ.get("HOME") or Path.home())
     ro: list[str] = [str(ROOT), str(run_dir / MISE_TOOLS_NAME),
-                     *_measured_git_reads(t, run_dir, dirs)]
+                     *_measured_git_reads(t, run_dir, dirs), *views]
     if not Path(os.path.realpath(SHARED_TMP)).is_relative_to(home):
         ro.append(home)
     mise_cache: Path | None = None
@@ -35072,6 +35114,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                    selfcheck_dir: str | None = None,
                    db: bool = False,
                    db_required: bool = False,
+                   extra_reads: Sequence[str | Path] = (),
                    _suppress_capture: bool = False) -> dict:
     """Run one headless Claude Code worker and return its validated
     structured output.
@@ -35130,6 +35173,9 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     `sid` is the worker identifier used in inline log tags and the
     per-worker log filename (e.g. `bugfix-001`, `classifier`,
     `planner-bug-fixing`, `integrator-feat-001`, `conformer-feat-003`).
+
+    `extra_reads` are planning trees and peer views of this run the worker's
+    processes may read, never write (`_worker_grants`).
 
     `add_dirs` are extra paths forwarded to the CLI as `--add-dir` entries.
     Used by the inspect bucket (classifier, planner, reconciler, plan_overlap_judge, provision)
@@ -35242,7 +35288,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
         allowed_tools=allowed_tools, env=_genv,
         notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-        state_root=_checked_state_root(st))
+        state_root=_checked_state_root(st), extra_reads=extra_reads)
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
