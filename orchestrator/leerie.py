@@ -30746,13 +30746,13 @@ def _measurement_grants(st: "State", tree: str | Path,
         raise ValueError(f"no measurement kind {kind!r}")
     run_dir = _run_dir_of(st)
     state_root = _checked_state_root(st)
-    views = _extra_view_reads(
-        run_dir, [*extra_reads, *_peer_view_paths(tree)])
     t = Path(tree).resolve()
     dirs = _git_dirs_of(t)
     root = _measured_tree_root(t, run_dir, dirs)
     if root != t:
         t, dirs = root, _git_dirs_of(root)
+    # Looked up by the checkout: a command run beneath it reads them too.
+    views = _extra_view_reads(run_dir, [*extra_reads, *_peer_view_paths(t)])
     for name in _measure_private():
         p = run_dir / name
         if p.is_relative_to(t) or t.is_relative_to(p):

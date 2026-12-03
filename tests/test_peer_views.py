@@ -72,6 +72,10 @@ def test_workers_and_measurements_read_it_and_never_write_it(
     with leerie._bound_repo("web"):
         got = leerie._measurement_grants(planned["st"], planned["own"])
     assert view in got.ro and got.rw == base.rw
+    sub = planned["own"] / "pkg"
+    sub.mkdir()
+    with leerie._bound_repo("web"):
+        assert view in leerie._measurement_grants(planned["st"], sub).ro
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
