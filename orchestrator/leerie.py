@@ -6134,14 +6134,28 @@ async def _resend_repo_mismatches(
         name: str) -> dict:
     """`once(feedback)` until its ingested result names no foreign
     repository, for up to `judgment_check_rounds` calls; the last result
-    (its foreign entries already rejected) once they are spent."""
+    (its foreign entries already rejected) once they are spent. Each call
+    is a fresh session, so a re-send never un-gates an earlier defect
+    (`_carry_defects`), and a re-send that crashes leaves the earlier
+    result standing."""
     rounds = caps.get("judgment_check_rounds",
                       DEFAULT_CAPS["judgment_check_rounds"])
     feedback: list[str] = []
+    result: dict | None = None
     rnd = 0
     while True:
-        result = await once(feedback)
-        issues = (result or {}).get("repo_mismatches")
+        try:
+            latest = await once(feedback)
+        except PidExhaustedError:
+            raise
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            if result is None:
+                raise
+            log(f"  {name}: the re-send failed ({_brief_worker_exc(e)}); "
+                "keeping the earlier result")
+            return result
+        result = latest if result is None else _carry_defects(result, latest)
+        issues = (latest or {}).get("repo_mismatches")
         if not issues:
             return result
         for issue in issues:
@@ -6150,6 +6164,18 @@ async def _resend_repo_mismatches(
         if rnd >= rounds:
             return result
         feedback = [_format_check_feedback(issues, rnd - 1, rounds)]
+
+
+def _carry_defects(earlier: dict, latest: dict) -> dict:
+    """`latest`, plus each defect of `earlier` it does not restate at the
+    same `where` / `location`."""
+    out = latest
+    for field, at in (("solution_defects", "where"), ("defects", "location")):
+        seen = {d.get(at) for d in latest.get(field) or []}
+        lost = [d for d in earlier.get(field) or [] if d.get(at) not in seen]
+        if lost:
+            out = {**out, field: [*(out.get(field) or []), *lost]}
+    return out
 
 
 def _repo_path_issues(schema_key: str, result: dict,

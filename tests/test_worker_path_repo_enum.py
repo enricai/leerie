@@ -146,6 +146,25 @@ def test_resend_stops_at_a_clean_result(leerie):
     assert not seen[0] and "RESULT_REPO_MISMATCH" in seen[1][0]
 
 
+@pytest.mark.parametrize("field,at", [
+    ("solution_defects", "where"), ("defects", "location")])
+@pytest.mark.parametrize("crash", [False, True])
+def test_resend_never_ungates_a_defect(leerie, field, at, crash):
+    first = {field: [{at: "y.py:1"}],
+             "repo_mismatches": ["RESULT_REPO_MISMATCH: x"]}
+
+    async def once(feedback):
+        if not feedback:
+            return first
+        if crash:
+            raise leerie.WorkerError("boom")
+        return {field: []}
+
+    got = asyncio.run(leerie._resend_repo_mismatches(
+        once, {"judgment_check_rounds": 3}, "w"))
+    assert got[field] == [{at: "y.py:1"}]
+
+
 def test_planning_paths_resolve_in_their_repo(leerie, two_repos, tmp_path):
     roots = {a: str(tmp_path / a) for a in _ALIASES}
     result = {"artifacts": [
