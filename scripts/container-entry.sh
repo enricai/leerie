@@ -154,8 +154,10 @@ fi
 # broker the same way (scripts/remote/seed-common.sh) and PID 1 starts none.
 BROKER="/opt/leerie-image/scripts/cgroup-broker.py"
 
-# The launcher mounts the repo at /work/<alias> and names it; remote runs
-# seed /work itself.
+# The orchestrator works from the one repository's mount, which the launcher
+# names (LEERIE_REPO_DIR). Unnamed it stays in /work: a local run over several
+# repositories, none of them its working directory, and a remote run, whose
+# repository is seeded at /work itself.
 cd "${LEERIE_REPO_DIR:-/work}"
 
 # -- The home: copy the staged host files into place. --
@@ -225,21 +227,36 @@ fi
 # (rootfs /work is leerie-owned from image build).
 # (DESIGN §6 *Remote disk policy*; IMPLEMENTATION §0.5 *Container shape*.)
 #
-# Never on a read-only /work: locally /work is the user's checkout, mounted
-# read-only (DESIGN §6 *The explicit channel*). There the chown could only
-# fail — and on a read-write mount, rootful, it re-owned the user's checkout
-# directory to the image's leerie uid (measured: 1234 became 1000). Reading
-# it needs no ownership: the image sets git's safe.directory '*'.
-_work_is_read_only() {
+# Never on a read-only mount: locally each is one of the user's checkouts,
+# mounted read-only (DESIGN §6 *The explicit channel*). There the chown could
+# only fail — and on a read-write mount, rootful, it re-owned the user's
+# checkout directory to the image's leerie uid (measured: 1234 became 1000).
+# Reading it needs no ownership: the image sets git's safe.directory '*'.
+#
+# The repository mounts, one per line: `/work/<alias>` for each alias the
+# launcher names (DESIGN §6 *The workspace*, *Mounts*), else /work itself,
+# where a remote run's repository is seeded. An alias is `[a-z0-9-]` only, so
+# the list splits on words.
+_repo_mounts() {
+  if [ -z "${LEERIE_REPO_ALIASES:-}" ]; then
+    echo /work
+    return 0
+  fi
+  printf '%s\n' "$LEERIE_REPO_ALIASES" | tr ',' '\n' | sed 's|^|/work/|'
+}
+_mount_is_read_only() {  # <mount-point>
   # `/proc/self/mounts`: device, mount point, type, options (comma-separated).
-  awk -v d="${LEERIE_REPO_DIR:-/work}" '$2 == d { n = split($4, o, ","); for (i = 1; i <= n; i++)
+  awk -v d="$1" '$2 == d { n = split($4, o, ","); for (i = 1; i <= n; i++)
          if (o[i] == "ro") ro = 1 } END { exit ro ? 0 : 1 }' \
     /proc/self/mounts 2>/dev/null
 }
 if [ "$ROOTLESS" != "true" ] && getent passwd leerie >/dev/null 2>&1; then
-  if ! _work_is_read_only; then
-    chown leerie: "${LEERIE_REPO_DIR:-/work}" 2>/dev/null || true
-  fi
+  for _m in $(_repo_mounts); do
+    if ! _mount_is_read_only "$_m"; then
+      chown leerie: "$_m" 2>/dev/null || true
+    fi
+  done
+  unset _m
   # The Dockerfile leaves /home/leerie/.local, .cache, and .gnupg
   # root-owned (rootless needs that; see the Dockerfile comment there).
   # The rootful `runuser -u leerie` drop is a real uid switch, so it

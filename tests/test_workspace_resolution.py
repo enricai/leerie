@@ -454,3 +454,50 @@ def test_each_repositorys_config_is_checked(tmp_path: Path, bad, says):
     assert says in out and str(repo) in out
     assert run_argv(w) == []
 
+
+
+def test_a_linked_worktree_among_several_repositories_dies(tmp_path: Path):
+    w = make_world(tmp_path)
+    repo, _ = _two_repos(w)
+    linked = w["world"] / "linked"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q",
+                    "--detach", str(linked)], check=True)
+    # `linked` sorts after `api`: not only the first repository is checked.
+    rc, out = run_to_end(
+        w, ["--repo", "api", "--repo", "linked", "a task"], cwd=w["world"])
+    assert rc == 1, out
+    assert f"{linked.resolve()} is a linked git worktree" in out
+    assert run_argv(w) == []
+
+
+@pytest.mark.parametrize("repos, applies", [
+    (["--repo", "repo"], True), (_TWO, False)])
+def test_no_repositorys_leerie_toml_sets_a_run_level_knob_at_several(
+        tmp_path: Path, repos, applies):
+    """`skip_repo_map` in a repository's leerie.toml is a run-level setting of
+    the launcher's: honoured with that repository alone, ignored among
+    several, whichever repository holds it."""
+    w = make_world(tmp_path)
+    for r in _two_repos(w):
+        (r / "leerie.toml").write_text("skip_repo_map = true\n")
+    rc, out = run_to_end(w, ["--no-push", *repos, "a task"], cwd=w["world"])
+    assert rc == 0, out
+    assert ("--skip-repo-map" in run_argv(w)) is applies
+
+
+@pytest.mark.parametrize("repos", [["--repo", "repo"], _TWO])
+def test_no_repositorys_leerie_toml_is_read_for_no_push_at_several(
+        tmp_path: Path, repos):
+    """A value that stops a run of that repository alone as unreadable is
+    never read among several, which are not pushed whatever it says."""
+    w = make_world(tmp_path)
+    repo, _ = _two_repos(w)
+    (repo / "leerie.toml").write_text("no_push = maybe\n")
+    rc, out = run_to_end(w, [*repos, "a task"], cwd=w["world"])
+    if repos == _TWO:
+        assert rc == 0, out
+        assert "--no-push" in run_argv(w)
+    else:
+        assert rc == 1, out
+        assert "is not a boolean" in out
+        assert run_argv(w) == []
