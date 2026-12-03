@@ -8229,6 +8229,21 @@ sample's probe never counts for the next.
   get the unrewritten schemas (no `repo` field, no `repo_merge_order`) and
   another alias is refused; displayed paths carry no alias prefix; and a
   merge order of one is neither asked for nor faulted.
+- `tests/test_multi_repo_execution.py` (8 tests; DESIGN §6 *The
+  workspace*, *The run branch is the resume contract*), a run over two real
+  repositories, `api` and `web`, its state seeded by the real `_run_phases`
+  and executed by the real `phase_execute` with the workers scripted:
+  `repos` holds one entry per alias (`root`, `working_branch`,
+  `pr_base_branch`, empty `base_sha` before the cut); each alias has its own
+  `repo.`, `worktrees.`, `tree-repos.` and `clone-gits.` siblings and there
+  is no `repos/` directory; a subtask tree is cut from its own repository's
+  run-branch tip; each repository integrates only its own subtasks and the
+  user repositories' refs are unchanged; a provider's peer view is granted
+  read-only to worker and measurement, and removed on settle; a crash
+  between the two repositories' merges leaves `completed_waves` unadvanced
+  and the resume merges only what is missing; one repository keeps its
+  paths and branch names; and two repositories under one alias die in the
+  launcher before any container (skipped off Linux or without `jq`).
 - `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
   alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
   directory, and an AST guard finds no hand-built staging path in
