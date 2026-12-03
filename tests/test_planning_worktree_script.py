@@ -230,3 +230,20 @@ class TestRepair:
                                 "LEERIE_STATE_DIR": str(tmp_path / "s")})
         assert r.returncode != 0
         assert "not inside a git repository" in r.stderr
+
+
+def test_unset_alias_dies_before_making_a_tree(tmp_path):
+    """The alias is checked on its own line: inside the path's two command
+    substitutions the first one's failure is lost to the second's status."""
+    import pathlib
+    script = pathlib.Path(__file__).resolve().parents[1] / SCRIPT
+    repo = _repo(tmp_path)
+    state = tmp_path / "state"
+    r = subprocess.run(
+        ["bash", str(script), "r1"], cwd=str(repo), capture_output=True,
+        text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(repo),
+                        "LEERIE_STATE_DIR": str(state)})
+    assert r.returncode != 0
+    assert "LEERIE_REPO_ALIAS must be set" in r.stderr
+    listed = run_git_repo_first(repo, "worktree", "list", "--porcelain").stdout
+    assert listed.count("worktree ") == 1, listed
