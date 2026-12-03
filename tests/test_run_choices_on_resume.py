@@ -235,6 +235,22 @@ class TestResumeContinuesTheRecordedChoices:
             {k: o[k] for k in ("choice", "recorded", "now")}
             for o in overrides]
 
+    def test_a_pr_base_branch_on_resume_reaches_the_repo_entry(
+            self, leerie, monkeypatch, run_env):
+        """`pr_base_branch` is recorded only in `repos`, never top-level."""
+        run_dir, state = _start(leerie, monkeypatch, run_env)
+        alias = os.environ["LEERIE_REPO_ALIAS"]
+        state["repos"][alias]["pr_base_branch"] = "main"
+        (run_dir / "state.json").write_text(json.dumps(state))
+
+        _resume(leerie, monkeypatch, ["--pr-base-branch", "develop"])
+
+        after = json.loads((run_dir / "state.json").read_text())
+        assert after["repos"][alias]["pr_base_branch"] == "develop"
+        assert json.loads((run_dir / "run.json").read_text())[
+            "pr_base_branch"] == "develop"
+        assert "pr_base_branch" not in after
+
     def test_no_push_wins_over_push(self, leerie, monkeypatch, run_env):
         _start(leerie, monkeypatch, run_env)
         got = _resume(leerie, monkeypatch, ["--push", "--no-push"])

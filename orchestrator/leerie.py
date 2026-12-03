@@ -12266,6 +12266,21 @@ def _resolved_run_choices(args, caps: dict, models: dict[str, str],
     return out
 
 
+def _recorded_pr_base(data: Mapping) -> str | None:
+    """A run's recorded PR base, which `state.json` holds only in `repos`:
+    the one branch its repositories share, else one `<alias>=<branch>` per
+    repository (so a branch given on a resume differs from it); None when no
+    entry has one yet."""
+    bases = {a: e["pr_base_branch"]
+             for a, e in (data.get("repos") or {}).items()
+             if "pr_base_branch" in e}
+    if not bases:
+        return None
+    if len(set(bases.values())) == 1:
+        return next(iter(bases.values()))
+    return ", ".join(f"{a}={b}" for a, b in sorted(bases.items()))
+
+
 def _continue_run_choices(recorded: dict, resolved: dict,
                           given: dict) -> tuple[dict, list[dict]]:
     """The sticky choices a resume runs under, and the overrides to record.
@@ -95808,6 +95823,9 @@ def main() -> int | None:
                            or {}).get("no_push")
             if isinstance(_rj_no_push, bool):
                 _recorded["no_push"] = _rj_no_push
+        _pr_base = _recorded_pr_base(_recorded)
+        if _pr_base is not None:
+            _recorded["pr_base_branch"] = _pr_base
         _choices, _overrides = _continue_run_choices(
             _recorded,
             _resolved_run_choices(args, caps, models, efforts, sot_pref),
