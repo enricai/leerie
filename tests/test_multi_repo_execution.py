@@ -161,6 +161,7 @@ class _World:
             == (run.dir / f"tree-repos.{alias}" / tree.name).resolve()
         await leerie._make_peer_views(st, leerie_dir, sid, tree)
         self._look_at_peers(sid, st, tree)
+        await self._before_commit(sid, leerie_dir, st, tree)
         (tree / f"{sid}.py").write_text(f"DONE = '{sid}'\n")
         _git(tree, "add", "-A")
         _git(tree, "-c", "user.email=t@x", "-c", "user.name=t", "commit",
@@ -170,15 +171,22 @@ class _World:
         st.save()
         return {"subtask_id": sid, "status": "complete", "summary": "ok"}
 
+    async def _before_commit(self, sid, leerie_dir, st, tree: Path) -> None:
+        """For a subclass: the tree is cut and its peer views made."""
+
+    def _worker_env(self, sid) -> dict[str, str]:
+        env = {}
+        for var in self.leerie._WORKER_ENV_DIRS:
+            env[var] = str(self.run.dir / "workers" / sid / var.lower())
+            Path(env[var]).mkdir(parents=True, exist_ok=True)
+        return env
+
     def _look_at_peers(self, sid, st, tree: Path) -> None:
         views = self.leerie._peer_view_paths(tree)
         if not views:
             return
         run_dir = self.run.dir
-        env = {}
-        for var in self.leerie._WORKER_ENV_DIRS:
-            env[var] = str(run_dir / "workers" / sid / var.lower())
-            Path(env[var]).mkdir(parents=True, exist_ok=True)
+        env = self._worker_env(sid)
         self.peer[sid] = {
             "views": views,
             "files": sorted(p.name for p in views[0].glob("*.py")),
@@ -395,6 +403,153 @@ def test_one_repository_keeps_its_paths_and_branch_names(leerie, tmp_path,
     assert (run / "repo.api" / "HEAD").is_file()
     assert (run / "tree-repos.api" / tree.name / "HEAD").is_file()
     assert not (run / "repos").exists()
+
+
+class _Spawned(BaseException):
+    """`claude_p` reached the CLI start; nothing is started."""
+
+
+class _GrantWorld(_World):
+    """`_World` that, in each tree, derives the grants with and without its
+    peer views and spawns the implementer through the real `claude_p`, up to
+    the CLI start. For the subtask with a provider it then moves `api`'s run
+    branch and spawns the next attempt."""
+
+    def __init__(self, leerie, run, monkeypatch):
+        super().__init__(leerie, run)
+        # Taken before `_execute` replaces it with the scripted one.
+        self.real_claude_p = leerie.claude_p
+        self.spawns: dict[str, list[SimpleNamespace]] = {}
+        self.grants: dict[str, SimpleNamespace] = {}
+
+        async def start(cmd, *_a, **kw):
+            raise _Spawned(cmd, kw["grants"])
+
+        monkeypatch.setattr(leerie, "_invoke_admitted", start)
+
+    async def _before_commit(self, sid, leerie_dir, st, tree: Path) -> None:
+        self.spawns[sid] = [await self._spawn(sid, st, tree)]
+        views = self.leerie._peer_view_paths(tree)
+        if not views:
+            return
+        self.grants[sid] = self._derive(sid, st, tree, views)
+        # The provider commits again; the next attempt is shown that.
+        repo = self.run.dir / "repo.api"
+        new = _git(repo, "-c", "user.email=t@x", "-c", "user.name=t",
+                   "commit-tree", f"{RUN_BRANCH_REF}^{{tree}}", "-p",
+                   RUN_BRANCH_REF, "-m", "later")
+        old = _git(repo, "rev-parse", RUN_BRANCH_REF)
+        _git(repo, "update-ref", RUN_BRANCH_REF, new)
+        await self.leerie._make_peer_views(st, leerie_dir, sid, tree)
+        self.spawns[sid].append(await self._spawn(sid, st, tree))
+        # Put back: integration is `api`'s own history.
+        _git(repo, "update-ref", RUN_BRANCH_REF, old)
+        self.provider_tips = (old, new)
+
+    async def _spawn(self, sid, st, tree: Path) -> SimpleNamespace:
+        try:
+            await self.real_claude_p(
+                user_prompt="implement", system_prompt="sys",
+                schema_key="implementer", cwd=str(tree),
+                allowed_tools=self.leerie.ACT_TOOLS, max_turns=1,
+                autonomous=True, caps=dict(self.leerie.DEFAULT_CAPS), st=st,
+                model="haiku", sid=sid)
+        except _Spawned as spawned:
+            cmd, grants = spawned.args
+        else:
+            raise AssertionError(f"{sid}: no spawn")
+        add_dirs = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--add-dir"]
+        return SimpleNamespace(
+            add_dirs=add_dirs, grants=grants,
+            heads=[_git(Path(d), "rev-parse", "HEAD") for d in add_dirs])
+
+    def _derive(self, sid, st, tree: Path, views) -> SimpleNamespace:
+        leerie, run_dir = self.leerie, self.run.dir
+        env = self._worker_env(sid)
+
+        def worker(**kw):
+            return leerie._worker_grants(
+                run_dir=run_dir, state=st.data, schema_key="implementer",
+                cwd=tree, allowed_tools=leerie.ACT_TOOLS, env=env,
+                state_root=run_dir.parent.parent, **kw)
+
+        # With no record of the views, a measurement has only what it is
+        # handed.
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(leerie, "_PEER_VIEWS", {})
+            measure = leerie._measurement_grants(st, tree)
+            measure_extra = leerie._measurement_grants(
+                st, tree, extra_reads=views)
+        return SimpleNamespace(
+            worker=(worker(), worker(extra_reads=views)),
+            measurement=(measure, measure_extra),
+            recorded=leerie._measurement_grants(st, tree))
+
+
+def _covered(paths, target: Path) -> bool:
+    """Whether a grant among `paths` reaches `target`."""
+    target = target.resolve()
+    return any(target.is_relative_to(p) for p in paths)
+
+
+def test_a_peer_view_adds_reads_of_it_alone_and_no_write(
+        leerie, two_repo_run, monkeypatch):
+    run = two_repo_run
+    _plan(run)
+    held_out = run.dir / "acceptance" / "set-1" / "test_held.py"
+    held_out.parent.mkdir(parents=True)
+    held_out.write_text("held\n")
+    world = _GrantWorld(leerie, run, monkeypatch)
+    _execute(leerie, run, world)
+    assert list(world.grants) == ["feat-003"]
+    got = world.grants["feat-003"]
+    view = run.dir / "worktrees.api" / f"{TREE_PREFIX}peer-feat-003"
+    repo = run.dir / "repo.api"
+    # The view, and the run repository its git metadata is in.
+    added = {str(view.resolve()), str(repo.resolve())}
+    pairs = {"worker": got.worker, "measurement": got.measurement,
+             "recorded": (got.measurement[0], got.recorded)}
+    for kind, (base, with_view) in pairs.items():
+        assert set(with_view.rw) == set(base.rw), kind
+        assert set(with_view.ro) - set(base.ro) == added, kind
+        assert set(base.ro) <= set(with_view.ro), kind
+        assert not added & set(with_view.rw), kind
+        # Neither the view nor the provider's refs, by any grant above them.
+        for path in (view, repo / "refs", repo / "packed-refs"):
+            assert not _covered(with_view.rw, path), (kind, path)
+            assert not _covered(base.ro + base.rw, path), (kind, path)
+        for path in (run.dir / "state.json", held_out,
+                     run.dir / "worktrees.api" / "staging",
+                     run.dir / "tree-repos.api" / "staging"):
+            assert not _covered(with_view.ro + with_view.rw, path), (
+                kind, path)
+
+
+def test_only_a_cross_repo_dependent_is_handed_the_providers_fresh_view(
+        leerie, two_repo_run, monkeypatch):
+    run = two_repo_run
+    _plan(run)
+    world = _GrantWorld(leerie, run, monkeypatch)
+    _execute(leerie, run, world)
+    for sid in ("feat-001", "feat-002"):
+        [spawn] = world.spawns[sid]
+        assert spawn.add_dirs == [], sid
+        assert not _covered(
+            spawn.grants.ro + spawn.grants.rw,
+            run.dir / ("repo.web" if sid == "feat-001" else "repo.api")), sid
+    view = run.dir / "worktrees.api" / f"{TREE_PREFIX}peer-feat-003"
+    first, second = world.spawns["feat-003"]
+    integrated, later = world.provider_tips
+    assert integrated != run.base["api"]
+    assert integrated != later
+    for spawn, tip in ((first, integrated), (second, later)):
+        assert spawn.add_dirs == [str(view)]
+        assert spawn.heads == [tip]
+        assert str(view.resolve()) in spawn.grants.ro
+        assert not _covered(spawn.grants.rw, view)
+    # The first view holds what the provider's subtask committed.
+    assert _git(run.dir / "repo.api", "show",
+                f"{integrated}:feat-001.py") == "DONE = 'feat-001'"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not HAS_JQ,
