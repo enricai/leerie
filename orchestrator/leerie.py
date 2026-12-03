@@ -6894,8 +6894,8 @@ def _bound_subtask(leerie_dir: Path,
 
 def _subtask_worktree_path(leerie_dir: Path, sid: str) -> Path:
     """`<run-dir>/worktrees.<alias>/<prefix>-<sid>`, the alias `sid`'s own
-    (`_sid_repo`) — where `new-worktree.sh` puts a subtask's worktree. The run
-    directory's own name is the run id."""
+    (`_sid_repo`) — where `new-worktree.sh` puts a subtask's worktree. The
+    run directory's own name is the run id."""
     leerie_dir = Path(leerie_dir)
     return (_run_worktrees(leerie_dir, _sid_repo(leerie_dir, sid))
             / _worktree_dirname(leerie_dir.name, sid))
@@ -7911,7 +7911,8 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
             await _run_proc(["git", "--git-dir", repo, "worktree", "remove",
                             "--force", str(worktree)], timeout=240)
         except subprocess.TimeoutExpired:
-            log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
+            log(f"[{sid}] git worktree remove timed out; "
+                "falling back to rmtree")
         await _run_proc(["git", "--git-dir", repo, "branch", "-D", branch])
         await _rmtree_fallback_and_prune(worktree, leerie_dir)
         # Its tree repository goes too, untaken: the branch is deleted, and the
@@ -7937,9 +7938,10 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
     with _bound_subtask(leerie_dir, sid):
         worktree = _subtask_worktree_path(leerie_dir, sid)
         # A tree of its own repository: its branch is taken, then the tree and
-        # its repository go (DESIGN §6 *A repository per committing tree (I6)*).
-        # A take that fails keeps both, and the view of what it holds.
-        if (_run_tree_repos(Path(leerie_dir)) / worktree.name / "HEAD").is_file():
+        # its repository go (DESIGN §6 *A repository per committing tree
+        # (I6)*). A take that fails keeps both, and the view of what it holds.
+        if (_run_tree_repos(Path(leerie_dir))
+                / worktree.name / "HEAD").is_file():
             if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
                                        worktree.name, take=True):
                 await asyncio.to_thread(_rmtree_owned, worktree)
@@ -7951,7 +7953,8 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
                             "worktree", "remove", "--force", str(worktree)],
                            timeout=240)
         except subprocess.TimeoutExpired:
-            log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
+            log(f"[{sid}] git worktree remove timed out; "
+                "falling back to rmtree")
         await _rmtree_fallback_and_prune(worktree, leerie_dir)
         await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
@@ -92454,33 +92457,35 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                 with _bound_subtask(leerie_dir, sid):
                     try:
                         if note is None:
-                            r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                      models, efforts)
+                            r = await _settle_subtask(
+                                sid, leerie_dir, caps, st, models, efforts)
                         else:
-                            r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                      models, efforts,
-                                                      redrive_note=note)
+                            r = await _settle_subtask(
+                                sid, leerie_dir, caps, st, models, efforts,
+                                redrive_note=note)
                     finally:
                         elapsed = _close_redrive_clock(st, sid)
                         if note is None:
                             inner_redrive_sec[sid] = elapsed
-                    # The attempt returned: its completeness re-drive is decided
-                    # (inside a wave-end round, that round's clear decides it).
+                    # The attempt returned: its completeness re-drive is
+                    # decided (inside a wave-end round, that round's clear
+                    # decides it).
                     if ((st.data.get("redrive_in_flight") or {}).get(sid)
                             or {}).get("kind") == "completeness":
                         _clear_redrive_in_flight(st, sid)
                         st.save()
                     if r.get("status") == "complete":
                         await _record_settled_head(st, leerie_dir, sid)
-                        # The coverage re-drive's first evaluation, made now in
-                        # the view its settle measured, the last reader of that
-                        # view (DESIGN §6 *A settled subtask's trees go when it
-                        # settles*).
-                        if note is None and not ((st.data.get("coverage_redrive")
-                                                  or {}).get(sid) or {}).get(
-                                                      "final"):
+                        # The coverage re-drive's first evaluation, made now
+                        # in the view its settle measured, the last reader of
+                        # that view (DESIGN §6 *A settled subtask's trees go
+                        # when it settles*).
+                        covered = (st.data.get("coverage_redrive") or {})
+                        if note is None and not (covered.get(sid)
+                                                 or {}).get("final"):
                             evaluated[sid] = await _evaluate_subtask_coverage(
-                                sid, st, caps, leerie_dir, redrive_changed=set())
+                                sid, st, caps, leerie_dir,
+                                redrive_changed=set())
                     await _release_settled_trees(sid, leerie_dir, r)
                     log(f"  {sid}: {r.get('status')}")
                     return sid, r
