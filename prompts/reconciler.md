@@ -77,6 +77,8 @@ A JSON object with eight arrays. Each array may be empty:
       "title": "...",
       "intent": "...",
       "success_criteria_seed": "<concrete, checkable criterion>",
+      // Only in a run over several repositories (see below), e.g.
+      //   "repo": "svc-a", "files_likely_touched": ["src/client.py"],
       "provides": ["<the unresolved tag>"],
       "depends_on": [],
       "size": "small"
@@ -155,6 +157,13 @@ A JSON object with eight arrays. Each array may be empty:
   ]
 }
 ```
+
+In a run over several repositories the schema requires `repo` on every
+`added_subtasks` entry: the alias, as listed under
+`## Workspace repositories`, of the one repository that subtask works in. Its
+`files_likely_touched` paths are relative to that repository, without an
+`alias:` prefix; a path outside it is sent back to you. In a single-repository
+run the schema has no `repo` field: omit it.
 
 ## Cycle-breaking (the retry mode)
 

@@ -55,6 +55,12 @@ Return an array of `children`, each with:
 - `title` (string, precise one-line description)
 - `success_criteria_seed` (string, verifiable done-criteria for this child)
 - `files_likely_touched` (array of strings, the exact file subset)
+- `repo` (only in a run over several repositories, where the schema requires
+  it): the parent subtask's `repo`, on every child. A subtask belongs to one
+  repository, so a child naming another is rejected. Each
+  `files_likely_touched` path is relative to that repository, without the
+  `alias:` prefix the repo map shows; a path outside it is sent back to you.
+  In a single-repository run the schema has no `repo` field: omit it.
 - `intent` (optional string)
 - `scope_note` (optional string)
 - `depends_on` (optional array of sibling child ids)

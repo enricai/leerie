@@ -26,6 +26,13 @@ gives:
 - `path` — the canonical repo-relative path the artifact should live at,
   matching the repo's existing layout conventions (look at where similar
   files already live; do not invent a new directory scheme).
+- `repo` (only in a run over several repositories, where the schema requires
+  it) — the alias, as listed under `## Workspace repositories`, of the
+  repository the artifact lives in. `path` is relative to that repository,
+  without an `alias:` prefix; a path outside it is sent back to you. In a
+  single-repository run the schema has no `repo` field: omit it. With
+  several repositories an entry looks like
+  `{"description": "...", "tag": "...", "repo": "svc-a", "path": "src/client.py"}`.
 
 ## Scope — only what is knowable now
 

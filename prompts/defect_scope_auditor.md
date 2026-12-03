@@ -333,3 +333,28 @@ Return **only** a JSON object per your schema:
   "rationale": "how you searched and what you read"
 }
 ```
+
+In a run over several repositories the schema also requires `repo` on every
+`sites` entry and on `chokepoint` (even when `exists` is `false`): the alias,
+as listed under `## Workspace repositories`, of the repository that holds that
+place. The entry's `file`, and its sweep's `paths` and `exclude_paths`, are
+relative to that repository, without an `alias:` prefix; a path outside it is
+sent back to you. A sweep covers one repository, so a pattern found in two
+needs one site in each. `ground_truth.inputs` entries take no `repo`. In a
+single-repository run the schema has no `repo` field: omit it, as the example
+above does. With several repositories, those two parts of it read:
+
+```json
+{
+  "sites": [
+    {"repo": "svc-a", "file": "src/example_module.py", "symbol": "merge_candidates",
+     "line_hint": 120, "role": "decision_site", "disposition": "fix",
+     "extent": "one_place", "resolution_kind": "recompute",
+     "resolution": "key rows on the declared identity field instead of their position",
+     "note": "example_module.py:120-134 compares rows by position"}
+  ],
+  "chokepoint": {"exists": true, "repo": "svc-a", "file": "src/example_module.py",
+                 "symbol": "resolve_identity_key",
+                 "rationale": "sole producer of the comparison key"}
+}
+```
