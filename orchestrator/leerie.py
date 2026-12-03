@@ -16459,17 +16459,6 @@ def _disk_headroom_message(path: Path, ratio: float) -> str:
 
 
 async def _preflight_repo() -> None:
-    """`_preflight_checkout` on every repository of the run: the working
-    directory in a run of one, each mount in a run of several, where the
-    working directory is no repository and a check there would pass unrun."""
-    if not _multi_repo():
-        await _preflight_checkout(None)
-        return
-    for alias, root in _workspace_roots(_run_config_root()).items():
-        await _preflight_checkout(root, f" in repository {alias}")
-
-
-async def _preflight_checkout(cwd: str | None, where: str = "") -> None:
     """Repo-state checks that must run BEFORE any irreversible state exists.
 
     Split out of `preflight()` because of WHEN they run, not what they check.
@@ -16484,75 +16473,84 @@ async def _preflight_checkout(cwd: str | None, where: str = "") -> None:
     directory is only created once the repo is fit to run against. Everything
     else in `preflight()` (subprocess machinery, disk headroom, CLI version,
     the live smoke test) stays there.
+
+    Every repository of the run is checked: the working directory in a run of
+    one, each mount in a run of several, where the working directory is no
+    repository and a check there would pass unrun.
     """
-    # 1. git user identity — missing config causes implementer commits to fail
-    for key in ("user.email", "user.name"):
-        r = await _run_proc(["git", "config", key], cwd=cwd)
-        # rc=255 is asyncio's "could not read the child's exit status"
-        # sentinel, not git's verdict — git exits 0 (set) or 1 (unset), never
-        # 255. Without this branch the check below misreports a broken
-        # subprocess as a misconfigured identity and sends the operator to
-        # "fix" a git config that is already correct.
-        #
-        # Deliberately does NOT also require empty stdout: `git config <key>`
-        # succeeds and *prints the value*, and `communicate()` drains the pipe
-        # before the status is lost — so the real failure carries rc=255 WITH
-        # output. An earlier `and not r.stdout` conjunct here never fired and
-        # let this fall through to the "not configured" die() below.
-        if r.returncode == 255:
-            die(f"cannot read the exit status of `git config {key}` "
-                "(rc=255) — the child process was reaped before its status "
-                "could be read. This is NOT a git configuration problem; the "
-                "subprocess machinery is broken. Most likely a stray reaper "
-                "`waitpid`ing asyncio's children (DESIGN §6 *Zombie "
-                "reaping*), or an inherited SIGCHLD disposition.")
-        if r.returncode == 128 or "not a git repository" in (r.stderr or "").lower():
-            die(f"/work is not a usable git repository in the container "
-                f"(`git config {key}` exited {r.returncode}: "
-                f"{(r.stderr or '').strip()[:200]}). If it is a git "
-                "worktree, its .git file points at a host gitdir that is not "
-                "mounted here. This is NOT a missing git identity; run from "
-                "a standalone clone.")
-        if r.returncode != 0 or not r.stdout.strip():
-            die(f"git {key} is not configured. "
-                f"Run: git config --global {key} \"<value>\"")
+    checkouts: list[tuple[str | None, str]] = [(None, "")]
+    if _multi_repo():
+        checkouts = [(root, f" in repository {alias}") for alias, root
+                     in _workspace_roots(_run_config_root()).items()]
+    for cwd, where in checkouts:
+        # 1. git user identity — missing config causes implementer commits to fail
+        for key in ("user.email", "user.name"):
+            r = await _run_proc(["git", "config", key], cwd=cwd)
+            # rc=255 is asyncio's "could not read the child's exit status"
+            # sentinel, not git's verdict — git exits 0 (set) or 1 (unset), never
+            # 255. Without this branch the check below misreports a broken
+            # subprocess as a misconfigured identity and sends the operator to
+            # "fix" a git config that is already correct.
+            #
+            # Deliberately does NOT also require empty stdout: `git config <key>`
+            # succeeds and *prints the value*, and `communicate()` drains the pipe
+            # before the status is lost — so the real failure carries rc=255 WITH
+            # output. An earlier `and not r.stdout` conjunct here never fired and
+            # let this fall through to the "not configured" die() below.
+            if r.returncode == 255:
+                die(f"cannot read the exit status of `git config {key}` "
+                    "(rc=255) — the child process was reaped before its status "
+                    "could be read. This is NOT a git configuration problem; the "
+                    "subprocess machinery is broken. Most likely a stray reaper "
+                    "`waitpid`ing asyncio's children (DESIGN §6 *Zombie "
+                    "reaping*), or an inherited SIGCHLD disposition.")
+            if r.returncode == 128 or "not a git repository" in (r.stderr or "").lower():
+                die(f"/work is not a usable git repository in the container "
+                    f"(`git config {key}` exited {r.returncode}: "
+                    f"{(r.stderr or '').strip()[:200]}). If it is a git "
+                    "worktree, its .git file points at a host gitdir that is not "
+                    "mounted here. This is NOT a missing git identity; run from "
+                    "a standalone clone.")
+            if r.returncode != 0 or not r.stdout.strip():
+                die(f"git {key} is not configured. "
+                    f"Run: git config --global {key} \"<value>\"")
 
-    # 2. working tree must be clean — a dirty tree produces ambiguous diffs
-    r = await _run_proc(["git", "--no-optional-locks", "status", "--porcelain",
-                        "--untracked-files=no"], cwd=cwd)
-    dirty = [l for l in r.stdout.splitlines() if not l.startswith("??")]
-    if dirty:
-        # Name them. "2 modified/staged file(s)" sends the operator to
-        # `git status` to find out what leerie is objecting to, and in the
-        # measured case both files were leerie's OWN tracked config
-        # (`leerie.toml`, `.leerie/config.toml`) — so tuning leerie dirtied the
-        # tree leerie then refused to run in, with nothing in the message
-        # connecting the two (tests/test_irreversible_before_valid.py).
-        _shown = [l[3:] for l in dirty[:10]]
-        _own = [f for f in _shown
-                if f == "leerie.toml" or f.startswith(".leerie/")]
-        die(f"working tree{where} has {len(dirty)} modified/staged file(s). "
-            "Commit or stash before running leerie.\n  "
-            + "\n  ".join(_shown)
-            + ("" if len(dirty) <= 10 else
-               f"\n  … and {len(dirty) - 10} more")
-            + ("\n(" + ", ".join(_own) + " belong to leerie itself — editing "
-               "leerie's own config dirties the tree it refuses to run in.)"
-               if _own else ""))
+        # 2. working tree must be clean — a dirty tree produces ambiguous diffs
+        r = await _run_proc(["git", "--no-optional-locks", "status", "--porcelain",
+                            "--untracked-files=no"], cwd=cwd)
+        dirty = [l for l in r.stdout.splitlines() if not l.startswith("??")]
+        if dirty:
+            # Name them. "2 modified/staged file(s)" sends the operator to
+            # `git status` to find out what leerie is objecting to, and in the
+            # measured case both files were leerie's OWN tracked config
+            # (`leerie.toml`, `.leerie/config.toml`) — so tuning leerie dirtied the
+            # tree leerie then refused to run in, with nothing in the message
+            # connecting the two (tests/test_irreversible_before_valid.py).
+            _shown = [l[3:] for l in dirty[:10]]
+            _own = [f for f in _shown
+                    if f == "leerie.toml" or f.startswith(".leerie/")]
+            die(f"working tree{where} has {len(dirty)} modified/staged file(s). "
+                "Commit or stash before running leerie.\n  "
+                + "\n  ".join(_shown)
+                + ("" if len(dirty) <= 10 else
+                   f"\n  … and {len(dirty) - 10} more")
+                + ("\n(" + ", ".join(_own) + " belong to leerie itself — editing "
+                   "leerie's own config dirties the tree it refuses to run in.)"
+                   if _own else ""))
 
-    # 3. external 'leerie' branch — a bare branch named 'leerie' occupies
-    #    the ref path that leerie's namespaced branches (leerie/runs/*,
-    #    leerie/subtasks/*) need as a directory in git's loose ref store.
-    r = await _run_proc(["git", "show-ref", "--verify", "--quiet",
-                        "refs/heads/leerie"], cwd=cwd)
-    if r.returncode == 0:
-        die(f"a branch named 'leerie' exists in this repository{where}. "
-            "This conflicts with leerie's internal branch namespace "
-            "(leerie/runs/*, leerie/subtasks/*) — git cannot create "
-            "branches under 'leerie/' while 'leerie' exists as a branch.\n"
-            "Rename or delete it:\n"
-            "  git branch -m leerie leerie-old    # rename (preserves commits)\n"
-            "  git branch -D leerie               # delete (if fully merged)")
+        # 3. external 'leerie' branch — a bare branch named 'leerie' occupies
+        #    the ref path that leerie's namespaced branches (leerie/runs/*,
+        #    leerie/subtasks/*) need as a directory in git's loose ref store.
+        r = await _run_proc(["git", "show-ref", "--verify", "--quiet",
+                            "refs/heads/leerie"], cwd=cwd)
+        if r.returncode == 0:
+            die(f"a branch named 'leerie' exists in this repository{where}. "
+                "This conflicts with leerie's internal branch namespace "
+                "(leerie/runs/*, leerie/subtasks/*) — git cannot create "
+                "branches under 'leerie/' while 'leerie' exists as a branch.\n"
+                "Rename or delete it:\n"
+                "  git branch -m leerie leerie-old    # rename (preserves commits)\n"
+                "  git branch -D leerie               # delete (if fully merged)")
 
 
 # --- Reaping idle runs' worktrees (DESIGN §6 *Idle runs' worktrees are
@@ -95584,8 +95582,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             if _acceptance_operator_pending(st.data):
                 _redecide_finished_run(
                     st, "the operator accepted held-out case(s)")
+            host = ("host launcher will push + open PR"
+                    if _workspace_delivers(st) else
+                    "nothing is pushed for a run of several repositories")
             log(f"run already completed at {st.data['finished_at']} — "
-                "nothing to resume (host launcher will push + open PR)")
+                f"nothing to resume ({host})")
             await _compose_pr_for_a_push_chosen_after_finalize(
                 st, no_push=getattr(args, "no_push", False),
                 caps=caps, models=models, efforts=efforts,
