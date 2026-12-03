@@ -35791,7 +35791,8 @@ class State:
         bound)."""
         if not _multi_repo():
             return self.config_root
-        return Path(self.data["repos"][_repo_alias()]["root"])
+        alias = _repo_alias()
+        return Path(self.data["repos"][alias]["root"])
 
     @repo_root.setter
     def repo_root(self, value: Path) -> None:
