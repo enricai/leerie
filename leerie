@@ -88,8 +88,8 @@ OPERATOR_DIR="$LEERIE_LAUNCHER_CWD"
 # or an ancestor up to $HOME, else the git repository the operator is in.
 # The resolved set is three parallel arrays ordered by alias in byte order:
 # WORKSPACE_ALIASES, WORKSPACE_PATHS (each top level) and WORKSPACE_PR_BASES.
-# With one repository USER_REPO, REPO_ALIAS and REPO_MOUNT name it; with more
-# than one all three are empty, since no repository is the main one. The
+# With one repository USER_REPO and REPO_ALIAS name it; with more than one
+# both are empty, since no repository is the main one. The
 # launcher is the only place an alias is derived.
 _workspace_die() {
   echo "leerie: error: $*" >&2
@@ -238,7 +238,6 @@ unset _ws_rest
 
 USER_REPO=""
 REPO_ALIAS=""
-REPO_MOUNT=""
 WORKSPACE_NAME=""
 WORKSPACE_FROM=""
 WORKSPACE_MANIFEST=""
@@ -312,7 +311,6 @@ fi
 if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
   REPO_ALIAS="${WORKSPACE_ALIASES[0]}"
   USER_REPO="${WORKSPACE_PATHS[0]}"
-  REPO_MOUNT="/work/$REPO_ALIAS"
   # A manifest's pr_base is the operator's choice of PR base, at the
   # environment's precedence: a --pr-base-branch flag still wins.
   if [ -n "${WORKSPACE_PR_BASES[0]}" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
@@ -352,6 +350,14 @@ done
 export WORKSPACE_REPOS
 WORKSPACE_ALIASES_CSV="$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]-}")"
 unset _ws_resolved _ws_e _ws_a _ws_p _ws_top _ws_r _ws_o _ws_out _ws_l _ws_i
+# The workspace contract is the launcher's alone: an inherited value names no
+# repository of this invocation. Each host-side load and the run's own `-e`
+# lines set what they need.
+unset LEERIE_REPO_ALIASES LEERIE_REPO_ALIAS LEERIE_REPO_DIR LEERIE_REPO_PR_BASES
+# Every checkout the host-side checks below cover: each workspace repository,
+# or, with no workspace (`version`, `chain`), the operator's directory.
+_CHECKOUTS=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
+[ ${#_CHECKOUTS[@]} -gt 0 ] || _CHECKOUTS=("$USER_REPO")
 # The die of a run with no workspace: names both ways to make one, and the
 # git repositories directly below the operator's directory, as help only.
 _workspace_none_die() {
@@ -567,6 +573,29 @@ esac
 if [ "${1:-}" = config ] && [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
   _workspace_die "leerie config edits one repository's configuration, and this workspace names ${#WORKSPACE_PATHS[@]} ($WORKSPACE_FROM); name one: leerie --repo <path> config"
 fi
+# Chains and the remote runtimes serve one repository until stage 5 (DESIGN
+# §6 *N>1 before stages 3–5*). Refused here, before any container, image,
+# machine or cloud step. `re-seed` is Fly's, with or without the flag.
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
+  _ws_what="this workspace names ${#WORKSPACE_PATHS[@]} repositories ($WORKSPACE_FROM)"
+  case "${1:-}" in
+    chain) _workspace_die "leerie chain over more than one repository is not delivered until stage 5, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
+    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not delivered until stage 5, and $_ws_what" ;;
+  esac
+  # The flag, else the environment.
+  _ws_runtime="${LEERIE_RUNTIME:-}"
+  _ws_prev=""
+  for _ws_arg in "$@"; do
+    [ "$_ws_arg" = "--" ] && break   # the rest is positional
+    if [ "$_ws_prev" = "--runtime" ]; then _ws_runtime="$_ws_arg"; fi
+    case "$_ws_arg" in --runtime=*) _ws_runtime="${_ws_arg#--runtime=}" ;; esac
+    _ws_prev="$_ws_arg"
+  done
+  case "$_ws_runtime" in
+    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not delivered until stage 5, and $_ws_what; run it locally (--runtime local)" ;;
+  esac
+  unset _ws_what _ws_runtime _ws_prev _ws_arg
+fi
 
 # --- the checkout's leerie configuration is never a link ------------------
 # DESIGN §6 *Leerie never reads through a link a repository holds*. Every
@@ -582,20 +611,22 @@ fi
 # The checkout is not written while leerie runs (the container mounts it
 # read-only), so one check here holds for every read below. `version` reads
 # none of them.
-_checkout_config_links() {
-  local _c _found=""
+_checkout_config_links() {  # [checkout]
+  local _c _found="" _repo="${1:-$USER_REPO}"
   for _c in leerie.toml .leerie .leerie/config.toml .leerie/Dockerfile \
             .claude .claude/settings.json .claude/settings.local.json; do
-    [ -L "$USER_REPO/$_c" ] && _found="$_found $_c"
+    [ -L "$_repo/$_c" ] && _found="$_found $_c"
   done
   printf '%s' "${_found# }"
 }
-if [ "${1:-}" != "version" ] && _ccl="$(_checkout_config_links)" && \
-   [ -n "$_ccl" ]; then
-  remote_log "error: $_ccl in $USER_REPO is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
-  exit 1
+if [ "${1:-}" != "version" ]; then
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    _ccl="$(_checkout_config_links "$_checkout")" && [ -n "$_ccl" ] || continue
+    remote_log "error: $_ccl in $_checkout is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
+    exit 1
+  done
 fi
-unset _ccl
+unset _ccl _checkout
 
 # --- the checkout's leerie.toml chooses no operator setting ---------------
 # DESIGN §6 *No host path comes from a repository*, *A repository chooses no
@@ -621,11 +652,11 @@ _REPO_CONFIG_OPERATOR_KEYS="state_dir log_file inspect_dirs judge_dir heal_dir
   skip_adherence_check skip_coverage_check skip_completeness_check
   skip_integration_check skip_classification_check worker_memory_max
   worker_pids_max"
-_checkout_config_operator_keys() {
-  local _k _found=""
-  [ -f "$USER_REPO/leerie.toml" ] || return 0
+_checkout_config_operator_keys() {  # [checkout]
+  local _k _found="" _repo="${1:-$USER_REPO}"
+  [ -f "$_repo/leerie.toml" ] || return 0
   for _k in $_REPO_CONFIG_OPERATOR_KEYS; do
-    if grep -qE "^[[:space:]]*${_k}[[:space:]]*=" "$USER_REPO/leerie.toml" \
+    if grep -qE "^[[:space:]]*${_k}[[:space:]]*=" "$_repo/leerie.toml" \
          2>/dev/null; then
       _found="$_found $_k"
     fi
@@ -655,15 +686,18 @@ _operator_key_replacement() {
       printf '%s' "--$(printf '%s' "$1" | tr '_' '-') or LEERIE_${_u}=1" ;;
   esac
 }
-if [ "${1:-}" != "version" ] && _clk="$(_checkout_config_operator_keys)" && \
-   [ -n "$_clk" ]; then
-  remote_log "error: $USER_REPO/leerie.toml sets $_clk. A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
-  for _k in $_clk; do
-    echo "  $_k  →  $(_operator_key_replacement "$_k")" >&2
+if [ "${1:-}" != "version" ]; then
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    _clk="$(_checkout_config_operator_keys "$_checkout")" && [ -n "$_clk" ] \
+      || continue
+    remote_log "error: $_checkout/leerie.toml sets $_clk. A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
+    for _k in $_clk; do
+      echo "  $_k  →  $(_operator_key_replacement "$_k")" >&2
+    done
+    exit 1
   done
-  exit 1
 fi
-unset _clk _k
+unset _clk _k _checkout
 
 
 # Extract the host's Claude OAuth credentials JSON for forwarding to
@@ -6121,14 +6155,16 @@ fi
 #
 # _resolve_seed_knob <cli-value> <env-var-name> <toml-key> <default> — prints
 # the resolved value. CLI wins; else env if set; else leerie.toml flat key;
-# else default.
+# else default. With more than one repository USER_REPO is empty and no
+# repository's leerie.toml supplies a run-level setting (here and at every
+# other run-level read below).
 #
 # The CLI>env>toml ladder is a nested helper rather than a top-level one,
 # because tests/test_launcher_seed_depth_resolution.py extracts this
 # function's body VERBATIM and sources it standalone (see its docstring).
 _resolve_seed_knob() {
   local _cli="$1" _envname="$2" _tomlkey="$3" _default="$4" _r
-  _resolve_cli_env_toml_knob() { local _cli="$1" _envname="$2" _tomlkey="$3" _envval _tomlval; if [ -n "$_cli" ]; then printf '%s' "$_cli"; return; fi; eval "_envval=\"\${$_envname:-}\""; if [ -n "$_envval" ]; then printf '%s' "$_envval"; return; fi; if [ -f "$USER_REPO/leerie.toml" ]; then _tomlval="$( { grep -E "^[[:space:]]*${_tomlkey}[[:space:]]*=" "$USER_REPO/leerie.toml" 2>/dev/null | sed -n 1p | sed -E "s/^[[:space:]]*${_tomlkey}[[:space:]]*=[[:space:]]*//; s/[[:space:]]*\$//; s/^\"//; s/\"\$//" ; } || true)"; if [ -n "$_tomlval" ]; then printf '%s' "$_tomlval"; return; fi; fi; }
+  _resolve_cli_env_toml_knob() { local _cli="$1" _envname="$2" _tomlkey="$3" _envval _tomlval; if [ -n "$_cli" ]; then printf '%s' "$_cli"; return; fi; eval "_envval=\"\${$_envname:-}\""; if [ -n "$_envval" ]; then printf '%s' "$_envval"; return; fi; if [ -n "$USER_REPO" ] && [ -f "$USER_REPO/leerie.toml" ]; then _tomlval="$( { grep -E "^[[:space:]]*${_tomlkey}[[:space:]]*=" "$USER_REPO/leerie.toml" 2>/dev/null | sed -n 1p | sed -E "s/^[[:space:]]*${_tomlkey}[[:space:]]*=[[:space:]]*//; s/[[:space:]]*\$//; s/^\"//; s/\"\$//" ; } || true)"; if [ -n "$_tomlval" ]; then printf '%s' "$_tomlval"; return; fi; fi; }
   _r="$(_resolve_cli_env_toml_knob "$_cli" "$_envname" "$_tomlkey")"
   if [ -n "$_r" ]; then printf '%s' "$_r"; else printf '%s' "$_default"; fi
 }
@@ -6319,7 +6355,10 @@ case "$OS" in
           ;;
       esac
     }
-    check_under_home "$USER_REPO" || true
+    for _checkout in "${_CHECKOUTS[@]}"; do
+      check_under_home "$_checkout" || true
+    done
+    unset _checkout
     check_under_home "$LEERIE_REPO" || true
     ;;
   Linux)
@@ -6447,12 +6486,12 @@ _warn_if_leerie_stale || true
 # Detection-and-warn only (N5). The correct-default fix — writing the log
 # outside the repo via --log-file — is separate work; this check never
 # blocks the run, only alerts before it proceeds.
-_warn_if_log_in_repo() {
-  local _f
-  for _f in "$USER_REPO"/leerie-*.log; do
+_warn_if_log_in_repo() {  # [checkout]
+  local _f _repo="${1:-$USER_REPO}"
+  for _f in "$_repo"/leerie-*.log; do
     [ -e "$_f" ] || continue
     remote_log "warning: found $(basename "$_f") inside the repo root" \
-               "($USER_REPO)."
+               "($_repo)."
     echo "  This directory is bind-mounted whole into every worker" >&2
     echo "  container. If this file is your \`tee\` target for this" >&2
     echo "  run's output, workers can read their own orchestration log —" >&2
@@ -6461,7 +6500,10 @@ _warn_if_log_in_repo() {
     echo "  /tmp/leerie-task.log\`)." >&2
   done
 }
-_warn_if_log_in_repo || true
+for _checkout in "${_CHECKOUTS[@]}"; do
+  _warn_if_log_in_repo "$_checkout" || true
+done
+unset _checkout
 
 # --- host preflight: git repo + gh + jq + pre-push hook -----------------
 # These checks moved out of the orchestrator (DESIGN §6 *Finalization*).
@@ -6494,7 +6536,8 @@ esac
 # Pattern mirrors orchestrator/leerie.py:2279 `_read_toml_key`
 # (flat `key = value` grep) — keeps the launcher free of a tomllib
 # dependency that would force a host-side Python 3.11+ bump.
-if [ "$NO_PUSH" = "false" ] && [ -f "$USER_REPO/leerie.toml" ]; then
+if [ "$NO_PUSH" = "false" ] && [ -n "$USER_REPO" ] \
+   && [ -f "$USER_REPO/leerie.toml" ]; then
   # `|| true` swallows grep's exit 1 when the key is absent (set -e
   # would otherwise abort the whole launcher). Sed normalizes the
   # value: strip surrounding whitespace and matched double or single
@@ -6593,6 +6636,13 @@ except Exception:
   unset _recorded_no_push
 fi
 unset _NO_PUSH_CLI _resume_run_id
+# A run over more than one repository is never pushed, whatever the command
+# line, the environment or its record says (DESIGN §6 *N>1 before stages
+# 3–5*).
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  NO_PUSH=true
+  remote_log "delivery of a run over more than one repository is not delivered until stage 4: running with --no-push (no push, no PR); each repository's run branch is brought back into it"
+fi
 
 # Parse --no-verify and export NO_VERIFY_PUSH here, BEFORE
 # provision_machine registers the EXIT trap. The trap's clean-exit
@@ -6641,12 +6691,15 @@ unset _wt_repo _wt_gitdir _wt_common
 #    command). Preflighting gh auth surfaced false-positives without
 #    catching anything the post-push failure path doesn't handle.
 if [ "$NO_PUSH" = "false" ]; then
-  if ! git -C "$USER_REPO" remote get-url origin >/dev/null 2>&1; then
-    remote_log "error: this repository has no \`origin\` remote — finalize cannot"
-    echo "  push without one. Add one with \`git remote add origin <url>\` or pass" >&2
-    echo "  \`--no-push\`." >&2
-    exit 1
-  fi
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    if ! git -C "$_checkout" remote get-url origin >/dev/null 2>&1; then
+      remote_log "error: the repository $_checkout has no \`origin\` remote — finalize cannot"
+      echo "  push without one. Add one with \`git remote add origin <url>\` or pass" >&2
+      echo "  \`--no-push\`." >&2
+      exit 1
+    fi
+  done
+  unset _checkout
 fi
 
 # 3. jq is needed for the host-side finalize to read run.json /
@@ -6715,7 +6768,10 @@ esac
 if [ "$IS_RESUME" = "false" ] && [ "$_skip_freshness_check" = "false" ]; then
   # shellcheck source=scripts/host-finalize.sh
   . "$LEERIE_REPO/scripts/host-finalize.sh"
-  host_base_freshness_check "$USER_REPO" || exit 1
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    host_base_freshness_check "$_checkout" || exit 1
+  done
+  unset _checkout
 fi
 unset _skip_freshness_check
 
@@ -6758,7 +6814,7 @@ if [ -n "${LEERIE_SKIP_REPO_MAP:-}" ]; then
     0|false|no) _SKIP_REPO_MAP=false ;;
     1|true|yes)  _SKIP_REPO_MAP=true ;;
   esac
-elif [ -f "$USER_REPO/leerie.toml" ]; then
+elif [ -n "$USER_REPO" ] && [ -f "$USER_REPO/leerie.toml" ]; then
   _srm_toml="$( { grep -E '^[[:space:]]*skip_repo_map[[:space:]]*=' \
                       "$USER_REPO/leerie.toml" 2>/dev/null \
                   | sed -n 1p \
@@ -7135,7 +7191,10 @@ unset _SKIP_REPO_MAP
 # remote machine may not see an untracked leerie.toml. A resume adds
 # nothing: the orchestrator continues its record, and only this command
 # line's own --no-push / --push (already in REWRITTEN_ARGS) override it.
-if [ "$IS_RESUME" = "false" ] && [ "$NO_PUSH" = "true" ]; then
+# With more than one repository (no USER_REPO) a resume is given it too, so
+# no record or --push re-enables a delivery that does not exist.
+if [ "$NO_PUSH" = "true" ] \
+   && { [ "$IS_RESUME" = "false" ] || [ -z "$USER_REPO" ]; }; then
   REWRITTEN_ARGS+=("--no-push")
 fi
 
@@ -8603,8 +8662,13 @@ build_repo_image() {
 # container runs: a tag another checkout moved since is never run.
 REPO_IMAGE_TAG=""
 REPO_IMAGE_REF=""
-_leerie_config_toml="$USER_REPO/.leerie/config.toml"
-_leerie_dockerfile="$USER_REPO/.leerie/Dockerfile"
+# With more than one repository (no USER_REPO) neither path names a file: no
+# repository's image inputs are applied, since no repository is the main one.
+_leerie_config_toml="${USER_REPO:+$USER_REPO/.leerie/config.toml}"
+_leerie_dockerfile="${USER_REPO:+$USER_REPO/.leerie/Dockerfile}"
+if [ -z "$USER_REPO" ]; then
+  remote_log "more than one repository: running on the base image; no repository's leerie.toml, .leerie/config.toml, .leerie/Dockerfile or .claude/settings*.json supplies a run-level setting or image input (set run-level knobs with flags or the environment)"
+fi
 
 # Whether the checkout file $1 (a path relative to the checkout) is a
 # repository's content rather than the operator's (DESIGN §6 *A repository
@@ -8913,6 +8977,8 @@ _operator_claude_settings() {
   [ "${_OPERATOR_CLAUDE_SETTINGS_READY:-}" = 1 ] && return 0
   _OPERATOR_CLAUDE_SETTINGS_READY=1
   _OPERATOR_CLAUDE_SETTINGS=("${HOME}/.claude/settings.json")
+  # With more than one repository, no repository's settings file is read.
+  [ -n "$USER_REPO" ] || return 0
   for _cs in settings.json settings.local.json; do
     if ! _checkout_file_tracked ".claude/$_cs"; then
       _OPERATOR_CLAUDE_SETTINGS+=("${USER_REPO}/.claude/$_cs")
@@ -10312,6 +10378,7 @@ child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # the machine seeds /work until stage 5, so its run directory takes the
 # alias from here, never from its working directory.
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
+child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
 child_env["TZ"] = ${_host_tz_json}
 child_env["LEERIE_COMMIT"] = ${_leerie_commit_json}
 # "1" when the machine starts from a repository image: the orchestrator
@@ -10731,6 +10798,7 @@ _identity = dict(child_env)
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*).
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
+child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
 child_env["TZ"] = "${_ec2_host_tz}"
 child_env["LEERIE_COMMIT"] = ${_ec2_leerie_commit_json}
 if ${_ec2_oauth_token_json}:
@@ -11344,9 +11412,10 @@ else
   #     launcher self-location + host paths.
   #   - LEERIE_HOST_DIR: refused on the host (the host-wide dir is always
   #     ~/.leerie/.host); set explicitly below (-e LEERIE_HOST_DIR=/leerie-host).
-  #   - LEERIE_REPO_ALIAS / LEERIE_REPO_DIR: the workspace the launcher
-  #     resolved (DESIGN §6 *The workspace*), set explicitly below; a host
-  #     value of either names no repository of this run.
+  #   - LEERIE_REPO_ALIASES / LEERIE_REPO_ALIAS / LEERIE_REPO_DIR /
+  #     LEERIE_REPO_PR_BASES: the workspace the launcher resolved (DESIGN §6
+  #     *The workspace*), set explicitly below; a host value of any names no
+  #     repository of this run.
   #   - Fly/EC2/remote/chain/wave machinery: consumed launcher-side only.
   #   - LEERIE_NO_PUSH: resolved by the launcher, which hands a fresh run
   #     --no-push; the run's record of the choice is the orchestrator's.
@@ -11358,6 +11427,7 @@ else
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
     LEERIE_REPO_IMAGE LEERIE_REPO_ALIAS LEERIE_REPO_DIR \
+    LEERIE_REPO_ALIASES LEERIE_REPO_PR_BASES \
     LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_SELF_CMD LEERIE_VERSION \
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
@@ -11387,6 +11457,36 @@ else
     _leerie_env_args+=("-e" "$_name")
   done
 
+  # The workspace's mounts and contract (DESIGN §6 *The workspace*): every
+  # repository read-only at /work/<alias> (nothing in the container writes the
+  # user's checkout; what the run gives it reaches it through the host after
+  # the container exits, DESIGN §6 *The explicit channel*), the aliases, and
+  # with one repository the alias and mount the orchestrator works from. With
+  # more than one, a manifest's PR bases cross unless the operator named one
+  # for all of them.
+  _repo_run_args=()
+  for _i in "${!WORKSPACE_PATHS[@]}"; do
+    _repo_run_args+=(-v "${WORKSPACE_PATHS[$_i]}:/work/${WORKSPACE_ALIASES[$_i]}:ro")
+  done
+  _repo_run_args+=(-e "LEERIE_REPO_ALIASES=$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]}")")
+  if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+    _repo_run_args+=(-e "LEERIE_REPO_DIR=/work/${WORKSPACE_ALIASES[0]}"
+                     -e "LEERIE_REPO_ALIAS=${WORKSPACE_ALIASES[0]}")
+  else
+    _pr_base_given="${LEERIE_PR_BASE_BRANCH:-}"
+    for _a in ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}; do
+      case "$_a" in --pr-base-branch|--pr-base-branch=*) _pr_base_given="$_a" ;; esac
+    done
+    _pr_bases=""
+    for _i in "${!WORKSPACE_PATHS[@]}"; do
+      [ -z "$_pr_base_given" ] && [ -n "${WORKSPACE_PR_BASES[$_i]}" ] || continue
+      _pr_bases="$_pr_bases${_pr_bases:+$'\n'}${WORKSPACE_ALIASES[$_i]}=${WORKSPACE_PR_BASES[$_i]}"
+    done
+    [ -z "$_pr_bases" ] || _repo_run_args+=(-e "LEERIE_REPO_PR_BASES=$_pr_bases")
+    unset _pr_base_given _pr_bases _a
+  fi
+  unset _i
+
   # Assemble the run argv once; the two call forms below differ only in whether
   # stdout/stderr go to the decouple run-log file (redirections can't be built
   # via variable expansion in bash, so the run is spelled out in each branch).
@@ -11400,11 +11500,12 @@ else
     -e LEERIE_INSPECT_DIRS=
     -e LEERIE_STATE_DIR=/leerie-state
     -e "LEERIE_RUN_ID_FILE=/leerie-state/.runid-$$"
-    # Basename only: the host path doesn't exist in the container (the repo
-    # is at /work), and log() takes Path(USER_REPO).name. Without this the
+    # Basename only (the workspace's name with more than one repository): the
+    # host path doesn't exist in the container, and log() takes
+    # Path(USER_REPO).name. Without this the
     # orchestrator's cwd=/work falls back to basename "work" and every line
     # reads [leerie] [work]. Mirrors the Fly path's child_env["USER_REPO"].
-    -e "USER_REPO=$(basename "$USER_REPO")"
+    -e "USER_REPO=$(basename "${USER_REPO:-$WORKSPACE_NAME}")"
     # Explicit rather than relying on the LEERIE_* auto-forward below: this is
     # launcher-computed, not a user knob, and the forward only carries vars
     # that are exported.
@@ -11437,12 +11538,9 @@ else
     --cgroupns=host
     ${SECOPT[@]+"${SECOPT[@]}"}
     ${APPARMOR_OPT[@]+"${APPARMOR_OPT[@]}"}
-    # Read-only: nothing in the container writes the user's checkout; what
-    # the run gives it reaches it through the host after the container exits
-    # (the bring-back, the captured deps). DESIGN §6 *The explicit channel*.
-    -v "$USER_REPO:$REPO_MOUNT:ro"
-    -e "LEERIE_REPO_DIR=$REPO_MOUNT"
-    -e "LEERIE_REPO_ALIAS=$REPO_ALIAS"
+    # Every workspace repository, read-only, and the workspace contract
+    # (assembled above).
+    "${_repo_run_args[@]}"
     # The launch's own copy of leerie's code, never the install itself
     # (DESIGN §6 *A launch runs only the leerie code it started with*).
     -v "$_code_dir:/opt/leerie-image:ro"
