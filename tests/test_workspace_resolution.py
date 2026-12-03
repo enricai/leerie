@@ -615,11 +615,10 @@ def test_accept_blocked_settles_a_run_of_several(tmp_path: Path):
     assert run_argv(w) == []
 
 
+@pytest.mark.skipif(not HAS_JQ, reason="the host bring-back needs `jq`")
 def test_prune_reaps_a_run_of_several_in_every_repository(tmp_path: Path):
     """The run directory goes once, after both run branches are brought back,
     and the run's subtask branch goes from each repository."""
-    if not HAS_JQ:
-        pytest.skip("the bring-back is host-only and needs `jq`")
     w = make_world(tmp_path)
     run_dir, users = _seeded_run(w)
     sub = f"leerie/subtasks/{_RUN}/feat-001"
