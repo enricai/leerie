@@ -7422,7 +7422,8 @@ keys stay where they are. A repo's `leerie.toml` applies only to that repo's
 own measurements; run-level knobs come from flags and the environment.
 
 *A run laid out by an older leerie* (the flat `repo`, `worktrees`,
-`tree-repos`, `clone-gits`) is not migrated: the layout is run layout 5, and
+`tree-repos`, `clone-gits`) is not migrated: the layout is run layout 5 (6
+for a run of more than one repo), and
 resuming a run of layout 4 or earlier dies under *A run directory is
 continued only by a leerie of its layout* — finish it, or prune it, with the
 leerie that made it. No second check infers the old layout from which
@@ -8293,7 +8294,11 @@ The mechanism:
   finished by the leerie that made it, 0.48.0 or earlier. Layout 5
   (2026-12) is the workspace's sibling layout (*The workspace*):
   `repo.<alias>`, `worktrees.<alias>`, `tree-repos.<alias>`,
-  `clone-gits.<alias>`, and the per-repo keys in `repos`.
+  `clone-gits.<alias>`, and the per-repo keys in `repos`. A run of more than
+  one repository records layout 6: it also keeps per repo what one repository
+  keeps once (the run repository's name, its settings copy, its working-branch
+  file), which a layout-5 leerie would misread. A run of one repository stays
+  layout 5.
 - `resume` and `--phase judge|heal`, the two verbs that spawn workers in an
   existing run directory, compare it as soon as `State` holds the
   directory's lock and its `state.json` is read — before anything else
