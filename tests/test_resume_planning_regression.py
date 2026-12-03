@@ -198,7 +198,7 @@ def _stub_upstream_phases(leerie, monkeypatch, calls: dict):
     monkeypatch.setattr(
         leerie, "_warn_provider_subset_subtasks", lambda plans: None)
 
-    def _offtree(plans, repo_root, inspect_dirs, st):
+    def _offtree(plans, roots, inspect_dirs, st):
         calls["_filter_offtree_subtasks"] = calls.get(
             "_filter_offtree_subtasks", 0) + 1
     monkeypatch.setattr(leerie, "_filter_offtree_subtasks", _offtree)
