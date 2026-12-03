@@ -64,3 +64,26 @@ def test_split_child_prose_is_labelled_and_fields_are_not(leerie, two_repos):
     assert "web:src/a.ts" in child["success_criteria_seed"]
     assert child["files_likely_touched"] == ["src/a.ts"]
     assert child["owned_region"]["file"] == "src/a.ts"
+
+
+def _plans(repo_b):
+    def sub(sid, repo):
+        return {"id": sid, "repo": repo, "provides": ["cap"],
+                "files_likely_touched": ["src/a.test.ts"]}
+    return [{"domain": "testing", "subtasks": [sub("test-001", "web")]},
+            {"domain": "bug-fixing", "subtasks": [sub("bugfix-001", repo_b)]}]
+
+
+def test_overlap_warnings_are_labelled(leerie, two_repos):
+    plans = _plans("web")
+    [own] = leerie.check_test_ownership_overlap(plans)
+    assert "web:src/a.test.ts" in own
+    [dup] = leerie.check_duplicate_providers(plans)
+    assert "web:src/a.test.ts" in dup
+
+
+def test_one_path_in_two_repositories_is_two_files(leerie, two_repos):
+    plans = _plans("api")
+    assert leerie.check_test_ownership_overlap(plans) == []
+    [dup] = leerie.check_duplicate_providers(plans)
+    assert "api:src/a.test.ts, web:src/a.test.ts" in dup

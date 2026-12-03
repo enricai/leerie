@@ -20612,13 +20612,18 @@ def check_duplicate_providers(plans: list[dict]) -> list[str]:
     Advisory as shipped — the caller logs these rather than gating on them,
     pending confirmation across live runs (DESIGN §5)."""
     issues: list[str] = []
+    subtasks = _flatten_plans_to_subtasks(plans)
     for sid_a, sid_b, tag, shared, kind in _iter_duplicate_provider_pairs(
             plans):
         if kind == "overlap":
+            # A pair across repositories shares the path in each of them.
+            files = sorted({
+                _shown_path(f, subtasks[sid].get("repo"))
+                for sid in (sid_a, sid_b) for f in shared})
             issues.append(
                 f"DUPLICATE_PROVIDER: {sid_a} and {sid_b} both "
                 f"provide {tag!r} and both touch "
-                f"{', '.join(sorted(shared))} — two subtasks doing the "
+                f"{', '.join(files)} — two subtasks doing the "
                 "same work to the same file. One should be dropped or "
                 "merged into the other, or they should be sequenced with "
                 "an explicit depends_on and given distinct surfaces "
@@ -20854,7 +20859,8 @@ def _duplicate_provider_merge_collisions(plans: list[dict]) -> list[dict]:
             "merge_feasibility": (
                 f"deterministic duplicate-provider floor: both "
                 f"subtasks declare provides={tag!r} and both touch "
-                f"{', '.join(sorted(shared))} — merged rather than "
+                f"{', '.join(_shown_paths(sorted(shared), subtasks[sid_a].get('repo')))}"
+                " — merged rather than "
                 "left as duplicate work (DESIGN §5 *A deterministic "
                 "floor underneath the judge*, M11 DECISION)"),
             "reason": "DUPLICATE_PROVIDER",
@@ -20906,8 +20912,9 @@ def check_test_ownership_overlap(plans: list[dict]) -> list[str]:
     subtasks = _flatten_plans_to_subtasks(plans)
 
     def _files(s: dict) -> set[str]:
+        # Labelled, so one relative path in two repositories is two files.
         return {
-            _normalize_artifact_path(f)
+            _shown_path(_normalize_artifact_path(f), s.get("repo"))
             for f in (s.get("files_likely_touched") or [])
             if isinstance(f, str) and f.strip()
         }
@@ -21342,7 +21349,8 @@ async def _filter_satisfied_subtasks(
             if o.get("id", "?") == sid_s:
                 continue
             prov = list(o.get("provides") or [])
-            files = list(o.get("files_likely_touched") or [])
+            files = _shown_paths(o.get("files_likely_touched") or [],
+                                 o.get("repo"))
             if prov or files:
                 others.append({
                     "id": o.get("id", "?"),
@@ -45970,9 +45978,12 @@ async def phase_planning_coverage_gate(plans: list[dict], task: str, st: State,
     payload = {
         "task": task,
         "subtasks": [
-            {k: s.get(k) for k in
-             ("id", "title", "intent", "success_criteria_seed",
-              "files_likely_touched", "provides", "requires", "depends_on")}
+            {**{k: s.get(k) for k in
+                ("id", "title", "intent", "success_criteria_seed",
+                 "files_likely_touched", "provides", "requires",
+                 "depends_on")},
+             "files_likely_touched": _shown_paths(
+                 s.get("files_likely_touched") or [], s.get("repo"))}
             for s in subtasks
         ],
     }
