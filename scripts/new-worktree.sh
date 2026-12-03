@@ -21,7 +21,12 @@ leerie_git_hooks_off
 ID="${1:?usage: new-worktree.sh <subtask-id> <run-id>}"
 RUN_ID="${2:?usage: new-worktree.sh <subtask-id> <run-id>}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
-WT="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")/$(leerie_worktree_name "$RUN_ID" "$ID")"
+# The subtask's repository is the one this invocation serves (DESIGN §6 *The
+# workspace*). Its trees directory is assigned on its own: an assignment takes
+# the status of its last substitution only, so joined with the tree's name an
+# unset LEERIE_REPO_ALIAS would not stop the script.
+TREES="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")"
+WT="${TREES}/$(leerie_worktree_name "$RUN_ID" "$ID")"
 # git worktree list --porcelain outputs absolute, symlink-resolved paths,
 # and `leerie_tree` compares $WT against it: when LEERIE_STATE_DIR is unset
 # (Fly runtime) $WT is relative, so it is made absolute here.

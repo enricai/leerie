@@ -326,3 +326,30 @@ def test_mode_M4_healthy_worktree_is_reused_with_no_add(
     assert r2.returncode == 0
     assert (wt / "uncommitted.txt").exists(), (
         "the healthy reuse path removed the worktree — uncommitted work lost")
+
+
+def test_unset_alias_dies_before_touching_the_repository(tmp_path: Path) -> None:
+    """An unset LEERIE_REPO_ALIAS stops the script before the subtask branch
+    is cut or any tree is made."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    _git("config", "user.email", "test@leerie.local", cwd=repo)
+    _git("config", "user.name", "leerie-test", cwd=repo)
+    _git("config", "commit.gpgsign", "false", cwd=repo)
+    _git("commit", "-q", "--allow-empty", "-m", "initial", cwd=repo)
+    _git("branch", "leerie/runs/run-42", "main", cwd=repo)
+    env = dict(os.environ)
+    env.pop("LEERIE_STATE_DIR", None)
+    env.pop("LEERIE_REPO_ALIAS", None)
+
+    r = subprocess.run(
+        ["bash", str(SCRIPT), "sub-001", "run-42"],
+        cwd=str(repo), capture_output=True, text=True, check=False, env=env,
+    )
+
+    assert r.returncode != 0
+    assert "LEERIE_REPO_ALIAS must be set" in r.stderr
+    assert not _git("branch", "--list", "leerie/subtasks/*",
+                    cwd=repo).stdout.strip()
+    assert not (repo / ".leerie").exists()
