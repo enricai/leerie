@@ -8218,7 +8218,7 @@ sample's probe never counts for the next.
   intra-domain and cross-planner overlap and the phantom-path check key on
   `(repo, path)`; a cross-repository merge or drop is refused; paths show as
   `alias:rel/path` with two repositories and bare with one.
-- `tests/test_single_repo_equivalence.py` (5 tests; DESIGN §6 *The
+- `tests/test_single_repo_equivalence.py` (6 tests; DESIGN §6 *The
   workspace*), a run of one repository, expectations written as literals: the
   run directory's siblings are `repo.<alias>`, `worktrees.<alias>`,
   `tree-repos.<alias>` and `clone-gits.<alias>`, with `repo-settings`
