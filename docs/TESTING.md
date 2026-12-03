@@ -9549,7 +9549,7 @@ file's hunk cited by its own import. Before the fix it was confirmed unmet
 verified code is met. With the rule reverted to `_ABSENT_UNCHECKED` alone, two
 of the five fail: the screen test and the #587 pass.
 
-## A test whose imports reach no production file is coupled by its text
+## A test whose imports reach no production file is coupled to every change
 
 `tests/test_unreached_test_coupling.py` (DESIGN §9 *A command the task
 forbids*) runs the real `_coupled_test_files` and `_measure_axes` (only the
@@ -9565,9 +9565,9 @@ tree-reading guard: `tests/test_data_change_keeps_tree_guard.py` keeps a test
 that imports nothing and names nothing coupled to a data-only change, a data
 plus source change and a document change (barnacle #800). A test that names a
 production file (an end-to-end test spawning a script, in JS/TS or Python) is
-coupled to that file only. An import-coupled test keeps its import coupling,
+coupled to every change too, not to that file only (#605). An import-coupled test keeps its import coupling,
 `direct=True` stays imports-only, and a forbidden suite's scoped replacement
-runs the guard. `_change_reach` reaches the import-less, name-less test from
+runs the guard. `_change_reach` reaches every import-less test from
 every change, so the narrowing never carries its pass, and a path no graph
 holds stays unknown. Four of the five fail on the pre-fix code; the `direct`
 one passes on both. Barnacle #800 (0.95.0): the shipped tree's scoped set was the
@@ -9579,6 +9579,20 @@ unchanged `pkg/other.py`, and `tests/test_one_measurement_per_change.py`'s
 `Run` and `js` fixtures give `tests/test_other.py`, `src/other.test.ts` and
 `src/helped.test.ts` a production import, since a test importing nothing is
 now coupled to, and reached by, every change.
+
+`tests/test_tree_scanning_guard_coupling.py` (#605, barnacle #920 run
+b13-891) builds a real git tree shaped like that run's: a guard that walks
+`src/`, imports nothing of the product, allowlists `src/lib/http.ts`, and
+holds `out.push`, beside a production `push`. The change adds a bare request
+to a file the allowlist does not name. `_coupled_test_files`, `_change_reach`
+and the forbidden suite's replacement (`_measure_axes`, only the command run
+stubbed) each select the guard, and still leave out the test no change
+reaches. A fourth test (tree-sitter only) has the allowlist name the changed
+file and pins that `_name_coupled_tests` keeps the guard although its `push`
+matches a product definition. On the pre-fix code all four fail: the first
+three because naming files bounded the guard's reach, the fourth because a
+shared word narrowed it. Undoing either half of the fix alone fails its own
+tests.
 
 ## A forbidden suite's replacement runs the tests of what changed
 
