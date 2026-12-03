@@ -48137,6 +48137,7 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         if unconverged:
             reasons.append(f"{len(unconverged)} subtask(s) unconverged: "
                            + ", ".join(unconverged))
+        reasons += _unclean_tree_reasons(st)
         if any_commits:
             reasons += [_coupling_line(pair) for pair in
                         st.data.get("unverified_couplings") or []]
@@ -48348,12 +48349,7 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
     if residual_defects:
         reasons.append(_keyed((_final_defects_record(st) or ({}, ""))[1],
                               residual_defects, residual_defects))
-    unclean = st.data.get("unclean_trees")
-    for rec in (unclean.values() if isinstance(unclean, dict) else ()):
-        if isinstance(rec, dict):
-            reasons.append(_unclean_reason(
-                f"the {rec.get('worker')} at {rec.get('where')}",
-                [str(x) for x in rec.get("lines") or []]))
+    reasons += _unclean_tree_reasons(st)
     # `done` only on what was measured on the tree that ships; a run with
     # no commits has nothing that ships to measure.
     if any_commits:
@@ -51445,6 +51441,15 @@ def _record_unclean_tree(st: "State", worker: str, where: str,
         "worker": worker, "where": where,
         "lines": list(lines[:_UNCLEAN_LINES_MAX])}
     st.save()
+
+
+def _unclean_tree_reasons(st: "State") -> list[str]:
+    """One outcome reason per `unclean_trees` record."""
+    unclean = st.data.get("unclean_trees")
+    return [_unclean_reason(f"the {rec.get('worker')} at {rec.get('where')}",
+                            [str(x) for x in rec.get("lines") or []])
+            for rec in (unclean.values() if isinstance(unclean, dict) else ())
+            if isinstance(rec, dict)]
 
 
 def _unclean_reason(what: str, lines: list[str]) -> str:
