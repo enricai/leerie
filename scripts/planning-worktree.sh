@@ -55,6 +55,9 @@ RUN_ID="${1:?usage: planning-worktree.sh <run-id> [<working-branch>]}"
 REQUESTED_BRANCH="${2:-}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
 RUN_DIR="${LEERIE_ROOT}/runs/${RUN_ID}"
+# Checked here: a failure inside the first substitution below would be lost
+# to the second's status, leaving a path outside the run directory.
+leerie_require_alias
 WT="$(leerie_run_worktrees "$RUN_DIR")/$(leerie_worktree_name "$RUN_ID" planning)"
 
 # `git worktree list --porcelain` prints absolute, symlink-resolved paths, so

@@ -65,7 +65,10 @@ clean_one_run() {
   # The registry and branches of a run live in its own repository
   # (`<run-dir>/repo.<alias>`, DESIGN §6 *The run's own repository*,
   # *The workspace*), whatever the caller's cwd; a run from before per-run
-  # repositories has them in the repository at the cwd.
+  # repositories has them in the repository at the cwd. A run of several
+  # repositories never has: with no `repo.<alias>` nothing is registered
+  # anywhere, and no git command may reach the repository at the cwd, which
+  # could be one of the user's (DESIGN §6 I4).
   if [ -f "$(leerie_run_repo "$run_dir")/HEAD" ]; then
     run_dir="$(cd "$run_dir" && pwd -P)"
     # Named, never discovered (safe.bareRepository=explicit). A temporary
@@ -73,6 +76,16 @@ clean_one_run() {
     # gone after it, so no subshell is needed.
     LEERIE_GIT_DIR="$(leerie_run_repo "$run_dir")" \
       _clean_one_run_here "$run_id" "$branch_scope" "$run_dir"
+    return
+  fi
+  if leerie_multi_repo; then
+    local wts
+    wts="$(leerie_run_worktrees "$run_dir")"
+    if leerie_rm_owned "$wts"; then
+      echo "cleanup: run ${run_id} has no repository for ${LEERIE_REPO_ALIAS}; removed its worktrees (state dir kept at ${run_dir})"
+    else
+      echo "cleanup: could not remove ${wts}" >&2
+    fi
     return
   fi
   LEERIE_GIT_DIR="" _clean_one_run_here "$run_id" "$branch_scope" "$run_dir"
