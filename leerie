@@ -338,6 +338,19 @@ if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
     || WORKSPACE_NAME="$(IFS=+; printf '%s' "${WORKSPACE_ALIASES[*]}")"
 fi
 [ -n "$WORKSPACE_NAME" ] || WORKSPACE_NAME="$(basename "$USER_REPO")"
+# What the host's own steps are told of the workspace. WORKSPACE_REPOS, one
+# `<alias>=<top level>` line per repository, is how the host library finds
+# the checkout each repository of an N>1 run is brought back into
+# (scripts/host-finalize.sh, `prune` included); not a LEERIE_* name, so it
+# never reaches the container, and an inherited value is replaced.
+# WORKSPACE_ALIASES_CSV is LEERIE_REPO_ALIASES for each host-side load of
+# the orchestrator.
+WORKSPACE_REPOS=""
+for _ws_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+  WORKSPACE_REPOS="$WORKSPACE_REPOS${WORKSPACE_REPOS:+$'\n'}${WORKSPACE_ALIASES[$_ws_i]}=${WORKSPACE_PATHS[$_ws_i]}"
+done
+export WORKSPACE_REPOS
+WORKSPACE_ALIASES_CSV="$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]-}")"
 unset _ws_resolved _ws_e _ws_a _ws_p _ws_top _ws_r _ws_o _ws_out _ws_l _ws_i
 # The die of a run with no workspace: names both ways to make one, and the
 # git repositories directly below the operator's directory, as help only.
@@ -473,7 +486,8 @@ else
           echo "leerie: python3 not found on PATH (needed to render --help)" >&2
           exit 1
         fi
-        USER_REPO="$USER_REPO" exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
+        LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV" LEERIE_REPO_ALIAS="$REPO_ALIAS" \
+          USER_REPO="$USER_REPO" exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
         ;;
     esac
   done
@@ -1752,6 +1766,8 @@ _exec_readonly_on_host() {
   done
   [ "$_ro_has_verb" = "true" ] || return 1
   LEERIE_STATE_DIR="$LEERIE_STATE_HOST_DIR" USER_REPO="$USER_REPO" \
+    LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" \
+    LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
     exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" "${_ro_argv[@]}"
 }
 
@@ -2028,6 +2044,7 @@ TOML
         # The orchestrator receives the alias from the launcher, never
         # derives one (DESIGN §6 *The workspace*): its run-directory paths
         # (`worktrees.<alias>`, …) are the alias's, here as in the container.
+        LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV" \
         LEERIE_REPO_ALIAS="$REPO_ALIAS" USER_REPO="$_user_repo" \
           python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
@@ -2173,11 +2190,13 @@ PY
     LEERIE_PRUNE_DAYS="$_prune_days" LEERIE_PRUNE_APPLY="$_prune_apply" \
       LEERIE_PRUNE_HOST_FINALIZE="$LEERIE_REPO/scripts/host-finalize.sh" \
       LEERIE_PRUNE_CONTAINER_NS="$LEERIE_IMAGE_NS default" \
-      python3 -I - "$LEERIE_STATE_HOST_DIR" "$USER_REPO" <<'PY'
+      python3 -I - "$LEERIE_STATE_HOST_DIR" "${WORKSPACE_PATHS[@]}" <<'PY'
 import fcntl, json, os, pathlib, re, shutil, stat, subprocess, sys, time
 
 root = pathlib.Path(sys.argv[1])
-repo = pathlib.Path(sys.argv[2])
+# Every repository of the workspace: run directories are reaped once, the
+# checkout-side steps run in each.
+repos = [pathlib.Path(a) for a in sys.argv[2:]]
 days = int(os.environ.get("LEERIE_PRUNE_DAYS", "14"))
 apply = os.environ.get("LEERIE_PRUNE_APPLY") == "true"
 cutoff = time.time() - days * 86400
@@ -2228,7 +2247,7 @@ def size_of(p: "os.PathLike[str] | str") -> int:
                 pass
     return total
 
-def _git(*args: str) -> subprocess.CompletedProcess:
+def _git(repo, *args: str) -> subprocess.CompletedProcess:
     # LC_ALL=C: `git worktree prune -n -v` and friends emit gettext-translated
     # messages (builtin/worktree.c wraps them in _()), so parsing English
     # prefixes under another locale silently matches nothing.
@@ -2345,7 +2364,7 @@ def _is_live(run_dir, run_id: str) -> bool:
         return False
 
 
-def _deregister_orphaned_worktrees(reaped: set) -> None:
+def _deregister_orphaned_worktrees(repo, reaped: set) -> None:
     """Drop `.git/worktrees/<name>` registrations whose worktree is gone.
 
     rmtree removes the worktree directory but leaves the registration behind,
@@ -2362,7 +2381,7 @@ def _deregister_orphaned_worktrees(reaped: set) -> None:
     registration no later prune would look at, and its branch is then
     unreapable forever.
     """
-    r = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    r = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if r.returncode != 0 or not r.stdout.strip():
         return
     wdir = pathlib.Path(r.stdout.strip()) / "worktrees"
@@ -2407,6 +2426,22 @@ def _run_repo_dir(d):
     return d / name if isinstance(name, str) and name else None
 
 
+def _holds_run_branches(d) -> bool:
+    """Whether run dir `d` may hold commits only the bring-back can save: its
+    recorded repository exists, or it is a run over more than one repository,
+    whose every repository `host_bring_back_run_branch` answers for. An
+    unreadable `state.json` beside several `repo.<alias>` directories names
+    none of them, and counts too."""
+    try:
+        recorded = json.loads((d / "state.json").read_text()).get("repos")
+    except (OSError, ValueError, AttributeError):
+        return len(list(d.glob("repo.*"))) > 1
+    if isinstance(recorded, dict) and len(recorded) > 1:
+        return True
+    rr = _run_repo_dir(d)
+    return rr is not None and (rr / "HEAD").is_file()
+
+
 def _last_activity(d) -> float:
     """Newest mtime among the run dir, the files a live run keeps writing,
     and the entries of `logs/`, `logs/transcripts/` and its worktree
@@ -2435,7 +2470,9 @@ def _last_activity(d) -> float:
 def _bring_back(d) -> bool:
     """`host_bring_back_run_branch` (scripts/host-finalize.sh) for run dir
     `d`: the one implementation of the bring-back and its compare-and-swap.
-    True when it returned 0."""
+    A run of one repository comes back into USER_REPO; one over several, each
+    into its checkout in the inherited WORKSPACE_REPOS. True when it returned
+    0."""
     lib = os.environ.get("LEERIE_PRUNE_HOST_FINALIZE", "")
     if not lib:
         return False
@@ -2443,7 +2480,9 @@ def _bring_back(d) -> bool:
         r = subprocess.run(
             ["bash", "-c", '. "$1" && host_bring_back_run_branch "$2"', "_",
              lib, str(d)],
-            env={**os.environ, "USER_REPO": str(repo)}, check=False,
+            env={**os.environ,
+                 "USER_REPO": str(repos[0]) if len(repos) == 1 else ""},
+            check=False,
             timeout=600)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -2533,9 +2572,7 @@ if runs.is_dir():
             # The run's branch lives in its own repository until it is
             # brought back (DESIGN §6 *The run's own repository*): bring it
             # back before the directory goes, or keep the directory.
-            rr = _run_repo_dir(d)
-            if apply and rr is not None and (rr / "HEAD").is_file() \
-                    and not _bring_back(d):
+            if apply and _holds_run_branches(d) and not _bring_back(d):
                 print(f"  kept run dir {d.name}: its run branch could not be "
                       "brought back into your repository")
                 live.add(d.name)
@@ -2576,7 +2613,8 @@ if runs.is_dir():
 
 # Deregister BEFORE reaping branches, and after the removal loop so the sweep
 # sees the directories it just deleted as gone.
-_deregister_orphaned_worktrees(reaped_dirs)
+for repo in repos:
+    _deregister_orphaned_worktrees(repo, reaped_dirs)
 
 cache = root / "repo-map-cache"
 cache_removed = 0
@@ -2656,42 +2694,43 @@ for _dir in (root / "logs", root):
 branches_removed = []
 branches_kept = 0
 branches_blocked = []
-out = _git("for-each-ref", "--format=%(refname:short)",
-           "refs/heads/leerie/subtasks").stdout
 _reaped = set(runs_removed)
-for ref in out.splitlines():
-    parts = ref.split("/")
-    if len(parts) < 4:
-        continue
-    run_id = parts[2]
-    if run_id in live:
-        continue
-    integrated = _git("merge-base", "--is-ancestor", ref,
-                      "leerie/runs/%s" % run_id).returncode == 0
-    force = run_id in _reaped or integrated
-    if not apply:
-        # Classify in dry run too, so the two modes agree. Reporting every
-        # candidate as removable made the default mode overstate the result and
-        # hid the `kept` line -- the one thing an operator needs before
-        # choosing `--apply`.
-        if force or _git("merge-base", "--is-ancestor", ref,
-                         "HEAD").returncode == 0:
+for repo in repos:
+    out = _git(repo, "for-each-ref", "--format=%(refname:short)",
+               "refs/heads/leerie/subtasks").stdout
+    for ref in out.splitlines():
+        parts = ref.split("/")
+        if len(parts) < 4:
+            continue
+        run_id = parts[2]
+        if run_id in live:
+            continue
+        integrated = _git(repo, "merge-base", "--is-ancestor", ref,
+                          "leerie/runs/%s" % run_id).returncode == 0
+        force = run_id in _reaped or integrated
+        if not apply:
+            # Classify in dry run too, so the two modes agree. Reporting
+            # every candidate as removable made the default mode overstate
+            # the result and hid the `kept` line -- the one thing an operator
+            # needs before choosing `--apply`.
+            if force or _git(repo, "merge-base", "--is-ancestor", ref,
+                             "HEAD").returncode == 0:
+                branches_removed.append(ref)
+            else:
+                branches_kept += 1
+            continue
+        r = _git(repo, "branch", "-D" if force else "-d", ref)
+        if r.returncode == 0:
             branches_removed.append(ref)
-        else:
+        elif "not fully merged" in r.stderr:
+            # The branch holds work nothing else has. Keeping it is the point.
             branches_kept += 1
-        continue
-    r = _git("branch", "-D" if force else "-d", ref)
-    if r.returncode == 0:
-        branches_removed.append(ref)
-    elif "not fully merged" in r.stderr:
-        # The branch holds work nothing else has. Keeping it is the point.
-        branches_kept += 1
-    else:
-        # Anything else is NOT unmergedness -- `-D` never returns that -- and
-        # reporting it as such is how the stale-registration defect stayed
-        # invisible. Name it.
-        branches_blocked.append(
-            (r.stderr or "").strip().splitlines()[0] if r.stderr else ref)
+        else:
+            # Anything else is NOT unmergedness -- `-D` never returns that --
+            # and reporting it as such is how the stale-registration defect
+            # stayed invisible. Name it.
+            branches_blocked.append(
+                (r.stderr or "").strip().splitlines()[0] if r.stderr else ref)
 
 verb = "removed" if apply else "would remove"
 print(f"leerie prune ({'apply' if apply else 'dry-run'}, older than {days}d)")
@@ -4616,6 +4655,18 @@ for line in out:
       remote_log "  Run \`leerie list\` to see known runs on this host."
       exit 1
     fi
+    # A run over more than one repository: host_finalize brings every run
+    # branch back, says delivering it lands in stage 4 and reaches no remote.
+    # Nothing below applies to it: it has no one checkout, push record or
+    # run branch to test, and no remote machine ran it.
+    if _host_run_is_workspace "$_fin_run_dir/state.json"; then
+      if [ "$_fin_runtime" != "local" ]; then
+        remote_log "error: finalize: run $_fin_run_id spans more than one repository; remote runtimes for such a run land in stage 5"
+        exit 1
+      fi
+      host_finalize "$_fin_run_dir"
+      exit $?
+    fi
     # Short-circuit if already finalized (only possible once run.json
     # exists, i.e. after fetch_branch has run at least once). This is
     # tip-aware to match host_finalize's deferred idempotency gate
@@ -6499,6 +6550,8 @@ if [ -z "$_NO_PUSH_CLI" ] && [ "$IS_RESUME" = "true" ] \
   # log stream, never a return value
   # (tests/test_orchestrator_seams_dont_capture_stdout.py).
   _resume_pick_out="$(mktemp)"
+  LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" \
+  LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
   USER_REPO="$USER_REPO" python3 -I -B - "$LEERIE_REPO/orchestrator/leerie.py" \
       "$LEERIE_STATE_HOST_DIR" "$_resume_pick_out" <<'PY' || true
 import contextlib, importlib.util, io, pathlib, sys
@@ -7259,6 +7312,7 @@ _snapshot_leerie_code "$LEERIE_REPO" "$_code_snapshot" || {
 # is a different entry, and only the four most recently used are kept.
 # Measured (2026-11-04, this host): compiling the 3.5 MB leerie.py took 3.1 s
 # of every launch; loading the kept code object takes 0.3 s.
+LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
 python3 -I -S -B -c '
 import hashlib, importlib.util, marshal, os, sys, types
 try:
@@ -11556,6 +11610,16 @@ fi
 # the exit; a push below brings it back first itself (`host_finalize`).
 _ran_run_id=""
 [ "$RUNTIME" != "local" ] || _read_ran_run_id
+# A run over more than one repository, whatever this command line says about
+# pushing: host_finalize brings its run branches back, says delivering it
+# lands in stage 4 and reaches no remote.
+if [ "$container_rc" -eq 0 ] && [ -n "$_ran_run_id" ] \
+   && _host_run_is_workspace "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/state.json"; then
+  # shellcheck disable=SC1091
+  . "$_code_dir/scripts/host-finalize.sh"
+  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || exit $?
+  exit 0
+fi
 if [ "$container_rc" -ne 0 ] || [ "$NO_PUSH" = "true" ]; then
   if [ "$container_rc" -ne 0 ]; then
     if [ -n "$_ran_run_id" ]; then
