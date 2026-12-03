@@ -300,8 +300,8 @@ agent.
 
 | Host path | Container path | Mode | Purpose |
 |---|---|---|---|
-| `$(pwd)` (your repo) | `/work` | rw | Worktrees written under the repo, which stays clean. |
-| Resolved host state dir | `/leerie-state` | rw | Default `$HOME/.leerie/<basename>/` (`LEERIE_STATE_DIR`); outside the repo, no `.gitignore` needed. |
+| Each workspace repository's top level (with no `--repo` or manifest, the repo you are in) | `/work/<alias>` | ro | One mount per repository; the container starts in `/work`. Worktrees live in the state dir. Fly and EC2 seed their one checkout at `/work` instead. |
+| Resolved host state dir | `/leerie-state` | rw | Default `$HOME/.leerie/<name>/` (`LEERIE_STATE_DIR`), where `<name>` is the repo's basename unless a [workspace](USAGE.md#working-across-several-repositories) names it otherwise; outside the repo, no `.gitignore` needed. |
 | A copy of the leerie install's code, taken at launch | `/opt/leerie-image` | ro | Edits picked up by the next launch without a rebuild; a running run keeps the code it started with, so upgrading never changes it. |
 | Scratch `~/.claude.json`/`.claude/`/credential | `/home/leerie/.claude*` | rw | `projects[]`-stripped; avoids a shared-file corruption race. Credential: token > Keychain > disk. |
 | Scratch git/SSH/GPG config | `/home/leerie/.<same>` | rw | Private copies vanish on exit. |
@@ -339,7 +339,8 @@ truth for run cost and structure.
 - **`gh: command not found` on push** — `~/.gitconfig`'s helper hard-codes
   a macOS Homebrew path; `gh auth setup-git` on the host fixes it.
 - **Invoking leerie from a git worktree** — its `.git` points outside
-  `/work`; invoke from the main checkout instead.
+  its `/work/<alias>` mount; invoke from (or name with `--repo`) the main
+  checkout instead.
 
 ## Uninstalling
 

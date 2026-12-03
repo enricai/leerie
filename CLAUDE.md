@@ -30,8 +30,9 @@ and every repository command leerie runs is confined, and the confinement
 check every entry runs (`_require_confinement`: a fresh run, `resume` and
 `--phase`) stops a run without it rather than run either unconfined (DESIGN §6 *A worker
 writes only where it is granted (I5)*, *Leerie's runs of the repository's
-commands are confined too*). The user's checkout is mounted at `/work` read-only (DESIGN §6
-*The run's own repository*, *The explicit channel*).
+commands are confined too*). Each of the user's checkouts in the workspace is mounted read-only at
+`/work/<alias>`, one for a single-repository run (on Fly and EC2 the one seeded checkout is
+`/work`) (DESIGN §6 *The workspace*, *The run's own repository*, *The explicit channel*).
 
 Python is provisioned *inside the container* by the image (Python 3
 from Debian 13). The launcher itself is a portable bash script; it

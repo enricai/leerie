@@ -268,6 +268,60 @@ walkthrough: commit `.leerie/config.toml` (`leerie config --init`) so
 every worker skips re-discovering your build/lint/test commands. See
 [`IMPLEMENTATION.md` §0 "`config`"](IMPLEMENTATION.md).
 
+## Working across several repositories
+
+Inside one git repository you need none of this. For a task that spans
+repositories, name each one; all are writable peers, and each subtask
+changes exactly one of them.
+
+```bash
+# Name them on the command line, from any directory:
+leerie --repo ../api --repo web=../web-app "task"
+
+# Or write a manifest once, in a directory outside every repository:
+leerie workspace init ./api ./web-app   # writes leerie-workspace.toml and trusts it
+leerie "task"
+leerie workspace                        # show the repositories and where they came from
+```
+
+A repository's alias is the one you write (`web=...`), else one derived
+from its directory name. Edit `leerie-workspace.toml` to change aliases or
+set a repository's `pr_base`, then read it over and run
+`leerie workspace trust`: a new or changed manifest is refused until you
+do. It must also be yours and sit outside every git work tree.
+
+**Which repositories are used**, first match wins (sources are never
+merged):
+
+1. `--repo` flags. The current directory is included only if named
+   (`--repo .`).
+2. A trusted `leerie-workspace.toml` in the current directory or an
+   ancestor, up to `$HOME`.
+3. The git repository you are in.
+
+With none of these, Leerie stops and tells you how to name one. Every verb
+resolves the set the same way, so run `resume`, `list` or `finalize` with
+the same flags or from under the same manifest.
+
+**Not yet available with more than one repository:**
+
+- `leerie chain`, `--runtime fly` or `ec2`, and `re-seed` stop with an
+  error. So does `leerie config`; pick one repository with `--repo`.
+- Measurement: Leerie provisions nothing and runs none of your build, lint,
+  test or setup commands, the steps after the last wave that judge the
+  whole change are skipped, and no repository is linked to another. A run
+  that produces commits ends `unconverged`, never `done`.
+- Delivery: nothing is pushed and no PR is opened. Each changed
+  repository's run branch is brought back into its checkout for you to
+  review and push.
+- Repository configuration does not set run-level options or the image: use
+  flags and environment variables; the run uses the base image.
+
+The exact behaviour is specified in
+[`IMPLEMENTATION.md` §0.5 *Workspace model*](IMPLEMENTATION.md#workspace-model-stages-1-and-2),
+including [what is skipped with more than one repository](IMPLEMENTATION.md#stage-2-the-boundary-at-n1)
+and the staged roadmap.
+
 ## Submitting and tracking a chain
 
 A *chain* is a sequence of waves; each wave is a set of Leerie runs that
