@@ -14043,6 +14043,8 @@ TREE_REPOS_NAME, CLONE_GITS_NAME = "tree-repos", "clone-gits"
 # the run's, since no repository is primary (IMPLEMENTATION §0.5 *Stage 2:
 # planning across repositories*).
 PLANNING_CWD_NAME = "planning-cwd"
+# `_payload_only_cwd`'s directory under the run directory.
+PAYLOAD_ONLY_CWD_NAME = "payload-only"
 
 
 # The launcher-to-orchestrator workspace contract (DESIGN §6 *The
@@ -14315,15 +14317,20 @@ def _repo_field(data: Mapping, key: str,
             .get(key))
 
 
-def _recorded_repo_field(data: Mapping, key: str) -> str | None:
-    """A per-repo key of ANOTHER run's `state.json` data, read by the layout
-    that run recorded: from layout 5 its one `repos` entry (the one its
-    `run_repo`, `repo.<alias>`, names), before it the flat key."""
+def _recorded_repo_field(data: Mapping, key: str,
+                         alias: str | None = None) -> str | None:
+    """A per-repo key of a `state.json` read by the layout that run
+    recorded: before layout 5 the flat key; from it, the `repos` entry its
+    flat `run_repo` (`repo.<alias>`) names. A run of several repositories
+    records no flat `run_repo` and answers only for the repository the
+    caller names as `alias`: None without one, never some entry of the
+    map."""
     layout = data.get("run_layout")
     if not isinstance(layout, int) or layout < REPOS_MAP_LAYOUT:
         return data.get(key)
-    alias = _alias_suffix(str(data.get("run_repo") or ""), RUN_REPO_NAME)
-    return _repo_field(data, key, alias) if alias else None
+    named = _alias_suffix(str(data.get("run_repo") or ""),
+                          RUN_REPO_NAME) or alias
+    return _repo_field(data, key, named) if named else None
 
 
 def _repo_record(data: dict, alias: str | None = None) -> dict:
@@ -16261,7 +16268,7 @@ def _own_run_dir_until_exit(run_dir: Path, state: object = None) -> None:
 def _payload_only_cwd(st: object) -> str:
     """An empty run-private directory for a worker whose whole input is its
     payload (`PAYLOAD_ONLY_TOOLS`): never the user's checkout."""
-    d = Path(getattr(st, "run_dir")) / "payload-only"
+    d = Path(getattr(st, "run_dir")) / PAYLOAD_ONLY_CWD_NAME
     d.mkdir(parents=True, exist_ok=True)
     return str(d)
 
@@ -16372,6 +16379,16 @@ def _is_planning_cwd(st: "State", cwd: str | Path) -> bool:
     return (_multi_repo()
             and os.path.realpath(cwd) == os.path.realpath(
                 Path(st.run_dir) / PLANNING_CWD_NAME))
+
+
+def _is_repoless_cwd(run_dir: str | Path, cwd: str | Path) -> bool:
+    """True when `cwd`, in a run of several repositories, is a directory of
+    the run's that is no repository's tree: the neutral judgment cwd or the
+    payload-only directory. A worker started there belongs to no
+    repository."""
+    return _multi_repo() and os.path.realpath(cwd) in {
+        os.path.realpath(Path(run_dir) / name)
+        for name in (PLANNING_CWD_NAME, PAYLOAD_ONLY_CWD_NAME)}
 
 
 def _workspace_block(st: "State") -> str:
@@ -23899,7 +23916,11 @@ def run_rebaser(
     # there (review round 17 M1). A run from before `base_sha` keeps the
     # name, best-effort as before.
     # Host-side, on a run of any layout: read by the layout it recorded.
-    run_base = _recorded_repo_field(st.data, "base_sha") or working_branch
+    # A map of several names its entry by the seam's own repository.
+    run_base = _recorded_repo_field(
+        st.data, "base_sha",
+        _repo_alias() if len(st.data.get("repos") or {}) > 1
+        else None) or working_branch
     sys_prompt = _load_prompt("rebaser")
     user_prompt = (
         f"The disposable worktree: {worktree}\n"
@@ -29714,10 +29735,10 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro.append(str(_clone_git_dir(cwd_r)))
     else:
         (rw if _bash_unrestricted(allowed_tools) else ro).append(str(cwd_r))
-        # The neutral judgment cwd of a run of several repositories is no
-        # repository's tree: `extra_reads` names each tree and its
-        # repository.
-        if not (_multi_repo() and cwd_r == run_dir / PLANNING_CWD_NAME):
+        # A cwd of a run of several repositories that is no repository's
+        # tree reads none by being there: `extra_reads` names each tree it
+        # does read, and its repository.
+        if not _is_repoless_cwd(run_dir, cwd_r):
             ro.append(str(_run_repo_path(run_dir)))
             # A tree of its own repository: that repository read, never
             # written, so the worker's `git` reads the tree it is in.
@@ -36238,7 +36259,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     leerie_dir = st.path.parent
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
 
-    # The repositories this worker's guard layers are read from.
+    # A worker that belongs to no repository: its guard layers and denies are
+    # every repository's. One of them, in the neutral judgment cwd, also
+    # reads every planning tree.
+    repoless = _multi_repo() and _is_repoless_cwd(st.run_dir, cwd)
     across = _is_planning_cwd(st, cwd)
     if across:
         trees = list(_planning_trees(st).values())
@@ -36291,7 +36315,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         # tooling is asking on behalf of the planner, not the probe.
         if (st.data.get("dangerously_skip_permissions", False)
                 and allowed_tools == INSPECT_TOOLS):
-            if across:
+            if repoless:
                 for root in _user_checkouts(st):
                     widened = _widen_inspect_tools(INSPECT_TOOLS, Path(root))
                     allowed_tools = ",".join(dict.fromkeys(
@@ -36307,7 +36331,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # integrator also uses (`_worker_guard`), so no caller can send a deny
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
-    guard = (_workspace_guard(allowed_tools, st, worker=schema_key) if across
+    guard = (_workspace_guard(allowed_tools, st, worker=schema_key) if repoless
              else _worker_guard(allowed_tools, st.repo_root, st.data,
                                 worker=schema_key))
     hook_settings = guard["settings"]
@@ -36350,9 +36374,9 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
 
     def _stores_bound() -> contextlib.AbstractContextManager:
         # A run's cache sets lie beside one repository's trees. A worker
-        # across repositories belongs to none, so its caches are kept with
-        # the first alias's; its grants and guard layers name every one.
-        return (_bound_repo(_repo_aliases()[0]) if across
+        # that belongs to none keeps its caches with the first alias's; its
+        # guard layers name every one.
+        return (_bound_repo(_repo_aliases()[0]) if repoless
                 else contextlib.nullcontext())
 
     with _stores_bound():
@@ -36415,8 +36439,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                           else _confined_cli_settings(
                               hook_settings, run_dir=_wrun_dir,
                               # No repository is primary, so none supplies
-                              # settings to a worker across them.
-                              repo_root=(None if across else
+                              # settings to a worker that belongs to none.
+                              repo_root=(None if repoless else
                                          getattr(st, "repo_root", None)))),
                 settings_only=grants is not None)
             if grants is None:
@@ -74094,15 +74118,19 @@ def _task_file_copies(st: "State") -> list[Path]:
     return [p for p in _glob_beneath(root, "**/*") if p.is_file()]
 
 
-def _intent_resolver_prompt(st: "State", question: str, base: str,
+def _intent_resolver_prompt(st: "State", question: str, base: str | None,
                             files: list[Path]) -> str:
     """The resolver's user message, as benched (B2 `driver.user_prompt`):
     the question, the base commit, the task's referenced files by path and
     the task verbatim."""
     listed = "\n".join(f"- {p}" for p in files) or "(none)"
+    where = ("The repositories are the trees listed under `## Workspace "
+             "repositories`, each at the commit the run starts from."
+             if base is None else
+             "The repository is your working directory, checked out at "
+             f"commit {base}.")
     return (f"QUESTION: {question}\n\n"
-            "The repository is your working directory, checked out at "
-            f"commit {base}.\n"
+            f"{where}\n"
             f"The task's referenced files:\n{listed}\n\n"
             f"THE TASK (verbatim):\n\n{st.data.get('task', '')}\n")
 
@@ -74189,8 +74217,8 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
 
 
 def _verify_repo_evidence(st: "State", item: dict, *, task_files: list[Path],
-                          files_root: Path, tree: Path,
-                          base: str) -> bool | None:
+                          files_root: Path, tree: Path | None,
+                          base: str | None) -> bool | None:
     """`_verify_intent_evidence`, a `code` or `history` quote of a run over
     several repositories read in the repository its `repo` names, at the
     commit that repository is read at."""
@@ -74227,34 +74255,48 @@ def _intent_base(st: "State", tree: Path | None) -> str | None:
     return p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else None
 
 
-async def _settle_intent_question(st: "State", qid: str, caps: dict,
-                                  models: dict[str, str],
-                                  efforts: dict[str, str | None]) -> dict:
-    """Ask the `intent_resolver` question `qid` unless it already has a
-    decision or a verdict (a verdict that crashed is asked again). The
-    resolver reads a checkout of the base commit: staging's run repository
-    when staging exists, else the planning worktree's."""
-    q = st.data["intent_questions"][qid]
-    v = q.get("verdict")
-    if (_intent_decision(st, qid) is not None
-            or (isinstance(v, dict) and "error" not in v)):
-        return q
+@contextlib.asynccontextmanager
+async def _intent_reading(st: "State"):
+    """`(cwd, base)` the `intent_resolver` reads at. With one repository, a
+    checkout of the base commit: staging's run repository when staging
+    exists, else the planning worktree's; raises WorkerError when there is
+    none. With several, the neutral judgment cwd and no one base: it reads
+    every repository's planning tree, where its quotes are verified
+    (`_verify_repo_evidence`)."""
+    if _multi_repo():
+        yield _judgment_cwd(st), None
+        return
     staging = (_staging_path(st.run_dir)).resolve()
     planning = st.data.get("planning_worktree")
     tree = (staging if staging.is_dir()
             else Path(planning) if planning else None)
     base = _intent_base(st, tree)
+    if not base or tree is None or not tree.is_dir():
+        raise WorkerError("intent resolver: no base commit or tree to "
+                          "check out")
+    async with _judge_checkout(st, tree, "intent-resolver",
+                               rev=base) as cwd:
+        yield cwd, base
+
+
+async def _settle_intent_question(st: "State", qid: str, caps: dict,
+                                  models: dict[str, str],
+                                  efforts: dict[str, str | None]) -> dict:
+    """Ask the `intent_resolver` question `qid` unless it already has a
+    decision or a verdict (a verdict that crashed is asked again). What the
+    resolver reads is `_intent_reading`'s."""
+    q = st.data["intent_questions"][qid]
+    v = q.get("verdict")
+    if (_intent_decision(st, qid) is not None
+            or (isinstance(v, dict) and "error" not in v)):
+        return q
     files_root = st.run_dir / TASK_FILES_DIRNAME
     files = _task_file_copies(st)
     rec: dict = {"model": models.get("intent_resolver", MODEL_DEFAULT),
                  "effort": efforts.get("intent_resolver")}
     log(f"  intent: asking the resolver {qid}")
     try:
-        if not base or tree is None or not tree.is_dir():
-            raise WorkerError("intent resolver: no base commit or tree to "
-                              "check out")
-        async with _judge_checkout(st, tree, "intent-resolver",
-                                   rev=base) as cwd:
+        async with _intent_reading(st) as (cwd, base):
             st.bump_workers(caps)
             out = await claude_p(
                 user_prompt=_intent_resolver_prompt(st, q["question"], base,
@@ -74268,7 +74310,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                 add_dirs=[str(files_root)] if files else None)
             ev = [{**e, "ok": _verify_repo_evidence(
                       st, e, task_files=files, files_root=files_root,
-                      tree=cwd, base=base)}
+                      tree=Path(cwd), base=base)}
                   for e in (out or {}).get("evidence") or []
                   if isinstance(e, dict)]
             rec.update(decision=str((out or {}).get("decision") or ""),
@@ -97819,6 +97861,10 @@ def main() -> int | None:
         # directory, and flock, scoped to the open file description rather
         # than the process, refuses it — every `--phase` exited 75 before
         # reaching a worker.
+        if args.phase == "heal" and _multi_repo():
+            die("--phase heal is not available for a run of several "
+                "repositories: a captured call names no repository to "
+                "replay it in")
         if not st.load():
             die(f"no state.json found for run {st.run_id!r}; "
                 f"the run may not have reached the execute phase yet")
