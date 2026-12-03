@@ -5950,32 +5950,282 @@ SCHEMAS["delivery_ratchet"] = _delivery_ratchet_schema(
 
 # Where a worker result names its repository in a run of several (DESIGN §6
 # *The workspace*, *Every path that crosses a worker boundary names its
-# repo*): per schema, `(path into the schema, rewrite)`. "object": the object
-# at that path gains a required `repo`, and its path fields are relative to
-# that repository.
+# repo*): per schema, `(path into the schema, rewrite)`, a `$ref` target
+# spelled from `$defs`. "object": the object at that path gains a required
+# `repo`, and its path fields are relative to that repository. "list": the
+# array of path strings there becomes an array of `{repo, path}`.
+_ITEMS = ("items", "properties")
 REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
     "planner": ((("properties", "subtasks", "items"), "object"),),
     "reconciler": ((("properties", "added_subtasks", "items"), "object"),),
     "splitter": ((("properties", "children", "items"), "object"),),
+    "classifier": (
+        (("properties", "required_items", *_ITEMS, "sweeps", "items"),
+         "object"),
+        (("properties", "required_items", *_ITEMS, "untouched_paths"),
+         "list")),
+    "artifact_registry": ((("properties", "artifacts", "items"), "object"),),
+    "plan_overlap_judge": (
+        (("properties", "collisions", *_ITEMS, "artifact_paths"), "list"),),
+    "defect_scope_auditor": (
+        (("properties", "sites", "items"), "object"),
+        (("properties", "chokepoint"), "object")),
+    "plan_item_checker": ((("properties", "conflicts", "items"), "object"),),
+    "intent_resolver": ((("properties", "evidence", "items"), "object"),),
+    "implementer": (
+        (("$defs", "location"), "object"),
+        (("$defs", "risk", "properties", "where_paths"), "list"),
+        (("properties", "probe_objections", "items"), "object")),
+    "integrator": (
+        ((), "object"),
+        (("properties", "superseded", "items"), "object")),
+    "integration_judge": (
+        (("properties", "defects", "items"), "object"),
+        (("properties", "defects", *_ITEMS, "coverage_elsewhere"), "object")),
+    "conformer": (
+        (("properties", "solution_defects", "items"), "object"),
+        (("properties", "file_updates", "items"), "object"),
+        (("properties", "rules_files_read"), "list")),
 }
+
+# Path-like fields that are not repository paths, each with why.
+REPO_EXEMPT_FIELDS: dict[tuple[str, str], str] = {
+    ("implementer", "checkpoint_path"): "a run-directory path",
+    ("implementer", "$defs.risk.where"): "prose; its paths are where_paths",
+    ("implementer", "$defs.external_resource_claim.path"):
+        "a resource the environment lacks",
+    ("dep_capture", "dockerfile_notes"): "prose",
+    ("defect_scope_auditor", "ground_truth.inputs"):
+        "external data the report names",
+}
+
+# Workers a run of several repositories does not spawn until the stage that
+# delivers their step adds their `REPO_SCOPED_FIELDS` rows.
+REPO_DEFERRED_SCHEMAS: frozenset[str] = frozenset({
+    "provision", "blt_discovery", "ci_checks", "acceptance_writer",
+    "set_auditor", "surrogate_fixer", "falsifier", "satisfied_probe",
+    "delivery_enumerator", "delivery_judge", "delivery_ratchet",
+    "observability_judge", "pr_reviewer",
+})
+
+# Schemas that spell the repo enum once, in `$defs`, for the strict-output
+# grammar budget (tests/test_conformer_schema_size.py).
+_REPO_SHARED_DEF_SCHEMAS = frozenset({"conformer"})
 
 
 def _workspace_schema(schema_key: str, aliases: Sequence[str]) -> dict:
     """The schema a worker is sent and held to: `SCHEMAS[schema_key]` itself
     for one repository; for several, a copy with every `REPO_SCOPED_FIELDS`
     location rewritten, `repo` an enum of the run's aliases."""
-    if len(aliases) == 1:
+    if len(aliases) == 1 or schema_key not in REPO_SCOPED_FIELDS:
         return SCHEMAS[schema_key]
     schema = copy.deepcopy(SCHEMAS[schema_key])
-    for path, rewrite in REPO_SCOPED_FIELDS.get(schema_key, ()):
+    enum = {"type": "string", "enum": list(aliases)}
+    shared = schema_key in _REPO_SHARED_DEF_SCHEMAS
+    if shared:
+        schema.setdefault("$defs", {})["repo"] = enum
+
+    def repo() -> dict:
+        return {"$ref": "#/$defs/repo"} if shared else copy.deepcopy(enum)
+
+    # Deepest first: a rewritten parent keeps its already-rewritten child.
+    for path, rewrite in sorted(REPO_SCOPED_FIELDS[schema_key],
+                                key=lambda r: -len(r[0])):
         node = schema
         for key in path:
             node = node[key]
-        if rewrite != "object":
+        if rewrite == "object":
+            node["properties"]["repo"] = repo()
+            node["required"] = [*node.get("required", []), "repo"]
+        elif rewrite == "list":
+            node["items"] = {
+                "type": "object", "required": ["repo", "path"],
+                "properties": {"repo": repo(), "path": node["items"]}}
+        else:
             raise ValueError(f"unknown repo rewrite {rewrite!r}")
-        node["properties"]["repo"] = {"type": "string", "enum": list(aliases)}
-        node["required"] = [*node["required"], "repo"]
     return schema
+
+
+def _repo_fields(schema_key: str, result: object
+                 ) -> list[tuple[str, str, object, object, str]]:
+    """Every value of `result` that `REPO_SCOPED_FIELDS[schema_key]` rewrote,
+    as `(rewrite, schema path, container, key, label)`, a parent before its
+    children. The top-level object's container is None."""
+    rows = dict(REPO_SCOPED_FIELDS.get(schema_key, ()))
+    root = SCHEMAS[schema_key]
+    found: list[tuple[str, str, object, object, str]] = []
+
+    def walk(node: dict, path: tuple, value: object, box: object,
+             key: object, label: str) -> None:
+        ref = node.get("$ref", "")
+        if ref.startswith("#/$defs/"):
+            path = ("$defs", ref.rsplit("/", 1)[1])
+            node = root["$defs"][path[1]]
+        if path in rows and isinstance(
+                value, dict if rows[path] == "object" else list):
+            found.append((rows[path], ".".join(path), box, key,
+                          label or "result"))
+        if isinstance(value, dict):
+            for name, sub in (node.get("properties") or {}).items():
+                if name in value:
+                    walk(sub, (*path, "properties", name), value[name], value,
+                         name, f"{label}.{name}" if label else name)
+        elif isinstance(value, list) and isinstance(node.get("items"), dict):
+            for i, element in enumerate(value):
+                walk(node["items"], (*path, "items"), element, value, i,
+                     f"{label}[{i}]")
+
+    walk(root, (), result, None, None, "")
+    return found
+
+
+# Rewritten objects whose mismatching entry is rejected by removal. A
+# defect (`solution_defects`, `defects`) and the integrator's own result
+# are kept: dropping either would pass what it reports.
+_REPO_REJECT_BY_REMOVAL = frozenset({
+    "$defs.location", "properties.probe_objections.items",
+    "properties.superseded.items", "properties.file_updates.items",
+    "properties.defects.items.properties.coverage_elsewhere",
+})
+
+
+def _ingest_subtask_result(schema_key: str, result: dict, repo: str) -> dict:
+    """A subtask worker's result in a run of several repositories, checked
+    against the subtask's `repo`: each other repo is a `RESULT_REPO_MISMATCH`
+    line in `result["repo_mismatches"]`, the entry is rejected
+    (`_REPO_REJECT_BY_REMOVAL`), and each `{repo, path}` list becomes the
+    path strings every reader takes, relative to `repo`. At one repository
+    `result` itself."""
+    if not _multi_repo() or not isinstance(result, dict):
+        return result
+    out = copy.deepcopy(result)
+    issues: list[str] = []
+    removals: list[tuple[object, object]] = []
+
+    def mismatch(label: str, got: object) -> str:
+        return (f"RESULT_REPO_MISMATCH: {label} names repo {got!r}, but the "
+                f"subtask is in {repo!r}; every path in your result is in "
+                "the subtask's repository, relative to it")
+
+    for rewrite, path, box, key, label in _repo_fields(schema_key, out):
+        value = out if box is None else box[key]
+        if rewrite == "list":
+            kept: list[str] = []
+            for i, entry in enumerate(value):
+                if isinstance(entry, dict) and entry.get("repo") == repo:
+                    kept.append(entry.get("path", ""))
+                else:
+                    got = entry.get("repo") if isinstance(entry, dict) else None
+                    issues.append(mismatch(f"{label}[{i}]", got))
+            box[key] = kept
+        elif value.get("repo") != repo:
+            issues.append(mismatch(label, value.get("repo")))
+            if path in _REPO_REJECT_BY_REMOVAL:
+                removals.append((box, key))
+    for box, key in reversed(removals):
+        del box[key]
+    if issues:
+        out["repo_mismatches"] = issues
+    return out
+
+
+async def _resend_repo_mismatches(
+        once: Callable[[list[str]], Awaitable[dict]], caps: dict,
+        name: str) -> dict:
+    """`once(feedback)` until its ingested result names no foreign
+    repository, for up to `judgment_check_rounds` calls; the last result
+    (its foreign entries already rejected) once they are spent. Each call
+    is a fresh session, so a re-send never un-gates an earlier defect
+    (`_carry_defects`), and a re-send that crashes leaves the earlier
+    result standing."""
+    rounds = caps.get("judgment_check_rounds",
+                      DEFAULT_CAPS["judgment_check_rounds"])
+    feedback: list[str] = []
+    result: dict | None = None
+    rnd = 0
+    while True:
+        try:
+            latest = await once(feedback)
+        except PidExhaustedError:
+            raise
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            if result is None:
+                raise
+            log(f"  {name}: the re-send failed ({_brief_worker_exc(e)}); "
+                "keeping the earlier result")
+            return result
+        result = latest if result is None else _carry_defects(result, latest)
+        issues = (latest or {}).get("repo_mismatches")
+        if not issues:
+            return result
+        for issue in issues:
+            log(f"  {name}: {issue}")
+        rnd += 1
+        if rnd >= rounds:
+            return result
+        feedback = [_format_check_feedback(issues, rnd - 1, rounds)]
+
+
+def _carry_defects(earlier: dict, latest: dict) -> dict:
+    """`latest`, plus each defect of `earlier` it does not restate at the
+    same `where` / `location`. Where `latest` names a location fewer times
+    than `earlier` did, which one it restated is unknown, so every earlier
+    defect there that it does not repeat verbatim is carried."""
+    out = latest
+    for field, at in (("solution_defects", "where"), ("defects", "location")):
+        now = latest.get(field) or []
+        seen = Counter(d.get(at) for d in now)
+        had = Counter(d.get(at) for d in earlier.get(field) or [])
+        lost = [d for d in earlier.get(field) or []
+                if seen[d.get(at)] < had[d.get(at)] and d not in now]
+        if lost:
+            out = {**out, field: [*(out.get(field) or []), *lost]}
+    return out
+
+
+def _repo_path_issues(schema_key: str, result: dict,
+                      roots: Mapping[str, str],
+                      inspect_dirs: Sequence[str] = ()) -> list[str]:
+    """`OFF_REPO_PATH` for each path of a planning worker's result that does
+    not resolve under the root of the repo it names, nor under a
+    reference-only inspect dir. Nothing at one repository."""
+    if not _multi_repo():
+        return []
+    issues: list[str] = []
+
+    def check(repo: object, raw: object, label: str) -> None:
+        if not isinstance(raw, str) or not raw:
+            return
+        root = roots.get(repo) if isinstance(repo, str) else None
+        full = raw if root is None or os.path.isabs(raw) \
+            else os.path.join(root, raw)
+        if root is not None and (
+                _resolves_under(raw, Path(root))
+                or any(_resolves_under(full, Path(d)) for d in inspect_dirs)):
+            return
+        issues.append(
+            f"OFF_REPO_PATH: {label} — {raw!r} is not a path inside "
+            f"repository {repo!r}; name the repo that holds it and give the "
+            "path relative to that repository")
+
+    for rewrite, _path, box, key, label in _repo_fields(schema_key, result):
+        value = result if box is None else box[key]
+        if rewrite == "list":
+            for i, e in enumerate(value):
+                if isinstance(e, dict):
+                    check(e.get("repo"), e.get("path"), f"{label}[{i}]")
+            continue
+        repo = value.get("repo")
+        for field in ("path", "file", "test_file"):
+            check(repo, value.get(field), f"{label}.{field}")
+        # A sweep's globs: its own object (classifier) or a site's.
+        for sweep, where in ((value, label),
+                             (value.get("sweep"), f"{label}.sweep")):
+            if isinstance(sweep, dict):
+                for field in ("paths", "exclude_paths"):
+                    for glob in sweep.get(field) or []:
+                        check(repo, glob, f"{where}.{field}")
+    return issues
 
 
 # =========================================================================
@@ -13723,6 +13973,50 @@ def _subtask_repo(subtask: Mapping) -> str:
     return subtask["repo"] if _multi_repo() else _repo_alias()
 
 
+def _repo_roots(st: "State") -> dict[str, str]:
+    """{alias: root} of the run's repositories, as recorded; empty at one
+    repository, whose readers keep `st.repo_root`."""
+    if not _multi_repo():
+        return {}
+    return {a: st.data["repos"][a]["root"] for a in _repo_aliases()}
+
+
+def _repo_read_trees(st: "State") -> dict[str, str]:
+    """{alias: tree} planning reads each repository at: its planning tree,
+    else its checkout."""
+    planning = st.data.get("planning_worktrees") or {}
+    return {a: planning.get(a) or root for a, root in _repo_roots(st).items()}
+
+
+def _planning_sweep_tree(st: "State") -> "str | Path | dict[str, str]":
+    """What sweeps are enumerated on: one tree, or at several repositories
+    each one's, picked by the sweep's `repo`."""
+    return _repo_read_trees(st) if _multi_repo() else _judgment_cwd(st)
+
+
+def _planning_path_issues(schema_key: str, result: dict,
+                          st: "State") -> list[str]:
+    """`_repo_path_issues` against the run's recorded repositories."""
+    return _repo_path_issues(schema_key, result, _repo_roots(st),
+                             st.data.get("inspect_dirs") or ())
+
+
+def _die_on_off_repo(schema_key: str, result: dict, st: "State") -> None:
+    """die() on an off-repo path left when a planning worker's check rounds
+    are spent."""
+    left = _planning_path_issues(schema_key, result, st)
+    if left:
+        die(f"{schema_key}: " + "; ".join(left))
+
+
+def _sid_repo(st: "State", sid: str) -> str:
+    """The repository of subtask `sid`, from its spec."""
+    if not _multi_repo():
+        return _repo_alias()
+    spec = st.path.parent / "subtasks" / f"{sid}.json"
+    return _subtask_repo(json.loads(spec.read_text()))
+
+
 def _subtask_repo_field(subtask: Mapping) -> dict:
     """`{"repo": ...}` for a record built from `subtask`, when it carries
     one (only a run of several repositories asks for it)."""
@@ -18558,7 +18852,8 @@ def _integration_defect_label(d: dict) -> str:
 
 
 def check_overlap_judge_output(
-    output: dict, plans: list[dict], repo_root: Path,
+    output: dict, plans: list[dict], repo_root: Path | None,
+    roots: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Mechanical checks on the overlap judge's collision list."""
     issues: list[str] = []
@@ -18578,11 +18873,15 @@ def check_overlap_judge_output(
     # the prompt ties the confidence floor to artifact verifiability,
     # also pushes the judge to self-downgrade below the
     # LOW_CONFIDENCE threshold on findings that were correct.
-    planned_files: set[str] = set()
+    # At several repositories `artifact_paths` entries are `{repo, path}`
+    # and a file is known by both (`roots`).
+    multi = _multi_repo()
+    planned_files: set[tuple[str, str]] = set()
     for plan in plans:
         for s in plan.get("subtasks", []):
             for f in s.get("files_likely_touched", []) or []:
-                planned_files.add(_normalize_artifact_path(f))
+                planned_files.add((_subtask_repo(s) if multi else "",
+                                   _normalize_artifact_path(f)))
 
     for c in collisions:
         # `artifact` is a LOGICAL name the prompt asks for in prose ("the
@@ -18606,13 +18905,29 @@ def check_overlap_judge_output(
         paths = c.get("artifact_paths") or []
         if not paths:
             continue
-        if any(_normalize_artifact_path(p) in planned_files
-               or (repo_root / p).exists() for p in paths):
+        if multi:
+            pair = {_subtask_repo(by_id[k]) for k in
+                    (c.get("a_sid"), c.get("b_sid")) if k in by_id}
+            for e in paths:
+                if pair and e["repo"] not in pair:
+                    issues.append(
+                        f"ARTIFACT_REPO_MISMATCH: collision "
+                        f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
+                        f"names {e['repo']}:{e['path']}, a repository "
+                        "neither subtask is in")
+            keyed = [(e["repo"], e["path"], Path((roots or {})[e["repo"]]))
+                     for e in paths]
+            shown = sorted(f"{e['repo']}:{e['path']}" for e in paths)
+        else:
+            keyed = [("", p, repo_root) for p in paths]
+            shown = sorted(paths)
+        if any((r, _normalize_artifact_path(p)) in planned_files
+               or (root / p).exists() for r, p, root in keyed):
             continue
         issues.append(
             f"PHANTOM_ARTIFACT: collision "
             f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
-            f"names artifact path(s) {sorted(paths)!r} which do not "
+            f"names artifact path(s) {shown!r} which do not "
             "exist in the repo and are not in any subtask's "
             "files_likely_touched")
 
@@ -18826,14 +19141,23 @@ def check_provision_output(
 
 
 def check_integrator_output(result: dict) -> list[str]:
-    """Mechanical checks for the integrator.
+    """Mechanical checks for the integrator: at several repositories, a
+    `repo` other than the subtask's.
 
     The resolution self-score gate was removed — integration_judge is the
     authoritative behavioral-integration gate (DESIGN §8). The confidence
     object is still emitted (§8 falsifier/gap discipline record)."""
-    # No checks — integration_judge is the gate. This function remains as
-    # the check callback slot for _run_checked_loop in integrate_wave.
-    return []
+    # Nothing else — integration_judge is the behavioral gate.
+    return list(result.get("repo_mismatches") or [])
+
+
+def _reject_foreign_integration(ires: dict | None, repo: str) -> dict | None:
+    """An integrator result still naming another repository when its check
+    rounds are spent is no resolution of this subtask's merge."""
+    if not ires or not _multi_repo() or ires.get("repo") == repo:
+        return ires
+    return {**ires, "status": "failed",
+            "diagnosis": "; ".join(ires.get("repo_mismatches") or [])}
 
 
 # Mechanical-check labels that are reported but must NOT drive a re-drive.
@@ -18870,7 +19194,7 @@ def check_implementer_output(
             f"check_implementer_output: subtask must be a dict, got "
             f"{type(subtask).__name__} — do NOT 'fix' this by defaulting to "
             f"{{}}, which silently disables NO_PLANNED_FILES_TOUCHED")
-    issues: list[str] = []
+    issues: list[str] = list(result.get("repo_mismatches") or [])
     planned = set(subtask.get("files_likely_touched", []) or [])
 
     if planned and actual_files:
@@ -35328,6 +35652,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             f"claude_p called with unknown schema_key {schema_key!r}; "
             f"expected one of {sorted(_allowed_schema_keys)}"
         )
+    if _multi_repo() and schema_key in REPO_DEFERRED_SCHEMAS:
+        raise ValueError(
+            f"claude_p: {schema_key!r} is not run over several repositories "
+            "yet; its paths name no repository (REPO_DEFERRED_SCHEMAS)")
     worker_schema = _workspace_schema(schema_key, _repo_aliases())
     schema = json.dumps(worker_schema, separators=(",", ":"))
     leerie_dir = st.path.parent
@@ -38537,8 +38865,17 @@ def _sweep_issues(result: dict, tree: str | Path, caps: dict,
     return issues
 
 
-def _sweep_enumerate_cached(tree: str | Path, sweep: dict,
-                            cache: dict | None, rev: str = "HEAD") -> dict:
+def _sweep_tree(tree: "str | Path | Mapping[str, str]",
+                sweep: Mapping) -> str | Path:
+    """The tree one sweep is read on: `tree`, or of a per-repository map the
+    one the sweep's `repo` names."""
+    return tree[sweep["repo"]] if isinstance(tree, Mapping) else tree
+
+
+def _sweep_enumerate_cached(tree: "str | Path | Mapping[str, str]",
+                            sweep: dict, cache: dict | None,
+                            rev: str = "HEAD") -> dict:
+    tree = _sweep_tree(tree, sweep)
     key = (str(tree), rev, json.dumps(
         {k: v for k, v in sweep.items() if k != "part"}, sort_keys=True))
     if cache is not None and key in cache:
@@ -38566,12 +38903,14 @@ def _sweep_derived(out: list, got: dict, sweep: dict, text: str,
     made: list[int] = []
     for f in sorted(by_file):
         insts = by_file[f]
+        label = f"{spec['repo']}:{f}" if "repo" in spec else f
         made.append(len(out))
         out.append({
-            "item": f"{text} — at every instance in {f} ({len(insts)})",
+            "item": f"{text} — at every instance in {label} ({len(insts)})",
             **anchor,
             "verifiability": "tree",
-            "parts": [_sweep_part_text(x) for x in insts],
+            "parts": [_sweep_part_text(
+                {**x, "file": label} if label != f else x) for x in insts],
             "sweep_of": {**origin, "file": f, "spec": spec},
             "instances": insts,
         })
@@ -38619,6 +38958,9 @@ def _site_sweep_specs(defect_scope: object) -> list[tuple[dict, dict]]:
         sw = site.get("sweep")
         if (site.get("disposition", "fix") == "fix" and isinstance(sw, dict)
                 and _sweep_specs({"sweeps": [sw]})):
+            # A site's sweep is read in the site's repository.
+            if "repo" in site:
+                sw = {**sw, "repo": site["repo"]}
             out.append((site, sw))
     return out
 
@@ -38643,7 +38985,7 @@ def _site_sweep_issues(result: dict, tree: str | Path, caps: dict,
     must pass what `_sweep_issues` asks of a classifier sweep, part aside,
     named by `sites[<n>].sweep`."""
     issues: list[str] = []
-    dirs = None
+    dirs_of: dict[str, set[str]] = {}
     for n, s in enumerate(result.get("sites") or []):
         if not isinstance(s, dict) or s.get("disposition", "fix") != "fix":
             continue
@@ -38654,16 +38996,18 @@ def _site_sweep_issues(result: dict, tree: str | Path, caps: dict,
                 "pattern in many places; give it the `sweep` that enumerates "
                 "them.")
         elif s.get("extent") != "pattern" and isinstance(s.get("file"), str):
-            if dirs is None:
-                dirs = _tree_dirs(tree) or set()
-            if s["file"].strip().strip("/") in dirs:
+            at = str(_sweep_tree(tree, s))
+            if at not in dirs_of:
+                dirs_of[at] = _tree_dirs(at) or set()
+            if s["file"].strip().strip("/") in dirs_of[at]:
                 issues.append(
                     f"SITE_IS_A_DIRECTORY: sites[{n}] — `{s['file']}` is a "
                     "directory, so the site is a pattern across its files: "
                     "type `extent: pattern` with a `sweep`, or name the one "
                     "file it is.")
     shaped = {"required_items": [
-        {"item": "", "sweeps": [{**s["sweep"], "part": ""}]}
+        {"item": "", "sweeps": [{**s["sweep"], "part": "",
+                                 **_subtask_repo_field(s)}]}
         if isinstance(s, dict) and isinstance(s.get("sweep"), dict)
         and s.get("disposition", "fix") == "fix" else {}
         for s in result.get("sites") or []]}
@@ -38930,11 +39274,15 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     # Sweeps are enumerated on the tree the classifier read (DESIGN §8 *A
     # sweep's instances are items*); one enumeration per spec serves the
     # check and the derived items.
-    sweep_tree = _judgment_cwd(st)
+    sweep_tree = _planning_sweep_tree(st)
     sweep_cache: dict = {}
 
     def _check(r: dict) -> list[str]:
         checks_run[0] += 1
+        off_repo = _planning_path_issues("classifier", r, st)
+        if off_repo:
+            # An unresolvable sweep is not enumerated.
+            return off_repo
         return (check_classifier_output(r, repo_root,
                                         judge_confirmed=judge_confirmed)
                 + _d1_coverage_holes(r, units,
@@ -39013,6 +39361,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
         log(f"  classifier: {w}")
     if result is None:
         die("classifier crashed and produced no result")
+    _die_on_off_repo("classifier", result, st)
     cats = [c for c in result.get("categories", []) if c in CATEGORIES]
     if not cats:
         die("classifier returned no recognized categories")
@@ -39596,7 +39945,7 @@ def _settle_scope_reading(st: State) -> None:
     # Each file a site's sweep hits becomes a required item (DESIGN §8 *A
     # sweep's instances are items*), appended after the classifier's.
     items, site_rec = _derive_site_sweep_items(
-        st.data.get("required_items") or [], scope, _judgment_cwd(st))
+        st.data.get("required_items") or [], scope, _planning_sweep_tree(st))
     if site_rec:
         st.data["required_items"] = items
         st.data["sweeps"] = [r for r in st.data.get("sweeps") or []
@@ -40332,6 +40681,12 @@ async def phase_artifact_registry(
         except Exception:
             pass  # degrade silently; the worker runs without the map
 
+    feedback_slot: list[str] = []
+
+    async def _on_feedback(fb: str) -> dict:
+        feedback_slot[:] = [fb]
+        return {}
+
     async def _invoke() -> dict:
         st.bump_workers(caps)
         user_prompt = (
@@ -40340,7 +40695,7 @@ async def phase_artifact_registry(
             "Keep it short and high-confidence; empty `artifacts` is valid "
             "when the task creates nothing two planners would need to name "
             "the same way."
-        )
+        ) + "".join("\n\n" + fb for fb in feedback_slot)
         return await claude_p(
             user_prompt=user_prompt, system_prompt=sys_prompt,
             schema_key="artifact_registry", cwd=_judgment_cwd(st),
@@ -40351,17 +40706,22 @@ async def phase_artifact_registry(
             add_dirs=st.data.get("inspect_dirs") or None,
         )
 
-    # No gating check — the schema validation inside claude_p is the only
-    # correctness bar. _run_checked_loop still gives the bounded fresh-session
-    # retry on a WorkerError (infra crash). check returns no issues ever.
+    # No quality check — the schema validation inside claude_p is the only
+    # correctness bar. _run_checked_loop gives the bounded fresh-session
+    # retry on a WorkerError (infra crash); the one issue the check can
+    # return is an off-repo path in a run of several repositories.
     result, _warnings = await _run_checked_loop(
-        invoke=_invoke, check=lambda _r: [], name="artifact_registry",
+        invoke=_invoke,
+        check=lambda r: _planning_path_issues("artifact_registry", r, st),
+        name="artifact_registry",
         max_rounds=caps["judgment_check_rounds"],
+        make_feedback_prompt=_on_feedback,
     )
     if result is None:
         log("  artifact-registry: worker crashed every round; degrading "
             "(planners run without the shared vocabulary) — non-fatal")
         return []
+    _die_on_off_repo("artifact_registry", result, st)
     artifacts = [
         a for a in (result.get("artifacts") or [])
         if isinstance(a, dict) and a.get("tag") and a.get("path")
@@ -40416,7 +40776,7 @@ async def phase_defect_scope_audit(
     # A site's sweep is checked on the tree the auditor read (DESIGN §8 *A
     # sweep's instances are items*); its items are derived only once the
     # reading is settled (_settle_scope_reading), on the same tree.
-    sweep_tree = _judgment_cwd(st)
+    sweep_tree = _planning_sweep_tree(st)
     sweep_cache: dict = {}
     feedback_slot: list[str] = []
 
@@ -40453,8 +40813,10 @@ async def phase_defect_scope_audit(
 
     result, _warnings = await _run_checked_loop(
         invoke=_invoke,
-        check=lambda r: (_site_sweep_issues(r, sweep_tree, caps, sweep_cache)
-                         + _reading_issues(r)),
+        check=lambda r: (
+            _planning_path_issues("defect_scope_auditor", r, st)
+            or _site_sweep_issues(r, sweep_tree, caps, sweep_cache)
+            + _reading_issues(r)),
         name="defect_scope_auditor",
         max_rounds=caps["judgment_check_rounds"],
         make_feedback_prompt=_on_feedback,
@@ -40498,6 +40860,7 @@ async def phase_defect_scope_audit(
             return {"applicable": False}
 
     def _valid_sites(r: dict) -> list[dict]:
+        _die_on_off_repo("defect_scope_auditor", r, st)
         return [s for s in (r.get("sites") or [])
                 if isinstance(s, dict) and s.get("file") and s.get("symbol")]
 
@@ -40673,6 +41036,18 @@ def _check_site_claims(result: dict, defect_scope: object) -> list[str]:
             or result.get("status") == "blocked"):
         return []
     issues: list[str] = []
+    if _multi_repo():
+        site_repo = {s["site_id"]: s.get("repo")
+                     for s in _scope_sites(defect_scope)}
+        for sub in result.get("subtasks") or []:
+            for c in ((sub.get("claims") or {}).get("sites") or []):
+                want_repo = site_repo.get(c.get("site_id"))
+                if want_repo and want_repo != _subtask_repo(sub):
+                    issues.append(
+                        f"SITE_REPO_MISMATCH: {sub.get('id', '?')} claims "
+                        f"{c['site_id']}, a site in repository {want_repo!r}, "
+                        f"but is in {_subtask_repo(sub)!r}; only a subtask of "
+                        "the site's repository may claim it")
     for r in _site_claim_rows(result, defect_scope):
         where = f"{r['file']} :: {r['symbol']}"
         want = (f"the audit's resolution is `{r['auditor_kind'] or 'other'}`"
@@ -46328,7 +46703,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         "collisions exist, return {\"collisions\": []}."
     )
 
-    repo_root = Path(st.repo_root)
+    repo_root = None if _multi_repo() else Path(st.repo_root)
     oj_up_parts: list[str] = [user_prompt]
 
     async def _invoke_oj() -> dict:
@@ -46354,7 +46729,10 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
 
     output, oj_warnings = await _run_checked_loop(
         invoke=_invoke_oj,
-        check=lambda r: check_overlap_judge_output(r, plans, repo_root),
+        check=lambda r: (
+            _planning_path_issues("plan_overlap_judge", r, st)
+            or check_overlap_judge_output(r, plans, repo_root,
+                                          _repo_roots(st))),
         name="plan_overlap_judge",
         max_rounds=caps["judgment_check_rounds"],
         make_feedback_prompt=_on_oj_fb,
@@ -46365,6 +46743,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         log(f"  overlap-judge: {w}")
     if output is None:
         die("plan overlap judge crashed and produced no result")
+    _die_on_off_repo("plan_overlap_judge", output, st)
 
     # Persist the raw judge output for audit, even before applying —
     # if a later die() fires (unresolvable, or _validate_overlap_judge_output),
@@ -48246,13 +48625,14 @@ async def _run_implementer(sid: str, leerie_dir: Path, caps: dict, st: State,
         up.append(f"NOTE FROM ORCHESTRATOR: {note}")
     st.bump_workers(caps)
     try:
-        return await claude_p(user_prompt="\n".join(up), system_prompt=sys_prompt,
-                              schema_key="implementer", cwd=worktree,
-                              allowed_tools=ACT_TOOLS, max_turns=120,
-                              autonomous=True, caps=caps, st=st,
-                              model=models["implementer"],
-                              effort=efforts["implementer"], sid=sid,
-                              notes_id=sid)
+        return _ingest_subtask_result("implementer", await claude_p(
+            user_prompt="\n".join(up), system_prompt=sys_prompt,
+            schema_key="implementer", cwd=worktree,
+            allowed_tools=ACT_TOOLS, max_turns=120,
+            autonomous=True, caps=caps, st=st,
+            model=models["implementer"],
+            effort=efforts["implementer"], sid=sid,
+            notes_id=sid), _sid_repo(st, sid))
     except WorkerError as e:
         # worker could not return schema-valid output even after a retry
         # (e.g. it hit --max-turns mid-task) -> treat as a handoff so a fresh
@@ -50293,9 +50673,9 @@ async def _run_conformer(sid: str, leerie_dir: Path, worktree: str,
     # implementer at _run_implementer() places bump_workers outside its try
     # because for the implementer the budget-exhausted error IS meant to
     # abort the run.
-    try:
+    async def _once(feedback: list[str]) -> dict:
         st.bump_workers(caps)
-        raw = await claude_p(user_prompt="\n".join(up),
+        raw = await claude_p(user_prompt="\n".join([*up, *feedback]),
                              system_prompt=sys_prompt,
                              schema_key="conformer", cwd=worktree,
                              allowed_tools=ACT_TOOLS, max_turns=60,
@@ -50303,7 +50683,11 @@ async def _run_conformer(sid: str, leerie_dir: Path, worktree: str,
                              model=models["conformer"],
                              effort=efforts["conformer"],
                              sid=f"{sid}-conformer")
-        return _expand_conformer_output(raw)
+        return _ingest_subtask_result("conformer", raw, _sid_repo(st, sid))
+
+    try:
+        return _expand_conformer_output(await _resend_repo_mismatches(
+            _once, caps, f"{sid}-conformer"))
     except PidExhaustedError:
         # Re-raised rather than swallowed like the generic WorkerError
         # below (of which this is a subclass): the caller
@@ -72724,8 +73108,10 @@ async def _run_plan_item_check(st: "State", subtasks: dict, caps: dict,
             caps=caps, st=st, model=rec["model"], effort=rec["effort"],
             sid="plan_item_checker")
         for c in (out or {}).get("conflicts") or []:
-            if isinstance(c, dict) and _verify_plan_conflict(c, items,
-                                                             subtasks):
+            if (isinstance(c, dict)
+                    and _verify_plan_conflict(c, items, subtasks)
+                    and not _planning_path_issues(
+                        "plan_item_checker", {"conflicts": [c]}, st)):
                 rec["conflicts"].append(c)
             else:
                 rec["rejected"] += 1
@@ -72900,6 +73286,24 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
     return False
 
 
+def _verify_repo_evidence(st: "State", item: dict, *, task_files: list[Path],
+                          files_root: Path, tree: Path,
+                          base: str) -> bool | None:
+    """`_verify_intent_evidence`, a `code` or `history` quote of a run over
+    several repositories read in the repository its `repo` names, at the
+    commit that repository is read at."""
+    if _multi_repo() and item.get("source") in ("code", "history"):
+        at = _repo_read_trees(st).get(item.get("repo"))
+        head = _git_sync([*_tree_git_args(at), "rev-parse", "--verify", "-q",
+                          "HEAD^{commit}"]) if at else None
+        if head is None or head.returncode:
+            return False
+        tree, base = Path(at), head.stdout.strip()
+    return _verify_intent_evidence(
+        item, task=st.data.get("task", ""), task_files=task_files,
+        files_root=files_root, tree=tree, base=base)
+
+
 def _intent_verdict_trusted(evidence: list[dict]) -> bool:
     """At least one checkable quote, and every checkable quote held."""
     checked = [e for e in evidence if e.get("source") in INTENT_CHECKED_SOURCES]
@@ -72960,9 +73364,9 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                 caps=caps, st=st, model=rec["model"], effort=rec["effort"],
                 sid=f"intent-resolver-{qid}",
                 add_dirs=[str(files_root)] if files else None)
-            ev = [{**e, "ok": _verify_intent_evidence(
-                      e, task=st.data.get("task", ""), task_files=files,
-                      files_root=files_root, tree=cwd, base=base)}
+            ev = [{**e, "ok": _verify_repo_evidence(
+                      st, e, task_files=files, files_root=files_root,
+                      tree=cwd, base=base)}
                   for e in (out or {}).get("evidence") or []
                   if isinstance(e, dict)]
             rec.update(decision=str((out or {}).get("decision") or ""),
@@ -91065,7 +91469,8 @@ async def _integration_judge_verdict(
     merge of a repaired tree over both parents re-judges it whole, with no
     prior findings shown). `(gating, advisories)`, or None when the judge
     crashed every round."""
-    repo_root = Path(st.repo_root)
+    repo = _sid_repo(st, sid)
+    repo_root = Path(_repo_roots(st).get(repo) or st.repo_root)
     sys_prompt_judge = _load_prompt("integration_judge")
     merge_diff = (await _run_proc(["git", *_tree_git_args(staging), "show", "--format=%B", rev],
                                  cwd=str(staging))).stdout
@@ -91074,6 +91479,12 @@ async def _integration_judge_verdict(
     judge_cwd: list[Path] = []
 
     async def _invoke_integration_judge() -> dict:
+        # A foreign repo is sent back here: the loop below stops on a
+        # gating defect, so it has no feedback round of its own.
+        return await _resend_repo_mismatches(
+            _judge_once, caps, f"integration_judge-{sid}")
+
+    async def _judge_once(feedback: list[str]) -> dict:
         st.bump_workers(caps)
         user_prompt = (
             f"CONFLICT RESOLUTION TO REVIEW:\n"
@@ -91087,8 +91498,9 @@ async def _integration_judge_verdict(
             f"Attack the merged result for behavioral breakage. "
             f"Return only the JSON object per your schema."
         )
-        return await claude_p(
-            user_prompt=user_prompt, system_prompt=sys_prompt_judge,
+        return _ingest_subtask_result("integration_judge", await claude_p(
+            user_prompt="\n\n".join([user_prompt, *feedback]),
+            system_prompt=sys_prompt_judge,
             schema_key="integration_judge", cwd=str(judge_cwd[0]),
             allowed_tools=INSPECT_TOOLS, max_turns=30, autonomous=False,
             caps=caps, st=st,
@@ -91096,7 +91508,7 @@ async def _integration_judge_verdict(
             effort=efforts.get("integration_judge"),
             sid=f"integration_judge-{sid}",
             add_dirs=st.data.get("inspect_dirs") or None,
-        )
+        ), repo)
 
     def _check_integration(judge_result: dict) -> list[str]:
         # Side-effect free: `_run_checked_loop` calls it per round and the
@@ -91546,20 +91958,29 @@ async def _integration_repair_round(
         dropped["lines"], stale)
     sys_prompt = _load_prompt("integrator")
 
+    repo = _sid_repo(st, sid)
+    repair_feedback: list[str] = []
+
     async def _invoke_repair() -> dict:
         st.bump_workers(caps)
-        return await claude_p(
-            user_prompt=prompt, system_prompt=sys_prompt,
+        return _ingest_subtask_result("integrator", await claude_p(
+            user_prompt="\n\n".join([prompt, *repair_feedback]),
+            system_prompt=sys_prompt,
             schema_key="integrator", cwd=str(staging),
             allowed_tools=ACT_TOOLS, max_turns=60,
             autonomous=True, caps=caps, st=st,
             model=models["integrator"], effort=efforts["integrator"],
-            sid=f"integrator-repair-{sid}")
+            sid=f"integrator-repair-{sid}"), repo)
+
+    async def _on_repair_fb(fb: str) -> dict:
+        repair_feedback[:] = [fb]
+        return {}
 
     ires, warnings = await _run_checked_loop(
         invoke=_invoke_repair, check=lambda r: check_integrator_output(r),
         name=f"integrator-repair-{sid}",
         max_rounds=caps["judgment_check_rounds"],
+        make_feedback_prompt=_on_repair_fb,
         log_path=_worker_log_path(leerie_dir, f"integrator-repair-{sid}",
                                   "integrator"))
     for w in warnings:
@@ -91574,6 +91995,7 @@ async def _integration_repair_round(
         entry["verdict"] = verdict
         return {"verdict": verdict}
 
+    ires = _reject_foreign_integration(ires, repo)
     if ires is None:
         return await _reset("crashed", "its integrator crashed")
     status = ires.get("status")
@@ -92148,7 +92570,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
         async def _invoke_integrator() -> dict:
             st.bump_workers(caps)
             try:
-                return await claude_p(
+                return _ingest_subtask_result("integrator", await claude_p(
                     user_prompt="\n\n".join(up_parts),
                     system_prompt=sys_prompt,
                     schema_key="integrator", cwd=str(staging),
@@ -92156,7 +92578,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
                     autonomous=True, caps=caps, st=st,
                     model=models["integrator"],
                     effort=efforts["integrator"],
-                    sid=f"integrator-{sid}")
+                    sid=f"integrator-{sid}"), _sid_repo(st, sid))
             except (WorkerError, subprocess.TimeoutExpired) as exc:
                 # Both are infrastructure — a timeout no less than a killed
                 # session or an exit with no schema-valid JSON — and both
@@ -92234,6 +92656,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
             results[sid] = {"subtask_id": sid, "status": "unconverged",
                             "summary": "integration backed out"}
             continue
+        ires = _reject_foreign_integration(ires, _sid_repo(st, sid))
         if ires.get("status") == "resolved":
             # the integrator must have actually committed the merge — a
             # 'resolved' claim with the worktree still mid-merge is a lie,
