@@ -2636,7 +2636,8 @@ r16 H2's two scenarios):
     Nothing needs it for reading: git's `safe.directory '*'` is baked in,
     and a checkout's modes let `leerie` read it (measured rootful, checkout
     owned by 1234, read-only: every read above works). It now runs only on a
-    writable `/work`, which locally `/work` never is. Rootless never ran it.
+    writable repository mount (each `/work/<alias>` the launcher names, else
+    `/work`), which no local repository mount is. Rootless never ran it.
   - *The setup hook and `mise install`* ran with the checkout as their
     working directory. A hook or `mise` (`mise.lock`, a configured `.venv`)
     could write there. They now run in a throwaway checkout of the planning
