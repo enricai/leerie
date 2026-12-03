@@ -23,7 +23,10 @@ def _path_properties(schema):
 
     def walk(node, path):
         for name, sub in (node.get("properties") or {}).items():
-            if re.search(r"path|file|(^|_)dir|where|location", name):
+            # A `$ref` property is judged at its `$defs` target.
+            ref = "$ref" in sub or "$ref" in (sub.get("items") or {})
+            if not ref and re.search(r"path|file|(^|_)dir|where|location",
+                                     name):
                 found.append((*path, name))
             walk(sub, (*path, name))
         if isinstance(node.get("items"), dict):
