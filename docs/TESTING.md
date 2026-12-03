@@ -9390,6 +9390,15 @@ a second case `exclusive`/`unsettled` gets no swing; a first case that is
 neither stops the judging (no added judge calls); the task-required route
 stays all-or-nothing. The first two fail on the pre-fix code (barnacle
 #795 round 5: second case never judged, swing unreachable).
+`tests/test_redrive_unjudged_break_not_contested.py` drives the real
+`_run_delivery_redrive` over `tests/test_shown_probe_contest.py`'s world with
+a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
+breaks (DESIGN §8 *A break too wide to judge contests nothing*, #602): the
+round is rolled back with `pinned_unjudged`, nothing contested, no judge
+called; the next round is driven with every broken case and the rolled-back
+commit in its prompt, its fix that keeps both is kept, and the outcome is
+`done`. A break of exactly the bound still contests. The first fails on the
+pre-fix code (one implementer call, the probe contested).
 `tests/test_escalation_own_budget.py` drives the real
 `_run_delivery_redrive` with `subtask_redrive_rounds = 1`, so the round that
 schedules an escalation is its owners' last (DESIGN §8 *Delivery re-drive*
