@@ -179,15 +179,18 @@ def _planning_state(leerie, tmp_path, work):
 
 def _run_phase_plan(leerie, st, monkeypatch, answers):
     """Drive `phase_plan` with a planner answering `answers` in turn (the
-    last one repeats); returns the plans and every prompt it was sent."""
+    last one repeats) and a fit judge that splits nothing; returns the plans
+    and every prompt the planner was sent."""
     prompts: list[str] = []
 
-    async def planner(*_args, user_prompt, schema_key, **_kw):
+    async def worker(*_args, schema_key, user_prompt="", **_kw):
+        if schema_key == "fit_judge":
+            return {"score": 0.9}
         assert schema_key == "planner"
         prompts.append(user_prompt)
         return copy.deepcopy(answers[min(len(prompts), len(answers)) - 1])
 
-    monkeypatch.setattr(leerie, "claude_p", planner)
+    monkeypatch.setattr(leerie, "claude_p", worker)
     caps = {**leerie.DEFAULT_CAPS, "planner_samples": 1,
             "planner_check_rounds": 3}
     models = {"planner": "sonnet"}
