@@ -241,6 +241,47 @@ def test_other_inspect_dirs_still_work(tmp_path: Path):
     assert passed == ["/inspect/ref", f"/work/{w['repo'].name}/sub"]
 
 
+@pytest.mark.parametrize("argv", [["--repo", "."], ["--repo", "sub/.."]])
+def test_a_dot_path_takes_the_repositorys_name(tmp_path: Path, argv):
+    w = make_world(tmp_path)
+    (w["repo"] / "sub").mkdir(exist_ok=True)
+    rc, out = run_to_end(w, [*argv, "workspace"], cwd=w["repo"])
+    assert rc == 0, out
+    assert _listed(out) == [f"  repo  {w['repo'].resolve()}"]
+
+
+def test_relative_paths_at_several_repositories(tmp_path: Path):
+    """From inside a repository a relative task file and --answers value are
+    passed as `<alias>/<subdir>/...`, relative to /work."""
+    w = make_world(tmp_path)
+    repo, api = _two_repos(w)
+    sub = repo / "sub"
+    sub.mkdir(exist_ok=True)
+    (sub / "t.md").write_text("a task\n")
+    rc, out = run_to_end(
+        w, ["--no-push", "--repo", str(repo), "--repo", str(api),
+            "--answers", "a.json", "t.md"], cwd=sub)
+    assert rc == 0, out
+    argv = run_argv(w)
+    assert "repo/sub/t.md" in argv
+    assert argv[argv.index("--answers") + 1] == "repo/sub/a.json"
+
+
+@pytest.mark.parametrize("args", [
+    ["t.md"], ["--answers", "a.json", "a task"],
+    ["--answers=a.json", "a task"]])
+def test_relative_path_inside_no_repository_dies(tmp_path: Path, args):
+    w = make_world(tmp_path)
+    _two_repos(w)
+    (w["world"] / "t.md").write_text("a task\n")
+    rc, out = run_to_end(
+        w, ["--no-push", "--repo", "repo", "--repo", "api", *args],
+        cwd=w["world"])
+    assert rc == 1, out
+    assert "inside none of the workspace's repositories" in out
+    assert run_argv(w) == []
+
+
 def test_config_needs_one_repository(tmp_path: Path):
     w = make_world(tmp_path)
     _two_repos(w)

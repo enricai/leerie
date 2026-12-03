@@ -98,8 +98,13 @@ _workspace_die() {
 # A directory's alias when the operator wrote none: its basename, lowercased,
 # every character outside [a-z0-9-] made `-`, leading `-` dropped.
 _workspace_alias_of() {
-  local a
-  a="$(basename "$1" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9-]/-/g; s/^-*//')"
+  local a d="$1"
+  # `.` and `..` have no name of their own (`--repo .`): the repository's is
+  # taken.
+  case "$d" in
+    */.|*/..|*/./|*/../) d="$(_workspace_toplevel "$d")" || exit 1 ;;
+  esac
+  a="$(basename "$d" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9-]/-/g; s/^-*//')"
   [ -n "$a" ] || _workspace_die "no repository alias can be made from '$1'; name one: --repo <alias>=$1"
   printf '%s\n' "$a"
 }
@@ -374,6 +379,12 @@ if _ws_i="$(_workspace_holding "$OPERATOR_DIR")"; then
   fi
 fi
 unset _ws_i
+# With more than one repository, a relative path the container would read
+# names nothing from a directory inside none of them (it reads from /work).
+_workspace_relative_ok() {
+  [ ${#WORKSPACE_PATHS[@]} -le 1 ] || [ -n "$OPERATOR_SUBDIR" ] \
+    || _workspace_die "relative path '$1': $OPERATOR_DIR is inside none of the workspace's repositories; give a path inside a repository (an absolute /work/<alias>/<path>, or run from inside one)"
+}
 unset LEERIE_LAUNCHER_CWD LEERIE_LAUNCHER_PID _leerie_self _leerie_bash
 
 # A path the operator gave relative to where they started leerie (a flag or an
@@ -5837,6 +5848,9 @@ case "$LEERIE_TASK_ARG" in
       remote_log "task file not found: $LEERIE_TASK_ARG"
       exit 1
     fi
+    if [ -n "$LEERIE_TASK_ARG" ] && [ "${LEERIE_TASK_ARG#/}" = "$LEERIE_TASK_ARG" ]; then
+      _workspace_relative_ok "$LEERIE_TASK_ARG"
+    fi
     if [ -n "$OPERATOR_SUBDIR" ] && [ "${LEERIE_TASK_ARG#/}" = "$LEERIE_TASK_ARG" ]; then
       LEERIE_TASK_ARG="$OPERATOR_SUBDIR/$LEERIE_TASK_ARG"
       _task_arg_for_container="$LEERIE_TASK_ARG"
@@ -6839,7 +6853,8 @@ for arg in "$@"; do
     _prev_was_answers=false
     case "$arg" in
       /*|"") ;;
-      *) [ -z "$OPERATOR_SUBDIR" ] || arg="$OPERATOR_SUBDIR/$arg" ;;
+      *) _workspace_relative_ok "$arg"
+         [ -z "$OPERATOR_SUBDIR" ] || arg="$OPERATOR_SUBDIR/$arg" ;;
     esac
     REWRITTEN_ARGS+=("$arg")
     continue
@@ -6917,7 +6932,8 @@ for arg in "$@"; do
       _answers_val="${arg#--answers=}"
       case "$_answers_val" in
         /*|"") ;;
-        *) [ -z "$OPERATOR_SUBDIR" ] || _answers_val="$OPERATOR_SUBDIR/$_answers_val" ;;
+        *) _workspace_relative_ok "$_answers_val"
+           [ -z "$OPERATOR_SUBDIR" ] || _answers_val="$OPERATOR_SUBDIR/$_answers_val" ;;
       esac
       REWRITTEN_ARGS+=("--answers=$_answers_val")
       unset _answers_val
