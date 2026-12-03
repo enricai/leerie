@@ -8218,6 +8218,17 @@ sample's probe never counts for the next.
   intra-domain and cross-planner overlap and the phantom-path check key on
   `(repo, path)`; a cross-repository merge or drop is refused; paths show as
   `alias:rel/path` with two repositories and bare with one.
+- `tests/test_single_repo_equivalence.py` (5 tests; DESIGN §6 *The
+  workspace*), a run of one repository, expectations written as literals: the
+  run directory's siblings are `repo.<alias>`, `worktrees.<alias>`,
+  `tree-repos.<alias>` and `clone-gits.<alias>`, with `repo-settings`
+  unsuffixed; run and subtask branches are `leerie/runs/<id>` and
+  `leerie/subtasks/<id>/<sid>`; state seeded by the real `_run_phases`, then
+  `setup-run.sh` and `new-worktree.sh`, yields those trees and branches, one
+  `st.data["repos"]` entry and no new branch in the user's checkout; workers
+  get the unrewritten schemas (no `repo` field, no `repo_merge_order`) and
+  another alias is refused; displayed paths carry no alias prefix; and a
+  merge order of one is neither asked for nor faulted.
 - `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
   alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
   directory, and an AST guard finds no hand-built staging path in
