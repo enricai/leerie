@@ -86,8 +86,11 @@ OPERATOR_DIR="$LEERIE_LAUNCHER_CWD"
 # before any verb runs, so every verb resolves it the same way: `--repo`
 # flags, else a trusted `leerie-workspace.toml` in the operator's directory
 # or an ancestor up to $HOME, else the git repository the operator is in.
-# Stage 1 resolves exactly one repository. The launcher is the only place an
-# alias is derived; the container gets it as LEERIE_REPO_ALIAS.
+# The resolved set is three parallel arrays ordered by alias in byte order:
+# WORKSPACE_ALIASES, WORKSPACE_PATHS (each top level) and WORKSPACE_PR_BASES.
+# With one repository USER_REPO, REPO_ALIAS and REPO_MOUNT name it; with more
+# than one all three are empty, since no repository is the main one. The
+# launcher is the only place an alias is derived.
 _workspace_die() {
   echo "leerie: error: $*" >&2
   exit 1
@@ -230,6 +233,7 @@ unset _ws_rest
 
 USER_REPO=""
 REPO_ALIAS=""
+REPO_MOUNT=""
 WORKSPACE_NAME=""
 WORKSPACE_FROM=""
 WORKSPACE_MANIFEST=""
@@ -272,28 +276,64 @@ elif _ws_top="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
   WORKSPACE_FROM="git"
   _ws_entries+=("$(_workspace_alias_of "$_ws_top")"$'\t'"$_ws_top"$'\t')
 fi
-unset _ws_top _ws_r _ws_a
-if [ ${#_ws_entries[@]} -gt 1 ]; then
-  _workspace_die "this workspace names ${#_ws_entries[@]} repositories ($WORKSPACE_FROM); a run over more than one repository lands in stage 2 of the multi-repo roadmap -- name one (--repo <path>)"
+# Every named repository at its top level, then ordered by alias. One
+# directory named twice, or two repositories under one alias, is a die.
+_ws_resolved=()
+for _ws_e in ${_ws_entries[@]+"${_ws_entries[@]}"}; do
+  _ws_a="${_ws_e%%$'\t'*}"
+  _ws_p="${_ws_e#*$'\t'}"
+  _ws_top="$(_workspace_toplevel "$(_workspace_abs "${_ws_p%%$'\t'*}")")"
+  for _ws_r in ${_ws_resolved[@]+"${_ws_resolved[@]}"}; do
+    _ws_o="${_ws_r#*$'\t'}"; _ws_o="${_ws_o%%$'\t'*}"
+    [ "$_ws_o" != "$_ws_top" ] \
+      || _workspace_die "one repository is named twice ($WORKSPACE_FROM): '${_ws_r%%$'\t'*}' and '$_ws_a' are both $_ws_top"
+    [ "${_ws_r%%$'\t'*}" != "$_ws_a" ] \
+      || _workspace_die "two repositories are both '$_ws_a' ($WORKSPACE_FROM): $_ws_o and $_ws_top; name each apart: --repo <alias>=<path>"
+  done
+  _ws_resolved+=("$_ws_a"$'\t'"$_ws_top"$'\t'"${_ws_p#*$'\t'}")
+done
+WORKSPACE_ALIASES=()
+WORKSPACE_PATHS=()
+WORKSPACE_PR_BASES=()
+if [ ${#_ws_resolved[@]} -gt 0 ]; then
+  _ws_out="$(printf '%s\n' "${_ws_resolved[@]}" | LC_ALL=C sort -t$'\t' -k1,1)"
+  while IFS= read -r _ws_l; do
+    WORKSPACE_ALIASES+=("${_ws_l%%$'\t'*}")
+    _ws_p="${_ws_l#*$'\t'}"
+    WORKSPACE_PATHS+=("${_ws_p%%$'\t'*}")
+    WORKSPACE_PR_BASES+=("${_ws_p#*$'\t'}")
+  done <<<"$_ws_out"
 fi
-if [ ${#_ws_entries[@]} -eq 1 ]; then
-  REPO_ALIAS="$(printf '%s' "${_ws_entries[0]}" | cut -f1)"
-  USER_REPO="$(_workspace_toplevel "$(_workspace_abs "$(printf '%s' "${_ws_entries[0]}" | cut -f2)")")"
-  _ws_pr_base="$(printf '%s' "${_ws_entries[0]}" | cut -f3)"
+if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+  REPO_ALIAS="${WORKSPACE_ALIASES[0]}"
+  USER_REPO="${WORKSPACE_PATHS[0]}"
+  REPO_MOUNT="/work/$REPO_ALIAS"
   # A manifest's pr_base is the operator's choice of PR base, at the
   # environment's precedence: a --pr-base-branch flag still wins.
-  if [ -n "$_ws_pr_base" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
-    LEERIE_PR_BASE_BRANCH="$_ws_pr_base"
+  if [ -n "${WORKSPACE_PR_BASES[0]}" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
+    LEERIE_PR_BASE_BRANCH="${WORKSPACE_PR_BASES[0]}"
     export LEERIE_PR_BASE_BRANCH
   fi
-  unset _ws_pr_base
-else
+elif [ ${#WORKSPACE_PATHS[@]} -eq 0 ]; then
   # No workspace: the verbs that need none run from the operator's
   # directory; a run stops at its own check below (`_workspace_none_die`).
   USER_REPO="$OPERATOR_DIR"
 fi
+# The state root's name (DESIGN §6 *The workspace*, *State root name*): the
+# manifest's `name`, else the one repository's basename, else the aliases
+# joined with `+`. WORKSPACE_OWNER is what the root's .owner sidecar records:
+# the one top level, else one `<alias>=<path>` line per repository.
+WORKSPACE_OWNER="$USER_REPO"
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  WORKSPACE_OWNER=""
+  for _ws_i in "${!WORKSPACE_PATHS[@]}"; do
+    WORKSPACE_OWNER="$WORKSPACE_OWNER${WORKSPACE_OWNER:+$'\n'}${WORKSPACE_ALIASES[$_ws_i]}=${WORKSPACE_PATHS[$_ws_i]}"
+  done
+  [ -n "$WORKSPACE_NAME" ] \
+    || WORKSPACE_NAME="$(IFS=+; printf '%s' "${WORKSPACE_ALIASES[*]}")"
+fi
 [ -n "$WORKSPACE_NAME" ] || WORKSPACE_NAME="$(basename "$USER_REPO")"
-REPO_MOUNT="/work/$REPO_ALIAS"
+unset _ws_resolved _ws_e _ws_a _ws_p _ws_top _ws_r _ws_o _ws_out _ws_l _ws_i
 # The die of a run with no workspace: names both ways to make one, and the
 # git repositories directly below the operator's directory, as help only.
 _workspace_none_die() {
@@ -307,13 +347,33 @@ _workspace_none_die() {
   exit 1
 }
 unset _ws_entries _ws_named
-# The operator's directory below the top level ("" at the top level, or
-# outside it): a relative path the container reads from the repository's
-# mount is prefixed with it.
+# The index in WORKSPACE_PATHS of the innermost repository that is or holds
+# the physical path $1; fails when none does.
+_workspace_holding() {
+  local i best=""
+  for i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    case "$1" in
+      "${WORKSPACE_PATHS[$i]}"|"${WORKSPACE_PATHS[$i]}"/*)
+        if [ -z "$best" ] \
+           || [ ${#WORKSPACE_PATHS[$i]} -gt ${#WORKSPACE_PATHS[$best]} ]; then
+          best=$i
+        fi ;;
+    esac
+  done
+  [ -n "$best" ] && printf '%s' "$best"
+}
+# The operator's directory relative to where the container reads a relative
+# path from: the one repository's mount (so "" at its top level, or outside
+# it), else /work (so `<alias>[/<subdir>]` inside a repository).
 OPERATOR_SUBDIR=""
-case "$OPERATOR_DIR" in
-  "$USER_REPO"/*) OPERATOR_SUBDIR="${OPERATOR_DIR#"$USER_REPO"/}" ;;
-esac
+if _ws_i="$(_workspace_holding "$OPERATOR_DIR")"; then
+  OPERATOR_SUBDIR="${OPERATOR_DIR#"${WORKSPACE_PATHS[$_ws_i]}"}"
+  OPERATOR_SUBDIR="${OPERATOR_SUBDIR#/}"
+  if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+    OPERATOR_SUBDIR="${WORKSPACE_ALIASES[$_ws_i]}${OPERATOR_SUBDIR:+/$OPERATOR_SUBDIR}"
+  fi
+fi
+unset _ws_i
 unset LEERIE_LAUNCHER_CWD LEERIE_LAUNCHER_PID _leerie_self _leerie_bash
 
 # A path the operator gave relative to where they started leerie (a flag or an
@@ -421,7 +481,9 @@ if [ "${1:-}" = workspace ]; then
         exit 0
       fi
       echo "workspace $WORKSPACE_NAME (from $WORKSPACE_FROM)"
-      printf '  %s  %s\n' "$REPO_ALIAS" "$USER_REPO"
+      for _ws_i in "${!WORKSPACE_PATHS[@]}"; do
+        printf '  %s  %s\n' "${WORKSPACE_ALIASES[$_ws_i]}" "${WORKSPACE_PATHS[$_ws_i]}"
+      done
       if [ -n "$WORKSPACE_MANIFEST" ]; then
         _ws_tf="$(_workspace_trust_file "$WORKSPACE_MANIFEST")"
         if [ -f "$_ws_tf" ] && [ "$(cat "$_ws_tf")" = "$(_workspace_content_sha "$WORKSPACE_MANIFEST")" ]; then
@@ -476,6 +538,10 @@ case "${1:-}" in
   version|chain) ;;
   *) [ -n "$WORKSPACE_FROM" ] || _workspace_none_die ;;
 esac
+# `config` edits one repository's configuration.
+if [ "${1:-}" = config ] && [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  _workspace_die "leerie config edits one repository's configuration, and this workspace names ${#WORKSPACE_PATHS[@]} ($WORKSPACE_FROM); name one: leerie --repo <path> config"
+fi
 
 # --- the checkout's leerie configuration is never a link ------------------
 # DESIGN §6 *Leerie never reads through a link a repository holds*. Every
@@ -1516,15 +1582,22 @@ export LEERIE_AWS_REGION LEERIE_AWS_PROFILE
 # further down, mirroring the existing "$_run_log unwritable" fallback.
 # The first use of the state root (every verb but `version` uses it from
 # here on), so the overlap check runs here, right before it.
-if [ "${1:-}" != "version" ] && \
-   [ -n "$(_state_root_overlaps_checkout "$LEERIE_STATE_HOST_DIR" "$USER_REPO")" ]; then
-  remote_log "error: the state root $LEERIE_STATE_HOST_DIR overlaps the checkout $USER_REPO (it is the checkout, inside it or above it). The run's state — held-out tests, notes, copies of your credentials — must never be visible to the workers that read the checkout. Set --state-dir PATH or LEERIE_STATE_DIR=PATH to a directory outside it (default: \$HOME/.leerie/<repo>)."
-  exit 1
+if [ "${1:-}" != "version" ]; then
+  _checkouts=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
+  [ ${#_checkouts[@]} -gt 0 ] || _checkouts=("$USER_REPO")
+  for _checkout in "${_checkouts[@]}"; do
+    [ -n "$(_state_root_overlaps_checkout "$LEERIE_STATE_HOST_DIR" "$_checkout")" ] \
+      || continue
+    remote_log "error: the state root $LEERIE_STATE_HOST_DIR overlaps the checkout $_checkout (it is the checkout, inside it or above it). The run's state — held-out tests, notes, copies of your credentials — must never be visible to the workers that read the checkout. Set --state-dir PATH or LEERIE_STATE_DIR=PATH to a directory outside it (default: \$HOME/.leerie/<repo>)."
+    exit 1
+  done
+  unset _checkouts _checkout
 fi
 [ "${1:-}" = "version" ] || mkdir -p "$(dirname "$LEERIE_LOG_FILE_RESOLVED")" 2>/dev/null || true
 
-# .owner sidecar: claims this state dir for USER_REPO so two different
-# repos sharing a basename cannot silently write into the same tree.
+# .owner sidecar: claims this state dir for the workspace (WORKSPACE_OWNER:
+# every repository's top level) so two different
+# workspaces sharing a name, such as repos sharing a basename, cannot silently write into the same tree.
 # Also catches the case where the resolved path is the leerie install
 # dir itself (a real risk now that the default key is just the basename
 # — e.g. running leerie on /tmp/leerie would resolve to $HOME/.leerie/leerie).
@@ -1538,9 +1611,10 @@ _validate_state_ownership() {
   if [ ! -e "$dir" ]; then
     if ! mkdir -p "$dir"; then
       echo "leerie: could not create state dir $dir" >&2
+      echo "  if its name is too long, set a shorter \`name\` in leerie-workspace.toml or use --state-dir /some/path" >&2
       exit 1
     fi
-    printf '%s\n' "$USER_REPO" > "$dir/.owner"
+    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
     return 0
   fi
   # A file (not a dir) at the target. Happens when the basename-only
@@ -1559,14 +1633,14 @@ _validate_state_ownership() {
   fi
   if [ -f "$dir/.owner" ]; then
     local recorded
-    recorded="$(head -1 "$dir/.owner" 2>/dev/null || true)"
-    if [ "$recorded" = "$USER_REPO" ]; then
+    recorded="$(cat "$dir/.owner" 2>/dev/null || true)"
+    if [ "$recorded" = "$WORKSPACE_OWNER" ]; then
       return 0
     fi
     echo "leerie: state-dir collision at $dir" >&2
     echo "  owner on file: $recorded" >&2
-    echo "  current repo:  $USER_REPO" >&2
-    echo "two repos share a basename. pick a different path with one of:" >&2
+    echo "  current workspace:  $WORKSPACE_OWNER" >&2
+    echo "two workspaces share a state-dir name. pick a different path with one of:" >&2
     echo "  --state-dir /some/path" >&2
     echo "  LEERIE_STATE_DIR=/some/path" >&2
     exit 1
@@ -1576,7 +1650,7 @@ _validate_state_ownership() {
   # installer-dir mistake (.git/ or a leerie executable at top level
   # with no runs/). On the former, backfill .owner; on the latter, die.
   if [ -d "$dir/runs" ] || [ -d "$dir/worktrees" ]; then
-    printf '%s\n' "$USER_REPO" > "$dir/.owner"
+    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
     return 0
   fi
   if [ -d "$dir/.git" ] || [ -x "$dir/leerie" ]; then
@@ -1610,7 +1684,7 @@ _validate_state_ownership() {
     esac
   fi
   # Empty or unrelated dir; claim it.
-  printf '%s\n' "$USER_REPO" > "$dir/.owner"
+  printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
   return 0
 }
 
@@ -6480,15 +6554,17 @@ export NO_VERIFY_PUSH
 #     Addressed with `-C`, never `cd`: no host script makes a checkout its
 #     cwd (tests/test_host_python_is_isolated.py). Both paths come from the
 #     same git discovery, so they compare equal unless they truly differ.
-_wt_gitdir="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
-_wt_common="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-if [ "$RUNTIME" = "local" ] && [ -n "$_wt_gitdir" ] && [ -n "$_wt_common" ] && [ "$_wt_gitdir" != "$_wt_common" ]; then
-  remote_log "error: $USER_REPO is a linked git worktree; its gitdir is not mounted in the container"
-  echo "  Run leerie from a standalone clone (\`git clone <repo> <dir>\`) or the" >&2
-  echo "  main checkout instead of a \`git worktree add\` checkout." >&2
-  exit 1
-fi
-unset _wt_gitdir _wt_common
+for _wt_repo in ${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"}; do
+  _wt_gitdir="$(git -C "$_wt_repo" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
+  _wt_common="$(git -C "$_wt_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  if [ "$RUNTIME" = "local" ] && [ -n "$_wt_gitdir" ] && [ -n "$_wt_common" ] && [ "$_wt_gitdir" != "$_wt_common" ]; then
+    remote_log "error: $_wt_repo is a linked git worktree; its gitdir is not mounted in the container"
+    echo "  Run leerie from a standalone clone (\`git clone <repo> <dir>\`) or the" >&2
+    echo "  main checkout instead of a \`git worktree add\` checkout." >&2
+    exit 1
+  fi
+done
+unset _wt_repo _wt_gitdir _wt_common
 
 # 2. origin remote present (required for `git push`). Skipped under
 #    --no-push. We do NOT preflight `gh auth status` or even check `gh`
@@ -6646,7 +6722,7 @@ INSPECT_NAMES=()
 # Parallel to INSPECT_MOUNTS: pairs of "<host-path>\t<remote-target>" used by
 # the remote (Fly) runtime to rsync each inspect dir to /inspect/<basename>
 # on the machine. The local runtime ignores this — it uses INSPECT_MOUNTS
-# directly. Populated only for inspect dirs OUTSIDE $USER_REPO; in-repo
+# directly. Populated only for inspect dirs OUTSIDE the workspace; in-repo
 # inspect dirs (the skip-redundant-mount branch in collect_inspect_path)
 # arrive on the machine via seed_repo at /work/<subpath> and need no
 # separate transport. See docs/IMPLEMENTATION.md §0.5 "Remote runtime
@@ -6654,7 +6730,7 @@ INSPECT_NAMES=()
 INSPECT_HOST_TARGETS=()
 
 collect_inspect_path() {
-  local host_path expanded resolved base mount_target user_repo_resolved
+  local host_path expanded resolved base mount_target
   host_path="$1"
   # Expand leading ~ — `cd` won't on its own.
   # shellcheck disable=SC2088  # literal "~/" prefix match
@@ -6667,21 +6743,22 @@ collect_inspect_path() {
     remote_log "--inspect-dir path not found: $host_path"
     exit 1
   }
-  # If the path is inside $USER_REPO it's already visible at /work/<sub>,
+  # A workspace repository is a writable peer, never a reference directory
+  # (DESIGN §6 *The workspace*).
+  local wi
+  for wi in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    [ "$resolved" != "${WORKSPACE_PATHS[$wi]}" ] \
+      || _workspace_die "inspect dir '$host_path' is the workspace repository '${WORKSPACE_ALIASES[$wi]}'; a repository of the run is not also a reference directory: remove it from --inspect-dir / LEERIE_INSPECT_DIRS"
+  done
+  # A path inside a repository is already visible at /work/<alias>/<sub>,
   # so a second mount under /inspect/ would be redundant. Warn and skip.
-  user_repo_resolved="$(cd -P "$USER_REPO" && pwd)"
-  case "$resolved" in
-    "$user_repo_resolved"|"$user_repo_resolved"/*)
-      # Quote $user_repo_resolved inside ${...#...} so bash strips a literal
-      # prefix instead of treating the value as a glob pattern (shellcheck
-      # SC2295). Paths typically lack glob metachars, but the cost of
-      # defensiveness is one quote-pair.
-      local rel="${resolved#"$user_repo_resolved"}"
-      remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
-      REWRITTEN_ARGS+=(--inspect-dir "${REPO_MOUNT}${rel}")
-      return 0
-      ;;
-  esac
+  if wi="$(_workspace_holding "$resolved")"; then
+    remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
+    # Quoted inside ${...#...} so bash strips a literal prefix, never a glob
+    # pattern (shellcheck SC2295).
+    REWRITTEN_ARGS+=(--inspect-dir "/work/${WORKSPACE_ALIASES[$wi]}${resolved#"${WORKSPACE_PATHS[$wi]}"}")
+    return 0
+  fi
   base="$(basename "$resolved")"
   # Disambiguate basename collisions (e.g. two paths both named "src") by
   # appending a numeric suffix. Use [[ ]] for glob-style membership test;
