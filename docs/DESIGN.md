@@ -8763,7 +8763,7 @@ the corpus at a mean of 24 completed subtasks discarded each — 73 subtasks,
 $79 and 16 hours of work — on findings an integrator could fix once told what
 was wrong. Now the gate is a repair loop on the committed merge, at most
 `integration_repair_rounds` (2) rounds per subtask, counted on the subtask's
-gate record and charged to the run's re-drive wall time
+gate record and charged to the run's re-drive worker time
 (`redrive_budget_sec`, §13), but **not** drawn from the subtask's shared
 re-drive counter. Integration repair is a different failure class: the
 subtask's own work is finished — the other re-drives exist because it is
@@ -17320,7 +17320,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`delivery_redrive.keep_both_driven`, keyed by the item), and that is its
    whole budget: it is not drawn from its owners' re-drive rounds, which the
    round that scheduled it has just spent (rule 8's second exception), only
-   from the re-drive's wall time. If making the
+   from the re-drive's worker time (§13). If making the
    probe pass still breaks a pinned case after it, the probe contests on the
    normal path, exactly as it would have without the swing — so the swing can
    only convert a reconcilable conflict the escalation resolves, never add a
@@ -17504,7 +17504,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    compiler API from the tree or the bundled copy — a host run) is there
    no escalation.
 8. *One budget.* Every group draws one round from each member's shared
-   counter (§13 *One re-drive budget per subtask*) and its wall time from
+   counter (§13 *One re-drive budget per subtask*) and its worker time
+   (§13 *The re-drive budget is worker time, not wall time*) from
    `redrive_budget_sec`, the hard stop. One exception keeps that counter
    from ending a run with drivable work it never attempted: before the run
    is declared `unconverged`, any unmet item carrying a drivable evidence
@@ -17517,9 +17518,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    new run (minutes of a swing versus hours of a fresh run). A key, once
    driven, is recorded handed and never re-grants a swing — a fix that did
    not pass is never re-forced — so the handed set only grows, each
-   `(item, key)` swings at most once, and termination rests on the wall
-   clock (every swing that reaches a verdict charges it) and on the key's
-   own charge. A group whose unmet notes are all already-handed keys is the
+   `(item, key)` swings at most once, and termination rests on the time
+   budget (every swing runs a worker, whose session charges it) and on the
+   key's own charge. A group whose unmet notes are all already-handed keys is the
    `budget` case and still stops there.
    A key is charged handed when its group is driven, not when the group's
    verdict comes: the charge is written in the same save that records the
@@ -17847,8 +17848,8 @@ An item no group drives is recorded as a typed
 unreproducible | no_code_target | after_last_round}`). Its reason says
 why: the time budget stopped the re-drive before its drivable evidence
 could be driven (`budget`), or that evidence was confirmed on the tree that
-ships with no wall time left to take a swing at it (`after_last_round`). A
-drivable key never handed does not stop here at all while wall time
+ships with no re-drive time left to take a swing at it (`after_last_round`). A
+drivable key never handed does not stop here at all while re-drive time
 remains: rule 8's one swing drives it — a group out of its members'
 re-drive rounds is admitted when it still holds such a key, whether a kept
 group's item, set, check or defect left it unmet — so it reaches a worker
@@ -17902,13 +17903,13 @@ its members' rounds that still holds such a key is admitted, and the
 re-drive re-enters for a key the re-check of the tree that ships first
 surfaces, as long as the pass drove work (a drive charges the budget, so
 re-entry is bounded by it; a pass that drove nothing cannot re-enter) and
-wall time remains. What reaches the end still unhanded is recorded, with
+re-drive time remains. What reaches the end still unhanded is recorded, with
 the first reason that holds: for a key its note carries, `budget` (the time
 budget stopped the re-drive before the key could be driven — a group held
 it with no member left a round while the clock was already spent, or the
 re-drive stopped on its budget), else `after_last_round` (the key was
 confirmed after the last round began — by the re-check of the tree that
-ships — and no wall time remained to swing at it), else `no_owner`; for a
+ships — and no re-drive time remained to swing at it), else `no_owner`; for a
 key no note may carry, `unreproducible` (a probe no fixer may be shown) or
 `no_code_target` (a process item with no shown probe and no typed
 offending location, or none whose cited lines a subtask's own commits
@@ -27793,15 +27794,37 @@ work already finished, so it has its own counter, at most
 `redrive_budget_sec`. Sharing it let earlier, cheaper re-drives — advisory
 coverage among them — spend the rounds and turn the first merge finding
 into a back-out of the whole subtask with no repair attempted. Every counter
-stays finite and persisted, and the wall-time budget bounds them all, so the
+stays finite and persisted, and the time budget bounds them all, so the
 termination argument below is unchanged. An unbacked claim settle-by-execution cannot
 settle (§8 *Settled by execution*) ends its attempt `blocked` and so enters
 through the wave-end re-drive. The per-attempt budgets (`failed_retries`,
 `implementer_confidence_retries`, `subtask_continuations`) still bound one
 attempt; they are not re-drives. A run-level `redrive_budget_sec` (14,400 s)
-of re-drive wall time is the hard stop — measured per wave as the longest
-in-settle re-drive plus the wave-end re-drive rounds, since siblings re-drive
-in parallel.
+of re-drive **worker time** is the hard stop — measured per wave as the
+longest in-settle re-drive plus the wave-end re-drive rounds, since siblings
+re-drive in parallel.
+
+**The re-drive budget is worker time, not wall time.** What a re-drive
+window is charged is the time during which at least one of its workers
+exists: from the moment a worker holds the execution lock (its spawn) until
+its process has exited — the span the execution lock already calls "a
+worker" (§6 *A held-out evaluation runs alone, in a world that dies with it
+(I3)*). Workers of one window that overlap count once. Nothing else in the
+window is charged: the measurements leerie runs around a round (the sets,
+test IDs, the ratchet, the base-form and probe runs, the installs they
+need), and every wait (for the execution lock while a held-out evaluation
+runs, for a host build slot, for a worker slot, a transport retry's
+backoff). Those are leerie's choice and the host's contention; the budget
+bounds the fixing effort a run spends, and charged as wall time it bounded
+neither. Measured (#604): in four runs the delivery re-drive's charged
+window had no worker running for 82%, 80%, 69% and 74% of it, and the first
+stopped on "redrive_budget_sec spent" at 14,795 s with fixable items open;
+a slower suite or a busier host would stop it sooner with the same fixing
+done. A worker's own commands — the self-check it runs, its builds — run
+inside its session and are charged: they are the fixing. Termination is
+unchanged: every round that drives work runs a worker, so it charges the
+clock, and every counter, handed key and escalation record still bounds
+its own loop.
 
 An exhausted subtask is settled `unconverged` (§5), never left `blocked`;
 its dependents settle `unconverged` without running (except a dependent of
