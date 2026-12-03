@@ -8226,10 +8226,119 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
         await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
 
+def _provider_repos(leerie_dir: Path, sid: str, own: str) -> list[str]:
+    """The repositories, other than `own`, of the transitive predecessors of
+    `sid` in the scheduler's graph (`_build_predecessor_graph` over
+    `plan.json`), in workspace order."""
+    plan = json.loads((Path(leerie_dir) / "plan.json").read_text())
+    subtasks = plan["subtasks"]
+    preds, _, _ = _build_predecessor_graph(subtasks, quiet=True)
+    theirs = {_subtask_repo(subtasks[p])
+              for p in _transitive_predecessors(preds).get(sid, ())}
+    return [a for a in _repo_aliases() if a in theirs and a != own]
+
+
+def _peer_view_path(run_dir: Path, alias: str, sid: str) -> Path:
+    """`<run-dir>/worktrees.<alias>/<prefix>-peer-<sid>`: the view of the
+    repository `alias` that subtask `sid` reads."""
+    return _run_worktrees(run_dir, alias) / _worktree_dirname(
+        Path(run_dir).name, f"peer-{sid}")
+
+
+def _peer_view_keys(run_dir: Path, tree: str | Path) -> tuple[str, str]:
+    """The `_PEER_VIEWS` keys of a subtask tree: the tree and its committed
+    view."""
+    view = _run_worktrees(run_dir, _tree_alias(tree)) / _worktree_dirname(
+        Path(run_dir).name, f"view-{Path(tree).name}")
+    return os.path.realpath(tree), os.path.realpath(view)
+
+
+def _remove_peer_view(run_dir: Path, alias: str, view: Path) -> None:
+    """Remove a peer view and its registration in the run repository of
+    `alias`. An absent one is the idempotent case."""
+    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir, alias)),
+                    "worktree", "remove", "--force", str(view)],
+                   capture_output=True, check=False)
+    if view.exists() or view.is_symlink():
+        _rmtree_owned(view)
+
+
+async def _make_peer_views(st: "State", leerie_dir: Path, sid: str,
+                           worktree: str | Path) -> None:
+    """Before an attempt of subtask `sid`, show each of its provider
+    repositories (`_provider_repos`) at that repository's current run-branch
+    tip, as a detached worktree of its run repository, and record the views
+    for the subtask's workers and measurements (DESIGN §6 *The workspace*;
+    IMPLEMENTATION §0.5 *Peer views*). A view already at the tip is kept;
+    one behind it is made again. Nothing for a subtask with no cross-repo
+    predecessor. A view that cannot be made stops the run: the worker would
+    otherwise build against a provider it cannot see."""
+    if not _multi_repo():
+        return
+    run_dir = Path(st.run_dir)
+    keys = _peer_view_keys(run_dir, worktree)
+    have = dict(_PEER_VIEWS.get(keys[0], ()))
+    made: list[tuple[str, Path]] = []
+    for alias in _provider_repos(leerie_dir, sid, _tree_alias(worktree)):
+        repo = _run_repo_path(run_dir, alias)
+        branch = _compute_run_branch(st.run_id)
+        tip = await _ref_sha(str(repo), branch)
+        if not tip:
+            die(f"the view of {alias} for {sid} cannot be made: its run "
+                f"branch {branch} cannot be read; `leerie resume` once the "
+                "cause is fixed")
+        view = _peer_view_path(run_dir, alias, sid)
+        if not (have.get(alias) == view and view.is_dir()
+                and await _branch_head_sha(str(view)) == tip):
+            await asyncio.to_thread(_remove_peer_view, run_dir, alias, view)
+            add = await _worktree_add_detached_async(st, view, tip, repo=repo)
+            if add.returncode != 0:
+                die(f"the view of {alias} for {sid} cannot be made: `git "
+                    f"worktree add {view}` failed "
+                    f"({(add.stderr or '').strip()[:300]}); `leerie resume` "
+                    "once the cause is fixed")
+        made.append((alias, view))
+    if made:
+        for key in keys:
+            _PEER_VIEWS[key] = tuple(made)
+
+
+def _drop_peer_views(leerie_dir: Path, sid: str, tree: Path) -> None:
+    """Remove the peer views of the settled subtask `sid`, whose tree is
+    `tree`. Found by name in every repository, so a view a process before a
+    resume made goes too."""
+    if not _multi_repo():
+        return
+    run_dir = Path(leerie_dir)
+    for key in _peer_view_keys(run_dir, tree):
+        _PEER_VIEWS.pop(key, None)
+    for alias in _repo_aliases():
+        view = _peer_view_path(run_dir, alias, sid)
+        if view.exists() or view.is_symlink():
+            _remove_peer_view(run_dir, alias, view)
+
+
+def _peer_view_paths(tree: str | Path) -> list[Path]:
+    """The peer views recorded for a subtask tree or its committed view."""
+    return [v for _a, v in _PEER_VIEWS.get(os.path.realpath(tree), ())]
+
+
+def _provider_block(tree: str | Path) -> str:
+    """The `## Provider repositories` block of a worker in a subtask tree
+    with peer views."""
+    return ("## Provider repositories\n"
+            "Read-only views of the repositories your subtask depends on, "
+            "each at its current run-branch tip. Read them; you cannot write "
+            "them.\n" + "\n".join(
+                f"{alias}: {view}"
+                for alias, view in _PEER_VIEWS[os.path.realpath(tree)]))
+
+
 async def _release_settled_trees(sid: str, leerie_dir: Path,
                                  result: Mapping) -> None:
     """Release what a subtask that has just settled no longer needs (DESIGN
-    §6 *A settled subtask's trees go when it settles*): its committed view
+    §6 *A settled subtask's trees go when it settles*): its peer views
+    (`_drop_peer_views`) and its committed view
     always — a later measurement of it makes the view again from its branch
     (`_committed_view`) —, and, once it settled `complete`, its worktree and
     tree repository too, its branch taken first (`_prune_subtask_worktree`):
@@ -8239,6 +8348,7 @@ async def _release_settled_trees(sid: str, leerie_dir: Path,
     disk the integration prune or the run's cleanup gets back."""
     tree = _subtask_worktree_path(leerie_dir, sid)
     try:
+        await asyncio.to_thread(_drop_peer_views, Path(leerie_dir), sid, tree)
         if result.get("status") == "complete":
             await _prune_subtask_worktree(sid, leerie_dir)
             if not tree.exists():
@@ -14066,14 +14176,6 @@ def _die_on_off_repo_result(schema_key: str, result: dict,
     left = _planning_path_issues(schema_key, result, st)
     if left:
         die(f"{schema_key}: " + "; ".join(left))
-
-
-def _sid_repo(st: "State", sid: str) -> str:
-    """The repository of subtask `sid`, from its spec."""
-    if not _multi_repo():
-        return _repo_alias()
-    spec = st.path.parent / "subtasks" / f"{sid}.json"
-    return _subtask_repo(json.loads(spec.read_text()))
 
 
 def _subtask_repo_field(subtask: Mapping) -> dict:
@@ -30635,19 +30737,22 @@ def _measurement_grants(st: "State", tree: str | Path,
     and `XDG_CACHE_HOME` at the tree's private temp directory
     (`/tmp/l/<id>/`, `_private_tmp`) and its mise state at the measurement
     directory; the store variables stay as `_leerie_stores` and
-    `_tree_store_env` set them. `/tmp` itself is never granted: an isolated
+    `_tree_store_env` set them. A subtask tree, or its committed view, also
+    reads the subtask's peer views (`_PEER_VIEWS`), as its workers do.
+    `/tmp` itself is never granted: an isolated
     command's own is added by the shim (DESIGN §6 *Every confined process
     has its own `/tmp`, `/dev/shm` and IPC*)."""
     if kind not in MEASUREMENT_KINDS:
         raise ValueError(f"no measurement kind {kind!r}")
     run_dir = _run_dir_of(st)
     state_root = _checked_state_root(st)
-    views = _extra_view_reads(run_dir, extra_reads)
     t = Path(tree).resolve()
     dirs = _git_dirs_of(t)
     root = _measured_tree_root(t, run_dir, dirs)
     if root != t:
         t, dirs = root, _git_dirs_of(root)
+    # Looked up by the checkout: a command run beneath it reads them too.
+    views = _extra_view_reads(run_dir, [*extra_reads, *_peer_view_paths(t)])
     for name in _measure_private():
         p = run_dir / name
         if p.is_relative_to(t) or t.is_relative_to(p):
@@ -36082,6 +36187,16 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             [*_planning_add_dirs(st), *(add_dirs or ())]))
         extra_reads = list(dict.fromkeys([*extra_reads, *trees]))
         user_prompt = f"{user_prompt.rstrip()}\n\n{_workspace_block(st)}"
+
+    # A committing worker of a subtask with cross-repo predecessors reads
+    # their repositories (`_make_peer_views`), resumed sessions included.
+    peers = (_peer_view_paths(cwd) if schema_key in _PEER_VIEW_WORKERS
+             else [])
+    if peers:
+        add_dirs = list(dict.fromkeys(
+            [*(add_dirs or ()), *map(str, peers)]))
+        extra_reads = list(dict.fromkeys([*extra_reads, *peers]))
+        user_prompt = f"{user_prompt.rstrip()}\n\n{_provider_block(cwd)}"
 
     # §12 containment gate. A judgment worker must never be handed the real
     # checkout as its cwd: without --dangerously-skip-permissions the CLI's
@@ -49232,6 +49347,7 @@ async def _run_implementer(sid: str, leerie_dir: Path, caps: dict, st: State,
         raise WorktreeSetupError(
             f"worktree creation failed for {sid}: {proc.stderr.strip()}")
     worktree = proc.stdout.strip().splitlines()[-1]
+    await _make_peer_views(st, leerie_dir, sid, worktree)
     # The fresh worktree has NO installed deps. The implementer runs
     # installs itself in its own worktree against the shared
     # package-manager caches (DESIGN §6½ "Worker-driven install"); the
@@ -49273,7 +49389,7 @@ async def _run_implementer(sid: str, leerie_dir: Path, caps: dict, st: State,
             autonomous=True, caps=caps, st=st,
             model=models["implementer"],
             effort=efforts["implementer"], sid=sid,
-            notes_id=sid), _sid_repo(st, sid))
+            notes_id=sid), _sid_repo(st.path.parent, sid))
     except WorkerError as e:
         # worker could not return schema-valid output even after a retry
         # (e.g. it hit --max-turns mid-task) -> treat as a handoff so a fresh
@@ -51324,8 +51440,9 @@ async def _run_conformer(sid: str, leerie_dir: Path, worktree: str,
                              model=models["conformer"],
                              effort=efforts["conformer"],
                              sid=f"{sid}-conformer")
-        return _ingest_subtask_result("conformer", raw, _sid_repo(st, sid))
+        return _ingest_subtask_result("conformer", raw, _sid_repo(st.path.parent, sid))
 
+    await _make_peer_views(st, leerie_dir, sid, worktree)
     try:
         return _expand_conformer_output(await _resend_repo_mismatches(
             _once, caps, f"{sid}-conformer"))
@@ -54419,6 +54536,13 @@ def _blt_memo_key(axis: str, cmd: str, tree_sha: str) -> str:
 # when the branch tip moves (DESIGN §8 *Every measurement reads the
 # committed view*).
 _VIEWS: dict[str, tuple[str, Path]] = {}
+# The peer views each subtask tree's workers and measurements read: realpath
+# of the tree, and of its committed view, → ((provider alias, view path), …).
+# Only a subtask with a cross-repo predecessor has an entry
+# (`_make_peer_views`).
+_PEER_VIEWS: dict[str, tuple[tuple[str, Path], ...]] = {}
+# The workers that read their subtask's peer views.
+_PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
 # An install's own outputs as `_install_snapshot` records them: the ignored
 # paths its `install` entries made, the listing of every entry under them
 # (zlib, NUL-separated) and a digest of each entry's state.
@@ -92115,7 +92239,7 @@ async def _integration_judge_verdict(
     merge of a repaired tree over both parents re-judges it whole, with no
     prior findings shown). `(gating, advisories)`, or None when the judge
     crashed every round."""
-    repo = _sid_repo(st, sid)
+    repo = _sid_repo(st.path.parent, sid)
     repo_root = Path(_recorded_repo_roots(st).get(repo) or st.repo_root)
     sys_prompt_judge = _load_prompt("integration_judge")
     merge_diff = (await _run_proc(["git", *_tree_git_args(staging), "show", "--format=%B", rev],
@@ -92605,7 +92729,7 @@ async def _integration_repair_round(
         dropped["lines"], stale)
     sys_prompt = _load_prompt("integrator")
 
-    repo = _sid_repo(st, sid)
+    repo = _sid_repo(st.path.parent, sid)
     repair_feedback: list[str] = []
 
     async def _invoke_repair() -> dict:
@@ -93225,7 +93349,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
                     autonomous=True, caps=caps, st=st,
                     model=models["integrator"],
                     effort=efforts["integrator"],
-                    sid=f"integrator-{sid}"), _sid_repo(st, sid))
+                    sid=f"integrator-{sid}"), _sid_repo(st.path.parent, sid))
             except (WorkerError, subprocess.TimeoutExpired) as exc:
                 # Both are infrastructure — a timeout no less than a killed
                 # session or an exit with no schema-valid JSON — and both
@@ -93303,7 +93427,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
             results[sid] = {"subtask_id": sid, "status": "unconverged",
                             "summary": "integration backed out"}
             continue
-        ires = _reject_foreign_integration(ires, _sid_repo(st, sid))
+        ires = _reject_foreign_integration(ires, _sid_repo(st.path.parent, sid))
         if ires.get("status") == "resolved":
             # the integrator must have actually committed the merge — a
             # 'resolved' claim with the worktree still mid-merge is a lie,
