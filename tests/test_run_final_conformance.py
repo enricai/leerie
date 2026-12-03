@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import register_worker_transcript, relocate_into_run_repo
+from tests.conftest import per_repo
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +75,8 @@ def env(leerie, tmp_path):
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "subtasks").mkdir(parents=True)
     (run_dir / "logs").mkdir()
-    (run_dir / "worktrees").mkdir()
-    staging = run_dir / "worktrees" / "staging"
+    (leerie._run_worktrees(run_dir)).mkdir()
+    staging = leerie._staging_path(run_dir)
     _run(["git", "worktree", "add", "-q", str(staging), run_branch],
          cwd=repo)
 
@@ -84,7 +85,7 @@ def env(leerie, tmp_path):
     st.data = {
         "task": "x",
         "answers": {"source_of_truth": "codebase"},
-        "working_branch": "main",
+        **per_repo(working_branch="main"),
     }
     st.save()
     # The run's own repository (DESIGN §6 *The run's own repository*):
@@ -190,7 +191,7 @@ def test_skipped_when_staging_worktree_absent(env):
 
 def test_skipped_when_base_sha_absent(env):
     c = env["leerie"]
-    env["st"].data["base_sha"] = ""
+    env["st"].repo_set("base_sha", "")
     env["st"].save()
     asyncio.run(c._run_final_conformance(
         env["run_dir"], env["st"], env["caps"], env["models"],

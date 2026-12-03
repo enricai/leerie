@@ -5,7 +5,7 @@
 # Each leerie invocation has a unique run_id; this script sets up the
 # directory and branch for that run. Records the working branch, creates
 # `leerie/runs/<run-id>` off its tip, and adds a worktree at
-# `<state-root>/runs/<run-id>/worktrees/staging`.
+# `<state-root>/runs/<run-id>/worktrees.<alias>/staging`.
 #
 # <working-branch> is the branch the run started on (the orchestrator's
 # `working_branch`). When given and it names a local branch, the run follows
@@ -40,8 +40,10 @@ RUN_ID="${1:?usage: setup-run.sh <run-id> [<working-branch>]}"
 REQUESTED_BRANCH="${2:-}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
 RUN_DIR="${LEERIE_ROOT}/runs/${RUN_ID}"
+leerie_require_alias
 BRANCH="leerie/runs/${RUN_ID}"
-STAGING_WT="${RUN_DIR}/worktrees/staging"
+WORKTREES_DIR="$(leerie_run_worktrees "$RUN_DIR")"
+STAGING_WT="${WORKTREES_DIR}/staging"
 # git worktree list --porcelain outputs absolute, symlink-resolved paths.
 # $STAGING_WT must match that shape before the reuse grep below: when
 # LEERIE_STATE_DIR is unset it is relative, and git resolves symlinks a
@@ -67,7 +69,7 @@ if leerie_repo_git show-ref --verify --quiet refs/heads/leerie; then
   exit 1
 fi
 
-mkdir -p "${RUN_DIR}/worktrees" "${RUN_DIR}/subtasks" "${RUN_DIR}/notes" "${RUN_DIR}/artifacts"
+mkdir -p "${WORKTREES_DIR}" "${RUN_DIR}/subtasks" "${RUN_DIR}/notes" "${RUN_DIR}/artifacts"
 
 # Record the working branch only on first setup. On a resume the file already
 # exists and the live HEAD may be anything; the original value must be kept.
@@ -111,7 +113,7 @@ else
   echo "run-branch: ${BRANCH} (created at ${BASE_REF})"
 fi
 
-# Staging is a worktree of its own repository, `<run-dir>/tree-repos/staging`
+# Staging is a worktree of its own repository, `<run-dir>/tree-repos.<alias>/staging`
 # (DESIGN §6 *A repository per committing tree (I6)*): the integrator and the
 # final conformer commit there, and leerie takes its branch — the run
 # branch — back into the run repository. `leerie_tree` takes a surviving
@@ -123,7 +125,7 @@ fi
 # run only (never a bare `git worktree prune`: tests/test_worktree_prune_scoping.py).
 leerie_repo_lock
 prune_leerie_worktrees "${RUN_DIR}"
-TREE_REPOS="$(cd "$RUN_DIR" && pwd -P)/tree-repos"
+TREE_REPOS="$(leerie_run_tree_repos "$(cd "$RUN_DIR" && pwd -P)")"
 # A tree that survived its process: present, and a worktree of its own
 # repository (the test `leerie_tree` reuses by).
 _survived() {

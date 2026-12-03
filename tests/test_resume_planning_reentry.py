@@ -24,6 +24,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from tests.conftest import per_repo
 
 
 # ===========================================================================
@@ -821,7 +822,7 @@ def test_progress_marker_with_no_waves_or_categories_reenters_classify(
         "task": "test task", "worker_count": 1,
         "current_phase": "phase 1: classify",
         "started_at": "2026-11-01T00:00:00Z",
-        "working_branch": "main", "pr_base_branch": "main",
+        **per_repo(working_branch="main", pr_base_branch="main"),
     })
     caps = _caps(leerie)
     args = _args()

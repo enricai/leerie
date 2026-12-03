@@ -33,11 +33,11 @@ def _make_repo(path: Path) -> Path:
     return path
 
 
-def _run_repo(repo: Path, leerie_dir: Path) -> Path:
+def _run_repo(leerie, repo: Path, leerie_dir: Path) -> Path:
     """The run's own repository (DESIGN §6 *The run's own repository*): a
-    bare repository at `<run-dir>/repo` holding the run's branches, where
-    every worktree of the run is registered."""
-    run_repo = leerie_dir / "repo"
+    bare repository at `<run-dir>/repo.<alias>` holding the run's branches,
+    where every worktree of the run is registered."""
+    run_repo = leerie._run_repo_path(leerie_dir)
     run_repo.parent.mkdir(parents=True, exist_ok=True)
     _git("clone", "-q", "--bare", str(repo), str(run_repo), cwd=repo)
     return run_repo
@@ -48,11 +48,11 @@ def test_noop_when_worktree_absent(leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    (leerie_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(leerie_dir)).mkdir(parents=True)
 
     asyncio.run(leerie._prune_subtask_worktree("sid-x", leerie_dir))
 
-    assert not (leerie_dir / "worktrees" / "run-id-sid-x").exists()
+    assert not (leerie._run_worktrees(leerie_dir) / "run-id-sid-x").exists()
 
 
 def test_removes_worktree_dir_but_keeps_branch(leerie, tmp_path, monkeypatch):
@@ -61,9 +61,9 @@ def test_removes_worktree_dir_but_keeps_branch(leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.parent.mkdir(parents=True)
-    run_repo = _run_repo(repo, leerie_dir)
+    run_repo = _run_repo(leerie, repo, leerie_dir)
 
     _git("branch", "leerie/runs/run-id", "main", cwd=run_repo)
     r = _git("worktree", "add", str(wt_dir), "-b",
@@ -91,12 +91,12 @@ def test_prune_does_not_touch_other_sids_worktree(leerie, tmp_path, monkeypatch)
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    leerie_dir.joinpath("worktrees").mkdir(parents=True)
-    run_repo = _run_repo(repo, leerie_dir)
+    leerie._run_worktrees(leerie_dir).mkdir(parents=True)
+    run_repo = _run_repo(leerie, repo, leerie_dir)
     _git("branch", "leerie/runs/run-id", "main", cwd=run_repo)
 
-    wt_a = leerie_dir / "worktrees" / "run-id-sid-a"
-    wt_b = leerie_dir / "worktrees" / "run-id-sid-b"
+    wt_a = leerie._run_worktrees(leerie_dir) / "run-id-sid-a"
+    wt_b = leerie._run_worktrees(leerie_dir) / "run-id-sid-b"
     for sid, wt in (("sid-a", wt_a), ("sid-b", wt_b)):
         r = _git("worktree", "add", str(wt), "-b",
                  f"leerie/subtasks/run-id/{sid}", "leerie/runs/run-id",
@@ -118,7 +118,7 @@ def test_prune_falls_back_to_rmtree_when_git_leaves_dir_behind(
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.mkdir(parents=True)
     (wt_dir / "leftover.txt").write_text("stray\n")
     # Never registered with git, so `git worktree remove --force` returns
@@ -167,7 +167,7 @@ def test_prune_survives_run_proc_timeout(leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.mkdir(parents=True)
     (wt_dir / "leftover.txt").write_text("stray\n")
 
@@ -192,12 +192,12 @@ def test_prune_then_reset_of_sibling_still_works(leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    leerie_dir.joinpath("worktrees").mkdir(parents=True)
-    run_repo = _run_repo(repo, leerie_dir)
+    leerie._run_worktrees(leerie_dir).mkdir(parents=True)
+    run_repo = _run_repo(leerie, repo, leerie_dir)
     _git("branch", "leerie/runs/run-id", "main", cwd=run_repo)
 
-    wt_ok = leerie_dir / "worktrees" / "run-id-sid-ok"
-    wt_blocked = leerie_dir / "worktrees" / "run-id-sid-blocked"
+    wt_ok = leerie._run_worktrees(leerie_dir) / "run-id-sid-ok"
+    wt_blocked = leerie._run_worktrees(leerie_dir) / "run-id-sid-blocked"
     for sid, wt in (("sid-ok", wt_ok), ("sid-blocked", wt_blocked)):
         r = _git("worktree", "add", str(wt), "-b",
                  f"leerie/subtasks/run-id/{sid}", "leerie/runs/run-id",
@@ -220,24 +220,24 @@ def _subtask_with_view(leerie, repo: Path, sid: str):
     (a detached checkout, as `_committed_view` makes one) with a bulky
     install, and the view's own stores."""
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    run_repo = leerie_dir / "repo"
+    run_repo = leerie._run_repo_path(leerie_dir)
     if not run_repo.exists():
-        (leerie_dir / "worktrees").mkdir(parents=True)
-        _run_repo(repo, leerie_dir)
+        (leerie._run_worktrees(leerie_dir)).mkdir(parents=True)
+        _run_repo(leerie, repo, leerie_dir)
         _git("branch", "leerie/runs/run-id", "main", cwd=run_repo)
     wt = leerie._subtask_worktree_path(leerie_dir, sid)
     r = _git("worktree", "add", str(wt), "-b",
              f"leerie/subtasks/run-id/{sid}", "leerie/runs/run-id",
              cwd=run_repo)
     assert r.returncode == 0, r.stderr
-    view = leerie_dir / "worktrees" / leerie._worktree_dirname(
+    view = leerie._run_worktrees(leerie_dir) / leerie._worktree_dirname(
         "run-id", f"view-{wt.name}")
     r = _git("worktree", "add", "--detach", str(view),
              f"leerie/subtasks/run-id/{sid}", cwd=run_repo)
     assert r.returncode == 0, r.stderr
     (view / "node_modules").mkdir()
     (view / "node_modules" / "dep.js").write_text("module.exports = {};\n")
-    stores = leerie_dir / "worktrees" / ".stores" / leerie.TREE_STORES_DIRNAME / view.name
+    stores = leerie._run_worktrees(leerie_dir) / ".stores" / leerie.TREE_STORES_DIRNAME / view.name
     stores.mkdir(parents=True)
     (stores / "uv").mkdir()
     return leerie_dir, run_repo, wt, view, stores

@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import relocate_into_run_repo, run_git_out as _git
+from tests.conftest import per_repo
 
 CMD = "python3 -m pytest -q -p no:cacheprovider tests"
 RUN_ID = "fix-001-abcdef"
@@ -101,10 +102,10 @@ def _world(leerie, tmp_path, monkeypatch, n: int, length: int, *,
     root = repo / ".leerie"
     run_dir = root / "runs" / RUN_ID
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{RUN_ID}")
     st = leerie.State(root, RUN_ID)
-    st.data = {"task": "x", "working_branch": "main",
+    st.data = {"task": "x", **per_repo(working_branch="main"),
                "conformance": {"_baseline": {"sha": base}},
                "baseline_failing_ids": [], "subtask_status": {"a": "done"},
                "required_items": [{"item": "change VALUE"}],

@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import relocate_into_run_repo
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.conftest import per_repo
 
 FAILING_TEST = "src/scripts/recon-generate-shape-verdict-base-headers.test.ts"
 
@@ -59,13 +60,14 @@ def env(leerie, tmp_path):
     _git(repo, "checkout", "-q", "main")
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / run_id
-    for d in ("subtasks", "logs", "worktrees"):
+    for d in ("subtasks", "logs"):
         (run_dir / d).mkdir(parents=True, exist_ok=True)
-    staging = run_dir / "worktrees" / "staging"
+    leerie._run_worktrees(run_dir).mkdir(parents=True, exist_ok=True)
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), branch)
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"},
-               "working_branch": "main"}
+               **per_repo(working_branch="main")}
     st.save()
     relocate_into_run_repo(leerie, st)
     return {"leerie": leerie, "st": st, "run_dir": run_dir,

@@ -35,11 +35,11 @@ def _make_repo(path: Path) -> Path:
     return path
 
 
-def _run_repo(repo: Path, leerie_dir: Path) -> Path:
+def _run_repo(leerie, repo: Path, leerie_dir: Path) -> Path:
     """The run's own repository (DESIGN §6 *The run's own repository*): a
-    bare repository at `<run-dir>/repo` holding the run's branches, where
-    every worktree of the run is registered."""
-    run_repo = leerie_dir / "repo"
+    bare repository at `<run-dir>/repo.<alias>` holding the run's branches,
+    where every worktree of the run is registered."""
+    run_repo = leerie._run_repo_path(leerie_dir)
     run_repo.parent.mkdir(parents=True, exist_ok=True)
     _git("clone", "-q", "--bare", str(repo), str(run_repo), cwd=repo)
     return run_repo
@@ -51,14 +51,14 @@ def test_noop_when_neither_worktree_nor_branch_exists(leerie, tmp_path, monkeypa
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    run_repo = _run_repo(repo, leerie_dir)
-    (leerie_dir / "worktrees").mkdir(parents=True)
+    run_repo = _run_repo(leerie, repo, leerie_dir)
+    (leerie._run_worktrees(leerie_dir)).mkdir(parents=True)
 
     # Should not raise.
     asyncio.run(leerie._reset_subtask_worktree("sid-x", leerie_dir, "run-id"))
 
     # No worktree dir was created; no branch was created.
-    assert not (leerie_dir / "worktrees" / "run-id-sid-x").exists()
+    assert not (leerie._run_worktrees(leerie_dir) / "run-id-sid-x").exists()
     branches = _git("branch", "--list", "leerie/subtasks/run-id/sid-x", cwd=run_repo)
     assert branches.stdout.strip() == ""
 
@@ -69,8 +69,8 @@ def test_removes_existing_worktree_and_branch(leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    run_repo = _run_repo(repo, leerie_dir)
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    run_repo = _run_repo(leerie, repo, leerie_dir)
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.parent.mkdir(parents=True)
 
     # Set up the run branch (parent of the subtask branch) and the subtask
@@ -101,8 +101,8 @@ def test_reset_falls_back_to_rmtree_when_git_leaves_dir_behind(
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    run_repo = _run_repo(repo, leerie_dir)
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    run_repo = _run_repo(leerie, repo, leerie_dir)
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.mkdir(parents=True)
     (wt_dir / "leftover.txt").write_text("stray\n")
     r = _git_noraise("worktree", "remove", "--force", str(wt_dir), cwd=run_repo)
@@ -165,8 +165,8 @@ def test_resets_so_worktree_add_b_succeeds_on_retry(leerie, tmp_path, monkeypatc
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
-    run_repo = _run_repo(repo, leerie_dir)
-    wt_dir = leerie_dir / "worktrees" / "run-id-sid-x"
+    run_repo = _run_repo(leerie, repo, leerie_dir)
+    wt_dir = leerie._run_worktrees(leerie_dir) / "run-id-sid-x"
     wt_dir.parent.mkdir(parents=True)
     _git("branch", "leerie/runs/run-id", "main", cwd=run_repo)
 

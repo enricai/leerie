@@ -11,6 +11,10 @@ cannot move the user's branches.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -48,10 +52,18 @@ class _St:
     def __init__(self, repo: Path, state_root: Path, run_id: str = RUN_ID):
         self.repo_root = repo
         self.run_id = run_id
+        self.state_root = state_root
         self.run_dir = state_root / "runs" / run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = {"repos": {leerie._repo_alias(): {
+            "working_branch": "main"}}}
         self.saves = 0
+
+    def repo_get(self, key, alias=None):
+        return leerie._repo_field(self.data, key, alias)
+
+    def repo_set(self, key, value, alias=None):
+        self.data["repos"][alias or leerie._repo_alias()][key] = value
 
     def save(self) -> None:
         self.saves += 1
@@ -79,7 +91,7 @@ def test_run_repo_is_bare_self_contained_and_holds_only_the_base(leerie,
     (repo / "app.py").write_text("x = 1\nWIP = 1\n")
     _git(repo, "stash", "push", "-qm", "user wip")
     run_repo = leerie._ensure_run_repo(st)
-    assert run_repo == st.run_dir / "repo"
+    assert run_repo == leerie._run_repo_path(st.run_dir)
     assert _git(run_repo, "rev-parse", "--is-bare-repository") == "true"
     # Self-contained: no borrowed object store, no remote of the user's.
     assert not (run_repo / "objects" / "info" / "alternates").exists()
@@ -93,7 +105,7 @@ def test_run_repo_is_bare_self_contained_and_holds_only_the_base(leerie,
                                                        "HEAD")
     assert (_git(run_repo, "rev-parse", "--show-object-format")
             == _git(repo, "rev-parse", "--show-object-format"))
-    assert st.data["run_repo"] == "repo"
+    assert st.data["run_repo"] == leerie._run_repo_path(st.run_dir).name
 
 
 def test_ensure_is_idempotent_and_leaves_no_temporary(leerie, env):
@@ -104,7 +116,7 @@ def test_ensure_is_idempotent_and_leaves_no_temporary(leerie, env):
     assert leerie._ensure_run_repo(st) == first
     assert marker.read_text() == "kept"
     assert [p.name for p in st.run_dir.iterdir()
-            if p.name.startswith(".repo.tmp")] == []
+            if p.name.startswith(".repo")] == []
 
 
 def test_a_failed_creation_leaves_no_repository(leerie, tmp_path,
@@ -115,7 +127,7 @@ def test_a_failed_creation_leaves_no_repository(leerie, tmp_path,
     st = _St(not_git, tmp_path / "state")
     with pytest.raises(leerie.RunRepoError):
         leerie._ensure_run_repo(st)
-    assert not (st.run_dir / "repo").exists()
+    assert not (leerie._run_repo_path(st.run_dir)).exists()
     assert "run_repo" not in st.data
 
 
@@ -207,7 +219,7 @@ def test_a_detached_start_gives_a_detached_bare_head(leerie, env):
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "two")
     _git(repo, "checkout", "-q", "--detach", first)
-    st.data["working_branch"] = "HEAD"
+    st.repo_set("working_branch", "HEAD")
     run_repo = leerie._ensure_run_repo(st)
     assert _git(run_repo, "rev-parse", "HEAD") == first
     assert _git(run_repo, "symbolic-ref", "-q", "HEAD", check=False) == ""
@@ -220,7 +232,7 @@ def _setup_run(leerie, st) -> Path:
     proc = asyncio.run(leerie._run_script("setup-run.sh", st.run_id, "main",
                                           st=st))
     assert proc.returncode == 0, proc.stderr
-    return st.run_dir / "worktrees" / "staging"
+    return leerie._staging_path(st.run_dir)
 
 
 def _subtask(leerie, st, sid: str) -> Path:
@@ -267,7 +279,7 @@ def test_a_worker_cannot_move_the_users_branches(leerie, env):
     # Staging's own repository holds only the run branch (DESIGN §6 *A
     # repository per committing tree (I6)*): a worker's `main` and forced
     # `develop` there reach neither the user's repository nor the run's.
-    run_main = _git(st.run_dir / "repo", "rev-parse", "main")
+    run_main = _git(leerie._run_repo_path(st.run_dir), "rev-parse", "main")
     _git(staging, "checkout", "-qb", "main")
     (staging / "app.py").write_text("x = 2\n")
     _git(staging, "commit", "-qam", "worker on main")
@@ -276,7 +288,7 @@ def test_a_worker_cannot_move_the_users_branches(leerie, env):
     leerie._take_tree_branch(staging)
     assert {r: _git(repo, "rev-parse", r)
             for r in ("main", "develop")} == before
-    assert _git(st.run_dir / "repo", "rev-parse", "main") == run_main
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", "main") == run_main
 
 
 # --------------------------------------- every tree hangs off the run repo
@@ -305,15 +317,15 @@ def test_every_tree_of_a_run_hangs_off_the_run_repository(leerie, env):
                         "--git-common-dir")
     judge_common = asyncio.run(judge())
     helper = leerie._helper_worktree_path(st, "confirm-base")
-    add = leerie._worktree_add_detached(st, helper, st.data["base_sha"]
-                                        if "base_sha" in st.data else "HEAD")
+    add = leerie._worktree_add_detached(st, helper,
+                                        st.repo_get("base_sha") or "HEAD")
     assert add.returncode == 0, add.stderr
     writer = leerie._helper_worktree_path(st, "acceptance-1")
     assert leerie._acceptance_writer_checkout(
         st, writer, _git(repo, "rev-parse", "HEAD"),
         writer="acceptance_writer") == "clone"
 
-    run_repo = (st.run_dir / "repo").resolve()
+    run_repo = (leerie._run_repo_path(st.run_dir)).resolve()
     user_list = _git(repo, "worktree", "list", "--porcelain")
     assert [ln for ln in user_list.splitlines()
             if ln.startswith("worktree ")] == [f"worktree {repo.resolve()}"]
@@ -329,7 +341,7 @@ def test_every_tree_of_a_run_hangs_off_the_run_repository(leerie, env):
     # Staging, a committing tree, is a worktree of its own repository,
     # which borrows the run repository's objects (DESIGN §6 *A repository
     # per committing tree (I6)*).
-    staging_repo = st.run_dir / "tree-repos" / "staging"
+    staging_repo = leerie._run_tree_repos(st.run_dir) / "staging"
     assert (Path(_git(staging, "rev-parse", "--path-format=absolute",
                       "--git-common-dir")).resolve() == staging_repo.resolve())
     assert (staging_repo / "objects" / "info" / "alternates").read_text(
@@ -341,12 +353,12 @@ def test_setup_run_records_base_sha_through_phase_execute_code(leerie, env):
     """`base_sha` is the commit `setup-run.sh` cut the run branch from."""
     repo, _state, st = env
     _setup_run(leerie, st)
-    cut = _git(st.run_dir / "repo", "rev-parse", f"leerie/runs/{RUN_ID}")
+    cut = _git(leerie._run_repo_path(st.run_dir), "rev-parse", f"leerie/runs/{RUN_ID}")
     assert cut == _git(repo, "rev-parse", "main")
     src = Path(leerie.__file__).read_text()
     i = src.index('    proc = await _run_script("setup-run.sh"')
     seg = src[i:i + 1500]
-    assert 'st.data["base_sha"] = cut.stdout.strip()' in seg
+    assert 'st.repo_set("base_sha", cut.stdout.strip())' in seg
 
 
 # ------------------------------------------------ base_sha, not the name
@@ -357,11 +369,11 @@ def test_site_token_check_reads_the_base_not_the_moved_name(leerie, env):
     added line. The moved name and `base_sha` disagree on purpose."""
     repo, _state, st = env
     staging = _setup_run(leerie, st)
-    st.data["base_sha"] = _git(staging, "rev-parse", "HEAD")
+    st.repo_set("base_sha", _git(staging, "rev-parse", "HEAD"))
     (staging / "app.py").write_text("x = 1\nfixture = 'acme-widget'\n")
     _git(staging, "commit", "-qam", "fix")
     leerie._take_tree_branch(staging)   # as a worker's exit does
-    _git(st.run_dir / "repo", "update-ref", "refs/heads/main",
+    _git(leerie._run_repo_path(st.run_dir), "update-ref", "refs/heads/main",
          _git(staging, "rev-parse", "HEAD"))
     st.data["defect_scope"] = {"ground_truth": {"inline_examples": [
         {"literal": "acme-widget", "site_tokens": ["acme-widget"]}]}}
@@ -376,7 +388,7 @@ def test_finalize_sh_counts_from_the_base_it_is_given(leerie, env):
     (staging / "app.py").write_text("x = 3\n")
     _git(staging, "commit", "-qam", "work")
     leerie._take_tree_branch(staging)   # as a worker's exit does
-    _git(st.run_dir / "repo", "update-ref", "refs/heads/main",
+    _git(leerie._run_repo_path(st.run_dir), "update-ref", "refs/heads/main",
          _git(staging, "rev-parse", "HEAD"))
     by_name = asyncio.run(leerie._run_script("finalize.sh", st.run_id,
                                              st=st))
@@ -552,8 +564,8 @@ def test_a_workers_git_init_never_costs_the_run_its_repository(leerie, env):
     leerie._take_tree_branch(staging)   # as a worker's exit does
     work = _git(staging, "rev-parse", "HEAD")
     subprocess.run(["git", "init", "-q"], cwd=staging, check=True)
-    run_repo = st.run_dir / "repo"
-    assert _git(st.run_dir / "tree-repos" / "staging", "config",
+    run_repo = leerie._run_repo_path(st.run_dir)
+    assert _git(leerie._run_tree_repos(st.run_dir) / "staging", "config",
                 "core.bare") == "false"
     assert _git(run_repo, "config", "core.bare") == "true"
     assert leerie._ensure_run_repo(st) == run_repo
@@ -567,7 +579,7 @@ def test_a_recorded_repository_that_fails_its_check_is_never_rebuilt(
     naming it; nothing is deleted or rebuilt."""
     _repo, _state, st = env
     run_repo = leerie._ensure_run_repo(st)
-    st.data["base_sha"] = "1" * 40
+    st.repo_set("base_sha", "1" * 40)
     marker = run_repo / "leerie-marker"
     marker.write_text("kept")
     with pytest.raises(leerie.RunRepoError, match="will not delete or rebuild"):
@@ -580,7 +592,7 @@ def test_a_crash_left_scratch_directory_is_removed(leerie, env):
     an unrecorded but complete repository at the final path is adopted, not
     deleted."""
     _repo, _state, st = env
-    stale = st.run_dir / ".repo.tmp-424242"
+    stale = st.run_dir / f".{leerie._run_repo_path(st.run_dir).name}.tmp-424242"
     (stale / "objects").mkdir(parents=True)
     run_repo = leerie._ensure_run_repo(st)
     assert not stale.exists()
@@ -588,7 +600,7 @@ def test_a_crash_left_scratch_directory_is_removed(leerie, env):
     (run_repo / "leerie-marker").write_text("kept")
     assert leerie._ensure_run_repo(st) == run_repo
     assert (run_repo / "leerie-marker").read_text() == "kept"
-    assert st.data["run_repo"] == "repo"
+    assert st.data["run_repo"] == leerie._run_repo_path(st.run_dir).name
 
 
 def test_a_mid_run_branch_switch_brings_no_other_history(leerie, env):
@@ -626,7 +638,7 @@ def test_every_tree_works_under_safe_bare_repository_explicit(
     `safe.bareRepository=explicit`. leerie names its bare repository; it
     never discovers it."""
     repo, _state, st = env
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     assert subprocess.run(["git", "-C", str(repo), "config", "--global",
                            "safe.bareRepository"], capture_output=True,
                           text=True).stdout.strip() == "explicit"
@@ -659,11 +671,14 @@ def test_every_tree_works_under_safe_bare_repository_explicit(
     assert refused.returncode != 0          # discovery is really refused
 
 
+@pytest.mark.parametrize("layout", [4, 5])
 def test_the_rebaser_is_told_the_run_by_its_base_commit(leerie, tmp_path,
-                                                        monkeypatch):
+                                                        monkeypatch, layout):
     """M1: the run started on `feature`, its PR goes to `main`. The
     rebaser's single-branch repository has no `feature`; the prompt names
-    the run's commits from `base_sha`, which it has."""
+    the run's commits from `base_sha`, which it has — read by the layout
+    the run recorded (finalize serves a run of any layout): flat before
+    layout 5, in `repos` from it."""
     run_id = "r17reb000000"
     branch = f"leerie/runs/{run_id}"
     user = tmp_path / "user"
@@ -688,8 +703,12 @@ def test_the_rebaser_is_told_the_run_by_its_base_commit(leerie, tmp_path,
     _git(user, "worktree", "remove", "--force", str(wt0))
     state = tmp_path / "state"
     (state / "runs" / run_id).mkdir(parents=True)
+    recorded = ({"base_sha": base_sha, "run_layout": 4, "run_repo": "repo"}
+                if layout == 4 else
+                {"repos": {"other": {"base_sha": base_sha}}, "run_layout": 5,
+                 "run_repo": "repo.other"})
     (state / "runs" / run_id / "state.json").write_text(json.dumps(
-        {"base_sha": base_sha, "worker_count": 0}))
+        {**recorded, "worker_count": 0}))
     rebase_repo = tmp_path / "scratch" / f"rebase-{run_id}.git"
     rebase_wt = tmp_path / "scratch" / f"rebase-{run_id}"
     rebase_repo.parent.mkdir()

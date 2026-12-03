@@ -20,7 +20,7 @@
 # real checkout's working branch, so a commit made here is unreachable by
 # construction.
 #
-# PER-RUN, under <run-dir>/worktrees/, so it inherits the cleanup that already
+# PER-RUN, under <run-dir>/worktrees.<alias>/, so it inherits the cleanup that already
 # sweeps that directory (cleanup.sh's clean_one_run, and
 # _cleanup_on_abnormal_exit) with no new reaping code, and so two concurrent
 # runs against one repo cannot reset each other's tree mid-phase.
@@ -55,7 +55,7 @@ RUN_ID="${1:?usage: planning-worktree.sh <run-id> [<working-branch>]}"
 REQUESTED_BRANCH="${2:-}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
 RUN_DIR="${LEERIE_ROOT}/runs/${RUN_ID}"
-WT="${RUN_DIR}/worktrees/$(leerie_worktree_name "$RUN_ID" planning)"
+WT="$(leerie_run_worktrees "$RUN_DIR")/$(leerie_worktree_name "$RUN_ID" planning)"
 
 # `git worktree list --porcelain` prints absolute, symlink-resolved paths, so
 # $WT must be in that shape before the reuse grep. Same normalization as
@@ -94,7 +94,7 @@ if [ -n "$REQUESTED_BRANCH" ] && [ "$REQUESTED_BRANCH" != "HEAD" ]; then
 fi
 TARGET_SHA="$(leerie_repo_git rev-parse "$TARGET_REF")"
 
-mkdir -p "${RUN_DIR}/worktrees"
+mkdir -p "$(leerie_run_worktrees "$RUN_DIR")"
 
 # The same repository-wide lock as new-worktree.sh: this script runs while
 # the run's own subtask worktrees are being added, and against other runs.

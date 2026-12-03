@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import run_git_out  # noqa: E402
+from tests.conftest import PerRepoFields, per_repo
 
 ROOT = Path(__file__).resolve().parents[1]
 LEERIE_PY = ROOT / "orchestrator" / "leerie.py"
@@ -30,12 +31,12 @@ BRANCH = f"leerie/runs/{RUN_ID}"
 _git = run_git_out
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(self, user: Path, run_dir: Path):
         self.repo_root = user
         self.run_id = RUN_ID
         self.run_dir = run_dir
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = per_repo(working_branch="main")
 
     def save(self) -> None:
         pass
@@ -61,7 +62,7 @@ def staging(leerie, tmp_path, monkeypatch):
     run_dir.mkdir(parents=True)
     repo = leerie._ensure_run_repo(_St(user, run_dir))
     _git(repo, "branch", BRANCH, "main")
-    stg = run_dir / "worktrees" / "staging"
+    stg = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(stg), BRANCH)
     return stg
 

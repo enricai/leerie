@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import state_root_of
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +445,7 @@ def _make_state(leerie, run_dir: Path):
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-phase-heal"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -479,7 +481,7 @@ def _no_op_request_patch(hs, iter_n: int):
 def test_phase_heal_stub_terminates_plateaued(leerie, tmp_path, monkeypatch):
     """phase_heal with a no-op stub terminates with PLATEAUED after
     plateau_window iterations (because the patch never improves pass_rate)."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)
@@ -511,7 +513,7 @@ def test_phase_heal_stub_terminates_plateaued(leerie, tmp_path, monkeypatch):
 
 def test_phase_heal_stub_writes_report(leerie, tmp_path, monkeypatch):
     """phase_heal writes a heal report regardless of the termination reason."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     heal_dir = tmp_path / "heal"
     st = _make_state(leerie, run_dir)
     records = _make_failing_records(2)

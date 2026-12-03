@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from test_redrive_test_id_diff_refresh import CMD, SUITE, _git  # noqa: E402
 
 from tests.conftest import relocate_into_run_repo  # noqa: E402
+from tests.conftest import per_repo
 
 MOD_TEST = ("import sys, os\n"
             "sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\n"
@@ -67,10 +68,10 @@ def _repo(leerie, tmp_path, monkeypatch, *, ignore: str = "",
     root = tmp_path / "state"
     run_dir = root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{run_id}")
     st = leerie.State(root, run_id)
-    st.data = {"task": "x", "working_branch": "main",
+    st.data = {"task": "x", **per_repo(working_branch="main"),
                "conformance": {"_baseline": {"sha": base}},
                "baseline_failing_ids": [], "subtask_status": {"a": "done"},
                "required_items": [{"item": "set X to 2"}]}

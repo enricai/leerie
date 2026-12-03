@@ -22,7 +22,8 @@ def _tree_repo(repo: Path, run_id: str, name: str) -> Path:
     """The subtask tree's own repository (DESIGN §6 *A repository per
     committing tree (I6)*): its registration lives there, not in the run
     repository's `.git/worktrees`."""
-    return repo / ".leerie" / "runs" / run_id / "tree-repos" / name
+    alias = os.environ["LEERIE_REPO_ALIAS"]
+    return repo / ".leerie" / "runs" / run_id / f"tree-repos.{alias}" / name
 
 
 def _run_new_worktree(cwd: Path, sid: str, run_id: str) -> subprocess.CompletedProcess:

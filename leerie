@@ -75,14 +75,244 @@ LEERIE_REPO="$(cd -P "$(dirname "$SRC")" && pwd)"
 # it left for `/`; and the checkout, the top level of the repository that
 # directory is in (DESIGN §6 *The host never runs a program the checkout
 # chose*, part 1). Nothing scopes a run to a subdirectory: started from one,
-# leerie runs the whole repository, which the container mounts at /work. git
+# leerie runs the whole repository, which the container mounts at
+# /work/<alias>. git
 # is found and started from `/`, pointed at the directory with -C. Outside a
 # work tree the directory itself stands in, for the verbs that need none.
 OPERATOR_DIR="$LEERIE_LAUNCHER_CWD"
-USER_REPO="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
-  && [ -n "$USER_REPO" ] || USER_REPO="$OPERATOR_DIR"
-# The operator's directory below the top level ("" at the top level): a
-# relative path the container reads from /work is prefixed with it.
+
+# --- the workspace (DESIGN §6 *The workspace*) ------------------------------
+# The set of repositories this invocation works on, resolved here, once,
+# before any verb runs, so every verb resolves it the same way: `--repo`
+# flags, else a trusted `leerie-workspace.toml` in the operator's directory
+# or an ancestor up to $HOME, else the git repository the operator is in.
+# Stage 1 resolves exactly one repository. The launcher is the only place an
+# alias is derived; the container gets it as LEERIE_REPO_ALIAS.
+_workspace_die() {
+  echo "leerie: error: $*" >&2
+  exit 1
+}
+# A directory's alias when the operator wrote none: its basename, lowercased,
+# every character outside [a-z0-9-] made `-`, leading `-` dropped.
+_workspace_alias_of() {
+  local a
+  a="$(basename "$1" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9-]/-/g; s/^-*//')"
+  [ -n "$a" ] || _workspace_die "no repository alias can be made from '$1'; name one: --repo <alias>=$1"
+  printf '%s\n' "$a"
+}
+_workspace_alias_ok() {
+  case "$1" in
+    ''|-*|*[!a-z0-9-]*) return 1 ;;
+  esac
+}
+# A path the operator named, absolute; relative to where they started leerie.
+_workspace_abs() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s\n' "$OPERATOR_DIR/$1" ;;
+  esac
+}
+# The top level of the git work tree at a named path, or a die.
+_workspace_toplevel() {
+  local top
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ] \
+    || _workspace_die "workspace repository '$1' is not a git work tree"
+  printf '%s\n' "$top"
+}
+# The nearest leerie-workspace.toml at or above the operator's directory,
+# stopping at $HOME (and /).
+_workspace_manifest_find() {
+  local d="$OPERATOR_DIR"
+  while :; do
+    if [ -f "$d/leerie-workspace.toml" ]; then
+      printf '%s\n' "$d/leerie-workspace.toml"
+      return 0
+    fi
+    { [ "$d" = "$HOME" ] || [ "$d" = / ]; } && return 1
+    d="$(dirname "$d")"
+  done
+}
+# The trust record of a manifest: ~/.leerie/.workspace-trust/<sha256 of its
+# real path>, holding the sha256 of the content trusted.
+_workspace_trust_file() {
+  python3 -I -c 'import hashlib, os, sys
+print(os.path.join(sys.argv[2], ".leerie", ".workspace-trust",
+      hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()))' "$1" "$HOME"
+}
+_workspace_content_sha() {
+  python3 -I -c 'import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+}
+# The checks a manifest passes before it is read (DESIGN §6 *Workspace
+# manifest is operator authority*): outside every git work tree, owned by
+# the operator, and (unless `$2` is "untrusted-ok") trusted at its content.
+_workspace_manifest_check() {
+  local mf="$1" mode="${2:-}" tf
+  if git -C "$(dirname "$mf")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    _workspace_die "$mf is inside a git work tree: a workspace manifest is the operator's, never repository content; move it outside every repository"
+  fi
+  python3 -I -c 'import os, sys
+sys.exit(0 if os.stat(sys.argv[1]).st_uid == os.getuid() else 1)' "$mf" \
+    || _workspace_die "$mf is not owned by you: only your own workspace manifest is read"
+  [ "$mode" = "untrusted-ok" ] && return 0
+  tf="$(_workspace_trust_file "$mf")"
+  if [ ! -f "$tf" ] || [ "$(cat "$tf")" != "$(_workspace_content_sha "$mf")" ]; then
+    _workspace_die "$mf is not trusted (new, or changed since it was trusted); read it, then run: leerie workspace trust"
+  fi
+}
+# The manifest's repositories, one `<alias><TAB><path><TAB><pr_base>` line
+# each, then `@name<TAB><name>`. A strict reader of exactly the documented
+# shape: any other line stops the launcher naming it.
+_workspace_manifest_read() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+path = sys.argv[1]
+alias_re = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+name_re = re.compile(r"[A-Za-z0-9._-]+\Z")
+table = re.compile(r"\[repos\.([^\]]*)\]\s*(?:#.*)?")
+pair = re.compile(r'([a-z_]+)\s*=\s*"([^"\\]*)"\s*(?:#.*)?')
+name, repos, cur = None, {}, None
+def bad(n, why):
+    sys.exit(f"leerie: error: {path}, line {n}: {why}")
+with open(path, encoding="utf-8") as f:
+    for n, raw in enumerate(f, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = table.fullmatch(line)
+        if m:
+            cur = m.group(1)
+            if not alias_re.match(cur):
+                bad(n, f"alias {cur!r} must match [a-z0-9][a-z0-9-]*")
+            if cur in repos:
+                bad(n, f"alias {cur!r} is named twice")
+            repos[cur] = {}
+            continue
+        m = pair.fullmatch(line)
+        if not m:
+            bad(n, f"not a line of a workspace manifest: {line!r}")
+        key, val = m.groups()
+        if cur is None and key == "name" and name is None:
+            if not name_re.match(val) or val in (".", ".."):
+                bad(n, f"name {val!r} must match [A-Za-z0-9._-]+")
+            name = val
+        elif cur is not None and key in ("path", "pr_base") \
+                and key not in repos[cur]:
+            repos[cur][key] = val
+        else:
+            bad(n, f"key {key!r} does not belong here")
+if not repos:
+    sys.exit(f"leerie: error: {path} names no repository ([repos.<alias>])")
+for alias, e in repos.items():
+    if not e.get("path"):
+        sys.exit(f"leerie: error: {path}: [repos.{alias}] has no path")
+    print(alias, e["path"], e.get("pr_base", ""), sep="\t")
+print("@name", name or "", sep="\t")
+PY
+}
+
+# `--repo` is the workspace's flag wherever it appears, for every verb but
+# `group`, whose own `--repo <path> "<prompt>"` pairs stay its own until
+# stage 2 removes it. Taken out of the arguments here: no later step sees it.
+_ws_named=()
+if [ "${1:-}" != group ]; then
+  _ws_rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) _ws_rest+=("$@"); break ;;
+      --repo)
+        [ $# -ge 2 ] || _workspace_die "--repo needs a path: --repo [<alias>=]<path>"
+        _ws_named+=("$2"); shift 2 ;;
+      --repo=*) _ws_named+=("${1#--repo=}"); shift ;;
+      *) _ws_rest+=("$1"); shift ;;
+    esac
+  done
+  set -- ${_ws_rest[@]+"${_ws_rest[@]}"}
+  unset _ws_rest
+fi
+
+USER_REPO=""
+REPO_ALIAS=""
+WORKSPACE_NAME=""
+WORKSPACE_FROM=""
+WORKSPACE_MANIFEST=""
+_ws_entries=()   # <alias><TAB><path><TAB><pr_base>, as resolved
+if [ ${#_ws_named[@]} -gt 0 ]; then
+  WORKSPACE_FROM="--repo"
+  for _ws_r in "${_ws_named[@]}"; do
+    case "$_ws_r" in
+      *=*)
+        _ws_a="${_ws_r%%=*}"
+        _workspace_alias_ok "$_ws_a" \
+          || _workspace_die "--repo alias '$_ws_a' must match [a-z0-9][a-z0-9-]*"
+        _ws_entries+=("$_ws_a"$'\t'"${_ws_r#*=}"$'\t') ;;
+      *) _ws_entries+=("$(_workspace_alias_of "$(_workspace_abs "$_ws_r")")"$'\t'"$_ws_r"$'\t') ;;
+    esac
+  done
+elif WORKSPACE_MANIFEST="$(_workspace_manifest_find)"; then
+  WORKSPACE_FROM="manifest $WORKSPACE_MANIFEST"
+  # The `workspace` verbs read a manifest not trusted yet (to trust it, to
+  # show it, or to write another).
+  case "${1:-}" in
+    workspace) _ws_mode=untrusted-ok ;;
+    *) _ws_mode="" ;;
+  esac
+  _workspace_manifest_check "$WORKSPACE_MANIFEST" "$_ws_mode"
+  _ws_out="$(_workspace_manifest_read "$WORKSPACE_MANIFEST")" || exit 1
+  while IFS= read -r _ws_l; do
+    case "$_ws_l" in
+      "@name"$'\t'*) WORKSPACE_NAME="${_ws_l#@name$'\t'}" ;;
+      *)
+        # A manifest's relative path is relative to the manifest's directory.
+        _ws_p="$(printf '%s' "$_ws_l" | cut -f2)"
+        case "$_ws_p" in /*) ;; *) _ws_p="$(dirname "$WORKSPACE_MANIFEST")/$_ws_p" ;; esac
+        _ws_entries+=("$(printf '%s' "$_ws_l" | cut -f1)"$'\t'"$_ws_p"$'\t'"$(printf '%s' "$_ws_l" | cut -f3)") ;;
+    esac
+  done <<<"$_ws_out"
+  unset _ws_out _ws_l _ws_p _ws_mode
+elif _ws_top="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
+    && [ -n "$_ws_top" ]; then
+  WORKSPACE_FROM="git"
+  _ws_entries+=("$(_workspace_alias_of "$_ws_top")"$'\t'"$_ws_top"$'\t')
+fi
+unset _ws_top _ws_r _ws_a
+if [ ${#_ws_entries[@]} -gt 1 ]; then
+  _workspace_die "this workspace names ${#_ws_entries[@]} repositories ($WORKSPACE_FROM); a run over more than one repository lands in stage 2 of the multi-repo roadmap -- name one (--repo <path>)"
+fi
+if [ ${#_ws_entries[@]} -eq 1 ]; then
+  REPO_ALIAS="$(printf '%s' "${_ws_entries[0]}" | cut -f1)"
+  USER_REPO="$(_workspace_toplevel "$(_workspace_abs "$(printf '%s' "${_ws_entries[0]}" | cut -f2)")")"
+  _ws_pr_base="$(printf '%s' "${_ws_entries[0]}" | cut -f3)"
+  # A manifest's pr_base is the operator's choice of PR base, at the
+  # environment's precedence: a --pr-base-branch flag still wins.
+  if [ -n "$_ws_pr_base" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
+    LEERIE_PR_BASE_BRANCH="$_ws_pr_base"
+    export LEERIE_PR_BASE_BRANCH
+  fi
+  unset _ws_pr_base
+else
+  # No workspace: the verbs that need none run from the operator's
+  # directory; a run stops at its own check below (`_workspace_none_die`).
+  USER_REPO="$OPERATOR_DIR"
+fi
+[ -n "$WORKSPACE_NAME" ] || WORKSPACE_NAME="$(basename "$USER_REPO")"
+REPO_MOUNT="/work/$REPO_ALIAS"
+# The die of a run with no workspace: names both ways to make one, and the
+# git repositories directly below the operator's directory, as help only.
+_workspace_none_die() {
+  local d found=""
+  for d in "$OPERATOR_DIR"/*/; do
+    [ -e "${d%/}/.git" ] && found="$found
+    ${d%/}"
+  done
+  echo "leerie: error: $OPERATOR_DIR is not in a git repository and no leerie-workspace.toml names one. Name the repository: leerie --repo <path> \"<task>\", or make a manifest: leerie workspace init <path>" >&2
+  [ -z "$found" ] || echo "  git repositories here:$found" >&2
+  exit 1
+}
+unset _ws_entries _ws_named
+# The operator's directory below the top level ("" at the top level, or
+# outside it): a relative path the container reads from the repository's
+# mount is prefixed with it.
 OPERATOR_SUBDIR=""
 case "$OPERATOR_DIR" in
   "$USER_REPO"/*) OPERATOR_SUBDIR="${OPERATOR_DIR#"$USER_REPO"/}" ;;
@@ -181,6 +411,74 @@ else
   done
 fi
 unset _help_arg
+
+# --- `leerie workspace` ------------------------------------------------------
+# Host-only (DESIGN §6 *Workspace manifest is operator authority*): no
+# container and no state root, so it runs before either is resolved.
+if [ "${1:-}" = workspace ]; then
+  shift
+  case "${1:-}" in
+    "")
+      if [ -z "$WORKSPACE_FROM" ]; then
+        echo "no workspace here: name a repository with --repo <path>, or make a manifest with: leerie workspace init <path>"
+        exit 0
+      fi
+      echo "workspace $WORKSPACE_NAME (from $WORKSPACE_FROM)"
+      printf '  %s  %s\n' "$REPO_ALIAS" "$USER_REPO"
+      if [ -n "$WORKSPACE_MANIFEST" ]; then
+        _ws_tf="$(_workspace_trust_file "$WORKSPACE_MANIFEST")"
+        if [ -f "$_ws_tf" ] && [ "$(cat "$_ws_tf")" = "$(_workspace_content_sha "$WORKSPACE_MANIFEST")" ]; then
+          echo "  manifest trusted"
+        else
+          echo "  manifest NOT trusted: run leerie workspace trust"
+        fi
+      fi
+      exit 0 ;;
+    trust)
+      [ -n "$WORKSPACE_MANIFEST" ] \
+        || _workspace_die "no leerie-workspace.toml at or above $OPERATOR_DIR to trust"
+      _ws_tf="$(_workspace_trust_file "$WORKSPACE_MANIFEST")"
+      mkdir -p "$(dirname "$_ws_tf")"
+      _workspace_content_sha "$WORKSPACE_MANIFEST" > "$_ws_tf"
+      echo "trusted $WORKSPACE_MANIFEST"
+      exit 0 ;;
+    init)
+      shift
+      [ $# -gt 0 ] || _workspace_die "usage: leerie workspace init <path>..."
+      _ws_mf="$OPERATOR_DIR/leerie-workspace.toml"
+      [ ! -e "$_ws_mf" ] || _workspace_die "$_ws_mf already exists"
+      if git -C "$OPERATOR_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        _workspace_die "$OPERATOR_DIR is inside a git work tree: a workspace manifest is the operator's, never repository content; run this in the directory above your repositories"
+      fi
+      _ws_body="name = \"$(basename "$OPERATOR_DIR" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')\""$'\n'
+      _ws_seen=" "
+      for _ws_p in "$@"; do
+        _workspace_toplevel "$(_workspace_abs "$_ws_p")" >/dev/null
+        _ws_a="$(_workspace_alias_of "$(_workspace_abs "$_ws_p")")"
+        case "$_ws_seen" in
+          *" $_ws_a "*) _workspace_die "two repositories would both be '$_ws_a'; write the manifest by hand with distinct aliases" ;;
+        esac
+        _ws_seen="$_ws_seen$_ws_a "
+        case "$_ws_p" in *'"'*|*'\'*) _workspace_die "a path with a quote or backslash cannot be written to a manifest: $_ws_p" ;; esac
+        _ws_body="${_ws_body}[repos.${_ws_a}]"$'\n'"path = \"$_ws_p\""$'\n'
+      done
+      printf '%s' "$_ws_body" > "$_ws_mf"
+      _ws_tf="$(_workspace_trust_file "$_ws_mf")"
+      mkdir -p "$(dirname "$_ws_tf")"
+      _workspace_content_sha "$_ws_mf" > "$_ws_tf"
+      echo "wrote and trusted $_ws_mf"
+      exit 0 ;;
+    *) _workspace_die "unknown workspace verb '$1' (leerie workspace [init <path>... | trust])" ;;
+  esac
+fi
+
+# Every verb but `version` and `chain` (which runs from any directory) works
+# on the workspace: with none resolved, it stops here, before anything
+# treats the operator's directory as a checkout (DESIGN §6 *The workspace*).
+case "${1:-}" in
+  version|chain) ;;
+  *) [ -n "$WORKSPACE_FROM" ] || _workspace_none_die ;;
+esac
 
 # --- the checkout's leerie configuration is never a link ------------------
 # DESIGN §6 *Leerie never reads through a link a repository holds*. Every
@@ -1068,9 +1366,9 @@ _launcher_alive() {
 # Resolved early (before the verb dispatch) so stop/kill/finalize
 # and other fast-path verbs can use it without the full launcher startup.
 _state_dir_default() {
-  local basename
-  basename="$(python3 -I -c "import os,sys; print(os.path.basename(sys.argv[1].rstrip('/')))" "$USER_REPO")"
-  echo "$HOME/.leerie/$basename"
+  # The workspace's name: a manifest's `name`, else the repository's
+  # basename (DESIGN §6 *The workspace*, *State root name*).
+  echo "$HOME/.leerie/$WORKSPACE_NAME"
 }
 
 LEERIE_STATE_HOST_DIR="$(_state_dir_default)"
@@ -1101,6 +1399,7 @@ fi
 unset _cli_state_dir _prev_was_state_dir
 
 # Expand leading ~ in the final resolved value.
+# shellcheck disable=SC2088  # literal "~/" prefix match, expanded manually
 case "$LEERIE_STATE_HOST_DIR" in
   "~")   LEERIE_STATE_HOST_DIR="$HOME" ;;
   "~/"*) LEERIE_STATE_HOST_DIR="$HOME/${LEERIE_STATE_HOST_DIR#"~/"}" ;;
@@ -1179,6 +1478,7 @@ fi
 unset _cli_log_file _prev_was_log_file
 
 # Expand leading ~ in the final resolved value.
+# shellcheck disable=SC2088  # literal "~/" prefix match, expanded manually
 case "$LEERIE_LOG_FILE_RESOLVED" in
   "~")   LEERIE_LOG_FILE_RESOLVED="$HOME" ;;
   "~/"*) LEERIE_LOG_FILE_RESOLVED="$HOME/${LEERIE_LOG_FILE_RESOLVED#"~/"}" ;;
@@ -1714,7 +2014,10 @@ TOML
         # Call run_recapture_deps from the orchestrator module. It handles run
         # discovery, State construction + flock, and asyncio.run(capture_repo_deps).
         _recapture_rc=0
-        USER_REPO="$_user_repo" \
+        # The orchestrator receives the alias from the launcher, never
+        # derives one (DESIGN §6 *The workspace*): its run-directory paths
+        # (`worktrees.<alias>`, …) are the alias's, here as in the container.
+        LEERIE_REPO_ALIAS="$REPO_ALIAS" USER_REPO="$_user_repo" \
           python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
 import sys, importlib.util, pathlib
@@ -2073,10 +2376,30 @@ def _deregister_orphaned_worktrees(reaped: set) -> None:
             _rm_owned(entry)
 
 
+def _worktree_dirs(d) -> list:
+    """A run's worktree directories in every layout: `worktrees` (layout 4
+    and earlier) and each `worktrees.<alias>` (layout 5, DESIGN §6 *The
+    workspace*). `prune` serves runs of every layout (DESIGN §6 *A run
+    directory is continued only by a leerie of its layout*)."""
+    return [w for w in [d / "worktrees", *sorted(d.glob("worktrees.*"))]
+            if w.is_dir() and not w.is_symlink()]
+
+
+def _run_repo_dir(d):
+    """The run's own repository by the name its `state.json` records
+    (`run_repo`: `repo`, or `repo.<alias>` from layout 5), else None: a run
+    from before per-run repositories has none."""
+    try:
+        name = json.loads((d / "state.json").read_text()).get("run_repo")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return d / name if isinstance(name, str) and name else None
+
+
 def _last_activity(d) -> float:
     """Newest mtime among the run dir, the files a live run keeps writing,
-    and the entries of `logs/`, `logs/transcripts/` and `worktrees/` -- the
-    same signal the orchestrator's preflight reap reads
+    and the entries of `logs/`, `logs/transcripts/` and its worktree
+    directories -- the same signal the orchestrator's preflight reap reads
     (`_run_last_activity`)."""
     ts = [d.stat().st_mtime]
     for f in ("state.json", "run.json", "orchestrator.log", "calls.ndjson",
@@ -2085,10 +2408,10 @@ def _last_activity(d) -> float:
             ts.append((d / f).stat().st_mtime)
         except OSError:
             pass
-    for sub in ("logs", "logs/transcripts", "worktrees"):
+    for sub in (d / "logs", d / "logs/transcripts", *_worktree_dirs(d)):
         try:
-            ts.append((d / sub).stat().st_mtime)
-            for e in os.scandir(d / sub):
+            ts.append(sub.stat().st_mtime)
+            for e in os.scandir(sub):
                 try:
                     ts.append(e.stat(follow_symlinks=False).st_mtime)
                 except OSError:
@@ -2117,14 +2440,15 @@ def _bring_back(d) -> bool:
 
 
 def _reap_worktrees(d) -> int:
-    """Delete an idle, non-live run's `worktrees/` only (its state, logs and
-    branches stay, so it can still resume -- its scripts rebuild every
-    worktree from its branches). Renamed under the run-directory flock, then
-    deleted, as the orchestrator's preflight reap does (DESIGN §6 *Idle
-    runs' worktrees are reaped at preflight*). Returns the bytes it frees
-    (each inode once); 0 when it did nothing."""
-    wt = d / "worktrees"
-    if not wt.is_dir() or wt.is_symlink() or not any(wt.iterdir()):
+    """Delete an idle, non-live run's worktree directories only
+    (`_worktree_dirs`; its state, logs and branches stay, so it can still
+    resume -- its scripts rebuild every worktree from its branches). Renamed
+    under the run-directory flock, then deleted, as the orchestrator's
+    preflight reap does (DESIGN §6 *Idle runs' worktrees are reaped at
+    preflight*). Returns the bytes it frees (each inode once); 0 when it did
+    nothing."""
+    wts = [w for w in _worktree_dirs(d) if any(w.iterdir())]
+    if not wts:
         # No worktrees, but the copies of the credentials still go.
         if apply:
             for name in ("workers", "claude-config"):
@@ -2134,7 +2458,7 @@ def _reap_worktrees(d) -> int:
         return 0
     seen = set()
     nbytes = 0
-    for dirpath, _dirnames, filenames in os.walk(wt):
+    for dirpath, _dirnames, filenames in (x for wt in wts for x in os.walk(wt)):
         for f in filenames:
             try:
                 st_ = os.lstat(os.path.join(dirpath, f))
@@ -2156,7 +2480,9 @@ def _reap_worktrees(d) -> int:
         except OSError:
             return 0
         trash = d / (".worktrees.reap-%d" % os.getpid())
-        os.rename(wt, trash)
+        trash.mkdir()
+        for wt in wts:
+            os.rename(wt, trash / wt.name)
         # The workers' directories and configuration template hold copies of
         # the credentials: an idle run's go with its worktrees (DESIGN §6 *No
         # copy of the credentials outlives its run's process*).
@@ -2196,7 +2522,8 @@ if runs.is_dir():
             # The run's branch lives in its own repository until it is
             # brought back (DESIGN §6 *The run's own repository*): bring it
             # back before the directory goes, or keep the directory.
-            if apply and (d / "repo" / "HEAD").is_file() \
+            rr = _run_repo_dir(d)
+            if apply and rr is not None and (rr / "HEAD").is_file() \
                     and not _bring_back(d):
                 print(f"  kept run dir {d.name}: its run branch could not be "
                       "brought back into your repository")
@@ -2225,14 +2552,16 @@ if runs.is_dir():
             # run's worktrees -- a full checkout plus node_modules per
             # subtask -- which a resume rebuilds anyway.
             if _last_activity(d) < cutoff and not _is_live(d, d.name):
+                _wts = _worktree_dirs(d)
                 _freed = _reap_worktrees(d)
                 if _freed:
                     freed += _freed
                     worktrees_reaped += 1
-                    try:
-                        reaped_dirs.add(str((d / "worktrees").resolve()))
-                    except OSError:
-                        pass
+                    for wt in _wts:
+                        try:
+                            reaped_dirs.add(str(wt.resolve()))
+                        except OSError:
+                            pass
 
 # Deregister BEFORE reaping branches, and after the removal loop so the sweep
 # sees the directories it just deleted as gone.
@@ -6360,6 +6689,7 @@ export LEERIE_EC2_AMI LEERIE_EC2_INSTANCE_TYPE LEERIE_EC2_KEY_NAME \
 
 # DRY_RUN is referenced by scripts/runtime-install.sh; default to false
 # in the launcher (the launcher has no --dry-run flag — that's install.sh).
+# shellcheck disable=SC2034  # used by sourced scripts/runtime-install.sh
 DRY_RUN=false
 
 # Source the shared runtime-install helpers. LEERIE_REPO points at the
@@ -6739,11 +7069,6 @@ for arg in "$@"; do
 done
 export NO_VERIFY_PUSH
 
-# 1. The checkout is a git repo (orchestrator's old check at leerie.py:7652).
-if ! git -C "$USER_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  remote_log "error: not inside a git repository"
-  exit 1
-fi
 
 # 1b. A linked worktree (`git worktree add`) keeps its gitdir under the main
 #     checkout's .git/worktrees/, which is not mounted at /work, so git
@@ -6930,6 +7255,7 @@ collect_inspect_path() {
   local host_path expanded resolved base mount_target user_repo_resolved
   host_path="$1"
   # Expand leading ~ — `cd` won't on its own.
+  # shellcheck disable=SC2088  # literal "~/" prefix match
   case "$host_path" in
     "~")   expanded="$HOME" ;;
     "~/"*) expanded="$HOME/${host_path#~/}" ;;
@@ -6950,7 +7276,7 @@ collect_inspect_path() {
       # defensiveness is one quote-pair.
       local rel="${resolved#"$user_repo_resolved"}"
       remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
-      REWRITTEN_ARGS+=(--inspect-dir "/work${rel}")
+      REWRITTEN_ARGS+=(--inspect-dir "${REPO_MOUNT}${rel}")
       return 0
       ;;
   esac
@@ -7209,7 +7535,7 @@ for arg in "$@"; do
       # tail_with_optional_autofinalize. The orchestrator's argparse
       # doesn't know it.
       ;;
-    finalize|stop|kill|re-seed|accept-blocked|accept-integration|accept-heldout|attach|chain|group|config|prune|status|version)
+    finalize|stop|kill|re-seed|accept-blocked|accept-integration|accept-heldout|attach|chain|group|config|prune|status|version|workspace)
       # Launcher-only verbs — normally dispatched at the top-level case
       # (line ~945) when they appear as $1. If one appears here it was
       # in a non-$1 position (e.g. `leerie <id> finalize --runtime fly`
@@ -9688,6 +10014,7 @@ CACHE_MOUNTS=(
 resolve_fly_image_tag() {
   local fly_app region version tag
   fly_app="$LEERIE_FLY_APP"
+  # shellcheck disable=SC2034
   region="${FLY_REGION:-iad}"
   version="$LEERIE_VERSION"
   tag="registry.fly.io/$fly_app:$version"
@@ -10432,6 +10759,10 @@ _identity = dict(child_env)
 # heredoc is unquoted (<<PY), so basename runs host-side and the
 # resulting literal is baked into the script piped to the Fly machine.
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
+# The repository alias the launcher resolved (DESIGN §6 *The workspace*):
+# the machine seeds /work until stage 5, so its run directory takes the
+# alias from here, never from its working directory.
+child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
 child_env["TZ"] = ${_host_tz_json}
 child_env["LEERIE_COMMIT"] = ${_leerie_commit_json}
 # "1" when the machine starts from a repository image: the orchestrator
@@ -10849,6 +11180,8 @@ child_env["LOGNAME"] = "leerie"
 # handed leerie for itself).
 _identity = dict(child_env)
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
+# The repository alias the launcher resolved (DESIGN §6 *The workspace*).
+child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
 child_env["TZ"] = "${_ec2_host_tz}"
 child_env["LEERIE_COMMIT"] = ${_ec2_leerie_commit_json}
 if ${_ec2_oauth_token_json}:
@@ -11076,8 +11409,9 @@ else
   _bring_back_ran_run() {
     _read_ran_run_id
     [ -n "$_ran_run_id" ] || return 0
-    [ -f "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/repo/HEAD" ] || return 0
-    # From the launch's copy (DESIGN §6 *A launch runs only the leerie code
+    # It finds the run's repository by the name the run recorded, and is a
+    # no-op without one (DESIGN §6 *A run directory is continued only by a
+    # leerie of its layout*). From the launch's copy (DESIGN §6 *A launch runs only the leerie code
     # it started with*).
     # shellcheck source=scripts/host-finalize.sh
     . "$_code_dir/scripts/host-finalize.sh" || return 0
@@ -11390,6 +11724,7 @@ else
       fi
       # In the background, so a signal interrupts the `wait` and its trap
       # runs at once; holding none of the launcher's stdio.
+      # shellcheck disable=SC2217  # sleep ignores stdin; only detaching stdio
       sleep 2 </dev/null >/dev/null 2>&1 &
       _poll_pid=$!
       wait "$_poll_pid" 2>/dev/null || :
@@ -11460,6 +11795,9 @@ else
   #     launcher self-location + host paths.
   #   - LEERIE_HOST_DIR: refused on the host (the host-wide dir is always
   #     ~/.leerie/.host); set explicitly below (-e LEERIE_HOST_DIR=/leerie-host).
+  #   - LEERIE_REPO_ALIAS / LEERIE_REPO_DIR: the workspace the launcher
+  #     resolved (DESIGN §6 *The workspace*), set explicitly below; a host
+  #     value of either names no repository of this run.
   #   - Fly/EC2/remote/chain/wave machinery: consumed launcher-side only.
   #   - LEERIE_NO_PUSH: resolved by the launcher, which hands a fresh run
   #     --no-push; the run's record of the choice is the orchestrator's.
@@ -11470,7 +11808,7 @@ else
   _leerie_env_denylist=" \
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
-    LEERIE_REPO_IMAGE \
+    LEERIE_REPO_IMAGE LEERIE_REPO_ALIAS LEERIE_REPO_DIR \
     LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_SELF_CMD LEERIE_VERSION \
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
@@ -11503,6 +11841,7 @@ else
   # Assemble the run argv once; the two call forms below differ only in whether
   # stdout/stderr go to the decouple run-log file (redirections can't be built
   # via variable expansion in bash, so the run is spelled out in each branch).
+  # shellcheck disable=SC2206  # TTY_FLAGS is a deliberate word-split flag list
   _run_argv=(
     --rm $TTY_FLAGS
     --name "$_container_name"
@@ -11552,7 +11891,9 @@ else
     # Read-only: nothing in the container writes the user's checkout; what
     # the run gives it reaches it through the host after the container exits
     # (the bring-back, the captured deps). DESIGN §6 *The explicit channel*.
-    -v "$USER_REPO:/work:ro"
+    -v "$USER_REPO:$REPO_MOUNT:ro"
+    -e "LEERIE_REPO_DIR=$REPO_MOUNT"
+    -e "LEERIE_REPO_ALIAS=$REPO_ALIAS"
     # The launch's own copy of leerie's code, never the install itself
     # (DESIGN §6 *A launch runs only the leerie code it started with*).
     -v "$_code_dir:/opt/leerie-image:ro"

@@ -96,19 +96,27 @@ run_id="$(basename "$run_dir")"
 run_branch="leerie/runs/${run_id}"
 
 # Every branch and worktree of the run lives in the run's own repository
-# (DESIGN §6 *The run's own repository*); the scripts act on the
+# (DESIGN §6 *The run's own repository*), named by the run's state.json
+# (`run_repo`, `repo.<alias>`); its alias is every script's
+# LEERIE_REPO_ALIAS (DESIGN §6 *The workspace*). The scripts act on the
 # repository at their working directory.
-if [ ! -f "$run_dir/repo/HEAD" ]; then
-  echo "COLLECT-ERROR:no run repository at $run_dir/repo"
+run_repo_name="$(/usr/bin/python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get("run_repo") or "")' "$run_dir/state.json" 2>/dev/null || true)"
+case "$run_repo_name" in
+  repo.?*) LEERIE_REPO_ALIAS="${run_repo_name#repo.}"; export LEERIE_REPO_ALIAS ;;
+  *) echo "COLLECT-ERROR:no run repository recorded in $run_dir/state.json"; exit 0 ;;
+esac
+if [ ! -f "$run_dir/$run_repo_name/HEAD" ]; then
+  echo "COLLECT-ERROR:no run repository at $run_dir/$run_repo_name"
   exit 0
 fi
-cd "$run_dir/repo" || { echo "COLLECT-ERROR:cannot enter $run_dir/repo"; exit 0; }
+cd "$run_dir/$run_repo_name" || { echo "COLLECT-ERROR:cannot enter $run_dir/$run_repo_name"; exit 0; }
 # Below /work, a python3 found through PATH is the mise shim, which runs the
 # interpreter the repository pins, so leerie names its Python /usr/bin/python3
 # (DESIGN section 6, Leerie names its own Python by path).
 # Named, never discovered (safe.bareRepository=explicit): the scripts' and
 # this payload's repository-level git.
-LEERIE_GIT_DIR="$run_dir/repo"
+LEERIE_GIT_DIR="$run_dir/$run_repo_name"
 export LEERIE_GIT_DIR
 
 # Ensure the run branch + staging worktree exist.  setup-run.sh is
@@ -210,8 +218,8 @@ for sid in "${sorted_remaining[@]}"; do
   integrate_order+=("$sid")
 done
 
-staging="${LEERIE_STATE_DIR}/runs/${run_id}/worktrees/staging"
 leerie_dir="${LEERIE_STATE_DIR}/runs/${run_id}"
+staging="${leerie_dir}/worktrees.${LEERIE_REPO_ALIAS}/staging"
 integrator_prompt="${SCRIPTS}/../prompts/integrator.md"
 # Must be kept in sync with SCHEMAS["integrator"] in orchestrator/leerie.py.
 # Embedded copies of the orchestrator's ACT_TOOLS / DISALLOWED_TOOLS. This

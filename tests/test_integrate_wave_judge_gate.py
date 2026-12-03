@@ -134,7 +134,7 @@ def test_clean_integration_passes(leerie, tmp_path, monkeypatch):
     """A clean judge result (empty defects) lets integration proceed."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     # Create a minimal git repo in staging
@@ -224,7 +224,7 @@ SRC_OURS = SRC_BASE + "\ndef integrated_helper_function():\n    return 1\n"
 SRC_THEIRS = SRC_BASE + "\ndef incoming_helper_function():\n    return 2\n"
 
 
-def _real_merge_staging(leerie_dir):
+def _real_merge_staging(leerie, leerie_dir):
     """A staging repo whose HEAD is a real two-parent merge of `incoming`
     that dropped the incoming side's function."""
     import subprocess
@@ -232,7 +232,7 @@ def _real_merge_staging(leerie_dir):
     def g(*a):
         return subprocess.run(["git", *a], cwd=str(staging), check=True,
                               capture_output=True, text=True).stdout
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     g("init", "-q", "-b", STAGING_BRANCH)
     g("config", "user.email", "t@x")
@@ -276,7 +276,7 @@ def test_concrete_defect_backs_out_and_the_wave_continues(leerie, tmp_path, monk
     the next subtask still integrates."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, p1, merge = _real_merge_staging(leerie_dir)
+    staging, p1, merge = _real_merge_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"},
                "feat-003": {"status": "complete"}}
     calls: list[str] = []
@@ -322,7 +322,7 @@ def test_worker_error_degrades_preserves_merge(leerie, tmp_path, monkeypatch):
     """A WorkerError on every round degrades: merge preserved, no die()."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     import subprocess
@@ -406,7 +406,7 @@ def test_vague_defect_does_not_gate(leerie, tmp_path, monkeypatch):
     gate."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     import subprocess
@@ -488,9 +488,9 @@ def test_vague_defect_does_not_gate(leerie, tmp_path, monkeypatch):
 # --- integration_gate resume + accept-integration (bugfix-001-1) --------
 
 
-def _staging_repo(leerie_dir):
+def _staging_repo(leerie, leerie_dir):
     import subprocess
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     subprocess.run(["git", "init", "-b", STAGING_BRANCH], cwd=str(staging),
                    check=True, capture_output=True)
@@ -513,7 +513,7 @@ def test_defect_persisted_to_state_before_the_repair(leerie, tmp_path, monkeypat
     import json as _json
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, _p1, merge = _real_merge_staging(leerie_dir)
+    staging, _p1, merge = _real_merge_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"}}
     on_disk: list[dict] = []
 
@@ -560,7 +560,7 @@ def test_resume_reinvokes_the_judge_without_redriving_integrate_sh(
     would just see "Already up to date" and skip straight past the judge)."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    _staging_repo(leerie_dir)
+    _staging_repo(leerie, leerie_dir)
 
     # Simulate the state left behind by a prior invocation that die()d
     # inside the judge gate.
@@ -636,7 +636,7 @@ def test_resume_reenters_the_repair_loop(
     import subprocess
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, _p1, merge = _real_merge_staging(leerie_dir)
+    staging, _p1, merge = _real_merge_staging(leerie, leerie_dir)
     st.data["integration_gate"] = {
         "feat-001": {"defects": ["INTEGRATION_DEFECT (dropped_change) x"],
                      "advisories": [], "merge_commit_sha": merge,
@@ -700,7 +700,7 @@ def test_accepted_finding_skips_the_judge_entirely(leerie, tmp_path, monkeypatch
     advances past the finding."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    _staging_repo(leerie_dir)
+    _staging_repo(leerie, leerie_dir)
 
     # State as accept-integration would leave it.
     st.data["integration_gate"] = {
@@ -751,7 +751,7 @@ def test_precondition_failure_dies_and_records_blocked(leerie, tmp_path, monkeyp
     record it in state.data['blocked'] before dying."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     results = {"feat-001": {"status": "complete"}}
@@ -776,7 +776,7 @@ def test_precondition_failure_dies_and_records_blocked(leerie, tmp_path, monkeyp
     assert "subtask branch missing" in st.data["blocked"]["feat-001"]
 
 
-def _conflicting_staging(leerie_dir):
+def _conflicting_staging(leerie, leerie_dir):
     """A staging repo on `main` plus an `incoming` branch that conflicts
     with it on app.py; returns (staging, pre_sha). The fake integrate.sh
     below starts the real merge, so the integrator meets a real
@@ -786,7 +786,7 @@ def _conflicting_staging(leerie_dir):
     def g(*a):
         return subprocess.run(["git", *a], cwd=str(staging), check=True,
                               capture_output=True, text=True).stdout
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     g("init", "-q", "-b", STAGING_BRANCH)
     g("config", "user.email", "t@x")
@@ -867,7 +867,7 @@ def test_integrator_crash_every_time_backs_out_and_the_wave_continues(
     git throughout."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"},
                "feat-003": {"status": "complete"}}
     seen: list[tuple[str, bool]] = []
@@ -926,7 +926,7 @@ def test_integrator_crash_once_retries_from_a_reset_merge_and_integrates(
     st = _state(leerie, tmp_path)
     st.data["skip_integration_check"] = True
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"}}
     seen: list[str] = []
 
@@ -976,7 +976,7 @@ def test_integrator_crash_after_its_merge_commit_retries_from_pre_sha(
     st = _state(leerie, tmp_path)
     st.data["skip_integration_check"] = True
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"}}
     seen: list[tuple[str, bool]] = []
 
@@ -1024,7 +1024,7 @@ def test_restart_merge_refuses_a_head_the_reset_did_not_move(
     called — the retry does not end on an "Already up to date" exit."""
     import subprocess
     st = _state(leerie, tmp_path)
-    staging, pre = _conflicting_staging(tmp_path / ".leerie")
+    staging, pre = _conflicting_staging(leerie, tmp_path / ".leerie")
     subprocess.run(["git", "merge", "-q", "--no-ff", "-X", "theirs", "-m",
                     "dead session's merge", "incoming"], cwd=str(staging),
                    check=True, capture_output=True)
@@ -1073,7 +1073,7 @@ def test_orchestrator_killed_mid_retry_resumes_and_integrates(
     st = _state(leerie, tmp_path)
     st.data["skip_integration_check"] = True
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     subprocess.run(["git", "branch", f"leerie/subtasks/{st.run_id}/feat-001",
                     "incoming"], cwd=str(staging), check=True)
     calls: list[str] = []
@@ -1134,7 +1134,7 @@ def test_resolved_but_merge_not_committed_backs_out(leerie, tmp_path,
     the real check_merge_committed sees the real MERGE_HEAD."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"},
                "feat-003": {"status": "complete"}}
 
@@ -1167,7 +1167,7 @@ def test_integrator_commit_warning_is_non_fatal_and_recorded(leerie, tmp_path, m
     subtask still gets integrated."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = _staging_repo(leerie_dir)
+    staging = _staging_repo(leerie, leerie_dir)
 
     results = {"feat-001": {"status": "complete", "intent": "x",
                             "criteria_results": []}}
@@ -1242,7 +1242,7 @@ def test_first_resolution_verdict_backs_out_and_the_wave_continues(
     skipping the record. Real git merges throughout."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"},
                "feat-003": {"status": "complete"}}
     calls: list[str] = []
@@ -1299,7 +1299,7 @@ def test_first_resolution_back_out_dies_only_when_the_reset_fails(
     die()s, with the sid recorded blocked."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"}}
     async def broken_reset(tree, rev, *, where, branch):
         # The one restore primitive's reset does not land (a broken
@@ -1329,7 +1329,7 @@ def test_clean_merge_no_conflict_appends_without_integrator(leerie, tmp_path, mo
     never spawns an integrator or the judge."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     results = {"feat-001": {"status": "complete"}}
@@ -1367,7 +1367,7 @@ def test_integrator_crash_then_recovery_logs_warning_and_still_integrates(
     subtask still completes integration normally."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = _staging_repo(leerie_dir)
+    staging = _staging_repo(leerie, leerie_dir)
 
     results = {"feat-001": {"status": "complete", "intent": "x",
                             "criteria_results": []}}
@@ -1438,7 +1438,7 @@ def test_wave_skips_non_complete_sids(leerie, tmp_path, monkeypatch):
     skipped entirely by the wave loop — never handed to integrate.sh."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
 
     results = {"feat-001": {"status": "complete"},
@@ -1473,7 +1473,7 @@ def test_advisory_defect_logs_but_does_not_gate(leerie, tmp_path, monkeypatch):
     inside integrate_wave/_run_integration_judge_gate) rather than gating."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging = _staging_repo(leerie_dir)
+    staging = _staging_repo(leerie, leerie_dir)
     # A real file the citation can point to, so _coverage_citation_clears
     # treats it as an existing location in the merged tree.
     (staging / "tests" / "other_test.py").parent.mkdir(exist_ok=True)
@@ -1560,7 +1560,7 @@ def test_an_integrator_merge_carries_the_integration_subject(
     import subprocess
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
-    staging, pre = _conflicting_staging(leerie_dir)
+    staging, pre = _conflicting_staging(leerie, leerie_dir)
     results = {"feat-001": {"status": "complete"}}
 
     async def fake_claude_p(**kwargs):

@@ -276,7 +276,7 @@ def test_a_confined_command_and_a_worker_can_read_the_tools_file(
         cwd=str(view), timeout=60, verbosity="quiet", tail_lines=20))
     assert rc == 0 and '"uv" = "x"' in tail, tail
     wg = leerie._worker_grants(
-        run_dir=run_dir, state={}, schema_key="implementer",
+        run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={}, schema_key="implementer",
         cwd=run["wts"]["wt-a"], allowed_tools=leerie.ACT_TOOLS,
         env=run["env"])
     assert str(run_dir / leerie.MISE_TOOLS_NAME) in wg.ro

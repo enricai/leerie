@@ -5,6 +5,7 @@ of an exhausted subtask, dependents settled without running, and a resume
 filter that treats `unconverged` / `accepted_external` as settled."""
 from __future__ import annotations
 
+import functools
 import asyncio
 import inspect
 import json
@@ -13,6 +14,8 @@ from unittest import mock
 
 import pytest
 
+from tests.conftest import PerRepoFields, per_repo
+
 
 def _mock_st(waves, **extra):
     st = mock.Mock()
@@ -20,8 +23,10 @@ def _mock_st(waves, **extra):
                "integration_gate": {}, "skip_base_baseline": True,
                # Recorded at the run-branch cut (DESIGN §6 *The run's own
                # repository*); a Mock state has no repository to read it from.
-               "base_sha": "0" * 40, **extra}
+               **per_repo(base_sha="0" * 40), **extra}
     st.save = mock.Mock()
+    st.repo_get = functools.partial(PerRepoFields.repo_get, st)
+    st.repo_set = functools.partial(PerRepoFields.repo_set, st)
     st.repo_root = "/tmp/repo"
     st.path = "/tmp/state.json"
     # A run directory with no run repository in it (DESIGN §6 *The run's

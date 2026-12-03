@@ -46,14 +46,18 @@ def _run(repo, state_dir, run_id="r1"):
     return subprocess.run(
         ["bash", str(script), run_id], cwd=str(repo), capture_output=True,
         text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(repo),
-                        "LEERIE_STATE_DIR": str(state_dir)})
+                        "LEERIE_STATE_DIR": str(state_dir),
+                        # The alias every script inherits from the
+                        # orchestrator's environment (DESIGN §6 *The
+                        # workspace*).
+                        "LEERIE_REPO_ALIAS": "app"})
 
 
 @pytest.fixture()
 def env(tmp_path):
     repo = _repo(tmp_path)
     state = tmp_path / "state"
-    wt = state / "runs" / "r1" / "worktrees" / "r1-planning"
+    wt = state / "runs" / "r1" / "worktrees.app" / "r1-planning"
     return repo, state, wt
 
 

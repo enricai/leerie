@@ -111,7 +111,7 @@ def test_no_process_reads_a_layer_until_it_is_published(leerie, run, homes):
     m = leerie._measurement_grants(_st(run), _view(run))
     assert _layers(m) == () and _home(m).lowers == (str(layer.resolve()),)
     w = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="implementer",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="implementer",
         cwd=run["wts"]["wt-a"], allowed_tools=leerie.ACT_TOOLS,
         env={**run["env"], "HOME": str(h)})
     assert _layers(w) == () and _home(w).lowers == (str(layer.resolve()),)
@@ -134,7 +134,7 @@ def test_a_worker_reads_the_published_layer(leerie, run, homes):
     h, layer, mise = homes
     rl = _publish(run["run_dir"])
     w = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="implementer",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="implementer",
         cwd=run["wts"]["wt-a"], allowed_tools=leerie.ACT_TOOLS,
         env={**run["env"], "HOME": str(h)})
     assert _layers(w) == ((str(mise.resolve()), str(rl / "mise")),)
@@ -175,7 +175,7 @@ def test_the_shim_is_asked_for_the_layers_only_when_isolated(
 
 
 def test_no_tree_may_hold_the_run_layer(leerie):
-    assert {"run-layer", "run-layer.new"} <= set(leerie._MEASURE_PRIVATE)
+    assert {"run-layer", "run-layer.new"} <= set(leerie._measure_private())
 
 
 # ------------------------------------------- leerie's own view of the run
@@ -302,6 +302,7 @@ def test_the_profile_allows_the_overlay_on_the_toolchains():
 _DRIVER = r'''
 import asyncio, importlib.util, json, os, subprocess, sys
 from pathlib import Path
+from tests.conftest import PerRepoFields, per_repo
 
 spec = importlib.util.spec_from_file_location("leerie", sys.argv[1])
 leerie = importlib.util.module_from_spec(spec)
@@ -311,10 +312,10 @@ HOME = Path(os.environ["HOME"])
 MISE = Path(os.environ["MISE_DATA_DIR"])
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(s, user, run_dir):
         s.repo_root, s.run_id, s.run_dir = user, RUN, run_dir
-        s.data = {"working_branch": "main", "verbosity": "quiet"}
+        s.data = {**per_repo(working_branch="main"), "verbosity": "quiet"}
         s.path = run_dir / "state.json"
 
     def save(s):
@@ -352,7 +353,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-view"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-view"
 g("worktree", "add", "-q", str(wt), "main", cwd=repo)
 chk = run_dir / "hook-checkout"
 g("worktree", "add", "-q", "--detach", str(chk), "main", cwd=repo)
@@ -397,7 +398,7 @@ out["layer_after_measure"] = tree(rl)
 # directory of its own (a run tree's worker works in a tree repository, I6).
 wcwd = base / "worker-cwd"
 wcwd.mkdir()
-wg = leerie._worker_grants(run_dir=run_dir, state={},
+wg = leerie._worker_grants(run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={},
                            schema_key="implementer", cwd=wcwd,
                            allowed_tools=leerie.ACT_TOOLS,
                            env=dict(os.environ))

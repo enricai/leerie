@@ -69,8 +69,8 @@ def test_the_whole_suite_deny_still_covers_the_granted_runner(
     run_dir = tmp_path / "runs" / "r1"
     run_dir.mkdir(parents=True)
     st = types.SimpleNamespace(
-        path=run_dir / "state.json", run_dir=run_dir, repo_root=repo,
-        data={"verbosity": "quiet"}, run_id="r1",
+        path=run_dir / "state.json", run_dir=run_dir, state_root=tmp_path,
+        repo_root=repo, data={"verbosity": "quiet"}, run_id="r1",
         bump_workers=lambda *a, **k: None, add_telemetry=lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_invoke", fake_invoke)
     monkeypatch.setattr(leerie, "_capture_call", lambda *a, **k: None)

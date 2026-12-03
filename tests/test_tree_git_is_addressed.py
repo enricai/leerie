@@ -28,17 +28,20 @@ import pytest
 
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.conftest import PerRepoFields, per_repo
 
 LIB = REPO_ROOT / "scripts" / "worktree-lib.sh"
 RUN_ID = "r19tg00001"
 
 
-class _St:
-    def __init__(self, user: Path, run_dir: Path):
+class _St(PerRepoFields):
+    def __init__(self, user: Path, run_dir: Path, state_root: Path):
         self.repo_root = user
+        # Held explicitly, as `State` holds it (DESIGN §6 *The workspace*).
+        self.state_root = state_root
         self.run_dir = run_dir
         self.run_id = run_dir.name
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = per_repo(working_branch="main")
 
     def save(self) -> None:
         pass
@@ -66,13 +69,13 @@ def run(leerie, tmp_path, monkeypatch):
          "base")
     run_dir = tmp_path / "state" / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    repo = leerie._ensure_run_repo(_St(user, run_dir))
-    view = run_dir / "worktrees" / f"{RUN_ID[:12]}-view-x"
+    repo = leerie._ensure_run_repo(_St(user, run_dir, tmp_path / "state"))
+    view = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-view-x"
     _git(repo, "worktree", "add", "-q", "--detach", str(view), "main")
     _git(repo, "branch", "b-sub", "main")
-    sub = run_dir / "worktrees" / f"{RUN_ID[:12]}-sub"
+    sub = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-sub"
     subprocess.run(["bash", "-c", '. "$1"; leerie_tree "$2" "$3" "$4"', "_",
-                    str(LIB), str(run_dir / "tree-repos" / sub.name),
+                    str(LIB), str(leerie._run_tree_repos(run_dir) / sub.name),
                     "b-sub", str(sub)],
                    env={**os.environ, "LEERIE_GIT_DIR": str(repo)},
                    check=True, capture_output=True, text=True)
@@ -80,7 +83,7 @@ def run(leerie, tmp_path, monkeypatch):
         (t / "a.txt").write_text("edited\n")
     head = _git(repo, "rev-parse", "main")
     return {"run_dir": run_dir, "repo": repo, "view": view, "sub": sub,
-            "head": head, "tmp": tmp_path}
+            "head": head, "tmp": tmp_path, "state_root": tmp_path / "state"}
 
 
 def _plant(tree: Path, marker: Path, how: str) -> None:
@@ -136,7 +139,7 @@ def test_every_read_of_a_tampered_tree_reads_the_real_repository(
     # The repository named, from leerie's layout.
     gd = Path(args[args.index("--git-dir") + 1])
     common = (run["repo"] if which == "view"
-              else run["run_dir"] / "tree-repos" / t.name)
+              else leerie._run_tree_repos(run["run_dir"]) / t.name)
     assert gd.parent.parent == common
     # Every way leerie reads or acts on the tree.
     assert subprocess.run(["git", *args, "rev-parse", "HEAD"],
@@ -177,7 +180,7 @@ def test_a_tree_repository_that_names_another_repository_is_refused(
     t = run["sub"]
     marker = run["tmp"] / "RAN"
     _plant(t, marker, "file")
-    admin = leerie._admin_dir_of(run["run_dir"] / "tree-repos" / t.name, t)
+    admin = leerie._admin_dir_of(leerie._run_tree_repos(run["run_dir"]) / t.name, t)
     (admin / "commondir").write_text(str(t / ".inner" / ".git") + "\n")
     assert leerie._run_tree_location(t) is False
     assert asyncio.run(leerie._tree_dirt(t)) is None
@@ -207,12 +210,13 @@ def test_the_rounds_measurement_proof_runs_nothing_of_the_view(leerie, run):
     (rd / "acceptance" / "heldback").mkdir(parents=True)
     secret = rd / "acceptance" / "heldback" / "secret.txt"
     secret.write_text("HELD\n")
-    (rd / "worktrees" / ".stores" / "cache").mkdir(parents=True)
+    (leerie._run_worktrees(rd) / ".stores" / "cache").mkdir(parents=True)
     (rd / "state.json").write_text('{"gate": "pending"}')
     run_ref = f"refs/heads/leerie/runs/{RUN_ID}"
     _git(repo, "update-ref", run_ref, "main")
-    leak = rd / "worktrees" / ".stores" / "cache" / "leaked.txt"
-    st = _St(run["repo"].parent.parent.parent.parent / "user", rd)
+    leak = leerie._run_worktrees(rd) / ".stores" / "cache" / "leaked.txt"
+    st = _St(run["repo"].parent.parent.parent.parent / "user", rd,
+             run["state_root"])
     grants = leerie._measurement_grants(st, view)
     script = f'''
         set -e

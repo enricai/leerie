@@ -27,6 +27,10 @@ that measurement reads, here given per-case results.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -36,7 +40,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT, worker_exit
+from tests.conftest import REPO_ROOT, per_repo, worker_exit
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import _st, _staging
 
@@ -173,7 +177,7 @@ def test_each_run_written_case_gets_its_status_on_the_base(leerie, tmp_path):
     }
     # The commit measured is the base's tree with the run's test files laid
     # over it — the base's code, the run's tests — in the run's repository.
-    repo = w.st.run_dir / "repo"
+    repo = leerie._run_repo_path(w.st.run_dir)
     assert _git(repo, "rev-parse", f"{rec['commit']}^") == w.base
     assert _git(repo, "show", f"{rec['commit']}:calc.py") + "\n" == BUGGY
     assert _git(repo, "show", f"{rec['commit']}:tests/test_run.py") + "\n" \
@@ -674,7 +678,7 @@ def _cov_world(leerie, tmp_path: Path, monkeypatch,
     run_dir = leerie_root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
     st = leerie.State(leerie_root, run_id, repo_root=repo)
-    st.data = {"working_branch": "main"}
+    st.data = per_repo(working_branch="main")
     run_repo = leerie._ensure_run_repo(st)
     _git(run_repo, "branch", f"leerie/runs/{run_id}", "main")
     made = subprocess.run(

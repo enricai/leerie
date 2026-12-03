@@ -29,7 +29,8 @@ GIB = 1024 ** 3
 
 class _St:
     def __init__(self, tmp_path: Path, data: dict | None = None):
-        self.run_dir = tmp_path / "state" / "runs" / "r1"
+        self.state_root = tmp_path / "state"
+        self.run_dir = self.state_root / "runs" / "r1"
         self.run_dir.mkdir(parents=True)
         self.run_id = "r1"
         self.data = data or {}
@@ -332,10 +333,11 @@ def test_unshared_host_user_can_use_its_own_dir(leerie, tmp_path,
 def _baseline_harness(leerie, tmp_path, monkeypatch, data):
     import types
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
-    st = types.SimpleNamespace(run_dir=run_dir, run_id="r1",
+    st = types.SimpleNamespace(state_root=tmp_path / "state",
+                               run_dir=run_dir, run_id="r1",
                                repo_root=tmp_path / "repo", data=data,
                                save=lambda: None)
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {

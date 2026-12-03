@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import (measure_run_dir, needs_landlock,
+from tests.conftest import (measure_run_dir, measure_state_root, needs_landlock,
                             skip_without_landlock)
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -262,6 +262,7 @@ class _St:
         # the run directory (DESIGN §6 *Leerie's runs of the repository's
         # commands are confined too*).
         self.run_dir = measure_run_dir(base)
+        self.state_root = measure_state_root(base)
 
     def save(self):
         pass

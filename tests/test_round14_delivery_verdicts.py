@@ -51,7 +51,7 @@ def test_a_final_judge_that_fails_any_way_reads_nothing(leerie, tmp_path,
                                                EFFORTS))
     assert len(calls) == 1 + caps["delivery_judge_crash_retries"]
     gate = st.data["delivery_gate"]
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     assert gate["final_tree"] == _tree(staging)
     by_idx = {r["item_index"]: r for r in gate["items"]}
     # Nothing read items 0 and 3; item 2 is settled by its own diff of the

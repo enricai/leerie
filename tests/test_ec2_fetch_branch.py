@@ -86,6 +86,8 @@ def _base_env(tmp_path: Path, repo: Path) -> dict:
         "LEERIE_EC2_INSTANCE_ID": "i-0123456789abcdef0",
         "LEERIE_EC2_SSH_TARGET": "ec2-user@1.2.3.4",
         "USER_REPO": str(repo),
+        # The alias the launcher's workspace resolution sets.
+        "REPO_ALIAS": "app",
         "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
     }
 
@@ -135,7 +137,7 @@ def _init_instance_repo_with_run(
     # The run's own repository (DESIGN §6 *The run's own repository*):
     # every branch of the run lives there; the instance repo's git dir
     # stands in.
-    (runs_dir / "repo").symlink_to(instance_work / ".git")
+    (runs_dir / "repo.app").symlink_to(instance_work / ".git")
     (runs_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-01-01T00:00:00Z",
         "branch": run_branch,
@@ -355,7 +357,7 @@ def test_fetch_state_ec2_skips_bundle_and_preserves_no_push_when_branch_missing(
     # The run's own repository (DESIGN §6 *The run's own repository*):
     # every branch of the run lives there; the instance repo's git dir
     # stands in.
-    (runs_dir / "repo").symlink_to(instance_work / ".git")
+    (runs_dir / "repo.app").symlink_to(instance_work / ".git")
     (runs_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-05-31T20:00:00Z",
         "no_push": True,

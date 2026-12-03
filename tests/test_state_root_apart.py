@@ -14,6 +14,7 @@ nesting is the paths' own.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -114,3 +115,89 @@ def test_separate_directories_pass_on_the_real_mounts(leerie, tmp_path):
     (tmp_path / "state").mkdir()
     leerie._require_state_root_apart(tmp_path / "state", tmp_path / "repo")
 
+
+
+# --- the state root is carried, never derived from the run directory's depth
+
+def _state(leerie, tmp_path):
+    return leerie.State(tmp_path / "sroot", "r1")
+
+
+def test_state_carries_the_state_root(leerie, tmp_path):
+    st = _state(leerie, tmp_path)
+    assert st.state_root == tmp_path / "sroot"
+    assert leerie._checked_state_root(st) == (tmp_path / "sroot").resolve()
+
+
+def test_the_check_fires_when_the_run_dir_is_outside_the_root(
+        leerie, tmp_path):
+    st = _state(leerie, tmp_path)
+    st.leerie_root = tmp_path / "elsewhere"
+    with pytest.raises(AssertionError):
+        leerie._checked_state_root(st)
+
+
+def test_the_check_fires_on_an_ancestor_that_is_not_the_root(
+        leerie, tmp_path):
+    """The stored root must EQUAL the derivation (DESIGN §6 *The state root
+    is explicit*), not merely hold the run directory: a root one level too
+    high would widen every grant built from it to the other runs."""
+    st = _state(leerie, tmp_path)
+    st.leerie_root = tmp_path
+    with pytest.raises(AssertionError):
+        leerie._checked_state_root(st)
+
+
+def test_scripts_receive_the_state_root_by_env_var(
+        leerie, tmp_path, monkeypatch):
+    import asyncio
+    st = _state(leerie, tmp_path)
+    seen = {}
+
+    async def fake_proc(argv, *a, **kw):
+        seen["env"] = kw.get("env")
+        import subprocess
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(leerie, "_run_proc", fake_proc)
+    monkeypatch.setattr(leerie, "_run_repo", lambda s: tmp_path / "repo")
+    asyncio.run(leerie._run_script("cleanup.sh", st=st))
+    assert seen["env"]["LEERIE_STATE_DIR"] == str((tmp_path / "sroot").resolve())
+
+
+def test_a_worker_grant_excludes_state_json(leerie, tmp_path):
+    st = _state(leerie, tmp_path)
+    cwd = tmp_path / "wt"
+    cwd.mkdir()
+    g = leerie._worker_grants(
+        run_dir=st.run_dir, state={}, schema_key="satisfied_probe",
+        cwd=cwd, allowed_tools="Bash", env={},
+        state_root=leerie._checked_state_root(st))
+    sj = st.path.resolve()
+    for p in (*g.rw, *g.ro):
+        assert not sj.is_relative_to(os.path.realpath(p)), p
+
+
+def test_no_state_root_is_derived_from_the_run_dir_depth():
+    """AST guard: `run_dir.parent.parent` (or `leerie_dir.parent.parent`,
+    or `.parents[1]` of either) is how a state root was guessed; it is read
+    from `State.state_root` now. (Paired with the behavioural tests above,
+    which prove the substance.)"""
+    import ast
+    src = (Path(__file__).resolve().parent.parent
+           / "orchestrator" / "leerie.py").read_text()
+    bad = []
+    for n in ast.walk(ast.parse(src)):
+        if (isinstance(n, ast.Attribute) and n.attr == "parent"
+                and isinstance(n.value, ast.Attribute)
+                and n.value.attr == "parent"
+                and any(w in ast.unparse(n.value.value)
+                        for w in ("run_dir", "leerie_dir"))):
+            bad.append(n.lineno)
+        if (isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute)
+                and n.value.attr == "parents"
+                and ast.unparse(n.slice) == "1"
+                and any(w in ast.unparse(n.value.value)
+                        for w in ("run_dir", "leerie_dir"))):
+            bad.append(n.lineno)
+    assert bad == [], bad

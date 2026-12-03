@@ -108,7 +108,7 @@ def test_the_round_that_keeps_both_is_kept_and_not_escalated(
     g = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
     assert g["base_form_fixed"] == [CASE_A] and not g.get("rolled_back")
     # Measured against the run's base, not the round's start.
-    assert any(s["before"] == w.st.data["base_sha"]
+    assert any(s["before"] == w.st.repo_get("base_sha")
                and not s.get("reach_of") for s in w.seen)
     assert "PINNED" in w.a_text("HEAD")
 

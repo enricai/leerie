@@ -22,6 +22,7 @@ import asyncio
 from unittest import mock
 
 import pytest
+from tests.conftest import per_repo
 
 from tests.test_resume_planning_reentry import (
     EFFORTS, MODELS, _args, _caps, _make_state, _stub_common,
@@ -53,7 +54,7 @@ def _st(leerie, tmp_path, waves, fix_ids, *, acceptance=None, **extra):
         "task": "fix the reported symptom", "worker_count": 0,
         "waves": waves, "completed_waves": 0, "subtask_status": {},
         "integration_gate": {}, "skip_base_baseline": True,
-        "base_sha": _BASE, "plan_snapshot": {"subtasks": subtasks},
+        **per_repo(base_sha=_BASE), "plan_snapshot": {"subtasks": subtasks},
         "acceptance": dict(acceptance if acceptance is not None
                            else _FIXED_BY_EXECUTION),
         **extra}

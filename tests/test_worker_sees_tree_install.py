@@ -69,7 +69,7 @@ def installed(leerie, monkeypatch):
 
 def _grants(leerie, run, tree: Path, schema_key: str, tools: str):
     return leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key=schema_key, cwd=tree,
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key=schema_key, cwd=tree,
         allowed_tools=tools, env=run["env"])
 
 
@@ -116,7 +116,7 @@ def test_a_reader_and_the_install_name_the_same_tree_stores(
     from tests.test_worker_confinement import RUN_ID
     tree = run["wts"][f"{RUN_ID}-view-staging"]
     installed(tree)
-    stores = (run["run_dir"] / "worktrees" / ".stores" / "tree-stores"
+    stores = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
               / tree.name)
     g = _grants(leerie, run, tree, "set_auditor",
                 leerie.SATISFIED_PROBE_TOOLS)
@@ -151,12 +151,12 @@ def test_a_writer_and_the_install_name_the_same_stores(
     layer (DESIGN §6 *A tree's stores are the tree's, whoever writes it*)."""
     lane = _lane(leerie, run, schema_key)
     installed(lane)
-    stores = (run["run_dir"] / "worktrees" / ".stores" / "tree-stores"
+    stores = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
               / lane.name)
     g = _grants(leerie, run, lane, schema_key, leerie.ACT_TOOLS)
     real = os.path.realpath(stores)
     assert real in {os.path.realpath(p) for p in g.rw}
-    side = run["run_dir"] / "worktrees" / ".stores" / getattr(leerie, cache)
+    side = leerie._run_worktrees(run["run_dir"]) / ".stores" / getattr(leerie, cache)
     assert leerie._granted_cache_dir(g, run["run_dir"]) == side
     wenv = _worker_env(leerie, run, lane, g)
     install_env = leerie._tree_stores_for(os.environ, lane)
@@ -190,7 +190,7 @@ def test_a_tree_leerie_never_installed_for_keeps_the_worker_cache(
     lane = run["wts"]["wt-a"]
     assert os.path.realpath(lane) not in leerie._DEPS_INSTALLED
     g = _grants(leerie, run, lane, "implementer", leerie.ACT_TOOLS)
-    stores = os.path.realpath(run["run_dir"] / "worktrees" / ".stores" / "tree-stores" / lane.name)
+    stores = os.path.realpath(leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores" / lane.name)
     assert stores not in {os.path.realpath(p) for p in (*g.rw, *g.ro)}
     wenv = _worker_env(leerie, run, lane, g)
     cache = leerie._granted_cache_dir(g, run["run_dir"])
@@ -287,6 +287,23 @@ def test_a_falsifier_runs_the_pytest_leeries_pip_install_put_in_its_lane(
                                env=wenv, capture_output=True, text=True,
                                timeout=120)
             assert r.returncode == 0, (cmd, r.stdout, r.stderr)
-        assert str(run["run_dir"] / "worktrees" / ".stores" / "tree-stores" / lane.name) in r.stdout
+        assert str(leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores" / lane.name) in r.stdout
     finally:
         leerie._DEPS_INSTALLED.discard(os.path.realpath(lane))
+
+
+def test_n1_branch_names_and_layout_paths_match_the_single_repo_layout(
+        leerie, tmp_path):
+    """N=1 equivalence: the helpers spell the run/subtask branches and the
+    per-repo paths exactly as the single-repo layout always did."""
+    assert leerie._compute_run_branch("r1") == "leerie/runs/r1"
+    assert leerie._compute_subtask_branch("r1", "s1") == "leerie/subtasks/r1/s1"
+    run_dir = tmp_path / "runs" / "r1"
+    assert leerie._run_repo_path(run_dir, "app") == run_dir / "repo.app"
+    assert leerie._run_worktrees(run_dir, "app") == run_dir / "worktrees.app"
+    assert leerie._run_tree_repos(run_dir, "app") == run_dir / "tree-repos.app"
+    assert leerie._run_clone_gits(run_dir, "app") == run_dir / "clone-gits.app"
+    assert (leerie._staging_path(run_dir, "app")
+            == run_dir / "worktrees.app" / "staging")
+    assert leerie._tree_alias(run_dir / "worktrees.app" / "s1") == "app"
+    assert leerie._tree_alias(run_dir / "tree-repos.app" / "s1") == "app"

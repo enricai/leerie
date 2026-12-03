@@ -112,7 +112,9 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
     monkeypatch.setattr(leerie, "_probe_case_facts_placed", facts)
 
     st = types.SimpleNamespace(
-        run_dir=tmp_path / "run", repo_root=tmp_path, run_id="r",
+        state_root=tmp_path / "state",
+        run_dir=tmp_path / "state" / "runs" / "r", repo_root=tmp_path,
+        run_id="r",
         data={"task": "t", "acceptance": {"sets": []}},
         save=lambda: None, bump_workers=lambda caps: None)
     (st.run_dir / "logs").mkdir(parents=True)

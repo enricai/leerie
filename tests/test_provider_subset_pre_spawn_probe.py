@@ -132,7 +132,7 @@ class TestTheProbeRunsBeforeTheSpend:
         runs inside `_run_implementer` — and staging sits at the run-branch
         HEAD, the ref the post-hoc rescue measures against."""
         window = self._block(leerie)
-        assert '"worktrees" / "staging"' in window
+        assert "_staging_path(leerie_dir)" in window
         assert ".is_dir()" in window, (
             "a missing staging worktree must skip the probe, not crash")
 

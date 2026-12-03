@@ -84,7 +84,7 @@ def _reload(leerie, st):
     # without it no test template resolves and a held-out file is
     # unmeasurable.
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+    st2 = leerie.State(st.state_root, st.run_id,
                        repo_root=st.repo_root)
     assert st2.load()
     return st2
@@ -392,7 +392,7 @@ def test_a_completeness_round_killed_once_is_handed_back_and_rerun(
     assert mark["kind"] == "completeness" and _has(wt, mark["pre_sha"],
                                                    "work.txt")
     assert _has(wt, _head(wt), "half.txt")
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+    st2 = leerie.State(st.state_root, st.run_id,
                        repo_root=st.repo_root)
     assert st2.load()
     assert st2.data["redrive_rounds"][sid] == 0
@@ -421,7 +421,7 @@ def test_a_completeness_round_killed_every_time_ends(
             lambda: _settle(leerie, env, st, resume=resume)))
         resume = True
         st.release_lock()
-        st = leerie.State(st.run_dir.parent.parent, st.run_id,
+        st = leerie.State(st.state_root, st.run_id,
                           repo_root=st.repo_root)
         assert st.load()
         if outcomes[-1] != "killed":
@@ -447,7 +447,7 @@ def test_a_completeness_round_whose_attempt_was_decided_keeps_its_charge(
     head = _head(wt)
     assert _disk(st)["redrive_in_flight"][sid]["kind"] == "completeness"
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+    st2 = leerie.State(st.state_root, st.run_id,
                        repo_root=st.repo_root)
     assert st2.load()
     assert st2.data["redrive_rounds"][sid] == 1
@@ -496,7 +496,7 @@ def _blocked_env(leerie, env, monkeypatch, tmp_path):
 
 def _resumed(leerie, st):
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id,
+    st2 = leerie.State(st.state_root, st.run_id,
                        repo_root=st.repo_root)
     assert st2.load()
     return st2

@@ -31,6 +31,9 @@ def world(tmp_path: Path) -> dict:
     home = tmp_path / "home"
     project = tmp_path / "proj"
     project.mkdir()
+    # The workspace every verb resolves (DESIGN §6 *The workspace*): the
+    # git repository the operator starts leerie in.
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
     state = home / ".leerie" / "proj"
     run = state / "runs" / RUN_ID
     run.mkdir(parents=True)

@@ -11,20 +11,28 @@ net, the `blocked` die() path, and the integration-integrity shortfall gate
 from __future__ import annotations
 
 import asyncio
+import functools
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+from tests.conftest import PerRepoFields, per_repo
 
-def _mock_st(waves, **extra_data):
+
+def _mock_st(waves, working_branch: str | None = None, **extra_data):
     st = mock.Mock()
+    # `base_sha` is recorded at the run-branch cut (DESIGN §6 *The run's own
+    # repository*); a Mock state has no repository to read it from. Per-repo
+    # keys live in `repos` (DESIGN §6 *The workspace*).
+    per = {"base_sha": "0" * 40}
+    if working_branch is not None:
+        per["working_branch"] = working_branch
     st.data = {"waves": waves, "completed_waves": 0,
                "subtask_status": {}, "integration_gate": {},
-               "skip_base_baseline": True,
-               # Recorded at the run-branch cut (DESIGN §6 *The run's own
-               # repository*); a Mock state has no repository to read it from.
-               "base_sha": "0" * 40, **extra_data}
+               "skip_base_baseline": True, **per_repo(**per), **extra_data}
+    st.repo_get = functools.partial(PerRepoFields.repo_get, st)
+    st.repo_set = functools.partial(PerRepoFields.repo_set, st)
     st.save = mock.Mock()
     st.repo_root = "/tmp/repo"
     st.path = "/tmp/state.json"

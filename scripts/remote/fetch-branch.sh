@@ -206,8 +206,10 @@ print(best[3])
   # --no-push run has a branch too.
   local _branch_present="false"
   # Every branch of the run lives in the run's own repository on the
-  # machine (DESIGN §6 *The run's own repository*), never in /work's.
-  local _run_repo="/work/.leerie/runs/$run_id/repo"
+  # machine (DESIGN §6 *The run's own repository*), never in /work's:
+  # `repo.<alias>`, the alias the launcher resolved and gave the machine
+  # (DESIGN §6 *The workspace*).
+  local _run_repo="/work/.leerie/runs/$run_id/repo.${REPO_ALIAS:?the launcher sets REPO_ALIAS}"
   if _fetch_machine_exec git --git-dir="$_run_repo" rev-parse --verify "refs/heads/$run_branch" >/dev/null 2>&1; then
     _branch_present="true"
   fi
@@ -340,7 +342,7 @@ print(best[3])
 
   remote_log "remote: streaming .leerie/runs/$run_id state directory ..."
   if ! _fetch_machine_exec \
-       tar -cC /work/.leerie/runs --exclude="$run_id/repo" --exclude="$run_id/tree-repos" "$run_id" \
+       tar -cC /work/.leerie/runs --exclude="$run_id/repo.$REPO_ALIAS" --exclude="$run_id/tree-repos.$REPO_ALIAS" "$run_id" \
        | tar -xC "$host_leerie_runs" 2>/dev/null; then
     remote_log "fetch_branch: failed to stream run state directory from machine $machine_id"
     return 1

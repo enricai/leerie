@@ -406,7 +406,7 @@ def test_the_gate_never_says_pass_with_a_set_unmeasured(leerie, tmp_path,
                                                         monkeypatch, capsys):
     repo, own = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, own)
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     _git(repo, "worktree", "add", "-q", "-b", f"leerie/runs/{st.run_id}",
          str(staging))
     st.data["acceptance"] = {"sets": [{"index": 1}, {"index": 2}]}

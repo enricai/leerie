@@ -4,7 +4,7 @@
 #
 # Run from the repo root. Merges leerie/subtasks/<run-id>/<id> into
 # leerie/runs/<run-id> inside the run-branch worktree at
-# .leerie/runs/<run-id>/worktrees/staging. Exit 0 on a clean merge;
+# .leerie/runs/<run-id>/worktrees.<alias>/staging. Exit 0 on a clean merge;
 # non-zero if the merge conflicts, leaving the worktree mid-merge for
 # the leerie-integrator to resolve.
 set -euo pipefail
@@ -17,7 +17,7 @@ leerie_git_hooks_off
 ID="${1:?usage: integrate.sh <subtask-id> <run-id>}"
 RUN_ID="${2:?usage: integrate.sh <subtask-id> <run-id>}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
-STAGING="${LEERIE_ROOT}/runs/${RUN_ID}/worktrees/staging"
+STAGING="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")/staging"
 BRANCH="leerie/subtasks/${RUN_ID}/${ID}"
 
 if [ ! -d "$STAGING" ]; then

@@ -125,7 +125,7 @@ def test_a_unix_socket_binds_in_a_workers_tmpdir(leerie, tmp_path,
             s.close()
         # The grant names it: the worker's processes may write there.
         grants = leerie._worker_grants(
-            run_dir=run_dir, state={}, schema_key="implementer",
+            run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={}, schema_key="implementer",
             cwd=tmp_path, allowed_tools=leerie.ACT_TOOLS,
             env={**os.environ, **env})
         # Compared as `_worker_own_dirs` builds them, through `realpath`:
@@ -241,7 +241,7 @@ def world(leerie, tmp_path, monkeypatch):
     # orchestrator: it must not reach a CLI.
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(run_tmp))
     # The stub's log goes where every worker of the run may write.
-    log = st.run_dir / "worktrees" / ".stores" / "cache" / "stub-env.json"
+    log = leerie._run_worktrees(st.run_dir) / ".stores" / "cache" / "stub-env.json"
     log.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("STUB_LOG", str(log))
     grants: list = []
@@ -310,7 +310,9 @@ def test_the_fly_integrators_environment_too(leerie, world, tmp_path):
     p = subprocess.run(
         [sys.executable, "-I", str(GUARD_PY), leerie.ACT_TOOLS,
          str(st.repo_root), str(st.run_dir / "state.json"), "integrator-x"],
-        capture_output=True, text=True, timeout=120, env=os.environ)
+        capture_output=True, text=True, timeout=120,
+        # As `collect-subtrees.sh` exports it.
+        env={**os.environ, "LEERIE_STATE_DIR": str(st.state_root)})
     assert p.returncode == 0, p.stderr
     got = subprocess.run(
         ["bash", "-c", p.stdout + '\nprintf "%s\\0" "${guard_env[@]}"; '

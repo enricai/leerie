@@ -30,10 +30,16 @@ class _St:
         self.repo_root = user
         self.run_id = RUN_ID
         self.run_dir = run_dir
-        self.data: dict = {"working_branch": "main"}
+        self.state_root = run_dir.parent.parent
+        self.data: dict = {"repos": {os.environ["LEERIE_REPO_ALIAS"]: {
+            "working_branch": "main"}}}
 
     def save(self) -> None:
         pass
+
+    def repo_get(self, key, alias=None):
+        return self.data["repos"][
+            alias or os.environ["LEERIE_REPO_ALIAS"]].get(key)
 
 
 def _abi() -> int:
@@ -68,7 +74,7 @@ def run(leerie, tmp_path, monkeypatch):
     wts = {}
     for name in ("staging", "wt-a", "wt-b", f"{RUN_ID}-view-staging"):
         _git(repo, "branch", f"b-{name}", "main")
-        wts[name] = run_dir / "worktrees" / name
+        wts[name] = leerie._run_worktrees(run_dir) / name
         if "view" in name:
             # A committed view is the run repository's.
             _git(repo, "worktree", "add", "-q", str(wts[name]), f"b-{name}")
@@ -76,7 +82,7 @@ def run(leerie, tmp_path, monkeypatch):
         # A committing tree is a worktree of its own repository, made as
         # the scripts make it (DESIGN §6 *A repository per committing tree
         # (I6)*).
-        _make_tree(repo, run_dir / "tree-repos" / name, f"b-{name}",
+        _make_tree(repo, leerie._run_tree_repos(run_dir) / name, f"b-{name}",
                    wts[name])
     (wts["wt-b"] / "secret.py").write_text("sibling\n")
     (run_dir / "state.json").write_text("{}\n")
@@ -108,7 +114,7 @@ def _make_tree(repo: Path, tr: Path, branch: str, wt: Path) -> None:
 def _grants(leerie, run, *, schema_key="implementer", cwd=None,
             tools=None, **kw):
     return leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key=schema_key,
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key=schema_key,
         cwd=cwd or run["wts"]["wt-a"],
         allowed_tools=tools or leerie.ACT_TOOLS, env=run["env"], **kw)
 
@@ -171,14 +177,14 @@ def test_the_runs_shared_caches_and_config_template(leerie, run):
     never written; the run's own stores (leerie's commands') are
     neither."""
     rd = run["run_dir"]
-    (rd / "worktrees" / ".stores" / "cache").mkdir(parents=True, exist_ok=True)
+    (leerie._run_worktrees(rd) / ".stores" / "cache").mkdir(parents=True, exist_ok=True)
     (rd / "claude-config").mkdir()
     (rd / "claude-config" / "settings.json").write_text("{}\n")
-    stores = rd / "worktrees" / ".stores" / "stores" / "pnpm-store"
+    stores = leerie._run_worktrees(rd) / ".stores" / "stores" / "pnpm-store"
     stores.mkdir(parents=True)
     g = _grants(leerie, run)
     got = _probe(leerie, g, f"""
-cache write|echo x > {rd}/worktrees/.stores/cache/f
+cache write|echo x > {leerie._run_worktrees(rd)}/.stores/cache/f
 template read|cat {rd}/claude-config/settings.json
 template write|echo x > {rd}/claude-config/settings.json
 leerie store|echo x > {stores}/f
@@ -222,7 +228,7 @@ def test_no_fixer_reads_what_records_a_held_out_set(leerie, run, fixer):
     rd = run["run_dir"]
     files = {
         "set": rd / "acceptance" / "set-1" / "test_held.py",
-        "eval tree": rd / "worktrees" / f"{RUN_ID}-acceptance-eval" / "t.py",
+        "eval tree": leerie._run_worktrees(rd) / f"{RUN_ID}-acceptance-eval" / "t.py",
         "writer log": rd / "logs" / "acceptance-1.log",
         "orchestrator.log": rd / "orchestrator.log",
         "calls.ndjson": rd / "calls.ndjson",
@@ -244,7 +250,7 @@ def test_a_judge_in_the_planning_worktree_writes_nothing_of_the_run(
         leerie, run):
     planning = run["wts"]["staging"]
     g = leerie._worker_grants(
-        run_dir=run["run_dir"], state={"planning_worktree": str(planning)},
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={"planning_worktree": str(planning)},
         schema_key="planner", cwd=planning,
         allowed_tools=leerie.INSPECT_TOOLS, env=run["env"])
     got = _probe(leerie, g, f"""
@@ -260,7 +266,7 @@ def test_a_payload_only_worker_reads_nothing_of_the_run(leerie, run):
     payload = run["run_dir"] / "payload-only"
     payload.mkdir()
     g = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="pr_writer",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="pr_writer",
         cwd=payload, allowed_tools=leerie.PAYLOAD_ONLY_TOOLS, env=run["env"])
     got = _probe(leerie, g, f"""
 its cwd|ls {payload}
@@ -280,9 +286,9 @@ def test_a_read_only_worker_runs_git_in_a_tree_of_its_own_repository(
     nothing of it (review round 30 execution: a satisfied probe's `git
     status` failed with "not a git repository")."""
     rd, wt = run["run_dir"], run["wts"]["wt-a"]
-    tr = rd / "tree-repos" / "wt-a"
+    tr = leerie._run_tree_repos(rd) / "wt-a"
     g = leerie._worker_grants(
-        run_dir=rd, state={}, schema_key="satisfied_probe", cwd=wt,
+        run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key="satisfied_probe", cwd=wt,
         allowed_tools=leerie.SATISFIED_PROBE_TOOLS, env=run["env"])
     assert str(tr.resolve()) in g.ro
     assert not [p for p in g.rw if Path(p).is_relative_to(tr.resolve())]
@@ -316,7 +322,7 @@ sed w|sed -n 'w {wt}/c' {wt}/app.py && test -s {wt}/c
 sort -o|sort -o {wt}/d {wt}/app.py
 git grep -O|cd {wt} && git grep -O'touch {wt}/e' X; test -e {wt}/e
 run state|sort -o {rd}/state.json {wt}/app.py
-tree repo|awk 'BEGIN{{exit system("echo x > {rd}/tree-repos/wt-a/planted")}}'
+tree repo|awk 'BEGIN{{exit system("echo x > {leerie._run_tree_repos(rd)}/wt-a/planted")}}'
 own tmp|sort -o $TMPDIR/s {wt}/app.py
 """
     writes = ("awk system", "awk redirect", "sed w", "sort -o",
@@ -328,7 +334,7 @@ own tmp|sort -o $TMPDIR/s {wt}/app.py
     for name in "abcde":
         (wt / name).unlink()
     g = leerie._worker_grants(
-        run_dir=rd, state={}, schema_key=schema_key, cwd=wt,
+        run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key=schema_key, cwd=wt,
         allowed_tools=leerie.TREE_READER_TOOLS, env=run["env"])
     got = _probe(leerie, g, script, run["env"])
     assert got == {"reads its tree": True, "git grep": True,
@@ -390,7 +396,7 @@ def test_a_temp_dir_that_holds_the_state_root_never_grants_it(
     `claude -p` wrote `state.json` through such a grant before."""
     env = dict(run["env"], TMPDIR=str(tmp_path))
     g = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="implementer",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="implementer",
         cwd=run["wts"]["wt-a"], allowed_tools=leerie.ACT_TOOLS, env=env)
     root = run["state_root"].resolve()
     assert not [p for p in g.rw + g.ro
@@ -454,8 +460,8 @@ def test_a_tree_repository_is_granted_whole_and_the_run_repository_read(
     commits on its own branch, and is refused moving the run branch, another
     tree's branch, or anything in the run repository's `refs/`."""
     rd, wt = run["run_dir"], run["wts"]["wt-a"]
-    tr = rd / "tree-repos" / "wt-a"
-    other = rd / "tree-repos" / "wt-b"
+    tr = leerie._run_tree_repos(rd) / "wt-a"
+    other = leerie._run_tree_repos(rd) / "wt-b"
     g = _grants(leerie, run, cwd=wt)
     assert str(tr.resolve()) in g.rw
     assert str((run["repo"] / "objects").resolve()) in g.ro
@@ -608,7 +614,7 @@ def test_the_writes_notice_says_exactly_what_the_grant_allows(leerie, run):
     writable under the real shim, and every granted path is named."""
     rd, wt = run["run_dir"], run["wts"]["wt-a"]
     # Made by `_worker_cache_env` before the shim opens the grants.
-    (rd / "worktrees" / ".stores" / "cache").mkdir(parents=True, exist_ok=True)
+    (leerie._run_worktrees(rd) / ".stores" / "cache").mkdir(parents=True, exist_ok=True)
     g = _grants(leerie, run, notes_id="wt-a")
     notice = leerie._confined_writes_notice(g, cwd=wt, env=run["env"])
     assert notice.startswith("your processes can write only these: "

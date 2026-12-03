@@ -35,7 +35,7 @@ def _world(leerie, tmp_path, monkeypatch):
     (root / "src/lib/rand.test.tsx").write_text("export {};\n")
     # The committed view: a checkout of the same files at another path, as
     # `view-staging` is to `staging`.
-    view = tmp_path / "worktrees" / "view-staging"
+    view = leerie._run_worktrees(tmp_path) / "view-staging"
     shutil.copytree(root, view)
     leerie._SOURCE_GRAPHS.clear()
     ran: list[tuple[str, str]] = []

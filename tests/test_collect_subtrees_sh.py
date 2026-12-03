@@ -84,9 +84,10 @@ def _flyctl_stub(tmp_path: Path, repo: Path, state_dir: Path) -> Path:
         '    [ -n "${LEERIE_TEST_PYTHON3:-}" ] && '
         'REWRITTEN="${REWRITTEN//\\/usr\\/bin\\/python3/$LEERIE_TEST_PYTHON3}"\n'
         # The run's own repository (DESIGN §6 *The run's own repository*)
-        # is `<run-dir>/repo`; the fixture repository's git dir stands in.
+        # is `<run-dir>/repo.<alias>`, the name its state.json records
+        # (`_make_state_json`); the fixture repository's git dir stands in.
         '    for d in "$STATE_DIR"/runs/*/; do\n'
-        '      [ -d "$d" ] && ln -sfn "$REPO/.git" "${d}repo"\n'
+        '      [ -d "$d" ] && ln -sfn "$REPO/.git" "${d}repo.app"\n'
         # leerie's copy of its settings, which a real run takes with the
         # repository (DESIGN §8 *The settings are leerie's*); a tree
         # repository's config is copied from it.
@@ -153,7 +154,10 @@ def _make_state_json(
     """Write a minimal state.json for wave ordering."""
     run_dir = state_dir / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    data = {"run_id": run_id, "task": "test"}
+    data = {"run_id": run_id, "task": "test",
+            # Layout 5 (DESIGN §6 *The workspace*): the run's repository is
+            # `repo.<alias>`, named here for the scripts that find it.
+            "run_layout": 5, "run_repo": "repo.app"}
     if waves is not None:
         data["waves"] = waves
         data["completed_waves"] = completed_waves
@@ -406,7 +410,7 @@ def _worker_dir(state_dir: Path, run_id: str) -> Path:
     """A worker directory of the run (`<run-dir>/workers/`), the one place
     outside its tree a confined stub may write (DESIGN §6 *A worker writes
     only where it is granted*): the payload's `TMPDIR`."""
-    d = state_dir / "runs" / run_id / "worktrees" / ".stores" / "cache" / "stub"
+    d = state_dir / "runs" / run_id / "worktrees.app" / ".stores" / "cache" / "stub"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -481,7 +485,7 @@ def test_the_integrator_gets_the_shared_kill_deny_notice_and_hook(
 
     def after(flag: str) -> str:
         return argv[argv.index(flag) + 1]
-    staging = state_dir / "runs" / run_id / "worktrees" / "staging"
+    staging = state_dir / "runs" / run_id / "worktrees.app" / "staging"
     expect = leerie._worker_guard(
         leerie.ACT_TOOLS, str(staging),
         {"process_constraints": {"forbidden_commands": ["npm run deploy"]}})
@@ -598,7 +602,7 @@ def test_a_skipped_branch_leaves_staging_as_it_found_it(tmp_path, status):
         ["git", "-C", str(repo), "show", f"leerie/runs/{run_id}:README.md"],
         capture_output=True, text=True, check=True).stdout
     assert readme == "hello from s3\n"
-    staging = state_dir / "runs" / run_id / "worktrees" / "staging"
+    staging = state_dir / "runs" / run_id / "worktrees.app" / "staging"
     assert subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
         cwd=staging, capture_output=True, text=True).stdout == ""

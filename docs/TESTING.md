@@ -1306,7 +1306,7 @@ in `push_error` and `started_at` and runs the real launcher's `status
 control byte reaches stdout or stderr, and the escaped form is in the
 table. All 4 fail with the cell filter taken out.
 
-`tests/test_state_root_apart.py` (10 tests; part 3 of the same section).
+`tests/test_state_root_apart.py` (16 tests; part 3 of the same section).
 `_require_state_root_apart` over a planted `/proc/self/mountinfo`: a state
 root bind-mounted from inside the checkout, one holding the checkout, and
 the same directory under two mounts stop the run (the first also shows the
@@ -1315,7 +1315,15 @@ reviewer's mechanism, `_around(["/work"], Path("/leerie-state"))` keeping
 another device pass; octal escapes are decoded and the mount on top wins.
 On the real mounts, a state root nested by path (the direct-call default)
 and two separate directories pass. Falsified: never stopping turns the 4
-stopping tests red.
+stopping tests red. The other 6 pin the explicit state root (DESIGN §6 *The
+workspace*, *The state root is explicit*): `State.state_root` is the root the
+constructor was given, and `_checked_state_root` returns it resolved; it
+asserts when the run directory is outside the root and when the root is an
+ancestor one level too high (a root that merely holds the run directory would
+widen every grant to the other runs); `_run_script` hands scripts that root as
+`LEERIE_STATE_DIR`; a worker's grants never cover the run's `state.json`; and
+an AST guard forbids deriving a root from `run_dir`/`leerie_dir` by
+`.parent.parent` or `.parents[1]` in `orchestrator/leerie.py`.
 
 ## fetch_branch, config, and group verbs
 
@@ -8173,7 +8181,7 @@ sample's probe never counts for the next.
   planted in the clone's own `.git`; a clone without leerie's git directory
   is refused, with no fallback to its own `.git`; removing the checkout
   removes leerie's git directory.
-- `tests/test_run_layout.py` (9 tests; DESIGN §6 *A run directory is
+- `tests/test_run_layout.py` (12 tests; DESIGN §6 *A run directory is
   continued only by a leerie of its layout*, review round 21 L1): over a
   fixture shaped like a run directory main's code made (`branch` in
   `run.json`, no `run_layout` or `run_repo` in `state.json`, a transcript
@@ -8186,7 +8194,35 @@ sample's probe never counts for the next.
   `other-leerie`, and the overlay leaves orphans and finished runs alone.
   Replaces `tests/test_run_repo.py`'s pins of the old refusal, which keyed
   on `run_repo`-absent-and-`branch`-present and refused only after the run
-  directory was loaded.
+  directory was loaded. Three pin the workspace's sibling layout (DESIGN §6
+  *The workspace*, layout 5): a layout-4 run directory (flat `repo`,
+  `worktrees/`) is refused on `resume`, naming layout 4 and the leerie that
+  made it, and left untouched; `_run_repo_path`, `_run_worktrees`,
+  `_run_tree_repos` and `_run_clone_gits` are `repo.<alias>`,
+  `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>` beside
+  `state.json`, two aliases never share one, and the unsuffixed call is
+  `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
+  the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
+  naming it before it makes a state root or a run directory.
+- `tests/test_workspace_resolution.py` (12 functions, 13 cases; DESIGN §6
+  *The workspace*, *Workspace manifest is operator authority*), the real
+  launcher over a stub container runtime (`tests/launcher_stub_run.py`): a
+  single git repository is mounted read-only at `/work/<alias>` (alias its
+  basename, the container's working directory `/work`) and the state root is
+  `~/.leerie/<basename>`; a non-git directory dies
+  naming `--repo`; `--repo` names the repository from any directory, with an
+  explicit alias or a derived one; a malformed alias and a path that is not
+  a git work tree stop before any container; more than one repository stops
+  as stage 2; no workspace at all dies naming both ways and the repositories
+  seen; a `leerie-workspace.toml` is used only once trusted and only as
+  trusted (its alias is the mount's, its `name` the state root's, and an edit
+  after trust is refused); a manifest inside a work tree is
+  refused; a manifest line outside its shape stops naming the line; and
+  `workspace init` writes and trusts a manifest.
+- `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
+  alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
+  directory, and an AST guard finds no hand-built staging path in
+  `orchestrator/leerie.py` outside the helper.
 - `tests/test_phase_single_state.py` (3 tests): `--phase judge|heal`
   reaches its workers with one `State` per run per process. The real
   `main()`, with the real run-directory lock, is driven to each phase's

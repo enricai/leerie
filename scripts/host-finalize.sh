@@ -550,7 +550,8 @@ _host_settled_tip() {
 }
 
 # host_bring_back_run_branch <run-dir> — bring `leerie/runs/<id>` back from
-# the run's own repository (`<run-dir>/repo`, DESIGN §6 *The run's own
+# the run's own repository (the `run_repo` its state.json records,
+# `<run-dir>/repo.<alias>` from run layout 5, DESIGN §6 *The run's own
 # repository*) into $USER_REPO: the one ref of the run the user receives.
 # leerie's own git, so hooks off, no FETCH_HEAD and no auto-maintenance in
 # the user's repository. A compare-and-swap: the user's ref is moved only
@@ -561,12 +562,40 @@ _host_settled_tip() {
 # user's current ref (review round 17 H1). The run's tip is recorded as
 # `brought_back_sha`. A run with no repository of its own (made before
 # per-run repositories, or a remote run whose branch `fetch_branch` brings)
-# is a no-op. Returns 1 when the fetch or the update fails, 2 when the swap
+# is a no-op. Returns 1 when its state.json cannot be read or records a name
+# that is not a run directory's, or when the fetch or the update fails, 2 when the swap
 # was refused while the run's tip is not what was last brought back (its
 # newest commits are then in no ref of the user's), else 0.
 host_bring_back_run_branch() {
-  local run_dir="$1"
-  local repo="$run_dir/repo"
+  local run_dir="$1" name repo
+  # The run's repository by the name its state.json records (`run_repo`:
+  # `repo`, or `repo.<alias>` from run layout 5), so a run of any layout is
+  # served (DESIGN §6 *A run directory is continued only by a leerie of its
+  # layout*). No state.json, or none recorded: a run that made no
+  # repository. A state.json that cannot be read names no repository
+  # either way, so nothing is brought back, and the run says so.
+  [ -f "$run_dir/state.json" ] || return 0
+  if ! name="$(jq -r '.run_repo // ""' "$run_dir/state.json" 2>/dev/null)"; then
+    echo "[leerie] bring-back: the run's state.json could not be read, so which repository holds its branch cannot be told — nothing brought back" >&2
+    return 1
+  fi
+  [ -n "$name" ] || return 0
+  # Only a name of the layout (`repo`, or `repo.<alias>` with the launcher's
+  # alias rule) names an entry of the run directory; anything else would point
+  # the host's git outside it.
+  case "$name" in
+    repo) ;;
+    repo.[a-z0-9]*)
+      case "${name#repo.}" in
+        *[!a-z0-9-]*) name="" ;;
+      esac ;;
+    *) name="" ;;
+  esac
+  if [ -z "$name" ]; then
+    echo "[leerie] bring-back: the run's state.json records a repository name that is not one of a run directory's — nothing brought back" >&2
+    return 1
+  fi
+  repo="$run_dir/$name"
   local run_json="$run_dir/run.json"
   [ -f "$repo/HEAD" ] || return 0
   local run_id branch raw tip held recorded current

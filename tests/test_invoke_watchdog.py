@@ -28,6 +28,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import state_root_of
 
 
 _MOCK_PID_SENTINEL = 999_999_999
@@ -459,6 +460,7 @@ def _make_state(leerie, run_dir: Path):
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-run-d1"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {"telemetry": {"calls": 0, "cost_usd": 0.0,

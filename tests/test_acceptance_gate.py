@@ -15,6 +15,10 @@ with a real pytest command (`test_scoped` in `.leerie/config.toml`); only
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import hashlib
 import inspect
@@ -128,6 +132,11 @@ def _st(leerie, tmp_path, repo, head, **data):
                "defect_scope": {"applicable": True, "sites": [],
                                 "defect_shape": "add subtracts"},
                "worker_count": 0}
+    # The per-repo keys live in `repos[<alias>]`, never flat (DESIGN §6 *The
+    # workspace*, *Per-repo state*).
+    for key in ("working_branch", "base_sha", "pr_base_branch"):
+        if key in data:
+            st.repo_set(key, data.pop(key))
     st.data.update(data)
     st.save()
     # The run's own repository, as `_run_phases` makes it before any tree a
@@ -310,7 +319,7 @@ def _make_sets(leerie, st, n):
 
 
 def _staging(st, repo):
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     # On the run's own branch (`_compute_run_branch`), as setup-run.sh leaves
     # it: the clean-tree gate holds every worker there.
     _git(st.run_repo, "worktree", "add", "-q", "-b",
@@ -2252,7 +2261,7 @@ def test_gate_repairs_at_high_effort_and_records_a_clean_final(
     assert all(r["passed"] for r in gate["final"]) and "residual" not in gate
     # The commit `final` describes: the repaired HEAD, not the start — what
     # the delivery re-drive compares before reusing the verdict.
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     assert gate["final_sha"] == _git(staging, "rev-parse", "HEAD")
     assert gate["final_sha"] != gate["initial_sha"]
 
@@ -2853,7 +2862,7 @@ def test_an_errored_round_is_saved_and_the_round_before_still_counts(
     round1 = _failing(5)
     round1[0] = dict(round1[0], passed=True, failing_files=[])
     st.data["acceptance"]["gate"] = {
-        "before_sha": _git(st.run_dir / "worktrees" / "staging",
+        "before_sha": _git(leerie._staging_path(st.run_dir),
                            "rev-parse", "HEAD"),
         "pre_tests_passed": False, "initial": _failing(5),
         "rounds": [{"round": 1, "results": round1},
@@ -3285,7 +3294,7 @@ def test_an_unmeasurable_repair_whose_reset_fails_says_so(
     d = st.run_dir.parent / "run-next"
     d.mkdir()
     (d / "orchestrator.exit_code").write_text("0")
-    nxt = leerie.State(st.run_dir.parent.parent, "run-next", repo_root=repo)
+    nxt = leerie.State(st.state_root, "run-next", repo_root=repo)
     nxt.data = {"task": st.data["task"]}
     st.save()
     (st.run_dir / "orchestrator.exit_code").write_text("0")
@@ -3496,7 +3505,7 @@ def test_fixers_cannot_read_the_sets(leerie, tmp_path, fixer):
     cwd = tmp_path / "fixer-tree"
     cwd.mkdir()
     g = leerie._worker_grants(
-        run_dir=run_dir, state={}, schema_key=fixer, cwd=cwd,
+        run_dir=run_dir, state_root=Path(run_dir).resolve().parent.parent, state={}, schema_key=fixer, cwd=cwd,
         allowed_tools=leerie.ACT_TOOLS, env=env,
         notes_id="s1" if fixer == "implementer" else None)
     granted = [os.path.realpath(p) for p in g.rw + g.ro]

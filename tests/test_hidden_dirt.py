@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import run_git_out  # noqa: E402
+from tests.conftest import PerRepoFields, per_repo  # noqa: E402
 
 
 _git = run_git_out
@@ -32,14 +33,14 @@ _git = run_git_out
 BR = "leerie/runs/x"
 
 
-class _St:
+class _St(PerRepoFields):
     """The fields `_ensure_run_repo` reads."""
 
     def __init__(self, user: Path, run_dir: Path):
         self.repo_root = user
         self.run_id = "x"
         self.run_dir = run_dir
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = per_repo(working_branch="main")
 
     def save(self) -> None:
         pass
@@ -62,7 +63,7 @@ def _staging(tmp_path: Path, leerie) -> tuple[Path, Path, str]:
     run_dir.mkdir(parents=True)
     r = leerie._ensure_run_repo(_St(u, run_dir))
     _git(r, "branch", BR, "main")
-    stg = run_dir / "worktrees" / "staging"
+    stg = leerie._staging_path(run_dir)
     _git(r, "worktree", "add", "-q", str(stg), BR)
     return r, stg, _git(stg, "rev-parse", "HEAD")
 
@@ -167,9 +168,9 @@ def test_an_amend_of_its_own_earlier_attempt_is_clean(leerie, tmp_path):
     taken from the previous attempt's tip, the base line fired and correct
     work settled `unconverged`; the base is now where the subtask branch
     forked from the run branch."""
-    # The run's own repository, `<run-dir>/repo` (DESIGN §6 *The run's own
-    # repository*), where the run's branches are.
-    r = tmp_path / "repo"
+    # The run's own repository, `<run-dir>/repo.<alias>` (DESIGN §6 *The
+    # run's own repository*, *The workspace*), where the run's branches are.
+    r = leerie._run_repo_path(tmp_path)
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
     _git(r, "config", "user.email", "t@x")

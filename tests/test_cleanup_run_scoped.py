@@ -46,6 +46,11 @@ def test_cleanup_declares_branches_flag():
     assert '--branches)' in src
 
 
+# The run's worktrees directory in layout 5 (DESIGN §6 *The workspace*):
+# `worktrees.<alias>`, the alias every script inherits (conftest sets
+# LEERIE_REPO_ALIAS=app for the session, and the env below passes it on).
+WTS = "worktrees.app"
+
 # --- run-scoping safety --------------------------------------------------
 
 def test_cleanup_scopes_worktree_removal_to_run_dir():
@@ -111,7 +116,7 @@ def test_cleanup_run_id_removes_worktrees_but_preserves_state(tmp_path):
 
     run_id = "feat-test-aaa111"
     run_dir = repo / ".leerie" / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (run_dir / WTS).mkdir(parents=True)
     (run_dir / "state.json").write_text('{"task": "test"}')
     (run_dir / "criteria").mkdir()
     (run_dir / "criteria" / "feat-001.md").write_text("# criteria")
@@ -131,9 +136,9 @@ def test_cleanup_run_id_removes_worktrees_but_preserves_state(tmp_path):
     assert (run_dir / "state.json").exists()
     assert (run_dir / "criteria" / "feat-001.md").exists()
     # The worktrees subdirectory should be gone (or empty).
-    assert not (run_dir / "worktrees").exists() or not any(
-        (run_dir / "worktrees").iterdir()
-    ), "cleanup.sh --run-id must clear ${run_dir}/worktrees/*"
+    assert not (run_dir / WTS).exists() or not any(
+        (run_dir / WTS).iterdir()
+    ), "cleanup.sh --run-id must clear ${run_dir}/worktrees.<alias>/*"
 
 
 def test_cleanup_subtask_branches_deletes_only_subtask_branches(tmp_path):
@@ -151,7 +156,7 @@ def test_cleanup_subtask_branches_deletes_only_subtask_branches(tmp_path):
 
     run_id = "feat-test-bbb222"
     run_dir = repo / ".leerie" / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (run_dir / WTS).mkdir(parents=True)
     (run_dir / "state.json").write_text('{"task": "test"}')
 
     # Create the run branch + three subtask branches off of main.
@@ -238,7 +243,7 @@ def test_cleanup_finds_run_dir_under_state_dir(tmp_path):
     state_dir = tmp_path / "leerie-state"
     run_id = "feat-state-dir-test"
     run_dir = state_dir / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (run_dir / WTS).mkdir(parents=True)
     (run_dir / "state.json").write_text('{"task": "test"}')
     # Deliberately do NOT create <repo>/.leerie/runs/<run_id>/ — proves the
     # script honors LEERIE_STATE_DIR rather than falling back to the
@@ -292,7 +297,7 @@ def test_cleanup_hanging_git_worktree_remove_still_completes_and_removes_dir(tmp
 
     run_id = "feat-hang-test"
     run_dir = repo / ".leerie" / "runs" / run_id
-    worktree_dir = run_dir / "worktrees" / "some-subtask"
+    worktree_dir = run_dir / WTS / "some-subtask"
     worktree_dir.mkdir(parents=True)
     (worktree_dir / "marker").write_text("x")
     (run_dir / "state.json").write_text('{"task": "test"}')
@@ -354,7 +359,7 @@ def test_cleanup_state_dir_unset_falls_back_to_repo(tmp_path):
 
     run_id = "feat-fallback-test"
     run_dir = repo / ".leerie" / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (run_dir / WTS).mkdir(parents=True)
     (run_dir / "state.json").write_text('{"task": "test"}')
 
     import os as _os

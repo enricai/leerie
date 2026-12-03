@@ -113,7 +113,7 @@ def _done_run(leerie, tmp_path, monkeypatch, repo, base, run_id="run-done",
     _git(repo, "checkout", "-q", "main")
     st = _mkst(leerie, tmp_path, repo, base, run_id, task=task)
     assert leerie._run_repo_commit(st, tip, "refs/leerie/t")
-    _git(repo, "--git-dir", str(Path(st.run_dir) / "repo"), "update-ref",
+    _git(repo, "--git-dir", str(leerie._run_repo_path(st.run_dir)), "update-ref",
          f"refs/heads/{leerie._compute_run_branch(run_id)}", tip)
     st.data["acceptance"] = {
         "skipped": "not a defect-fix run",
@@ -378,7 +378,7 @@ def _old_done_run(leerie, tmp_path, repo, base, task=TASK, run_id="run-old",
     _git(repo, "checkout", "-q", "main")
     st = _mkst(leerie, tmp_path, repo, base, run_id, task=task)
     assert leerie._run_repo_commit(st, tip, "refs/leerie/t")
-    _git(repo, "--git-dir", str(Path(st.run_dir) / "repo"), "update-ref",
+    _git(repo, "--git-dir", str(leerie._run_repo_path(st.run_dir)), "update-ref",
          f"refs/heads/{leerie._compute_run_branch(run_id)}", tip)
     st.data.update({"outcome": "done", "started_at": started_at,
                     "base_sha": base, "acceptance": {"skipped": "x"}})
@@ -409,7 +409,7 @@ def test_a_run_dir_whose_repository_is_gone_cannot_be_backfilled(
         leerie, tmp_path, monkeypatch):
     repo, base = _base_repo(tmp_path)
     old, _tip = _old_done_run(leerie, tmp_path, repo, base)
-    leerie._rmtree_owned(Path(old.run_dir) / "repo")
+    leerie._rmtree_owned(leerie._run_repo_path(old.run_dir))
     head = _squash(repo, {"calc.py": FIXED,
                           "tests/test_calc_sums.py": CHANGE_TEST})
     st = _mkst(leerie, tmp_path, repo, head, "run-next")

@@ -22,9 +22,10 @@ from tests.conftest import register_worker_transcript, transcript_path
 
 
 def _st(tmp_path, conformance=None):
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     return types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir,
         data={"conformance": conformance} if conformance is not None else {},
     )
@@ -256,9 +257,10 @@ def test_record_run_health_preserves_base_suite(leerie, tmp_path):
 
 
 def test_record_run_health_no_logs_dir_is_noop(leerie, tmp_path):
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    st = types.SimpleNamespace(run_dir=run_dir, data={})
+    run_dir = tmp_path / "state" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    st = types.SimpleNamespace(state_root=run_dir.parent.parent,
+                               run_dir=run_dir, data={})
     leerie._record_run_health(st)  # must not raise
     assert not (run_dir / "run.json").exists()
 
@@ -378,12 +380,13 @@ def test_capture_baseline_argv_is_bash_dash_c_exactly(leerie, tmp_path,
     to record its argv, and assert every axis's subprocess invocation is
     exactly ["bash", "-c", cmd] — never ["bash", "-lc", cmd]."""
     leerie_dir = tmp_path / "leerie_dir"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
 
     st = types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir,
         repo_root=tmp_path / "repo",
         data={"provision": {"recipe": []}, "verbosity": "quiet"},
@@ -423,10 +426,11 @@ def test_capture_baseline_skips_when_already_captured(leerie, tmp_path,
     re-measure — the presence of conformance._baseline is the completion
     sentinel."""
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir,
         repo_root=tmp_path / "repo",
         data={"conformance": {"_baseline": {"axes": {}, "red_axes": []}}},
@@ -444,9 +448,10 @@ def test_capture_baseline_skips_when_staging_absent(leerie, tmp_path,
     """No staging worktree (e.g. setup-run.sh hasn't created it yet) — the
     baseline must skip rather than fail."""
     leerie_dir = tmp_path / "leerie_dir"  # no worktrees/staging created
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir, repo_root=tmp_path / "repo",
         data={}, save=lambda: None)
     called = []
@@ -461,10 +466,11 @@ def test_capture_baseline_skips_when_no_blt_commands_resolved(
     """A repo with no resolvable build/lint/test commands at all — the
     baseline must skip rather than run three no-op measurements."""
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir, repo_root=tmp_path / "repo",
         data={"provision": {"recipe": []}, "verbosity": "quiet"},
         save=lambda: None)
@@ -486,11 +492,12 @@ def test_capture_baseline_red_path_writes_run_json_and_persists_state(
     records status=red with the failing axes, and conformance._baseline
     persists via st.save()."""
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     saved = []
     st = types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir, repo_root=tmp_path / "repo",
         data={"provision": {"recipe": []}, "verbosity": "quiet"},
         save=lambda: saved.append(dict(st.data)))
@@ -580,6 +587,7 @@ def test_login_shell_would_lose_env_only_path_but_dash_c_keeps_it(tmp_path):
 
 def _baseline_st(run_dir, repo_root, *, conformance=None):
     return types.SimpleNamespace(
+        state_root=run_dir.parent.parent,
         run_dir=run_dir,
         repo_root=repo_root,
         data={"provision": {"recipe": []}, "verbosity": "quiet",
@@ -594,8 +602,8 @@ def test_capture_baseline_skips_when_already_captured(leerie, tmp_path,
     """Resume idempotence: a prior `_baseline` sentinel short-circuits
     before touching staging or resolving BLT at all."""
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = _baseline_st(run_dir, tmp_path / "repo",
                        conformance={"_baseline": {"axes": {}, "red_axes": []}})
@@ -614,7 +622,7 @@ def test_capture_baseline_skips_when_staging_absent(leerie, tmp_path,
                                                       monkeypatch):
     leerie_dir = tmp_path / "leerie_dir"
     # No worktrees/staging directory created at all.
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = _baseline_st(run_dir, tmp_path / "repo")
 
@@ -633,8 +641,8 @@ def test_capture_baseline_skips_when_staging_absent(leerie, tmp_path,
 def test_capture_baseline_skips_when_no_blt_commands_resolved(
         leerie, tmp_path, monkeypatch):
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = _baseline_st(run_dir, tmp_path / "repo")
 
@@ -661,8 +669,8 @@ def test_capture_baseline_red_axis_logs_warning_and_writes_run_json(
     ⚠ warning, and `run.json`'s `health.base_suite` is written with
     `status: "red"` and the failing axis named."""
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = _baseline_st(run_dir, tmp_path / "repo")
 
@@ -693,8 +701,8 @@ def test_capture_baseline_red_axis_logs_warning_and_writes_run_json(
 def test_capture_baseline_green_writes_run_json_status_green(
         leerie, tmp_path, monkeypatch):
     leerie_dir = tmp_path / "leerie_dir"
-    (leerie_dir / "worktrees" / "staging").mkdir(parents=True)
-    run_dir = tmp_path / "run"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
     (run_dir / "logs").mkdir(parents=True)
     st = _baseline_st(run_dir, tmp_path / "repo")
 

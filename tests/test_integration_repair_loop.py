@@ -41,7 +41,7 @@ def _setup(leerie, tmp_path: Path):
                "subtask_status": {SID: "complete"}}
     st.save()
     leerie_dir = st.run_dir
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     staging.mkdir(parents=True)
     _git(staging, "init", "-q", "-b", STAGING_BRANCH)
     _git(staging, "config", "user.email", "t@x")
@@ -703,7 +703,7 @@ def test_a_crash_between_the_back_out_reset_and_its_save_finishes_it(
     # The resume: a fresh State read from disk, and a judge that now finds
     # nothing on the (reset) tree.
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id)
+    st2 = leerie.State(st.state_root, st.run_id)
     assert st2.load()
     assert st2.data["integration_gate"][SID].get("backing_out")
     if not marker:
@@ -815,7 +815,7 @@ def test_amend_then_crash_is_redone_not_backed_out(leerie, tmp_path,
     assert subprocess.run(["git", "merge-base", "--is-ancestor", merge,
                            "HEAD"], cwd=str(staging)).returncode == 1
     st.release_lock()
-    st2 = leerie.State(st.run_dir.parent.parent, st.run_id)
+    st2 = leerie.State(st.state_root, st.run_id)
     assert st2.load()
     rec = st2.data["integration_gate"][SID]
     assert rec["in_round"]["round"] == 1 and rec["in_round"]["pre"] == merge
@@ -861,7 +861,7 @@ def test_a_crash_at_every_save_point_never_backs_the_subtask_out(
             pass
         monkeypatch.undo()
         st.release_lock()
-        st2 = leerie.State(st.run_dir.parent.parent, st.run_id)
+        st2 = leerie.State(st.state_root, st.run_id)
         assert st2.load()
         rec = (st2.data.get("integration_gate") or {}).get(SID) or {}
         assert rec.get("outcome") != "backed_out", (k, rec)

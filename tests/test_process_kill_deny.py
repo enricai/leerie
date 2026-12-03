@@ -20,7 +20,7 @@ import sys
 import types
 
 import pytest
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 # The 48 recorded pattern kills, verbatim from the run corpus (bench N8,
 # `pkill/instances.tsv`'s kill_cmd column), in record order.
@@ -257,7 +257,7 @@ def _spawn(leerie, monkeypatch, tmp_path, *, allowed_tools, schema_key):
     repo.mkdir(exist_ok=True)
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
-        run_dir=fake_run_dir(),
+        run_dir=fake_run_dir(), state_root=fake_state_root(),
         repo_root=repo, data={"verbosity": "quiet"},
         run_id="r1", bump_workers=lambda *a, **k: None,
         add_telemetry=lambda *a, **k: None)

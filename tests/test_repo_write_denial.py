@@ -35,7 +35,7 @@ import pathlib
 import types
 
 import pytest
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 
 # The production layout: run state lives outside the checkout
@@ -99,6 +99,7 @@ def _argv_for(leerie, monkeypatch, *, schema_key, autonomous, repo_root):
 
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
+        state_root=fake_state_root(),
         run_dir=fake_run_dir(),
         repo_root=repo_root,
         data={"verbosity": "quiet"}, run_id="r1",

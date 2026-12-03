@@ -216,7 +216,7 @@ def _registry_world(leerie, tmp_path) -> World:
     w.commit({"tests/test_registry.py": REGISTRY.format(names=BASE_NAMES)},
              msg="a registry the base had")
     w.base = _git(w.staging, "rev-parse", "HEAD")
-    w.st.data["base_sha"] = w.base
+    w.st.repo_set("base_sha", w.base)
     return w
 
 
@@ -303,7 +303,7 @@ class JSWorld:
         self.leerie = leerie
         self.st = _st(leerie, tmp_path, repo, self.base,
                       working_branch="main", base_sha=self.base)
-        self.st.data["base_sha"] = self.base
+        self.st.repo_set("base_sha", self.base)
         self.staging = _staging(self.st, repo)
         self.caps = _caps(leerie)
 

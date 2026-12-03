@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import leerie_container_drop
+from tests.conftest import PerRepoFields, per_repo
 from tests.test_confined_home import (  # noqa: F401  (fixtures)
     KINDS, _home, _st, _view, _users_env, homes)
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
@@ -164,7 +165,7 @@ def test_a_worker_keeps_them(leerie, run, homes, monkeypatch):
     h, _ = homes
     monkeypatch.setenv(leerie.LAUNCHER_ENV_ENV, "CLAUDE_CODE_OAUTH_TOKEN")
     g = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="implementer",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="implementer",
         cwd=run["wts"]["wt-a"], allowed_tools=leerie.ACT_TOOLS,
         env={**run["env"], "HOME": str(h)})
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in g.drop
@@ -276,10 +277,10 @@ NEEDLE = sys.argv[2]
 RUN = "cmdhome0"
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(s, user, run_dir):
         s.repo_root, s.run_id, s.run_dir = user, RUN, run_dir
-        s.data = {"working_branch": "main", "verbosity": "quiet"}
+        s.data = {**per_repo(working_branch="main"), "verbosity": "quiet"}
 
     def save(s):
         pass
@@ -304,7 +305,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-view"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-view"
 g("worktree", "add", "-q", str(wt), "main", cwd=repo)
 leerie._require_confinement(run_dir, state_root, user)
 PROBE = r"""

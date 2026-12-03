@@ -18,7 +18,7 @@ import types
 
 import pytest
 
-from tests.conftest import _run, measure_run_dir
+from tests.conftest import _run, measure_run_dir, measure_state_root
 from tests.conftest import run_git_cwd_kw as _git
 
 SLEEP = "sleep 30"
@@ -68,7 +68,8 @@ def repo(tmp_path):
 def st(tmp_path):
     return types.SimpleNamespace(
         data={"provision": {"recipe": []}}, save=lambda: None,
-        run_dir=measure_run_dir(tmp_path))
+        run_dir=measure_run_dir(tmp_path),
+        state_root=measure_state_root(tmp_path))
 
 
 @pytest.fixture(autouse=True)

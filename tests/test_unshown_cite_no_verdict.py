@@ -23,6 +23,7 @@ import re
 from pathlib import Path
 
 from tests.conftest import run_git_out
+from tests.conftest import per_repo
 from tests.test_delivery_checklist import EFFORTS, MODELS
 
 TEST_FILE = "tests/test_store.py"
@@ -138,7 +139,7 @@ def _judge(leerie, tmp_path, monkeypatch, hunk_cite: dict
     rec = _record(leerie, tree)
     st = leerie.State(tmp_path / ".leerie", "p587")
     st.data = {"task": "fix it, site-agnostic", "worker_count": 0,
-               "required_items": [ITEM], "base_sha": base}
+               "required_items": [ITEM], **per_repo(base_sha=base)}
     st.save()
     asked_hunks: list[str] = []
 

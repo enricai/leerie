@@ -204,7 +204,9 @@ print(best[3])
   local _branch_present="false"
   # Every branch of the run lives in the run's own repository on the
   # instance (DESIGN §6 *The run's own repository*), never in /work's.
-  local _run_repo="/work/.leerie/runs/$run_id/repo"
+  # `repo.<alias>`: the alias the launcher resolved and gave the instance
+  # (DESIGN §6 *The workspace*).
+  local _run_repo="/work/.leerie/runs/$run_id/repo.${REPO_ALIAS:?the launcher sets REPO_ALIAS}"
   if ec2_remote_exec "$instance_id" \
        "git --git-dir=$_run_repo rev-parse --verify refs/heads/$run_branch" >/dev/null 2>&1; then
     _branch_present="true"
@@ -314,7 +316,7 @@ print(best[3])
   mkdir -p "$host_leerie_runs"
 
   remote_log "remote: streaming .leerie/runs/$run_id state directory ..."
-  if ! _ec2_fetch_ssh "tar -cC /work/.leerie/runs --exclude=$run_id/repo --exclude=$run_id/tree-repos $run_id" \
+  if ! _ec2_fetch_ssh "tar -cC /work/.leerie/runs --exclude=$run_id/repo.$REPO_ALIAS --exclude=$run_id/tree-repos.$REPO_ALIAS $run_id" \
        | tar -xC "$host_leerie_runs" 2>/dev/null; then
     remote_log "fetch_state_ec2: failed to stream run state directory from instance $instance_id"
     return 1

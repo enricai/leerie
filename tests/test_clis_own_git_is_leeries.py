@@ -161,7 +161,7 @@ def _ran(leerie, log: Path) -> list[str]:
 @pytest.fixture()
 def planted(leerie, run):
     tree = run["wts"]["wt-a"]
-    tree_repo = run["run_dir"] / "tree-repos" / "wt-a"
+    tree_repo = leerie._run_tree_repos(run["run_dir"]) / "wt-a"
     pid_file = tree_repo / "clipid"
     ran = tree_repo / "filter-ran"
     filt = tree_repo / "f.sh"
@@ -322,7 +322,9 @@ def test_the_fly_integrators_cli_gets_the_same(leerie, run):
         [sys.executable, "-I", str(REPO_ROOT / "scripts" / "worker-guard.py"),
          leerie.ACT_TOOLS, str(staging), str(state), "integrator-x"],
         capture_output=True, text=True, timeout=120,
-        env={**os.environ, **run["env"]})
+        env={**os.environ, **run["env"],
+             # As `collect-subtrees.sh` exports it.
+             "LEERIE_STATE_DIR": str(run["state_root"])})
     assert p.returncode == 0, p.stderr
     got = subprocess.run(
         ["bash", "-c", p.stdout + '\nprintf "%s\\n" "${guard_env[@]}"'],

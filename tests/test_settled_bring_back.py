@@ -13,6 +13,10 @@ harnesses stub are stubbed. Synthetic text.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import ast
 import asyncio
 import json
@@ -64,10 +68,20 @@ def _bring_back(run_dir: Path, user: Path) -> tuple[int, str, str]:
     return r.returncode, ref, r.stderr
 
 
+def _write_state(run_dir: Path, data: "dict | str") -> None:
+    """A run's state.json as a run that made its repository leaves it: it
+    records the repository's name (`run_repo`), by which the host finds it
+    (DESIGN §6 *The workspace*). A string is written as it is."""
+    if isinstance(data, dict):
+        data = json.dumps({**data,
+                           "run_repo": leerie._run_repo_path(run_dir).name})
+    (run_dir / "state.json").write_text(data)
+
+
 def _settled(run_dir: Path, tip: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", "-c", '. "$1"; _host_settled_tip "$2" "$3" "$4"', "_",
-         str(HOST_FINALIZE_SH), str(run_dir / "repo"),
+         str(HOST_FINALIZE_SH), str(leerie._run_repo_path(run_dir)),
          str(run_dir / "state.json"), tip],
         env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
         capture_output=True, text=True)
@@ -293,9 +307,9 @@ def _host_copy(st, staging: Path, user: Path) -> Path:
     if run_dir.exists():
         subprocess.run(["rm", "-rf", "--", str(run_dir)], check=True)
     run_dir.mkdir(parents=True)
-    (run_dir / "state.json").write_text(Path(st.path).read_text())
+    _write_state(run_dir, json.loads(Path(st.path).read_text()))
     subprocess.run(["git", "clone", "-q", "--bare", str(staging),
-                    str(run_dir / "repo")], check=True, capture_output=True)
+                    str(leerie._run_repo_path(run_dir))], check=True, capture_output=True)
     return run_dir
 
 
@@ -630,7 +644,7 @@ def host_run(tmp_path):
     run_id = "c0ffee507507"
     run_dir = tmp_path / "state" / "runs" / run_id
     run_dir.mkdir(parents=True)
-    repo = run_dir / "repo"
+    repo = leerie._run_repo_path(run_dir)
     _git(tmp_path, "init", "-q", "--bare", str(repo))
     _git(repo, "fetch", "-q", str(user), "+refs/heads/main:refs/heads/main")
     wt = tmp_path / "wt"
@@ -649,15 +663,15 @@ def host_run(tmp_path):
 @needs_jq
 @pytest.mark.parametrize("state", [
     "not json",
-    json.dumps({"unsettled": ["x"]}),
-    json.dumps({"unsettled": {"redrive": ""}}),
-    json.dumps({"unsettled": {"redrive": 7}}),
-    json.dumps({"unsettled": {"redrive": "nothex!"}}),
-    json.dumps({"unsettled": {"redrive": "f" * 40}}),   # no such commit
+    {"unsettled": ["x"]},
+    {"unsettled": {"redrive": ""}},
+    {"unsettled": {"redrive": 7}},
+    {"unsettled": {"redrive": "nothex!"}},
+    {"unsettled": {"redrive": "f" * 40}},   # no such commit
 ])
 def test_an_unreadable_registry_publishes_nothing(host_run, state):
     user, run_dir, (c0, c1) = host_run
-    (run_dir / "state.json").write_text(state)
+    _write_state(run_dir, state)
     assert _settled(run_dir, c1).returncode != 0
     rc, ref, err = _bring_back(run_dir, user)
     assert rc == 1 and ref == "", err
@@ -672,10 +686,10 @@ def test_the_settled_tip_is_the_merge_base_of_the_tip_and_every_entry(
     for reg, want in [({}, c1), ({"redrive": c1}, c1),
                       ({"redrive": c0}, c0),
                       ({"redrive": c0, "delivery": base}, base)]:
-        (run_dir / "state.json").write_text(json.dumps({"unsettled": reg}))
+        _write_state(run_dir, {"unsettled": reg})
         out = _settled(run_dir, c1)
         assert (out.returncode, out.stdout.strip()) == (0, want), reg
-    (run_dir / "state.json").write_text(json.dumps({"task": "t"}))
+    _write_state(run_dir, {"task": "t"})
     assert _settled(run_dir, c1).stdout.strip() == c1
     (run_dir / "state.json").unlink()
     assert _settled(run_dir, c1).stdout.strip() == c1
@@ -686,15 +700,14 @@ def test_held_back_then_released(host_run):
     """rc 2 while commits are held back (prune keeps the run); the same
     compare-and-swap and fast-forward once they settle."""
     user, run_dir, (c0, c1) = host_run
-    (run_dir / "state.json").write_text(json.dumps(
-        {"unsettled": {"redrive": c0}}))
+    _write_state(run_dir, {"unsettled": {"redrive": c0}})
     rc, ref, err = _bring_back(run_dir, user)
     assert (rc, ref) == (2, c0), err
     assert json.loads((run_dir / "run.json").read_text())[
         "brought_back_sha"] == c0
     rc, ref, err = _bring_back(run_dir, user)
     assert (rc, ref) == (2, c0), err
-    (run_dir / "state.json").write_text(json.dumps({}))
+    _write_state(run_dir, {})
     rc, ref, err = _bring_back(run_dir, user)
     assert (rc, ref) == (0, c1), err
     assert json.loads((run_dir / "run.json").read_text())[

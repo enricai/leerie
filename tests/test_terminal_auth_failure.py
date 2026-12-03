@@ -193,6 +193,7 @@ class _FakeState:
     def __init__(self, tmp_path):
         self.path = tmp_path / "runs" / "r1" / "state.json"
         self.run_dir = self.path.parent
+        self.state_root = tmp_path
         # claude_p derives the checkout write-denial from this
         # (_repo_write_denials) and the §12 cwd guard compares against it;
         # a stub without it silently disables both.

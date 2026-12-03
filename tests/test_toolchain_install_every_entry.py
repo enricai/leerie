@@ -19,6 +19,10 @@ synthetic placeholders.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import sys
@@ -238,7 +242,7 @@ def test_phase_flag_entry_installs_the_recorded_versions_first(
     state["provision"] = {"recipe": [{"kind": "pip", "argv": ["pip"]}],
                           "mise_versions": _RECORDED}
     (run_dir / "state.json").write_text(json.dumps(state))
-    assert not (run_dir / "repo").exists()
+    assert not (leerie._run_repo_path(run_dir)).exists()
     _arm(leerie, monkeypatch)
     events: list = []
 

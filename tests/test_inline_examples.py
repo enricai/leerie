@@ -84,11 +84,11 @@ def test_inline_example_literal_reaches_the_planner_prompt(leerie, tmp_path,
 
 # --- the advisory site-token check ------------------------------------------
 
-def _staged_run(tmp_path, base_text, added_files):
+def _staged_run(leerie, tmp_path, base_text, added_files):
     """A run dir whose staging worktree is on a run branch that adds
     `added_files` on top of `main`, whose tree carries `base_text`."""
     leerie_dir = tmp_path / "run"
-    staging = leerie_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(leerie_dir)
     init_git_repo(staging)
     (staging / "base.txt").write_text(base_text)
     _git(staging, "add", ".")
@@ -109,7 +109,7 @@ def _scope(*examples):
 
 
 def test_site_token_added_by_the_run_is_reported(leerie, tmp_path, capsys):
-    leerie_dir = _staged_run(tmp_path, "generic words only\n",
+    leerie_dir = _staged_run(leerie, tmp_path, "generic words only\n",
                              {"src/x.ts": "// e.g. an AcmeShop-style list\n"})
     st = _state(leerie, tmp_path, working_branch="main", base_sha="main",
                 defect_scope=_scope(_SITE_EXAMPLE))
@@ -128,7 +128,7 @@ def test_site_token_already_in_the_base_tree_is_still_reported(leerie,
     A token the base already carries is reported on the line THIS run
     adds; an unchanged base line is never a hit (only added lines are
     read)."""
-    leerie_dir = _staged_run(tmp_path, "an acmewidget was here before\n",
+    leerie_dir = _staged_run(leerie, tmp_path, "an acmewidget was here before\n",
                              {"src/y.ts": "const acmewidget = 1;\n"})
     st = _state(leerie, tmp_path, working_branch="main", base_sha="main",
                 defect_scope=_scope({**_SITE_EXAMPLE,
@@ -141,7 +141,7 @@ def test_site_token_already_in_the_base_tree_is_still_reported(leerie,
 def test_identifier_segments_are_boundaries(leerie, tmp_path):
     """v2 rule 3': `_`, `-`, `.`, `/` separate segments, so the token is
     found inside an identifier; a longer alphanumeric word is not."""
-    leerie_dir = _staged_run(tmp_path, "x\n", {
+    leerie_dir = _staged_run(leerie, tmp_path, "x\n", {
         "src/a.ts": "const cls = 'AcmeShop_Forms_Field';\n"
                     "const longer = 'acmeshopping';\n"
                     "const host = 'api.acmewidget-fixture.example';\n"})
@@ -175,7 +175,7 @@ def test_guard_line_exclusion(leerie, path, line, guard):
 
 
 def test_a_guard_list_line_is_not_a_hit(leerie, tmp_path):
-    leerie_dir = _staged_run(tmp_path, "x\n", {
+    leerie_dir = _staged_run(leerie, tmp_path, "x\n", {
         "src/site-agnostic.test.ts":
             "const FORBIDDEN = [\n  \"acmeshop\",\n];\n"
             "it('uses the acmeshop host', () => {});\n"})
@@ -209,7 +209,7 @@ def test_evidence_section_caps_and_states_the_total(leerie):
 
 
 def test_partial_word_does_not_match(leerie, tmp_path):
-    leerie_dir = _staged_run(tmp_path, "x\n",
+    leerie_dir = _staged_run(leerie, tmp_path, "x\n",
                              {"src/z.ts": "const acmeshopping = 1;\n"})
     st = _state(leerie, tmp_path, working_branch="main", base_sha="main",
                 defect_scope=_scope(_SITE_EXAMPLE))

@@ -33,7 +33,7 @@ QUOTE = "check ok: the e2e suite passed"
 def world(leerie, tmp_path, monkeypatch):
     st = leerie.State(tmp_path / "state", "r")
     st.data = {"task": "t", "worker_count": 0}
-    staging = _delivery_tree(st.run_dir / "worktrees" / "staging")
+    staging = _delivery_tree(leerie._staging_path(st.run_dir))
     st.repo_root = staging
     marker = tmp_path / "ran-by-orchestrator"
     # A command that would leave a marker if anything ran it, and print the

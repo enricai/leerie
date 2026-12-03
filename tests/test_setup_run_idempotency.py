@@ -116,7 +116,10 @@ def test_orphaned_staging_dir_is_reclaimed(tmp_path: Path) -> None:
     # entry is staging's own repository's (DESIGN §6 *A repository per
     # committing tree (I6)*), and the kill came before leerie took the
     # commit into the run repository.
-    tree_repo = state / "runs" / "run-42" / "tree-repos" / "staging"
+    # `tree-repos.<alias>` (DESIGN §6 *The workspace*): the alias the
+    # script inherits from the session's LEERIE_REPO_ALIAS.
+    tree_repo = (state / "runs" / "run-42"
+                 / f"tree-repos.{os.environ['LEERIE_REPO_ALIAS']}" / "staging")
     admin = tree_repo / "worktrees" / "staging"
     assert admin.is_dir(), "precondition: worktree admin entry should exist"
     shutil.rmtree(admin)

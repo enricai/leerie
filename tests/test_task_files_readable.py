@@ -71,7 +71,7 @@ def test_exactly_the_fix_writers_read_it(leerie, planned, tmp_path, kind,
     cwd = tmp_path / f"tree-{kind}"
     cwd.mkdir()
     g = leerie._worker_grants(
-        run_dir=st.run_dir, state={}, schema_key=kind, cwd=cwd,
+        run_dir=st.run_dir, state_root=Path(st.run_dir).resolve().parent.parent, state={}, schema_key=kind, cwd=cwd,
         allowed_tools=leerie.ACT_TOOLS, env=_worker_env(st.run_dir, kind))
     copy = os.path.realpath(
         st.run_dir / leerie.TASK_FILES_DIRNAME / "notes" / "report.md")

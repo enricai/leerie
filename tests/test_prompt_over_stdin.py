@@ -40,7 +40,7 @@ import sys
 import tempfile
 
 import pytest
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 # Linux's per-argument ceiling (PAGE_SIZE * 32 on a 4KB-page kernel).
 # Not a leerie constant — this is the external fact the fix routes
@@ -71,7 +71,7 @@ def _build_cmd(leerie, user_prompt: str, extra_user: str = "") -> list[str]:
     import types
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
-        run_dir=fake_run_dir(),
+        run_dir=fake_run_dir(), state_root=fake_state_root(),
         # claude_p derives the checkout write-denial from this
         # (_repo_write_denials) and the §12 cwd guard compares against it;
         # a stub without it silently disables both.
@@ -198,7 +198,7 @@ def test_retry_note_reaches_stdin_not_argv(leerie):
     import pathlib
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
-        run_dir=fake_run_dir(),
+        run_dir=fake_run_dir(), state_root=fake_state_root(),
         # claude_p derives the checkout write-denial from this
         # (_repo_write_denials) and the §12 cwd guard compares against it;
         # a stub without it silently disables both.

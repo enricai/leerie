@@ -47,7 +47,7 @@ def test_a_confined_install_writes_the_runs_stores_and_no_other_runs(
     other.mkdir(parents=True)
     (other / "pkg").write_text("stored\n")
     g = leerie._measurement_grants(_state(run), view, leerie.INSTALL_KIND)
-    tree_store = run["run_dir"] / "worktrees" / ".stores" / "tree-stores" / view.name / "uv"
+    tree_store = leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores" / view.name / "uv"
     genv = dict(g.env)
     got = _probe(leerie, g, f"""
 write run store|echo x > {env['npm_config_store_dir']}/planted
@@ -135,7 +135,7 @@ def test_every_store_a_tree_installs_from_is_beneath_the_link_root(
     view = run["wts"][f"{run['run_dir'].name}-view-staging"]
     g = leerie._measurement_grants(_state(run), view, leerie.INSTALL_KIND)
     link = Path(g.link)
-    assert link == (run["run_dir"] / "worktrees").resolve()
+    assert link == (leerie._run_worktrees(run["run_dir"])).resolve()
     env: dict[str, str] = {}
     leerie._leerie_stores(env, run["run_dir"])
     leerie._tree_store_env(env, view)
@@ -155,7 +155,7 @@ def test_every_store_a_tree_installs_from_is_beneath_the_link_root(
         Path(p) == view.resolve()
         or Path(p).is_relative_to(link / ".stores") for p in beneath), beneath
     wg = leerie._worker_grants(
-        run_dir=run["run_dir"], state={}, schema_key="satisfied_probe",
+        run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key="satisfied_probe",
         cwd=view, allowed_tools="Bash", env={})
     assert Path(wg.link) == link
     assert str(leerie._worker_cache_dir(run["run_dir"], "satisfied_probe")

@@ -15,6 +15,10 @@ LEERIE_TEST_CONTAINER_IMAGE names a leerie image (`nerdctl` on PATH).
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import json
 import os
@@ -25,6 +29,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import run_git_at  # noqa: E402
+from tests.conftest import PerRepoFields, per_repo  # noqa: E402
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -52,13 +57,14 @@ def _user_repo(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
     return r
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(self, repo: Path, state_root: Path, run_id: str = RUN_ID):
         self.repo_root = repo
         self.run_id = run_id
+        self.state_root = state_root
         self.run_dir = state_root / "runs" / run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = per_repo(working_branch="main")
 
     def save(self) -> None:
         pass
@@ -77,9 +83,13 @@ def _run_argv() -> str:
 
 def test_the_checkout_is_mounted_read_only_and_state_lives_outside_it():
     argv = _run_argv()
+    # The one repository at `/work/<alias>` (DESIGN §6 *The workspace*,
+    # *Mounts*), read-only, and nothing else at or below /work.
     mounts = [ln.strip() for ln in argv.splitlines()
-              if re.search(r':/work(:|")', ln) and not ln.strip().startswith("#")]
-    assert mounts == ['-v "$USER_REPO:/work:ro"']
+              if re.search(r':(/work|\$REPO_MOUNT)(:|"|/)', ln)
+              and not ln.strip().startswith("#")]
+    assert mounts == ['-v "$USER_REPO:$REPO_MOUNT:ro"']
+    assert '\nREPO_MOUNT="/work/$REPO_ALIAS"\n' in LAUNCHER.read_text()
     # The in-checkout state-root fallback is unreachable in the container.
     assert "-e LEERIE_STATE_DIR=/leerie-state" in argv
     assert '-v "$LEERIE_STATE_HOST_DIR:/leerie-state"' in argv
@@ -203,17 +213,39 @@ def test_the_entry_reads_a_read_only_work_from_the_mount_table(
         tmp_path, line, ro):
     mounts = tmp_path / "mounts"
     mounts.write_text("proc /proc proc rw 0 0\n" + line + "\n")
+    # No LEERIE_REPO_DIR: a remote machine's seeded /work.
+    env = {k: v for k, v in os.environ.items() if k != "LEERIE_REPO_DIR"}
     r = subprocess.run(["sh", "-c", _work_is_read_only_fn(mounts)
-                        + "\n_work_is_read_only"], capture_output=True)
+                        + "\n_work_is_read_only"], capture_output=True,
+                       env=env)
+    assert (r.returncode == 0) is ro
+
+
+@pytest.mark.parametrize("line,ro", [
+    ("tmpfs /work/app tmpfs ro,nosuid,nodev 0 0", True),
+    ("/dev/vdb /work/app ext4 rw,relatime 0 0", False),
+    # The container's own /work read-only says nothing of the repository.
+    ("tmpfs /work tmpfs ro 0 0", False),
+])
+def test_the_entry_reads_the_repositorys_mount_it_is_named(
+        tmp_path, line, ro):
+    """Locally the repository is mounted at the `LEERIE_REPO_DIR` the
+    launcher names (DESIGN §6 *The workspace*, *Mounts*)."""
+    mounts = tmp_path / "mounts"
+    mounts.write_text("proc /proc proc rw 0 0\n" + line + "\n")
+    r = subprocess.run(["sh", "-c", _work_is_read_only_fn(mounts)
+                        + "\n_work_is_read_only"], capture_output=True,
+                       env={**os.environ, "LEERIE_REPO_DIR": "/work/app"})
     assert (r.returncode == 0) is ro
 
 
 def test_the_entry_chowns_work_only_when_it_is_writable():
     src = ENTRY.read_text()
     guard = src.index("if ! _work_is_read_only; then")
-    chown = src.index("chown leerie: /work")
+    chown = src.index('chown leerie: "${LEERIE_REPO_DIR:-/work}"')
     assert guard < chown < src.index("fi", guard)
-    assert src.count("chown leerie: /work") == 1
+    assert src.count("chown leerie: /work") == 0
+    assert src.count('chown leerie: "${LEERIE_REPO_DIR:-/work}"') == 1
 
 
 # ------------------------------------------------------ dependency capture
@@ -431,7 +463,7 @@ def _registered(repo: Path) -> set[str]:
 
 
 def _stale_registration(user: Path, run_dir: Path) -> Path:
-    wt = run_dir / "worktrees" / "s1"
+    wt = leerie._run_worktrees(run_dir) / "s1"
     wt.parent.mkdir(parents=True)
     _git(user, "worktree", "add", "-q", "-b", "leerie/subtasks/x/s1", str(wt))
     return wt
@@ -453,7 +485,7 @@ def test_no_run_repository_means_no_write_to_the_cwds_git(
     assert _git(user, "worktree", "list", "--porcelain") == listed
     assert not (user / ".git" / "leerie-worktree.lock").exists()
 
-    live = st.run_dir / "worktrees" / "s2"
+    live = leerie._run_worktrees(st.run_dir) / "s2"
     _git(user, "worktree", "add", "-q", "-b", "leerie/subtasks/x/s2", str(live))
     registered = _registered(user)
     leerie._cleanup_on_abnormal_exit(st, full_purge=False)

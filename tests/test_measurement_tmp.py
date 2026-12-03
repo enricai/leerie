@@ -171,11 +171,11 @@ def test_every_dir_leerie_makes_for_a_command_or_worker_is_0700(leerie, run):
     own = leerie._measure_dir(st, run["wts"]["wt-a"])
     made = [own, *(own / s for s in leerie._MEASURE_SUBDIRS),
             rd / leerie.MEASURE_DIRNAME,
-            rd / "worktrees" / ".stores" / leerie.TREE_STORES_DIRNAME / "wt-a"]
+            leerie._run_worktrees(rd) / ".stores" / leerie.TREE_STORES_DIRNAME / "wt-a"]
     config, tmp = leerie._worker_dirs(rd, "w-0700", None)
     made += [config, tmp, config.parent]
     leerie._worker_cache_env({}, rd)
-    made += [rd / "worktrees" / ".stores" / "cache" / "xdg"]
+    made += [leerie._run_worktrees(rd) / ".stores" / "cache" / "xdg"]
     for d in made:
         assert stat.S_IMODE(os.lstat(d).st_mode) == 0o700, (d,
                                                             oct(os.lstat(d)
@@ -371,7 +371,7 @@ def test_leeries_own_temp_dir_is_in_the_run_dir(leerie, tmp_path):
     fd, p = tempfile.mkstemp()
     os.close(fd)
     assert Path(p).parent == d
-    assert "tmp" in leerie._MEASURE_PRIVATE
+    assert "tmp" in leerie._measure_private()
 
 
 def test_run_phases_moves_leeries_temp_dir_first(leerie):

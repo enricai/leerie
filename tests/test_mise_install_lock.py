@@ -148,6 +148,7 @@ def test_the_kinds_that_write_mise_data_share_its_cache(
 _DRIVER = r'''
 import asyncio, importlib.util, os, subprocess, sys
 from pathlib import Path
+from tests.conftest import PerRepoFields, per_repo
 
 spec = importlib.util.spec_from_file_location("leerie", sys.argv[1])
 leerie = importlib.util.module_from_spec(spec)
@@ -155,10 +156,10 @@ spec.loader.exec_module(leerie)
 RUN = sys.argv[3]
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(s, user, run_dir):
         s.repo_root, s.run_id, s.run_dir = user, RUN, run_dir
-        s.data = {"working_branch": "main", "verbosity": "quiet"}
+        s.data = {**per_repo(working_branch="main"), "verbosity": "quiet"}
 
     def save(s):
         pass
@@ -182,7 +183,7 @@ run_dir = state_root / "runs" / RUN
 run_dir.mkdir(parents=True)
 st = _St(user, run_dir)
 repo = leerie._ensure_run_repo(st)
-wt = run_dir / "worktrees" / f"{RUN}-provision"
+wt = leerie._run_worktrees(run_dir) / f"{RUN}-provision"
 g("branch", "b", "main", cwd=repo)
 g("worktree", "add", "-q", str(wt), "b", cwd=repo)
 leerie._require_confinement(run_dir, state_root, user)

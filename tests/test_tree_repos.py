@@ -62,10 +62,10 @@ def test_each_committing_tree_has_its_own_repository(leerie, env):
     _repo, _state, st = env
     staging = _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     for tree, name, branch in ((staging, "staging", RUN_BRANCH),
                                (wt, wt.name, SUB)):
-        tr = st.run_dir / "tree-repos" / name
+        tr = leerie._run_tree_repos(st.run_dir) / name
         assert Path(_git(tree, "rev-parse", "--path-format=absolute",
                          "--git-common-dir")).resolve() == tr.resolve()
         assert (tr / "objects" / "info" / "alternates").read_text().strip() \
@@ -93,7 +93,7 @@ def test_a_confined_worker_commits_but_cannot_move_another_branch(
     _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
     _subtask(leerie, st, "s2")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     before = {r: _git(run_repo, "rev-parse", r) for r in _refs(run_repo)}
     _chmod_tree(run_repo, writable=False)
     try:
@@ -118,7 +118,7 @@ def test_leerie_takes_exactly_the_trees_own_branch(leerie, env):
     _repo, _state, st = env
     _setup_run(leerie, st)
     wt = _subtask(leerie, st, "s1")
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     run_tip = _git(run_repo, "rev-parse", RUN_BRANCH)
     head = _commit(wt, "w.txt")
     _git(wt, "update-ref", "refs/heads/evil", head)
@@ -148,7 +148,7 @@ def test_every_worker_exit_takes_its_trees_branch(leerie, env, monkeypatch):
         asyncio.run(leerie._invoke_admitted(["claude"], str(wt), 30, "s1",
                                             st.run_dir, "quiet",
                                             grants=None))
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == made["sha"]
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == made["sha"]
 
 
 def test_integration_merges_from_the_run_repository_and_takes_staging(
@@ -161,7 +161,7 @@ def test_integration_merges_from_the_run_repository_and_takes_staging(
     pre = _git(staging, "rev-parse", "HEAD")
     proc = asyncio.run(leerie._integrate_merge(staging, st, "s1"))
     assert proc.returncode == 0, proc.stderr
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     merged = _git(run_repo, "rev-parse", RUN_BRANCH)
     assert merged == _git(staging, "rev-parse", "HEAD") != pre
     assert _git(run_repo, "merge-base", "--is-ancestor", head, merged,
@@ -182,9 +182,9 @@ def test_a_resume_takes_what_a_killed_worker_committed(leerie, env):
     wt = _subtask(leerie, st, "s1")
     head = _commit(wt, "w.txt")
     (wt / "half-done.txt").write_text("uncommitted\n")
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) != head
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) != head
     _setup_run(leerie, st)
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == head
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
     assert not (wt / "half-done.txt").exists()
 
 
@@ -199,7 +199,7 @@ def test_a_judge_checks_out_a_synthetic_merge_from_the_run_repository(
     leerie._take_tree_branch(wt)
     sha = asyncio.run(leerie._synthetic_merge(staging, head, p1, p2, head))
     assert sha
-    assert _git(st.run_dir / "repo", "cat-file", "-t", sha) == "commit"
+    assert _git(leerie._run_repo_path(st.run_dir), "cat-file", "-t", sha) == "commit"
 
     async def judge():
         async with leerie._judge_checkout(st, staging, "integration-judge-s1",
@@ -208,7 +208,7 @@ def test_a_judge_checks_out_a_synthetic_merge_from_the_run_repository(
                 c, "rev-parse", "--path-format=absolute",
                 "--git-common-dir")).resolve()
     got, common = asyncio.run(judge())
-    assert got == sha and common == (st.run_dir / "repo").resolve()
+    assert got == sha and common == (leerie._run_repo_path(st.run_dir)).resolve()
 
 
 def test_a_tree_made_in_the_run_repository_is_made_again(leerie, env):
@@ -217,9 +217,9 @@ def test_a_tree_made_in_the_run_repository_is_made_again(leerie, env):
     and commits kept."""
     _repo, _state, st = env
     _setup_run(leerie, st)
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     _git(run_repo, "branch", SUB, RUN_BRANCH)
-    old = st.run_dir / "worktrees" / leerie._worktree_dirname(RUN_ID, "s1")
+    old = leerie._run_worktrees(st.run_dir) / leerie._worktree_dirname(RUN_ID, "s1")
     _git(run_repo, "worktree", "add", "-q", str(old), SUB)
     head = _commit(old, "w.txt")
     wt = _subtask(leerie, st, "s1")
@@ -252,8 +252,8 @@ def test_pruning_a_tree_takes_it_and_removes_its_repository(leerie, env):
     head = _commit(wt, "w.txt")
     asyncio.run(leerie._prune_subtask_worktree("s1", st.run_dir))
     assert not wt.exists()
-    assert not (st.run_dir / "tree-repos" / wt.name).exists()
-    assert _git(st.run_dir / "repo", "rev-parse", SUB) == head
+    assert not (leerie._run_tree_repos(st.run_dir) / wt.name).exists()
+    assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
 
 
 def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
@@ -265,7 +265,7 @@ def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
     _git(staging, "checkout", "-q", "--detach")
     head = _commit(staging, "detached.txt")
     leerie._take_tree_branch(staging)
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     assert subprocess.run(["git", "--git-dir", str(run_repo), "cat-file",
                            "-e", head], capture_output=True).returncode != 0
 
@@ -273,3 +273,70 @@ def test_a_judge_reads_a_detached_head_staging_was_left_on(leerie, env):
         async with leerie._judge_checkout(st, staging, "delivery-judge") as c:
             return _git(c, "rev-parse", "HEAD"), (c / "detached.txt").is_file()
     assert asyncio.run(judge()) == (head, True)
+
+
+# ------------------------------------------- per-repo sibling run layout
+
+def test_run_layout_is_sibling_dirs_suffixed_with_the_alias(leerie, env):
+    """Real paths: `<run>/repo.<alias>`, `worktrees.<alias>`,
+    `tree-repos.<alias>`, `clone-gits.<alias>` sit side by side, and the
+    trees of a real run live in them."""
+    repo, _state, st = env
+    alias = leerie._repo_alias()
+    assert alias and "." not in alias
+    staging = _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    run = st.run_dir
+    assert leerie._run_repo_path(run) == run / f"repo.{alias}"
+    assert leerie._run_worktrees(run) == run / f"worktrees.{alias}"
+    assert leerie._run_tree_repos(run) == run / f"tree-repos.{alias}"
+    assert leerie._run_clone_gits(run) == run / f"clone-gits.{alias}"
+    assert (run / f"repo.{alias}" / "objects").is_dir()
+    assert staging.resolve() == (run / f"worktrees.{alias}" / "staging"
+                                 ).resolve()
+    assert wt.resolve().parent == (run / f"worktrees.{alias}").resolve()
+    assert (run / f"tree-repos.{alias}" / "staging").is_dir()
+    assert (run / f"tree-repos.{alias}" / wt.name).is_dir()
+    # The unsuffixed spellings are gone.
+    for old in ("repo", "worktrees", "tree-repos"):
+        assert not (run / old).exists()
+    # An explicit alias overrides the ambient one.
+    assert leerie._run_worktrees(run, "other") == run / "worktrees.other"
+
+
+def test_tree_repo_is_derived_from_the_parent_dir_suffix(leerie, env):
+    repo, _state, st = env
+    alias = leerie._repo_alias()
+    assert alias and "." not in alias
+    staging = _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    run = st.run_dir
+    for tree in (staging, wt):
+        assert leerie._tree_alias(tree) == alias
+        assert leerie._repo_of_tree(tree) == run / f"repo.{alias}"
+    # Another alias resolves to its own sibling, not the ambient one.
+    fake = run / "worktrees.zeta" / "t1"
+    assert leerie._tree_alias(fake) == "zeta"
+    assert leerie._repo_of_tree(fake) == run / "repo.zeta"
+    assert leerie._tree_alias(run / "tree-repos.zeta" / "t1") == "zeta"
+    assert leerie._tree_alias(run / "elsewhere" / "t1") is None
+    # Directory predicates.
+    assert leerie._is_worktrees_dir(run / "worktrees.zeta")
+    assert not leerie._is_worktrees_dir(run / "worktrees")
+    assert leerie._is_tree_repos_dir(run / "tree-repos.zeta")
+    assert leerie._is_run_repo_dir(run / "repo.zeta")
+    assert not leerie._is_run_repo_dir(run / "repo.")
+
+
+def test_single_repo_branch_names_are_unchanged(leerie, env):
+    """N=1: the branches carry no alias; they are what they always were,
+    and exist as such in the real repositories."""
+    _repo, _state, st = env
+    _setup_run(leerie, st)
+    wt = _subtask(leerie, st, "s1")
+    assert leerie._compute_run_branch(RUN_ID) == RUN_BRANCH
+    assert leerie._compute_subtask_branch(RUN_ID, "s1") == SUB
+    run_repo = leerie._run_repo_path(st.run_dir)
+    assert f"refs/heads/{RUN_BRANCH}" in _refs(run_repo)
+    assert f"refs/heads/{SUB}" in _refs(run_repo)
+    assert _git(wt, "rev-parse", "--abbrev-ref", "HEAD") == SUB

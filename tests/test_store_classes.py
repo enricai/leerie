@@ -24,9 +24,9 @@ def test_the_per_tree_class_is_a_subset_of_the_store_variables(leerie):
     assert (leerie._TREE_STORE_VARS | leerie._KEYED_STORE_VARS) <= set(leerie._STORE_VARS)
 
 
-def _tree(tmp_path) -> tuple[Path, Path]:
+def _tree(leerie, tmp_path) -> tuple[Path, Path]:
     run = tmp_path / "runs" / "r1"
-    t = run / "worktrees" / "r1-view-staging"
+    t = leerie._run_worktrees(run) / "r1-view-staging"
     (t / "sub").mkdir(parents=True)
     (t / ".git").write_text("gitdir: x\n")
     return run, t
@@ -34,14 +34,14 @@ def _tree(tmp_path) -> tuple[Path, Path]:
 
 def test_a_command_in_a_run_tree_gets_that_trees_own_stores(leerie,
                                                             tmp_path):
-    run, t = _tree(tmp_path)
+    run, t = _tree(leerie, tmp_path)
     # A value an image chose, beneath /opt/ where a bake used to put
     # dependencies, is moved like any other: the image holds no dependency
     # (DESIGN §6½ *The repository image holds no dependency*).
     env = {"GOCACHE": "/opt/go-cache", "BUNDLE_PATH": "/opt/bundle",
            "UV_CACHE_DIR": "/shared/uv"}
     leerie._tree_store_env(env, t / "sub")
-    root = run / "worktrees" / ".stores" / "tree-stores" / t.name
+    root = leerie._run_worktrees(run) / ".stores" / "tree-stores" / t.name
     for var in (leerie._TREE_STORE_VARS | leerie._KEYED_STORE_VARS):
         assert env[var] == str(root / leerie._STORE_VARS[var]), var
         assert Path(env[var]).is_dir()
@@ -56,14 +56,14 @@ def test_a_trees_own_stores_are_made_private(leerie, tmp_path):
     confined command's scratch is short and private*), each store under
     `tree-stores/<tree>/` too — not only that directory. Under umask 0 a
     plain `mkdir` would leave them 0777."""
-    run, t = _tree(tmp_path)
+    run, t = _tree(leerie, tmp_path)
     old = os.umask(0)
     try:
         env: dict[str, str] = {}
         leerie._tree_store_env(env, t)
     finally:
         os.umask(old)
-    root = run / "worktrees" / ".stores" / "tree-stores" / t.name
+    root = leerie._run_worktrees(run) / ".stores" / "tree-stores" / t.name
     made = [root.parent, root,
             *(Path(env[v]) for v in (leerie._TREE_STORE_VARS | leerie._KEYED_STORE_VARS))]
     for d in made:
@@ -73,7 +73,7 @@ def test_a_trees_own_stores_are_made_private(leerie, tmp_path):
 
 def test_run_streaming_runs_a_repo_command_with_its_trees_stores(
         leerie, tmp_path):
-    run, t = _tree(tmp_path)
+    run, t = _tree(leerie, tmp_path)
     log = tmp_path / "l.log"
     out = tmp_path / "env.json"
     # Granted everything: this pins the store routing, not the grant.
@@ -85,7 +85,7 @@ def test_run_streaming_runs_a_repo_command_with_its_trees_stores(
         verbosity="quiet"))
     assert rc == 0
     got = json.loads(out.read_text())
-    assert got["UV_CACHE_DIR"] == str(run / "worktrees" / ".stores" / "tree-stores" / t.name / "uv")
+    assert got["UV_CACHE_DIR"] == str(leerie._run_worktrees(run) / ".stores" / "tree-stores" / t.name / "uv")
 
 
 def test_an_install_into_an_image_path_lands_in_the_trees_store(
@@ -95,7 +95,7 @@ def test_an_install_into_an_image_path_lands_in_the_trees_store(
     writable store, not into the image's read-only path; a variable that is
     no store (`VIRTUAL_ENV`) is passed through as it came (DESIGN §6½ *The
     repository image holds no dependency*)."""
-    run, t = _tree(tmp_path)
+    run, t = _tree(leerie, tmp_path)
     log = tmp_path / "l.log"
     incoming = {**os.environ, "BUNDLE_PATH": "/opt/bundle",
                 "VIRTUAL_ENV": "/opt/venv"}
@@ -109,7 +109,7 @@ def test_an_install_into_an_image_path_lands_in_the_trees_store(
         cwd=str(t), env=incoming, timeout=60, log_path=log, label="t",
         verbosity="quiet"))
     assert rc == 0, tail
-    gem = (run / "worktrees" / ".stores" / "tree-stores" / t.name / "bundle"
+    gem = (leerie._run_worktrees(run) / ".stores" / "tree-stores" / t.name / "bundle"
            / "gems" / "rack.gemspec")
     assert gem.read_text() == "/opt/venv"
 
@@ -166,7 +166,7 @@ def test_a_replaced_view_takes_its_tree_stores_with_it(leerie, tmp_path,
     w = _repo(leerie, tmp_path, monkeypatch)
     staging, st = w["staging"], w["st"]
     view = asyncio.run(leerie._committed_view(st, str(staging)))
-    stores = view.parent.parent / "worktrees" / ".stores" / "tree-stores" / view.name
+    stores = leerie._run_worktrees(view.parent.parent) / ".stores" / "tree-stores" / view.name
     leerie._tree_store_env({}, view)
     assert stores.is_dir()
     (stores / "uv" / "planted").write_text("x")
@@ -177,11 +177,11 @@ def test_a_replaced_view_takes_its_tree_stores_with_it(leerie, tmp_path,
 
 
 def test_trees_with_equal_install_keys_share_the_keyed_store(leerie, tmp_path):
-    run, t = _tree(tmp_path)
-    t2 = run / "worktrees" / "r1-view-other"
+    run, t = _tree(leerie, tmp_path)
+    t2 = leerie._run_worktrees(run) / "r1-view-other"
     (t2).mkdir(parents=True)
     (t2 / ".git").write_text("gitdir: x\n")
-    t3 = run / "worktrees" / "r1-view-third"
+    t3 = leerie._run_worktrees(run) / "r1-view-third"
     t3.mkdir(parents=True)
     (t3 / ".git").write_text("gitdir: x\n")
     assert "BUNDLE_USER_CACHE" in leerie._STORE_VARS
@@ -199,8 +199,8 @@ def test_trees_with_equal_install_keys_share_the_keyed_store(leerie, tmp_path):
     assert envs[0] == envs[1] != envs[2]
 
 
-def _git_tree(run: Path, name: str, files: dict[str, str]) -> Path:
-    t = run / "worktrees" / name
+def _git_tree(leerie, run: Path, name: str, files: dict[str, str]) -> Path:
+    t = leerie._run_worktrees(run) / name
     t.mkdir(parents=True)
     _git(t, "init", "-q")
     for rel, text in files.items():
@@ -215,8 +215,8 @@ def test_trees_with_unequal_install_keys_never_share_and_a_keyless_tree_is_its_o
     """Equal keys share one store under `keyed/<key>`; a different key gets
     another; a tree with no recorded install gets its per-tree store, never
     a keyed one."""
-    run, a = _tree(tmp_path)
-    b, c = (run / "worktrees" / n for n in ("r1-view-b", "r1-view-c"))
+    run, a = _tree(leerie, tmp_path)
+    b, c = (leerie._run_worktrees(run) / n for n in ("r1-view-b", "r1-view-c"))
     for d in (b, c):
         d.mkdir(parents=True)
         (d / ".git").write_text("gitdir: x\n")
@@ -230,7 +230,7 @@ def test_trees_with_unequal_install_keys_never_share_and_a_keyless_tree_is_its_o
             got[tree] = e["BUNDLE_PATH"]
     finally:
         leerie._TREE_INSTALL_KEYS.clear()
-    stores = run / "worktrees" / ".stores"
+    stores = leerie._run_worktrees(run) / ".stores"
     assert got[a] == str(stores / "stores" / "keyed" / "k1" / "bundle")
     assert got[b] == str(stores / "stores" / "keyed" / "k2" / "bundle")
     assert got[c] == str(stores / "tree-stores" / c.name / "bundle")
@@ -248,9 +248,9 @@ def test_a_worker_tree_sees_the_keyed_store_of_its_install_inputs(
     and only when its inputs equal the recorded ones."""
     run = tmp_path / "runs" / "r1"
     files = {"Gemfile": "gem 'rack'\n"}
-    installed = _git_tree(run, "r1-view-installed", files)
-    same = _git_tree(run, "r1-view-same", files)
-    other = _git_tree(run, "r1-view-other", {"Gemfile": "gem 'rails'\n"})
+    installed = _git_tree(leerie, run, "r1-view-installed", files)
+    same = _git_tree(leerie, run, "r1-view-same", files)
+    other = _git_tree(leerie, run, "r1-view-other", {"Gemfile": "gem 'rails'\n"})
     for t in (installed, same, other):
         monkeypatch.setattr(leerie, "_tree_git_args",
                             lambda tree: ["-C", str(tree)])
@@ -294,8 +294,8 @@ def test_a_content_key_reads_no_link_the_tree_holds(leerie, tmp_path):
 
 
 def _installed_tree(leerie, tmp_path) -> tuple[Path, Path, Path]:
-    run, t = _tree(tmp_path)
-    src = (run / "worktrees" / ".stores" / "tree-stores" / t.name
+    run, t = _tree(leerie, tmp_path)
+    src = (leerie._run_worktrees(run) / ".stores" / "tree-stores" / t.name
            / leerie._STORE_VARS["BUNDLE_PATH"])
     src.mkdir(parents=True)
     (src / "gem").write_text("installed\n")

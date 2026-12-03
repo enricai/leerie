@@ -23,9 +23,11 @@ import pytest
 # helpers
 # ---------------------------------------------------------------------------
 
-def _make_state(leerie, run_dir: Path):
-    """Minimal State-alike enough for claude_p to write the capture file."""
+def _make_state(leerie, run_dir: Path, state_root: Path):
+    """Minimal State-alike enough for claude_p to write the capture file.
+    `run_dir` is a run of `state_root`, which `State` holds explicitly."""
     st = leerie.State.__new__(leerie.State)
+    st.leerie_root = state_root
     # claude_p derives the checkout write-denial from this
     # (_repo_write_denials); State.__new__ skips __init__, so it
     # must be set explicitly or both that and the §12 cwd guard
@@ -113,7 +115,7 @@ def test_single_call_writes_one_ndjson_line(leerie, tmp_path, monkeypatch):
     """A single claude_p invocation writes exactly one JSON line to
     calls.ndjson with all required fields."""
     run_dir = tmp_path / "runs" / "test-run-001"
-    st = _make_state(leerie, run_dir)
+    st = _make_state(leerie, run_dir, tmp_path)
 
     _run_claude_p(leerie, st, _GOOD_ENVELOPE, monkeypatch)
 
@@ -131,7 +133,7 @@ def test_single_call_writes_one_ndjson_line(leerie, tmp_path, monkeypatch):
 def test_single_call_field_values(leerie, tmp_path, monkeypatch):
     """Field values in the NDJSON record match the envelope and call params."""
     run_dir = tmp_path / "runs" / "test-run-001"
-    st = _make_state(leerie, run_dir)
+    st = _make_state(leerie, run_dir, tmp_path)
 
     _run_claude_p(leerie, st, _GOOD_ENVELOPE, monkeypatch)
 
@@ -161,7 +163,7 @@ def test_two_calls_append_two_lines(leerie, tmp_path, monkeypatch):
     """Two sequential claude_p calls append exactly two independently
     parseable JSON lines with distinct call_ids."""
     run_dir = tmp_path / "runs" / "test-run-001"
-    st = _make_state(leerie, run_dir)
+    st = _make_state(leerie, run_dir, tmp_path)
 
     async def fake_invoke(*args, **kwargs):
         return _GOOD_ENVELOPE
@@ -207,7 +209,7 @@ def test_failed_call_still_writes_record(leerie, tmp_path, monkeypatch):
     """A call that returns is_error=True writes a record with success=False
     and parsed_ok=False — the audit trail is complete even for failures."""
     run_dir = tmp_path / "runs" / "test-run-001"
-    st = _make_state(leerie, run_dir)
+    st = _make_state(leerie, run_dir, tmp_path)
 
     # The error envelope causes both attempts to fail, raising WorkerError.
     async def fake_invoke(*args, **kwargs):
@@ -250,8 +252,8 @@ def test_failed_call_still_writes_record(leerie, tmp_path, monkeypatch):
 
 def test_capture_file_at_run_dir_calls_ndjson(leerie, tmp_path, monkeypatch):
     """The capture file is at <run_dir>/calls.ndjson, not in a subdirectory."""
-    run_dir = tmp_path / "my-run"
-    st = _make_state(leerie, run_dir)
+    run_dir = tmp_path / "runs" / "my-run"
+    st = _make_state(leerie, run_dir, tmp_path)
 
     _run_claude_p(leerie, st, _GOOD_ENVELOPE, monkeypatch)
 

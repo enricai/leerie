@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import worker_exit
+from tests.conftest import per_repo
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_out  # noqa: E402
 
@@ -43,7 +44,7 @@ def _world(leerie, tmp_path, monkeypatch):
     st.repo_root = repo
     st.data = {"task": "t", "waves": [["t1"]], "completed_waves": 0,
                "subtask_status": {"t1": "complete"},
-               "working_branch": "main"}
+               **per_repo(working_branch="main")}
     st.save()
     # The scripts run in the run's own repository (DESIGN §6 *The run's own
     # repository*); `repo` below is that repository, where the run's
@@ -57,7 +58,7 @@ def _world(leerie, tmp_path, monkeypatch):
          RUN_ID], cwd=run_repo, capture_output=True, text=True, check=True)
     wt = Path(out.stdout.strip().splitlines()[-1])
     assert wt == leerie._subtask_worktree_path(st.run_dir, "t1").resolve()
-    staging = st.run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(st.run_dir)
     return run_repo, st, staging, wt
 
 

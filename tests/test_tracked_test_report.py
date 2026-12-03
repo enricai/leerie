@@ -81,14 +81,14 @@ class Run:
     """A run branch in the run's own repository, committed to in a worktree."""
 
     def __init__(self, leerie, st):
-        st.data["working_branch"] = "main"
+        st.repo_set("working_branch", "main")
         self.repo = leerie._ensure_run_repo(st)
-        self.wt = st.run_dir / "worktrees" / "staging"
+        self.wt = leerie._staging_path(st.run_dir)
         run_git_cwd_first_stdout(self.repo, "worktree", "add", "-q", "-b", "leerie/runs/r1",
              str(self.wt), "main")
         run_git_cwd_first_stdout(self.wt, "config", "user.email", "t@t")
         run_git_cwd_first_stdout(self.wt, "config", "user.name", "t")
-        st.data["base_sha"] = run_git_cwd_first_stdout(self.repo, "rev-parse", "main")
+        st.repo_set("base_sha", run_git_cwd_first_stdout(self.repo, "rev-parse", "main"))
         st.data.update({"waves": [["feat-001"]], "completed_waves": 1,
                         "worker_count": 1,
                         "subtask_status": {"feat-001": "complete"}})

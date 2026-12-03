@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import relocate_into_run_repo
+from tests.conftest import per_repo, relocate_into_run_repo
 from tests.conftest import run_git_out  # noqa: E402
 
 TS_DIR_ENV = "LEERIE_TEST_TYPESCRIPT_DIR"
@@ -703,7 +703,7 @@ class World:
         self.st = st
         self.dir = st.run_dir
         (self.dir / "logs").mkdir(parents=True, exist_ok=True)
-        self.staging = self.dir / "worktrees" / "staging"
+        self.staging = leerie._staging_path(self.dir)
         self.staging.parent.mkdir(parents=True, exist_ok=True)
         # On the run branch, as setup-run.sh leaves it: the clean-tree gate
         # holds every worker there, and the run branch's tree is the tree
@@ -735,7 +735,8 @@ class World:
                    "claims": {"sites": [], "items": cl.get("s2", [])}}}}
         (self.dir / "plan.json").write_text(json.dumps(plan))
         st.data = {"task": "fix it", "verbosity": "quiet",
-                   "working_branch": "main", "worker_count": 0,
+                   **per_repo(working_branch="main", base_sha=base),
+                   "worker_count": 0,
                    "repo_state_before_planning": {"head": base},
                    "subtask_status": {"s1": "complete", "s2": "complete"},
                    "required_items": items or [],
@@ -746,8 +747,7 @@ class World:
                                      "final_sha": head,
                                      "final_tree": head_tree},
                    "acceptance": {"validity_base": base, "sets": sets,
-                                  "gate": {}},
-                   "base_sha": base}
+                                  "gate": {}}}
         st.save()
         # The run's own repository (DESIGN §6 *The run's own repository*):
         # the run branch and staging move there.

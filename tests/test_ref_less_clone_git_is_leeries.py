@@ -19,17 +19,18 @@ import pytest
 
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.conftest import PerRepoFields, per_repo
 
 LIB = REPO_ROOT / "scripts" / "worktree-lib.sh"
 RUN_ID = "r19rl00001"
 
 
-class _St:
+class _St(PerRepoFields):
     def __init__(self, user: Path, run_dir: Path):
         self.repo_root = user
         self.run_dir = run_dir
         self.run_id = run_dir.name
-        self.data: dict = {"working_branch": "main"}
+        self.data: dict = per_repo(working_branch="main")
 
     def save(self) -> None:
         pass
@@ -53,7 +54,7 @@ def clone(leerie, tmp_path, monkeypatch):
     run_dir.mkdir(parents=True)
     repo = leerie._ensure_run_repo(_St(user, run_dir))
     head = _git(repo, "rev-parse", "main")
-    wt = run_dir / "worktrees" / f"{RUN_ID[:12]}-acceptance-w1"
+    wt = leerie._run_worktrees(run_dir) / f"{RUN_ID[:12]}-acceptance-w1"
     assert leerie._ref_less_clone(repo, wt, head) == ""
     # The worker's result, which leerie must still see.
     (wt / "a.txt").write_text("edited by the worker\n")
@@ -87,7 +88,7 @@ def test_the_clone_is_located_at_leeries_git_dir(leerie, clone):
     loc = leerie._run_tree_location(clone["wt"])
     shadow = leerie._clone_git_dir(clone["wt"])
     assert loc and Path(loc[1]) == shadow
-    assert shadow.is_relative_to(clone["run_dir"] / "clone-gits")
+    assert shadow.is_relative_to(leerie._run_clone_gits(clone["run_dir"]))
     assert not Path(loc[1]).is_relative_to(clone["wt"])
 
 

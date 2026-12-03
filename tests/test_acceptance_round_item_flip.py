@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
+from tests.conftest import per_repo
 from tests.test_acceptance_gate import (  # noqa: F401  (autouse fixtures)
     _clear_deps_memo, _confirm_at_once, _no_set_audit)
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
@@ -120,7 +121,7 @@ class Run:
         st.data = {
             "task": "make add return the sum and add sub",
             "verbosity": "quiet", "categories": ["bug-fixing"],
-            "working_branch": "main", "base_sha": base,
+            **per_repo(working_branch="main", base_sha=base),
             "repo_state_before_planning": {"head": base},
             "defect_scope": {"applicable": True, "sites": [],
                              "defect_shape": "add subtracts"},

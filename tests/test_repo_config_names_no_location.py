@@ -149,7 +149,9 @@ printf 'STATE=%s\nTEE=%s\n' "$LEERIE_STATE_HOST_DIR" "$_log_tee_target"
         'log_file = "~/.bashrc"\nstate_dir = ".lstate"\n')
     out = subprocess.run(
         ["/bin/bash", "-c", "set -euo pipefail\n" + block, "leerie"],
-        cwd="/", env={**_operator_env(home), "USER_REPO": str(co)},
+        cwd="/", env={**_operator_env(home), "USER_REPO": str(co),
+                      # Workspace resolution's name for the checkout.
+                      "WORKSPACE_NAME": co.name},
         capture_output=True, text=True, check=True).stdout
     got = dict(ln.split("=", 1) for ln in out.splitlines())
     assert got["STATE"] == str(home / ".leerie" / "checkout")

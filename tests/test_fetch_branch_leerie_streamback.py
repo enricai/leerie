@@ -76,7 +76,7 @@ def _capture(machine_runs: Path, run_id: str, pkgs: list[str]) -> None:
 
 
 def _fetch(tmp_path: Path, repo: Path, machine: str, **extra: str):
-    env = {"LEERIE_MACHINE_ID": machine, "LEERIE_FLY_APP": "leerie",
+    env = {"LEERIE_MACHINE_ID": machine, "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
            "USER_REPO": str(repo), "LEERIE_REPO": str(REPO_ROOT),
            "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin", **extra}
     return run_bash(f"source {FETCH_SH}; fetch_branch", env=env)

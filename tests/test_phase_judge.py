@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import state_root_of
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +100,7 @@ def _make_state(leerie, run_dir: Path):
     # silently no-op.
     st.repo_root = "/leerie-test-user-repo"
     st.run_id = "test-run-judge"
+    st.leerie_root = state_root_of(run_dir)
     st.run_dir = run_dir
     st.path = run_dir / "state.json"
     st.data = {
@@ -127,7 +129,7 @@ def _patch_invoke(leerie, monkeypatch, envelope=_JUDGE_ENVELOPE):
 
 def test_phase_judge_writes_three_verdict_files(leerie, tmp_path, monkeypatch):
     """phase_judge() with 3-record NDJSON writes 3 verdict files and an INDEX."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
     records = _make_records(3)
@@ -146,7 +148,7 @@ def test_phase_judge_writes_three_verdict_files(leerie, tmp_path, monkeypatch):
 
 def test_phase_judge_index_lists_all_call_ids(leerie, tmp_path, monkeypatch):
     """INDEX.json exists and lists all 3 judged call_ids."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
     records = _make_records(3)
@@ -169,7 +171,7 @@ def test_phase_judge_index_lists_all_call_ids(leerie, tmp_path, monkeypatch):
 def test_phase_judge_verdicts_validate_against_judge_schema(
         leerie, tmp_path, monkeypatch):
     """Each verdict file has all required SCHEMAS['judge'] fields."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
     records = _make_records(3)
@@ -199,7 +201,7 @@ def test_phase_judge_verdicts_validate_against_judge_schema(
 
 def test_phase_judge_index_contains_passed_field(leerie, tmp_path, monkeypatch):
     """Each INDEX.json entry has call_id, call_type, and passed fields."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
     records = _make_records(3)
@@ -222,7 +224,7 @@ def test_phase_judge_index_contains_passed_field(leerie, tmp_path, monkeypatch):
 
 def test_phase_judge_honours_max_parallel(leerie, tmp_path, monkeypatch):
     """Concurrent judge invocations never exceed caps['max_parallel']."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     # Use a small cap so the test is meaningful
     caps = dict(_CAPS, max_parallel=2)
@@ -260,7 +262,7 @@ def test_phase_judge_honours_max_parallel(leerie, tmp_path, monkeypatch):
 
 def test_phase_judge_filters_by_call_types(leerie, tmp_path, monkeypatch):
     """When judge_call_types is given, only matching records are judged."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
 
@@ -293,7 +295,7 @@ def test_phase_judge_filters_by_call_types(leerie, tmp_path, monkeypatch):
 
 def test_phase_judge_missing_ndjson(leerie, tmp_path, monkeypatch):
     """phase_judge() with no calls.ndjson returns 0 judged and empty index."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
@@ -311,7 +313,7 @@ def test_phase_judge_missing_ndjson(leerie, tmp_path, monkeypatch):
 
 def test_phase_judge_empty_ndjson(leerie, tmp_path, monkeypatch):
     """phase_judge() with an empty calls.ndjson (no records) returns 0 judged."""
-    run_dir = tmp_path / "run"
+    run_dir = tmp_path / "state" / "runs" / "run"
     judge_dir = tmp_path / "judge-out"
     st = _make_state(leerie, run_dir)
     _write_ndjson(run_dir / "calls.ndjson", [])

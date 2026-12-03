@@ -25,7 +25,7 @@ from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import (BUGGY, CONTROL_TEST, DEFECT_TEST,
                                         FIXED, NONDISCRIMINATING, _caps,
                                         _commit_fix, _repo, _st, _staging)
-from tests.conftest import fake_run_dir
+from tests.conftest import fake_run_dir, fake_state_root
 
 MODELS = {"acceptance_writer": "sonnet", "conformer": "sonnet",
           "set_auditor": "sonnet", "surrogate_fixer": "sonnet"}
@@ -653,7 +653,7 @@ def test_the_surrogate_witness_triggers_only_when_nothing_else_fired(
     fixer_cwd = st.run_dir.parent / "surrogate-grant-probe"
     fixer_cwd.mkdir()
     g = leerie._worker_grants(
-        run_dir=st.run_dir, state=st.data, schema_key="surrogate_fixer",
+        run_dir=st.run_dir, state_root=Path(st.run_dir).resolve().parent.parent, state=st.data, schema_key="surrogate_fixer",
         cwd=fixer_cwd, allowed_tools=leerie.ACT_TOOLS, env={})
     sets = os.path.realpath(st.run_dir / "acceptance")
     assert not any(Path(sets).is_relative_to(os.path.realpath(p))
@@ -859,6 +859,7 @@ def _spawn(leerie, monkeypatch, repo_root, allowed_tools, env_extra=None):
                 "result": "{}", "structured_output": {"categories": []}}
     st = types.SimpleNamespace(
         path=fake_run_dir() / "state.json",
+        state_root=fake_state_root(),
         run_dir=fake_run_dir(), repo_root=repo_root,
         data={"verbosity": "quiet"}, run_id="r1",
         bump_workers=lambda *a, **k: None,

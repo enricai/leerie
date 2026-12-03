@@ -202,7 +202,12 @@ class TestLauncherWiring:
         resolving after it would leave those four on the env tier alone."""
         src = LAUNCHER.read_text()
         resolved_at = src.index(_END)
-        dispatch_at = src.index('case "${1:-}" in', src.index("USER_REPO="))
+        # The verb dispatch begins once the workspace and the state root are
+        # resolved; workspace resolution's own `case`s (its `workspace`
+        # verb, its no-workspace stop) read no LEERIE_AWS_* (DESIGN §6 *The
+        # workspace*).
+        dispatch_at = src.index('case "${1:-}" in',
+                                src.index("\nexport LEERIE_STATE_HOST_DIR\n"))
         assert resolved_at < dispatch_at, (
             "AWS resolution must run before the top-level verb dispatch")
 

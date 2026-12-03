@@ -18,7 +18,7 @@ import types
 
 import pytest
 
-from tests.conftest import measure_run_dir
+from tests.conftest import measure_run_dir, measure_state_root
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +34,7 @@ def _clear_deps_memo(leerie):
 def st(tmp_path):
     return types.SimpleNamespace(
         run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True),
         data={"provision": {"recipe": [
             {"kind": "install", "command": ["pnpm", "install"]},
         ]}},
@@ -123,7 +124,8 @@ def test_only_install_and_build_kinds_run(leerie, streaming, tmp_path):
         {"kind": "verify", "command": ["pnpm", "test"]},
         {"kind": "install"},                       # no command
     ]}}, save=lambda: None,
-        run_dir=measure_run_dir(tmp_path, beside=True))
+        run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True))
     _go(leerie, tmp_path, st)
     assert [c[0] for c in calls] == [["pnpm", "install"], ["pnpm", "build"]]
 
@@ -131,7 +133,8 @@ def test_only_install_and_build_kinds_run(leerie, streaming, tmp_path):
 def test_empty_or_absent_recipe_is_a_no_op(leerie, streaming, tmp_path):
     calls = streaming()
     _go(leerie, tmp_path, types.SimpleNamespace(data={}, save=lambda: None,
-        run_dir=measure_run_dir(tmp_path, beside=True)))
+        run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True)))
     assert calls == []
 
 
@@ -140,7 +143,8 @@ def test_working_dir_is_resolved_under_the_tree(leerie, streaming, tmp_path):
     st = types.SimpleNamespace(data={"provision": {"recipe": [
         {"kind": "install", "command": ["pnpm", "i"], "working_dir": "web"},
     ]}}, save=lambda: None,
-        run_dir=measure_run_dir(tmp_path, beside=True))
+        run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True))
     _go(leerie, tmp_path, st)
     assert calls[0][1]["cwd"] == str(tmp_path / "web")
 
@@ -154,7 +158,8 @@ def test_entry_env_layers_over_the_process_env(leerie, streaming, tmp_path):
         {"kind": "install", "command": ["pnpm", "i"],
          "env": {"UV_THREADPOOL_SIZE": "4"}},
     ]}}, save=lambda: None,
-        run_dir=measure_run_dir(tmp_path, beside=True))
+        run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True))
     _go(leerie, tmp_path, st)
     env = calls[0][1]["env"]
     assert env["UV_THREADPOOL_SIZE"] == "4"

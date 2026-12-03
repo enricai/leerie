@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from tests.conftest import relocate_into_run_repo, run_git_cwd_first_stdout
+from tests.conftest import per_repo
 
 RUN_ID = "fix-001-abcdef"
 
@@ -37,7 +38,7 @@ def run(leerie, tmp_path, monkeypatch):
     root = tmp_path / "state"
     (root / "runs" / RUN_ID).mkdir(parents=True)
     st = leerie.State(root, RUN_ID)
-    st.data = {"task": "x", "working_branch": "main",
+    st.data = {"task": "x", **per_repo(working_branch="main"),
                "subtask_status": {"a": "done"}}
     st.repo_root = repo
     st.save()
@@ -45,7 +46,7 @@ def run(leerie, tmp_path, monkeypatch):
     # No test command: the "not measured" reason of the tests stays out,
     # so each case reads only the input it sets.
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {})
-    run_repo = st.run_dir / leerie.RUN_REPO_NAME
+    run_repo = leerie._run_repo_path(st.run_dir)
 
     def tree(c: str) -> str:
         return subprocess.run(["git", "--git-dir", str(run_repo), "rev-parse",

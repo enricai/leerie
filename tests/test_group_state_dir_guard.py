@@ -68,6 +68,8 @@ _MEMBER_RESOLUTION_HARNESS = (
     'USER_REPO="$1"\n'
     'HOME="$2"\n'
     "export HOME\n"
+    # Workspace resolution's name for a repository no manifest names
+    'WORKSPACE_NAME="$(basename "$USER_REPO")"\n'
     "shift 2\n"
     + _extract_state_dir_block()
     + '\necho "$LEERIE_STATE_HOST_DIR"\n'

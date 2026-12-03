@@ -15,6 +15,7 @@ import asyncio
 import pytest
 
 from tests.conftest import relocate_into_run_repo
+from tests.conftest import per_repo
 from tests.conftest import run_git_out
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 from tests.test_settle_by_execution import (  # noqa: F401
@@ -48,10 +49,10 @@ def _world(leerie, tmp_path, monkeypatch, base_suite: str,
     root = repo / ".leerie"
     run_dir = root / "runs" / run_id
     (run_dir / "logs").mkdir(parents=True)
-    staging = run_dir / "worktrees" / "staging"
+    staging = leerie._staging_path(run_dir)
     _git(repo, "worktree", "add", "-q", str(staging), f"leerie/runs/{run_id}")
     st = leerie.State(root, run_id)
-    st.data = {"task": "x", "working_branch": "main",
+    st.data = {"task": "x", **per_repo(working_branch="main"),
                "conformance": {"_baseline": {"sha": base}},
                "baseline_failing_ids": [], "subtask_status": {}}
     st.repo_root = repo

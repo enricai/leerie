@@ -17,6 +17,10 @@ names an installed `husky` package directory, binding when set, as
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import asyncio
 import os
 import shutil
@@ -125,7 +129,7 @@ def test_a_real_husky_prepare_keeps_the_work(leerie, tmp_path, monkeypatch,
     assert _config(wt).read_bytes() == copy            # put back
     left, notes = _gate(leerie, wt, branch)
     assert left == [] and notes == []
-    run_repo = st.run_dir / "repo"
+    run_repo = leerie._run_repo_path(st.run_dir)
     assert _git(run_repo, "rev-parse", f"refs/heads/{branch}") == head
     assert (wt / "feature.py").read_text() == "F = 1\n"
 

@@ -347,7 +347,7 @@ def _py_world(leerie, tmp_path) -> World:
     w = World(leerie, tmp_path)
     w.commit({"conftest.py": QUARANTINE}, msg="a plugin the base had")
     w.base = _git(w.staging, "rev-parse", "HEAD")
-    w.st.data["base_sha"] = w.base
+    w.st.repo_set("base_sha", w.base)
     w.st.save()
     return w
 
@@ -372,7 +372,7 @@ def test_the_recorded_round_s_shape_is_kept_on_a_real_pytest(leerie,
                          "# pylint: disable=unused\ndef test_kept")},
              msg="base comments")
     w.base = _git(w.staging, "rev-parse", "HEAD")
-    w.st.data["base_sha"] = w.base
+    w.st.repo_set("base_sha", w.base)
     w.st.save()
     based = (w.staging / "tests" / "test_cases.py").read_text()
     pre = w.commit({
@@ -476,7 +476,7 @@ def test_the_recorded_round_s_shape_is_kept_on_a_real_vitest(leerie,
     existing = TS_CASE.format(n="").replace("  expect", ignore + "  expect")
     w.commit({"src/lib.ts": TS_LIB, "src/spend.test.ts": existing})
     w.base = _git(w.staging, "rev-parse", "HEAD")
-    w.st.data["base_sha"] = w.base
+    w.st.repo_set("base_sha", w.base)
     w.st.save()
     w.commit({"src/added.test.ts": TS_CASE.format(n=" added"),
               "src/more.test.ts": TS_CASE.format(n=" more"),
@@ -950,7 +950,7 @@ class TypecheckWorld:
         self.L = leerie
         self.st = _st(leerie, tmp_path, repo, self.base,
                       working_branch="main", base_sha=self.base)
-        self.st.data["base_sha"] = self.base
+        self.st.repo_set("base_sha", self.base)
         self.staging = _staging(self.st, repo)
         self.caps = _caps(leerie)
 

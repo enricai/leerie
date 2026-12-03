@@ -11,6 +11,10 @@ the run could orphan, and an admin name every run shared.
 """
 from __future__ import annotations
 
+import sys as _sys0
+from pathlib import Path as _P0
+_sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
+import leerie  # noqa: E402
 import ast
 import fcntl
 import functools
@@ -41,10 +45,10 @@ def _st(tmp_path: Path):
     _git(repo, "commit", "-qm", "base")
     run_id = "20261028-abcdef-0123"
     run_dir = tmp_path / "state" / "runs" / run_id
-    (run_dir / "worktrees").mkdir(parents=True)
+    (leerie._run_worktrees(run_dir)).mkdir(parents=True)
     # The run's own repository (DESIGN §6 *The run's own repository*):
     # every helper worktree is added there, under its lock.
-    _git(tmp_path, "clone", "-q", "--bare", str(repo), str(run_dir / "repo"))
+    _git(tmp_path, "clone", "-q", "--bare", str(repo), str(leerie._run_repo_path(run_dir)))
     return types.SimpleNamespace(repo_root=repo, run_dir=run_dir,
                                  run_id=run_id)
 
@@ -54,7 +58,7 @@ def test_helper_paths_are_run_id_prefixed(leerie, tmp_path):
     for name in ("confirm-base", "acceptance-eval", "redrive-base",
                  "ci-final", "integ-feat-001-ours", "falsifier-lane0"):
         p = leerie._helper_worktree_path(st, name)
-        assert p.parent == st.run_dir / "worktrees"
+        assert p.parent == leerie._run_worktrees(st.run_dir)
         assert p.name == "20261028-abc-" + name
 
 
@@ -62,7 +66,7 @@ def test_the_add_waits_for_the_repository_lock(leerie, tmp_path):
     """Hold the lock the scripts take; the add must not happen until it is
     released, then succeed."""
     st = _st(tmp_path)
-    common = Path(_git(st.run_dir / "repo", "rev-parse",
+    common = Path(_git(leerie._run_repo_path(st.run_dir), "rev-parse",
                        "--path-format=absolute", "--git-common-dir").strip())
     fd = os.open(str(common / "leerie-worktree.lock"),
                  os.O_WRONLY | os.O_CREAT, 0o644)
@@ -80,7 +84,7 @@ def test_the_add_waits_for_the_repository_lock(leerie, tmp_path):
     t.join(30)
     assert out["r"].returncode == 0, out["r"].stderr
     assert (wt / "a.txt").is_file()
-    listed = _git(st.run_dir / "repo", "worktree", "list", "--porcelain")
+    listed = _git(leerie._run_repo_path(st.run_dir), "worktree", "list", "--porcelain")
     assert f"worktree {wt.resolve()}" in listed
 
 
@@ -116,7 +120,7 @@ def test_the_add_does_not_block_the_event_loop(leerie, tmp_path):
     and the add still waits for the lock."""
     import asyncio
     st = _st(tmp_path)
-    common = Path(_git(st.run_dir / "repo", "rev-parse",
+    common = Path(_git(leerie._run_repo_path(st.run_dir), "rev-parse",
                        "--path-format=absolute", "--git-common-dir").strip())
     fd = os.open(str(common / "leerie-worktree.lock"),
                  os.O_WRONLY | os.O_CREAT, 0o644)
@@ -203,7 +207,7 @@ def test_a_cancelled_tree_is_removed_after_its_add_not_before(
     import contextlib
     st = _st(tmp_path)
     st.data = {}
-    common = Path(_git(st.run_dir / "repo", "rev-parse",
+    common = Path(_git(leerie._run_repo_path(st.run_dir), "rev-parse",
                        "--path-format=absolute", "--git-common-dir").strip())
     fd = os.open(str(common / "leerie-worktree.lock"),
                  os.O_WRONLY | os.O_CREAT, 0o644)
@@ -243,7 +247,7 @@ def test_a_cancelled_tree_is_removed_after_its_add_not_before(
     finally:
         os.close(fd)
     assert made == [0], "the add never made the tree"
-    listed = _git(st.run_dir / "repo", "worktree", "list", "--porcelain")
+    listed = _git(leerie._run_repo_path(st.run_dir), "worktree", "list", "--porcelain")
     assert not wt.exists(), "the cancelled tree was left on disk"
     assert str(wt) not in listed, listed
 
@@ -275,3 +279,48 @@ def test_acceptance_tree_raises_typed_error_when_add_fails(
     with pytest.raises(leerie.AcceptanceTreeError, match="boom"):
         asyncio.run(go())
     assert len(calls) == 2
+
+
+# --- LEERIE_REPO_ALIAS layout + shell hygiene -----------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SHELL_FILES = sorted([*(_REPO_ROOT / "scripts").glob("*.sh"),
+                       _REPO_ROOT / "leerie"])
+
+
+def _lib(script: str, alias: str | None) -> subprocess.CompletedProcess:
+    env = {"PATH": "/usr/bin:/bin"}
+    if alias is not None:
+        env["LEERIE_REPO_ALIAS"] = alias
+    return subprocess.run(
+        ["bash", "-c", f". {_REPO_ROOT}/scripts/worktree-lib.sh; {script}"],
+        env=env, capture_output=True, text=True, check=False)
+
+
+def test_worktree_lib_paths_use_repo_alias():
+    r = _lib("leerie_run_worktrees /r; leerie_run_repo /r", "myrepo")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["/r/worktrees.myrepo", "/r/repo.myrepo"]
+
+
+def test_worktree_lib_dies_without_alias():
+    r = _lib("leerie_run_worktrees /r", None)
+    assert r.returncode != 0
+    assert "LEERIE_REPO_ALIAS" in r.stderr
+
+
+@pytest.mark.parametrize("path", _SHELL_FILES, ids=lambda p: p.name)
+def test_shell_files_parse(path):
+    r = subprocess.run(["bash", "-n", str(path)], capture_output=True,
+                       text=True, check=False)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("path", _SHELL_FILES, ids=lambda p: p.name)
+def test_shell_files_shellcheck_clean(path):
+    import shutil
+    if shutil.which("shellcheck") is None:
+        pytest.skip("shellcheck not installed")
+    r = subprocess.run(["shellcheck", "-S", "warning", str(path)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout

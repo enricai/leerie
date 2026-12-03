@@ -65,8 +65,8 @@ def _caps(leerie):
 # ------------------------------------------------------------------
 
 def test_compose_pr_via_llm_happy_path(leerie, monkeypatch, st, repo, tmp_path):
+    st.repo_set("working_branch", "main")
     st.data.update({
-        "working_branch": "main",
         "started_at": "2026-01-01T00:00:00+00:00",
         "worker_count": 3,
         "leerie_version": "1.2.3",
@@ -112,7 +112,7 @@ def test_compose_pr_via_llm_happy_path(leerie, monkeypatch, st, repo, tmp_path):
 
 
 def test_compose_pr_via_llm_budget_exhausted_skips(leerie, monkeypatch, st, repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     st.data["worker_count"] = 100
     caps = _caps(leerie)
     caps["max_total_workers"] = 100
@@ -132,7 +132,7 @@ def test_compose_pr_via_llm_budget_exhausted_skips(leerie, monkeypatch, st, repo
 
 
 def test_compose_pr_via_llm_empty_result_skips_write(leerie, monkeypatch, st, repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
 
     async def _fake_claude_p(**kwargs):
         return {"title": "", "body": ""}
@@ -144,7 +144,7 @@ def test_compose_pr_via_llm_empty_result_skips_write(leerie, monkeypatch, st, re
 
 def test_compose_pr_via_llm_swallows_worker_exception(leerie, monkeypatch, st,
                                                        repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
 
     async def _fake_claude_p(**kwargs):
         raise RuntimeError("boom")
@@ -157,7 +157,7 @@ def test_compose_pr_via_llm_swallows_worker_exception(leerie, monkeypatch, st,
 
 def test_compose_pr_via_llm_malformed_plan_json_is_tolerated(
         leerie, monkeypatch, st, repo):
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     (st.run_dir / "plan.json").write_text("{not json")
 
     async def _fake_claude_p(**kwargs):
@@ -173,8 +173,8 @@ def test_compose_pr_via_llm_malformed_plan_json_is_tolerated(
 
 def test_compose_pr_via_llm_template_read_failure_falls_back(
         leerie, monkeypatch, st, repo, tmp_path):
-    st.data["working_branch"] = "main"
-    st.data["base_sha"] = "HEAD"
+    st.repo_set("working_branch", "main")
+    st.repo_set("base_sha", "HEAD")
 
     def _unreadable(git_dir, rev, override):
         raise OSError("cannot read the run repository")
@@ -202,8 +202,8 @@ def test_compose_pr_via_llm_reads_a_real_template(
         seen.update(git_dir=git_dir, rev=rev)
         return ("TEMPLATE.md", "## Summary\n", False)
     monkeypatch.setattr(leerie, "_find_pr_template", _found)
-    st.data["working_branch"] = "main"
-    st.data["base_sha"] = "abc123"
+    st.repo_set("working_branch", "main")
+    st.repo_set("base_sha", "abc123")
 
     async def _fake_claude_p(**kwargs):
         payload = json.loads(kwargs["user_prompt"])
@@ -224,8 +224,8 @@ def test_compose_pr_via_llm_warns_on_unmatched_template_override(
     still proceed in no-template mode."""
     monkeypatch.setattr(
         leerie, "_find_pr_template", lambda git_dir, rev, override: None)
-    st.data["working_branch"] = "main"
-    st.data["base_sha"] = "HEAD"
+    st.repo_set("working_branch", "main")
+    st.repo_set("base_sha", "HEAD")
 
     async def _fake_claude_p(**kwargs):
         return {"title": "t", "body": "b"}
@@ -367,10 +367,11 @@ def _finalize_ready_state(st):
     st.data["completed_waves"] = 1
     st.data["worker_count"] = 2
     st.data["subtask_status"] = {"feat-001": "complete"}
-    st.data["working_branch"] = "main"
+    st.repo_set("working_branch", "main")
     # The commit the run branch was cut from (DESIGN §6 *The run's own
     # repository*): finalize counts from it.
-    st.data.setdefault("base_sha", "0" * 40)
+    if not st.repo_get("base_sha"):
+        st.repo_set("base_sha", "0" * 40)
 
 
 @pytest.fixture(scope="session")
@@ -404,14 +405,14 @@ class TestEmptyRunBranchAgainstRealGit:
         """Create `leerie/runs/r1` in the run's own repository (DESIGN §6
         *The run's own repository*), cut from main (`base_sha`) and either
         equal to it or `ahead` commits past it, using real git."""
-        st.data["working_branch"] = "main"
+        st.repo_set("working_branch", "main")
         run_repo = leerie._ensure_run_repo(st)
-        wt = st.run_dir / "worktrees" / "staging"
+        wt = leerie._staging_path(st.run_dir)
         _run(["git", "worktree", "add", "-q", "-b", "leerie/runs/r1",
               str(wt), "main"], run_repo)
-        st.data["base_sha"] = subprocess.run(
+        st.repo_set("base_sha", subprocess.run(
             ["git", "rev-parse", "main"], cwd=run_repo, check=True,
-            capture_output=True, text=True).stdout.strip()
+            capture_output=True, text=True).stdout.strip())
         for i in range(ahead):
             (wt / f"landed{i}.txt").write_text(f"work {i}\n")
             _run(["git", "add", "-A"], wt)

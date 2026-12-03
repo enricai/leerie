@@ -105,9 +105,20 @@ def main(argv: list[str]) -> int:
     env.update({k: v for k, v in cached.items()
                 if os.environ.get(k) != v})
     genv = {**os.environ, **env}
+    # The state root as its caller names it (`collect-subtrees.sh` exports
+    # it), never derived from the run directory, and the run directory
+    # checked to be one of its runs, as `_checked_state_root` checks a
+    # `State`'s (DESIGN §6 *The workspace*, *The state root is explicit*).
+    state_root = os.environ.get("LEERIE_STATE_DIR", "")
+    if not state_root or (Path(run_dir).resolve()
+                          != Path(state_root).resolve() / "runs"
+                          / Path(run_dir).name):
+        sys.stderr.write("worker-guard: the run directory is not a run of "
+                         "the state root LEERIE_STATE_DIR names\n")
+        return 1
     grants = leerie._worker_grants(
         run_dir=run_dir, state=state, schema_key="integrator", cwd=repo_root,
-        allowed_tools=allowed_tools, env=genv)
+        allowed_tools=allowed_tools, env=genv, state_root=state_root)
     # The CLI's own git on leerie's terms, as `_invoke` gives every confined
     # worker (DESIGN §6 *The CLI's own git runs on leerie's terms*): the
     # tree's settings and `.git` put back, and the CLI's `git` first on its
