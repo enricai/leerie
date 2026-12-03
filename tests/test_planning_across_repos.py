@@ -4,6 +4,7 @@ IMPLEMENTATION §0.5 *Stage 2: planning across repositories*).
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 
@@ -153,3 +154,82 @@ def test_one_repository_plans_in_its_one_tree(leerie, tmp_path):
     assert leerie._judgment_cwd(St()) == "/somewhere"
     assert leerie._planning_add_dirs(St()) == ["/ref"]
     assert leerie._repo_path_label("app", "src/x.py") == "src/x.py"
+
+
+def test_forbidden_commands_take_every_repositorys_scripts(leerie, state):
+    roots = leerie._planning_roots(state)
+    for alias, body in zip(ALIASES, ("vitest run", "jest")):
+        (roots[alias] / "package.json").write_text(
+            json.dumps({"name": alias, "scripts": {"test": body}}))
+        (roots[alias] / "tests").mkdir()
+    quote = "Never run `pnpm run test`."
+    got = leerie._process_constraints(
+        {"process_constraints": {"forbidden_commands": [
+            {"command": "pnpm run test", "scope": "whole_suite",
+             "evidence_quote": quote}]}},
+        {}, sources=[quote], repo_root=roots)
+    entries = {e["command"]: e for e in got["entries"]}
+    assert {"pnpm run test", "vitest run", "jest"} <= set(entries)
+    # The repositories disagree on a package name, so no entry carries one.
+    assert not any("package_name" in e for e in entries.values())
+
+
+def test_the_repo_map_is_ranked_per_repository_and_labelled(
+        leerie, monkeypatch, state):
+    budgets = []
+
+    def rank(repo_map, seed_files, _symbols, token_budget=None):
+        budgets.append((seed_files, token_budget))
+        return repo_map["line"]
+
+    monkeypatch.setattr(leerie, "_rank_repo_map", rank)
+    text = leerie._planning_repo_map_text(
+        {a: {"line": f"src/{a}.py: f"} for a in ALIASES},
+        {"svc-b": ["src/svc-b.py"]})
+    assert text.splitlines() == [f"{a}:src/{a}.py: f" for a in ALIASES]
+    share = leerie.DEFAULT_CAPS["repo_map_tokens"] // len(ALIASES)
+    assert budgets == [([], share), (["src/svc-b.py"], share)]
+
+
+def test_a_collisions_artifact_is_looked_up_in_its_two_sides(leerie, state):
+    roots = leerie._planning_roots(state)
+    (roots["svc-b"] / "b.py").write_text("")
+    plans = [{"domain": "d", "subtasks": [
+        {"id": "x", "repo": "svc-a"}, {"id": "y", "repo": "svc-b"}]}]
+
+    def phantom(a_sid, b_sid):
+        out = leerie.check_overlap_judge_output(
+            {"collisions": [{"a_sid": a_sid, "b_sid": b_sid,
+                             "artifact_paths": ["b.py"]}]}, plans, roots)
+        return any("PHANTOM_ARTIFACT" in i for i in out)
+
+    assert not phantom("x", "y")
+    assert phantom("x", "x")
+
+
+def test_inspect_tools_are_widened_by_every_repository(
+        leerie, state, monkeypatch):
+    cwd = asyncio.run(leerie._ensure_planning_worktree(state))
+    state.data["dangerously_skip_permissions"] = True
+    monkeypatch.setattr(leerie, "_blt_verbs",
+                        lambda root: [f"run-{Path(root).name}"])
+    seen: dict = {}
+
+    class Spawned(BaseException):
+        pass
+
+    async def spawn(cmd, *_a, **_kw):
+        seen["cmd"] = cmd
+        raise Spawned
+
+    monkeypatch.setattr(leerie, "_invoke_admitted", spawn)
+    with pytest.raises(Spawned):
+        asyncio.run(leerie.claude_p(
+            "PROMPT", "SYS", schema_key="planner", cwd=cwd,
+            allowed_tools=leerie.INSPECT_TOOLS, max_turns=3,
+            autonomous=False, caps=dict(leerie.DEFAULT_CAPS), st=state,
+            model="sonnet", sid="planner-y"))
+    cmd = seen["cmd"]
+    tools = cmd[cmd.index("--allowedTools") + 1].split(",")
+    for alias in ALIASES:
+        assert f"Bash(run-{alias}:*)" in tools
