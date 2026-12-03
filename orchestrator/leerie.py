@@ -15872,8 +15872,9 @@ def _planning_repo_map_text(maps: Mapping[str, dict],
     labelled by alias."""
     budget = (DEFAULT_CAPS["repo_map_tokens"] // len(maps)
               if len(maps) > 1 else None)
+    share = () if budget is None else (budget,)
     ranked = (
-        _label_repo_map(a, _rank_repo_map(m, seeds.get(a, []), [], budget))
+        _label_repo_map(a, _rank_repo_map(m, seeds.get(a, []), [], *share))
         for a, m in maps.items())
     return "\n".join(t for t in ranked if t)
 
@@ -35666,11 +35667,20 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     if caps.get(HOST_SEAM_CAP):
         env_extra = {**(env_extra or {}), **HOST_CLI_ENV_PIN}
     _genv = {**os.environ, **(env_extra or {})}
-    grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
-        run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
-        allowed_tools=allowed_tools, env=_genv,
-        notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-        state_root=_checked_state_root(st), extra_reads=extra_reads)
+
+    def _stores_bound() -> contextlib.AbstractContextManager:
+        # A run's cache sets lie beside one repository's trees. A worker
+        # across repositories belongs to none, so its caches are kept with
+        # the first alias's; its grants and guard layers name every one.
+        return (_bound_repo(_repo_aliases()[0]) if across
+                else contextlib.nullcontext())
+
+    with _stores_bound():
+        grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
+            run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
+            allowed_tools=allowed_tools, env=_genv,
+            notes_id=notes_id, selfcheck_dir=selfcheck_dir,
+            state_root=_checked_state_root(st), extra_reads=extra_reads)
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -35783,31 +35793,32 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # once at claude_p entry) so a mid-run rotation (below) takes
             # effect on the very next _invoke call, including a retry
             # inside this same claude_p invocation.
-            envelope = await _invoke_admitted(db_argv + build(retry_note),
-                                     cwd, timeout,
-                                     sid, leerie_dir, verbosity,
-                                     stdin_data=user_prompt + retry_note,
-                                     progress=lambda: _get_progress(st),
-                                     idle_warn_sec=caps.get(
-                                         "worker_idle_warn_sec",
-                                         DEFAULT_CAPS["worker_idle_warn_sec"]),
-                                     worker_memory_max_bytes=caps.get(
-                                         "worker_memory_max_bytes"),
-                                     worker_pids_max=caps.get(
-                                         "worker_pids_max",
-                                         DEFAULT_CAPS["worker_pids_max"]),
-                                     run_id=st.run_id,
-                                     active_token=st.data.get(
-                                         "active_oauth_token"),
-                                     max_parallel=caps.get("max_parallel"),
-                                     worker_demand_estimate_bytes=caps.get(
-                                         "worker_demand_estimate_bytes"),
-                                     grants=grants,
-                                     **({"env_extra": env_extra}
-                                        if env_extra else {}),
-                                     **({"log_dir": _held_out_logs(leerie_dir)}
-                                        if schema_key in HELD_OUT_LOG_WORKERS
-                                        else {}))
+            with _stores_bound():
+                envelope = await _invoke_admitted(db_argv + build(retry_note),
+                                         cwd, timeout,
+                                         sid, leerie_dir, verbosity,
+                                         stdin_data=user_prompt + retry_note,
+                                         progress=lambda: _get_progress(st),
+                                         idle_warn_sec=caps.get(
+                                             "worker_idle_warn_sec",
+                                             DEFAULT_CAPS["worker_idle_warn_sec"]),
+                                         worker_memory_max_bytes=caps.get(
+                                             "worker_memory_max_bytes"),
+                                         worker_pids_max=caps.get(
+                                             "worker_pids_max",
+                                             DEFAULT_CAPS["worker_pids_max"]),
+                                         run_id=st.run_id,
+                                         active_token=st.data.get(
+                                             "active_oauth_token"),
+                                         max_parallel=caps.get("max_parallel"),
+                                         worker_demand_estimate_bytes=caps.get(
+                                             "worker_demand_estimate_bytes"),
+                                         grants=grants,
+                                         **({"env_extra": env_extra}
+                                            if env_extra else {}),
+                                         **({"log_dir": _held_out_logs(leerie_dir)}
+                                            if schema_key in HELD_OUT_LOG_WORKERS
+                                            else {}))
             _latency_ms = int((time.monotonic() - _t0) * 1000)
 
             # record run-weight telemetry
