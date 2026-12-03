@@ -90,7 +90,9 @@ def test_synthesised_subtask_takes_the_one_repo_or_declines(leerie, two_repos):
 
 class _SplitState:
     def __init__(self):
-        self.data = {"worker_count": 0, "planning_worktree": "/nonexistent"}
+        self.data = {"worker_count": 0, "planning_worktree": "/nonexistent",
+                     "repos": {a: {"root": f"/nonexistent/{a}"}
+                               for a in ("svc-a", "svc-b")}}
 
     def save(self):
         pass
@@ -126,3 +128,24 @@ def test_splitter_repo_mismatch_is_fed_back_then_refused(
     assert "SPLIT_REPO_MISMATCH" in prompts[1]
     assert [leaf["id"] for leaf in leaves] == leaf_ids
     assert all(leaf["repo"] == "svc-b" for leaf in leaves)
+
+
+def test_splitter_off_repo_child_is_fed_back_then_stops_the_run(
+        leerie, two_repos, monkeypatch, tmp_path):
+    prompts = []
+
+    async def fake_claude_p(*args, schema_key, user_prompt="", **kw):
+        if schema_key == "fit_judge":
+            return {"score": 0.1}
+        prompts.append(user_prompt)
+        return {"children": [_sub("c-1", "svc-b",
+                                  files_likely_touched=["../svc-a/x.py"])]}
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie._recursive_decompose(
+            _sub("bugfix-001", "svc-b"), 0, _SplitState(),
+            {**leerie.DEFAULT_CAPS, "judgment_check_rounds": 2},
+            {}, {}, tmp_path))
+    assert len(prompts) == 2
+    assert "OFF_REPO_PATH" in prompts[1]
