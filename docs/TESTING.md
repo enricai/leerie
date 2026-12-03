@@ -8195,6 +8195,17 @@ sample's probe never counts for the next.
   after trust is refused); a manifest inside a work tree is
   refused; a manifest line outside its shape stops naming the line; and
   `workspace init` writes and trusts a manifest.
+- `tests/test_repo_merge_order.py` (DESIGN §6 *The workspace*), the pure
+  plan functions: the planner schema of several repositories requires
+  `repo_merge_order`, a list of the aliases; a provider-first order passes
+  and one placing a consumer before its provider (over `depends_on` or
+  `requires`/`provides`, directly or through a third repository) is
+  `MERGE_ORDER_INVALID`, as is a list not naming every repository once; the
+  resolved order follows the dependencies over a declared one; a cycle
+  between repositories dies naming its repositories and edges although the
+  subtask graph is acyclic; `depends_on` within a repository orders no
+  repository; a cross-repository dependent is scheduled in a later wave; one
+  repository is asked for no order.
 - `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
   alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
   directory, and an AST guard finds no hand-built staging path in
