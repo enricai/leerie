@@ -94735,8 +94735,8 @@ launcher verbs (handled before the container starts):
 
 chain verbs (launcher fast-paths — no container started):
   chain                 submit a multi-run chain (--wave <files> ...)
-  status <id>           print a chain or group snapshot
-  list                  list all runs/chains/groups
+  status <id>           print a chain snapshot
+  list                  list all runs/chains
   kill <id>             cancel a chain and destroy its machines
   attach <id>           fetch a chain's event log
 

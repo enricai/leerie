@@ -13,7 +13,7 @@
 # records the checkout, changes to `/`, and execs the bash PATH names from
 # there, by absolute path. A process keeps its PID across exec, so a marker
 # holding it tells the second pass the work is done; one inherited from
-# another launcher (a group member's) names another PID and is ignored.
+# another launcher (a chain member's) names another PID and is ignored.
 # Everything below addresses the checkout as "$USER_REPO" and never makes
 # it a working directory.
 if [ "${LEERIE_LAUNCHER_PID:-}" != "$$" ]; then
@@ -10909,7 +10909,7 @@ else
   # OOM SIGKILL, mid-run kill) the master retains the write-end → `tee` never
   # gets EOF → the launcher hangs forever and the --rm cleanup never fires
   # (orphaned Up container, wedged run-dir flock). `ssh -O exit` releases it but
-  # kills concurrent group/chain runs; the mux does NOT retain a plain-FILE fd,
+  # kills concurrent chain runs; the mux does NOT retain a plain-FILE fd,
   # so instead we point nerdctl's stdout at a run-log FILE and stream that file
   # to our own stdout via a `tail -f` WE own and reap. The EOF gate becomes the
   # launcher-controlled tail, never the mux — zero blast radius on other runs.

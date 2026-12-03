@@ -127,7 +127,7 @@ rebaser seam) is started with `USER_REPO=<checkout>` in its environment,
 for `log()`'s label. Pinned by `tests/test_host_reads_name_the_checkout.py`. An
 operator-relative path is anchored at `$OPERATOR_DIR`. The state dir, the
 log file and the host-side task-file check do this inline. `_from_checkout
-PATH` does it for `--inspect-dir`, `group --repo`, `--brief` and the
+PATH` does it for `--inspect-dir`, `--brief` and the
 chain's job files. A path the container reads relative to `/work` is
 rewritten to be relative to the top level (`OPERATOR_SUBDIR`, the
 operator's directory below `USER_REPO`, prefixed): a relative task file
@@ -1061,7 +1061,7 @@ Maps to DESIGN §6 *The workspace* (*Resolution*, *Mounts*, *State root name*, *
 | a run, `resume` | Every repository mounted (below). The orchestrator's `resume` path `die()`s, naming both sets, unless `set(st.data["repos"])` equals `set(_repo_aliases())`. |
 | `attach` | The workspace's state root. |
 | `list`, `--report` | The workspace's state root; still exec'd on the host by `_exec_readonly_on_host`. |
-| `status`, `stop`, `kill` | The workspace's state root; local runs only. The group-id fallbacks and `list --groups` are removed with `group`. |
+| `status`, `stop`, `kill` | The workspace's state root; local runs only. |
 | `accept-blocked`, `accept-integration`, `accept-heldout` | The workspace's state root; the `state.json` mutation is the one used at N=1. A run with no held-out gate record gets `accept-heldout`'s existing refusal. |
 | `finalize` | The workspace's state root. Brings each repository's run branch back (`host_bring_back_run_branch`, once per `repos` entry, into that entry's checkout), flags unchanged repositories, pushes nothing and opens no PR (delivery is stage 4). |
 | `prune` | The workspace's state root. Run directories are reaped once; the checkout-side subtask-branch tiers run once per workspace repository. |
