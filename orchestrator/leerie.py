@@ -6873,11 +6873,32 @@ def _worktree_dirname(run_id: str, name: str) -> str:
     return f"{str(run_id)[:12]}-{name}"
 
 
+def _sid_repo(leerie_dir: Path, sid: str) -> str:
+    """The repository subtask `sid` belongs to: the run's one alias, else the
+    `repo` of its spec on disk (`<run-dir>/subtasks/<sid>.json`), which a
+    resume and an abnormal exit read the same way a fresh run does."""
+    if not _multi_repo():
+        return _repo_alias()
+    spec = Path(leerie_dir) / "subtasks" / f"{sid}.json"
+    return _subtask_repo(json.loads(spec.read_text()))
+
+
+def _bound_subtask(leerie_dir: Path,
+                   sid: str) -> contextlib.AbstractContextManager[str]:
+    """Bind `sid`'s repository (DESIGN §6 *The workspace*, *One repo per
+    subtask*): its run repository, trees, run branch, `base_sha` and
+    `repo_root` are what everything inside acts on. The binding is a context
+    variable, so siblings gathered concurrently never see each other's."""
+    return _bound_repo(_sid_repo(leerie_dir, sid))
+
+
 def _subtask_worktree_path(leerie_dir: Path, sid: str) -> Path:
-    """`<run-dir>/worktrees/<prefix>-<sid>` — where `new-worktree.sh` puts a
-    subtask's worktree. The run directory's own name is the run id."""
+    """`<run-dir>/worktrees.<alias>/<prefix>-<sid>`, the alias `sid`'s own
+    (`_sid_repo`) — where `new-worktree.sh` puts a subtask's worktree. The run
+    directory's own name is the run id."""
     leerie_dir = Path(leerie_dir)
-    return _run_worktrees(leerie_dir) / _worktree_dirname(leerie_dir.name, sid)
+    return (_run_worktrees(leerie_dir, _sid_repo(leerie_dir, sid))
+            / _worktree_dirname(leerie_dir.name, sid))
 
 
 def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
@@ -7842,14 +7863,16 @@ def _drop_view(leerie_dir: Path, tree: Path) -> None:
     a process before a resume made goes too. Absent ones are the idempotent
     case."""
     run_dir = Path(leerie_dir)
-    view = _run_worktrees(run_dir) / _worktree_dirname(
+    alias = _tree_alias(tree)
+    view = _run_worktrees(run_dir, alias) / _worktree_dirname(
         run_dir.name, f"view-{Path(tree).name}")
-    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir)),
+    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir, alias)),
                     "worktree", "remove", "--force", str(view)],
                    capture_output=True, check=False)
     if view.exists() or view.is_symlink():
         _rmtree_owned(view)
-    _rmtree_owned(_stores_home(run_dir) / TREE_STORES_DIRNAME / view.name)
+    _rmtree_owned(_stores_home(run_dir, alias) / TREE_STORES_DIRNAME
+                  / view.name)
     _VIEWS.pop(os.path.realpath(tree), None)
     _forget_installs(view)
 
@@ -7878,24 +7901,25 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
     and that is the expected idempotent case. Mirrors the rmtree
     fallback in `_cleanup_on_abnormal_exit` for the case where git
     administratively succeeded but left the directory behind."""
-    worktree = _subtask_worktree_path(leerie_dir, sid)
-    branch = f"leerie/subtasks/{run_id}/{sid}"
-    # Named explicitly, not `cwd=`: a repository that is gone is a git
-    # error here (the idempotent case), never an exception.
-    repo = str(_run_repo_path(Path(leerie_dir)))
-    try:
-        await _run_proc(["git", "--git-dir", repo, "worktree", "remove",
-                        "--force", str(worktree)], timeout=240)
-    except subprocess.TimeoutExpired:
-        log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
-    await _run_proc(["git", "--git-dir", repo, "branch", "-D", branch])
-    await _rmtree_fallback_and_prune(worktree, leerie_dir)
-    # Its tree repository goes too, untaken: the branch is deleted, and the
-    # retry's tree is made afresh from the run repository (DESIGN §6 *A
-    # repository per committing tree (I6)*).
-    await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                            worktree.name, take=False)
-    await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
+    with _bound_subtask(leerie_dir, sid):
+        worktree = _subtask_worktree_path(leerie_dir, sid)
+        branch = f"leerie/subtasks/{run_id}/{sid}"
+        # Named explicitly, not `cwd=`: a repository that is gone is a git
+        # error here (the idempotent case), never an exception.
+        repo = str(_run_repo_path(Path(leerie_dir)))
+        try:
+            await _run_proc(["git", "--git-dir", repo, "worktree", "remove",
+                            "--force", str(worktree)], timeout=240)
+        except subprocess.TimeoutExpired:
+            log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
+        await _run_proc(["git", "--git-dir", repo, "branch", "-D", branch])
+        await _rmtree_fallback_and_prune(worktree, leerie_dir)
+        # Its tree repository goes too, untaken: the branch is deleted, and the
+        # retry's tree is made afresh from the run repository (DESIGN §6 *A
+        # repository per committing tree (I6)*).
+        await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
+                                worktree.name, take=False)
+        await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
 
 async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
@@ -7910,25 +7934,26 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
     --force` returns nonzero when its target is missing, which is the
     expected idempotent case. Never raises — a failed prune is disk
     pressure deferred to run-end cleanup, not a reason to fail the wave."""
-    worktree = _subtask_worktree_path(leerie_dir, sid)
-    # A tree of its own repository: its branch is taken, then the tree and
-    # its repository go (DESIGN §6 *A repository per committing tree (I6)*).
-    # A take that fails keeps both, and the view of what it holds.
-    if (_run_tree_repos(Path(leerie_dir)) / worktree.name / "HEAD").is_file():
-        if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                                   worktree.name, take=True):
-            await asyncio.to_thread(_rmtree_owned, worktree)
-            await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
-        return
-    try:
-        await _run_proc(["git", "--git-dir",
-                        str(_run_repo_path(Path(leerie_dir))),
-                        "worktree", "remove", "--force", str(worktree)],
-                       timeout=240)
-    except subprocess.TimeoutExpired:
-        log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
-    await _rmtree_fallback_and_prune(worktree, leerie_dir)
-    await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
+    with _bound_subtask(leerie_dir, sid):
+        worktree = _subtask_worktree_path(leerie_dir, sid)
+        # A tree of its own repository: its branch is taken, then the tree and
+        # its repository go (DESIGN §6 *A repository per committing tree (I6)*).
+        # A take that fails keeps both, and the view of what it holds.
+        if (_run_tree_repos(Path(leerie_dir)) / worktree.name / "HEAD").is_file():
+            if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
+                                       worktree.name, take=True):
+                await asyncio.to_thread(_rmtree_owned, worktree)
+                await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
+            return
+        try:
+            await _run_proc(["git", "--git-dir",
+                            str(_run_repo_path(Path(leerie_dir))),
+                            "worktree", "remove", "--force", str(worktree)],
+                           timeout=240)
+        except subprocess.TimeoutExpired:
+            log(f"[{sid}] git worktree remove timed out; falling back to rmtree")
+        await _rmtree_fallback_and_prune(worktree, leerie_dir)
+        await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
 
 async def _release_settled_trees(sid: str, leerie_dir: Path,
@@ -29173,10 +29198,10 @@ RUN_STORES_DIRNAME = "stores"
 STORES_HOME_NAME = ".stores"
 
 
-def _stores_home(run_dir: str | Path) -> Path:
-    """`<run-dir>/worktrees/.stores`: where every store a tree installs
-    from lives."""
-    return _run_worktrees(Path(run_dir)) / STORES_HOME_NAME
+def _stores_home(run_dir: str | Path, alias: str | None = None) -> Path:
+    """`<run-dir>/worktrees.<alias>/.stores`: where every store a tree
+    installs from lives."""
+    return _run_worktrees(Path(run_dir), alias) / STORES_HOME_NAME
 
 
 # The re-drive's self-check makes its copies of a tree beside the trees, on
@@ -86620,68 +86645,69 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
     if not isinstance(reg, dict):
         return
     for sid in [s for s in wave if isinstance(reg.get(s), dict)]:
-        m = reg[sid]
-        if m.get("kind") == "completeness" and (
-                st.data.get("subtask_status") or {}).get(sid) \
-                != "in_progress":
-            # Its settle wrote the attempt's verdict; only the clear was
-            # lost. Decided: nothing is undone, its charge stays spent.
+        with _bound_subtask(leerie_dir, sid):
+            m = reg[sid]
+            if m.get("kind") == "completeness" and (
+                    st.data.get("subtask_status") or {}).get(sid) \
+                    != "in_progress":
+                # Its settle wrote the attempt's verdict; only the clear was
+                # lost. Decided: nothing is undone, its charge stays spent.
+                _clear_redrive_in_flight(st, sid)
+                st.save()
+                continue
+            pre = str(m.get("pre_sha") or "")
+            tree = _subtask_worktree_path(leerie_dir, sid)
+            ok = False
+            if pre and tree.is_dir():
+                ok = await _restore_tree(
+                    tree, pre, where="re-drive rollback",
+                    branch=_compute_subtask_branch(st.run_id, sid))
+            elif pre and st.repo_root:
+                ref = f"refs/heads/leerie/subtasks/{st.run_id}/{sid}"
+                ok = (await _run_proc(["git", "--git-dir", str(_run_repo(st)),
+                                      "update-ref", ref, pre])).returncode == 0
+                # A tree repository the tree outlived would hand the round's
+                # commits back at the next take (`leerie_tree` takes a stale
+                # one): it goes, untaken (DESIGN §6 *A repository per
+                # committing tree (I6)*).
+                await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
+                                        tree.name, take=False)
+            statuses = st.data.setdefault("subtask_status", {})
+            if ok and m.get("status"):
+                statuses[sid] = m["status"]
+            elif not ok:
+                statuses[sid] = "in_progress"
+            # The settled head follows the rollback: a head the round recorded
+            # would read as work integration must still merge (DESIGN §6).
+            heads = st.data.setdefault("settled_heads", {})
+            if ok and pre:
+                heads[sid] = pre
+            else:
+                heads.pop(sid, None)
+            if m.get("kind") == "coverage":
+                rec = (st.data.get("coverage_redrive") or {}).get(sid)
+                if isinstance(rec, dict):
+                    rec.pop("final", None)
+                    if rec.get("rounds"):
+                        rec["rounds"][-1]["interrupted"] = True
+            # No verdict: the round's charges — its own draw and any nested
+            # completeness draw — are handed back once, newest first (a no-op
+            # when the load that found them open already did).
+            _refund_round_charges(st, list(m.get("charges") or []))
+            if pre:
+                # Either way of putting the branch back, or a failure of both.
+                _record_round_rollback(
+                    st, f"{m.get('kind')} re-drive",
+                    f"{sid} round {m.get('round')}",
+                    "interrupted before it reached a verdict", pre_sha=pre,
+                    landed=ok)
+            log(f"  {sid}: {m.get('kind')} re-drive round {m.get('round')} was "
+                "interrupted — "
+                + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
+                   if ok else "its branch could not be rolled back; the "
+                   "attempt re-runs"))
             _clear_redrive_in_flight(st, sid)
             st.save()
-            continue
-        pre = str(m.get("pre_sha") or "")
-        tree = _subtask_worktree_path(leerie_dir, sid)
-        ok = False
-        if pre and tree.is_dir():
-            ok = await _restore_tree(
-                tree, pre, where="re-drive rollback",
-                branch=_compute_subtask_branch(st.run_id, sid))
-        elif pre and st.repo_root:
-            ref = f"refs/heads/leerie/subtasks/{st.run_id}/{sid}"
-            ok = (await _run_proc(["git", "--git-dir", str(_run_repo(st)),
-                                  "update-ref", ref, pre])).returncode == 0
-            # A tree repository the tree outlived would hand the round's
-            # commits back at the next take (`leerie_tree` takes a stale
-            # one): it goes, untaken (DESIGN §6 *A repository per
-            # committing tree (I6)*).
-            await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                                    tree.name, take=False)
-        statuses = st.data.setdefault("subtask_status", {})
-        if ok and m.get("status"):
-            statuses[sid] = m["status"]
-        elif not ok:
-            statuses[sid] = "in_progress"
-        # The settled head follows the rollback: a head the round recorded
-        # would read as work integration must still merge (DESIGN §6).
-        heads = st.data.setdefault("settled_heads", {})
-        if ok and pre:
-            heads[sid] = pre
-        else:
-            heads.pop(sid, None)
-        if m.get("kind") == "coverage":
-            rec = (st.data.get("coverage_redrive") or {}).get(sid)
-            if isinstance(rec, dict):
-                rec.pop("final", None)
-                if rec.get("rounds"):
-                    rec["rounds"][-1]["interrupted"] = True
-        # No verdict: the round's charges — its own draw and any nested
-        # completeness draw — are handed back once, newest first (a no-op
-        # when the load that found them open already did).
-        _refund_round_charges(st, list(m.get("charges") or []))
-        if pre:
-            # Either way of putting the branch back, or a failure of both.
-            _record_round_rollback(
-                st, f"{m.get('kind')} re-drive",
-                f"{sid} round {m.get('round')}",
-                "interrupted before it reached a verdict", pre_sha=pre,
-                landed=ok)
-        log(f"  {sid}: {m.get('kind')} re-drive round {m.get('round')} was "
-            "interrupted — "
-            + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
-               if ok else "its branch could not be rolled back; the "
-               "attempt re-runs"))
-        _clear_redrive_in_flight(st, sid)
-        st.save()
 
 
 def _open_redrive_clock(st: "State", sid: str) -> None:
@@ -87769,22 +87795,23 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
     subtask's trees go when it settles*). The view is this evaluation's
     alone: dropped when it ends, as nothing reads it again before the tip
     moves. Never raises: an advisory measurement never kills a wave."""
-    tree = _subtask_worktree_path(leerie_dir, sid)
-    try:
-        if not await _ref_sha(_run_repo(st),
-                              _compute_subtask_branch(st.run_id, sid)):
-            return {"measured": False, "why": "no subtask branch"}
-        rec = await _measure_subtask_coverage(
-            sid, tree, _compute_run_branch(st.run_id), st, caps)
-        rec["gaps"] = await _settle_typed_gaps(
-            sid, tree, st, caps, redrive_changed=redrive_changed)
-        return rec
-    except Exception as e:  # advisory measurement: never kills a wave
-        return {"measured": False,
-                "why": f"measurement error ({type(e).__name__}: {e})"}
-    finally:
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(_drop_view, Path(leerie_dir), tree)
+    with _bound_subtask(leerie_dir, sid):
+        tree = _subtask_worktree_path(leerie_dir, sid)
+        try:
+            if not await _ref_sha(_run_repo(st),
+                                  _compute_subtask_branch(st.run_id, sid)):
+                return {"measured": False, "why": "no subtask branch"}
+            rec = await _measure_subtask_coverage(
+                sid, tree, _compute_run_branch(st.run_id), st, caps)
+            rec["gaps"] = await _settle_typed_gaps(
+                sid, tree, st, caps, redrive_changed=redrive_changed)
+            return rec
+        except Exception as e:  # advisory measurement: never kills a wave
+            return {"measured": False,
+                    "why": f"measurement error ({type(e).__name__}: {e})"}
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_drop_view, Path(leerie_dir), tree)
 
 
 async def _redrive_uncovered_subtasks(
@@ -87866,8 +87893,9 @@ async def _redrive_uncovered_subtasks(
             notes[s] = _coverage_note(recs[s], n, cap, previous.get(s))
             # Read in the run repository, where leerie took the branch: the
             # tree went when the subtask settled.
-            pre[s] = await _ref_sha(_run_repo(st),
-                                    _compute_subtask_branch(st.run_id, s))
+            with _bound_subtask(leerie_dir, s):
+                pre[s] = await _ref_sha(
+                    _run_repo(st), _compute_subtask_branch(st.run_id, s))
             records[s]["rounds"].append(
                 {"round": n, "share": recs[s].get("share"),
                  "uncovered": recs[s].get("uncovered") or {},
@@ -87890,10 +87918,11 @@ async def _redrive_uncovered_subtasks(
             if r.get("status") == "complete":
                 results[s] = r
                 if pre[s]:
-                    diff = await _run_proc(
-                        ["git", *_git_at(_run_repo(st)), "diff", "--name-only",
-                         f"{pre[s]}..refs/heads/"
-                         f"{_compute_subtask_branch(st.run_id, s)}"])
+                    with _bound_subtask(leerie_dir, s):
+                        diff = await _run_proc(
+                            ["git", *_git_at(_run_repo(st)), "diff",
+                             "--name-only", f"{pre[s]}..refs/heads/"
+                             f"{_compute_subtask_branch(st.run_id, s)}"])
                     redrive_changed.setdefault(s, set()).update(
                         diff.stdout.split())
                 nxt.append(s)
@@ -87902,13 +87931,14 @@ async def _redrive_uncovered_subtasks(
             # commit the subtask completed at, and its earlier result.
             tree = _subtask_worktree_path(leerie_dir, s)
             if pre[s]:
-                await _roll_back_round(
-                    st, tree, pre[s], worker="coverage re-drive", label=s,
-                    reason=(f"it ended {r.get('status')}: "
-                            + (_pr_entry(r.get("blocker") or r.get("summary"))
-                               or "no reason recorded")),
-                    where=f"{s} coverage re-drive rollback",
-                    branch=_compute_subtask_branch(st.run_id, s))
+                with _bound_subtask(leerie_dir, s):
+                    await _roll_back_round(
+                        st, tree, pre[s], worker="coverage re-drive", label=s,
+                        reason=(f"it ended {r.get('status')}: " + (_pr_entry(
+                            r.get("blocker") or r.get("summary"))
+                            or "no reason recorded")),
+                        where=f"{s} coverage re-drive rollback",
+                        branch=_compute_subtask_branch(st.run_id, s))
             st.data.setdefault("subtask_status", {})[s] = "complete"
             (st.data.get("unconverged_subtasks") or {}).pop(s, None)
             reg = st.data.get("blocked")
@@ -92418,38 +92448,42 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         async def settle_one(sid: str,
                              note: str | None = None) -> tuple[str, dict]:
             async with sem:
-                try:
-                    if note is None:
-                        r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                  models, efforts)
-                    else:
-                        r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                  models, efforts,
-                                                  redrive_note=note)
-                finally:
-                    elapsed = _close_redrive_clock(st, sid)
-                    if note is None:
-                        inner_redrive_sec[sid] = elapsed
-                # The attempt returned: its completeness re-drive is decided
-                # (inside a wave-end round, that round's clear decides it).
-                if ((st.data.get("redrive_in_flight") or {}).get(sid)
-                        or {}).get("kind") == "completeness":
-                    _clear_redrive_in_flight(st, sid)
-                    st.save()
-                if r.get("status") == "complete":
-                    await _record_settled_head(st, leerie_dir, sid)
-                    # The coverage re-drive's first evaluation, made now in
-                    # the view its settle measured, the last reader of that
-                    # view (DESIGN §6 *A settled subtask's trees go when it
-                    # settles*).
-                    if note is None and not ((st.data.get("coverage_redrive")
-                                              or {}).get(sid) or {}).get(
-                                                  "final"):
-                        evaluated[sid] = await _evaluate_subtask_coverage(
-                            sid, st, caps, leerie_dir, redrive_changed=set())
-                await _release_settled_trees(sid, leerie_dir, r)
-                log(f"  {sid}: {r.get('status')}")
-                return sid, r
+                # The settle boundary: everything one subtask's settle does,
+                # through its recorded head and released trees, acts on
+                # its repository.
+                with _bound_subtask(leerie_dir, sid):
+                    try:
+                        if note is None:
+                            r = await _settle_subtask(sid, leerie_dir, caps, st,
+                                                      models, efforts)
+                        else:
+                            r = await _settle_subtask(sid, leerie_dir, caps, st,
+                                                      models, efforts,
+                                                      redrive_note=note)
+                    finally:
+                        elapsed = _close_redrive_clock(st, sid)
+                        if note is None:
+                            inner_redrive_sec[sid] = elapsed
+                    # The attempt returned: its completeness re-drive is decided
+                    # (inside a wave-end round, that round's clear decides it).
+                    if ((st.data.get("redrive_in_flight") or {}).get(sid)
+                            or {}).get("kind") == "completeness":
+                        _clear_redrive_in_flight(st, sid)
+                        st.save()
+                    if r.get("status") == "complete":
+                        await _record_settled_head(st, leerie_dir, sid)
+                        # The coverage re-drive's first evaluation, made now in
+                        # the view its settle measured, the last reader of that
+                        # view (DESIGN §6 *A settled subtask's trees go when it
+                        # settles*).
+                        if note is None and not ((st.data.get("coverage_redrive")
+                                                  or {}).get(sid) or {}).get(
+                                                      "final"):
+                            evaluated[sid] = await _evaluate_subtask_coverage(
+                                sid, st, caps, leerie_dir, redrive_changed=set())
+                    await _release_settled_trees(sid, leerie_dir, r)
+                    log(f"  {sid}: {r.get('status')}")
+                    return sid, r
 
         async def redrive_one(sid: str, note: str) -> dict:
             return (await settle_one(sid, note))[1]
