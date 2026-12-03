@@ -71,6 +71,25 @@ flag it.
   LLM-decided. Do NOT flag any pair sharing a `_cofile_cluster` value as
   a collision, regardless of how similar their `intent` text reads.
 
+## Several repositories
+
+In a run over several repositories each subtask in your input carries `repo`,
+the alias of the one repository it works in, and the `## Workspace
+repositories` block lists where to read each. Then:
+
+- The same relative path in two repositories is two different files.
+- Each `artifact_paths` item is `{"repo": "<alias>", "path": "<path>"}`
+  instead of a string, for example `{"repo": "api", "path": "src/client.py"}`.
+  `path` is relative to that repository, without an `alias:` prefix, and
+  `repo` is the repository of one of the two colliding subtasks.
+- Never resolve a pair in different repositories with `merge`, `drop_a` or
+  `drop_b`: a subtask has exactly one repository. A `web` subtask using what
+  an `api` subtask adds is consumer and producer, not a collision. Report
+  such a pair only when it is a real incompatibility, as `unresolvable`.
+
+In a single-repository run no subtask carries `repo` and `artifact_paths`
+items are strings.
+
 ## Input
 
 The orchestrator gives you, in your prompt, a JSON payload:

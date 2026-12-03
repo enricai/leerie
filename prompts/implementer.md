@@ -420,10 +420,10 @@ entry instead:
 ```
 
 In a run over several repositories each `where_paths` item names its
-repository (see *Output*), so the same field reads:
+repository (see *Output*), so the field reads, for example:
 
 ```json
-"where_paths": [{"repo": "svc-a", "path": "orchestrator/leerie.py"}]
+"where_paths": [{"repo": "api", "path": "src/client.py"}]
 ```
 
 Kinds: `"unexercised_behavior"` (the new path's runtime behavior was never

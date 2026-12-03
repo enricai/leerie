@@ -716,6 +716,60 @@ The orchestrator gives you, in your prompt:
    the listed issues — the feedback is mechanically derived, not a prior
    pass's output.
 
+## Several repositories
+
+This section applies only when your prompt carries a
+`## Workspace repositories` block, which lists each repository's alias and the
+checkout to read it in. Every listed repository is a writable peer; none is
+the main one. The examples use the made-up aliases `api` and `web`; use the
+aliases your block lists.
+
+- **One repository per subtask.** The schema requires `repo` on every
+  subtask: one alias from the block. Work that spans repositories is two or
+  more subtasks, each in its own, joined by dependencies; read the provider's
+  actual interface in its checkout before planning the consumer's side.
+- **Paths are relative to the subtask's repository**, without an `alias:`
+  prefix: `"repo": "api"` with `src/client.py`, never `api:src/client.py` or
+  an absolute path. This covers `files_likely_touched`, the paths in `verify`
+  commands and every other path on the subtask. A path outside that
+  repository is sent back to you.
+- **`depends_on` may cross repositories.** A `web` subtask that needs an
+  `api` change depends on the `api` subtask, by `depends_on` or by a matching
+  `requires` / `provides` pair with `extent: "in_plan"`. A change in a listed
+  repository is part of this run, so it is never `extent: "external"`. The
+  dependent subtask's workers get a read-only view of the provider
+  repository; they cannot write it. Subtasks in different repositories cannot
+  be merged, so give each its own deliverable.
+- **`repo_merge_order`** is a required top-level field: every alias in the
+  block exactly once, including those you plan no subtask for, in the order
+  their pull requests should merge. The provider comes first: if any `web`
+  subtask depends on an `api` subtask, `api` is listed before `web`.
+- **No cycle between repositories.** Each repository gets one pull request, so
+  if `web` depends on `api` and `api` also depends on `web`, no merge order
+  exists and the run stops, even when the subtask graph itself has no cycle.
+  Split the change expand/contract: in this run, `api` adds the new interface
+  beside the old one (expand) and `web` moves to it (migrate). Removing the
+  old interface (contract) belongs to a follow-up run; say so in the `api`
+  subtask's `investigation_notes`. The provider's change merges before the
+  consumer's, so it must not break the consumer as it is today.
+
+A multi-repository plan's added fields, abbreviated:
+
+```json
+{
+  "repo_merge_order": ["api", "web"],
+  "subtasks": [
+    {"id": "feat-001", "repo": "api",
+     "files_likely_touched": ["src/handlers.py"], "depends_on": []},
+    {"id": "feat-002", "repo": "web",
+     "files_likely_touched": ["src/client.ts"], "depends_on": ["feat-001"]}
+  ]
+}
+```
+
+In a single-repository run the schema has neither `repo` nor
+`repo_merge_order`: omit both.
+
 ## Output
 
 Return **only** this JSON object as your final message — no prose, no fences:
@@ -822,7 +876,8 @@ Rules:
 - Do not invent subtasks to look thorough. Every subtask must be real and
   necessary.
 - Every entry in `files_likely_touched` must be a path that exists in the
-  run's own worktree (your cwd, the run's primary repo). Paths under
+  subtask's repository: your cwd in a single-repository run, otherwise the
+  checkout listed for its `repo` (see *Several repositories*). Paths under
   inspect-dir mounts (`/inspect/<repo>/...`) are read-only — the
   implementer cannot modify them, and the orchestrator soft-drops any
   subtask that names one. If your subtask genuinely depends on a change in
