@@ -69,7 +69,6 @@ def _args(**overrides) -> SimpleNamespace:
         no_push=False,
         pr_template=None,
         pr_base_branch=None,
-        group_id=None,
         inspect_dirs=[],
         no_verify=False,
     )

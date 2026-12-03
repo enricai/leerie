@@ -680,7 +680,7 @@ exit 0
     assert "opening PR against main" in r.stderr
 
 
-# --- deploy-ordering note in the LLM-less fallback (DESIGN §20) -----------
+# --- deploy-ordering note in the LLM-less fallback (DESIGN §5) ------------
 
 def _run_host_finalize_capturing_body(
     tmp_path: Path, run_dir: Path
@@ -739,7 +739,7 @@ def _finalizable_run(tmp_path: Path, run_id: str, extra_state: dict) -> Path:
 def test_fallback_renders_deploy_note_from_state(tmp_path):
     """external_preconditions in state.json → the LLM-less bash fallback
     body carries the ⚠ Deploy-ordering section, mirroring the Python
-    compose_pr_body renderer (DESIGN §20 run groups)."""
+    compose_pr_body renderer (DESIGN §5)."""
     run_dir = _finalizable_run(
         tmp_path, "grp-web-aaaaaa",
         extra_state={"external_preconditions": [
@@ -774,7 +774,7 @@ def test_fallback_deploy_note_joins_multiple_reasons(tmp_path):
 
 def test_fallback_deploy_note_byte_matches_python_renderer(tmp_path):
     """The bash (jq) deploy-ordering section must be byte-for-byte identical
-    to the Python compose_pr_body renderer (DESIGN §20). Guards against
+    to the Python compose_pr_body renderer (DESIGN §5). Guards against
     drift — e.g. a stray trailing newline (jq -r already appends one, so the
     jq expression must NOT add its own `+ "\\n"`)."""
     preconditions = [

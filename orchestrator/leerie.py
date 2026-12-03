@@ -12201,9 +12201,9 @@ _RUN_CHOICE_ARG_KEYS: tuple[str, ...] = tuple(
                  "run_caps", "models", "efforts"))
 
 # The argparse dests of `main()` whose value lives in a sidecar: the runtime
-# (`_auto_detect_run_runtime` on resume) and the run group (`run.json`).
+# (`_auto_detect_run_runtime` on resume).
 RUN_OPTIONS_SIDECAR: frozenset[str] = frozenset({
-    "runtime", "group_id",
+    "runtime",
 })
 
 # Every other argparse dest of `main()`: per-invocation.
@@ -93996,7 +93996,6 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                     started_at=st.data["started_at"],
                     task=task,
                     task_sha256=_task_fingerprint(task),
-                    **({"group_id": args.group_id} if args.group_id else {}),
                 )
             await phase_classify(task, st, caps, args.clarify, models, efforts)
             # Independent adversarial verification of the classifier's category
@@ -94736,8 +94735,8 @@ launcher verbs (handled before the container starts):
 
 chain verbs (launcher fast-paths — no container started):
   chain                 submit a multi-run chain (--wave <files> ...)
-  status <id>           print a chain or group snapshot
-  list                  list all runs/chains/groups
+  status <id>           print a chain snapshot
+  list                  list all runs/chains
   kill <id>             cancel a chain and destroy its machines
   attach <id>           fetch a chain's event log
 
@@ -95178,13 +95177,6 @@ See README.md "Launcher verbs" for full details and sub-flags.""")
                          "'heal' reads the judge index for failing call_types "
                          "and runs the self-heal loop for each, writing healing "
                          "reports to <run-dir>/<heal-dir>/.")
-    ap.add_argument("--group-id", metavar="UUID",
-                    help="run-group identifier (UUID). Written into run.json "
-                         "alongside chain_id. Set by the --group launcher arm "
-                         "when fanning out N member runs; a member with a "
-                         "group_id behaves identically to a standalone run "
-                         "otherwise. See DESIGN.md §20 and IMPLEMENTATION.md "
-                         "'Run-group verbs'.")
 
     return ap
 

@@ -53,7 +53,7 @@ _rw_argi=0
 for arg in "$@"; do
   _rw_argi=$((_rw_argi + 1))
   case "$arg" in
-    finalize|stop|kill|re-seed|accept-blocked|attach|chain|group|config|status|version)
+    finalize|stop|kill|re-seed|accept-blocked|attach|chain|config|status|version)
       echo "error: '$arg' is a verb and must be the first argument." >&2
       exit 1
       ;;

@@ -54,8 +54,7 @@ def _nested_heredoc_bodies() -> list[tuple[int, str, list[tuple[int, str]]]]:
 
 def test_scan_finds_the_nested_heredocs():
     """Anti-vacuity: a scan that matches nothing passes forever. The launcher
-    holds three heredocs nested in `$(` today (two EARLY_PROBE_PY, one PY;
-    the group arm's run scan, a fourth, is gone)."""
+    holds three heredocs nested in `$(` today (two EARLY_PROBE_PY, one PY)."""
     assert len(_nested_heredoc_bodies()) >= 3
 
 

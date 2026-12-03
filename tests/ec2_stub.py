@@ -85,10 +85,7 @@ def run_launcher(
     tests/test_ec2_launcher_kill.py, and tests/test_ec2_launcher_resume.py
     (all `subprocess.run([LAUNCHER] + args, env=env, capture_output=True,
     text=True, timeout=N)`, differing only in the timeout value and
-    whether the launcher is invoked via an explicit `bash` prefix). Not to
-    be confused with tests/test_group_state_dir_guard.py's own
-    `_run_launcher`, which has a materially different signature and
-    purpose (stub-binary injection) and is left untouched.
+    whether the launcher is invoked via an explicit `bash` prefix).
 
     `cwd` is load-bearing for any test that needs the launcher to act on a
     scratch repo: `leerie:39` assigns `USER_REPO="$(pwd -P)"` unconditionally,

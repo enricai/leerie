@@ -1298,13 +1298,7 @@ fails. `tests/test_launcher_seed_depth_resolution.py`'s
 `test_a_committed_value_reaches_the_terminal_escaped` (1 function, 2
 cases; the file has 12 functions, 18 cases) runs the
 launcher's seed-knob block over a committed OSC 52 value; both fail
-against the parent. `tests/test_group_launcher_verbs.py`'s
-`TestStoredTextIsEscaped` (4 functions, 4 cases; the file has 31
-functions, 31 cases; isolation P2) puts a hook's OSC 52
-in `push_error` and `started_at` and runs the real launcher's `status
-<group-id>`, `status <chain-id>`, `list --groups` and `list chains`: no
-control byte reaches stdout or stderr, and the escaped form is in the
-table. All 4 fail with the cell filter taken out.
+against the parent.
 
 `tests/test_state_root_apart.py` (16 tests; part 3 of the same section).
 `_require_state_root_apart` over a planted `/proc/self/mountinfo`: a state
@@ -1325,7 +1319,7 @@ widen every grant to the other runs); `_run_script` hands scripts that root as
 an AST guard forbids deriving a root from `run_dir`/`leerie_dir` by
 `.parent.parent` or `.parents[1]` in `orchestrator/leerie.py`.
 
-## fetch_branch, config, and group verbs
+## fetch_branch and config verbs
 
 The `fetch_branch()` stream-back surface (`scripts/remote/fetch-branch.sh`)
 is tested across two files. `tests/test_fetch_branch_sh.py` covers run
@@ -1351,36 +1345,6 @@ self-contained bash harness with stubbed `nerdctl` and `claude`, plus a
 parity guard that extracts the real launcher `config)` case arm and diffs
 its BLT inference against `_infer_build_lint_test()` across a fixture
 matrix so the two can never silently diverge.
-
-The `group` launcher arm and group-scoped ID-dispatched verbs are tested
-in `tests/test_group_launcher.py` via the same bash-harness pattern
-(stubbed `./leerie`, multi-state-dir fixtures), modeled on
-`tests/test_chain_launcher_id_dispatch.py`. Group-scoped verb dispatch
-across two state dirs (combined paused/unpushed + pushed fixture, plus
-`stop` dispatch) is covered by `tests/test_group_launcher_verbs.py`.
-Fan-out core contract (cwd per member, `--inspect-dir` for siblings, brief
-prepend) is in `tests/test_group_launcher_fanout.py`.
-`TestGroupFanOut::test_only_this_groups_runs_are_tagged` puts another
-group's runs and standalone runs, all finished and newer, beside each
-member's own run, and asserts that only the runs the members started carry
-the group's id and appear in its `status` (DESIGN §6 *Which run the
-container ran*). Its stub writes `group_id` at run start, as a member's
-orchestrator does. With the old newest-finished scan put back, the
-standalone runs get the group's id and the test fails. Python-layer
-`group_id` in `run.json` (`_validate_run_json`, `_write_run_json`,
-`_derive_run_status`) is in `tests/test_group_run_json.py`. State-dir
-isolation (distinct basename-keyed dirs per member, guard rejects
-`LEERIE_STATE_DIR`/`--state-dir`) is in
-`tests/test_group_state_dir_guard.py`. That file's class-A harness
-**extracted** `_state_dir_default` from the launcher rather than
-reproducing it as of the N13 follow-up — it had been a hand-copy whose own
-docstring cited nine launcher line numbers, every one stale (the block had
-moved to `:785-844`), so no change to the launcher could fail it. Those
-citations are now corrected in place rather than deleted — they are what
-makes the extraction's target legible. It now imports
-`_extract_state_dir_block` from `tests/test_resolve_state_dir.py`, the
-single owner of that extraction, which has two importers (this file and
-`tests/test_launcher_state_mount.py`).
 
 ## Dependency capture engine
 
@@ -3417,8 +3381,7 @@ identical warnings. The chain arm probes once per WAVE (after the checkout
 that establishes the tree those jobs will push from) and hands each child
 `LEERIE_SKIP_PREPUSH_PREFLIGHT=1`. Both halves are pinned, and both are
 load-bearing: skipping in the children alone removes the check from the
-most expensive kind of run, the opposite of the point. `group` is
-deliberately exempt — separate repos, separate questions. Two traps in that
+most expensive kind of run, the opposite of the point. Two traps in that
 arm: its `--no-push` skip must read `_ch_passthrough`, since `NO_PUSH` is
 first assigned *after* the chain arm and so does not exist there — the
 single-run gate's opt-out silently has no counterpart otherwise. And the

@@ -8,13 +8,6 @@ every call site should import `run_launcher` from tests/ec2_stub.py
 instead (optionally wrapping it in a thin local function under a
 different name, as those three files now do).
 
-tests/test_group_state_dir_guard.py's own `_run_launcher(tmp_path, args,
-env_extra=None, stub=None, stub_log=None)` is a genuinely distinct helper
-(different purpose: injects a stub binary and returns a `.stub_log`-
-augmented result) and is excluded by construction -- the scan below
-matches only the specific two-positional-arg `(args, env)` shape, not
-that five-parameter one.
-
 The scan is NAME-INDEPENDENT (an AST walk over `def`s whose two
 positional parameters are named `args`/`env`, not merely a literal
 `_run_launcher(` match). test-002 widened it after
@@ -163,20 +156,6 @@ def test_allowlist_has_no_stale_entries():
         "duplicate-shaped invoke helper but are still in the allowlist; "
         "remove them from _KNOWN_UNMIGRATED:\n" + "\n".join(stale)
     )
-
-
-def test_group_state_dir_guard_helper_is_not_flagged():
-    """Anti-vacuity control: the scan must not match
-    tests/test_group_state_dir_guard.py's genuinely distinct
-    `_run_launcher(tmp_path, args, env_extra=None, stub=None,
-    stub_log=None)` helper, which this guard is not meant to migrate."""
-    path = TESTS_DIR / "test_group_state_dir_guard.py"
-    text = path.read_text()
-    assert "def _run_launcher(" in text
-    tree = ast.parse(text)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_run_launcher":
-            assert not _is_duplicate_shaped(node)
 
 
 def test_scan_flags_a_differently_named_duplicate():
