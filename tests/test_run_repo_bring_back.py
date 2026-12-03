@@ -206,7 +206,8 @@ def test_prune_keeps_a_run_whose_branch_cannot_come_back(run, tmp_path):
     old = 946684800                                # 2000-01-01
     os.utime(run_dir, (old, old))
     src = LAUNCHER.read_text()
-    start = src.index("      python3 -I - \"$LEERIE_STATE_HOST_DIR\" \"$USER_REPO\" <<'PY'\n")
+    start = src.index("      python3 -I - \"$LEERIE_STATE_HOST_DIR\" "
+                      "\"${WORKSPACE_PATHS[@]}\" <<'PY'\n")
     body = src[src.index("\n", start) + 1:]
     body = body[:body.index("\nPY\n")]
     script = tmp_path / "prune.py"
@@ -362,7 +363,11 @@ def _post_exit(tmp_path, state, fake, *, ran: str | None, rc: int = 0,
     cidfile = state / ".cidfile-test"
     if cid:
         cidfile.write_text(cid)
+    # The launcher has sourced the host library long before this block; the
+    # stand-in under `_code_dir`, sourced inside it, then replaces
+    # `host_finalize`.
     script = (f"set -euo pipefail\n. {REPO_ROOT / 'scripts/remote/_log.sh'}\n"
+              f". {HOST_FINALIZE_SH}\n"
               f"RUNTIME=local\ncontainer_rc={rc}\nNO_PUSH=false\n"
               f'LEERIE_RUN_ID="{leerie_run_id}"\n_cidfile="{cidfile}"\n'
               f'_run_id_file="{rid}"\n' + _post_exit_block())
