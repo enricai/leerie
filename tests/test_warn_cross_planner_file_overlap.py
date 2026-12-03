@@ -25,11 +25,14 @@ def test_no_overlap_is_silent(leerie, monkeypatch):
     lines = _capture_logs(leerie, monkeypatch)
     plans = [
         {"domain": "feat", "subtasks": [
-            {"id": "feat-001", "files_likely_touched": ["src/a.py"]},
-            {"id": "feat-002", "files_likely_touched": ["src/b.py"]},
+            {"id": "feat-001", "repo": "app",
+             "files_likely_touched": ["src/a.py"]},
+            {"id": "feat-002", "repo": "app",
+             "files_likely_touched": ["src/b.py"]},
         ]},
         {"domain": "refactor", "subtasks": [
-            {"id": "refactor-001", "files_likely_touched": ["src/c.py"]},
+            {"id": "refactor-001", "repo": "app",
+             "files_likely_touched": ["src/c.py"]},
         ]},
     ]
     leerie._warn_cross_planner_file_overlap(plans)
@@ -43,8 +46,10 @@ def test_overlap_within_same_planner_does_not_warn(leerie, monkeypatch):
     lines = _capture_logs(leerie, monkeypatch)
     plans = [
         {"domain": "feat", "subtasks": [
-            {"id": "feat-001", "files_likely_touched": ["src/shared.py"]},
-            {"id": "feat-002", "files_likely_touched": ["src/shared.py"]},
+            {"id": "feat-001", "repo": "app",
+             "files_likely_touched": ["src/shared.py"]},
+            {"id": "feat-002", "repo": "app",
+             "files_likely_touched": ["src/shared.py"]},
         ]},
     ]
     leerie._warn_cross_planner_file_overlap(plans)
@@ -58,11 +63,11 @@ def test_cross_planner_overlap_warns(leerie, monkeypatch):
     plans = [
         {"domain": "feat", "subtasks": [
             {"id": "feat-001",
-             "files_likely_touched": ["src/app/globals.css"]},
+             "repo": "app", "files_likely_touched": ["src/app/globals.css"]},
         ]},
         {"domain": "refactor", "subtasks": [
             {"id": "refactor-001",
-             "files_likely_touched": ["src/app/globals.css"]},
+             "repo": "app", "files_likely_touched": ["src/app/globals.css"]},
         ]},
     ]
     leerie._warn_cross_planner_file_overlap(plans)
@@ -77,10 +82,12 @@ def test_warn_reports_count(leerie, monkeypatch):
     plans = [
         {"domain": "feat", "subtasks": [
             {"id": "feat-001",
+             "repo": "app",
              "files_likely_touched": ["a.css", "b.css", "c.css"]},
         ]},
         {"domain": "refactor", "subtasks": [
             {"id": "refactor-001",
+             "repo": "app",
              "files_likely_touched": ["a.css", "b.css", "c.css"]},
         ]},
     ]
@@ -98,11 +105,14 @@ def test_multiple_subtasks_per_planner_listed(leerie, monkeypatch):
     lines = _capture_logs(leerie, monkeypatch)
     plans = [
         {"domain": "feat", "subtasks": [
-            {"id": "feat-001", "files_likely_touched": ["x.tsx"]},
-            {"id": "feat-002", "files_likely_touched": ["x.tsx"]},
+            {"id": "feat-001", "repo": "app",
+             "files_likely_touched": ["x.tsx"]},
+            {"id": "feat-002", "repo": "app",
+             "files_likely_touched": ["x.tsx"]},
         ]},
         {"domain": "refactor", "subtasks": [
-            {"id": "refactor-001", "files_likely_touched": ["x.tsx"]},
+            {"id": "refactor-001", "repo": "app",
+             "files_likely_touched": ["x.tsx"]},
         ]},
     ]
     leerie._warn_cross_planner_file_overlap(plans)
@@ -125,7 +135,8 @@ def test_plan_with_no_subtasks(leerie, monkeypatch):
     lines = _capture_logs(leerie, monkeypatch)
     plans = [
         {"domain": "feat", "subtasks": [
-            {"id": "feat-001", "files_likely_touched": ["a.py"]},
+            {"id": "feat-001", "repo": "app",
+             "files_likely_touched": ["a.py"]},
         ]},
         {"domain": "docs", "subtasks": []},
     ]
@@ -139,7 +150,7 @@ def test_missing_files_likely_touched_is_safe(leerie, monkeypatch):
     lines = _capture_logs(leerie, monkeypatch)
     plans = [
         {"domain": "feat", "subtasks": [
-            {"id": "feat-001"},  # no files_likely_touched
+            {"id": "feat-001", "repo": "app"},  # no files_likely_touched
         ]},
         {"domain": "refactor", "subtasks": [
             {"id": "refactor-001"},

@@ -52,7 +52,7 @@ def _subtask(sid: str, *, criteria: str = "criteria met", **kw) -> dict:
         "intent": f"intent for {sid}",
         "success_criteria_seed": criteria,
         "runs_commands": [],
-        "files_likely_touched": [],
+        "repo": "app", "files_likely_touched": [],
         "provides": [],
         "requires": [],
         "depends_on": [],
