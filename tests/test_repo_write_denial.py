@@ -264,7 +264,7 @@ class TestSymlinkedCheckout:
     symlinked checkout uncovered, silently.
 
     Reachable, and for the worker class that matters most: `repo_root` is
-    `Path(os.getcwd())` only for the in-container orchestrator. `run_rebaser`
+    the in-container repository only for the orchestrator. `run_rebaser`
     (scripts/host-finalize.sh) and `run_recapture_deps` (the launcher's
     `config --recapture` arm) take it as a parameter and receive the host's
     $USER_REPO. The rebaser is autonomous with ACT_TOOLS — bypass flag, writer

@@ -259,6 +259,7 @@ def test_satisfied_sweep_resume_probes_only_uncached_and_reaches_schedule(
             }
         },
     })
+    st.repo_root = repo  # the checkout whose HEAD the cache names
     caps = _caps(leerie, skip_budget_check=True)
     args = _args()
 

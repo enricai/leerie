@@ -10238,18 +10238,18 @@ _DEFINITE_ABSENCE = frozenset({errno.ENOENT, errno.ENOTDIR})
 
 
 def _task_file_text(p: Path) -> str:
-    """The text of the task file `p`. One in the checkout (the working
-    directory) is the repository's, read beneath it without following a link
+    """The text of the task file `p`. One beneath the run-config root (the
+    repository, or the directory holding every one) is a repository's, read without following a link
     (DESIGN §6 *Leerie never reads through a link a repository holds*): a
     committed `TASK.md` linked to the orchestrator's environment would
     otherwise become the task every worker and the PR body carry. One
     outside it is a file the operator named themselves."""
-    cwd = Path(os.getcwd())
+    root = _run_config_root()
     try:
-        _beneath_parts(cwd, p)
+        _beneath_parts(root, p)
     except OSError:
         return p.read_text()
-    return _read_text_beneath(cwd, cwd / p, errors="strict", limit=READ_LIMIT_TEXT)
+    return _read_text_beneath(root, root / p, errors="strict", limit=READ_LIMIT_TEXT)
 
 
 def resolve_task_argument(raw: str) -> str:
@@ -13621,6 +13621,15 @@ def _workspace_roots(base: str | Path) -> dict[str, str]:
     if len(aliases) == 1:
         return {aliases[0]: str(base)}
     return {a: str(Path(base) / a) for a in aliases}
+
+
+def _run_config_root() -> Path:
+    """The run-config root: the orchestrator's working directory, where
+    run-level `leerie.toml` is looked for (`State.config_root`). With one
+    repository it is that repository; with several it is the directory
+    holding them (`/work`), itself none, so no repository's file supplies a
+    run-level knob. Code that means a repository takes `st.repo_root`."""
+    return Path.cwd()
 
 
 def _repo_pr_bases() -> dict[str, str]:
@@ -24045,7 +24054,6 @@ def _capture_failure_note(exc: BaseException) -> str:
 
 
 async def _best_effort_capture_deps(
-        repo_root: Path,
         st: "State",
         caps: dict | None,
         models: dict[str, str] | None,
@@ -24073,7 +24081,7 @@ async def _best_effort_capture_deps(
     """
     try:
         await capture_repo_deps(
-            repo_root, st,
+            st.repo_root, st,
             caps=caps, models=models, efforts=efforts,
             record_in=st.run_dir,
         )
@@ -27185,10 +27193,10 @@ def _landlock() -> types.ModuleType:
 
 
 def _require_confinement(run_dir: Path, state_root: Path,
-                         checkout: Path) -> None:
+                         config_root: Path) -> None:
     """The one entry every invocation that runs a worker or a repository
     command passes through, before it starts any (DESIGN §6 *Fail closed, on
-    every entry*): the kernel confines (`_require_landlock`), no grant on the
+    every entry*): the kernel confines (`_require_landlock`), no grant on a
     checkout reaches the state root by a second name
     (`_require_state_root_apart`), and the runtime builds the held-out
     sandbox and isolation (`_require_heldout_sandbox`, which turns isolation
@@ -27196,7 +27204,8 @@ def _require_confinement(run_dir: Path, state_root: Path,
     resumed run used to skip the checks, so nothing it spawned was
     isolated."""
     _require_landlock()
-    _require_state_root_apart(state_root, checkout)
+    for checkout in _workspace_roots(config_root).values():
+        _require_state_root_apart(state_root, Path(checkout))
     _require_heldout_sandbox(run_dir)
     _require_worker_view()
 
@@ -31413,8 +31422,8 @@ def _repo_write_denials(repo_root: str | Path, run_dir: str | Path) -> str:
     # symlinked run dir must still be recognised as inside the checkout. It
     # must NOT be the only form denied, though: the CLI matches the pattern
     # against the path the MODEL passes to Edit, which is the path the worker
-    # was given, not its realpath. `repo_root` is `Path(os.getcwd())` only for
-    # the in-container orchestrator; `run_rebaser` and `run_recapture_deps`
+    # was given, not its realpath. `repo_root` is the in-container root of a
+    # repository only for the orchestrator; `run_rebaser` and `run_recapture_deps`
     # take it as a parameter and are handed the HOST's $USER_REPO
     # (scripts/host-finalize.sh, and the launcher's `config --recapture` arm).
     # The rebaser is autonomous with ACT_TOOLS, i.e. exactly the worker class
@@ -35079,7 +35088,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         if (st.data.get("dangerously_skip_permissions", False)
                 and allowed_tools == INSPECT_TOOLS):
             allowed_tools = _widen_inspect_tools(
-                allowed_tools, Path(getattr(st, "repo_root", os.getcwd())))
+                allowed_tools, Path(st.repo_root))
 
     # The per-worker guard layers — whole-suite, database, forbidden-command
     # and process-kill deny rules, each with its notice, plus the hook and
@@ -35087,8 +35096,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # integrator also uses (`_worker_guard`), so no caller can send a deny
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
-    _suite_root = getattr(st, "repo_root", os.getcwd())
-    guard = _worker_guard(allowed_tools, _suite_root, st.data,
+    guard = _worker_guard(allowed_tools, st.repo_root, st.data,
                           worker=schema_key)
     hook_settings = guard["settings"]
     if guard["env"]:
@@ -35564,8 +35572,8 @@ async def _replay_capture(record: dict, *,
     they never pollute the original run's calls.ndjson — the capture stream is
     the ground truth; replay is ephemeral analysis.
 
-    `cwd` is the repository the replayed call reads, default the current
-    working directory (the user's checkout). The call never runs there: it
+    `cwd` is the repository the replayed call reads, default the bound
+    repository's root (the user's checkout). The call never runs there: it
     runs, non-autonomous with read-only tools, in a ref-less clone of that
     repository's HEAD (`_ref_less_clone`) in the replay's temporary
     directory, removed afterwards — never a linked worktree, whose refs,
@@ -35605,12 +35613,14 @@ async def _replay_capture(record: dict, *,
         caps = dict(DEFAULT_CAPS)
         # Honour the operator's global ceiling here too, for the same reason
         # the two host-side entrypoints do: a replay has no CLI, but env and
-        # leerie.toml are still theirs to set. `repo_root` is not a parameter
-        # of this function, so use the same cwd the replayed call runs in.
-        _replay_root = Path(cwd or os.getcwd())
-        caps["worker_timeout_sec"] = resolve_worker_timeout_sec(_replay_root)
+        # leerie.toml are still theirs to set. Run-level knobs, so from the
+        # run-config root, not the repository the replayed call reads.
+        config_root = _run_config_root()
+        caps["worker_timeout_sec"] = resolve_worker_timeout_sec(config_root)
         caps["worker_timeout_explicit"] = resolve_worker_timeout_explicit(
-            _replay_root)
+            config_root)
+        _replay_root = Path(
+            cwd or _workspace_roots(config_root)[_repo_alias()])
 
         # Replay deliberately omits `effort=`: captured records don't
         # store the original `--effort` level, so a faithful replay
@@ -37205,14 +37215,18 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     return install
 
 
-def _resolve_memory_caps(caps: dict, repo_root: Path) -> None:
+def _resolve_memory_caps(caps: dict, repo_root: Path,
+                         *more_roots: Path) -> None:
     """Resolve the per-worker memory ceiling and demand estimate (N14-16)
     against the Node heap the repository's build/lint/test commands
     declare. Run at start, and again once phase 1½ (or a resume) has the
     commands read from the repository: before that an undeclared axis has
     no command, and so no script to read a heap from (DESIGN §6½ *A
-    repository's build, lint and test commands are read from it*)."""
-    declared = _declared_node_heap_bytes(repo_root)
+    repository's build, lint and test commands are read from it*).
+    The heap is repository content, so a run of several passes every
+    repository's root and the largest declared one sizes the ceiling."""
+    heaps = [_declared_node_heap_bytes(r) for r in (repo_root, *more_roots)]
+    declared = max((h for h in heaps if h is not None), default=None)
     caps["worker_memory_max_bytes"] = resolve_worker_memory_max(
         repo_root, caps["max_parallel"], caps.get("worker_memory_max_cli"),
         declared_heap_bytes=declared)
@@ -38619,7 +38633,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     st.data["current_phase"] = "phase 1: classify"
     st.save()
     sys_prompt = _load_prompt("classifier")
-    repo_root = Path(os.getcwd())
+    repo_root = Path(st.repo_root)
     # Requirement coverage (DESIGN §8): the classifier sees the task cut
     # into numbered spans (and each untracked referenced report into
     # sections); the check below holds it to accounting for every ID.
@@ -40020,7 +40034,7 @@ async def phase_artifact_registry(
     # one (matches phase_plan, which stamps for the same reason).
     st.data["current_phase"] = "phase 2: artifact registry"
     st.save()
-    repo_root = Path(os.getcwd())
+    repo_root = Path(st.repo_root)
     sys_prompt = _load_prompt("artifact_registry")
 
     # Reuse the P6 repo-map for grounding, ranked to fit the token budget only —
@@ -40702,7 +40716,7 @@ async def phase_plan(task: str, st: State, caps: dict,
 
     sem = asyncio.Semaphore(caps["max_parallel"])
 
-    repo_root = Path(os.getcwd())
+    repo_root = Path(st.repo_root)
 
     # Files the task string names, resolved by glob (a mechanical
     # path operation). The planner is TOLD which files these are and
@@ -46025,7 +46039,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         "collisions exist, return {\"collisions\": []}."
     )
 
-    repo_root = Path(os.getcwd())
+    repo_root = Path(st.repo_root)
     oj_up_parts: list[str] = [user_prompt]
 
     async def _invoke_oj() -> dict:
@@ -60999,7 +61013,7 @@ def _delivery_record(leerie_dir: Path, st: "State",
     orchestrator's half, never takes the pass down."""
     try:
         entries = _executed_command_entries(
-            leerie_dir, Path(getattr(st, "repo_root", os.getcwd())),
+            leerie_dir, Path(st.repo_root),
             repro_command=repro_command)
     except Exception as e:
         log(f"  delivery gate: executed-commands digest failed "
@@ -90725,7 +90739,7 @@ async def _integration_judge_verdict(
     merge of a repaired tree over both parents re-judges it whole, with no
     prior findings shown). `(gating, advisories)`, or None when the judge
     crashed every round."""
-    repo_root = Path(os.getcwd())
+    repo_root = Path(st.repo_root)
     sys_prompt_judge = _load_prompt("integration_judge")
     merge_diff = (await _run_proc(["git", *_tree_git_args(staging), "show", "--format=%B", rev],
                                  cwd=str(staging))).stdout
@@ -93441,7 +93455,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # swallowed so capture failure never blocks a run from completing.
     try:
         await capture_repo_deps(
-            Path(os.getcwd()), st,
+            Path(st.repo_root), st,
             caps=caps, models=models, efforts=efforts,
             record_in=st.run_dir,
         )
@@ -93894,7 +93908,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # the Node heap those commands declare.
         _resume_provision_env(st, os.environ)
         if isinstance((st.data.get("provision") or {}).get("blt"), dict):
-            _resolve_memory_caps(caps, Path(os.getcwd()))
+            _resolve_memory_caps(
+                caps, *map(Path, _workspace_roots(st.config_root).values()))
         supplied = (json.loads(Path(args.answers).read_text())
                     if args.answers else None)
     else:
@@ -93958,8 +93973,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                    # takes no such parameter and there is no module global of
                    # that name, so the bare form raised NameError on every
                    # fresh run (v0.20.0). It is the same value either way —
-                   # `main()` derives `repo_root = Path(os.getcwd())` and
-                   # hands it to `State(..., repo_root=repo_root)`.
+                   # `main()` hands the run-config root to
+                   # `State(..., repo_root=config_root)`.
                    "subtask_tests": resolve_subtask_tests(
                        st.config_root,
                        getattr(args, "subtask_tests", None)),
@@ -94083,7 +94098,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # cancel-arm capture couldn't run. Non-fatal: any error is
             # logged and ignored.
             await _backstop_capture_prior_runs(
-                leerie_dir, Path(os.getcwd()), caps, models, efforts,
+                leerie_dir, Path(st.repo_root), caps, models, efforts,
                 st.run_dir)
             if not args.resume:
                 # Initialize run.json with the immutable run-identity
@@ -94219,7 +94234,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # every resume for that repo.
         if "recipe" not in (st.data.get("provision") or {}):
             await phase_provision(
-                Path(os.getcwd()), st, caps, models, efforts)
+                Path(st.repo_root), st, caps, models, efforts)
         # Independent adversarial verification of the detected install
         # recipe (DESIGN §8) — gates before plan spend, detect-and-die.
         # Cheap-skips when no recipe was detected (kind:none),
@@ -94227,7 +94242,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # pay for it twice.
         if "gate" not in (st.data.get("provision") or {}):
             await phase_provision_gate(
-                Path(os.getcwd()), st, caps, models, efforts)
+                Path(st.repo_root), st, caps, models, efforts)
         # Make the judgment worktree runnable, but only when the operator
         # asked for tooling. With the escape hatch off, INSPECT_TOOLS
         # contains no build verb at all — no pnpm, no tsc, no pytest — so
@@ -94444,7 +94459,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # recorded in state.data["dropped_subtasks"] for audit. Must
             # run BEFORE _schedule() so the resulting waves do not
             # reference dropped sids.
-            _filter_offtree_subtasks(plans, Path(os.getcwd()),
+            _filter_offtree_subtasks(plans, Path(st.repo_root),
                                     st.data.get("inspect_dirs") or [], st)
             # Already-satisfied subtask elimination (DESIGN §8).
             # Per-subtask probe of the base tree; drops subtasks already
@@ -94479,7 +94494,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             protect = await _fix_ids_held_out_sets_protect(
                 st, caps, fix_ids_before)
             satisfied_no_work = await _filter_satisfied_subtasks(
-                plans, Path(os.getcwd()), st, caps, models, efforts,
+                plans, Path(st.repo_root), st, caps, models, efforts,
                 protect=protect)
             if satisfied_no_work is not None:
                 _mark_dispute_unacted(st)
@@ -95435,7 +95450,7 @@ def main() -> int | None:
     # exit. No git/CLI checks needed; the user might be inspecting runs
     # from outside a git repo.
     if args.list_runs:
-        leerie_root = resolve_leerie_root(Path(os.getcwd()))
+        leerie_root = resolve_leerie_root(_run_config_root())
         _list_runs(
             leerie_root,
             status_filter=args.status_filter,
@@ -95447,7 +95462,7 @@ def main() -> int | None:
     # running _orchestrate. `const=""` (nargs="?") means the flag was passed
     # with no inline id → resolve_run_id auto-picks the sole run.
     if getattr(args, "report", None) is not None:
-        leerie_root = resolve_leerie_root(Path(os.getcwd()))
+        leerie_root = resolve_leerie_root(_run_config_root())
         _report_run(leerie_root, args.report or args.run_id)
         return
 
@@ -95459,28 +95474,29 @@ def main() -> int | None:
     # If the launcher started us, we're already in a git repo by then.
 
     caps = dict(DEFAULT_CAPS)
+    # Every knob `main()` resolves is run-level.
+    config_root = _run_config_root()
     # Resolve max_total_workers across CLI / env / TOML / default. The
     # resolver die()s on a bad env or TOML value; argparse already rejected
     # a bad --max-workers via _positive_int.
     caps["max_total_workers"] = resolve_max_workers(
-        Path(os.getcwd()), args.max_workers)
+        config_root, args.max_workers)
     caps["max_parallel"] = resolve_max_parallel(
-        Path(os.getcwd()), args.max_parallel)
+        config_root, args.max_parallel)
     # Resolve confidence_rounds across CLI / env / TOML / default. The
     # resolver die()s on a bad env or TOML value; argparse already rejected
     # a bad --confidence-rounds via _positive_int.
     caps["confidence_rounds"] = resolve_confidence_rounds(
-        Path(os.getcwd()), args.confidence_rounds)
-    cwd = Path(os.getcwd())
+        config_root, args.confidence_rounds)
     caps["judgment_check_rounds"] = resolve_judgment_check_rounds(
-        cwd, getattr(args, "judgment_check_rounds", None))
+        config_root, getattr(args, "judgment_check_rounds", None))
     caps["planner_check_rounds"] = resolve_planner_check_rounds(
-        cwd, getattr(args, "planner_check_rounds", None))
+        config_root, getattr(args, "planner_check_rounds", None))
     caps["implementer_confidence_retries"] = \
         resolve_implementer_confidence_retries(
-            cwd, getattr(args, "implementer_confidence_retries", None))
+            config_root, getattr(args, "implementer_confidence_retries", None))
     caps["planner_samples"] = resolve_planner_samples(
-        cwd, getattr(args, "planner_samples", None))
+        config_root, getattr(args, "planner_samples", None))
     # This line was missing. `resolve_token_probe_cache_sec` existed and was
     # tested, but nothing ever called it, so `caps["token_probe_cache_sec"]`
     # only ever held `DEFAULT_CAPS`' 180 — meaning the documented
@@ -95489,39 +95505,38 @@ def main() -> int | None:
     # both as working). Surfaced by `test_no_dead_functions.py` once the
     # helper was renamed private and thus came under that guard's scope.
     caps["token_probe_cache_sec"] = resolve_token_probe_cache_sec(
-        cwd, getattr(args, "token_probe_cache_sec", None))
+        config_root, getattr(args, "token_probe_cache_sec", None))
     # Per-worker cgroup PID cap. CLI > env > leerie.toml > default; the
     # resolver die()s on a non-positive-integer value. Threaded into
     # _cgroup_create via the caps.get("worker_pids_max", …) site so the
     # broker writes it to the worker cgroup's pids.max.
     caps["worker_pids_max"] = resolve_worker_pids_max(
-        Path(os.getcwd()), args.worker_pids_max)
+        config_root, args.worker_pids_max)
     # Global wall-clock ceiling. Read by resolve_worker_timeout(worker, caps)
     # at every claude_p spawn; an explicit value there bypasses the measured
     # per-worker table (N25).
     caps["worker_timeout_sec"] = resolve_worker_timeout_sec(
-        Path(os.getcwd()), args.worker_timeout)
+        config_root, args.worker_timeout)
     caps["worker_timeout_explicit"] = resolve_worker_timeout_explicit(
-        Path(os.getcwd()), args.worker_timeout)
+        config_root, args.worker_timeout)
     # Read by main()'s `except RateLimitedExit` arm to decide between
     # auto-resuming and pausing (DESIGN §6 *A ceiling on the wait*).
     caps["max_rate_limit_wait_sec"] = resolve_max_rate_limit_wait_sec(
-        Path(os.getcwd()), args.max_rate_limit_wait)
+        config_root, args.max_rate_limit_wait)
 
     # Resolve verbosity. Explicit --verbosity wins; else -v/-q
     # shortcuts (anchored to `normal`); else env / TOML / default.
     # See _verbosity_from_shortcuts() for the shortcut-mapping rationale.
     verbosity = (args.verbosity
                  or _verbosity_from_shortcuts(args.verbose, args.quiet)
-                 or resolve_verbosity(Path(os.getcwd()), None))
+                 or resolve_verbosity(config_root, None))
 
     # The on-disk layout is per-run: every run gets its own subdirectory
     # `leerie_root/runs/<run-id>/` (see DESIGN.md §6, §10). The run_id
     # is the container/machine ID — the launcher always passes it via
     # --run-id.
-    repo_root = Path(os.getcwd())
     _require_workspace_contract()
-    leerie_root = resolve_leerie_root(repo_root)
+    leerie_root = resolve_leerie_root(config_root)
     leerie_root.mkdir(parents=True, exist_ok=True)
     (leerie_root / "runs").mkdir(parents=True, exist_ok=True)
     # corepack never prompts, pins or floats (DESIGN §6 *corepack never
@@ -95550,7 +95565,7 @@ def main() -> int | None:
     if not args.resume:
         asyncio.run(_preflight_repo())
     try:
-        st = State(leerie_root, run_id, repo_root=repo_root)
+        st = State(leerie_root, run_id, repo_root=config_root)
     except StateLockedError as e:
         # Another orchestrator already owns this run dir (likely the
         # user ran `resume` while the original orchestrator was still
@@ -95641,7 +95656,7 @@ def main() -> int | None:
     # *Fail closed, on every entry*). An unconditional statement of this
     # body on purpose: `tests/test_confinement_entry.py` proves by rule that
     # nothing above it spawns a confined process.
-    _require_confinement(st.run_dir, leerie_root, repo_root)
+    _require_confinement(st.run_dir, leerie_root, config_root)
 
     # Resolve per-worker cgroup memory cap; resolver die()s on a bad size
     # string. Auto-derives a fixed isolation CEILING from the shared
@@ -95666,16 +95681,17 @@ def main() -> int | None:
     # Resolved once here, not inside the resolver, so the ceiling and the
     # admission demand estimate share one scan (and one log line).
     caps["worker_memory_max_cli"] = args.worker_memory_max
-    _resolve_memory_caps(caps, Path(os.getcwd()))
+    _resolve_memory_caps(
+        caps, *map(Path, _workspace_roots(config_root).values()))
 
     # Resolve source-of-truth and per-worker model preferences once per run.
     # Both die() on a bad value so typos in leerie.toml or env vars are
     # caught at startup, not mid-planner. argparse already rejected any bad
     # --source-of-truth / --model[-*] before we got here.
-    sot_pref = resolve_source_of_truth(repo_root, args.source_of_truth)
-    args.runtime = resolve_runtime(repo_root, args.runtime)
-    models = resolve_models(repo_root, args)
-    efforts = resolve_efforts(repo_root, args)
+    sot_pref = resolve_source_of_truth(config_root, args.source_of_truth)
+    args.runtime = resolve_runtime(config_root, args.runtime)
+    models = resolve_models(config_root, args)
+    efforts = resolve_efforts(config_root, args)
 
     # Resolve --no-push: CLI flag → LEERIE_NO_PUSH env → no_push in
     # leerie.toml → False. Re-attach to args so _orchestrate() /
@@ -95683,13 +95699,13 @@ def main() -> int | None:
     # `args.no_push` regardless of where the choice came from.
     # `--push` sets it off whatever the env or leerie.toml says; `--no-push`
     # wins over it, as in the launcher.
-    args.no_push = (resolve_no_push(repo_root, args.no_push)
+    args.no_push = (resolve_no_push(config_root, args.no_push)
                     if args.no_push or not args.push else False)
 
     # Resolve --clarify with the same shape as --no-push (DESIGN §11).
     # Re-attach to args so _orchestrate() folds it into state.json under
     # the canonical "clarify" key.
-    args.clarify = resolve_clarify(repo_root, args.clarify)
+    args.clarify = resolve_clarify(config_root, args.clarify)
 
     # Resolve --dangerously-skip-permissions (DESIGN §12 escape hatch).
     # Same precedence shape as --no-push / --clarify. Re-attach to args
@@ -95697,7 +95713,7 @@ def main() -> int | None:
     # "dangerously_skip_permissions" key; claude_p reads it from there
     # on every invocation instead of threading another parameter.
     args.dangerously_skip_permissions = resolve_dangerously_skip_permissions(
-        repo_root, args.dangerously_skip_permissions)
+        config_root, args.dangerously_skip_permissions)
 
     # Resolve --skip-overlap-judge (DESIGN §5 *Cross-domain surface
     # overlap*). Same precedence shape as --clarify /
@@ -95705,7 +95721,7 @@ def main() -> int | None:
     # folds it into state.json under the canonical "skip_overlap_judge"
     # key; phase_overlap_judge reads it from there on entry.
     args.skip_overlap_judge = resolve_skip_overlap_judge(
-        repo_root, args.skip_overlap_judge)
+        config_root, args.skip_overlap_judge)
 
     # Resolve --skip-adherence-check (instruction-adherence gate). Same
     # precedence shape as the other skip flags. Re-attach to args so
@@ -95713,45 +95729,45 @@ def main() -> int | None:
     # "skip_adherence_check" key; the planner check loop reads it from
     # there on entry.
     args.skip_adherence_check = resolve_skip_adherence_check(
-        repo_root, args.skip_adherence_check)
+        config_root, args.skip_adherence_check)
     args.skip_coverage_check = resolve_skip_coverage_check(
-        repo_root, args.skip_coverage_check)
+        config_root, args.skip_coverage_check)
 
     # Resolve --skip-completeness-check (the conformer's gating
     # solution_defects axis, DESIGN §9). Same precedence shape; _orchestrate()
     # folds it into state.json under "skip_completeness_check"; _settle_subtask
     # and _run_final_conformance read it from there.
     args.skip_completeness_check = resolve_skip_completeness_check(
-        repo_root, getattr(args, "skip_completeness_check", False))
+        config_root, getattr(args, "skip_completeness_check", False))
 
     # Resolve --skip-integration-check (the integration_judge behavioral-
     # defect gate, DESIGN §8). Same precedence shape; _orchestrate() folds
     # it into state.json under "skip_integration_check"; integrate_wave's
     # `_run_integration_judge_gate` reads it from there on entry.
     args.skip_integration_check = resolve_skip_integration_check(
-        repo_root, getattr(args, "skip_integration_check", False))
+        config_root, getattr(args, "skip_integration_check", False))
 
     # Resolve --skip-classification-check (the classification_judge
     # category-set gate, DESIGN §8). Same precedence shape; _orchestrate()
     # folds it into state.json under "skip_classification_check";
     # phase_classification_gate reads it from there on entry.
     args.skip_classification_check = resolve_skip_classification_check(
-        repo_root, getattr(args, "skip_classification_check", False))
+        config_root, getattr(args, "skip_classification_check", False))
 
     # Resolve --stop-on-blocked; _orchestrate() folds it into state.json.
     args.stop_on_blocked = resolve_stop_on_blocked(
-        repo_root, getattr(args, "stop_on_blocked", False))
+        config_root, getattr(args, "stop_on_blocked", False))
 
     # Resolve --stop-on-repo-change; _orchestrate() folds it into state.json.
     args.stop_on_repo_change = resolve_stop_on_repo_change(
-        repo_root, getattr(args, "stop_on_repo_change", False))
+        config_root, getattr(args, "stop_on_repo_change", False))
 
     # Resolve --skip-satisfied-check (DESIGN §8 *Already-satisfied subtask
     # elimination*). Same precedence shape as the other skip flags.
     # _orchestrate() folds it into state.json under "skip_satisfied_check";
     # _filter_satisfied_subtasks reads it from there on entry.
     args.skip_satisfied_check = resolve_skip_satisfied_check(
-        repo_root, args.skip_satisfied_check)
+        config_root, args.skip_satisfied_check)
 
     # Resolve --skip-budget-check (DESIGN §13 *Budget feasibility — fail
     # fast at the cheapest moment*). Same precedence shape as the other
@@ -95759,55 +95775,55 @@ def main() -> int | None:
     # state.json under the canonical "skip_budget_check" key;
     # check_budget_feasibility() reads it from there.
     args.skip_budget_check = resolve_skip_budget_check(
-        repo_root, args.skip_budget_check)
+        config_root, args.skip_budget_check)
 
     args.strict_conformer = resolve_strict_conformer(
-        repo_root, args.strict_conformer)
+        config_root, args.strict_conformer)
 
     args.skip_base_baseline = resolve_skip_base_baseline(
-        repo_root, args.skip_base_baseline)
+        config_root, args.skip_base_baseline)
     args.skip_acceptance_check = resolve_skip_acceptance_check(
-        repo_root, args.skip_acceptance_check)
+        config_root, args.skip_acceptance_check)
 
     args.skip_repo_map = resolve_skip_repo_map(
-        repo_root, args.skip_repo_map)
+        config_root, args.skip_repo_map)
 
     args.dangerously_allow_uncapped = resolve_dangerously_allow_uncapped(
-        repo_root, args.dangerously_allow_uncapped)
+        config_root, args.dangerously_allow_uncapped)
 
     # Forced constrained decoding (DESIGN §7 *Forcing constrained decoding*).
     caps["force_strict_output"] = resolve_dangerously_force_strict_output(
-        repo_root, args.dangerously_force_strict_output)
+        config_root, args.dangerously_force_strict_output)
 
     # Resolve --pr-template: free-form string (no enum). Re-attach to
     # args so phase_finalize sees the resolved value via
     # `args.pr_template`. None means "alphabetically first .md in
     # PULL_REQUEST_TEMPLATE/" (the discovery helper's default).
     args.pr_template = resolve_pr_template(
-        repo_root, getattr(args, "pr_template", None))
+        config_root, getattr(args, "pr_template", None))
 
     # Resolve --pr-base-branch: free-form string (no enum), None when
     # unset. The default-to-working_branch fallback happens at the
     # run-start call site (working_branch isn't known until git HEAD is
     # read there), not here.
     args.pr_base_branch = resolve_pr_base_branch(
-        repo_root, getattr(args, "pr_base_branch", None))
+        config_root, getattr(args, "pr_base_branch", None))
 
     # Resolve --inspect-dir: CLI flags (repeatable) → LEERIE_INSPECT_DIRS
     # env (colon-separated) → [] (no leerie.toml key:
     # REPO_CONFIG_LOCATION_KEYS). Re-attached to args so _orchestrate() can fold it into state.
     args.inspect_dirs = resolve_inspect_dirs(
-        repo_root, getattr(args, "inspect_dir", None))
+        config_root, getattr(args, "inspect_dir", None))
 
-    args.judge_dir = resolve_judge_dir(repo_root, args.judge_dir)
-    args.heal_dir = resolve_heal_dir(repo_root, args.heal_dir)
+    args.judge_dir = resolve_judge_dir(config_root, args.judge_dir)
+    args.heal_dir = resolve_heal_dir(config_root, args.heal_dir)
     args.heal_max_rounds = resolve_heal_max_rounds(
-        repo_root, getattr(args, "heal_max_rounds", None))
+        config_root, getattr(args, "heal_max_rounds", None))
     args.heal_success_threshold = resolve_heal_success_threshold(
-        repo_root, getattr(args, "heal_success_threshold", None))
+        config_root, getattr(args, "heal_success_threshold", None))
 
     args.subtask_tests = resolve_subtask_tests(
-        repo_root, getattr(args, "subtask_tests", None))
+        config_root, getattr(args, "subtask_tests", None))
 
     # A resumed run continues under the choices it was started with (DESIGN
     # §6 *A resumed run continues under the choices it was started with*):
@@ -96072,7 +96088,7 @@ def main() -> int | None:
         # re-raise escaping here would skip the `exit_code` assignment and
         # crash the run with exit 1 instead of pausing resumably.
         asyncio.run(_best_effort_capture_deps(
-            repo_root, st, caps, models, efforts, "context-overflow pause"))
+            st, caps, models, efforts, "context-overflow pause"))
         exit_code = EXIT_LOCKED
 
     except DiskLowSpace as e:
@@ -96115,7 +96131,7 @@ def main() -> int | None:
         # re-raise escaping here would skip the `exit_code` assignment and
         # crash the run with exit 1 instead of pausing resumably.
         asyncio.run(_best_effort_capture_deps(
-            repo_root, st, caps, models, efforts, "disk-low pause"))
+            st, caps, models, efforts, "disk-low pause"))
         # `exit_code` / `abnormal` are deliberately NOT set here — they are
         # set at the top of this arm, before the guarded save, so that every
         # statement below them is best-effort.
@@ -96165,7 +96181,7 @@ def main() -> int | None:
         # Best-effort dep_capture in its own asyncio.run (DESIGN §6½).
         # Non-fatal. Mirrors the RateLimitedExit post-loop pattern.
         asyncio.run(_best_effort_capture_deps(
-            repo_root, st, caps, models, efforts, "auth-locked pause"))
+            st, caps, models, efforts, "auth-locked pause"))
         exit_code = EXIT_LOCKED
     except RateLimitedExit as e:
         # Claude Code session-limit / rate-limit (or out-of-credits mid-stream
@@ -96209,7 +96225,7 @@ def main() -> int | None:
             # Best-effort dep_capture in its own asyncio.run (DESIGN §6½).
             # Non-fatal. Mirrors the cancel-arm pattern.
             asyncio.run(_best_effort_capture_deps(
-                repo_root, st, caps, models, efforts, "out-of-credits pause"))
+                st, caps, models, efforts, "out-of-credits pause"))
             exit_code = EXIT_LOCKED
         else:
             log(f"rate-limited: {e.raw_message}")
@@ -96254,7 +96270,7 @@ def main() -> int | None:
                 except BaseException as cleanup_err:
                     log(f"cleanup failed (non-fatal): {_exc_text(cleanup_err)}")
                 asyncio.run(_best_effort_capture_deps(
-                    repo_root, st, caps, models, efforts,
+                    st, caps, models, efforts,
                     "rate-limit pause (wait exceeds ceiling)"))
                 exit_code = EXIT_LOCKED
                 rc = None
@@ -96280,7 +96296,7 @@ def main() -> int | None:
         # Best-effort dep_capture in its own asyncio.run (DESIGN §6½).
         # Mirrors the RateLimitedExit post-loop pattern. Non-fatal.
         asyncio.run(_best_effort_capture_deps(
-            repo_root, st, caps, models, efforts, "cancel-arm capture"))
+            st, caps, models, efforts, "cancel-arm capture"))
         exit_code = 130
     except InterruptedBySignal as e:
         # SIGTERM / SIGHUP → external orchestration (CI cancel, systemd
@@ -96294,7 +96310,7 @@ def main() -> int | None:
         # Best-effort dep_capture in its own asyncio.run (DESIGN §6½).
         # Non-fatal.
         asyncio.run(_best_effort_capture_deps(
-            repo_root, st, caps, models, efforts, "signal-arm capture"))
+            st, caps, models, efforts, "signal-arm capture"))
         # 128 + signal number; SIGTERM=15 → 143, SIGHUP=1 → 129.
         signum = getattr(signal, str(e), None)
         exit_code = (128 + int(signum)) if signum else 1

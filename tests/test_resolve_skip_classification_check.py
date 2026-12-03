@@ -133,6 +133,7 @@ def _state(leerie, tmp_path):
     st = leerie.State.__new__(leerie.State)
     st.data = {"categories": ["bug-fixing"]}
     st.run_dir = tmp_path
+    st.repo_root = tmp_path
     st.save = lambda: None
     st.bump_workers = lambda caps: None
     return st

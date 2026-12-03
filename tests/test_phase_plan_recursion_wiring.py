@@ -104,6 +104,7 @@ def _make_state(leerie, skip_repo_map: bool = False) -> MagicMock:
     }
     # st.data is a real dict; .get, __getitem__, __setitem__ all work natively.
     st.leerie_root = Path("/tmp/fake-leerie-root")
+    st.repo_root = Path.cwd()
     st.save = MagicMock()
     st.bump_workers = MagicMock()
     return st

@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -260,6 +261,7 @@ def _drive_plan(leerie, monkeypatch, st, replies):
             replies[min(len(planner_calls), len(replies)) - 1]))
 
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    st.repo_root = Path.cwd()  # the `repo` fixture's checkout
     caps = dict(leerie.DEFAULT_CAPS)
     caps["planner_samples"] = 1
     plans = asyncio.run(leerie.phase_plan("fix the report", st, caps,
