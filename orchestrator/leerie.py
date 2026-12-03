@@ -37211,18 +37211,22 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     for step in install:
         log("  installed for them, as the repository does: "
             + shlex.join(step["command"]))
-    _resolve_memory_caps(caps, st.config_root)
+    _resolve_memory_caps(caps, repo_root)
     return install
 
 
-def _resolve_memory_caps(caps: dict, repo_root: Path) -> None:
+def _resolve_memory_caps(caps: dict, repo_root: Path,
+                         *more_roots: Path) -> None:
     """Resolve the per-worker memory ceiling and demand estimate (N14-16)
     against the Node heap the repository's build/lint/test commands
     declare. Run at start, and again once phase 1½ (or a resume) has the
     commands read from the repository: before that an undeclared axis has
     no command, and so no script to read a heap from (DESIGN §6½ *A
-    repository's build, lint and test commands are read from it*)."""
-    declared = _declared_node_heap_bytes(repo_root)
+    repository's build, lint and test commands are read from it*).
+    The heap is repository content, so a run of several passes every
+    repository's root and the largest declared one sizes the ceiling."""
+    heaps = [_declared_node_heap_bytes(r) for r in (repo_root, *more_roots)]
+    declared = max((h for h in heaps if h is not None), default=None)
     caps["worker_memory_max_bytes"] = resolve_worker_memory_max(
         repo_root, caps["max_parallel"], caps.get("worker_memory_max_cli"),
         declared_heap_bytes=declared)
@@ -93904,7 +93908,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # the Node heap those commands declare.
         _resume_provision_env(st, os.environ)
         if isinstance((st.data.get("provision") or {}).get("blt"), dict):
-            _resolve_memory_caps(caps, st.config_root)
+            _resolve_memory_caps(
+                caps, *map(Path, _workspace_roots(st.config_root).values()))
         supplied = (json.loads(Path(args.answers).read_text())
                     if args.answers else None)
     else:
@@ -95676,7 +95681,8 @@ def main() -> int | None:
     # Resolved once here, not inside the resolver, so the ceiling and the
     # admission demand estimate share one scan (and one log line).
     caps["worker_memory_max_cli"] = args.worker_memory_max
-    _resolve_memory_caps(caps, config_root)
+    _resolve_memory_caps(
+        caps, *map(Path, _workspace_roots(config_root).values()))
 
     # Resolve source-of-truth and per-worker model preferences once per run.
     # Both die() on a bad value so typos in leerie.toml or env vars are

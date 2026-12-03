@@ -49,3 +49,31 @@ def test_with_several_a_repository_file_sets_only_its_own_commands(
                         == f"make test-{alias}")
     finally:
         st.release_lock()
+
+
+def test_a_declared_node_heap_is_read_from_every_repository(
+        leerie, tmp_path, monkeypatch):
+    """The heap is repository content: the directory holding several
+    repositories declares none, so each root is scanned and the largest
+    sizes the ceiling."""
+    heaps = {"svc-a": 4096, "svc-b": 8192}
+    for alias, mb in heaps.items():
+        (tmp_path / alias).mkdir()
+        (tmp_path / alias / "package.json").write_text(
+            '{"scripts": {"test": "NODE_OPTIONS=--max-old-space-size='
+            f'{mb} vitest run"}}}}')
+        (tmp_path / alias / ".leerie").mkdir()
+        (tmp_path / alias / ".leerie" / "config.toml").write_text(
+            'test = "npm run test"\n')
+    monkeypatch.delenv(leerie.WORKER_MEMORY_MAX_ENV, raising=False)
+    monkeypatch.setattr(leerie, "_auto_worker_memory_max",
+                        lambda *_a, **_k: 6 * 1024**3)
+    monkeypatch.setattr(leerie, "_cgroup_slice_info", lambda: None)
+    caps = {"max_parallel": 2}
+    try:
+        leerie._resolve_memory_caps(
+            caps, tmp_path / "svc-b", tmp_path / "svc-a")
+        assert caps["worker_memory_max_bytes"] == (
+            8192 * 1024**2 + leerie._NODE_HEAP_HEADROOM_BYTES)
+    finally:
+        leerie._configure_cpu_share(1)

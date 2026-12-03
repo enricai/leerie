@@ -374,6 +374,7 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
     class _FakeSt:
         run_id = "r-terminal-auth"
         run_dir = "/state/runs/r-terminal-auth"
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure(raw_message),
@@ -382,7 +383,6 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
         "_save_state_best_effort": fake_save,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {"c": 1},
         "models": {"m": 1},
         "efforts": {"e": 1},
@@ -461,6 +461,7 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
     class _FakeSt:
         run_id = "r-cleanup-raises"
         run_dir = "/state/runs/r-cleanup-raises"
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure("session expired and could not be "
@@ -472,7 +473,6 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
         # The handler names a cleanup failure through `_exc_text` (#319).
         "_exc_text": leerie._exc_text,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {},
         "models": {},
         "efforts": {},
@@ -520,6 +520,7 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
     class _FakeSt:
         run_id = "r-capture-reraises"
         run_dir = "/state/runs/r-capture-reraises"
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure("session expired and could not be "
@@ -529,7 +530,6 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
         "_save_state_best_effort": fake_save,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {},
         "models": {},
         "efforts": {},

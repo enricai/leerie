@@ -5720,7 +5720,10 @@ commands are recorded at `st.data["provision"]["blt"]`, set as
 commands and no install step. Then
 `_resolve_memory_caps(caps, repo_root)` resolves the memory ceiling and
 demand again: the declared Node heap is read from the scripts those
-commands run, which the start-of-run resolution could not see.
+commands run, which the start-of-run resolution could not see. The heap
+is repository content, not a run-level knob: the start-of-run and
+`resume` calls pass every repository's root (`_workspace_roots`), and the
+largest declared heap counts.
 `_resume_provision_env` sets `_DISCOVERED_BLT` from `provision.blt` on
 `resume`. Pinned by `tests/test_blt_discovery.py`.
 
