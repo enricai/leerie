@@ -40,6 +40,8 @@ def planned(leerie, run, monkeypatch):
         "feat-000": {"repo": "web", "depends_on": ["feat-001"]},
         "feat-002": {"repo": "web", "depends_on": ["feat-000"]},
         "feat-003": {"repo": "web"}}}))
+    (rd / "subtasks").mkdir()
+    (rd / "subtasks" / "feat-002.json").write_text('{"repo": "web"}')
     monkeypatch.setattr(leerie, "_PEER_VIEWS", {})
     st = _St(rd)
     view = leerie._peer_view_path(rd, "api", "feat-002")
@@ -111,7 +113,9 @@ def test_no_cross_repo_predecessor_no_view(leerie, planned):
 
 def test_settling_releases_the_view(leerie, planned):
     _make(leerie, planned)
-    leerie._drop_peer_views(planned["run_dir"], "feat-002", planned["own"])
+    with leerie._bound_subtask(planned["run_dir"], "feat-002"):
+        asyncio.run(leerie._release_settled_trees(
+            "feat-002", planned["run_dir"], {"status": "blocked"}))
     assert not planned["view"].exists()
     assert leerie._peer_view_paths(planned["own"]) == []
     assert str(planned["view"]) not in run_git_out(
