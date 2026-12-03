@@ -205,7 +205,7 @@ def _stub_common(leerie, monkeypatch, calls: dict):
         leerie, "_warn_provider_subset_subtasks", lambda plans: None)
     monkeypatch.setattr(
         leerie, "_filter_offtree_subtasks",
-        lambda plans, repo_root, inspect_dirs, st: calls.__setitem__(
+        lambda plans, roots, inspect_dirs, st: calls.__setitem__(
             "_filter_offtree_subtasks",
             calls.get("_filter_offtree_subtasks", 0) + 1))
 
