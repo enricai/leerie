@@ -213,3 +213,31 @@ def test_finalize_state_dir_unset_falls_back_to_repo(tmp_path):
         f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
     )
     assert "ready to push" in r.stdout
+
+
+def test_each_alias_reads_its_own_working_branch_record(tmp_path):
+    """In a run of several repositories each invocation reads
+    `working-branch.<alias>`, never the plain name or a sibling's record."""
+    repo = init_git_repo(tmp_path / "repo")
+    _add_run_branch_with_extra_commit(repo)
+    run_dir = repo / ".leerie" / "runs" / "test"
+    run_dir.mkdir(parents=True)
+    (run_dir / "working-branch.api").write_text("main")
+    (run_dir / "working-branch.web").write_text("web-only-branch")
+
+    import os as _os
+    env = {k: v for k, v in _os.environ.items() if k != "LEERIE_STATE_DIR"}
+    env["LEERIE_REPO_ALIASES"] = "api,web"
+    results = {
+        alias: subprocess.run(
+            [str(FINALIZE_SH), "test"], cwd=repo,
+            env={**env, "LEERIE_REPO_ALIAS": alias},
+            capture_output=True, text=True, check=False)
+        for alias in ("api", "web")
+    }
+
+    api, web = results["api"], results["web"]
+    assert api.returncode == 0, f"stderr={api.stderr!r}"
+    assert "1 commit(s) ahead of main" in api.stdout
+    assert web.returncode == 2, f"stdout={web.stdout!r}"
+    assert "web-only-branch" in web.stderr
