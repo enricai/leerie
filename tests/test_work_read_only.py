@@ -28,6 +28,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.launcher_argv_extract import extract_run_argv
 from tests.conftest import run_git_at  # noqa: E402
 from tests.conftest import PerRepoFields, per_repo  # noqa: E402
 
@@ -83,13 +84,16 @@ def _run_argv() -> str:
 
 def test_the_checkout_is_mounted_read_only_and_state_lives_outside_it():
     argv = _run_argv()
-    # The one repository at `/work/<alias>` (DESIGN §6 *The workspace*,
-    # *Mounts*), read-only, and nothing else at or below /work.
-    mounts = [ln.strip() for ln in argv.splitlines()
-              if re.search(r':(/work|\$REPO_MOUNT)(:|"|/)', ln)
+    # Every repository at `/work/<alias>` (DESIGN §6 *The workspace*,
+    # *Mounts*), read-only, and nothing else at or below /work: the argv takes
+    # its mounts from the assembly just before it.
+    assembled = extract_run_argv()
+    mounts = [ln.strip() for ln in assembled.splitlines()
+              if re.search(r':/work(:|"|/)', ln) and "-v " in ln
               and not ln.strip().startswith("#")]
-    assert mounts == ['-v "$USER_REPO:$REPO_MOUNT:ro"']
-    assert '\nREPO_MOUNT="/work/$REPO_ALIAS"\n' in LAUNCHER.read_text()
+    assert mounts == ['_repo_run_args+=(-v "${WORKSPACE_PATHS[$_i]}:'
+                      '/work/${WORKSPACE_ALIASES[$_i]}:ro")']
+    assert '"${_repo_run_args[@]}"' in argv
     # The in-checkout state-root fallback is unreachable in the container.
     assert "-e LEERIE_STATE_DIR=/leerie-state" in argv
     assert '-v "$LEERIE_STATE_HOST_DIR:/leerie-state"' in argv

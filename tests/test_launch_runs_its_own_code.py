@@ -66,8 +66,9 @@ def _harness() -> str:
         + _staging_span()
         + """
 USER_REPO="$HOME/repo"
-REPO_ALIAS="repo"
-REPO_MOUNT="/work/$REPO_ALIAS"
+WORKSPACE_PATHS=("$USER_REPO")
+WORKSPACE_ALIASES=("repo")
+WORKSPACE_PR_BASES=("")
 IMAGE_TAG="leerie:$LEERIE_VERSION"
 LEERIE_STATE_HOST_DIR="$HOME/state"
 TTY_FLAGS="-i"

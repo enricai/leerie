@@ -47,8 +47,9 @@ nerdctl() { for a in "$@"; do printf '%s\\n' "$a"; done; }
 TTY_FLAGS="-i"
 _cidfile="/dev/null"
 _container_name="leerie-1793883015-4242"
-REPO_ALIAS="$(basename "$USER_REPO")"
-REPO_MOUNT="/work/$REPO_ALIAS"
+WORKSPACE_PATHS=("$USER_REPO")
+WORKSPACE_ALIASES=("$(basename "$USER_REPO")")
+WORKSPACE_PR_BASES=("")
 REPO_IMAGE_REF=""
 LEERIE_COMMIT=""
 AUTH_MOUNTS=()
