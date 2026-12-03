@@ -7158,6 +7158,26 @@ def _bound_subtask(leerie_dir: Path,
     return _bound_repo(_sid_repo(leerie_dir, sid))
 
 
+def _wave_by_repo(leerie_dir: Path,
+                  sids: Iterable[str]) -> list[tuple[str, list[str]]]:
+    """`[(alias, sids)]`: `sids` grouped by the repository each belongs to
+    (`_sid_repo`), repositories in workspace order, each group in the order
+    given. What integration does to a wave is done per group, bound
+    (DESIGN §6 *The run branch is the resume contract*)."""
+    groups: dict[str, list[str]] = {}
+    for sid in sids:
+        groups.setdefault(_sid_repo(leerie_dir, sid), []).append(sid)
+    order = _repo_aliases()
+    return sorted(groups.items(), key=lambda g: order.index(g[0]))
+
+
+def _integration_repo_line(repo: str) -> str:
+    """The line of an integrator's or integration judge's payload naming the
+    repository it works in: the `repo` its result must give. Empty with one
+    repository, whose schemas have no `repo`."""
+    return f"Repository (`repo`): {repo}\n" if _multi_repo() else ""
+
+
 def _subtask_worktree_path(leerie_dir: Path, sid: str) -> Path:
     """`<run-dir>/worktrees.<alias>/<prefix>-<sid>`, the alias `sid`'s own
     (`_sid_repo`) — where `new-worktree.sh` puts a subtask's worktree. The
@@ -92184,6 +92204,7 @@ def _integration_repair_prompt(leerie_dir: Path, sid: str,
         "committed merge).\n"
         f"LEERIE_DIR is {leerie_dir}.\n"
         f"Incoming subtask: {sid}\n"
+        f"{_integration_repo_line(_sid_repo(leerie_dir, sid))}"
         "Already-integrated subtasks it may conflict with: "
         f"{', '.join(integrated) or 'none'}\n"
         f"Merge commit under repair: {merge_sha} (committed to this staging "
@@ -92259,6 +92280,7 @@ async def _integration_judge_verdict(
         user_prompt = (
             f"CONFLICT RESOLUTION TO REVIEW:\n"
             f"Incoming subtask: {sid}\n"
+            f"{_integration_repo_line(repo)}"
             f"Intent: {intent}\n\n"
             f"Already-integrated subtasks: "
             f"{', '.join(integrated_so_far) or 'none'}\n\n"
@@ -93135,6 +93157,12 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
     cherry-pick); resolve conflicts with an integrator worker. Returns the
     list of integrated ids.
 
+    Each repository's subtasks merge into that repository's staging: a wave
+    is split by `_wave_by_repo`, in workspace order, and each group runs
+    with its repository bound, so its "already integrated" list, merge,
+    integrator, integration gate, repair, back-out and rescue refs are all
+    that repository's (DESIGN §6 *The workspace*).
+
     An integrator that does not produce a resolved merge never lets an
     unresolved conflict proceed onto a corrupt staging tree, but *how* it
     ends depends on whether it reached a verdict or died (DESIGN §7 *The
@@ -93157,6 +93185,15 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
       most `integrator_crash_retries` times; spent, the subtask is backed out
       like a verdict, with the rescue refs in its reason. Never a `die()`:
       the run is meant to finish without a `resume`."""
+    groups = _wave_by_repo(leerie_dir, wave)
+    alias = _BOUND_REPO.get()
+    if alias is None or [a for a, _ in groups] != [alias]:
+        merged: list[str] = []
+        for repo, sids in groups:
+            with _bound_repo(repo):
+                merged += await integrate_wave(
+                    sids, results, leerie_dir, caps, st, models, efforts)
+        return merged
     integrated: list[str] = []
     staging = (_staging_path(leerie_dir)).resolve()
     # Sids of this wave a PRIOR invocation already merged (a resumed wave
@@ -93333,6 +93370,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
             f"Resolve the in-progress merge conflict in this worktree.\n"
             f"LEERIE_DIR is {leerie_dir}.\n"
             f"Incoming subtask: {sid}\n"
+            f"{_integration_repo_line(alias)}"
             f"Already-integrated subtasks it may conflict with: "
             f"{', '.join(integrated_so_far) or 'none'}"]
 
@@ -93349,7 +93387,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
                     autonomous=True, caps=caps, st=st,
                     model=models["integrator"],
                     effort=efforts["integrator"],
-                    sid=f"integrator-{sid}"), _sid_repo(st.path.parent, sid))
+                    sid=f"integrator-{sid}"), alias)
             except (WorkerError, subprocess.TimeoutExpired) as exc:
                 # Both are infrastructure — a timeout no less than a killed
                 # session or an exit with no schema-valid JSON — and both
@@ -93427,7 +93465,7 @@ async def integrate_wave(wave: list[str], results: dict[str, dict],
             results[sid] = {"subtask_id": sid, "status": "unconverged",
                             "summary": "integration backed out"}
             continue
-        ires = _reject_foreign_integration(ires, _sid_repo(st.path.parent, sid))
+        ires = _reject_foreign_integration(ires, alias)
         if ires.get("status") == "resolved":
             # the integrator must have actually committed the merge — a
             # 'resolved' claim with the worktree still mid-merge is a lie,
@@ -93700,12 +93738,20 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # its work only on its subtask branch (DESIGN §6 *Skipping a settled
         # subtask never skips its integration*).
         in_flight = st.data.get("redrive_in_flight") or {}
-        unintegrated_sids = await _wave_sids_not_integrated(
-            _staging_path(leerie_dir), st.run_id,
-            [sid for sid in wave if sid not in remaining
-             and prior.get(sid) == "complete" and not gate.get(sid)
-             # Never a branch a re-drive left mid-round (review round 2 M2).
-             and sid not in in_flight], st.data.get("settled_heads"))
+        # Asked of each repository's own staging: integration is never
+        # stored, so a crash between two repositories' merges re-enters the
+        # wave and merges only what is missing.
+        unintegrated_sids: list[str] = []
+        for alias, sids in _wave_by_repo(leerie_dir, [
+                sid for sid in wave if sid not in remaining
+                and prior.get(sid) == "complete" and not gate.get(sid)
+                # Never a branch a re-drive left mid-round (review round 2
+                # M2).
+                and sid not in in_flight]):
+            with _bound_repo(alias):
+                unintegrated_sids += await _wave_sids_not_integrated(
+                    _staging_path(leerie_dir), st.run_id, sids,
+                    st.data.get("settled_heads"))
         if unintegrated_sids:
             log(f"phase 5: wave {wi + 1} of {len(waves)} — "
                 f"{', '.join(unintegrated_sids)} settled complete but not "
@@ -93833,12 +93879,14 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # conflict marker means integration broke the tree. Per-subtask
         # quality is the implementer's §8 confidence gate — there is no
         # LLM wave-level re-validation (see DESIGN §8, §9).
-        staging_path = _staging_path(leerie_dir)
-        marker_err = await _scan_conflict_markers(staging_path)
-        if marker_err:
-            die(f"wave {wi + 1}: {marker_err}\n"
-                f"Resolve manually in {staging_path}, commit, "
-                "then re-run with resume.")
+        for alias, _sids in _wave_by_repo(leerie_dir, wave):
+            with _bound_repo(alias):
+                staging_path = _staging_path(leerie_dir)
+                marker_err = await _scan_conflict_markers(staging_path)
+            if marker_err:
+                die(f"wave {wi + 1}: {marker_err}\n"
+                    f"Resolve manually in {staging_path}, commit, "
+                    "then re-run with resume.")
 
         if blocked:
             if integrated:
