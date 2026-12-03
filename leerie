@@ -7088,6 +7088,91 @@ if [ "$RUNTIME" = "local" ] && [ -n "$_wt_gitdir" ] && [ -n "$_wt_common" ] && [
 fi
 unset _wt_gitdir _wt_common
 
+# 1c. A repository that borrows objects through `objects/info/alternates`
+#     (`git clone --reference`, `--shared`, `submodule update --reference`)
+#     is complete on the host only with the directories it borrows from, and
+#     only the checkout is mounted. Each is mounted read-only at the path git
+#     inside the container resolves the entry to, so git's own reading of
+#     the unchanged file finds it (DESIGN §6 *A user repository that borrows
+#     objects is mounted whole*). Local runtime only: fly/ec2 seed from a
+#     bundle or clone made on the host, which reads them here.
+ALTERNATE_MOUNTS=()
+# Prints `<host path>\0<container path>\0` per borrowed object directory
+# (NUL, the one byte no path holds). $1 the checkout's absolute git
+# common dir, $2 the checkout, $3 where the container mounts it.
+_alternate_object_mounts() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import codecs
+import os
+import sys
+
+common, checkout, mount = sys.argv[1:4]
+checkout = os.path.realpath(checkout)
+
+
+def entries(objects: str) -> list[str]:
+    """The entries of `objects/info/alternates`, as git reads them."""
+    try:
+        with open(os.path.join(objects, "info", "alternates"), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    out = []
+    for line in raw.split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        if line.startswith(b'"') and line.endswith(b'"') and len(line) > 1:
+            # git's C-style quoting (quote.c unquote_c_style).
+            line = codecs.escape_decode(line[1:-1])[0]
+        out.append(line.decode("utf-8", "surrogateescape"))
+    return out
+
+
+def inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+# Every repository in the checkout: its own, and each one under `modules/`.
+starts = [os.path.join(common, "objects")]
+for top, dirs, _files in os.walk(os.path.join(common, "modules")):
+    if "objects" in dirs and os.path.isfile(os.path.join(top, "HEAD")):
+        starts.append(os.path.join(top, "objects"))
+    dirs[:] = [d for d in dirs if d not in ("objects", "refs", "logs")]
+
+seen = set()
+queue = []
+for host in starts:
+    real = os.path.realpath(host)
+    if not inside(real, checkout):
+        continue  # not in the mount: git in the container cannot reach it
+    queue.append((real, os.path.join(mount, os.path.relpath(real, checkout))))
+while queue:
+    host_base, ctr_base = queue.pop(0)
+    for entry in entries(host_base):
+        if os.path.isabs(entry):
+            host, ctr = os.path.realpath(entry), os.path.normpath(entry)
+        else:
+            host = os.path.realpath(os.path.join(host_base, entry))
+            ctr = os.path.normpath(os.path.join(ctr_base, entry))
+        if not os.path.isdir(host) or ctr in seen:
+            continue
+        seen.add(ctr)
+        if not inside(ctr, mount):
+            sys.stdout.buffer.write(
+                os.fsencode(host) + b"\0" + os.fsencode(ctr) + b"\0")
+        queue.append((host, ctr))
+PY
+}
+if [ "$RUNTIME" = "local" ]; then
+  _alt_common="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  if [ -n "$_alt_common" ]; then
+    while IFS= read -r -d '' _alt && IFS= read -r -d '' _alt_ctr; do
+      ALTERNATE_MOUNTS+=(-v "$_alt:$_alt_ctr:ro")
+    done < <(_alternate_object_mounts "$_alt_common" "$USER_REPO" "$REPO_MOUNT")
+  fi
+  unset _alt_common _alt _alt_ctr
+fi
+
 # 2. origin remote present (required for `git push`). Skipped under
 #    --no-push. We do NOT preflight `gh auth status` or even check `gh`
 #    presence here — both are needed only at PR-creation time, and
@@ -11901,6 +11986,8 @@ else
     ${AUTH_MOUNTS[@]+"${AUTH_MOUNTS[@]}"}
     ${CACHE_MOUNTS[@]+"${CACHE_MOUNTS[@]}"}
     ${INSPECT_MOUNTS[@]+"${INSPECT_MOUNTS[@]}"}
+    # The object directories the checkout borrows (step 1c above).
+    ${ALTERNATE_MOUNTS[@]+"${ALTERNATE_MOUNTS[@]}"}
     -w /work
     "${REPO_IMAGE_REF:-$IMAGE_TAG}" ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}
     ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"}

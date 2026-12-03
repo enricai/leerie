@@ -2689,6 +2689,39 @@ r16 H2's two scenarios):
   clones from the `.gitmodules` URL into that worktree's own admin
   directory. Measured: today's layout did not reuse the user's
   `.git/modules`, so nothing changes.
+- *A user repository that borrows objects (`objects/info/alternates`) is
+  mounted whole* (#600). `git clone --reference`, `--shared` and
+  `git submodule update --reference` make a repository whose objects partly
+  live in another repository's object directory, named in
+  `objects/info/alternates`. On the host that repository is complete. In
+  the local container only the checkout was mounted, so git could not
+  resolve the entry ("unable to normalize alternate object path"), every
+  borrowed object was missing, and the run repository's creation fetch
+  stopped the run with "not our ref". Every other read of the checkout saw
+  the same incomplete repository.
+
+  The rule: the container sees the user's repository as the host does. The
+  launcher mounts, read-only, every object directory a repository in the
+  checkout borrows — the checkout's own and each submodule's under the git
+  directory's `modules/`, and transitively what each borrowed directory
+  borrows in turn — at the path git inside the container resolves the entry
+  to: an absolute entry at its own path, a relative one against the
+  borrowing object directory's path in the container. The alternates files
+  are read as git reads them (blank and `#` lines skipped, a `"`-quoted line
+  unquoted). So git's own resolution of the unchanged file works for every
+  git process in the container, leerie's and the workers', with nothing set
+  per command. An entry that resolves inside the checkout's mount needs no
+  mount, and one git cannot resolve on the host adds nothing (git skips it
+  there too). The run's repository stays self-contained: the creation fetch
+  copies the borrowed objects into it.
+
+  Measured on the real image, rootless: with the checkout alone the
+  creation fetch fails with "not our ref"; with the borrowed directory
+  mounted at its own path it succeeds, after both of the entry's privilege
+  drops (`unshare --map-user`, and `runuser`, which on rootful is the host
+  uid). Fly and EC2 need nothing: they seed from a bundle or clone made on
+  the host, which reads the borrowed objects there (measured: a bundle of a
+  `--reference` checkout is complete).
 - *A shallow user repository* (Fly's shallow seed) yields a shallow run
   repository. Measured with a `--no-local` clone of a depth-3 copy.
 - *Partial clones (promisor remotes) and Git LFS* are not measured. None of

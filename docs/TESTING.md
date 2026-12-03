@@ -7370,6 +7370,19 @@ sample's probe never counts for the next.
   in its own repository (M1); a mid-run branch switch brings no other
   commit in (L1); a crash-left scratch directory is removed (L2). Real git,
   real scripts and helpers.
+- `tests/test_checkout_alternates_mounted.py` (11 tests, DESIGN §6 *A user
+  repository that borrows objects is mounted whole*; #600): the launcher's
+  step 1c, lifted verbatim, mounts by value an absolute `--reference` entry
+  at its own path, a relative entry where it resolves beside the container's
+  checkout, a quoted entry (a tab in the path), and what a borrowed directory
+  borrows in turn and a submodule borrows, skipping comment and blank lines;
+  nothing for an entry inside the checkout, an unresolvable one, a plain
+  clone or a non-local runtime; `_run_argv` passes `ALTERNATE_MOUNTS`; the
+  real `_ensure_run_repo` builds the run repository (user-head at the user's
+  HEAD, nothing borrowed) from a stand-in container view with the mounts in
+  place, and fails with git's "unable to normalize alternate object path"
+  without them; with `LEERIE_TEST_CONTAINER_IMAGE` set, the creation fetch
+  in the real image after the rootless privilege drop.
 - `tests/test_work_read_only.py` (17 tests, DESIGN §6 *The explicit
   channel: the user's checkout is mounted read-only*): the launcher mounts
   `$USER_REPO:/work:ro` and keeps the state root out of it; a worker-style
