@@ -317,8 +317,10 @@ DEFAULT_CAPS = {
     # cannot multiply across settles and resumes (one measured run spent
     # 15,017 s re-driving). Exhausted -> the subtask settles `unconverged`,
     # never left `blocked`. `redrive_budget_sec` is the run-level hard stop
-    # on re-drive wall time. Benched as the P7 replay: p95 re-drive time fit
-    # the budget in 90 of 90 historical runs, max 2 rounds on any subtask.
+    # on re-drive worker time — the time a re-drive's workers run, never its
+    # measurements or lock waits (#604). Benched as the P7 replay: p95
+    # re-drive time fit the budget in 90 of 90 historical runs, max 2 rounds
+    # on any subtask.
     "subtask_redrive_rounds": 2,
     "redrive_budget_sec": 14400,
     # I1 (DESIGN §8 *A worker leaves its tree clean*): how many times a
@@ -1011,7 +1013,7 @@ STATE_FIELDS = (
     # ends is shown as tests the reader can run*).
     "unmet_evidence",
     # Shared re-drive budget (DESIGN §13): the persisted per-subtask counter,
-    # the run-level wall time charged against `redrive_budget_sec`, and the
+    # the run-level worker time charged against `redrive_budget_sec`, and the
     # record of every subtask settled `unconverged`.
     "redrive_rounds", "redrive_spent_sec", "unconverged_subtasks",
     # I1 (DESIGN §8 *A worker leaves its tree clean*): a staging or
@@ -13154,6 +13156,75 @@ def _exec_lock() -> _ExecLock:
     if lock is None:
         lock = _EXEC_LOCKS[loop] = _ExecLock()
     return lock
+
+
+class _WorkerClock:
+    """Wall time during which at least one worker counted on this clock
+    exists (DESIGN §13 *The re-drive budget is worker time, not wall
+    time*): overlapping sessions count once, the time between them not at
+    all."""
+
+    def __init__(self) -> None:
+        self._busy = 0.0
+        self._active = 0
+        self._since = 0.0
+
+    def start(self) -> None:
+        if not self._active:
+            self._since = time.monotonic()
+        self._active += 1
+
+    def stop(self) -> None:
+        self._active -= 1
+        if not self._active:
+            self._busy += time.monotonic() - self._since
+
+    def seconds(self) -> float:
+        return self._busy + (time.monotonic() - self._since
+                             if self._active else 0.0)
+
+
+# Every worker of the process ticks the root clock; a scope (`_worker_clock`)
+# counts only the workers started in its context — the tasks it starts
+# inherit it.
+_WORKER_ROOT_CLOCK = _WorkerClock()
+_WORKER_CLOCKS: contextvars.ContextVar[tuple[_WorkerClock, ...]] = (
+    contextvars.ContextVar("leerie_worker_clocks", default=()))
+
+
+@contextlib.contextmanager
+def _worker_clock() -> Iterator[_WorkerClock]:
+    """A clock of the worker time spent inside this scope: what a re-drive
+    window charges `redrive_spent_sec`."""
+    clock = _WorkerClock()
+    token = _WORKER_CLOCKS.set((*_WORKER_CLOCKS.get(), clock))
+    try:
+        yield clock
+    finally:
+        _WORKER_CLOCKS.reset(token)
+
+
+@contextlib.contextmanager
+def _worker_session() -> Iterator[None]:
+    """One worker's existence, on the root clock and every scoped clock of
+    the context: `_invoke` holds it from the spawn (the execution lock
+    already held, so a wait for it is never counted) until the process has
+    exited."""
+    clocks = (_WORKER_ROOT_CLOCK, *_WORKER_CLOCKS.get())
+    for c in clocks:
+        c.start()
+    try:
+        yield
+    finally:
+        for c in clocks:
+            c.stop()
+
+
+def _worker_seconds() -> float:
+    """The worker-time reading of the innermost scoped clock, else the
+    root clock's: a window charges the difference of two readings."""
+    clocks = _WORKER_CLOCKS.get()
+    return (clocks[-1] if clocks else _WORKER_ROOT_CLOCK).seconds()
 
 
 def _exec_lock_held() -> bool:
@@ -30072,6 +30143,11 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     try:
         await exec_hold.enter_async_context(
             _exec_lock().shared(worker=True))
+        # The worker's session on the re-drive clocks, after the lock: the
+        # wait for it is never worker time (DESIGN §13 *The re-drive budget
+        # is worker time, not wall time*). Every close of `exec_hold` —
+        # the process exited, or its spawn failed — ends it.
+        exec_hold.enter_context(_worker_session())
     except BaseException:
         if stdin_file is not None:
             with contextlib.suppress(OSError):
@@ -83904,10 +83980,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     _save()
                     continue
                 # A scheduled escalation (`live` is narrowed to it above) is
-                # bounded by its own record and the wall clock, never by its
-                # owners' counters: the round that scheduled it has just drawn
-                # them, and drawing one more would take the round their other
-                # work still needs (DESIGN §8 rule 8's second exception).
+                # bounded by its own record and the re-drive time budget,
+                # never by its owners' counters: the round that scheduled it
+                # has just drawn them, and drawing one more would take the
+                # round their other work still needs (DESIGN §8 rule 8's
+                # second exception).
                 escalation_group = _redrive_escalation_open(live)
                 if escalation_group:
                     members = (list(g["members"])
@@ -83923,10 +84000,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # Its owners' shared counters are spent, but it still
                     # holds a drivable evidence key no worker was handed: one
                     # swing before the run is declared unconverged, bounded
-                    # only by the wall clock (DESIGN §8 rule 8). Without it the
-                    # item is deferred to a whole new run when one more round
-                    # could have attempted it. The swing draws past the cap
-                    # like any other round; the driven key joins
+                    # only by the re-drive time budget (DESIGN §8 rule 8).
+                    # Without it the item is deferred to a whole new run when
+                    # one more round could have attempted it. The swing draws
+                    # past the cap like any other round; the driven key joins
                     # `evidence_handed` as the group is driven and never
                     # re-grants a swing (a kill hands it back once per draw).
                     members = list(g["members"])
@@ -83973,7 +84050,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
                 round_kb |= {n["key"] for n in kb_live}
                 _save()
-                t0 = time.monotonic()
+                # The group's charge is its workers' time, never the
+                # measurements around them (DESIGN §13 *The re-drive budget
+                # is worker time, not wall time*).
+                w0 = _worker_seconds()
                 bf_start: dict | None = None
                 if bf_live:
                     # The base form on the group's start, before its worker
@@ -84114,7 +84194,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     drove = True
                     prior_members += [m for m in members
                                       if m not in prior_members]
-                    _charge_redrive_time(st, time.monotonic() - t0)
+                    _charge_redrive_time(st, _worker_seconds() - w0)
                     _close_round_charge(
                         st, (rec.pop("in_flight", None) or {}).get("charge"))
                     _settle(st, "redrive")
@@ -84535,7 +84615,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             _close_round_charge(st, (rec.pop(
                                 "in_flight", None) or {}).get("charge"))
                             _settle(st, "redrive")
-                            _charge_redrive_time(st, time.monotonic() - t0)
+                            _charge_redrive_time(st, _worker_seconds() - w0)
                             _save()
                             break
                         have = {n["key"] for n in rec["pending_controls"]}
@@ -84690,7 +84770,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         ge["defects_driven"] = handed
                     rec["defects_driven"] += [
                         k for k in handed if k not in rec["defects_driven"]]
-                _charge_redrive_time(st, time.monotonic() - t0)
+                _charge_redrive_time(st, _worker_seconds() - w0)
                 _close_round_charge(
                     st, (rec.pop("in_flight", None) or {}).get("charge"))
                 _settle(st, "redrive")
@@ -85906,15 +85986,15 @@ def _settle_already_satisfied(sid: str, drop: dict, st: State, *,
 
 # --- Shared re-drive budget (DESIGN §13 *One re-drive budget per subtask*) --
 #
-# When the in-settle re-drive clock of each subtask opened, keyed by
-# (run id, sid). Module-level, not State: a per-process timing fact, closed
-# by the wave loop when the settle returns; a crash loses at most the time
-# of one interrupted re-drive.
-_REDRIVE_CLOCKS: dict[tuple[str, str], float] = {}
+# The worker clock each subtask's in-settle re-drive reads and its reading
+# when that re-drive opened, keyed by (run id, sid). Module-level, not State:
+# a per-process timing fact, closed by the wave loop when the settle returns;
+# a crash loses at most the time of one interrupted re-drive.
+_REDRIVE_CLOCKS: dict[tuple[str, str], tuple[_WorkerClock, float]] = {}
 
 
 def _redrive_time_left(st: "State", caps: dict) -> bool:
-    """Whether the run has re-drive wall time left: `redrive_spent_sec`
+    """Whether the run has re-drive worker time left: `redrive_spent_sec`
     under `redrive_budget_sec`, the hard stop every re-drive kind shares."""
     spent = float(st.data.get("redrive_spent_sec") or 0.0)
     budget = float(caps.get("redrive_budget_sec",
@@ -86214,14 +86294,23 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
 
 
 def _open_redrive_clock(st: "State", sid: str) -> None:
-    _REDRIVE_CLOCKS.setdefault((str(st.run_id), sid), time.monotonic())
+    """Mark the worker clock of `sid`'s settle (`settle_one`'s scope) at its
+    first in-settle re-drive."""
+    clocks = _WORKER_CLOCKS.get()
+    clock = clocks[-1] if clocks else _WORKER_ROOT_CLOCK
+    _REDRIVE_CLOCKS.setdefault((str(st.run_id), sid),
+                               (clock, clock.seconds()))
 
 
 def _close_redrive_clock(st: "State", sid: str) -> float:
-    """Seconds since `sid`'s in-settle re-drive clock opened (0.0 when it
-    never did), closing it."""
-    t0 = _REDRIVE_CLOCKS.pop((str(st.run_id), sid), None)
-    return 0.0 if t0 is None else max(0.0, time.monotonic() - t0)
+    """Worker seconds since `sid`'s in-settle re-drive clock opened (0.0
+    when it never did), closing it (DESIGN §13 *The re-drive budget is
+    worker time, not wall time*)."""
+    opened = _REDRIVE_CLOCKS.pop((str(st.run_id), sid), None)
+    if opened is None:
+        return 0.0
+    clock, at = opened
+    return max(0.0, clock.seconds() - at)
 
 
 def _charge_redrive_time(st: "State", seconds: float) -> None:
@@ -86321,10 +86410,12 @@ async def _redrive_blocked_subtasks(
         st: "State", caps: dict, leerie_dir: Path) -> None:
     """Re-drive this wave's `blocked` subtasks from the shared budget, in
     rounds, until none is blocked or none may be re-driven. `settle(sid,
-    note)` runs one re-driven settle. Each round's wall time is charged to
-    `redrive_spent_sec` (siblings re-drive in parallel, so a round costs its
-    longest settle). `failed` subtasks are not re-driven: `failed_retries`
-    already spent their retries, and the two-tier policy does not re-run a
+    note)` runs one re-driven settle. Each round's worker time is charged
+    to `redrive_spent_sec`: the time any of its settles has a worker
+    running (siblings re-drive in parallel, so overlapping workers count
+    once), never its measurements or waits (DESIGN §13 *The re-drive budget
+    is worker time, not wall time*). `failed` subtasks are not re-driven:
+    `failed_retries` already spent their retries, and the two-tier policy does not re-run a
     broken worker. Each round is written ahead
     (`_mark_redrive_in_flight`), so a crash mid-round is undone on resume.
     Mutates `results` in place."""
@@ -86349,9 +86440,10 @@ async def _redrive_blocked_subtasks(
                     str(_subtask_worktree_path(leerie_dir, s))), n,
                 (st.data.get("subtask_status") or {}).get(s) or "blocked")
         st.save()
-        t0 = time.monotonic()
-        pairs = await _gather_or_cancel(*(settle(s, notes[s]) for s in due))
-        _charge_redrive_time(st, time.monotonic() - t0)
+        with _worker_clock() as clock:
+            pairs = await _gather_or_cancel(*(settle(s, notes[s])
+                                              for s in due))
+        _charge_redrive_time(st, clock.seconds())
         for s, r in zip(due, pairs):
             results[s] = r
             _clear_redrive_in_flight(st, s)
@@ -87410,9 +87502,10 @@ async def _redrive_uncovered_subtasks(
                 "executable lines unexecuted, "
                 f"{records[s]['rounds'][-1]['gaps_open']} typed gap(s) open")
         st.save()
-        t0 = time.monotonic()
-        outs = await _gather_or_cancel(*(settle(s, notes[s]) for s in due))
-        _charge_redrive_time(st, time.monotonic() - t0)
+        with _worker_clock() as clock:
+            outs = await _gather_or_cancel(*(settle(s, notes[s])
+                                             for s in due))
+        _charge_redrive_time(st, clock.seconds())
         nxt: list[str] = []
         for s, r in zip(due, outs):
             previous[s] = recs[s]
@@ -91018,15 +91111,15 @@ async def _run_integration_judge_gate(
         if _round_draw_refunded(st, counter, done + 1):
             rec["in_round"]["refunded"] = True
         _persist()
-        t0 = time.monotonic()
-        try:
-            outcome = await _integration_repair_round(
-                sid, staging, merge_sha, p1, p2, findings, stale,
-                incoming_subtask, integrated_so_far, caps, st, models,
-                efforts, rec=rec, log_path=log_path,
-                parent_cache=parent_cache)
-        finally:
-            _charge_redrive_time(st, time.monotonic() - t0)
+        with _worker_clock() as clock:
+            try:
+                outcome = await _integration_repair_round(
+                    sid, staging, merge_sha, p1, p2, findings, stale,
+                    incoming_subtask, integrated_so_far, caps, st, models,
+                    efforts, rec=rec, log_path=log_path,
+                    parent_cache=parent_cache)
+            finally:
+                _charge_redrive_time(st, clock.seconds())
         rec.pop("in_round", None)
         _close_round_charge(st, charge)
         _persist()
@@ -91942,15 +92035,20 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
 
         async def settle_one(sid: str,
                              note: str | None = None) -> tuple[str, dict]:
+            # The settle's own worker clock: its in-settle re-drive is
+            # charged the time this subtask's workers run, not its siblings'
+            # (DESIGN §13 *The re-drive budget is worker time, not wall
+            # time*).
             async with sem:
                 try:
-                    if note is None:
-                        r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                  models, efforts)
-                    else:
-                        r = await _settle_subtask(sid, leerie_dir, caps, st,
-                                                  models, efforts,
-                                                  redrive_note=note)
+                    with _worker_clock():
+                        if note is None:
+                            r = await _settle_subtask(sid, leerie_dir, caps,
+                                                      st, models, efforts)
+                        else:
+                            r = await _settle_subtask(sid, leerie_dir, caps,
+                                                      st, models, efforts,
+                                                      redrive_note=note)
                 finally:
                     elapsed = _close_redrive_clock(st, sid)
                     if note is None:
@@ -94678,7 +94776,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # *Delivery re-drive*): failing sets, unmet items, red merge checks,
     # existing tests failing in their base form.
     try:
-        await _run_delivery_redrive(leerie_dir, st, caps, models, efforts)
+        # Its groups are charged the worker time of this scope's workers
+        # (DESIGN §13 *The re-drive budget is worker time, not wall time*).
+        with _worker_clock():
+            await _run_delivery_redrive(leerie_dir, st, caps, models,
+                                        efforts)
     except Exception as e:
         log(f"delivery re-drive raised {type(e).__name__}: {e} — surfaced as "
             "advisory, finalize proceeds")

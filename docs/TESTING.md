@@ -6774,7 +6774,22 @@ counter already consumed stops every re-drive; dependents of an unconverged
 subtask settle without running; and the resume filter skips
 `unconverged`/`accepted_external`. The default auto-accept test in
 `tests/test_phase_execute_wave_flow.py` was rewritten to the unconverged
-settle.
+settle. Its round test charges a settle that measures for 1.5 s and runs a
+0.3 s worker session with the session only (DESIGN §13 *The re-drive budget
+is worker time, not wall time*, #604).
+
+`tests/test_redrive_budget_worker_time.py` pins that rule on the real paths:
+a real `_invoke` (only the process boundary mocked) that waits 1.0 s for the
+execution lock and then streams for 0.4 s puts 0.4 s, not 1.4 s, on its
+scope's clock and on the root clock, and nothing more once its process has
+exited. Two overlapping workers count their union. In `phase_execute`, a
+settle whose in-settle re-drive measures for 1.0 s and runs a 0.2 s worker,
+beside a sibling running a 0.8 s worker, is charged the 0.2 s (each settle
+has its own clock). A delivery re-drive group whose set measurements take
+1.0 s each and whose implementer runs 0.2 s is charged the 0.2 s.
+Mutations: a clock that reads wall time fails every value test, and with
+the `_invoke` hook or the per-settle scope removed the `_invoke` and
+in-settle tests fail.
 
 `tests/test_decide_outcome.py` covers `_decide_outcome` (each unfinished-work
 signal unconverges a run with or without commits — the ordering the P7
