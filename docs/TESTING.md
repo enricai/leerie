@@ -7900,6 +7900,21 @@ sample's probe never counts for the next.
   one-hold-inside-a-confirm-lock shape each turn all five red. Measured
   with the same harness (5 seeds): 1.52x at 4 lanes / 16 items and 1.79x
   at 8 / 32, against 2.86x and 4.88x for the pre-fix shape.
+- `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
+  4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
+  `_falsifier_save_probe`, `_redrive_keep_both_schedule`,
+  `_redrive_keep_both_open`, `_redrive_probe_sets` and
+  `_selfcheck_prepare`, nothing stubbed. A keep-both swing scheduled on
+  item 1's saved probe, then a second probe of item 1 saved — at another
+  path, and at the same path with other bytes — hands the swing's
+  self-check the first probe byte for byte, each record still reads its own
+  bytes, and the two stores differ. The same probe saved twice is the same
+  store, the only one under the root, named `i<k>-<_probe_digest>`; the
+  store's digest is the one `_redrive_probe_key` keys evidence by. On
+  origin/main all four fail (the other-path case with the issue's
+  `FileNotFoundError` from the self-check copy, the same-path case handing
+  the swing the second probe), and with the fix undone (every save into
+  the per-item store, emptied first) all four fail.
 - `tests/test_confinement_entry.py` (9 tests; DESIGN §6 *Fail closed, on
   every entry*, review round 21 execution H1): by rule, no statement of
   `main()` before `_require_confinement` reaches `_confined_argv` through
@@ -10143,9 +10158,11 @@ given flip result or a raise (named in its docstring).
     is recorded with a typed reason and never the raised text.
   - Real detection lists the item under "Needs human verification".
 - The probe stores:
-  - A sample the base check rejects never touches the item's store, which
-    an earlier confirmed sample and the ratchet's watch read.
-  - A confirmed sample is the store's only entry.
+  - A sample the base check rejects never touches a store an earlier
+    confirmed sample saved, which a re-check and the ratchet's watch read,
+    and leaves nothing behind.
+  - A confirmed sample's content-named store (`<name>-<_probe_digest>`) is
+    the only one left: the per-sample scratch store is removed.
 - The ratchet's watch reads a case its commit never ran as no verdict: the
   row is unmeasured and not accepted.
 - `_regression_hunks` diffs a renamed file as its old and new path, so only

@@ -15248,11 +15248,12 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   no verdict either way (§9 *A timeout is no
   verdict*): it confirms nothing, and the item is listed under "Needs
   human verification" with that reason unless another sample confirms. A
-  sample's probe is base-checked from a store of its own, and only a
-  confirmed one replaces the item's store (one per item): a sample the
-  check does not confirm keeps no saved probe and never touches the probe
-  an earlier confirmed sample saved, which a re-check and the ratchet's
-  watch read, so a re-check re-runs only the probe that confirmed. A confirmed probe makes the item unmet (`by`
+  sample's probe is base-checked from a scratch store of its own, removed
+  when the check ends, and only a confirmed one is kept (*A saved probe is
+  never replaced*): a sample the check does not confirm keeps no saved
+  probe and never touches the probe an earlier confirmed sample saved,
+  which a re-check and the ratchet's watch read, so a re-check re-runs only
+  the probe that confirmed. A confirmed probe makes the item unmet (`by`
   names `falsifier` beside `test_id_diff`) and puts it in `unmet_final`,
   where the re-drive drives it as any falsifier-unmet item, its saved
   probe re-run on each new head; no re-reading of the diff writes that
@@ -16699,6 +16700,31 @@ paths were symlinks out of it, so a fixer shown such a probe could not see
 it pass before it committed. The copy now holds them as its own, and the
 same replay's self-check failed the probe on the shipped commit and passed
 it on the uncommitted fix.
+
+**A saved probe is never replaced.** *Built 2026-12-03 (issue #603).* A
+confirmed sample's probe was kept in one store per item
+(`acceptance/probes/i<k>/`), emptied before every save. An item is
+falsified more than once in a run — at detection, and again by every
+re-check that reads it met on a moved head — so a later confirmed probe of
+the same item deleted the one the run's records still named: the sample's
+saved probe, the re-drive's note handing it to a fixer, and a scheduled
+keep-both swing (*A keep-both swing before a reconcilable probe is
+contested*). Measured in one run: a final detection saved another item-1
+probe into the folder a scheduled keep-both swing's probe lay in, the next
+re-drive round's self-check raised `FileNotFoundError` copying it, the
+re-drive ended (advisory, finalize proceeded), and the three scheduled opus
+swings never ran; a later session fixed exactly what that probe targeted.
+A second probe at the same path would not even have crashed: the swing
+would have run the wrong probe. **Root cause:** the store was named by the
+item, not by the probe, while every record refers to the probe it was
+saved with. **Invariant:** a saved probe's store is named by what it
+holds — the item's name and a digest of the probe's path and bytes — and
+no save empties or overwrites another store, so every record that names a
+saved probe reads, for the rest of the run, the probe it was saved with.
+The same probe confirmed again is the same store; another probe of the
+same item is another store beside it. The one store that is removed is a
+regression sample's scratch store for its base check (*A test outcome is
+the failing-test-ID diff's to settle*), which no record keeps.
 
 **A probe that breaks another part of its own item is a contested reading,
 not a finding.** *Status: designed, not built — see the last paragraph.*

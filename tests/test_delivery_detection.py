@@ -1855,7 +1855,8 @@ class TestRunDeliveryDetection:
         # The confirmed probe is kept for the delivery re-drive's re-check;
         # an unconfirmed sample's is not.
         saved = gate["items"][0]["falsifier"]["samples"][0]["probe_saved"]
-        assert Path(saved["dir"]) == st.run_dir / "acceptance/probes/i0"
+        assert Path(saved["dir"]) == st.run_dir / "acceptance/probes" / (
+            "i0-" + leerie._probe_digest(PROBE_REL, PROBE_SRC.encode()))
         assert Path(saved["dir"], saved["file"]).read_text() == PROBE_SRC
         assert not any(s_.get("probe_saved") for r in gate["items"][1:]
                        for s_ in ((r.get("falsifier") or {}).get("samples")
