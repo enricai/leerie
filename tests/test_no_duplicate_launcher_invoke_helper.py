@@ -11,11 +11,7 @@ tests/test_ec2_launcher_resume.py.
 Mirrors tests/test_no_duplicate_run_bash_helper.py's shrink-only-allowlist
 pattern: no file under tests/ should define its own `(args, env) ->
 CompletedProcess` invoke helper, under ANY name, unless it is either a
-still-unmigrated legacy site named in `_KNOWN_UNMIGRATED`, or the
-permanently-excluded tests/test_group_state_dir_guard.py, whose own
-`_run_launcher` is a materially different, 5-parameter stub-binary-
-injection helper that happens to share a name and is not a duplicate of
-this one.
+still-unmigrated legacy site named in `_KNOWN_UNMIGRATED`.
 
 The scan is deliberately NAME-INDEPENDENT (matches any `def` whose two
 positional parameters are `args`/`env`-shaped, not just one literally
@@ -34,10 +30,7 @@ TESTS_DIR = REPO_ROOT / "tests"
 
 # The (args, env) two-positional-parameter shape that
 # tests/ec2_stub.py::run_launcher replaces. This is what distinguishes a
-# reintroduced duplicate from tests/test_group_state_dir_guard.py's
-# unrelated 5-parameter `_run_launcher(tmp_path, args, env_extra, stub,
-# stub_log)`, which shares only a name (and would in any case be excluded
-# by param count alone even under the name-independent scan below).
+# reintroduced duplicate from an unrelated helper that shares only a name.
 _DUPLICATE_SHAPE_PARAM_COUNT = 2
 
 # The two positional parameter names the duplicate shape shares across
@@ -84,13 +77,6 @@ def _is_duplicate_shaped(node: ast.FunctionDef) -> bool:
         return False
     return not _delegates_to_shared_run_launcher(node.body)
 
-# Permanently excluded: not a legacy unmigrated site, and never intended to
-# migrate onto tests.ec2_stub.run_launcher -- see the module docstring and
-# tests/ec2_stub.py::run_launcher's own docstring.
-_PERMANENT_EXCEPTIONS: frozenset[str] = frozenset(
-    {"tests/test_group_state_dir_guard.py"}
-)
-
 # Shrink-only allowlist for genuinely unmigrated legacy sites. refactor-002
 # already consolidated the three known duplicates
 # (test_ec2_launcher_kill.py, test_ec2_launcher_resume.py,
@@ -120,14 +106,11 @@ _KNOWN_UNMIGRATED: frozenset[str] = frozenset(
 
 def _duplicate_shaped_run_launcher_files() -> set[str]:
     """Files under tests/ defining ANY `def` (regardless of name) with the
-    duplicate (args, env) two-positional-parameter shape, excluding
-    _PERMANENT_EXCEPTIONS. Name-independent by design -- see the module
+    duplicate (args, env) two-positional-parameter shape. Name-independent by design -- see the module
     docstring for why a name-keyed scan is insufficient."""
     offenders: set[str] = set()
     for path in sorted(TESTS_DIR.rglob("test_*.py")):
         rel = str(path.relative_to(REPO_ROOT))
-        if rel in _PERMANENT_EXCEPTIONS:
-            continue
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and _is_duplicate_shaped(node):
@@ -213,30 +196,6 @@ def test_migrated_files_import_the_shared_helper():
             f"{rel} no longer appears to import tests.ec2_stub -- did it "
             "regain a local duplicate-shaped `_run_launcher`?"
         )
-
-
-def test_permanent_exception_still_has_a_different_shape():
-    """tests/test_group_state_dir_guard.py's `_run_launcher` must keep a
-    shape different from the duplicate shape this guard scans for, or the
-    permanent-exception carve-out is silently hiding a real duplicate. If
-    this ever fails because that helper's signature changed to match
-    ec2_stub.run_launcher's shape, it should be migrated and dropped from
-    _PERMANENT_EXCEPTIONS instead of exempted."""
-    helper_name = "_run_launcher"
-    rel = "tests/test_group_state_dir_guard.py"
-    assert rel in _PERMANENT_EXCEPTIONS
-    tree = ast.parse((REPO_ROOT / rel).read_text())
-    found = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == helper_name:
-            found = True
-            assert not _is_duplicate_shaped(node), (
-                f"{rel}'s `_run_launcher` now matches the duplicate "
-                "(args, env) shape -- it should migrate onto "
-                "tests.ec2_stub.run_launcher and be removed from "
-                "_PERMANENT_EXCEPTIONS rather than staying exempted."
-            )
-    assert found, f"{rel} no longer defines `_run_launcher` at all"
 
 
 def test_scan_finds_a_planted_reproduction():

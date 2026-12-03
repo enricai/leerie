@@ -1462,7 +1462,8 @@ ${cost_line:+$cost_line
 See \`.leerie/runs/$run_id/state.json\` for full run state.
 EOF
 )"
-    # Deploy-ordering note (DESIGN §20 run groups). Mirror the Python
+    # Deploy-ordering note (DESIGN §5, `requires` with `extent: external`).
+    # Mirror the Python
     # compose_pr_body renderer (orchestrator/leerie.py) so a run that falls
     # all the way through to this LLM-less bash fallback still surfaces
     # cross-repo prerequisites. Read external_preconditions straight from

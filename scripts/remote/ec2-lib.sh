@@ -290,7 +290,7 @@ _ec2_region() {
 # Path of leerie's own private key for the active account + region. The AWS
 # key pair is account- and region-scoped, so the file is too — a per-repo
 # location made a second repo find the key pair but not its key. The dot
-# prefix keeps per-repo `$HOME/.leerie/*` globs (prune, list --groups) off
+# prefix keeps per-repo `$HOME/.leerie/*` globs (prune) off
 # it. Prints nothing and returns 1 when the account cannot be resolved.
 EC2_KEY_NAME_DEFAULT="leerie-ssh"
 ec2_default_key_file() {
