@@ -12,6 +12,9 @@
 # Inputs (env or args):
 #   $1                — absolute path to .leerie/runs/<run-id>/
 #   USER_REPO         — git repo root (set by launcher)
+#   WORKSPACE_REPOS   — only for a run over more than one repository: one
+#                       `<alias>=<top level>` line per repository (see
+#                       host_bring_back_run_branch)
 #   NO_VERIFY_PUSH    — "true" to pass --no-verify to git push (optional)
 #
 # Side effects:
@@ -513,21 +516,23 @@ host_base_freshness_check() {
   return 0
 }
 
-# _host_settled_tip <repo> <state.json> <tip> — the commit of the run branch
-# the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*):
+# _host_settled_tip <repo> <state.json> <tip> [<alias>] — the commit of the
+# run branch the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*):
 # the merge base of <tip> and every commit the run's write-ahead registry
-# (`unsettled` in state.json) names, which no pending step can take back.
+# (`unsettled` in state.json; with <alias>, that repository's
+# `repos[<alias>].unsettled`) names, which no pending step can take back.
 # <tip> itself when nothing is recorded, or when there is no state.json.
 # Fails closed: an unreadable state.json, an entry that is not a commit name
 # (an empty one is a step that could not read its start), or a merge base
 # git cannot compute, prints nothing and returns 1.
 _host_settled_tip() {
-  local repo="$1" state="$2" tip="$3" shas s
+  local repo="$1" state="$2" tip="$3" alias="${4:-}" shas s
   if [ ! -e "$state" ]; then
     printf '%s\n' "$tip"
     return 0
   fi
-  shas="$(jq -r '(.unsettled // {}) as $u
+  shas="$(jq -r --arg a "$alias" '
+    ((if $a == "" then .unsettled else .repos[$a].unsettled end) // {}) as $u
     | if ($u | type) != "object" then error("unsettled is not an object")
       else $u | to_entries[] | .value
         | if type == "string" and test("^([0-9a-f]{40}|[0-9a-f]{64})$")
@@ -566,6 +571,16 @@ _host_settled_tip() {
 # that is not a run directory's, or when the fetch or the update fails, 2 when the swap
 # was refused while the run's tip is not what was last brought back (its
 # newest commits are then in no ref of the user's), else 0.
+#
+# A run over more than one repository (state.json `repos` holds more than one
+# alias) has every `repos[<alias>].run_repo` (`repo.<alias>`) brought back
+# into that alias's host checkout, taken from WORKSPACE_REPOS: one
+# `<alias>=<top level>` line per repository, absolute, set by the caller (the
+# launcher, `prune`); USER_REPO is not read. Each repository has its own
+# `repos[<alias>].unsettled` commits and its own compare-and-swap record,
+# run.json `brought_back[<alias>]`. Every repository is attempted. Returns 1
+# when any fails or has no known host path, else 2 when any is refused or
+# holds commits back, else 0.
 host_bring_back_run_branch() {
   local run_dir="$1" name repo
   # The run's repository by the name its state.json records (`run_repo`:
@@ -575,6 +590,10 @@ host_bring_back_run_branch() {
   # repository. A state.json that cannot be read names no repository
   # either way, so nothing is brought back, and the run says so.
   [ -f "$run_dir/state.json" ] || return 0
+  if _host_run_is_workspace "$run_dir/state.json"; then
+    _host_bring_back_workspace "$run_dir"
+    return
+  fi
   if ! name="$(jq -r '.run_repo // ""' "$run_dir/state.json" 2>/dev/null)"; then
     echo "[leerie] bring-back: the run's state.json could not be read, so which repository holds its branch cannot be told — nothing brought back" >&2
     return 1
@@ -595,12 +614,109 @@ host_bring_back_run_branch() {
     echo "[leerie] bring-back: the run's state.json records a repository name that is not one of a run directory's — nothing brought back" >&2
     return 1
   fi
-  repo="$run_dir/$name"
+  _host_bring_back_repo "$run_dir" "$run_dir/$name" "$USER_REPO" ""
+}
+
+# _host_run_is_workspace <state.json> — whether the run it records spans more
+# than one repository. False for a state.json that is absent or unreadable:
+# the bring-back reports an unreadable one itself.
+_host_run_is_workspace() {
+  [ -f "$1" ] \
+    && [ "$(jq -r '.repos | type == "object" and length > 1' "$1" 2>/dev/null)" = "true" ]
+}
+
+# _host_workspace_entries <state.json> — one `<alias><TAB><run_repo>` line per
+# `repos` entry of the run (<run_repo> empty when the entry records none).
+# Fails when state.json or an entry cannot be read.
+_host_workspace_entries() {
+  jq -r '.repos | to_entries[] | [.key, (.value.run_repo // "")] | @tsv' \
+    "$1" 2>/dev/null
+}
+
+# _host_workspace_names_ok <alias> <run_repo> — whether a `repos` entry's
+# names are a run directory's: the launcher's alias rule, and <run_repo>
+# empty or `repo.<alias>`. Nothing else is ever read as a run repository.
+_host_workspace_names_ok() {
+  case "$1" in
+    ''|-*|*[!a-z0-9-]*) return 1 ;;
+  esac
+  [ -z "$2" ] || [ "$2" = "repo.$1" ]
+}
+
+# _host_workspace_checkout <alias> — the host checkout WORKSPACE_REPOS names
+# for <alias>. Fails when it names none, or not by an absolute path.
+_host_workspace_checkout() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "$1="/*) printf '%s\n' "${line#*=}"; return 0 ;;
+    esac
+  done <<<"${WORKSPACE_REPOS:-}"
+  return 1
+}
+
+# _host_bring_back_workspace <run-dir> — host_bring_back_run_branch for a run
+# over more than one repository; the contract is in its header.
+_host_bring_back_workspace() {
+  local run_dir="$1" entries alias name checkout rc worst=0
+  if ! entries="$(_host_workspace_entries "$run_dir/state.json")"; then
+    echo "[leerie] bring-back: the run's repositories could not be read from its state.json — nothing brought back" >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r alias name <&3; do
+    rc=0
+    if ! _host_workspace_names_ok "$alias" "$name"; then
+      echo "[leerie] bring-back: the run's state.json records a repository ($(_terminal_safe "$alias")) whose names are not those of a run directory — nothing brought back for it" >&2
+      worst=1
+      continue
+    fi
+    # No repository recorded: the run made none for this alias.
+    [ -n "$name" ] || continue
+    if ! checkout="$(_host_workspace_checkout "$alias")" \
+        || ! git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1; then
+      echo "[leerie] bring-back: no checkout of repository $alias is known on this host (WORKSPACE_REPOS) — its run branch stays in $run_dir/$name" >&2
+      worst=1
+      continue
+    fi
+    _host_bring_back_repo "$run_dir" "$run_dir/$name" "$checkout" "$alias" || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      [ "$worst" -ne 0 ] || worst=2
+    elif [ "$rc" -ne 0 ]; then
+      worst=1
+    fi
+  done 3<<<"$entries"
+  return "$worst"
+}
+
+# _host_record_brought_back <run.json> <alias> <sha> — the compare-and-swap's
+# record: `brought_back_sha`, or `brought_back[<alias>]` when <alias> is given
+# (a run over more than one repository).
+_host_record_brought_back() {
+  local run_json="$1" alias="$2" sha="$3"
+  if [ -z "$alias" ]; then
+    _host_finalize_update_run_json "$run_json" "brought_back_sha=$sha"
+    return
+  fi
+  if ! jq --arg a "$alias" --arg s "$sha" '.brought_back[$a] = $s' \
+      "$run_json" > "$run_json.tmp"; then
+    rm -f "$run_json.tmp"
+    return 1
+  fi
+  mv "$run_json.tmp" "$run_json"
+}
+
+# _host_bring_back_repo <run-dir> <run-repo> <checkout> <alias> — one run
+# repository's bring-back into <checkout>, with host_bring_back_run_branch's
+# rules and return codes. <alias> is empty for a run of one repository.
+_host_bring_back_repo() {
+  local run_dir="$1" repo="$2" user_repo="$3" alias="$4"
   local run_json="$run_dir/run.json"
   [ -f "$repo/HEAD" ] || return 0
   local run_id branch raw tip held recorded current
   run_id="$(basename "$run_dir")"
   branch="leerie/runs/$run_id"
+  local where="your repository"
+  [ -z "$alias" ] || where="your repository $alias ($(_terminal_safe "$user_repo"))"
   # Named, never discovered: git refuses to find a bare repository from a
   # path under safe.bareRepository=explicit (review round 17 M3).
   raw="$(git --git-dir="$repo" rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null || true)"
@@ -608,7 +724,7 @@ host_bring_back_run_branch() {
   # Only a settled tip, never a commit a pending step may still take back
   # (DESIGN §6 *Only a settled tip is brought back*); when that cannot be
   # told, nothing.
-  if ! tip="$(_host_settled_tip "$repo" "$run_dir/state.json" "$raw")" \
+  if ! tip="$(_host_settled_tip "$repo" "$run_dir/state.json" "$raw" "$alias")" \
       || [ -z "$tip" ]; then
     echo "[leerie] bring-back: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — nothing brought back; the run's branch is at $raw in $repo" >&2
     return 1
@@ -620,23 +736,25 @@ host_bring_back_run_branch() {
   fi
   recorded=""
   if [ -f "$run_json" ]; then
-    recorded="$(jq -r '.brought_back_sha // ""' "$run_json")"
+    recorded="$(jq -r --arg a "$alias" '(if $a == "" then .brought_back_sha
+      else .brought_back[$a] end) // ""' "$run_json")" || return 1
   fi
-  current="$(git -C "$USER_REPO" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null || true)"
+  current="$(git -C "$user_repo" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null || true)"
   if [ "$current" = "$tip" ]; then
-    [ -f "$run_json" ] && [ "$recorded" != "$tip" ] \
-      && _host_finalize_update_run_json "$run_json" "brought_back_sha=$tip"
+    if [ -f "$run_json" ] && [ "$recorded" != "$tip" ]; then
+      _host_record_brought_back "$run_json" "$alias" "$tip" || return 1
+    fi
     return "$held"
   fi
   if [ "$current" != "$recorded" ]; then
-    echo "[leerie] bring-back: $(_terminal_safe "$branch") in your repository is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $raw in $repo" >&2
+    echo "[leerie] bring-back: $(_terminal_safe "$branch") in $where is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $raw in $repo" >&2
     # 2: the run has commits that are in no ref of yours — a caller about
     # to delete the run's repository must keep it.
     [ "$raw" = "$recorded" ] && return 0
     return 2
   fi
   local incoming="refs/leerie/incoming/$run_id"
-  if ! git -C "$USER_REPO" -c core.hooksPath=/dev/null fetch --quiet --no-tags \
+  if ! git -C "$user_repo" -c core.hooksPath=/dev/null fetch --quiet --no-tags \
       --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules \
       "$repo" "+refs/heads/$branch:$incoming"; then
     echo "[leerie] bring-back: could not fetch $(_terminal_safe "$branch") from $repo" >&2
@@ -647,23 +765,25 @@ host_bring_back_run_branch() {
   # from it — a rebuilt run repository, a run rewound after a crash — must
   # not replace it. Its commits stay in the run's repository (rc 2: prune
   # keeps the run).
-  if [ -n "$current" ] && ! git -C "$USER_REPO" merge-base --is-ancestor \
+  if [ -n "$current" ] && ! git -C "$user_repo" merge-base --is-ancestor \
        "$current" "$tip" 2>/dev/null; then
-    git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
-    echo "[leerie] bring-back: the run's branch at $tip does not descend from $(_terminal_safe "$branch") in your repository ($current) — leaving it; the run's branch is in $repo" >&2
+    git -C "$user_repo" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
+    echo "[leerie] bring-back: the run's branch at $tip does not descend from $(_terminal_safe "$branch") in $where ($current) — leaving it; the run's branch is in $repo" >&2
     return 2
   fi
   # `$current` is empty when the ref is absent: update-ref then insists it
   # still is.
-  if ! git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref \
+  if ! git -C "$user_repo" -c core.hooksPath=/dev/null update-ref \
       -m "leerie: bring back $branch" "refs/heads/$branch" "$tip" "$current"; then
-    git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
+    git -C "$user_repo" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
     echo "[leerie] bring-back: $(_terminal_safe "$branch") moved while it was brought back — leaving it" >&2
     return 1
   fi
-  git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
-  [ -f "$run_json" ] && _host_finalize_update_run_json "$run_json" "brought_back_sha=$tip"
-  echo "[leerie] bring-back: $(_terminal_safe "$branch") is at $tip in your repository" >&2
+  git -C "$user_repo" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
+  if [ -f "$run_json" ]; then
+    _host_record_brought_back "$run_json" "$alias" "$tip" || return 1
+  fi
+  echo "[leerie] bring-back: $(_terminal_safe "$branch") is at $tip in $where" >&2
   # 2 when commits were held back: they are in no ref of yours yet.
   return "$held"
 }
@@ -819,11 +939,47 @@ _host_finalize_refresh_pr() {
   return 0
 }
 
+# _host_finalize_workspace <run-dir> — host_finalize for a run over more than
+# one repository: bring every run branch back, name the unchanged
+# repositories, and stop. Delivering such a run (rebase, push, pull requests,
+# PR refresh) lands in stage 4, so nothing here reaches a remote. Returns 1
+# when the bring-back did not return 0, else 0.
+_host_finalize_workspace() {
+  local run_dir="$1" run_id rc=0 entries alias name base tip
+  run_id="$(basename "$run_dir")"
+  host_bring_back_run_branch "$run_dir" || rc=$?
+  entries="$(_host_workspace_entries "$run_dir/state.json")" || entries=""
+  while IFS=$'\t' read -r alias name <&3; do
+    if [ -z "$name" ] || ! _host_workspace_names_ok "$alias" "$name"; then
+      continue
+    fi
+    base="$(jq -r --arg a "$alias" '.repos[$a].base_sha // ""' \
+      "$run_dir/state.json" 2>/dev/null || true)"
+    tip="$(git --git-dir="$run_dir/$name" rev-parse --verify -q \
+      "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
+    if [ -n "$tip" ] && [ "$tip" = "$base" ]; then
+      echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+    fi
+  done 3<<<"$entries"
+  echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; delivering it (rebase, push, pull requests) lands in stage 4 — nothing pushed, no PR opened or updated" >&2
+  if [ "$rc" -ne 0 ]; then
+    echo "leerie: error: not every repository's run branch was brought back (see above); keep $run_dir" >&2
+    return 1
+  fi
+  return 0
+}
+
 host_finalize() {
   local run_dir="$1"
   if [ -z "$run_dir" ] || [ ! -d "$run_dir" ]; then
     echo "host_finalize: missing or invalid <run-dir>: $run_dir" >&2
     return 1
+  fi
+  # Before anything reads run.json: every caller of this function (the
+  # post-run path, `finalize`, remote teardown) stops here for such a run.
+  if _host_run_is_workspace "$run_dir/state.json"; then
+    _host_finalize_workspace "$run_dir"
+    return
   fi
   # The run branch lives in the run's own repository until it is brought
   # back; every finalize path reads it from the user's repository below.
