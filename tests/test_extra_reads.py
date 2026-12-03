@@ -3,6 +3,7 @@ under the state root, never write them, and nothing else there is
 nameable (DESIGN §6 *A worker writes only where it is granted (I5)*)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 from pathlib import Path
@@ -116,6 +117,40 @@ def test_a_measurement_reads_the_same(leerie, run):
     got = _measure(leerie, run, extra_reads=[run["planning"], run["peer"]])
     assert got.rw == base.rw
     assert set(got.ro) - set(base.ro) == _added(run)
+
+
+def test_claude_p_hands_the_views_to_the_worker_grant(leerie, run,
+                                                      tmp_path, monkeypatch):
+    """The grant `claude_p` derives for the spawn, through the real
+    `_worker_grants`; stopped there, before any CLI starts."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    st = _St(run["run_dir"])
+    st.repo_root = tmp_path / "web"
+    st.path = run["run_dir"] / "state.json"
+    real, got = leerie._worker_grants, []
+
+    class Derived(Exception):
+        pass
+
+    def spy(**kw):
+        got.append(real(**kw))
+        raise Derived
+
+    monkeypatch.setattr(leerie, "_worker_grants", spy)
+    try:
+        with leerie._bound_repo("web"), pytest.raises(Derived):
+            asyncio.run(leerie.claude_p(
+                "hello", "sys", schema_key="implementer",
+                cwd=str(run["own"]), allowed_tools=leerie.ACT_TOOLS,
+                max_turns=1, autonomous=True,
+                caps=dict(leerie.DEFAULT_CAPS), st=st, model="haiku",
+                sid="feat-002",
+                extra_reads=[run["planning"], run["peer"]]))
+    finally:
+        leerie._remove_worker_dirs(run["run_dir"])
+    assert _added(run) <= set(got[0].ro)
+    assert not _added(run) & set(got[0].rw)
 
 
 @pytest.mark.parametrize("what", [

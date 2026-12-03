@@ -7550,6 +7550,13 @@ sample's probe never counts for the next.
   run's and one whose bytes are not its name are refused; an unconfined
   derivation never reads one. With `_beside`'s `except OSError: entries = []`
   restored, 10 of the 16 fail.
+- `tests/test_extra_reads.py` (DESIGN §6 *A worker writes only where it is
+  granted (I5)*): `extra_reads` adds a planning tree, a peer view and their
+  run repository to the read grants of `_worker_grants`,
+  `_measurement_grants` and the grant `claude_p` derives, leaving the write
+  grants as they were; every other path under the state root `die()`s; a
+  child confined by the shim reads a view and cannot write it
+  (`needs_landlock`).
 - `tests/test_worker_confinement.py` (23 test functions, 27 cases, DESIGN
   §6 *A worker writes only where it is granted (I5)*): a real child confined by
   `scripts/landlock_exec.py` with the grants `_worker_grants` derives, on
