@@ -4,12 +4,16 @@ name and its .owner, inspect dirs and `leerie workspace`, for one repository
 for several (DESIGN §6 *The workspace*)."""
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import HAS_JQ
+from tests.conftest import run_git_out as _git
 from tests.launcher_stub_run import make_world, run_argv, run_to_end
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -142,16 +146,18 @@ def test_repo_flags_resolve_exactly_the_named_repositories(tmp_path: Path):
 
 
 def test_a_two_repo_manifest_beats_the_git_repository(tmp_path: Path):
+    """From inside a git repository below the manifest, and from a directory
+    in none, the manifest's set is the workspace."""
     w = make_world(tmp_path)
     repo, api = _two_repos(w)
     _manifest(w, 'name = "shop"\n[repos.web]\npath = "repo"\n'
                  '[repos.api]\npath = "api"\n')
-    # Below the manifest but in no repository: the manifest applies.
-    below = w["world"] / "bin"
-    rc, out = run_to_end(w, ["workspace"], cwd=below)
-    assert rc == 0, out
-    assert "workspace shop (from manifest" in out
-    assert _listed(out) == [f"  api  {api}", f"  web  {repo}"]
+    other = _git_repo(w["world"] / "other")
+    for cwd in (other, w["world"] / "bin"):
+        rc, out = run_to_end(w, ["workspace"], cwd=cwd)
+        assert rc == 0, out
+        assert "workspace shop (from manifest" in out
+        assert _listed(out) == [f"  api  {api}", f"  web  {repo}"]
 
 
 @pytest.mark.parametrize("argv, says", [
@@ -381,20 +387,34 @@ def _env_values(argv: list[str]) -> list[str]:
     return [argv[i + 1] for i, t in enumerate(argv) if t == "-e"]
 
 
+@pytest.mark.parametrize("named_by", ["flags", "manifest"])
 @pytest.mark.parametrize("tail", [["a task"], ["resume", "--push"]])
 def test_several_repositories_are_mounted_and_never_pushed(tmp_path: Path,
-                                                           tail):
+                                                           tail, named_by):
     """Each repository read-only at `/work/<alias>`, the container in /work,
-    the aliases named, no one repository named, and the run non-pushing
-    whatever the command line says."""
+    the aliases named, no one repository named, the unnamed current directory
+    not mounted, and the run non-pushing whatever the command line says; the
+    same for two `--repo` flags and a two-repository manifest."""
     w = make_world(tmp_path)
     repo, api = _two_repos(w)
-    args = [*tail, *_TWO] if tail[0] == "resume" else [*_TWO, *tail]
-    rc, out = run_to_end(w, args, cwd=w["world"])
+    plain = w["world"] / "plain"
+    plain.mkdir()
+    if named_by == "flags":
+        flags = ["--repo", str(repo), "--repo", str(api)]
+    else:
+        flags = []
+        _manifest(w, '[repos.repo]\npath = "repo"\n'
+                     '[repos.api]\npath = "api"\n')
+        rc, out = run_to_end(w, ["workspace", "trust"], cwd=plain)
+        assert rc == 0, out
+    args = [*tail, *flags] if tail[0] == "resume" else [*flags, *tail]
+    rc, out = run_to_end(w, args, cwd=plain)
     assert rc == 0, out
     argv = run_argv(w)
     assert [t for t in argv if ":/work/" in t] == [
         f"{api}:/work/api:ro", f"{repo}:/work/repo:ro"]
+    assert not [t for t in argv
+                if t.startswith((f"{plain}:", f"{plain.resolve()}:"))]
     assert argv[argv.index("-w") + 1] == "/work"
     env = _env_values(argv)
     assert "LEERIE_REPO_ALIASES=api,repo" in env
@@ -403,6 +423,20 @@ def test_several_repositories_are_mounted_and_never_pushed(tmp_path: Path,
         ("LEERIE_REPO_ALIAS=", "LEERIE_REPO_DIR="))]
     assert "--no-push" in argv
     assert "delivery of a run over more than one repository" in out
+
+
+def test_a_reference_directory_still_mounts_at_several(tmp_path: Path):
+    w = make_world(tmp_path)
+    _two_repos(w)
+    ref = w["world"] / "ref"
+    ref.mkdir()
+    rc, out = run_to_end(
+        w, ["--no-push", *_TWO, "--inspect-dir", str(ref), "a task"],
+        cwd=w["world"])
+    assert rc == 0, out
+    argv = run_argv(w)
+    assert f"{ref.resolve()}:/inspect/ref:ro" in argv
+    assert argv[argv.index("--inspect-dir") + 1] == "/inspect/ref"
 
 
 @pytest.mark.parametrize("flag, crosses", [
@@ -501,3 +535,124 @@ def test_no_repositorys_leerie_toml_is_read_for_no_push_at_several(
         assert rc == 1, out
         assert "is not a boolean" in out
         assert run_argv(w) == []
+
+
+# --- every verb resolves the same state root (DESIGN §6 *The workspace*) ----
+
+_RUN = "run-ws"
+_CHAIN = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _seeded_run(w: dict) -> tuple[Path, dict[str, Path]]:
+    """A finished two-repository run with one blocked subtask, in the default
+    state root of `_TWO`; each run repository holds a commit on the run branch
+    that its checkout does not have yet."""
+    repo, api = _two_repos(w)
+    users = {"api": api, "repo": repo}
+    run_dir = w["home"] / ".leerie" / "api+repo" / "runs" / _RUN
+    run_dir.mkdir(parents=True)
+    branch = f"leerie/runs/{_RUN}"
+    repos = {}
+    for alias, user in users.items():
+        base = _git(user, "rev-parse", "HEAD")
+        work = w["world"] / f"work-{alias}"
+        _git(w["world"], "clone", "-q", str(user), str(work))
+        _git(work, "checkout", "-q", "-b", branch)
+        _git(work, "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+             "commit", "-q", "--allow-empty", "-m", "change")
+        _git(w["world"], "clone", "-q", "--bare", str(work),
+             str(run_dir / f"repo.{alias}"))
+        repos[alias] = {"run_repo": f"repo.{alias}", "base_sha": base}
+    (run_dir / "state.json").write_text(json.dumps({
+        "run_id": _RUN, "task": "a task", "repos": repos,
+        "waves": [["feat-001"]],
+        "subtask_status": {"feat-001": "blocked"},
+        "blocked": {"feat-001": "no key"}}))
+    (run_dir / "run.json").write_text(json.dumps({
+        "run_id": _RUN, "task": "a task", "branch": branch,
+        "chain_id": _CHAIN, "no_push": True,
+        "started_at": "2026-01-01T00:00:00Z",
+        "finished_at": "2026-01-01T01:00:00Z"}))
+    return run_dir, users
+
+
+def _verb(w: dict, args: list[str]) -> tuple[int, str]:
+    """A verb over `_TWO` from a directory in no repository, with the state
+    root left to the launcher."""
+    return run_to_end(w, [*args, *_TWO], cwd=w["world"],
+                      env_extra={"LEERIE_STATE_DIR": ""})
+
+
+@pytest.mark.parametrize("args, says", [
+    (["list"], _RUN),
+    (["status", _CHAIN], f"chain {_CHAIN}: 1 run(s)"),
+])
+def test_read_verbs_read_the_state_root_of_several(tmp_path: Path, args,
+                                                   says):
+    w = make_world(tmp_path)
+    _seeded_run(w)
+    rc, out = _verb(w, args)
+    assert rc == 0, out
+    assert says in out and _RUN in out
+    assert run_argv(w) == []
+
+
+def test_resume_mounts_the_state_root_of_several(tmp_path: Path):
+    w = make_world(tmp_path)
+    run_dir, _ = _seeded_run(w)
+    rc, out = _verb(w, ["resume", _RUN])
+    assert rc == 0, out
+    assert f"{run_dir.parent.parent}:/leerie-state" in run_argv(w)
+
+
+def test_accept_blocked_settles_a_run_of_several(tmp_path: Path):
+    w = make_world(tmp_path)
+    run_dir, _ = _seeded_run(w)
+    rc, out = _verb(w, ["accept-blocked", _RUN, "feat-001"])
+    assert rc == 0, out
+    state = json.loads((run_dir / "state.json").read_text())
+    assert state["subtask_status"] == {"feat-001": "complete"}
+    assert run_argv(w) == []
+
+
+def test_prune_reaps_a_run_of_several_in_every_repository(tmp_path: Path):
+    """The run directory goes once, after both run branches are brought back,
+    and the run's subtask branch goes from each repository."""
+    if not HAS_JQ:
+        pytest.skip("the bring-back is host-only and needs `jq`")
+    w = make_world(tmp_path)
+    run_dir, users = _seeded_run(w)
+    sub = f"leerie/subtasks/{_RUN}/feat-001"
+    for user in users.values():
+        _git(user, "branch", sub)
+    # The stub answers `inspect` of an unknown container with success, which
+    # `prune` reads as a live run; nerdctl fails it.
+    stub = w["bin"] / "nerdctl"
+    real = w["bin"] / "nerdctl.stub"
+    os.replace(stub, real)
+    stub.write_text('#!/bin/bash\ncase " $* " in *" inspect "*) exit 1 ;; esac\n'
+                    f'exec "{real}" "$@"\n')
+    stub.chmod(0o755)
+    rc, out = _verb(w, ["prune", "--older-than", "0", "--apply"])
+    assert rc == 0, out
+    assert "removed 1 terminal run dir(s)" in out
+    assert not run_dir.exists()
+    for user in users.values():
+        assert _git(user, "rev-parse", "--verify", "-q",
+                    f"refs/heads/leerie/runs/{_RUN}", check=False)
+        assert not _git(user, "rev-parse", "--verify", "-q",
+                        f"refs/heads/{sub}", check=False)
+
+
+@pytest.mark.skipif(not HAS_JQ, reason="the host finalize needs `jq`")
+def test_finalize_brings_back_a_run_of_several(tmp_path: Path):
+    w = make_world(tmp_path)
+    run_dir, users = _seeded_run(w)
+    rc, out = _verb(w, ["finalize", _RUN])
+    assert rc == 0, out
+    assert "stage 4" in out
+    for alias, user in users.items():
+        assert _git(user, "rev-parse", f"refs/heads/leerie/runs/{_RUN}") == \
+            _git(run_dir / f"repo.{alias}", "rev-parse",
+                 f"refs/heads/leerie/runs/{_RUN}")
+    assert run_argv(w) == []
