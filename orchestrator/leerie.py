@@ -1130,7 +1130,7 @@ STATE_FIELDS = (
     # *The run's own repository*, *The workspace*). Host tools read it to
     # find the repository of a run of any layout.
     "run_repo",
-    # run_layout: RUN_LAYOUT_VERSION at the run's fresh start, never
+    # run_layout: `_run_layout_for` at the run's fresh start, never
     # rewritten. Absent = a layout from before the field. `resume` and
     # `--phase` refuse any other value (`_refuse_other_run_layout`).
     "run_layout",
@@ -9602,7 +9602,8 @@ def _with_run_layout(status: str, state: dict | None) -> str:
     about a layout."""
     if (status in _AUTO_RESUMABLE_STATUSES and state
             and not state.get("_orphan")
-            and state.get("run_layout") != RUN_LAYOUT_VERSION):
+            and state.get("run_layout")
+            != _run_layout_for(len(state.get("repos") or {}))):
         return "other-leerie"
     return status
 
@@ -13508,21 +13509,26 @@ async def _gather_or_cancel(*aws):
 RUN_SCRIPT_TIMEOUT = 600
 
 
-async def _run_script(name: str, *args: str,
-                      st: "State") -> subprocess.CompletedProcess:
+async def _run_script(name: str, *args: str, st: "State",
+                      alias: str | None = None
+                      ) -> subprocess.CompletedProcess:
     """Run one of the bundled git worktree scripts in the run's own
-    repository (DESIGN §6 *The run's own repository*): every script acts on
-    the repository at its working directory. The state root is passed
-    absolute, since a relative `.leerie` would resolve inside that
+    repository of `alias`, else the bound repository (DESIGN §6 *The run's
+    own repository*): every script acts on the repository at its working
+    directory, and one invocation serves one repository. The state root is
+    passed absolute, since a relative `.leerie` would resolve inside that
     repository."""
+    alias = alias or _repo_alias()
+    with _bound_repo(alias):
+        run_repo = _run_repo(st)
     env = {**os.environ,
            "LEERIE_STATE_DIR": str(_checked_state_root(st)),
            # Named, never discovered (safe.bareRepository=explicit): the
            # scripts' repository-level git goes through `leerie_repo_git`.
-           "LEERIE_GIT_DIR": str(_run_repo(st)),
-           "LEERIE_REPO_ALIAS": _repo_alias()}
+           "LEERIE_GIT_DIR": str(run_repo),
+           "LEERIE_REPO_ALIAS": alias}
     return await _run_proc(["bash", str(SCRIPTS / name), *args],
-                          cwd=str(_run_repo(st)), env=env,
+                          cwd=str(run_repo), env=env,
                           timeout=RUN_SCRIPT_TIMEOUT)
 
 
@@ -13536,11 +13542,104 @@ RUN_REPO_NAME, TREES_DIRNAME = "repo", "worktrees"
 TREE_REPOS_NAME, CLONE_GITS_NAME = "tree-repos", "clone-gits"
 
 
+# The launcher-to-orchestrator workspace contract (DESIGN §6 *The
+# workspace*; IMPLEMENTATION §0.5): the launcher resolves the workspace and
+# is the only place an alias is derived.
+REPO_ALIASES_ENV, REPO_ALIAS_ENV = "LEERIE_REPO_ALIASES", "LEERIE_REPO_ALIAS"
+REPO_PR_BASES_ENV = "LEERIE_REPO_PR_BASES"
+_REPO_ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+# The repository the current context acts on (`_bound_repo`). A context
+# variable, so each asyncio task and `asyncio.to_thread` call keeps its own.
+_BOUND_REPO: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "leerie_bound_repo", default=None)
+
+
+class RepoUnbound(RuntimeError):
+    """A per-repository access in a run of several repositories, with no
+    repository bound."""
+
+
+def _repo_aliases() -> tuple[str, ...]:
+    """The run's repository aliases, `LEERIE_REPO_ALIASES`. A host seam
+    that serves one repository names it by `LEERIE_REPO_ALIAS` alone;
+    `main()` requires the full contract (`_require_workspace_contract`)."""
+    listed = os.environ.get(REPO_ALIASES_ENV)
+    if listed:
+        return tuple(listed.split(","))
+    return (os.environ[REPO_ALIAS_ENV],)
+
+
+def _multi_repo() -> bool:
+    """True when the launcher listed more than one repository. Needs no
+    alias, so a host seam of one repository may ask."""
+    return "," in os.environ.get(REPO_ALIASES_ENV, "")
+
+
+def _require_workspace_contract() -> None:
+    """die() unless the launcher's workspace contract is whole."""
+    listed = os.environ.get(REPO_ALIASES_ENV, "")
+    why = None
+    if not listed:
+        why = f"{REPO_ALIASES_ENV} is not set"
+    else:
+        aliases = listed.split(",")
+        bad = [a for a in aliases if not _REPO_ALIAS_RE.fullmatch(a)]
+        if bad:
+            why = f"{REPO_ALIASES_ENV} names an invalid alias {bad[0]!r}"
+        elif len(set(aliases)) != len(aliases):
+            why = f"{REPO_ALIASES_ENV} repeats an alias ({listed})"
+        elif len(aliases) == 1 and os.environ.get(REPO_ALIAS_ENV) != listed:
+            why = (f"{REPO_ALIAS_ENV} is {os.environ.get(REPO_ALIAS_ENV)!r}, "
+                   f"not the one alias {REPO_ALIASES_ENV} lists ({listed!r})")
+    if why:
+        die(f"{why}: the launcher resolves the workspace and names its "
+            "repositories' aliases (DESIGN §6 *The workspace*); start leerie "
+            "with the `leerie` launcher")
+
+
+def _workspace_roots(base: str | Path) -> dict[str, str]:
+    """{alias: root} of every repository of the run. `base` is the
+    orchestrator's working directory: the repository itself when there is
+    one, else the directory (`/work`) holding each at `<base>/<alias>`."""
+    aliases = _repo_aliases()
+    if len(aliases) == 1:
+        return {aliases[0]: str(base)}
+    return {a: str(Path(base) / a) for a in aliases}
+
+
+def _repo_pr_bases() -> dict[str, str]:
+    """{alias: branch} from `LEERIE_REPO_PR_BASES`, one `<alias>=<branch>`
+    line per repository whose manifest names a `pr_base`."""
+    return dict(line.split("=", 1) for line in
+                os.environ.get(REPO_PR_BASES_ENV, "").splitlines() if line)
+
+
+@contextlib.contextmanager
+def _bound_repo(alias: str):
+    """Bind `alias` as the repository the current context acts on."""
+    if alias not in _repo_aliases():
+        die(f"no repository {alias!r} in this workspace "
+            f"({', '.join(_repo_aliases())})")
+    token = _BOUND_REPO.set(alias)
+    try:
+        yield alias
+    finally:
+        _BOUND_REPO.reset(token)
+
+
 def _repo_alias() -> str:
-    """The run's one repository alias, `LEERIE_REPO_ALIAS`: the launcher
-    resolves the workspace and is the only place an alias is derived
-    (DESIGN §6 *The workspace*); `main()` dies before any phase without it."""
-    return os.environ["LEERIE_REPO_ALIAS"]
+    """The bound repository, else the run's one repository; raises
+    `RepoUnbound` when there are several and none is bound."""
+    bound = _BOUND_REPO.get()
+    if bound:
+        return bound
+    aliases = _repo_aliases()
+    if len(aliases) == 1:
+        return aliases[0]
+    raise RepoUnbound(
+        f"no repository is bound, and this run has {len(aliases)}: "
+        f"{', '.join(aliases)}")
 
 
 # The first run layout that holds the per-repo keys in `repos` (DESIGN §6
@@ -13637,8 +13736,8 @@ _RUN_REPO_UNCARRIED_PREFIXES = ("extensions.", "include.", "includeif.")
 
 
 def _run_repo(st: "State") -> Path:
-    """`<run-dir>/repo`: the one spelling of the run's own repository's
-    path (also `State.run_repo`)."""
+    """`<run-dir>/repo.<alias>`: the one spelling of the run's own
+    repository's path (also `State.run_repo`)."""
     return _run_repo_path(Path(st.run_dir))
 
 
@@ -14483,6 +14582,14 @@ def _record_run_id_for_launcher(run_id: str) -> None:
 # `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
 # per-repo keys held only in `repos` (DESIGN §6 *The workspace*).
 RUN_LAYOUT_VERSION = 5
+# A run of more than one repository: a leerie of `RUN_LAYOUT_VERSION` would
+# read it with one repository's idea of it.
+WORKSPACE_RUN_LAYOUT = 6
+
+
+def _run_layout_for(repositories: int) -> int:
+    """The layout of a run directory over that many repositories."""
+    return WORKSPACE_RUN_LAYOUT if repositories > 1 else RUN_LAYOUT_VERSION
 
 
 def _refuse_other_run_layout(st: "State", verb: str) -> None:
@@ -14492,18 +14599,34 @@ def _refuse_other_run_layout(st: "State", verb: str) -> None:
     writes in the directory and before the exit arms that would stamp and
     clean it, so a refused directory stays as its own leerie left it."""
     layout = st.data.get("run_layout")
-    if layout == RUN_LAYOUT_VERSION:
+    expected = _run_layout_for(len(st.data.get("repos") or {}))
+    if layout == expected:
         return
-    newer = isinstance(layout, int) and layout > RUN_LAYOUT_VERSION
+    newer = isinstance(layout, int) and layout > expected
     made_by = st.data.get("leerie_version")
     die(f"run {st.run_id} was made by {'a newer' if newer else 'an older'} "
         f"leerie{f' (recorded as {made_by})' if made_by else ''}: its run "
         "directory has run layout "
         f"{layout if layout is not None else 'none recorded'}, and this "
-        f"leerie reads only layout {RUN_LAYOUT_VERSION}, so it cannot "
+        f"leerie reads only layout {expected}, so it cannot "
         f"`{verb}` it. Finish it with the leerie that made it, or start the "
         "task again as a fresh run. `leerie list`, `leerie finalize` and "
         "`leerie prune` still work on it.")
+
+
+def _refuse_other_workspace(st: "State", verb: str) -> None:
+    """Stop `verb` on a run recorded over other repositories than this
+    launch's: each repository's run branch is that repository's resume
+    contract (DESIGN §6 *The run branch is the resume contract*). `st.data`
+    is the run's loaded `state.json`."""
+    recorded = set(st.data.get("repos") or {})
+    launched = set(_repo_aliases())
+    if recorded and recorded != launched:
+        die(f"run {st.run_id} was started over the repositories "
+            f"{', '.join(sorted(recorded))}, and this workspace is "
+            f"{', '.join(sorted(launched))}, so it cannot `{verb}` it. Run "
+            "the command with the run's own repositories (`--repo`, or its "
+            "workspace manifest).")
 
 
 def _stage_worktree_extras(st: "State", worktree: str) -> None:
@@ -35641,7 +35764,7 @@ class State:
         _set_current_run_id(run_id)
         # leerie_root may now live outside the repo (LEERIE_STATE_DIR), so
         # repo_root cannot be derived from it as leerie_root.parent in general.
-        self.repo_root: Path = repo_root if repo_root is not None else leerie_root.parent
+        self.repo_root = repo_root if repo_root is not None else leerie_root.parent
         self.run_dir = leerie_root / "runs" / run_id
         self.path = self.run_dir / "state.json"
         self.data: dict = {}
@@ -35662,15 +35785,32 @@ class State:
         return self.leerie_root
 
     @property
+    def repo_root(self) -> Path:
+        """A repository of the user's: with one, `config_root`; with
+        several, the bound one's recorded root (`RepoUnbound` with none
+        bound)."""
+        if not _multi_repo():
+            return self.config_root
+        return Path(self.data["repos"][_repo_alias()]["root"])
+
+    @repo_root.setter
+    def repo_root(self, value: Path) -> None:
+        # The constructor's directory: run-level `leerie.toml` is looked for
+        # there at every size of workspace.
+        self.config_root: Path = value
+
+    @property
     def repos(self) -> dict:
         """`st.data["repos"]`: {alias: {root, working_branch,
-        pr_base_branch, base_sha}}. N=1 holds one entry."""
+        pr_base_branch, base_sha}}, one entry per repository."""
         return self.data.setdefault("repos", {})
 
     def repo_entry(self, alias: str | None = None) -> dict:
         alias = alias or _repo_alias()
         e = self.repos.setdefault(alias, {})
-        e.setdefault("root", str(self.repo_root))
+        if "root" not in e:
+            e["root"] = (_workspace_roots(self.config_root)[alias]
+                         if _multi_repo() else str(self.config_root))
         return e
 
     def repo_get(self, key: str, alias: str | None = None) -> str | None:
@@ -93746,7 +93886,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             die("a task description is required (or use resume)")
         task = resolve_task_argument(args.task)
         st.data = {"task": task, "started_at": now(), "worker_count": 0,
-                   "repos": {_repo_alias(): {"root": str(st.repo_root)}},
+                   # One entry per repository; `base_sha` is empty until
+                   # that repository's run branch is cut.
+                   "repos": {a: {"root": root, "base_sha": ""}
+                             for a, root in
+                             _workspace_roots(st.config_root).items()},
                    "source_of_truth_pref": sot_pref,
                    "verbosity": verbosity,
                    "inspect_dirs": list(getattr(args, "inspect_dirs", []) or []),
@@ -93794,14 +93938,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                        getattr(args, "skip_satisfied_check", False)),
                    "skip_budget_check": bool(args.skip_budget_check),
                    "strict_conformer": bool(args.strict_conformer),
-                   # `st.repo_root`, not a bare `repo_root`: this function
+                   # `st.config_root`, not a bare `repo_root`: this function
                    # takes no such parameter and there is no module global of
                    # that name, so the bare form raised NameError on every
                    # fresh run (v0.20.0). It is the same value either way —
                    # `main()` derives `repo_root = Path(os.getcwd())` and
                    # hands it to `State(..., repo_root=repo_root)`.
                    "subtask_tests": resolve_subtask_tests(
-                       st.repo_root,
+                       st.config_root,
                        getattr(args, "subtask_tests", None)),
                    "skip_base_baseline": bool(args.skip_base_baseline),
                    "skip_acceptance_check": bool(
@@ -93820,7 +93964,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                    # runs only, deliberately: a resume never rewrites it, or a
                    # directory of another layout would pass for this one
                    # (`_refuse_other_run_layout`).
-                   "run_layout": RUN_LAYOUT_VERSION,
+                   "run_layout": _run_layout_for(len(_repo_aliases())),
                    "leerie_version": _read_version(),
                    # Must stay beside leerie_version in BOTH branches: the
                    # resume path above sets these as subscript assignments,
@@ -93941,16 +94085,23 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 # already carries full run identity, not just the terminal
                 # state's own {finished_at, no_push, no_verify} fields. None
                 # of the values below depend on phase_classify having run.
-                head_proc = await _run_proc(
-                    ["git", "rev-parse", "--abbrev-ref", "HEAD"])
-                working_branch = (head_proc.stdout.strip()
-                                  if head_proc.returncode == 0 else "")
-                st.repo_set("working_branch", working_branch)
-                # pr_base_branch defaults to working_branch when unset —
+                # Per repository. pr_base_branch is the operator's flag or
+                # environment, else the manifest's, else working_branch —
                 # the PR base only, never the diff fork-point (base_sha;
                 # see STATE_FIELDS comment).
-                pr_base_branch = getattr(args, "pr_base_branch", None) or working_branch
-                st.repo_set("pr_base_branch", pr_base_branch)
+                manifest_pr_bases = _repo_pr_bases()
+                for alias in _repo_aliases():
+                    with _bound_repo(alias):
+                        head_proc = await _run_proc(
+                            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                            cwd=str(st.repo_root))
+                        working_branch = (head_proc.stdout.strip()
+                                          if head_proc.returncode == 0 else "")
+                        st.repo_set("working_branch", working_branch)
+                        st.repo_set(
+                            "pr_base_branch",
+                            getattr(args, "pr_base_branch", None)
+                            or manifest_pr_bases.get(alias) or working_branch)
                 st.save()
                 # Refuse to duplicate a task another live run is already
                 # doing. `run_id` is the container id, so byte-identical task
@@ -93991,8 +94142,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                     st.run_dir,
                     run_id=st.run_id,
                     branch=_compute_run_branch(st.run_id),
-                    working_branch=working_branch,
-                    pr_base_branch=pr_base_branch,
+                    # One repository's branches; a run of several keeps
+                    # them only in `repos`.
+                    **({} if _multi_repo() else {
+                        "working_branch": st.repo_get("working_branch"),
+                        "pr_base_branch": st.repo_get("pr_base_branch")}),
                     started_at=st.data["started_at"],
                     task=task,
                     task_sha256=_task_fingerprint(task),
@@ -95350,10 +95504,7 @@ def main() -> int | None:
     # is the container/machine ID — the launcher always passes it via
     # --run-id.
     repo_root = Path(os.getcwd())
-    if not os.environ.get("LEERIE_REPO_ALIAS"):
-        die("LEERIE_REPO_ALIAS is not set: the launcher resolves the "
-            "workspace and names its repository's alias (DESIGN §6 *The "
-            "workspace*); start leerie with the `leerie` launcher")
+    _require_workspace_contract()
     leerie_root = resolve_leerie_root(repo_root)
     leerie_root.mkdir(parents=True, exist_ok=True)
     (leerie_root / "runs").mkdir(parents=True, exist_ok=True)
@@ -95406,8 +95557,9 @@ def main() -> int | None:
     # names its run with `--run-id`, so `st` is that run). No state.json:
     # each says so itself further on.
     if (args.resume or args.phase) and st.load():
-        _refuse_other_run_layout(
-            st, "resume" if args.resume else f"--phase {args.phase}")
+        verb = "resume" if args.resume else f"--phase {args.phase}"
+        _refuse_other_run_layout(st, verb)
+        _refuse_other_workspace(st, verb)
     # The run's invocation is this process's from here: every exit of
     # `main()` below, whichever statement it comes from, is seen by the one
     # owner of the death record (DESIGN §6 *A run that died says so*). Not a
@@ -95669,8 +95821,11 @@ def main() -> int | None:
                 list(st.data.get("run_choice_overrides") or [])
                 + [{**_o, "at": _at} for _o in _overrides])
             if any(_o["choice"] == "pr_base_branch" for _o in _overrides):
-                st.repo_set("pr_base_branch", args.pr_base_branch)
-                _write_run_json(st.run_dir, pr_base_branch=args.pr_base_branch)
+                for alias in _repo_aliases():
+                    st.repo_set("pr_base_branch", args.pr_base_branch, alias)
+                if not _multi_repo():
+                    _write_run_json(st.run_dir,
+                                    pr_base_branch=args.pr_base_branch)
             st.save()
     caps["strict_conformer"] = bool(args.strict_conformer)
     # Every read of a sticky choice is from here on, so it reads the value

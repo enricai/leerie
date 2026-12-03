@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
+os.environ.setdefault("LEERIE_REPO_ALIASES", os.environ["LEERIE_REPO_ALIAS"])
 from _pytest import outcomes as _pytest_outcomes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
