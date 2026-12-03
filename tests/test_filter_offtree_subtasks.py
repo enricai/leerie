@@ -9,6 +9,7 @@ Tests use real `tmp_path` directories so symlink resolution and
 """
 from __future__ import annotations
 
+import asyncio
 import inspect as inspect_mod
 
 import pytest
@@ -366,3 +367,83 @@ def test_run_phases_gates_before_the_soft_drops(leerie):
     gate = src.index('"before scheduling")')
     assert gate < src.index('if "plans_after_filters" not in st.data:')
     assert gate < src.index("_filter_offtree_subtasks(")
+
+
+# ---------------------------------------------------------------------------
+# the stops once a worker's rounds are spent
+# ---------------------------------------------------------------------------
+
+def _phase_state(leerie, tmp_path):
+    root = tmp_path / ".leerie"
+    st = leerie.State(root, "run-offrepo")
+    st.run_dir.mkdir(parents=True, exist_ok=True)
+    st.data = {"task": "t", "worker_count": 0,
+               "categories": ["feature-implementation"],
+               "answers": {"source_of_truth": "codebase"},
+               "skip_repo_map": True, "skip_coverage_check": True}
+    st.save()
+    return st
+
+
+def _models(leerie):
+    return ({k: leerie.MODEL_DEFAULT for k in leerie.WORKER_TYPES},
+            {k: None for k in leerie.WORKER_TYPES})
+
+
+def test_phase_plan_stops_on_a_planner_residual_before_decomposing(
+        leerie, tmp_path, monkeypatch, capsys):
+    st = _phase_state(leerie, tmp_path)
+    decomposed = []
+
+    async def fake_claude_p(*args, **kw):
+        return {"domain": "feature-implementation", "status": "ready", "subtasks": [
+            {"id": "feat-001", "title": "x", "success_criteria_seed": "done",
+             "size": "small", "files_likely_touched": ["../x.py"]}]}
+
+    async def fake_decompose(subtask, *args, **kw):
+        decomposed.append(subtask["id"])
+        return [subtask]
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    monkeypatch.setattr(leerie, "_recursive_decompose", fake_decompose)
+    models, efforts = _models(leerie)
+    caps = {**leerie.DEFAULT_CAPS, "planner_samples": 1,
+            "planner_check_rounds": 1}
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie.phase_plan("t", st, caps, models, efforts))
+    assert decomposed == []
+    assert "a planner's rounds are spent" in "".join(capsys.readouterr())
+
+
+def test_reconciler_retry_re_asks_then_stops_on_an_off_repo_path(
+        leerie, tmp_path, monkeypatch, capsys):
+    st = _phase_state(leerie, tmp_path)
+    prompts = []
+
+    def added(size, path):
+        return {"added_subtasks": [
+            {"id": "feat-002", "title": "bridge", "size": size,
+             "success_criteria_seed": "done", "provides": ["cap"],
+             "depends_on": [], "files_likely_touched": [path]}]}
+
+    async def fake_claude_p(*args, user_prompt="", **kw):
+        prompts.append(user_prompt)
+        # A clean but oversized first answer forces the size retry.
+        if len(prompts) == 1:
+            return added("large", "a.py")
+        return added("small", "../x.py")
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    models, efforts = _models(leerie)
+    caps = {**leerie.DEFAULT_CAPS, "judgment_check_rounds": 2}
+    plans = [{"domain": "feature-implementation", "status": "ready", "subtasks": [
+        {"id": "feat-001", "title": "x", "files_likely_touched": ["b.py"],
+         "requires": [{"tag": "cap", "extent": "in_plan"}]}]}]
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie.phase_reconcile(
+            plans, "t", st, caps, models, efforts))
+    assert len(prompts) == 3
+    assert "OFF_REPO_PATH" not in prompts[1]
+    assert "OFF_REPO_PATH" in prompts[2]
+    assert "reconciler retry, after 2 round(s)" in "".join(
+        capsys.readouterr())
