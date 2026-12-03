@@ -5948,6 +5948,36 @@ SCHEMAS["delivery_ratchet"] = _delivery_ratchet_schema(
     SCHEMAS["delivery_judge"])
 
 
+# Where a worker result names its repository in a run of several (DESIGN §6
+# *The workspace*, *Every path that crosses a worker boundary names its
+# repo*): per schema, `(path into the schema, rewrite)`. "object": the object
+# at that path gains a required `repo`, and its path fields are relative to
+# that repository.
+REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
+    "planner": ((("properties", "subtasks", "items"), "object"),),
+    "reconciler": ((("properties", "added_subtasks", "items"), "object"),),
+    "splitter": ((("properties", "children", "items"), "object"),),
+}
+
+
+def _workspace_schema(schema_key: str, aliases: Sequence[str]) -> dict:
+    """The schema a worker is sent and held to: `SCHEMAS[schema_key]` itself
+    for one repository; for several, a copy with every `REPO_SCOPED_FIELDS`
+    location rewritten, `repo` an enum of the run's aliases."""
+    if len(aliases) == 1:
+        return SCHEMAS[schema_key]
+    schema = copy.deepcopy(SCHEMAS[schema_key])
+    for path, rewrite in REPO_SCOPED_FIELDS.get(schema_key, ()):
+        node = schema
+        for key in path:
+            node = node[key]
+        if rewrite != "object":
+            raise ValueError(f"unknown repo rewrite {rewrite!r}")
+        node["properties"]["repo"] = {"type": "string", "enum": list(aliases)}
+        node["required"] = [*node["required"], "repo"]
+    return schema
+
+
 # =========================================================================
 # small utilities
 # =========================================================================
@@ -13686,6 +13716,35 @@ def _repo_alias() -> str:
         f"{', '.join(aliases)}")
 
 
+def _subtask_repo(subtask: Mapping) -> str:
+    """The one repository a subtask belongs to (DESIGN §6 *The workspace*,
+    *One repo per subtask*): its `repo` in a run of several repositories,
+    else the run's one alias."""
+    return subtask["repo"] if _multi_repo() else _repo_alias()
+
+
+def _subtask_repo_field(subtask: Mapping) -> dict:
+    """`{"repo": ...}` for a record built from `subtask`, when it carries
+    one (only a run of several repositories asks for it)."""
+    return {"repo": subtask["repo"]} if "repo" in subtask else {}
+
+
+def _crosses_repos(a: Mapping, b: Mapping) -> bool:
+    """True when two subtasks belong to different repositories, so neither
+    may be merged into or dropped in favour of the other."""
+    return _multi_repo() and _subtask_repo(a) != _subtask_repo(b)
+
+
+def _refuse_cross_repo_fold(a: Mapping, b: Mapping) -> None:
+    """die() rather than fold one subtask into another of a different
+    repository: the survivor would span both."""
+    if _crosses_repos(a, b):
+        die(f"cannot merge or drop across repositories: {a.get('id')!r} is "
+            f"in {_subtask_repo(a)!r} and {b.get('id')!r} in "
+            f"{_subtask_repo(b)!r}, and a subtask has exactly one repository "
+            "(DESIGN §6 *The workspace*). Refine the task or re-run.")
+
+
 # The first run layout that holds the per-repo keys in `repos` (DESIGN §6
 # *A run directory is continued only by a leerie of its layout*).
 REPOS_MAP_LAYOUT = 5
@@ -16769,6 +16828,7 @@ def _inherited_subtask_fields(subtask: dict) -> dict:
         # *Sub-file*): a child is gated, and site-limited, as its parent was.
         "independent_sites": subtask.get("independent_sites"),
         "sweep_sites": list(subtask.get("sweep_sites") or []),
+        **_subtask_repo_field(subtask),
         **_site_claim_fields(subtask),
         **_inherited_verify(subtask),
     }
@@ -16816,6 +16876,21 @@ def _inherit_split_fields(parent: dict, children: list[dict]) -> None:
             # Planner-only (DESIGN §8 *A no-op the base already carries*):
             # a split child has work to do, whatever the splitter wrote.
             child.pop("verification_only", None)
+
+
+def check_splitter_output(output: dict, parent: dict) -> list[str]:
+    """Mechanical checks on a splitter's children against the subtask it
+    split. A child stays in its parent's repository."""
+    if not _multi_repo():
+        return []
+    return [
+        f"SPLIT_REPO_MISMATCH: {child.get('id', '?')} — repo "
+        f"{child.get('repo')!r}, but the subtask being split "
+        f"({parent.get('id', '?')}) is in {_subtask_repo(parent)!r}; every "
+        "child keeps its parent's repo"
+        for child in (output.get("children") or [])
+        if isinstance(child, dict)
+        and child.get("repo") != _subtask_repo(parent)]
 
 
 def _site_claim_fields(subtask: dict) -> dict:
@@ -17620,21 +17695,43 @@ async def _recursive_decompose(
             f"{json.dumps(subtask, indent=2)}\n\n"
             "Split this subtask along real structural seams. Return child subtasks."
         )
-        try:
-            split_result = await _call_splitter(
-                sys_prompt_s, user_prompt_s,
-                f"splitter-{subtask.get('id', 'x')}-d{depth}",
-                st, caps, models, efforts,
-            )
-        except (WorkerError, subprocess.TimeoutExpired):
-            # Worker crashed mid-split (auth failure, killed session, PID
-            # exhaustion) — degrade to leaf, the same disposition the depth
-            # cap and no-progress guard above already reach when they cannot
-            # establish a confident split. Without this, one WorkerError here
-            # would propagate and discard every fit/split decision already
-            # paid for elsewhere in the tree (DESIGN §6 *Credential strategy*).
-            log(f"_recursive_decompose: splitter crashed for "
-                f"{subtask.get('id', '?')}; accepting as leaf")
+        feedback = ""
+        rounds = caps.get("judgment_check_rounds",
+                          DEFAULT_CAPS["judgment_check_rounds"])
+        for rnd in range(rounds):
+            if rnd:
+                try:
+                    _bump_decompose_workers(st, caps)
+                except DecompositionBudgetExceeded as exc:
+                    log(f"_recursive_decompose: {exc}")
+                    return [subtask]
+            try:
+                split_result = await _call_splitter(
+                    sys_prompt_s, user_prompt_s + feedback,
+                    f"splitter-{subtask.get('id', 'x')}-d{depth}",
+                    st, caps, models, efforts,
+                )
+            except (WorkerError, subprocess.TimeoutExpired):
+                # Worker crashed mid-split (auth failure, killed session, PID
+                # exhaustion) — degrade to leaf, the same disposition the depth
+                # cap and no-progress guard above already reach when they cannot
+                # establish a confident split. Without this, one WorkerError here
+                # would propagate and discard every fit/split decision already
+                # paid for elsewhere in the tree (DESIGN §6 *Credential strategy*).
+                log(f"_recursive_decompose: splitter crashed for "
+                    f"{subtask.get('id', '?')}; accepting as leaf")
+                return [subtask]
+            issues = check_splitter_output(split_result, subtask)
+            if not issues:
+                break
+            for issue in issues:
+                log(f"  splitter: {issue}")
+            feedback = "\n\n" + _format_check_feedback(issues, rnd, rounds)
+        else:
+            # A split that leaves the parent's repository is refused whole.
+            log(f"_recursive_decompose: splitter output for "
+                f"{subtask.get('id', '?')} still fails its checks; "
+                "accepting as leaf")
             return [subtask]
         children = split_result.get("children") or []
         _inherit_split_fields(subtask, children)
@@ -18275,6 +18372,17 @@ def check_reconciler_output(
             issues.append(
                 f"SELF_DEP: added subtask {sid!r} depends on itself")
 
+    by_id = _flatten_plans_to_subtasks(
+        [*plans, {"subtasks": output.get("added_subtasks") or []}])
+    for m in output.get("merged_subtasks", []) or []:
+        into, frm = by_id.get(m.get("into")), by_id.get(m.get("from"))
+        if into and frm and _crosses_repos(into, frm):
+            issues.append(
+                f"CROSS_REPO_MERGE: {m.get('into')} <- {m.get('from')} — "
+                f"they are in {_subtask_repo(into)!r} and "
+                f"{_subtask_repo(frm)!r}, and a subtask has exactly one "
+                "repository; order them with a dependency edge instead")
+
     # The reconciler's `reconciliation` self-score is NO LONGER a gating axis
     # (DESIGN §8 *Independent adversarial verification*): the authoritative
     # wiring gate is the deterministic `check_plan_wiring` plus the independent
@@ -18572,6 +18680,18 @@ def check_overlap_judge_output(
                 f"NO_FILE_OVERLAP: collision "
                 f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
                 "but they share no files_likely_touched")
+
+    for c in collisions:
+        a = by_id.get(c.get("a_sid", ""))
+        b = by_id.get(c.get("b_sid", ""))
+        if (c.get("resolution") in ("merge", "drop_a", "drop_b")
+                and a and b and _crosses_repos(a, b)):
+            issues.append(
+                f"CROSS_REPO_MERGE: collision {c.get('a_sid')} <-> "
+                f"{c.get('b_sid')} — resolution {c.get('resolution')!r} "
+                f"across {_subtask_repo(a)!r} and {_subtask_repo(b)!r}; a "
+                "subtask has exactly one repository, so neither can absorb "
+                "or replace the other")
 
     all_requires_tags: set[str] = set()
     for plan in plans:
@@ -20668,6 +20788,7 @@ def _duplicate_provider_merge_collisions(plans: list[dict]) -> list[dict]:
     a cluster (e.g. pair (B, C) once A↔B and A↔C have already collapsed
     both to the same survivor) is recorded as `skipped_redundant` by that
     helper rather than double-applied."""
+    subtasks = _flatten_plans_to_subtasks(plans)
     collisions: list[dict] = []
     for sid_a, sid_b, tag, shared, kind in _iter_duplicate_provider_pairs(
             plans):
@@ -20680,6 +20801,10 @@ def _duplicate_provider_merge_collisions(plans: list[dict]) -> list[dict]:
         # subtask. It stays advisory, and the judge (which reads intent) owns
         # the call.
         if kind != "overlap":
+            continue
+        # Same tag and relative path in two repositories is not one piece
+        # of work, and a merge of them would span both.
+        if _crosses_repos(subtasks[sid_a], subtasks[sid_b]):
             continue
         collisions.append({
             "a_sid": sid_a, "b_sid": sid_b,
@@ -25024,7 +25149,8 @@ def _structured_output_fingerprint(body: bytes) -> str | None:
 
 
 @functools.lru_cache(maxsize=1)
-def _fingerprint_to_worker_type() -> dict[str, str]:
+def _fingerprint_to_worker_type(
+        aliases: tuple[str, ...] = ()) -> dict[str, str]:
     """Maps a schema fingerprint back to the worker type it belongs to.
 
     Built once from `SCHEMAS` using the exact same canonicalization
@@ -25032,10 +25158,13 @@ def _fingerprint_to_worker_type() -> dict[str, str]:
     (`scripts/verify-strict-schemas.py`'s `tool_for()` confirms the CLI
     hardens `SCHEMAS[worker]` itself, unmodified) so a fallback log line can
     name which worker's schema was rejected instead of leaving it anonymous.
+    `aliases` are a several-repository run's, whose workers are sent
+    `_workspace_schema`.
     """
     return {
-        hashlib.sha256(json.dumps(schema, sort_keys=True).encode())
-        .hexdigest()[:16]: worker
+        hashlib.sha256(json.dumps(
+            _workspace_schema(worker, aliases) if aliases else schema,
+            sort_keys=True).encode()).hexdigest()[:16]: worker
         for worker, schema in SCHEMAS.items()
     }
 
@@ -25044,7 +25173,8 @@ def _worker_type_for_fingerprint(fingerprint: str | None) -> str | None:
     """Resolves a request's schema fingerprint to its worker type, or None."""
     if fingerprint is None:
         return None
-    return _fingerprint_to_worker_type().get(fingerprint)
+    return _fingerprint_to_worker_type(
+        _repo_aliases() if _multi_repo() else ()).get(fingerprint)
 
 
 class _StrictOutputProxy:
@@ -35198,7 +35328,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             f"claude_p called with unknown schema_key {schema_key!r}; "
             f"expected one of {sorted(_allowed_schema_keys)}"
         )
-    schema = json.dumps(SCHEMAS[schema_key], separators=(",", ":"))
+    worker_schema = _workspace_schema(schema_key, _repo_aliases())
+    schema = json.dumps(worker_schema, separators=(",", ":"))
     leerie_dir = st.path.parent
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
 
@@ -35686,7 +35817,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # schema miss (DESIGN §7 *Forcing constrained decoding*).
             if _find_protocol_markup(
                     structured,
-                    _schema_property_names(SCHEMAS[schema_key])) is not None:
+                    _schema_property_names(worker_schema)) is not None:
                 last_problem = ("a string field in your answer contains leaked "
                                 "tool-call markup (e.g. `<parameter name=` or a "
                                 "closing tag named after a schema field) — "
@@ -41976,6 +42107,7 @@ def _apply_reconciler_output(
             )
         into_s = by_id[into_id]
         from_s = by_id[from_id]
+        _refuse_cross_repo_fold(into_s, from_s)
 
         _merge_subtask_core_fields(into_s, from_s, into_id, from_id)
         _merge_files_likely_touched(into_s, from_s)
@@ -42143,6 +42275,7 @@ async def phase_reconcile(plans: list[dict], task: str, st: State,
             ]
             subtask_views.append({
                 "id": s.get("id", ""),
+                **_subtask_repo_field(s),
                 "title": s.get("title", ""),
                 "intent": s.get("intent", ""),
                 # `scope_note` is half of `conditional_drop`'s documented
@@ -44174,6 +44307,7 @@ def _apply_overlap_drop(plans: list[dict], dropped_sid: str,
                 t for t in plan.get("subtasks", []) if t.get("id") != dropped_sid
             ]
         return
+    _refuse_cross_repo_fold(dropped, surviving)
 
     # Union dropped.provides into surviving.provides (dedup, order-
     # preserving). This is the load-bearing fix: downstream `requires`
@@ -44250,6 +44384,8 @@ def _apply_multidrop(plans: list[dict], dropped_sid: str,
                         if s in by_id and s != dropped_sid})
     if dropped is None or not survivors:
         return
+    for sid in survivors:
+        _refuse_cross_repo_fold(dropped, by_id[sid])
 
     for sid in survivors:
         target = by_id[sid]
@@ -44373,6 +44509,7 @@ def _apply_overlap_merge(plans: list[dict], a_sid: str, b_sid: str,
         into_id, from_id = sorted([a_sid, b_sid])
     into_s = by_id[into_id]
     from_s = by_id[from_id]
+    _refuse_cross_repo_fold(into_s, from_s)
 
     # title: concatenation.
     into_title = into_s.get("title") or ""
@@ -45909,6 +46046,7 @@ async def phase_wiring_gate(plans: list[dict], task: str, st: State,
         "subtasks": [
             {
                 "id": s.get("id", ""),
+                **_subtask_repo_field(s),
                 "title": s.get("title", ""),
                 "intent": s.get("intent", ""),
                 "files_likely_touched": list(
@@ -46170,6 +46308,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         for s in plan.get("subtasks", []) or []:
             subtask_views.append({
                 "id": s.get("id", ""),
+                **_subtask_repo_field(s),
                 "title": s.get("title", ""),
                 "intent": s.get("intent", ""),
                 "scope_note": s.get("scope_note", ""),
@@ -47540,6 +47679,17 @@ def _repair_prescribed_commands(plans: list[dict], prescribed: dict,
         # category cannot supply a valid id prefix, and `_validate_plan` rejects
         # ids without one. Decline rather than emit an invalid subtask.
         return None
+    # A subtask has one repository, and the prescribed commands name none:
+    # with subtasks in several, decline rather than guess which.
+    repo_field: dict = {}
+    if _multi_repo():
+        repos = {_subtask_repo(s) for s in subs}
+        if len(repos) != 1:
+            log("  prescribed commands: the plan's subtasks are in "
+                f"{len(repos)} repositories ({', '.join(sorted(repos))}) and "
+                "the commands name none — not synthesising a subtask")
+            return None
+        repo_field = {"repo": repos.pop()}
     prefix += "-"
     ids = {s["id"] for s in subs if isinstance(s.get("id"), str)}
     # `reserved_ids`: ids no longer in the plan but still meaningful in state
@@ -47556,6 +47706,7 @@ def _repair_prescribed_commands(plans: list[dict], prescribed: dict,
     sid = f"{prefix}{900 + n:03d}"
     host["subtasks"].append({
         "id": sid,
+        **repo_field,
         "title": "Run the task's prescribed verification commands",
         "intent": (
             "Run every command the task prescribes, in the order given, and "
