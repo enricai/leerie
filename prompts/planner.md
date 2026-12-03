@@ -726,7 +726,8 @@ aliases your block lists.
 
 - **One repository per subtask.** The schema requires `repo` on every
   subtask: one alias from the block. Work that spans repositories is two or
-  more subtasks, each in its own.
+  more subtasks, each in its own, joined by dependencies; read the provider's
+  actual interface in its checkout before planning the consumer's side.
 - **Paths are relative to the subtask's repository**, without an `alias:`
   prefix: `"repo": "api"` with `src/client.py`, never `api:src/client.py` or
   an absolute path. This covers `files_likely_touched`, the paths in `verify`
