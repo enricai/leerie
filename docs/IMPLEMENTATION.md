@@ -6749,7 +6749,9 @@ recommendation); the warning complements rather than replaces it.
 (DESIGN §5 *Migration-surface completeness*): (1) a `schema.prisma` path
 touched with no subtask touching seed/migration files — database-init gap;
 (2) `provides` tags with env/bootstrap/secret/credential keywords but no
-subtask touching `.env.example`/env docs — env-contract gap.
+subtask touching `.env.example`/env docs — env-contract gap. Both are
+evaluated per repository (`_subtask_repo`), and the warning names the file
+through `_repo_path_label`.
 
 `_filter_offtree_subtasks()` runs at the same layer (after
 `_warn_cross_planner_file_overlap`, before `_schedule()`) and **soft-drops
