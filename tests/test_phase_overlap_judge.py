@@ -275,6 +275,7 @@ def _two_plans_basic():
                 {"id": "feat-008", "title": "Add WidgetFrame",
                  "intent": "...", "provides": ["widget-frame-adopted"],
                  "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["src/widget-frame.tsx"],
                  "success_criteria_seed": "feat-008 criteria"},
                 {"id": "downstream-001", "title": "Use WidgetFrame",
@@ -282,7 +283,7 @@ def _two_plans_basic():
                  "requires": [{"tag": "widget-frame-adopted",
                                "extent": "in_plan"}],
                  "depends_on": ["feat-008"],
-                 "files_likely_touched": [],
+                 "repo": "app", "files_likely_touched": [],
                  "success_criteria_seed": "downstream criteria"},
             ],
         },
@@ -292,6 +293,7 @@ def _two_plans_basic():
                 {"id": "refactor-001", "title": "Extract WidgetFrame",
                  "intent": "...", "provides": ["widget-frame-component"],
                  "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["src/widget-frame.tsx"],
                  "success_criteria_seed": "refactor-001 criteria"},
             ],
@@ -357,18 +359,18 @@ def test_apply_drop_resolves_orphan_downstream_requires(leerie):
         {"domain": "feature-implementation", "subtasks": [
             {"id": "feat-008", "title": "x", "intent": "x",
              "provides": ["widget-frame-adopted"], "requires": [],
-             "depends_on": [], "files_likely_touched": [],
+             "depends_on": [], "repo": "app", "files_likely_touched": [],
              "success_criteria_seed": "x"},
             {"id": "feat-011", "title": "consumer", "intent": "x",
              "provides": [], "requires": [
                  {"tag": "widget-frame-adopted", "extent": "in_plan"}],
-             "depends_on": [], "files_likely_touched": [],
+             "depends_on": [], "repo": "app", "files_likely_touched": [],
              "success_criteria_seed": "x"},
         ]},
         {"domain": "refactoring", "subtasks": [
             {"id": "refactor-001", "title": "x", "intent": "x",
              "provides": ["widget-frame-component"], "requires": [],
-             "depends_on": [], "files_likely_touched": [],
+             "depends_on": [], "repo": "app", "files_likely_touched": [],
              "success_criteria_seed": "x"},
         ]},
     ]
@@ -760,6 +762,7 @@ def _three_planner_cluster():
                  "intent": "feat: author the emitting backend tsconfig",
                  "provides": ["server-build-target-ready"],
                  "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["tsconfig.server.json",
                                           "tsconfig.json"],
                  "success_criteria_seed": "tsc -b emits dist/server.js"},
@@ -772,13 +775,14 @@ def _three_planner_cluster():
                  "intent": "config: add the emitting backend project",
                  "provides": ["backend-emit-config"],
                  "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["tsconfig.server.json"],
                  "success_criteria_seed": "backend project emits to dist"},
                 {"id": "config-002", "title": "Wire backend into tsc -b",
                  "intent": "config: reference backend project from root",
                  "provides": ["backend-wired-into-tsc-b"],
                  "requires": [], "depends_on": [],
-                 "files_likely_touched": ["tsconfig.json",
+                 "repo": "app", "files_likely_touched": ["tsconfig.json",
                                           "tsconfig.app.json"],
                  "success_criteria_seed": "pnpm build runs both projects"},
             ],
@@ -845,7 +849,7 @@ def test_apply_collisions_no_anchor_uses_lex_smaller(leerie):
     plans[0]["subtasks"].append({
         "id": "feat-003", "title": "x", "intent": "x",
         "provides": [], "requires": [], "depends_on": [],
-        "files_likely_touched": [],
+        "repo": "app", "files_likely_touched": [],
         "success_criteria_seed": "x",
     })
     collisions = [
@@ -877,7 +881,7 @@ def test_apply_collisions_anchor_preserves_unrelated_subtasks(leerie):
         "requires": [{"tag": "server-build-target-ready",
                       "extent": "in_plan"}],
         "depends_on": ["feat-002"],
-        "files_likely_touched": ["src/server.ts"],
+        "repo": "app", "files_likely_touched": ["src/server.ts"],
         "success_criteria_seed": "dist/server.js exists",
     })
     # unrelated subtask in a third plan.
@@ -887,7 +891,7 @@ def test_apply_collisions_anchor_preserves_unrelated_subtasks(leerie):
             {"id": "deps-001", "title": "unrelated work",
              "intent": "x", "provides": ["unrelated"],
              "requires": [], "depends_on": [],
-             "files_likely_touched": ["package.json"],
+             "repo": "app", "files_likely_touched": ["package.json"],
              "success_criteria_seed": "prisma CLI installed"},
         ],
     })
@@ -985,16 +989,20 @@ def test_apply_overlap_merge_survivor_hint_must_be_endpoint(leerie):
 def _four_subtask_plans():
     return [{"domain": "d", "subtasks": [
         {"id": "A", "title": "A-t", "intent": "A-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "A-c"},
         {"id": "B", "title": "B-t", "intent": "B-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "B-c"},
         {"id": "C", "title": "C-t", "intent": "C-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "C-c"},
         {"id": "D", "title": "D-t", "intent": "D-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "D-c"},
     ]}]
 
@@ -1084,13 +1092,16 @@ def test_apply_collisions_triangle_resolves_to_one_survivor(leerie):
     both resolve to A → recorded as `skipped_redundant`. No crash."""
     plans = [{"domain": "d", "subtasks": [
         {"id": "A", "title": "A-t", "intent": "A-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "A-c"},
         {"id": "B", "title": "B-t", "intent": "B-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "B-c"},
         {"id": "C", "title": "C-t", "intent": "C-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "C-c"},
     ]}]
     collisions = [
@@ -1154,13 +1165,16 @@ def test_apply_collisions_anchor_b_sid_lex_largest(leerie):
     summarizer-style structural intent is silently inverted."""
     plans = [{"domain": "d", "subtasks": [
         {"id": "a-small", "title": "a", "intent": "a-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "x"},
         {"id": "b-small", "title": "b", "intent": "b-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "x"},
         {"id": "z-anchor", "title": "z", "intent": "z-i", "provides": [],
-         "requires": [], "depends_on": [], "files_likely_touched": [],
+         "requires": [], "depends_on": [], "repo": "app",
+         "files_likely_touched": [],
          "success_criteria_seed": "x"},
     ]}]
     collisions = [
@@ -1206,17 +1220,17 @@ def test_merge_that_would_cycle_is_skipped(leerie):
         {"domain": "feature-implementation", "subtasks": [
             {"id": "feat-001", "title": "A", "intent": "a",
              "provides": [], "requires": [], "depends_on": ["bugfix-001"],
-             "files_likely_touched": ["src/a.tsx"],
+             "repo": "app", "files_likely_touched": ["src/a.tsx"],
              "success_criteria_seed": "a"},
         ]},
         {"domain": "bug-fixing", "subtasks": [
             {"id": "bugfix-001", "title": "B", "intent": "b",
              "provides": [], "requires": [], "depends_on": [],
-             "files_likely_touched": ["src/shared.tsx"],
+             "repo": "app", "files_likely_touched": ["src/shared.tsx"],
              "success_criteria_seed": "b"},
             {"id": "bugfix-002", "title": "C", "intent": "c",
              "provides": [], "requires": [], "depends_on": ["feat-001"],
-             "files_likely_touched": ["src/shared.tsx"],
+             "repo": "app", "files_likely_touched": ["src/shared.tsx"],
              "success_criteria_seed": "c"},
         ]},
     ]
@@ -1260,23 +1274,27 @@ def test_overlap_judge_cross_cluster_backedge_config_001_002(leerie):
                 {"id": "config-001", "title": "impl knobs (anchor)",
                  "intent": "c1", "provides": [], "requires": [],
                  "depends_on": ["config-002"],
+                 "repo": "app",
                  "files_likely_touched": ["docs/IMPLEMENTATION.md"],
                  "success_criteria_seed": "c1"},
                 {"id": "config-002", "title": "resolvers", "intent": "c2",
                  "provides": [],
                  "requires": [{"tag": "T", "extent": "in_plan"}],
                  "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["orchestrator/leerie.py"],
                  "success_criteria_seed": "c2"},
             ]},
             {"domain": "feature-implementation", "subtasks": [
                 {"id": "feat-010", "title": "impl doc rows", "intent": "f10",
                  "provides": ["T"], "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["docs/IMPLEMENTATION.md"],
                  "success_criteria_seed": "f10"},
                 # A separate, non-cycling merge partner for config-002.
                 {"id": "feat-003", "title": "resolvers dup", "intent": "f3",
                  "provides": [], "requires": [], "depends_on": [],
+                 "repo": "app",
                  "files_likely_touched": ["orchestrator/leerie.py"],
                  "success_criteria_seed": "f3"},
             ]},
@@ -1329,19 +1347,19 @@ def test_drop_that_would_cycle_is_skipped(leerie):
         {"domain": "configuration-build", "subtasks": [
             {"id": "config-001", "title": "anchor", "intent": "c1",
              "provides": [], "requires": [], "depends_on": ["config-002"],
-             "files_likely_touched": ["docs/IMPLEMENTATION.md"],
+             "repo": "app", "files_likely_touched": ["docs/IMPLEMENTATION.md"],
              "success_criteria_seed": "c1"},
             {"id": "config-002", "title": "resolvers", "intent": "c2",
              "provides": [],
              "requires": [{"tag": "T", "extent": "in_plan"}],
              "depends_on": [],
-             "files_likely_touched": ["orchestrator/leerie.py"],
+             "repo": "app", "files_likely_touched": ["orchestrator/leerie.py"],
              "success_criteria_seed": "c2"},
         ]},
         {"domain": "feature-implementation", "subtasks": [
             {"id": "feat-010", "title": "rows", "intent": "f", "provides": ["T"],
              "requires": [], "depends_on": [],
-             "files_likely_touched": ["docs/IMPLEMENTATION.md"],
+             "repo": "app", "files_likely_touched": ["docs/IMPLEMENTATION.md"],
              "success_criteria_seed": "f"},
         ]},
     ]
@@ -1363,9 +1381,11 @@ def test_non_cycling_resolutions_still_apply(leerie):
     plans = [{"domain": "a", "subtasks": [
         {"id": "a-1", "title": "x", "intent": "i", "provides": [],
          "requires": [], "depends_on": [],
+         "repo": "app",
          "files_likely_touched": ["f.py"], "success_criteria_seed": "s"},
         {"id": "b-1", "title": "y", "intent": "i", "provides": [],
          "requires": [], "depends_on": [],
+         "repo": "app",
          "files_likely_touched": ["f.py"], "success_criteria_seed": "s"},
     ]}]
     applied = leerie._apply_overlap_collisions(plans, [{
@@ -1386,23 +1406,23 @@ def test_skip_does_not_update_survivor_of(leerie):
         {"domain": "configuration-build", "subtasks": [
             {"id": "config-001", "title": "anchor", "intent": "c1",
              "provides": [], "requires": [], "depends_on": ["config-002"],
-             "files_likely_touched": ["docs/IMPLEMENTATION.md"],
+             "repo": "app", "files_likely_touched": ["docs/IMPLEMENTATION.md"],
              "success_criteria_seed": "c1"},
             {"id": "config-002", "title": "resolvers", "intent": "c2",
              "provides": [],
              "requires": [{"tag": "T", "extent": "in_plan"}],
              "depends_on": [],
-             "files_likely_touched": ["orchestrator/leerie.py"],
+             "repo": "app", "files_likely_touched": ["orchestrator/leerie.py"],
              "success_criteria_seed": "c2"},
         ]},
         {"domain": "feature-implementation", "subtasks": [
             {"id": "feat-010", "title": "rows", "intent": "f", "provides": ["T"],
              "requires": [], "depends_on": [],
-             "files_likely_touched": ["docs/IMPLEMENTATION.md"],
+             "repo": "app", "files_likely_touched": ["docs/IMPLEMENTATION.md"],
              "success_criteria_seed": "f"},
             {"id": "feat-020", "title": "more rows", "intent": "f2",
              "provides": [], "requires": [], "depends_on": [],
-             "files_likely_touched": ["docs/IMPLEMENTATION.md"],
+             "repo": "app", "files_likely_touched": ["docs/IMPLEMENTATION.md"],
              "success_criteria_seed": "f2"},
         ]},
     ]
@@ -1428,14 +1448,17 @@ def test_would_cycle_helper_is_side_effect_free(leerie):
         {"domain": "cb", "subtasks": [
             {"id": "config-001", "title": "a", "intent": "c1", "provides": [],
              "requires": [], "depends_on": ["config-002"],
+             "repo": "app",
              "files_likely_touched": ["x"], "success_criteria_seed": "c1"},
             {"id": "config-002", "title": "r", "intent": "c2", "provides": [],
              "requires": [{"tag": "T", "extent": "in_plan"}], "depends_on": [],
+             "repo": "app",
              "files_likely_touched": ["y"], "success_criteria_seed": "c2"},
         ]},
         {"domain": "fi", "subtasks": [
             {"id": "feat-010", "title": "r", "intent": "f", "provides": ["T"],
              "requires": [], "depends_on": [],
+             "repo": "app",
              "files_likely_touched": ["x"], "success_criteria_seed": "f"},
         ]},
     ]
@@ -1453,6 +1476,7 @@ def test_would_cycle_after_judges_against_entry_baseline(leerie):
     def st(i, deps):
         return {"id": i, "title": i, "intent": i, "provides": [],
                 "requires": [], "depends_on": deps,
+                "repo": "app",
                 "files_likely_touched": [i], "success_criteria_seed": i}
     plans = [{"domain": "d", "subtasks": [
         st("a-1", ["a-2"]), st("a-2", ["a-1"])]}]
@@ -1470,16 +1494,17 @@ def test_backstop_die_on_logic_bug(leerie, monkeypatch, capsys):
         {"domain": "feature-implementation", "subtasks": [
             {"id": "feat-001", "title": "A", "intent": "a", "provides": [],
              "requires": [], "depends_on": ["bugfix-001"],
+             "repo": "app",
              "files_likely_touched": ["src/a.tsx"], "success_criteria_seed": "a"},
         ]},
         {"domain": "bug-fixing", "subtasks": [
             {"id": "bugfix-001", "title": "B", "intent": "b", "provides": [],
              "requires": [], "depends_on": [],
-             "files_likely_touched": ["src/shared.tsx"],
+             "repo": "app", "files_likely_touched": ["src/shared.tsx"],
              "success_criteria_seed": "b"},
             {"id": "bugfix-002", "title": "C", "intent": "c", "provides": [],
              "requires": [], "depends_on": ["feat-001"],
-             "files_likely_touched": ["src/shared.tsx"],
+             "repo": "app", "files_likely_touched": ["src/shared.tsx"],
              "success_criteria_seed": "c"},
         ]},
     ]
@@ -1536,7 +1561,7 @@ def _multidrop_plans():
     def _st(sid, intent, provides, requires=(), depends_on=()):
         return {"id": sid, "title": sid, "intent": intent,
                 "success_criteria_seed": f"{sid} done",
-                "files_likely_touched": [f"{sid}.ts"],
+                "repo": "app", "files_likely_touched": [f"{sid}.ts"],
                 "provides": list(provides), "requires": list(requires),
                 "depends_on": list(depends_on), "size": "medium"}
     return [{"domain": "test", "status": "ready", "subtasks": [
@@ -1618,7 +1643,7 @@ def test_apply_multi_drop_three_way(leerie):
     def _st(sid, provides, requires=(), depends_on=()):
         return {"id": sid, "title": sid, "intent": sid,
                 "success_criteria_seed": sid,
-                "files_likely_touched": [f"{sid}.ts"],
+                "repo": "app", "files_likely_touched": [f"{sid}.ts"],
                 "provides": list(provides), "requires": list(requires),
                 "depends_on": list(depends_on), "size": "medium"}
     plans = [{"domain": "test", "status": "ready", "subtasks": [
@@ -1701,11 +1726,13 @@ def test_apply_multi_drop_alongside_merge(leerie):
     plans = _multidrop_plans()
     plans[0]["subtasks"].extend([
         {"id": "feat-005", "title": "m1", "intent": "m1",
-         "success_criteria_seed": "m1", "files_likely_touched": ["m.ts"],
+         "success_criteria_seed": "m1", "repo": "app",
+         "files_likely_touched": ["m.ts"],
          "provides": ["m1"], "requires": [], "depends_on": [],
          "size": "medium"},
         {"id": "feat-006", "title": "m2", "intent": "m2",
-         "success_criteria_seed": "m2", "files_likely_touched": ["m.ts"],
+         "success_criteria_seed": "m2", "repo": "app",
+         "files_likely_touched": ["m.ts"],
          "provides": ["m2"], "requires": [], "depends_on": [],
          "size": "medium"},
     ])
@@ -1740,9 +1767,9 @@ def test_multi_drop_plan_validates_and_schedules(leerie):
 
 def _phantom_plans(files):
     return [{"domain": "test", "subtasks": [
-        {"id": "test-001", "files_likely_touched": list(files),
+        {"id": "test-001", "repo": "app", "files_likely_touched": list(files),
          "provides": [], "requires": []},
-        {"id": "test-002", "files_likely_touched": list(files),
+        {"id": "test-002", "repo": "app", "files_likely_touched": list(files),
          "provides": [], "requires": []},
     ]}]
 
@@ -1874,9 +1901,10 @@ def test_phantom_artifact_blank_path_entry_rejected_by_schema(leerie):
 def test_no_file_overlap_normalizes_paths(leerie, tmp_path):
     """Same normalization on the NO_FILE_OVERLAP intersection."""
     plans = [{"domain": "test", "subtasks": [
-        {"id": "test-001", "files_likely_touched": ["./src/a.ts"],
+        {"id": "test-001", "repo": "app",
+         "files_likely_touched": ["./src/a.ts"],
          "provides": [], "requires": []},
-        {"id": "test-002", "files_likely_touched": ["src/a.ts"],
+        {"id": "test-002", "repo": "app", "files_likely_touched": ["src/a.ts"],
          "provides": [], "requires": []},
     ]}]
     issues = leerie.check_overlap_judge_output(
@@ -1939,9 +1967,11 @@ def test_effect_identical_duplicate_pair_is_not_flagged_as_an_issue(
     """The retry-loop check must stay silent on the legitimate shape,
     otherwise the judge burns a round 'fixing' correct output."""
     plans = [{"domain": "d", "subtasks": [
-        {"id": "refactor-005", "files_likely_touched": ["commands/leerie.md"],
+        {"id": "refactor-005", "repo": "app",
+         "files_likely_touched": ["commands/leerie.md"],
          "provides": [], "requires": []},
-        {"id": "docs-006", "files_likely_touched": ["commands/leerie.md"],
+        {"id": "docs-006", "repo": "app",
+         "files_likely_touched": ["commands/leerie.md"],
          "provides": [], "requires": []}]}]
     issues = leerie.check_overlap_judge_output(
         {"collisions": _dup_merge_pair()}, plans, tmp_path)
@@ -1956,9 +1986,10 @@ def test_conflicting_duplicate_pair_is_a_retryable_issue(leerie, tmp_path):
     c2 = dict(c1)
     c2["a_sid"], c2["b_sid"] = c1["b_sid"], c1["a_sid"]
     plans = [{"domain": "d", "subtasks": [
-        {"id": "feat-008", "files_likely_touched": ["src/x.ts"],
+        {"id": "feat-008", "repo": "app", "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []},
-        {"id": "refactor-001", "files_likely_touched": ["src/x.ts"],
+        {"id": "refactor-001", "repo": "app",
+         "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []}]}]
     issues = leerie.check_overlap_judge_output(
         {"collisions": [c1, c2]}, plans, tmp_path)
@@ -2058,9 +2089,9 @@ def test_conflicting_duplicate_pair_is_offered_a_retry_first(
     """Before the terminal die, the judge gets a round to fix it — the
     whole point of moving the check into the retry loop."""
     plans = [{"domain": "d", "subtasks": [
-        {"id": "A", "files_likely_touched": ["src/x.ts"],
+        {"id": "A", "repo": "app", "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []},
-        {"id": "B", "files_likely_touched": ["src/x.ts"],
+        {"id": "B", "repo": "app", "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []}]}]
     issues = leerie.check_overlap_judge_output(
         {"collisions": _pair_rows(*specs)}, plans, tmp_path)
@@ -2074,9 +2105,9 @@ def test_duplicate_pair_issue_signature_is_stable_across_row_counts(leerie):
     never fires."""
     from pathlib import Path
     plans = [{"domain": "d", "subtasks": [
-        {"id": "A", "files_likely_touched": ["src/x.ts"],
+        {"id": "A", "repo": "app", "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []},
-        {"id": "B", "files_likely_touched": ["src/x.ts"],
+        {"id": "B", "repo": "app", "files_likely_touched": ["src/x.ts"],
          "provides": [], "requires": []}]}]
     two = leerie.check_overlap_judge_output(
         {"collisions": _pair_rows(("A", "B", "drop_a"), ("B", "A", "drop_a"))},
@@ -2206,7 +2237,7 @@ class TestProsePathParsingAbsent:
 def _st(sid, provides, requires=(), depends_on=()):
     return {"id": sid, "title": sid, "intent": sid,
             "success_criteria_seed": sid,
-            "files_likely_touched": [f"{sid}.ts"],
+            "repo": "app", "files_likely_touched": [f"{sid}.ts"],
             "provides": list(provides), "requires": list(requires),
             "depends_on": list(depends_on), "size": "medium"}
 
@@ -2828,6 +2859,7 @@ def test_prompt_documents_cofile_cluster_exclusion():
 def _sub(sid, **overrides):
     base = {
         "id": sid, "title": f"t {sid}", "intent": "do", "scope_note": "s",
+        "repo": "app",
         "files_likely_touched": [], "depends_on": [], "requires": [],
         "provides": [], "success_criteria_seed": "done", "size": "small",
         "investigation_notes": "",
@@ -2985,14 +3017,14 @@ def test_duplicate_provider_floor_logs_and_merges(leerie, monkeypatch,
         {"domain": "feature-implementation", "status": "ready", "subtasks": [
             {"id": "feat-001", "title": "a", "intent": "a",
              "success_criteria_seed": "a",
-             "files_likely_touched": ["shared.ts"],
+             "repo": "app", "files_likely_touched": ["shared.ts"],
              "provides": ["shared-thing"], "requires": [], "depends_on": [],
              "size": "medium"},
         ]},
         {"domain": "bug-fixing", "status": "ready", "subtasks": [
             {"id": "bugfix-002", "title": "b", "intent": "b",
              "success_criteria_seed": "b",
-             "files_likely_touched": ["shared.ts"],
+             "repo": "app", "files_likely_touched": ["shared.ts"],
              "provides": ["shared-thing"], "requires": [], "depends_on": [],
              "size": "medium"},
         ]},
@@ -3015,14 +3047,14 @@ def test_test_ownership_overlap_advisory_logged(leerie, monkeypatch,
         {"domain": "testing", "status": "ready", "subtasks": [
             {"id": "test-001", "title": "t", "intent": "t",
              "success_criteria_seed": "t",
-             "files_likely_touched": ["shared.ts"],
+             "repo": "app", "files_likely_touched": ["shared.ts"],
              "provides": ["cov"], "requires": [], "depends_on": [],
              "size": "medium"},
         ]},
         {"domain": "bug-fixing", "status": "ready", "subtasks": [
             {"id": "bugfix-002", "title": "b", "intent": "b",
              "success_criteria_seed": "b",
-             "files_likely_touched": ["shared.ts"],
+             "repo": "app", "files_likely_touched": ["shared.ts"],
              "provides": ["fix"], "requires": [], "depends_on": [],
              "size": "medium"},
         ]},
@@ -3210,7 +3242,7 @@ def test_no_collisions_found_returns_plans_unmutated(leerie, monkeypatch,
 def _bs_st(sid, files, depends_on=()):
     return {"id": sid, "title": sid, "intent": sid, "provides": [],
             "requires": [], "depends_on": list(depends_on),
-            "files_likely_touched": list(files),
+            "repo": "app", "files_likely_touched": list(files),
             "success_criteria_seed": sid}
 
 

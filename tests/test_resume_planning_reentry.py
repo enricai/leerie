@@ -38,7 +38,7 @@ def _subtask(sid: str, *, provides=(), requires=(), depends_on=()) -> dict:
         "intent": f"intent for {sid}",
         "success_criteria_seed": "",
         "runs_commands": [],
-        "files_likely_touched": [],
+        "repo": "app", "files_likely_touched": [],
         "provides": list(provides),
         "requires": list(requires),
         "depends_on": list(depends_on),

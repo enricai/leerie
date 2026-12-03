@@ -10,7 +10,7 @@ import pathlib
 
 def _st(id_, files, depends_on=()) -> dict:
     return {"id": id_, "title": id_, "intent": id_,
-            "files_likely_touched": list(files), "provides": [],
+            "repo": "app", "files_likely_touched": list(files), "provides": [],
             "requires": [], "depends_on": list(depends_on)}
 
 
