@@ -8206,6 +8206,18 @@ sample's probe never counts for the next.
   subtask graph is acyclic; `depends_on` within a repository orders no
   repository; a cross-repository dependent is scheduled in a later wave; one
   repository is asked for no order.
+- `tests/test_multi_repo_planning.py` (DESIGN §6 *The workspace*), the
+  planning contract over two synthetic aliases: `repo` is a required enum of
+  the run's aliases on planner subtasks, reconciler `added_subtasks`,
+  splitter children, the integrator and the conformer's entries, an unknown
+  alias fails schema validation (needs `jsonschema`), and one repository is
+  asked for none; a path that escapes its repository (`../`, another repo,
+  absolute, symlink out, `alias:`-written) is a gating `OFF_REPO_PATH`,
+  `phase_plan` sends it back to the planner and stops the run when it stays,
+  and no subtask is soft-dropped for it; planned-overlap serialisation,
+  intra-domain and cross-planner overlap and the phantom-path check key on
+  `(repo, path)`; a cross-repository merge or drop is refused; paths show as
+  `alias:rel/path` with two repositories and bare with one.
 - `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
   alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
   directory, and an AST guard finds no hand-built staging path in
