@@ -8256,7 +8256,7 @@ sample's probe never counts for the next.
   and the resume merges only what is missing; one repository keeps its
   paths and branch names; and two repositories under one alias die in the
   launcher before any container (skipped off Linux or without `jq`).
-- `tests/test_bound_repo.py` (8 tests; IMPLEMENTATION §0.5 *Stage 2: the
+- `tests/test_bound_repo.py` (9 tests: 8 functions; IMPLEMENTATION §0.5 *Stage 2: the
   bound repository*): with several repositories an unbound `_repo_alias`,
   `State.repo_root` or `repo_get` raises `RepoUnbound`; concurrent tasks
   each keep their own binding; an unknown alias dies; one repository is run
@@ -8271,21 +8271,21 @@ sample's probe never counts for the next.
 - `tests/test_subtask_repo_binding.py` (3 tests; DESIGN §6 *The workspace*,
   *One repo per subtask*): a subtask's tree path, concurrent worktree resets
   and view removal act in that subtask's own repository.
-- `tests/test_subtask_repo_field.py` (11 tests; same section): planner,
+- `tests/test_subtask_repo_field.py` (14 tests: 11 functions; same section): planner,
   reconciler and splitter schemas require the `repo` enum; split children
   keep the parent's repository; a cross-repository merge or drop is reported
   and refused; a synthesised subtask takes the one repository or declines; a
   splitter child in another repository is fed back and then refused, and an
   off-repo child path stops the run; the declared merge order is checked,
   resolved and breaks ties, and a repository cycle dies.
-- `tests/test_worker_path_repo_enum.py` (12 tests; DESIGN §6 *The
+- `tests/test_worker_path_repo_enum.py` (25 tests: 12 functions; DESIGN §6 *The
   workspace*): every path-like schema property is repo-scoped, exempt or
   deferred; the rewritten schema is a copy and one repository gets the
   original; ingest follows `$ref`s, rejects another repository's paths
   without un-gating a defect, and fails a foreign integration; a re-send
   never loses an earlier defect; planning paths and overlap artifacts
   resolve in the repository they name; a deferred schema is not spawned.
-- `tests/test_repo_path_keys.py` (5 tests; same section): plan checks
+- `tests/test_repo_path_keys.py` (6 tests: 5 functions; same section): plan checks
   compare `(repo, path)`: equal paths in two repositories are not shared,
   phantom paths and artifacts are checked in the named repository, a layer
   gap is not covered by another repository, and the oversized-file peel
@@ -8301,7 +8301,7 @@ sample's probe never counts for the next.
   paths, satisfied probes and collision artifacts are resolved in their
   repository; forbidden commands, inspect tools and the ranked repo map
   cover every repository; one repository keeps its single tree.
-- `tests/test_repoless_workers.py` (7 tests; same section): the neutral
+- `tests/test_repoless_workers.py` (9 tests: 7 functions; same section): the neutral
   directories belong to no repository at several; a payload-only worker
   spawns unbound with no repository readable; an intent question is settled
   from the planning trees; a multi-entry `repos` map answers only for a
@@ -8321,13 +8321,13 @@ sample's probe never counts for the next.
   workspace order; after a crash between repositories a resume merges only
   what is missing, and the integrator, judge and repair are told only their
   repository.
-- `tests/test_stage2_boundary.py` (7 tests; IMPLEMENTATION §0.5 *Stage 2:
+- `tests/test_stage2_boundary.py` (10 tests: 7 functions; IMPLEMENTATION §0.5 *Stage 2:
   the boundary at N>1*): the outcome is never `done`; unverified couplings
   are recorded; integration tests are unmeasured; an all-fixes-absent run
   does not end early; only an unacted yes intent answer is listed; preflight
   names the dirty repository; finalize runs `finalize.sh` only for changed
   repositories and delivers nothing.
-- `tests/test_workspace_bring_back.py` (7 tests; IMPLEMENTATION *Host side
+- `tests/test_workspace_bring_back.py` (8 tests: 7 functions; IMPLEMENTATION *Host side
   (`scripts/host-finalize.sh`)*), real git and `jq` (skipped without it):
   every run branch is brought back to its own checkout, a missing or refusing
   repository fails without stopping the others, unsettled commits are per
