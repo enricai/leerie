@@ -9918,6 +9918,28 @@ three because naming files bounded the guard's reach, the fourth because a
 shared word narrowed it. Undoing either half of the fix alone fails its own
 tests.
 
+## A test that names a directory whole lists it
+
+`tests/test_tree_listing_test_coupling.py` (DESIGN §9 *A test that names a
+directory whole lists it*, #670, funeralworks on 0.113.76) builds a real git
+tree shaped like that run's: a typography guard that imports a style helper of
+the product and walks `src/app` and `src/components`, a guard that imports the
+same helper and globs `src/components/**/*.tsx`, a test naming
+`src/components` only on the way to `card.tsx`, and one computing a name there.
+The forbidden suite's replacement (`_measure_axes`, only the command run and
+the install stubbed) runs both guards when the run adds
+`src/components/hero.tsx`, and neither of the other two; `_coupled_test_files`
+and `_change_reach` hold both guards for a change to `card.tsx` beside its own
+test, with the path's reach still known; an added file reaches its listers and
+stays unknown; a change outside every listed directory couples no lister; and
+`_listed_paths`' values are pinned (a path to a file, a computed tail, a bare
+wildcard name nothing; a list of paths, a glob, a path relative to the test
+do). All five fail on origin/main 4491feed (0.113.77): the replacement ran
+nothing, since no test was coupled. With `_tree_listers` returning nothing,
+four fail (the `_listed_paths` values test does not call it), and so does
+`tests/test_scoped_replacement_by_name.py`'s reader test, which now expects
+the test listing `scripts` to run.
+
 ## A forbidden suite's replacement runs the tests of what changed
 
 `tests/test_scoped_replacement_by_name.py` (DESIGN §9 *A command the task
@@ -9936,7 +9958,9 @@ names its function, a method body its class, a nested function its top-level
 function, an import nothing, a continuation line its statement's binding; a word
 in a string or a comment is no reference; a changed file is read by its path, or
 by a file name that is no word of code, never by a word (`bin/area`, named like
-a function) or its directory (`scripts`); a file no parser reads has unknown
+a function) or by its directory named on the way to another file
+(`scripts/other.sh`), while a test listing the directory whole
+(`os.listdir('scripts')`) reads it (#670); a file no parser reads has unknown
 names. Needs tree-sitter (skipped without it). Seven of the twelve fail on
 origin/main 543eb1ec (0.113.40, #592's rule). Mutations, each failing tests of
 the file: naming every enclosing definition (2), `_data_readers`' needles in
