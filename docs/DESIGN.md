@@ -19750,6 +19750,26 @@ read another ref of the run's repository, which its grant reads: the
 residual `git diff <ref>` already left, held by the probe's prompt, not by
 code.
 
+**A reader's grant names the form its prompt prescribes, as the CLI reads
+it.** The CLI reads a rule body ending `:*` as its legacy prefix rule: the
+prefix alone, or the prefix followed by a space (CLI 2.1.333). A command
+whose argument continues the fixed part without a space is therefore not
+granted by it, and `Bash(git show HEAD:*)` — the prefix `git show HEAD` —
+never matched `git show HEAD:<path>`, the one form the base-tree readers'
+prompts tell them to use, while it did match `git show HEAD <other-ref>`, a
+history-spanning form discipline (1) excludes. A grant whose prescribed form
+continues without a space is written as a wildcard rule, one with a `*` that
+does not end the body `:*`: `Bash(git show HEAD:**)`, which the CLI reads as
+`git show HEAD:` followed by anything. The cost fell where leerie decides
+by the grant: the CLI approves a plain `git show` by itself, but a command
+it refuses for a variable, loop or substitution (*A reader's grant holds in
+every shape the shell composes it*, below) is allowed only when the grant
+names every command in it, so `for f in a b; do git show HEAD:$f; done` was
+refused under the prefix rule and runs under the wildcard (measured, CLI
+2.1.333, with the hook leerie gives the worker). A wildcard's `*` matches
+spaces too, so `git show HEAD:<path> <ref>:<path>` still matches: the same
+residual as `git diff <ref>`, held by the prompt.
+
 **A reader's grant holds in every shape the shell composes it.** A worker
 whose shell grant is a list of Bash rules (`Bash(<verb>:*)`, no bare
 `Bash`: the inspect, base-tree and tree-reader lists, and the inspect list
