@@ -4106,6 +4106,16 @@ stops auto-resuming and pauses resumably instead (the `out_of_credits`
 disposition: worktree cleanup, resume hint, `EXIT_LOCKED`). Pinned in
 `tests/test_main_exception_arms.py::TestRateLimitedExit`.
 
+A `rate_limit_event` whose window is rejected but whose request is served
+from overage (`isUsingOverage:true`) is not a limit hit (#667): every call on
+an account past its weekly cap with extra usage enabled carries
+`status:"rejected"`, and pausing on it stopped every run until the weekly
+reset though each call succeeded. Pinned in `tests/test_invoke_streaming.py`
+(`test_invoke_seven_day_rejected_served_from_overage_returns_envelope`, the
+refused-without-overage control
+`test_invoke_seven_day_rejected_without_overage_raises_ratelimited`, and
+`test_rate_limit_refuses_request`).
+
 Measured: 17 runs in the 0.28.0 corpus hit a limit and asked to sleep **77
 cumulative hours**, one for **43.7 hours** on a `seven_day` rejection, holding
 the run-directory flock the whole time; users killed 14 by hand. The

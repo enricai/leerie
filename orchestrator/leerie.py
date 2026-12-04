@@ -6499,6 +6499,21 @@ _SESSION_LIMIT_RESET = re.compile(
 _RATE_LIMIT_ALLOWED_STATUSES = ("allowed", "allowed_warning")
 
 
+def _rate_limit_refuses_request(info: dict) -> bool:
+    """Whether a `rate_limit_event`'s `rate_limit_info` refuses the request.
+
+    `status` is the verdict of one subscription window (`rateLimitType`), not
+    of the request: past a weekly cap with extra usage enabled, every call
+    carries `status:"rejected"` while being served from overage. The CLI
+    marks that case itself — `isUsingOverage` is true exactly when the window
+    is rejected and `overageStatus` is allowed — so the flag is read, not
+    re-derived (DESIGN §6 *Rate-limited*)."""
+    status = info.get("status")
+    if status is None or status in _RATE_LIMIT_ALLOWED_STATUSES:
+        return False
+    return info.get("isUsingOverage") is not True
+
+
 def _detect_session_limit(text: str) -> RateLimitedExit | None:
     """Return a RateLimitedExit if `text` matches the Claude Code
     session-limit message format, else None. Parse failures of the
@@ -26308,14 +26323,11 @@ def _summarize_stream_event(sid: str, event: dict, verbosity: str) -> str | None
         # `utilization` (float 0..1, present on warning events),
         # `surpassedThreshold` (the *threshold value crossed*, e.g.
         # 0.9 — NOT a boolean flag), `overageStatus`,
-        # `overageDisabledReason`, `isUsingOverage`. The terminal
-        # status value (when the limit is actually hit) is
-        # Anthropic-internal and unobserved by us; we treat any
-        # status not in the known-allowed set as terminal —
-        # defensive against future status strings ("exceeded",
-        # "denied", "blocked", etc.) without hardcoding a guess.
+        # `overageDisabledReason`, `isUsingOverage`. A window past its
+        # limit reports `status:"rejected"`; whether that refuses the
+        # request depends on overage (`_rate_limit_refuses_request`).
         status = info.get("status")
-        if status is not None and status not in _RATE_LIMIT_ALLOWED_STATUSES:
+        if _rate_limit_refuses_request(info):
             reset_at: datetime | None = None
             resets_at_ts = info.get("resetsAt")
             rate_limit_type = info.get("rateLimitType", "?")

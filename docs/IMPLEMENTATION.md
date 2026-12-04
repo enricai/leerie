@@ -4727,8 +4727,9 @@ the envelope unchanged when it is not a rate-limit/quota failure, is a
 terminal-auth failure, is a 529 (`_api_error_category` `overload`: the
 gateway's, not the token's), or no rotation was possible:
 
-1. **Protocol-level**: a `rate_limit_event` stream event (an unexpected
-   `status`) is detected inside `_invoke`'s own streaming loop and raises
+1. **Protocol-level**: a `rate_limit_event` stream event that refuses the
+   request (`_rate_limit_refuses_request`) is detected inside `_invoke`'s
+   own streaming loop and raises
    `RateLimitedExit` directly — `_spawn` never returns an envelope.
    `_spawn_with_token_rotation` wraps the spawn in
    `try/except RateLimitedExit`, catching it before it can propagate to
@@ -7208,10 +7209,18 @@ dumps a multi-KB traceback — including the full `claude -p` command line
 `RateLimitedExit` is raised by `_detect_session_limit(text)` inside
 `_summarize_stream_event` on the verbatim Claude Code subscription message
 `"You've hit your session limit · resets <h>:<mm><am|pm> (<IANA TZ>)"`, or
-by the same function's `rate_limit_event` branch when the protocol-level
-`status` falls outside `{"allowed", "allowed_warning"}` — matching
-everything-not-allowed avoids hardcoding a terminal-status guess that
-could go stale. The protocol path parses `resetsAt` (Unix timestamp) into
+by the same function's `rate_limit_event` branch when
+`_rate_limit_refuses_request(info) -> bool` holds: the protocol-level
+`status` falls outside `_RATE_LIMIT_ALLOWED_STATUSES` (`{"allowed",
+"allowed_warning"}`) — matching everything-not-allowed avoids hardcoding a
+terminal-status guess that could go stale — **and** `isUsingOverage` is not
+`true`. The CLI sets `isUsingOverage` exactly when the window is rejected
+and `overageStatus` is `allowed`/`allowed_warning`, i.e. the request is
+served from overage; such an event (observed: `status:"rejected"`,
+`rateLimitType:"seven_day"`, `overageStatus:"allowed"`,
+`isUsingOverage:true`) is not a limit hit and does not raise (DESIGN §6).
+Covered by the #667 tests in `tests/test_invoke_streaming.py`. The
+protocol path parses `resetsAt` (Unix timestamp) into
 a UTC `reset_at`; the text path parses wall-clock + IANA tz. A **third**
 raise site is the `_invoke` no-result-envelope branch: when a stream
 truncates with no `result` event *and* a mid-stream `rate_limit_event`

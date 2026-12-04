@@ -12346,9 +12346,21 @@ about the entrypoint/cgroup setup or the PID-1 teardown contract above.
 **Rate-limited (RateLimitedExit) → auto-resume after the reset window.**
 When `claude -p` reports the subscription session-limit hit (assistant
 text in the verbatim format `"You've hit your session limit · resets
-<time> (<tz>)"`, or a `rate_limit_event` whose `status` is outside
-`{"allowed", "allowed_warning"}`), leerie raises
-`RateLimitedExit(reset_at, raw)`.
+<time> (<tz>)"`, or a `rate_limit_event` that refuses the request),
+leerie raises `RateLimitedExit(reset_at, raw)`.
+
+A `rate_limit_event` refuses the request when its `status` is outside
+`{"allowed", "allowed_warning"}` **and** its `isUsingOverage` is not
+`true`. `status` is the verdict of one subscription window (its
+`rateLimitType`), not of the request: an account past its weekly cap with
+extra usage enabled gets `status:"rejected"` on every call while each call
+is served, and billed, from overage. The CLI says so in the same payload —
+it sets `isUsingOverage` exactly when the window is rejected and
+`overageStatus` is allowed — so leerie reads that flag rather than
+re-deriving it. Pausing on `status` alone stopped every run on such an
+account until the weekly reset, days away, though every call succeeded.
+A window rejected with overage rejected or exhausted carries
+`isUsingOverage:false` and still pauses.
 
 A second, subtler trigger: an **out-of-credits mid-stream kill**. When
 credits run out, a `rate_limit_event` arrives carrying
@@ -12375,7 +12387,7 @@ worker's full subprocess subtree, sibling wave-tasks cancel through the
 same path — so no orphans remain.
 
 A **rate-limit** resets on a clock, so the session-limit and
-terminal-`status` cases auto-resume via `_sleep_then_reexec(st,
+refusing-`rate_limit_event` cases auto-resume via `_sleep_then_reexec(st,
 wait_seconds, reason)`: worktree-only cleanup, sleep, then `os.execv` the
 orchestrator into a fresh process. **Out-of-credits does not reset on a
 clock** — it clears only when a human tops up or the billing period rolls
