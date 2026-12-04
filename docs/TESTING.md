@@ -5235,7 +5235,15 @@ the other references.
 the observable (1 on a clean first pass, 3 when flagged — a gate that
 always or never votes fails the count assertions); majority truth table
 (omitted index = met vote, last duplicate wins, garbage indices);
-executed recheck for both remedied and residual; both resume sentinels;
+executed recheck for both remedied and residual; a recheck never reports
+remedied an item it did not read (DESIGN §8 *Remedied is a verdict the
+recheck reached, never an absence*, #613): a confirmed-unmet item no sample
+inspected even when re-asked, or whose every unmet vote is worker-only, is
+recorded in `unknown_after` with its reason and no "verified remedied" line
+is logged; with two confirmed-unmet items, one read met and one unread, the
+line says "1 of 2"; a contract-only recheck logs nothing remedied; and
+`_judged_unknown_reason`'s table pins the reason per detail. Falsified:
+undoing the recheck's classification fails 3 tests. Both resume sentinels;
 the conformer section text (the routed VALUE); `_run_phases` ordering
 pins. Falsified live: flattening the majority threshold fails 3 tests.
 The finding-level contract verdict (DESIGN §8 *The gate judges the
