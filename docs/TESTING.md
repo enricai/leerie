@@ -10145,6 +10145,27 @@ measurement's base reruns are all real: B\*'s kept rerun history
 (`_base_rerun_served`, `_record_base_rerun`) is neither read nor written under
 `memoize=False`, since a kept rerun has no report to read a case's status or a
 load error from; with that gate dropped the test fails.
+Only what can change a verdict is measured, and every rerun that finished
+keeps its say (#610), on the same real git and pytest:
+`test_a_case_the_run_left_as_it_was_is_never_rerun_on_the_base` and
+`test_a_run_that_changed_no_case_reruns_nothing_on_the_base` read from the
+commands that really ran that a file whose only change is a comment outside
+every case is never on a base rerun's command line (and a run with no other
+test file runs only the tree's own run), its case in `unchanged` with no base
+status; `test_a_base_rerun_with_no_report_takes_nothing_from_the_ones_that_finished`
+withholds the second base rerun's report (as a budget cut does) and the first
+still gives every case its status;
+`test_a_head_rerun_with_no_report_leaves_the_finished_ones_their_say` does the
+same to the last head rerun of the pass over a file the base cannot load, and
+the case still reads `new_on_head`; and
+`test_a_case_no_finished_base_rerun_measured_has_no_status` pins that a rerun
+with no report is still no verdict. Against `origin/main` the first four fail
+and the last passes, as it should. Restoring `todo = sorted(seen)` fails 7 of
+9 tests (the 5 added and the 4 existing ones changed because an unchanged case
+no longer carries a base status); restoring the `pairs_required` floor
+fails 2 (the two missing-report tests). The #589 command test now compares
+the base command's file set, since the files' order is B\*'s shortest-first
+sizing by recorded duration.
 `test_a_decision_in_a_run_written_test_file_is_located_not_gated` pins that
 the rule governs a citation as evidence only (#561's decisions over the run's
 hunks met it on rebase): over the same real measurement, a decision whose `at`

@@ -172,9 +172,12 @@ def test_each_run_written_case_gets_its_status_on_the_base(leerie, tmp_path):
         "tests/test_newmod.py::test_doubles": "not_run",
         # A changed existing file: the run's version ran on the base, so
         # its added case is measured too, not only the base's own copy.
-        "tests/test_old.py::test_identity": "passes",
         "tests/test_old.py::test_adds_negative": "fails",
     }
+    # Its old case the run left as it was counts as an existing test does,
+    # so it is not measured on the base at all (#610).
+    assert rec["files"]["tests/test_old.py"]["unchanged"] == [
+        "tests/test_old.py :: tests.test_old.test_identity"]
     # The commit measured is the base's tree with the run's test files laid
     # over it — the base's code, the run's tests — in the run's repository.
     repo = leerie._run_repo_path(w.st.run_dir)
@@ -243,7 +246,14 @@ def test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial(
     base = [r.split(": ", 1)[1] for r in ran
             if r.startswith("t-cases-base")]
     assert tree == [written]
-    assert base == [f"{written} -p no:xdist"] * w.caps["confirm_pairs"]
+    # Each base rerun is that command over the same files, serial; the
+    # files' order is B*'s shortest-first sizing, by recorded duration.
+    head, _, _ = written.partition(" tests/")
+    assert len(base) == w.caps["confirm_pairs"]
+    for b in base:
+        assert b.startswith(head + " ") and b.endswith(" -p no:xdist")
+        assert sorted(b[len(head) + 1:-len(" -p no:xdist")].split()) == [
+            "tests/test_old.py", "tests/test_run.py"]
     # The statuses are the base reruns', as before.
     assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] == "fails"
     assert _by_name(rec)["tests/test_run.py::test_zero_is_zero"] == "passes"
@@ -488,8 +498,9 @@ def test_a_case_whose_file_the_base_cannot_load_counts_when_the_head_passes_it(
         # was (amendment 2): no case is admitted by the head.
         ent = rec["files"][rel]
         assert leerie._case_evidence_view(ent) == {
-            c: ("unchanged" if c in ent["unchanged"] else v)
-            for c, v in ent["cases"].items()}
+            **ent["cases"], **{c: "unchanged" for c in ent["unchanged"]}}
+        # A case the run left as it was has no base status: never rerun.
+        assert not set(ent["cases"]) & set(ent["unchanged"])
     assert rec["files"]["tests/test_run.py"]["unchanged"] == []
     assert rec["files"]["tests/test_old.py"]["unchanged"] == [
         "tests/test_old.py :: tests.test_old.test_identity"]
@@ -894,10 +905,9 @@ def test_a_reindent_executed_by_the_files_own_cases_spends_no_round(
     assert last["share"] == 0.0
     assert last["own_uncounted"] == {}
     ent = last["base_status"]["files"]["src/a.test.ts"]
-    # Both cases pass on the base; only the one the run left as it was
-    # counts — the one it added is no evidence.
-    assert ent["cases"] == {"src/a.test.ts :: keeps_f": "passes",
-                            "src/a.test.ts :: also_f": "passes"}
+    # The case the run added passes on the base and is no evidence; the
+    # one it left as it was counts, and is never rerun there (#610).
+    assert ent["cases"] == {"src/a.test.ts :: also_f": "passes"}
     assert ent["unchanged"] == ["src/a.test.ts :: keeps_f"]
     assert leerie._case_evidence_view(ent) == {
         "src/a.test.ts :: keeps_f": "unchanged",
@@ -928,8 +938,11 @@ def test_the_measurement_lists_the_cases_the_run_left_as_they_were(
     w.the_run()
     rec = w.measure()
     old = rec["files"]["tests/test_old.py"]
-    (identity,) = [c for c in old["cases"] if c.endswith("test_identity")]
+    identity = "tests/test_old.py :: tests.test_old.test_identity"
     assert old["unchanged"] == [identity]
+    # Only the case the run added is measured on the base (#610).
+    assert old["cases"] == {
+        "tests/test_old.py :: tests.test_old.test_adds_negative": "fails"}
     # A file the run added has no case it left as it was.
     assert rec["files"]["tests/test_run.py"]["unchanged"] == []
     assert rec["files"]["tests/test_newmod.py"]["unchanged"] == []
@@ -1167,3 +1180,126 @@ def test_a_real_vitest_runs_exactly_the_base_failing_case_by_name(
     loose = {cid.partition(" :: ")[2]: v for cid, v in loose.items()}
     assert loose == {"parse handles empty input": "passed",
                      "reparse handles empty input": "passed"}
+
+
+# --- only what can change a verdict, and every rerun that finished (#610) ----
+
+def _commands(leerie, monkeypatch) -> list[str]:
+    """The labels of the commands that really ran (`<label>: <command>`),
+    as the #589 test reads them."""
+    ran: list[str] = []
+    real = leerie._run_streaming
+
+    async def spy(argv, *a, **kw):
+        ran.append(str(kw.get("label")))
+        return await real(argv, *a, **kw)
+    monkeypatch.setattr(leerie, "_run_streaming", spy)
+    return ran
+
+
+def _withhold(leerie, monkeypatch,
+              suffix: str | tuple[str, ...]) -> list[str]:
+    """Every run whose label ends with `suffix` gives no report, as a rerun
+    the budget cut does; the rest run for real. Returns the labels run."""
+    labels: list[str] = []
+    real = leerie._capture_failing_test_ids
+
+    async def cut(tree, cmd, st, caps, **kw):
+        labels.append(str(kw.get("label")))
+        if str(kw.get("label")).endswith(suffix):
+            return None
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", cut)
+    return labels
+
+
+def test_a_case_the_run_left_as_it_was_is_never_rerun_on_the_base(
+        leerie, tmp_path, monkeypatch):
+    """#610: a test file whose only change is a comment outside every case
+    has no case the run wrote; nothing the base does changes how its cases
+    count, so its file is never rerun there — only the file with cases the
+    run wrote is. Read from the commands that really ran."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST,
+              "tests/test_old.py": OLD_TEST + "\n# a note on the cases\n"})
+    ran = _commands(leerie, monkeypatch)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    base = [r.split(": ", 1)[1] for r in ran if r.startswith("t-cases-base")]
+    assert base == ["python3 -m pytest -q -p no:cacheprovider "
+                    "tests/test_run.py -p no:xdist"] * w.caps["confirm_pairs"]
+    identity = "tests/test_old.py :: tests.test_old.test_identity"
+    old = rec["files"]["tests/test_old.py"]
+    assert old["cases"] == {}
+    assert old["unchanged"] == [identity]
+    assert leerie._case_evidence_view(old) == {identity: "unchanged"}
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes"}
+
+
+def test_a_run_that_changed_no_case_reruns_nothing_on_the_base(
+        leerie, tmp_path, monkeypatch):
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED,
+              "tests/test_old.py": OLD_TEST + "\n# a note on the cases\n"})
+    ran = _commands(leerie, monkeypatch)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    # The tree's own run names the cases; the base runs nothing.
+    assert [r.split(": ", 1)[0] for r in ran] == ["t-cases-ids"]
+    assert rec["files"]["tests/test_old.py"]["cases"] == {}
+    assert rec["files"]["tests/test_old.py"]["unchanged"] == [
+        "tests/test_old.py :: tests.test_old.test_identity"]
+
+
+def test_a_base_rerun_with_no_report_takes_nothing_from_the_ones_that_finished(
+        leerie, tmp_path, monkeypatch):
+    """#610: one base rerun ended with no report (the budget cut it); the
+    rerun that finished still reads every case. Requiring the full pair
+    count voided every status: 32 minutes for no verdict."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    labels = _withhold(leerie, monkeypatch, "-cases-base2")
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    assert [x for x in labels if "-cases-base" in x] == [
+        "t-cases-base1", "t-cases-base2"]
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes",
+        "tests/test_old.py::test_adds_negative": "fails"}
+
+
+def test_a_case_no_finished_base_rerun_measured_has_no_status(
+        leerie, tmp_path, monkeypatch):
+    """A rerun with no report is still no verdict: with none finished, no
+    case has a status, and none is evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    _withhold(leerie, monkeypatch, tuple(
+        f"-cases-base{i}" for i in range(1, 10)))
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    assert _by_name(rec) == {}
+    run = rec["files"]["tests/test_run.py"]
+    assert not any(v in leerie._CASE_EVIDENCE
+                   for v in leerie._case_evidence_view(run).values())
+
+
+def test_a_head_rerun_with_no_report_leaves_the_finished_ones_their_say(
+        leerie, tmp_path, monkeypatch):
+    """The pass over a file the base cannot load: its last head rerun ended
+    with no report; the head rerun that finished passed the case, and every
+    base rerun failed to load the file, so the case is evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    k = w.caps["confirm_pairs"]
+    labels = _withhold(leerie, monkeypatch, f"-unloaded-final{2 * k}")
+    rec = w.measure()
+    assert f"t-unloaded-final{2 * k}" in labels
+    new = rec["files"]["tests/test_newmod.py"]
+    cid = "tests/test_newmod.py :: tests.test_newmod.test_doubles"
+    assert new["base_load_error"] is True
+    assert new["head"] == {cid: "passes"}
+    assert leerie._case_evidence_view(new) == {cid: "new_on_head"}

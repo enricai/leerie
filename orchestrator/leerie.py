@@ -86800,8 +86800,9 @@ def _cases_base_lock() -> asyncio.Lock:
 # test does*).
 _CASE_EVIDENCE = frozenset({"fails", "new_on_head", "unchanged"})
 # The rule a memoised measurement was made under: one an earlier build
-# memoised has no `unchanged`, and is not reused.
-_CASES_BASE_RULE = 2
+# memoised has no `unchanged` (1), or had every status voided by one base
+# rerun with no report (2, #610), and is not reused.
+_CASES_BASE_RULE = 3
 
 
 def _load_error_files(cases: dict, case_files: dict) -> set[str]:
@@ -86943,7 +86944,10 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     report (`_case_status_over_reruns`): a load error or a case the base
     never collected is `not_run`, never `fails`. A file that failed to load
     there can stop the runner for every file (pytest's collection error):
-    the files that then never ran are measured again without it.
+    the files that then never ran are measured again without it. A
+    status reads the base reruns that finished with a report: one with
+    none (the budget cut it, or the runner gave no verdict) is no run and
+    counts neither way.
 
     A file the base could not load gets one more B* pass over its cases
     alone, its head side really rerun, interleaved with the base's (DESIGN
@@ -86958,13 +86962,15 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     A case the run left as it was — its block the same in the base's file
     and the tree's (`_unchanged_case_ids`, from the two texts) — is listed
     in its file's `unchanged`: it counts as an existing test does (DESIGN
-    §8 *A case the run left as it was counts as an existing test does*).
+    §8 *A case the run left as it was counts as an existing test does*),
+    read before any base rerun and never rerun there: B*'s candidates are
+    the other cases only.
 
     Returns `{measured, why?, base, commit, files: {file: {blob, cases:
     {case id: status}, unchanged, head_load_error?, base_load_error?,
-    head?}}}`; a case with fewer base reruns than B* required has no
-    status. A measurement that ran logs its elapsed seconds. Unmeasured (`measured`
-    False, `why` the reason) when no
+    head?}}}`; a case no finished base rerun measured — one the run left
+    as it was among them — has no status. A measurement that ran logs its
+    elapsed seconds. Unmeasured (`measured` False, `why` the reason) when no
     scoped test command resolves, the tree's own run gives no report, or
     the base has no checkout or install: nothing is excluded on an
     unmeasured base. Memoised per commit, command and file set in state
@@ -87047,14 +87053,18 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 res[f]["head_load_error"] = True
             # The cases the run left as it was count as existing tests do
             # (DESIGN §8 *A case the run left as it was counts as an
-            # existing test does*): read from the two texts, no run.
+            # existing test does*): read from the two texts, no run — and
+            # never rerun on the base, where nothing they do can change
+            # how they count.
             for f in files:
                 res[f]["unchanged"] = sorted(await asyncio.to_thread(
                     _unchanged_in_file, _run_repo(st), base_sha, f,
                     blobs.get(f, ""),
                     sorted(c for c in seen if file_of[c] == f)))
+            as_was = {c for f in files for c in res[f]["unchanged"]}
+            written = sorted(c for c in seen if c not in as_was)
             unloaded: set[str] = set()
-            todo = sorted(seen)
+            todo = list(written)
             while todo:
                 run_files = sorted({file_of[c] for c in todo})
                 reports: list = []
@@ -87073,12 +87083,15 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                                   if verdict.get("base_install_failed") else
                                   "no checkout of the base")
                     return out
-                need = int(verdict.get("pairs_required") or 0)
+                # Every base rerun that finished with a report: one with
+                # none is no run and takes nothing from the others (DESIGN
+                # §8 *A run-written case counts as evidence only if it
+                # fails on the base*).
                 for c in todo:
                     f = file_of[c]
                     runs = [cases.get(c) for units, cases, _f in reports
                             if units is None or f in units]
-                    if need and len(runs) >= need:
+                    if runs:
                         res[f]["cases"][c] = _case_status_over_reruns(runs)
                 # A file that failed to load on the base can end the whole
                 # run there (a runner that stops at a collection error): the
@@ -87098,7 +87111,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             noload = sorted(f for f in unloaded if res[f]["cases"] and all(
                 v == "not_run" for v in res[f]["cases"].values()))
             if noload:
-                cands = sorted(c for c in seen if file_of[c] in noload)
+                cands = sorted(c for c in written if file_of[c] in noload)
                 b2: list = []
                 h2: list = []
                 v2 = await _confirm_against_base(
@@ -87110,19 +87123,18 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                     confirm_label=f"{label} cases the base cannot load",
                     files_default=noload, say_unavailable=True, reuse=True,
                     memoize=False, base_reports=b2, final_reports=h2)
-                need = int(v2.get("pairs_required") or 0)
-                if need and not v2.get("base_unavailable"):
+                if not v2.get("base_unavailable"):
                     for f in noload:
                         bruns = [r for r in b2 if r[0] is None or f in r[0]]
                         hruns = [r for r in h2 if r[0] is None or f in r[0]]
-                        res[f]["base_load_error"] = len(bruns) >= need and all(
+                        res[f]["base_load_error"] = bool(bruns) and all(
                             f in _load_error_files(cs, cf)
                             for _u, cs, cf in bruns)
                         res[f]["head"] = (
                             {c: _case_status_over_reruns(
                                 [cs.get(c) for _u, cs, _cf in hruns])
                              for c in res[f]["cases"]}
-                            if len(hruns) >= need else {})
+                            if hruns else {})
             out.update(measured=True, files=res)
             n = {k: 0 for k in CASE_BASE_STATUSES}
             admitted = kept = 0
