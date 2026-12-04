@@ -7437,8 +7437,16 @@ when `conf_res is not None`, since a crashed conformer has no result to inspect.
 plan entry declares `fixes_reported_symptom: true`, reading a
 `symptom_evidence` object of the same flat shape on the **implementer** schema
 only — the conformer neither wrote the fix nor has a base tree to reproduce
-against. It emits `NO_SYMPTOM_EVIDENCE`, `SYMPTOM_DID_NOT_REPRODUCE` (the
-useful one — the finding may already be fixed) or `MALFORMED_SYMPTOM_EVIDENCE`.
+against. Its one required field is `outcome`, an enum of `reproduced`,
+`did_not_reproduce` (the worker ran the base and the symptom did not happen)
+and `not_attempted` (it never ran the base — read the code, or could not run
+it); `how`, `observed`, `not_reproduced_reason` and `not_attempted_reason` are
+optional strings. It emits `NO_SYMPTOM_EVIDENCE`, `SYMPTOM_DID_NOT_REPRODUCE`
+(for `did_not_reproduce` only — the useful one, the finding may already be
+fixed), `SYMPTOM_NOT_ATTEMPTED` (for `not_attempted`: hygiene, like
+`NO_SYMPTOM_EVIDENCE`, never read as the symptom being absent) or
+`MALFORMED_SYMPTOM_EVIDENCE`. Only `SYMPTOM_DID_NOT_REPRODUCE` reaches
+`phase_finalize`'s stale-finding note and `_symptom_absent_fix_ids`.
 **Advisory**: the output is logged, attached to the result as
 `symptom_warnings`, and persisted to `symptom_findings` in `state.json`
 (results are in-memory only); it is *never* routed into

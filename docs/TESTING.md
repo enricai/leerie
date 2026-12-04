@@ -600,7 +600,17 @@ Three traps:
    carries no stale entry, and surfaced by `phase_finalize` for the
    `SYMPTOM_DID_NOT_REPRODUCE` case ONLY — `NO_SYMPTOM_EVIDENCE` is worker
    hygiene and a summary line that fires every run is how a warning stops
-   being read.
+   being read. So is `SYMPTOM_NOT_ATTEMPTED` (#679): `outcome` is a
+   three-value enum because a bool `reproduced` forced an implementer that
+   never ran the base ("confirmed the defect by reading the code") to answer
+   `false`, which reported a confirmed, fixed defect as "may already have
+   been fixed" and counted toward the no-work exit. Not tried is not absent:
+   `test_an_unattempted_base_is_its_own_finding_not_a_stale_one` pins the
+   code, and `tests/test_symptom_absent_ends_no_work.py`'s
+   `test_only_a_base_that_was_run_can_end_the_run_as_no_work` drives the real
+   check's output through the real wave loop with disagreeing inputs —
+   `not_attempted` runs every wave and never asks the falsifier,
+   `did_not_reproduce` on the same plan ends as no work.
 2. **"The new tests fail on base" is NOT this and is worthless** —
    measured on that run all four findings' tests already failed on base (9
    of 13 for one), because a new test against absent code trivially

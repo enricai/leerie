@@ -15184,9 +15184,11 @@ written, or none measurable, is no evidence: the plan proceeds.
 
 The probe is not the only place a fix subtask learns its symptom is gone.
 Its implementer reproduces the symptom on the base before fixing it (§9 *A
-stale finding is not a bug*), and one that settles reporting it did not
-reproduce has found the same fact the probe finds, later. It counts the
-same: a fix subtask is already on HEAD when the probe dropped it **or** its
+stale finding is not a bug*), and one that settles reporting it ran the
+base and the symptom did not happen has found the same fact the probe
+finds, later — one that never ran the base has found nothing, and does not
+count. One that did counts
+the same: a fix subtask is already on HEAD when the probe dropped it **or** its
 implementer reported the symptom absent, and its claim goes through the
 same base-tree falsifier as the probe's (*A subtask is dropped as already
 satisfied only when the falsifier cannot show its criterion unmet on the
@@ -24167,6 +24169,18 @@ Two further disciplines sit at the §12 axis:
   therefore records a `symptom_evidence` object — did the reported symptom
   reproduce on the base tree, how, and what was observed — and a subtask
   that could not reproduce it says so.
+
+  **Not tried is not absent.** The outcome has three values, not two: the
+  symptom reproduced, the worker ran the base and it did not, or the worker
+  never ran the base at all (it read the code, or could not run it). A
+  yes/no field forces the third into "no", and "no" is the claim that the
+  finding may already be fixed: one implementer that confirmed a real defect
+  by reading the code, never running the base, was reported in the run
+  summary as "may already have been fixed", and the same answer counts
+  toward ending the run as no work. So the field is typed with all three,
+  and only *ran it and it did not happen* is evidence of a stale finding —
+  *not tried* is recorded as its own, hygiene-level finding and reaches
+  neither the summary's stale-finding note nor the run's outcome.
 
   **Advisory, and the asymmetry with the evidence gate is deliberate.** A
   retry can't make a stale finding un-stale — it asks the same worker the

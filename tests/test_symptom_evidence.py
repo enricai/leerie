@@ -61,7 +61,7 @@ def test_the_synthesised_verification_subtask_is_silent(leerie):
     `fixes_reported_symptom: False` explicitly.
     """
     assert leerie.check_symptom_evidence(
-        {"symptom_evidence": {"reproduced": False}}, "bugfix-901", False) == []
+        {"symptom_evidence": {"outcome": "did_not_reproduce"}}, "bugfix-901", False) == []
 
 
 def test_a_declared_symptom_fixer_is_checked_whatever_its_id(leerie):
@@ -94,7 +94,7 @@ def test_non_bool_declaration_raises_rather_than_silently_passing(leerie, bad):
     """
     with pytest.raises(TypeError):
         leerie.check_symptom_evidence(
-            {"symptom_evidence": {"reproduced": False}}, "bugfix-001", bad)
+            {"symptom_evidence": {"outcome": "did_not_reproduce"}}, "bugfix-001", bad)
 
 
 # ---- the four outcomes ----------------------------------------------------
@@ -106,7 +106,7 @@ def test_absent_evidence_is_flagged(leerie):
 
 def test_reproduced_symptom_is_silent(leerie):
     assert leerie.check_symptom_evidence(
-        {"symptom_evidence": {"reproduced": True, "how": "git stash && ...",
+        {"symptom_evidence": {"outcome": "reproduced", "how": "git stash && ...",
                               "observed": "leaked 3 dirs"}}, "bugfix-001", True) == []
 
 
@@ -118,7 +118,7 @@ def test_unreproduced_symptom_is_surfaced(leerie):
     worker of failing.
     """
     out = leerie.check_symptom_evidence(
-        {"symptom_evidence": {"reproduced": False,
+        {"symptom_evidence": {"outcome": "did_not_reproduce",
                               "not_reproduced_reason": "fixed by #190"}}, "bugfix-001", True)
     assert len(out) == 1
     assert out[0].startswith("SYMPTOM_DID_NOT_REPRODUCE:")
@@ -128,17 +128,46 @@ def test_unreproduced_symptom_is_surfaced(leerie):
 
 def test_unreproduced_without_a_reason_still_surfaces(leerie):
     out = leerie.check_symptom_evidence(
-        {"symptom_evidence": {"reproduced": False}}, "bugfix-005", True)
+        {"symptom_evidence": {"outcome": "did_not_reproduce"}}, "bugfix-005", True)
     assert len(out) == 1 and out[0].startswith("SYMPTOM_DID_NOT_REPRODUCE:")
     assert not out[0].rstrip().endswith(":"), "dangling colon with no detail"
 
 
-@pytest.mark.parametrize("bad", ["yes", 1, None, [], {}])
-def test_non_boolean_reproduced_is_flagged(leerie, bad):
-    """Keys on `is True` / `is False`, so a truthy string must not read as a
-    reproduction."""
+def test_an_unattempted_base_is_its_own_finding_not_a_stale_one(leerie):
+    """#679: "I did not run the base tree before editing. I confirmed the
+    defect by reading the code." With a bool `reproduced` that worker could
+    only answer `false`, which became SYMPTOM_DID_NOT_REPRODUCE — "the
+    finding may already be fixed" about a confirmed, fixed defect. Not tried
+    is not absent: it gets its own code, carrying the worker's reason, and
+    says nothing about staleness."""
     out = leerie.check_symptom_evidence(
-        {"symptom_evidence": {"reproduced": bad}}, "bugfix-001", True)
+        {"symptom_evidence": {
+            "outcome": "not_attempted",
+            "not_attempted_reason": "confirmed the defect by reading the code"}},
+        "bugfix-001", True)
+    assert out == [
+        "SYMPTOM_NOT_ATTEMPTED: the subtask did not run the base tree to see "
+        "whether the reported symptom occurs there, so nothing is known about "
+        "whether the finding is stale: confirmed the defect by reading the "
+        "code"]
+    assert not any(f.startswith("SYMPTOM_DID_NOT_REPRODUCE") for f in out)
+
+
+@pytest.mark.parametrize("bad", ["yes", "absent", 1, None, [], {}, True, False])
+def test_an_outcome_outside_the_enum_is_flagged(leerie, bad):
+    """Only the three typed values decide; anything else — including the
+    retired bool `reproduced` values — reads as neither a reproduction nor
+    an absence."""
+    out = leerie.check_symptom_evidence(
+        {"symptom_evidence": {"outcome": bad}}, "bugfix-001", True)
+    assert len(out) == 1 and out[0].startswith("MALFORMED_SYMPTOM_EVIDENCE:")
+
+
+def test_the_retired_bool_field_is_not_read_as_absence(leerie):
+    """A `reproduced: false` from the old shape carries no outcome; it must
+    not reach the stale-finding note or the no-work exit."""
+    out = leerie.check_symptom_evidence(
+        {"symptom_evidence": {"reproduced": False}}, "bugfix-001", True)
     assert len(out) == 1 and out[0].startswith("MALFORMED_SYMPTOM_EVIDENCE:")
 
 
@@ -152,13 +181,18 @@ def test_non_dict_evidence_is_flagged(leerie):
 # ---- schema ---------------------------------------------------------------
 
 def test_schema_shape(leerie):
-    """Flat, one required inner bool — the decoder-safety shape
-    `_production_evidence_schema` documents (anthropics/claude-code#49747)."""
+    """Flat, one required inner field — the decoder-safety shape
+    `_production_evidence_schema` documents (anthropics/claude-code#49747) —
+    typed with all three outcomes, so "never ran the base" has a value of
+    its own instead of being forced into "did not reproduce" (#679)."""
     sub = leerie.SCHEMAS["implementer"]["properties"]["symptom_evidence"]
-    assert sub["required"] == ["reproduced"]
-    assert sub["properties"]["reproduced"] == {"type": "boolean"}
+    assert sub["required"] == ["outcome"]
+    assert sub["properties"]["outcome"] == {
+        "type": "string",
+        "enum": ["reproduced", "did_not_reproduce", "not_attempted"]}
     assert set(sub["properties"]) == {
-        "reproduced", "how", "observed", "not_reproduced_reason"}
+        "outcome", "how", "observed", "not_reproduced_reason",
+        "not_attempted_reason"}
     assert not any(p.get("type") == "object"
                    for p in sub["properties"].values())
 
@@ -202,6 +236,9 @@ def test_prompt_asks_for_the_field(leerie):
          / "prompts" / "implementer.md").read_text()
     assert "symptom_evidence" in p
     assert "not_reproduced_reason" in p
+    for value in ('"reproduced"', '"did_not_reproduce"', '"not_attempted"'):
+        assert value in p, value
+    assert "not_attempted_reason" in p
 
 
 # ---- persistence + surfacing ---------------------------------------------
@@ -248,6 +285,7 @@ def test_summary_surfaces_only_the_actionable_finding(leerie):
     assert "symptom_findings" in src
     assert "SYMPTOM_DID_NOT_REPRODUCE" in src
     assert "NO_SYMPTOM_EVIDENCE" not in src
+    assert "SYMPTOM_NOT_ATTEMPTED" not in src
 
 
 def test_state_round_trips(leerie, tmp_path):

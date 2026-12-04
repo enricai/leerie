@@ -3927,22 +3927,30 @@ SCHEMAS: dict[str, dict] = {
             "self_reported_risks": _self_reported_risks_schema(),
             # DESIGN §9 *A stale finding is not a bug*. Asked for only when
             # the subtask declares `fixes_reported_symptom: true`; the id
-            # prefix is not the signal. Same flat, single-required-bool
-            # shape as the field above,
-            # for the same decoder-safety reason.
+            # prefix is not the signal. Same flat, single-required-field
+            # shape as the field above, for the same decoder-safety reason.
             "symptom_evidence": {
                 "type": "object",
-                "required": ["reproduced"],
+                "required": ["outcome"],
                 "properties": {
-                    # Did the reported symptom actually occur on the base
-                    # tree, before any of this subtask's work?
-                    "reproduced": {"type": "boolean"},
+                    # What happened on the base tree, before any of this
+                    # subtask's work. Three values, not a bool: a bool's only
+                    # "no" is "ran it and it did not happen", so a worker that
+                    # never ran the base (#679: it confirmed the defect by
+                    # reading the code) had to claim the symptom absent —
+                    # the claim that feeds the stale-finding note and the
+                    # no-work exit. Not tried is not absent.
+                    "outcome": {"type": "string",
+                                "enum": ["reproduced", "did_not_reproduce",
+                                         "not_attempted"]},
                     "how": {"type": "string"},
                     "observed": {"type": "string"},
-                    # Why it could not be reproduced. A finding that no
+                    # Why it did not reproduce when run. A finding that no
                     # longer reproduces is usually already fixed — which is
                     # the outcome this exists to surface.
                     "not_reproduced_reason": {"type": "string"},
+                    # Why the base was not run.
+                    "not_attempted_reason": {"type": "string"},
                 },
             },
             "checkpoint_path": {"type": ["string", "null"]},
@@ -19154,17 +19162,29 @@ def check_symptom_evidence(result: dict, sid: str,
                 "reproduces on the base tree — a finding that no longer "
                 "reproduces may already be fixed"]
 
-    reproduced = ev.get("reproduced")
-    if reproduced is False:
+    # Only `did_not_reproduce` — the base was run and the symptom did not
+    # happen — is evidence the finding may be stale; `not_attempted` is the
+    # absence of evidence either way, so it gets its own hygiene code that
+    # neither `phase_finalize`'s stale-finding note nor
+    # `_symptom_absent_fix_ids` reads (#679).
+    outcome = ev.get("outcome")
+    if outcome == "reproduced":
+        return []
+    if outcome == "did_not_reproduce":
         detail = str(ev.get("not_reproduced_reason") or "").strip()
         return ["SYMPTOM_DID_NOT_REPRODUCE: the reported symptom could not be "
                 "reproduced on the base tree — the finding may already be "
                 "fixed, and this subtask may be re-fixing it"
                 + (f": {detail}" if detail else "")]
-    if reproduced is not True:
-        return [f"MALFORMED_SYMPTOM_EVIDENCE: `reproduced` must be a boolean, "
-                f"got {type(reproduced).__name__}"]
-    return []
+    if outcome == "not_attempted":
+        detail = str(ev.get("not_attempted_reason") or "").strip()
+        return ["SYMPTOM_NOT_ATTEMPTED: the subtask did not run the base tree "
+                "to see whether the reported symptom occurs there, so nothing "
+                "is known about whether the finding is stale"
+                + (f": {detail}" if detail else "")]
+    return [f"MALFORMED_SYMPTOM_EVIDENCE: `outcome` must be one of "
+            f"'reproduced', 'did_not_reproduce', 'not_attempted', "
+            f"got {outcome!r}"]
 
 
 def check_production_evidence(result: dict) -> list[str]:
@@ -72306,8 +72326,9 @@ async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
 def _symptom_absent_fix_ids(st: "State") -> tuple[set[str], set[str]]:
     """The plan's fix subtasks (`plan_snapshot` entries flagged
     `fixes_reported_symptom`) and those of them that settled `complete`
-    with their implementer reporting the reported symptom absent on the
-    base (`check_symptom_evidence`'s `SYMPTOM_DID_NOT_REPRODUCE` finding in
+    with their implementer reporting it ran the base and the reported
+    symptom did not occur (`check_symptom_evidence`'s
+    `SYMPTOM_DID_NOT_REPRODUCE` finding in
     `symptom_findings` — leerie's own code prefix, a mechanical string).
     Typed fields and leerie's own finding codes only."""
     subtasks = (st.data.get("plan_snapshot") or {}).get("subtasks") or {}
@@ -95790,7 +95811,9 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # DESIGN §9 *A stale finding is not a bug*. Only the actionable finding is
     # surfaced here: `NO_SYMPTOM_EVIDENCE` is worker hygiene and would fire on
     # most runs until the field is adopted, and a summary line that fires
-    # every run is how a warning stops being read.
+    # every run is how a warning stops being read. `SYMPTOM_NOT_ATTEMPTED` is
+    # hygiene too, and not a stale finding: a base nobody ran says nothing
+    # about whether the defect is still there (#679).
     _stale = sorted(
         sid for sid, findings in (st.data.get("symptom_findings") or {}).items()
         if any(f.startswith("SYMPTOM_DID_NOT_REPRODUCE") for f in findings))
