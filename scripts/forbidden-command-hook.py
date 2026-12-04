@@ -9,8 +9,9 @@ Wired by `claude_p` through `--settings` (`_forbidden_command_hook_settings`
 in orchestrator/leerie.py; DESIGN §9 *A command the task forbids is denied in
 every spelling* and *A worker never kills a process by name*). argv[1] is the
 payload, base64-encoded JSON: {"forbidden": [...], "kills": bool}, plus
-"reader": {"allow": [...], "tree": bool} for a reader (a bare list is the
-forbidden-commands-only shape). The matcher is leerie's own, imported
+"reader": {"allow": [...], "tree": bool} for a reader, and "probe_shell" for
+a falsifier, whose shell runs its probe and reads: a call its grant does not
+hold is denied (a bare list is the forbidden-commands-only shape). The matcher is leerie's own, imported
 from the sibling `orchestrator/` directory, so the hook and the orchestrator
 can never disagree about what matches.
 
@@ -139,7 +140,8 @@ def _needs_matcher(payload: object, command: object) -> bool:
         return bool(payload)
     if not isinstance(payload, dict):
         return False
-    if payload.get("forbidden") or isinstance(payload.get("reader"), dict):
+    if (payload.get("forbidden") or isinstance(payload.get("reader"), dict)
+            or isinstance(payload.get("probe_shell"), dict)):
         return True
     return payload.get("kills") is True and any(
         s in command for s in _KILL_SUBSTRINGS)
