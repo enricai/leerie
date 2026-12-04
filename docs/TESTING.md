@@ -7458,7 +7458,7 @@ sample's probe never counts for the next.
   throwaway checkout; the checkout snapshot never rewrites the user's index;
   with no run repository the prune and the abnormal-exit clean-up write
   nothing in the cwd's `.git`.
-- `tests/test_credentials_never_outlive_the_run.py` (10 test functions, 25
+- `tests/test_credentials_never_outlive_the_run.py` (11 test functions, 26
   cases; DESIGN §6 *No copy of the credentials outlives its run's process*,
   *Every deleter of a run's directories deletes them*; review round 18 M1,
   round 19 claims H1, exec M1 and L2): the owner-aware removal takes
@@ -7477,7 +7477,12 @@ sample's probe never counts for the next.
   inverted — the real launcher `prune --apply` removes a run that died
   mid-run, its read-only template with it; prune counts a run removed only
   when it is gone; the shell removal; no run-directory deleter ignores its
-  errors. With it, `tests/test_collect_subtrees_sh.py`'s
+  errors; and an owner SIGKILLed after making its template, a worker's copy
+  and `measure/` (an exit that runs no handler) leaves them only until the
+  next process takes the run's lock: the real `State` removes them, so the
+  template the resume makes carries the login the operator has now, not the
+  dead owner's (#634; on main the old login was reused). With it,
+  `tests/test_collect_subtrees_sh.py`'s
   `test_the_integrator_gets_the_shared_kill_deny_notice_and_hook`: the
   collection's integrator had its own configuration while it ran, and the
   payload removed it and the template when it exited, keeping the shared

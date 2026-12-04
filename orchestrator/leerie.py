@@ -15540,9 +15540,9 @@ def _confined_cli_env(run_dir: Path, sid: str,
 def _remove_worker_dirs(run_dir: Path) -> bool:
     """Remove every worker's directories and the template they were made
     from (they hold copies of the credentials). True when both are gone; a
-    survivor is logged by name. Called by `_release_run_dir` at the exit of
-    the process that owns the run, and by the reap and prune of a run no
-    process owns."""
+    survivor is logged by name. Called by `_release_run_dir` at the start
+    and the exit of the process that owns the run, and by the reap and prune
+    of a run no process owns."""
     gone = True
     # Each worker's private temp directory first: it is named by its
     # worker's directory, which goes next (`_worker_tmp`).
@@ -15585,7 +15585,9 @@ def _run_scratch_names() -> tuple[str, ...]:
 def _release_run_dir(run_dir: Path) -> bool:
     """Remove what the run's process made in `run_dir` for its own use: the
     workers' directories and the template (`_remove_worker_dirs`) and the
-    run's scratch (`_run_scratch_names`). True when all are gone."""
+    run's scratch (`_run_scratch_names`). True when all are gone. Called
+    when a process takes the run's lock (what an earlier owner left, by an
+    exit that ran no handler) and when it exits (its own)."""
     gone = _remove_worker_dirs(run_dir)
     # The measured trees' private temp directories go with their
     # measurement directories (DESIGN §6 *A confined command's scratch is
@@ -35937,8 +35939,13 @@ class State:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._lock_fd: int | None = None
         self._acquire_lock()
-        # This process owns the run directory now: whatever it leaves there
-        # for its own use goes when it exits (`_release_run_dir`).
+        # This process owns the run directory now. What an earlier owner
+        # left there for its own use is not this process's: one that ended
+        # without its exit handler (a SIGKILL, an OOM kill, a container torn
+        # down) left its template, whose login is hours old by now (#634).
+        _release_run_dir(self.run_dir)
+        # Whatever this process leaves there for its own use goes when it
+        # exits.
         _own_run_dir_until_exit(self.run_dir, self)
 
     @property
