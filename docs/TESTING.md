@@ -10452,8 +10452,11 @@ on real git repos (no mocked blame):
   `test_real_git_unlisted_language_whole_file_fallback`: `.c` / `.sh` files,
   which no language table lists, route by blame for a line cite and
   whole-file (subtask files, then a kept re-drive group's diff) otherwise.
-- `test_real_git_vendored_and_test_paths_never_route`: `node_modules/`,
-  `.venv/` and `tests/` paths route to no one, cited or whole-file.
+- `test_real_git_vendored_paths_never_route_test_paths_by_line`:
+  `node_modules/` and `.venv/` paths route to no one, cited or whole-file; a
+  `tests/` path routes by the cited line's writer, never whole-file (#685).
+- `test_real_git_test_file_citation_routes_by_line_only`: a run-written test
+  line routes to its writer; a pre-run line and a line-less location do not.
 - `test_real_git_outside_subtask_commit_routes_to_no_one`: a line written by
   a commit in no subtask's set (a conformer's) routes to no one, though `s1`
   touched the file; `s1`'s own line in the same file still routes to `s1`.
@@ -10474,6 +10477,18 @@ within one file); a line blamed to a pre-run or conformer commit is shown to
 no group; and a note routed only by a probe's owners carries no location,
 the case the 2026-11-29 measurement of #480 found handed to a subtask that
 never wrote it.
+
+`tests/test_redrive_located_test_lines.py` (#685) drives the real
+`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
+a process item judged unmet at a line of a test file a subtask's integrate
+merge added: the item reaches that subtask (not `no_code_target`), its prompt
+names the cited-lines carve-out, and a round changing only the cited line is
+kept, while one also rewriting an uncited assertion is rolled back as an
+added-test breach; a comment-only fix at the cited line (the runner's
+agreement stubbed, the restore real) is not put back. Unit cases pin
+`_redrive_located_test_licence` on real git: a change or insertion inside or
+beside the cited range is licensed; a change outside it, a deletion, a
+non-process note or a line-less cite is not.
 
 ## A run-written case counts as evidence only if it fails on the base
 
