@@ -863,8 +863,9 @@ def test_worse_round_rolls_back_then_recurring_trade_is_a_conflict(
     # Round 2 carries the broken control as a typed note.
     assert '"kind": "control_regression"' in w.calls[1]["prompt"]
     assert CONTROL in w.calls[1]["prompt"].split("SELF-CHECK")[0]
-    assert rec["conflict"]["pairs"] == [[f"1:{DEFECT}", f"1:{CONTROL}"]]
-    reason = rec["conflict"]["reason"]
+    [conflict] = rec["conflicts"]
+    assert conflict["pairs"] == [[f"1:{DEFECT}", f"1:{CONTROL}"]]
+    reason = conflict["reason"]
     assert f"held-out set 1's {DEFECT}" in reason
     assert w.L._decide_outcome(w.st, any_commits=True) == "unconverged"
     assert reason in w.st.data["outcome_reasons"]

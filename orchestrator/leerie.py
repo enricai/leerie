@@ -48327,10 +48327,9 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             f"{len(ci_unmet)} of the repository's own merge check(s) red: "
             + ids))
     redrive = st.data.get("delivery_redrive")
-    conflict = (redrive.get("conflict") if isinstance(redrive, dict)
-                else None)
-    if isinstance(conflict, dict) and conflict.get("reason"):
-        reasons.append(str(conflict["reason"]))
+    for conflict in _redrive_conflicts(redrive):
+        if conflict.get("reason"):
+            reasons.append(str(conflict["reason"]))
     residual_defects = _residual_defects_reason(st)
     if residual_defects:
         reasons.append(_keyed((_final_defects_record(st) or ({}, ""))[1],
@@ -78386,6 +78385,30 @@ def _redrive_probe_sets(notes: Iterable[dict]) -> list[dict]:
     return [out[i] for i in sorted(out)]
 
 
+def _redrive_set_sides(before: dict, after: dict,
+                       sets: dict) -> list[dict]:
+    """The shown held-out set cases a re-drive group's commit made pass, as
+    independent sides a run-written case it broke is judged against (DESIGN
+    §8 *A held-out set case the run's test contradicts is judged the same
+    way*): `[{set_case, set_index, dir, file, case_name}]`, by `set_case`
+    (`_redrive_fixed_cases`' `"<key>::<case id>"`), `case_name` the case ID
+    after ` :: ` as the facts script reads it. `before`/`after` are the
+    shown sets' failing files on the group's start and commit
+    (`_redrive_failing`), `sets` the valid sets by index. A key with no
+    per-case record names no case, so it is no side."""
+    out: list[dict] = []
+    for fc in _redrive_fixed_cases(before, after):
+        k, sep, cid = fc.partition("::")
+        if not sep or k not in before:
+            continue
+        v = before[k]
+        out.append({"set_case": fc, "set_index": v["set_index"],
+                    "dir": str(sets[v["set_index"]]["dir"]),
+                    "file": v["file"],
+                    "case_name": cid.split(" :: ", 1)[-1]})
+    return out
+
+
 # The most pinned cases a re-drive group's break is judged on: a bound on the
 # contradiction judge's calls, never a verdict.
 _REDRIVE_CONTEST_TESTS_MAX = 10
@@ -78734,6 +78757,17 @@ def _contradiction_rule(verdict: dict | None) -> str:
             and verdict.get("intent_decision") == "yes" else "regression")
 
 
+def _contradiction_set_side(v: dict) -> tuple[str, str] | None:
+    """`(set index, case id)` of a verdict whose independent side is a
+    held-out set case (`set_case`, `"<set index>:<file>::<case id>"`), else
+    None: the side is an item's probe."""
+    sc = str(v.get("set_case") or "")
+    if not sc:
+        return None
+    i = sc.split(":", 1)[0]
+    return i, sc[len(f"{i}:{v.get('probe_test_file')}::"):]
+
+
 def _contradiction_question(v: dict, item: str,
                             items: Iterable[str] = ()) -> str:
     """The intent question a contradiction verdict hands on. For a case an
@@ -78749,13 +78783,22 @@ def _contradiction_question(v: dict, item: str,
     the judge found (its `explanation`), so the resolver can tell a
     distinction the task asks for from a special case for the two tests
     (DESIGN §8 *"Both can hold" does not keep a run-written case against
-    an item*)."""
+    an item*). A held-out set case as the other side (`set_case`, DESIGN §8
+    *A held-out set case the run's test contradicts is judged the same
+    way*) is named as such: it was written from the task, not for one
+    item."""
     q = v.get("quotes") if isinstance(v.get("quotes"), dict) else {}
     pinned, probe = q.get("pinned") or "", q.get("independent") or ""
-    probe_part = (f"A change that makes the run's probe for required item "
-                  f"{v.get('item_index')} (\"{item}\") pass breaks it; the "
-                  f"probe is `{v.get('probe_test_file')}`"
-                  + (f", asserting: \"{probe}\"" if probe else "") + ". ")
+    side = _contradiction_set_side(v)
+    probe_part = ((f"A change that makes the run's probe for required item "
+                   f"{v.get('item_index')} (\"{item}\") pass breaks it; the "
+                   f"probe is `{v.get('probe_test_file')}`")
+                  if side is None else
+                  (f"A change that makes held-out acceptance case `{side[1]}` "
+                   f"in set {side[0]}'s `{v.get('probe_test_file')}` — a test "
+                   "written from the task — pass breaks it")
+                  ) + (f", asserting: \"{probe}\"" if probe else "") + ". "
+    other = "the probe" if side is None else "that held-out case"
     if v.get("form") == "run":
         listed = [str(t)[:300] for t in items][:20]
         return ("A test case this run itself wrote earlier — not a test the "
@@ -78778,10 +78821,12 @@ def _contradiction_question(v: dict, item: str,
                 + (" The task's required items: "
                    + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
                    + "." if listed else "")
-                + " Does the task require the behaviour the probe asserts, "
+                + f" Does the task require the behaviour {other} asserts, "
                 "so that this test case the run wrote must change to agree "
                 "with it? Answer no if this test case asserts what the task "
-                "requires — for this item or for any other required item.")
+                "requires — "
+                + ("for this item or for any other required item."
+                   if side is None else "for any required item."))
     return ("An existing test case, `" + str(v.get("case")) + "` in `"
             + str(v.get("file")) + "`, pins behaviour the repository has at "
             "the run's base"
@@ -78806,8 +78851,12 @@ async def _contradiction_intent(st: "State", caps: dict, models: dict,
         return
     case = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(v.get("case") or ""))[:80]
     # A run-written form's question is its own: the key is over the text
-    # judged, so another form of the case is asked again.
-    qid = (f"intent-contradiction-{case}-i{v.get('item_index')}"
+    # judged, so another form of the case is asked again. A held-out set
+    # case as the other side is named by its own digest, not an item.
+    sc = str(v.get("set_case") or "")
+    other = ("s" + hashlib.sha256(sc.encode()).hexdigest()[:8] if sc
+             else f"i{v.get('item_index')}")
+    qid = (f"intent-contradiction-{case}-{other}"
            + (f"-run-{str(v.get('key') or '')[:8]}" if run else ""))
     items = st.data.get("required_items") or []
     i = v.get("item_index")
@@ -78817,6 +78866,7 @@ async def _contradiction_intent(st: "State", caps: dict, models: dict,
         st, qid, _contradiction_question(v, text, texts if run else ()),
         {"case": v.get("case"), "file": v.get("file"), "item_index": i,
          "probe_test_file": v.get("probe_test_file"),
+         **({"set_case": sc} if sc else {}),
          **({"form": "run", "rev": v.get("rev")} if run else {})},
         caps, models, efforts)
     if d is None:
@@ -78853,10 +78903,16 @@ async def _contradiction_facts(st: "State", view: str, src: Path, rel: str,
 
 async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict, *,
-                                 base: str, case: dict, item_index: int,
-                                 probe: dict, rnd: int, gi: int) -> dict:
+                                 base: str, case: dict,
+                                 item_index: int | None, probe: dict,
+                                 rnd: int, gi: int) -> dict:
     """One `contradiction_judge` verdict on a pinned case (`{id, file}`)
-    against item `item_index`'s shown probe (`{dir, file, case_name}`),
+    against item `item_index`'s shown probe (`{dir, file, case_name}`) — or,
+    with `item_index` None, against a shown held-out set case the group's
+    commit made pass (`_redrive_set_sides`: `{set_case, set_index, dir,
+    file, case_name}`, judged against a run-written case only; DESIGN §8
+    *A held-out set case the run's test contradicts is judged the same
+    way*), the verdict then carrying `set_case`,
     appended to `rec["contradiction_verdicts"]` — or the one already there
     for the same case and probe, since neither changes during a run (a call
     that failed is asked again). The judge is given the pinned file as the
@@ -78873,13 +78929,16 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     wrote, never the group's rewrite, with the code both tests reach there;
     its verdict records `form` and `rev`, and its `key` is over that text,
     so it is reused while the text is unchanged and never stands for
-    another form (DESIGN §8 *A test the run wrote is judged too*)."""
+    another form (DESIGN §8 *A test the run wrote is judged too*). A set
+    side's key also covers its case: a set file holds several."""
     rel, prel = str(case.get("file") or ""), str(probe.get("file") or "")
+    set_case = str(probe.get("set_case") or "")
     run = case.get("form") == "run" and bool(case.get("rev"))
     at = str(case["rev"]) if run else base
     out: dict = {"case": str(case.get("id") or ""), "file": rel,
                  "item_index": item_index, "probe_test_file": prel,
                  "round": rnd, "group": gi, "status": "unsettled",
+                 **({"set_case": set_case} if set_case else {}),
                  **({"form": "run", "rev": at} if run else {})}
     verdicts = rec.setdefault("contradiction_verdicts", [])
     repo = _run_repo(st)
@@ -78900,7 +78959,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     form = ("run:" + hashlib.sha256(pinned_src.encode()).hexdigest()
             if run else base)
     key = hashlib.sha256("\0".join(
-        (out["case"], form, rel, prel, probe_src)).encode()).hexdigest()[:16]
+        (out["case"], form, rel, prel, probe_src,
+         *((set_case,) if set_case else ()))).encode()).hexdigest()[:16]
     out["key"] = key
     for v in verdicts:
         if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
@@ -78952,7 +79012,9 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
             allowed_tools=CONTRADICTION_JUDGE_TOOLS,
             max_turns=CONTRADICTION_JUDGE_MAX_TURNS, autonomous=False,
             caps=caps, st=st, model=model, effort=effort,
-            sid=f"contradiction_judge-r{rnd}g{gi}-i{item_index}-{key[:8]}")
+            sid=(f"contradiction_judge-r{rnd}g{gi}-"
+                 + (f"s{probe.get('set_index')}" if set_case
+                    else f"i{item_index}") + f"-{key[:8]}"))
     except (WorkerError, subprocess.TimeoutExpired) as e:
         out["error"] = _brief_worker_exc(e)
         verdicts.append(out)
@@ -78984,10 +79046,12 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict,
                                  pinned: list[dict], probes: dict[int, dict],
                                  *, rnd: int, gi: int,
-                                 run_probes: dict[int, dict] | None = None
+                                 run_probes: dict[int, dict] | None = None,
+                                 set_sides: Iterable[dict] = ()
                                  ) -> dict[str, dict]:
     """{case id: its `exclusive` verdict} for the pinned cases a group's
-    commit broke while making shown probes pass (`pinned`,
+    commit broke while making shown probes, or shown held-out set cases,
+    pass (`pinned`,
     `_redrive_pinned_breaks`; `probes`, item index -> the probe the group was
     handed) — only when EVERY one is task-required by some item's probe
     (`_contradiction_verdict`, items in order, the first `exclusive` wins);
@@ -79002,9 +79066,17 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     judged. A case of a test the run wrote
     (`form: run`) is judged against `run_probes` when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
-    none ends the route like a case no item settles."""
+    none ends the route like a case no item settles. A run-written case is
+    judged, after its probes, against each shown held-out set case the
+    commit made pass (`set_sides`, `_redrive_set_sides`; DESIGN §8 *A
+    held-out set case the run's test contradicts is judged the same way*),
+    none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`: the bound
+    on the cases broken bounds the sides judged too."""
     base = _diff_base(st) or ""
-    if (not pinned or not (probes or run_probes) or not base
+    sides = list(set_sides)
+    if len(sides) > _REDRIVE_CONTEST_TESTS_MAX:
+        sides = []
+    if (not pinned or not (probes or run_probes or sides) or not base
             or not _redrive_break_judged(pinned)):
         return {}
     out: dict[str, dict] = {}
@@ -79013,14 +79085,19 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     for case in pinned:
         got = None
         reconcilable = False
-        ps = (run_probes if case.get("form") == "run"
-              and run_probes is not None else probes)
-        for i in sorted(ps):
+        run = case.get("form") == "run"
+        ps = run_probes if run and run_probes is not None else probes
+        against = ([(i, ps[i]) for i in sorted(ps)]
+                   + ([(None, s_) for s_ in sides] if run else []))
+        for i, side in against:
             v = await _contradiction_verdict(
                 st, caps, models, efforts, staging, rec, base=base,
-                case=case, item_index=i, probe=ps[i], rnd=rnd, gi=gi)
+                case=case, item_index=i, probe=side, rnd=rnd, gi=gi)
             log(f"  delivery re-drive r{rnd} g{gi}: contradiction judge on "
-                f"{case.get('id')} vs item {i}'s probe: {v['status']}"
+                f"{case.get('id')} vs "
+                + (f"item {i}'s probe" if i is not None
+                   else f"held-out case {side['set_case']}")
+                + f": {v['status']}"
                 + (f" ({'; '.join(v['failures'][:2])})"
                    if v.get("failures") else "")
                 + (f" ({v['error']})" if v.get("error") else ""))
@@ -79049,23 +79126,32 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
     regressions it restored (DESIGN §8 rule 4), so the commit stands."""
     q = (v.get("quotes") or {}).get("independent") or ""
     if v.get("form") == "run":
-        return (f"required item {v.get('item_index')} contradicts this test "
+        side = _contradiction_set_side(v)
+        who, it, that = (
+            (f"required item {v.get('item_index')}", "the item's probe",
+             "the probe's") if side is None else
+            (f"held-out set {side[0]}'s case `{side[1]}`", "that case",
+             "that case's"))
+        return (f"{who} contradicts this test "
                 f"case, which this run itself wrote earlier: "
-                + ("it and the item's probe could both pass only through a "
+                + (f"it and {it} could both pass only through a "
                    "special case the task does not ask for"
                    if v.get("status") == "both_can_hold" else
-                   "no implementation passes both it and the item's probe")
+                   f"no implementation passes both it and {it}")
                 + f" {v.get('probe_test_file')}"
                 + (f" (which asserts `{_normalize_risk_text(q, 300)}`)" if q
                    else "")
-                + ", and the task requires the probe's behaviour (intent "
+                + f", and the task requires {that} behaviour (intent "
                 f"question {v.get('intent_qid')}: yes). "
                 + ("The re-drive kept the change that left it failing, for "
                    "the regressions it restored. " if kept else
                    "An earlier re-drive attempt left it failing and was "
                    "reverted. ")
-                + "Change this test case to what the item requires; do not "
-                "leave it failing, and do not restore the old behaviour.")
+                + ("Change this test case to what the item requires"
+                   if side is None else
+                   "Change this test case to what that case asserts")
+                + "; do not leave it failing, and do not restore the old "
+                "behaviour.")
     return (f"required item {v.get('item_index')} contradicts this existing "
             f"test case: no implementation passes both it and the item's "
             f"probe {v.get('probe_test_file')}"
@@ -79143,30 +79229,39 @@ def _redrive_run_test_licence(newv: dict, settled: dict[str, dict],
 def _redrive_run_test_note(licensed: list[tuple[str, dict]],
                            files: dict[str, str],
                            items: list[dict]) -> str:
-    """The follow-up note: each run-written case the item wins, its file,
-    the item and the probe's quoted assertion; change those cases, nothing
-    else."""
+    """The follow-up note: each run-written case the other side wins, its
+    file, the item and its probe — or the held-out set and its case
+    (`set_case`) — and that side's quoted assertion; change those cases,
+    nothing else."""
     rows = []
     for c, v in licensed:
         i = v.get("item_index")
         item = (str(items[i].get("item") or "")[:400]
                 if isinstance(i, int) and 0 <= i < len(items) else "")
         q = (v.get("quotes") or {}).get("independent") or ""
+        side = _contradiction_set_side(v)
         rows.append(f"  - `{c}` in `{files.get(c) or v.get('file')}`: "
-                    f"required item {i} (\"{item}\") contradicts it — no "
-                    "implementation passes both it and the item's probe "
-                    f"`{v.get('probe_test_file')}`"
+                    + (f"required item {i} (\"{item}\") contradicts it — no "
+                       "implementation passes both it and the item's probe "
+                       f"`{v.get('probe_test_file')}`" if side is None else
+                       f"held-out set {side[0]}'s case `{side[1]}` in "
+                       f"`{v.get('probe_test_file')}` contradicts it — no "
+                       "implementation passes both")
                     + (f", which asserts `{_normalize_risk_text(q, 300)}`"
                        if q else "")
-                    + "; the task requires the probe's behaviour.")
+                    + ("; the task requires the probe's behaviour."
+                       if side is None else
+                       "; the task requires that case's behaviour."))
     return ("SAME-ROUND FOLLOW-UP: your commit made the falsifier probe(s) "
-            "pass and broke only these test cases, which this run itself "
+            "or held-out case(s) named below pass and broke only these test "
+            "cases, which this run itself "
             "wrote earlier (they are not tests the repository had at the "
             "run's base). A contradiction judge found each cannot pass "
-            "together with the item's probe, and the task requires the "
-            "probe's behaviour:\n" + "\n".join(rows) + "\n"
-            "Change each of these test cases to assert what its item "
-            "requires, keep your production change, and commit. Change no "
+            "together with the probe or case named beside it, and the task "
+            "requires that one's behaviour:\n" + "\n".join(rows) + "\n"
+            "Change each of these test cases to assert what the probe or "
+            "case beside it requires, keep your production change, and "
+            "commit. Change no "
             "other test file, do not leave these cases failing, and do not "
             "restore the old behaviour.")
 
@@ -79180,7 +79275,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    pre_sha: str, post_sha: str) -> str | None:
     """The same-round follow-up (DESIGN §8 *A test the run wrote is judged
     too*): the group's implementer, on its own commit `post_sha`, changes
-    the run-written cases the item wins (`licensed`). Recorded in
+    the run-written cases an item's probe or a held-out set case wins
+    (`licensed`). Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
     failures), or a void follow-up (`void`: it left its tree unclean, or
@@ -79191,6 +79287,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
             "files": sorted(set(files.values())),
             "items": sorted({v.get("item_index") for _c, v in licensed
                              if isinstance(v.get("item_index"), int)}),
+            "sets": sorted({str(v["set_case"]) for _c, v in licensed
+                            if v.get("set_case")}),
             "from_sha": post_sha}
     ge["run_test_change"] = rec_
     log(f"  {label}: {len(licensed)} case(s) of tests the run wrote are "
@@ -85801,6 +85899,27 @@ async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
     _settle_redrive_unsettled_by_diff(st, tree_sha)
 
 
+def _redrive_conflicts(rec: object) -> list[dict]:
+    """The delivery re-drive's conflicts (DESIGN §8 *Delivery re-drive* rule
+    5): `delivery_redrive.conflicts`, each `{pairs, round, reason}` — and the
+    single `conflict` a state written before conflicts were scoped to their
+    pair may carry, so a finished run's outcome still names it."""
+    if not isinstance(rec, dict):
+        return []
+    out = [c for c in rec.get("conflicts") or [] if isinstance(c, dict)]
+    if isinstance(rec.get("conflict"), dict):
+        out.append(rec["conflict"])
+    return out
+
+
+def _redrive_conflicted(rec: dict) -> set[str]:
+    """The set file keys no group is handed again: the fixed side of every
+    conflict's pairs (DESIGN §8 *Delivery re-drive* rule 5). A conflict stops
+    only the work its pair involves."""
+    return {str(p[0]) for c in _redrive_conflicts(rec)
+            for p in c.get("pairs") or []}
+
+
 def _redrive_key_text(key: str) -> str:
     """A note key, readable: `3:src/a.test.ts` is a held-out set file, any
     other key a test of the repository."""
@@ -86098,6 +86217,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("rounds", [])
     rec.setdefault("pending_controls", [])
     rec.setdefault("trade_pairs", [])
+    rec.setdefault("conflicts", [])
     rec.setdefault("contradictions", [])
     rec.setdefault("defects_driven", [])
     rec.setdefault("defects_handed", [])
@@ -86457,10 +86577,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     while True:
         # Whether any group drove this pass: the outer re-entry below re-enters
         # only after real work (a drive always charges the budget), so a pass
-        # that drives nothing — a conflict, a failed rollback, a head it could
-        # not read, every group skipped — cannot spin here.
+        # that drives nothing — a failed rollback, a head it could not read,
+        # every group skipped, no open work left — cannot spin here.
         drove_this_pass = False
-        while not rec.get("conflict") and not rec.get("rollback_failed"):
+        while not rec.get("rollback_failed"):
             if float(st.data.get("redrive_spent_sec") or 0.0) >= budget:
                 log("  delivery re-drive: redrive_budget_sec spent — stopping")
                 stopped_on_budget = True
@@ -86482,11 +86602,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             held_mode = False
             H: dict[str, dict] = {}
-            if not F and held and not rec.get("held_round_done"):
+            # A conflict stops only its pair's work (rule 5): its fixed set
+            # file is handed to no group; everything else keeps its rounds.
+            conflicted = _redrive_conflicted(rec)
+            F_open = {k: v for k, v in F.items() if k not in conflicted}
+            if not F_open and held and not rec.get("held_round_done"):
                 if H_known is None:
                     H_known, _u = await measure(held, f"redrive-r{rnd}-held")
+                # Every held-back file stays in the verdict's before-state;
+                # only a conflicted one is handed to no group.
                 H = dict(H_known)
-                if H:
+                if any(k not in conflicted for k in H):
                     held_mode = True
                     rec["held_round_done"] = True
             items_open = open_items()
@@ -86496,18 +86622,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             defects_open = open_defects()
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()
-            if not held_mode and not (F or items_open or checks_open
+            if not held_mode and not (F_open or items_open or checks_open
                                       or defects_open or base_forms_open
                                       or keep_both_open):
                 rnd -= 1
                 break
             if held_mode:
-                notes = [set_note(k, v, "held_" + v["kind"]) for k, v in H.items()]
+                notes = [set_note(k, v, "held_" + v["kind"])
+                         for k, v in H.items() if k not in conflicted]
                 fallback = prior_members or site_claimers
             else:
                 notes = [set_note(k, v, "defect" if v["kind"] == "defect"
                                   else "control_regression")
-                         for k, v in F.items()]
+                         for k, v in F_open.items()]
                 fallback = site_claimers
             notes += (items_open + checks_open + defects_open
                       + base_forms_open + keep_both_open)
@@ -86911,17 +87038,25 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         # changes, and nothing is contested.
                         probe_fixed = sorted(i for i, x in probes_after.items()
                                              if x == "pass")
-                        pinned = (_redrive_pinned_breaks(
+                        # A shown held-out set case the commit made pass is
+                        # the other side a run-written case it broke is
+                        # judged against, as a passing probe is (DESIGN §8 *A
+                        # held-out set case the run's test contradicts is
+                        # judged the same way*).
+                        set_sides = _redrive_set_sides(F, F1, by_index)
+                        breaks = (_redrive_pinned_breaks(
                             _run_repo(st), _diff_base(st) or "", post_sha, newv,
                             pre_sha=pre_sha)
-                            if probe_fixed else [])
-                        # Read before a settle empties `pinned`: a test the
-                        # run wrote is never noted as an existing one
-                        # (`_redrive_break_note`).
-                        run_written = {str(c["id"]) for c in pinned
+                            if probe_fixed or set_sides else [])
+                        # A test the run wrote is never noted as an existing
+                        # one (`_redrive_break_note`).
+                        run_written = {str(c["id"]) for c in breaks
                                        if c.get("form") == "run"}
+                        # Only a passing probe can be contested by what it
+                        # broke; a set case's break is the trade rule's.
+                        pinned = breaks if probe_fixed else []
                         settled: dict[str, dict] = {}
-                        if pinned:
+                        if breaks:
                             shown_probes = {
                                 n["item_index"]: n["probe"] for n in live
                                 if n["kind"] == "unmet_item"
@@ -86938,8 +87073,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             try:
                                 settled = await _redrive_task_required(
                                     st, caps, models, efforts, staging, rec,
-                                    pinned, shown_probes, rnd=rnd, gi=gi,
-                                    run_probes=run_probes)
+                                    breaks, shown_probes, rnd=rnd, gi=gi,
+                                    run_probes=run_probes,
+                                    set_sides=set_sides)
                             except Exception as e:
                                 log(f"  delivery re-drive r{rnd} g{gi}: "
                                     f"contradiction judge raised "
@@ -86949,6 +87085,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         if settled:
                             ge["task_required"] = [
                                 {"id": c, "item_index": v["item_index"],
+                                 **({"set_case": v["set_case"]}
+                                    if v.get("set_case") else {}),
                                  **({"form": "run"} if v.get("form") == "run"
                                     else {})}
                                 for c, v in sorted(settled.items())]
@@ -86958,8 +87096,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             pinned = []
                             log(f"  delivery re-drive r{rnd} g{gi}: "
                                 f"{len(settled)} pinned case(s) a required "
-                                "item's probe contradicts — task-required, not "
-                                "a conflict")
+                                "item's probe or a held-out case contradicts — "
+                                "task-required, not a conflict")
                         licensed = _redrive_run_test_licence(
                             newv, settled, committed)
                         if not licensed or followed:
@@ -87336,20 +87474,30 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         if ids_after is not None:
                             ids_before = ids_after
                     if v["trade"]:
-                        pairs = {tuple(p) for p in v["pairs"]}
-                        again = sorted(pairs & trade_pairs)
+                        # A broken case the judge settled for what the commit
+                        # fixed is task-required, not half of a trade (rule
+                        # 5).
+                        pairs = {tuple(p) for p in v["pairs"]
+                                 if p[1] not in settled}
+                        known = {tuple(p) for c_ in _redrive_conflicts(rec)
+                                 for p in c_.get("pairs") or []}
+                        again = sorted((pairs & trade_pairs) - known)
                         trade_pairs |= pairs
                         rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
                         if again:
                             a, b = again[0]
                             reason = (
-                                "the delivery re-drive stopped on a conflict: "
+                                "the delivery re-drive declared a conflict: "
                                 f"fixing {_redrive_key_text(a)} broke "
                                 f"{_redrive_key_text(b)} again after the earlier "
                                 "attempt that broke it was rolled back — both "
-                                "cannot hold with the approaches tried")
-                            rec["conflict"] = {"pairs": [list(p) for p in again],
-                                               "round": rnd, "reason": reason}
+                                "cannot hold with the approaches tried, so "
+                                + ", ".join(_redrive_key_text(x) for x in sorted(
+                                    {p[0] for p in again}))
+                                + " is not driven again")
+                            rec["conflicts"].append(
+                                {"pairs": [list(p) for p in again],
+                                 "round": rnd, "reason": reason})
                             own = _acceptance_own_start(st)
                             files = newv.get("files") or {}
                             for fa, fb in again:
@@ -87374,8 +87522,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     st, (rec.pop("in_flight", None) or {}).get("charge"))
                 _settle(st, "redrive")
                 _save()
-                if rec.get("conflict"):
-                    break
             if not drove:
                 break
             now = await _branch_head_sha(str(staging))
@@ -87522,8 +87668,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec["done"] = True
     _save()
     log("  delivery re-drive: done"
-        + (f" — conflict: {rec['conflict']['reason']}"
-           if rec.get("conflict") else ""))
+        + "".join(f" — conflict: {c_['reason']}"
+                  for c_ in _redrive_conflicts(rec)))
 
 
 def _final_axes_log(leerie_dir: Path, rnd: int) -> Path:
