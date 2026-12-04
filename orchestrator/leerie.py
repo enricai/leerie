@@ -13833,7 +13833,10 @@ def _admin_dir_of(common: Path, tree: Path) -> Path | None:
                                      errors="strict", limit=READ_LIMIT_CONFIG).strip()
         except (OSError, ValueError):
             continue
-        if os.path.realpath(os.path.dirname(got)) == want:
+        # git >= 2.48 with `worktree.useRelativePaths=true` writes the record
+        # relative to its own administrative directory; resolving it against
+        # the cwd names no tree at all (#625). An absolute record is unchanged.
+        if os.path.realpath(os.path.dirname(os.path.join(d, got))) == want:
             return d
     return None
 

@@ -188,6 +188,49 @@ def test_a_tree_repository_that_names_another_repository_is_refused(
     assert not marker.exists()
 
 
+def _git_version() -> tuple[int, ...]:
+    out = subprocess.run(["git", "--version"], capture_output=True,
+                         text=True, check=True).stdout
+    return tuple(int(n) for n in re.findall(r"\d+", out)[:2])
+
+
+@pytest.fixture()
+def relative_worktree_paths(tmp_path):
+    """git's own config, read by the `run` fixture's git, asking for
+    relative worktree records (git >= 2.48), as a user repository's config
+    carried into the run repository or the host's global config can. It
+    must precede `run` in a test's arguments: `run`'s git reads it."""
+    (tmp_path / "gitconfig").write_text(
+        "[worktree]\n\tuseRelativePaths = true\n")
+
+
+@pytest.mark.skipif(_git_version() < (2, 48),
+                    reason="worktree.useRelativePaths needs git >= 2.48")
+def test_a_tree_whose_repository_records_relative_paths_is_located(
+        leerie, relative_worktree_paths, run, monkeypatch):
+    """A relative `gitdir` record is relative to its administrative
+    directory, as git reads it, never to leerie's cwd (#625): staging-like
+    views of the run repository and subtask trees of their own tree
+    repository are both located, and leerie's git reads them."""
+    elsewhere = run["tmp"] / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    rd = run["run_dir"]
+    for t, common in ((run["view"], run["repo"]),
+                      (run["sub"], leerie._run_tree_repos(rd) / run["sub"].name)):
+        admin = common / "worktrees" / t.name
+        record = (admin / "gitdir").read_text().strip()
+        assert not os.path.isabs(record), record
+        assert leerie._run_tree_location(t) == (common, admin, rd)
+        args = leerie._tree_git_args(t)
+        status = subprocess.run(["git", *args, "status", "--porcelain"],
+                                capture_output=True, text=True)
+        assert (status.returncode, status.stdout) == (0, " M a.txt\n")
+        head = subprocess.run(["git", *args, "rev-parse", "HEAD"],
+                              capture_output=True, text=True)
+        assert (head.returncode, head.stdout.strip()) == (0, run["head"])
+
+
 def _abi() -> int:
     import importlib.util
     spec = importlib.util.spec_from_file_location(
