@@ -23303,6 +23303,25 @@ Two further disciplines sit at the §12 axis:
     run-written test file whose decision lies outside a base-failing case
     unanswerable — asked again every round, never settled — and drop a
     break whose ruling-out code lies in such a file outside such a case.
+    **A part's citation of the hunk its own entry lists locates code
+    too.** An entry over the code the run adds (*A set over the code the
+    run adds is its diff's hunks*) asks about that hunk's own lines —
+    what they hold, which decisions they add — so a part answering it
+    with a citation sharing a line with that hunk, on its path, shows the
+    very lines in question, not a test offered as evidence of behaviour.
+    Such a citation is checked for its file, lines and content only,
+    wherever a part's citations are read: whether it answers its entry,
+    whether its met holds, whether it is a citation that shows nothing
+    or a refutation — and a decided part's own decision lines with it.
+    Every other citation — outside the entry's hunk, or by a part
+    answering an entry that lists no hunk — keeps the rule. Gating the
+    hunk's own lines on the base left every hunk of a run-written test
+    file outside a base-failing case (a header comment, an import, a
+    helper, a case that passes on the base too) unanswerable: its only
+    evidence is its own lines, so each halving round asked it again down
+    to one-entry calls, and the item ended unknown after `d1_pack_items`
+    rounds (#612: whole-diff items of 42–45 hunks left 1–3 unanswered in
+    every sample, the judge 48% of the run's cost).
   - **Unmeasured is no verdict.** No scoped test command, no report from
     the tree's own run, no base checkout or install, or fewer base reruns
     than B\* requires: nothing is excluded, exactly as before the rule — a

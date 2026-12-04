@@ -34,6 +34,7 @@ import leerie  # noqa: E402
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -409,6 +410,209 @@ def test_a_decision_in_a_run_written_test_file_is_located_not_gated(
                   checks={key: True}) == "unmet"
     assert decide(part, entry, w.staging, record, {},
                   checks={key: False}) == "met"
+
+
+# --- a part's citation of its own entry's hunk (#612) ------------------------
+
+def _first_added_cite(w: World, entry_part: str) -> dict:
+    """A cite of the first non-blank line a checklist entry's hunk adds,
+    read from the entry's `<path>:<line> — lines A–B this run added`."""
+    m = re.match(r"(\S+?):(\d+)", entry_part)
+    rel, ln = m.group(1), int(m.group(2))
+    lines = (w.staging / rel).read_text().split("\n")
+    while not lines[ln - 1].strip():
+        ln += 1
+    return {"path": rel, "line_start": ln, "line_end": ln,
+            "quote": lines[ln - 1]}
+
+
+@pytest.mark.parametrize("over", ["run_additions", "run_decisions"])
+def test_a_whole_diff_item_is_answered_by_its_hunks_own_lines(
+        leerie, tmp_path, monkeypatch, over):
+    """#612, real path (real git, the real base measurement, the real
+    `_delivery_judge_unmet`; only `claude_p` stubbed). An item over the
+    run's whole diff is judged hunk by hunk, and the judge answers each
+    hunk `met` citing the first line it adds — as its prompt asks. Two
+    hunks are whole run-written test files whose first line is an import
+    above every case: as evidence that cite verifies nothing
+    (`test_outside_case`), but it is the hunk's own line, the very thing
+    the entry asks about (DESIGN §8 *A part's citation of the hunk its own
+    entry lists locates code too*). Every hunk is answered by the first
+    call, the item is judged met in one sample — not re-asked over
+    `d1_pack_items` rounds and left unknown in every sample."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    item = {"item": "Never name the word zeta anywhere in the change."}
+    shown: list[list[int]] = []
+    header = {"tests/test_run.py": "from calc import add",
+              "tests/test_newmod.py": "from newmod import double"}
+
+    async def fake(**kw):
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": [{"item_index": 0, "checklist_index": 0,
+                              "over": over, "set": "the run's code",
+                              "members": [], "searches": []}]}
+        assert kw["schema_key"] == "delivery_judge", kw["schema_key"]
+        ents = re.findall(r'"checklist_index": (\d+),\s*"part": "([^"]*)"',
+                          kw["user_prompt"])
+        shown.append([int(a) for a, _ in ents])
+        parts = []
+        for a, text in ents:
+            a = int(a)
+            if a == 0:
+                parts.append({"requirement": "item", "kind": "static",
+                              "status": "met", "checklist_index": 0,
+                              "cites": [_cite(w, "calc.py", "return a + b")]})
+                continue
+            c = _first_added_cite(w, text)
+            # The header import verifies nothing as evidence: the scenario.
+            if c["path"] in header:
+                assert c["quote"] == header[c["path"]]
+                assert leerie._verify_delivery_cite(
+                    c, w.staging, record, {}) == "test_outside_case"
+            # On an item over the run's decisions, one hunk is answered by a
+            # decision on its header line: code decides it, and its `at` is
+            # what shows the hunk answered.
+            decisions = ([{"at": c, "handles": "an import",
+                           "excluded_by": [], "failure": "none",
+                           "asked_by": []}]
+                         if over == "run_decisions"
+                         and c["path"] == "tests/test_run.py" else [])
+            parts.append({"requirement": "hunk", "kind": "static",
+                          "status": "met", "checklist_index": a,
+                          "cites": [c] if not decisions else [],
+                          "decisions": decisions})
+        return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                              "parts": parts}]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    details: dict = {}
+    routing: dict = {}
+    unmet, samples, _ = asyncio.run(leerie._delivery_judge_unmet(
+        "t", [item], w.staging, w.st, dict(w.caps),
+        {"delivery_judge": "sonnet", "delivery_enumerator": "sonnet",
+         "delivery_break_check": "sonnet"},
+        dict.fromkeys(("delivery_judge", "delivery_enumerator",
+                       "delivery_break_check"), "medium"),
+        "pre", exec_digest=record, item_details=details, routing=routing))
+    # The declared part, then one entry per hunk: calc.py, newmod.py and
+    # the three test files.
+    assert shown == [[0, 1, 2, 3, 4, 5]]
+    assert unmet == []
+    assert samples == 1
+    assert routing.get("not_inspected") is None
+    assert details[0]["unmet_votes"] == 0
+    assert details[0].get("not_inspected") is None
+    assert details[0].get("uninspected") is None
+
+
+def test_the_base_status_rule_still_holds_off_the_entrys_own_hunk(
+        leerie, tmp_path):
+    """The hunk's own lines locate code only for the part answering that
+    hunk's entry: the same header import answering a declared entry, and a
+    base-passing case cited for another file's hunk, still verify nothing;
+    a fabricated quote inside the hunk still refutes it; and a decided
+    part whose decision sits on a run-written test file's header answers
+    its hunk."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    rel = "tests/test_run.py"
+    n = len(RUN_TEST.rstrip("\n").split("\n"))
+    declared = {"checklist_index": 0, "part": "never name zeta"}
+    calc = {"checklist_index": 1, "member_of": 0, "path": "calc.py",
+            "line": 2, "end": 2, "addition": True, "part": "calc.py:2"}
+    run = {"checklist_index": 2, "member_of": 0, "path": rel, "line": 1,
+           "end": n, "addition": True, "part": f"{rel}:1"}
+    entries = [declared, calc, run]
+    header = _cite(w, rel, "from calc import add")
+    header["line_end"] = header["line_start"]
+    passing = _cite(w, rel, "def test_zero_is_zero")
+    passing["line_end"] = passing["line_start"]
+    status = leerie._delivery_entry_cite_status
+    assert status(header, run, w.staging, record, {}) == "ok"
+    assert status(passing, run, w.staging, record, {}) == "ok"
+    assert status(header, declared, w.staging, record,
+                  {}) == "test_outside_case"
+    assert status(header, None, w.staging, record, {}) == "test_outside_case"
+    assert status(passing, calc, w.staging, record,
+                  {}) == "test_passes_on_base"
+    fake = {**header, "quote": "from calc import subtract_everything"}
+    assert status(fake, run, w.staging, record, {}) == "absent"
+
+    def part(ci: int, *cites: dict) -> dict:
+        return {"requirement": "p", "kind": "static", "status": "met",
+                "checklist_index": ci, "cites": list(cites)}
+    v = {"item_index": 0, "met": True,
+         "parts": [part(0, header), part(1, passing), part(2, header)]}
+    assert leerie._delivery_answered_entries(v, w.staging, record, {},
+                                             entries) == {2}
+    screened = leerie._delivery_screen_sample(
+        {"verdicts": [v]}, w.staging, record, {}, {0: entries})["verdicts"][0]
+    assert [p["status"] for p in screened["parts"]] == [
+        "not_inspected", "not_inspected", "met"]
+    assert leerie._part_is_mechanical_unmet(part(2, fake), w.staging, record,
+                                            {}, run) is True
+
+    decided = {**run, "decisions": True}
+    v = {"item_index": 0, "met": True, "parts": [
+        {"requirement": "h", "kind": "static", "status": "met",
+         "checklist_index": 2, "cites": [],
+         "decisions": [{"at": header, "handles": "an import",
+                        "excluded_by": [], "failure": "none",
+                        "asked_by": []}]}]}
+    got = leerie._delivery_decide_verdict(v, [declared, calc, decided], [2],
+                                          w.staging, record, {}, "", {})
+    assert [p["status"] for p in got["parts"]] == ["met"]
+    assert leerie._delivery_answered_entries(
+        got, w.staging, record, {}, [declared, calc, decided]) == {2}
+
+
+def test_a_hunk_answered_by_its_own_lines_leaves_a_worker_only_met_to_a_person(
+        leerie, tmp_path):
+    """A met whose one part is answered by its hunk's own lines and whose
+    other rests only on a command a worker ran is a worker-only met — to
+    human verification, never an unmet vote to re-drive: the screen and
+    `_mark_worker_only` read the hunk's own lines alike."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    measured = leerie._delivery_record(w.leerie_dir, w.st, None)
+    cmd = "python3 -m pytest -q tests/test_run.py"
+    entry = f"[worker t1] {cmd}\n  2 passed in 0.01s"
+    record = leerie._ExecutedRecord(entry, "", [(entry, cmd)],
+                                    measured.base_status)
+    rel = "tests/test_run.py"
+    n = len(RUN_TEST.rstrip("\n").split("\n"))
+    entries = [{"checklist_index": 0, "part": "the suite passes"},
+               {"checklist_index": 1, "member_of": 0, "path": rel,
+                "line": 1, "end": n, "addition": True, "part": f"{rel}:1"}]
+    header = _cite(w, rel, "from calc import add")
+    header["line_end"] = header["line_start"]
+    ran = {"path": "RECORD", "line_start": 0, "line_end": 0,
+           "quote": "2 passed in 0.01s"}
+    raw = {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                         "parts": [
+                             {"requirement": "suite", "kind": "static",
+                              "status": "met", "checklist_index": 0,
+                              "cites": [ran]},
+                             {"requirement": "hunk", "kind": "static",
+                              "status": "met", "checklist_index": 1,
+                              "cites": [header]}]}]}
+    assert leerie._verify_delivery_cite(ran, w.staging, record,
+                                        {}) == "record_worker"
+    screened = leerie._delivery_screen_sample(raw, w.staging, record, {},
+                                              {0: entries})
+    assert screened["verdicts"][0]["rejected"] == "part_uncited"
+    got = leerie._mark_worker_only(screened, raw, w.staging, record, {},
+                                   {0: entries})["verdicts"][0]
+    assert got["rejected"] == "record_worker_only"
+    assert got["commands"] == [cmd]
 
 
 def test_a_quote_with_a_backslash_finds_the_line_it_matched(leerie):
