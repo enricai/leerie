@@ -481,6 +481,9 @@ _LEERIE_ONLY = {
     # `<run-dir>/base-form/` (the base forms a held-out run places) and
     # `<run-dir>/.settled-change-index`, which no grant names for writing.
     "_settled_change_landed", "_base_form_place",
+    # `<run-dir>/reader-repos/` (a base-tree reader's repository), which no
+    # grant names for writing: a reader's grant only reads it.
+    "_make_reader_repo",
     # A grant root itself, whose entry lies in a directory no grant names:
     # making it follows no link a confined process could have planted.
     "_payload_only_cwd", "_acceptance_scope_judge_sets",

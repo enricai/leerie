@@ -10707,3 +10707,30 @@ denies a branch the run never had. Against origin/main's `leerie.py` all
 hook's deny disabled 45 of the 71 are red, with 2 in
 `test_git_show_head_grant.py` and 7 in `test_reader_shell_grant.py`; with
 only the leave-the-tree rule removed, its own test is red.
+
+## A base-tree reader's repository holds only the commits it is given
+
+A git that a base-tree reader's granted program starts (`awk`'s `system()`
+or a pipe in its program, GNU `sed`'s `e`) was read by no rule, and the
+reader's tree and grant reached every branch of the run (#662).
+`tests/test_base_tree_reader_repo.py` drives the real `claude_p` ->
+`_invoke` -> Landlock shim with a stub `claude` that runs each command as
+the CLI runs a Bash-tool command (through `CLAUDE_CODE_SHELL_PREFIX`), in a
+worktree of a real run repository whose branch `other` holds a file HEAD
+lacks. Not isolated (a developer host, CI), every git the reader starts
+fails closed and no output names `other`'s commit or file; the converse
+(`INSPECT_TOOLS`) reaches `other`, so the world is not empty. Direct tests
+pin `_make_reader_repo` (no ref, `rev-list --all` is HEAD, `other`'s blob
+absent, status of the tree clean), `_reader_commits` (a non-commit raises
+`WorkerError`) and the grant (no read of the run repository or the user's
+checkout, the overlay `(tree, view)`, `git_dir`, `ValueError` without a
+checkout). `test_leeries_own_repository_is_not_read_by_a_reader` holds
+leerie's install's repository (`_repo_store_dirs(ROOT)`) out of a reader's
+reads and in an inspect worker's; a race test pins that a call arriving
+while a cancelled holder's build still runs shares that build and finds its
+repository in place. The isolated half (`real_heldout_sandbox`, skipped where the
+host cannot isolate) asserts `awk`/`sed`/the CLI's own git print HEAD
+alone, status is clean, `git diff --stat <base>` and `git show HEAD:<path>`
+answer. `test_worker_confinement.py`'s I6 read test now uses an inspect
+worker, and its tree-reader write test expects the reader's `git grep` to
+fail there (no overlay without isolation).

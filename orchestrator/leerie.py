@@ -1475,6 +1475,10 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # denies any git naming more than HEAD and the commits its input names
 # (`_base_tree_git_denial`, DESIGN §8 *A base-tree reader's git names only the
 # commits it is given*); the prompt states the same rule as documentation.
+# And whatever starts a reader's git — a program the hook does not read, such
+# as `awk`'s `system()` — finds only HEAD and those commits in the reader's
+# repository (`_reader_repo_dir`, DESIGN §8 *A base-tree reader's repository
+# holds only the commits it is given*).
 #
 # Every verb but `git show HEAD:**` (below) carries the `:*` trailing-wildcard
 # suffix. A bare `Bash(verb)` is an EXACT-STRING match per the Claude Code
@@ -1515,7 +1519,8 @@ SATISFIED_PROBE_TOOLS = (
 # the hook denied no call. The verbs write nothing these workers could not
 # write already: their grants write only their own directories
 # (`_worker_grants`), so `awk`'s `system()`, `sed`'s `w`, `sort -o` and
-# `git grep -O` reach no tree and no run state.
+# `git grep -O` reach no tree and no run state; and a git they start finds no
+# commit but the reader's own (`_reader_repo_dir`).
 TREE_READER_TOOLS = (
     f"{SATISFIED_PROBE_TOOLS},"
     "Bash(git grep:*),Bash(sed -n:*),Bash(awk:*),Bash(sort:*),Bash(cut:*),"
@@ -1525,6 +1530,12 @@ TREE_READER_TOOLS = (
 # no revision but HEAD and the commits its input names (discipline (1);
 # `_base_tree_git_denial`).
 BASE_TREE_TOOLS = (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
+
+
+def _is_base_tree_reader(allowed_tools: str) -> bool:
+    """A worker that reads one tree's HEAD (discipline (1), DESIGN §8): its
+    tools are one of the base-tree lists."""
+    return allowed_tools in (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
 
 # DISALLOWED_TOOLS is the hard-deny list passed via --disallowedTools to
 # every worker.  Unlike --allowedTools (permission-tier only, bypassed by
@@ -15729,10 +15740,12 @@ def _run_scratch_names() -> tuple[str, ...]:
     # The run's stores too: a resumed process installs again, cold, rather
     # than every finished run keeping a store until it is pruned (DESIGN §6
     # *The stores a view installs from are leerie's*).
-    # A self-check's copies too: one outlives only a killed call.
+    # A self-check's copies too: one outlives only a killed call. And the
+    # base-tree readers' repositories, each a call's (`_reader_repo_acquire`).
     wt = _run_worktrees("").name
     return (MEASURE_DIRNAME, f"{wt}/{STORES_HOME_NAME}",
-            f"{wt}/{SELFCHECK_COPIES_NAME}", _run_clone_gits("").name)
+            f"{wt}/{SELFCHECK_COPIES_NAME}", _run_clone_gits("").name,
+            READER_REPOS_DIRNAME)
 
 
 def _release_run_dir(run_dir: Path) -> bool:
@@ -27428,7 +27441,8 @@ CLI_GIT_ENV = "LEERIE_CLI_GIT"
 REAL_GIT_ENV = "LEERIE_REAL_GIT"
 
 
-def _cli_git_env(tree: str | Path, path: str) -> dict[str, str]:
+def _cli_git_env(tree: str | Path, path: str,
+                 git_dir: str = "") -> dict[str, str]:
     """The environment that puts a confined worker's CLI's own git on
     leerie's terms in `tree` (DESIGN §6 *The CLI's own git runs on leerie's
     terms*): `CLI_GIT_BIN` first on `path`, the real git it stands in front
@@ -27437,8 +27451,12 @@ def _cli_git_env(tree: str | Path, path: str) -> dict[str, str]:
     tree's `.git`, and leerie's pins. Not `_git_view`'s copies of the
     settings: they are outside every worker's grant, and the settings they
     copy are ones no worker writes (the system and global config) or ones
-    put back before the worker starts (`_ready_tree_for_worker`)."""
-    args = _tree_git_args(tree)
+    put back before the worker starts (`_ready_tree_for_worker`). With
+    `git_dir` (a base-tree reader's repository, `WorkerGrants.git_dir`),
+    that repository in place of the tree's (DESIGN §8 *A base-tree reader's
+    repository holds only the commits it is given*)."""
+    args = (["-C", str(tree), "--git-dir", git_dir, "--work-tree", str(tree),
+             *_GIT_VIEW_PINS] if git_dir else _tree_git_args(tree))
     path = os.pathsep.join(p for p in path.split(os.pathsep)
                            if p and os.path.realpath(p)
                            != os.path.realpath(CLI_GIT_BIN))
@@ -28082,6 +28100,9 @@ class WorkerGrants(NamedTuple):
     # The overlays the shim mounts when it isolates the process: the home
     # (`_confined_home`) and the run layer's (`_grant_overlays`).
     overlays: tuple[Overlay, ...] = ()
+    # A base-tree reader's repository (`_reader_repo_dir`'s `repo/`), which
+    # its CLI's own git names (`_cli_git_env`); "" for every other worker.
+    git_dir: str = ""
 
 
 # DESIGN §6 *Every confined process has its own home*: the size of the
@@ -28783,6 +28804,189 @@ def _git_dirs(tree: Path) -> tuple[Path, Path] | None:
     return Path(lines[0]).resolve(), Path(lines[1]).resolve()
 
 
+# DESIGN §8 *A base-tree reader's repository holds only the commits it is
+# given*: `<run-dir>/reader-repos/<key>/`, one per tree and commit set, holding
+# `repo/` (the git directory: those commits, shallow, HEAD detached at the
+# first, an index of its tree) and `view/.git` (a file naming `repo/`), which
+# the shim lays over the tree for the reader alone.
+READER_REPOS_DIRNAME = "reader-repos"
+# In use: `<key dir>` -> {"users": n, "built": the build's future}.
+_READER_REPOS: dict[str, dict] = {}
+
+
+def _reader_commits(cwd: str | Path, revisions: list[str]) -> list[str] | None:
+    """The commits a base-tree reader in `cwd` is given: HEAD's, then each
+    of `revisions` as a commit, resolved in `cwd` by leerie's own git
+    (`_tree_git_args`). None when `cwd` is no git tree (a reader of a
+    payload). Raises WorkerError when one does not resolve."""
+    if _common_dir_of(cwd) is None:
+        return None
+    out: list[str] = []
+    for rev in ["HEAD", *revisions]:
+        r = _git_sync([*_tree_git_args(cwd), "rev-parse", "--verify", "-q",
+                       f"{rev}^{{commit}}"], timeout=30)
+        sha = r.stdout.strip()
+        if r.returncode != 0 or not sha:
+            raise WorkerError(f"{rev!r} is no commit in {cwd}: a base-tree "
+                              "reader is given only commits its tree has")
+        if sha not in out:
+            out.append(sha)
+    return out
+
+
+def _reader_repo_dir(run_dir: str | Path, cwd: str | Path,
+                     commits: list[str]) -> Path:
+    """Where the reader repository of `cwd` at `commits` lives."""
+    key = hashlib.sha256("\0".join(
+        [os.path.realpath(cwd), *commits]).encode()).hexdigest()[:16]
+    return Path(run_dir) / READER_REPOS_DIRNAME / key
+
+
+def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
+    """Make `dest` (`_reader_repo_dir`): `repo/` holds exactly `commits`,
+    each fetched shallow (no parent, no ref but HEAD, no other object) from
+    the run repository the tree belongs to — the commit brought there first,
+    as `_judge_checkout` brings it — or, for a tree of no run, its own
+    repository; HEAD detached at `commits[0]`; its index that commit's tree,
+    refreshed against `cwd`. `view/.git` names it. Made beside `dest` and
+    renamed into place. Raises WorkerError when it cannot be made: the
+    reader would read nothing."""
+    run_repo = _run_repo_for_tree(cwd)
+    try:
+        if run_repo is not None:
+            for c in commits:
+                _bring_commit(cwd, c)
+    except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
+        raise WorkerError(f"reader repository of {cwd}: {e}") from e
+    src = run_repo or _common_dir_of(cwd)
+    if src is None:
+        raise WorkerError(f"reader repository of {cwd}: no repository")
+    _rmtree_owned(dest)
+    tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}")
+    _rmtree_owned(tmp)
+    tmp.mkdir(mode=0o700, parents=True)
+    repo, final_repo = tmp / "repo", dest / "repo"
+    at = ["--git-dir", str(repo)]
+    tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
+    steps = [
+        ["init", "-q", "--bare", str(repo)],
+        [*at, "config", "core.bare", "false"],
+        [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
+         "--no-write-fetch-head", "--no-auto-maintenance", "--upload-pack",
+         "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+         str(src), *commits],
+        [*at, "update-ref", "--no-deref", "HEAD", commits[0]],
+        [*tree_at, "read-tree", "HEAD"],
+    ]
+    for args in steps:
+        r = _git_sync(args, timeout=600)
+        if r.returncode != 0:
+            _rmtree_owned(tmp)
+            raise WorkerError(f"reader repository of {cwd}: git {args[2]}: "
+                              f"{r.stderr.strip()[:300]}")
+    # Stat information only: a tree that differs from HEAD still reads so.
+    _git_sync([*tree_at, "update-index", "-q", "--refresh"], timeout=600)
+    (tmp / "view").mkdir(mode=0o700)
+    (tmp / "view" / ".git").write_text(f"gitdir: {final_repo}\n")
+    os.replace(tmp, dest)
+
+
+async def _reader_repo_acquire(dest: Path, cwd: str | Path,
+                               commits: list[str]) -> None:
+    """Hold `dest` for one reader call: made by the first holder, shared by
+    every call on the same tree and commits while one holds it. Raises
+    WorkerError when it cannot be made, holding nothing."""
+    key = str(dest)
+    entry = _READER_REPOS.get(key)
+    if entry is None:
+        entry = {"users": 0, "built": asyncio.ensure_future(
+            asyncio.to_thread(_make_reader_repo, cwd, commits, dest))}
+        _READER_REPOS[key] = entry
+        # An entry outlives its holders until its build ends, so a later
+        # call on the same key never starts a second build beside it, and
+        # the removal never follows a later build into place.
+        entry["built"].add_done_callback(
+            lambda _f, e=entry: _reader_repo_drop(key, e))
+    entry["users"] += 1
+    try:
+        await asyncio.shield(entry["built"])
+    except BaseException:
+        _reader_repo_release(dest)
+        raise
+
+
+def _reader_repo_release(dest: Path) -> None:
+    """Let go of `dest`; the last holder removes it once its build has
+    ended (`_reader_repo_drop`)."""
+    key = str(dest)
+    entry = _READER_REPOS.get(key)
+    if entry is None:
+        return
+    entry["users"] -= 1
+    _reader_repo_drop(key, entry)
+
+
+def _reader_repo_drop(key: str, entry: dict) -> None:
+    """Remove `entry` and its directory when it is still the key's, no call
+    holds it and its build has ended."""
+    if (_READER_REPOS.get(key) is not entry or entry["users"] > 0
+            or not entry["built"].done()):
+        return
+    del _READER_REPOS[key]
+    if not entry["built"].cancelled():
+        entry["built"].exception()      # retrieved: its holders saw it
+    _rmtree_owned(Path(key))
+
+
+def _checkout_repo_dirs(checkout: str | Path) -> list[Path]:
+    """The user's checkout and every directory its repository is stored in
+    outside it (`_repo_store_dirs`). None of them is read by a base-tree
+    reader."""
+    root = Path(os.path.realpath(checkout))
+    return [root, *(d for d in _repo_store_dirs(root)
+                    if not d.is_relative_to(root))]
+
+
+def _repo_store_dirs(tree: str | Path) -> list[Path]:
+    """Where the repository `tree` is a tree of keeps its refs and objects:
+    its git common directory and each directory `objects/info/alternates`
+    names, transitively, as git reads them; `[]` when `tree` is no git
+    tree."""
+    common = _common_dir_of(tree)
+    if common is None:
+        return []
+    common = Path(os.path.realpath(common))
+    out = [common]
+    queue = [common / "objects"]
+    seen: set[Path] = set()
+    while queue:
+        objs = queue.pop(0)
+        if objs in seen:
+            continue
+        seen.add(objs)
+        try:
+            lines = _read_text_beneath(
+                objs, objs / "info" / "alternates", limit=READ_LIMIT_CONFIG,
+                errors="surrogateescape").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            if not ln or ln.startswith("#"):
+                continue
+            alt = Path(os.path.realpath(objs / ln))
+            if alt not in out:
+                out.append(alt)
+            queue.append(alt)
+    return out
+
+
+def _without(paths: list[str], root: Path) -> list[str]:
+    """`paths` with nothing beneath `root` granted: a path containing it is
+    replaced by its entries beside it (`_around`), one beneath it dropped."""
+    return [p for p in _around(paths, root)
+            if not Path(os.path.realpath(p)).is_relative_to(root)]
+
+
 def _tree_repo_read(tree: Path, run_dir: Path) -> list[str]:
     """The tree repository (`<run>/tree-repos/<tree>/`) `tree` is a worktree
     of, for a worker that only reads `tree`; `[]` for any other tree (the
@@ -28847,7 +29051,9 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                    cwd: str | Path, allowed_tools: str,
                    env: Mapping[str, str], notes_id: str | None = None,
                    selfcheck_dir: str | Path | None = None,
-                   state_root: str | Path) -> WorkerGrants:
+                   state_root: str | Path,
+                   checkout: str | Path | None = None,
+                   reader_repo: str | Path | None = None) -> WorkerGrants:
     """THE grant list (DESIGN §6 *A worker writes only where it is granted
     (I5)*), derived from the worker's kind. Every worker: the device nodes,
     its own directories (`_worker_own_dirs`), reads of everything outside
@@ -28860,7 +29066,18 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     reads the run's specs and notes reads `subtasks/`, `task.md` and
     `notes/`; `notes_id` names its own notes directory, written. The re-drive's
     self-check directory (`selfcheck_dir`) is read, its `run/` written, and
-    its copies (`_selfcheck_copies`) written."""
+    its copies (`_selfcheck_copies`) written.
+
+    A base-tree reader (`_is_base_tree_reader`) reads no repository but its
+    own (DESIGN §8 *A base-tree reader's repository holds only the commits it
+    is given*): not the run's, not its tree's, and not the user's `checkout`
+    or the directories it reads objects from (`_checkout_repo_dirs`);
+    `reader_repo` (`_reader_repo_dir`), when its tree is a git tree, is read
+    and its `view/` laid over the tree."""
+    reader = _is_base_tree_reader(allowed_tools)
+    if reader and checkout is None:
+        raise ValueError("a base-tree reader's grant needs the user's "
+                         "checkout, which it must not read")
     run_dir = Path(run_dir).resolve()
     state_root = Path(state_root).resolve()
     cwd_r = Path(cwd).resolve()
@@ -28903,10 +29120,14 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro.append(str(_clone_git_dir(cwd_r)))
     else:
         (rw if _bash_unrestricted(allowed_tools) else ro).append(str(cwd_r))
-        ro.append(str(_run_repo_path(run_dir)))
-        # A tree of its own repository: that repository read, never
-        # written, so the worker's `git` reads the tree it is in.
-        ro += _tree_repo_read(cwd_r, run_dir)
+        if reader:
+            if reader_repo is not None:
+                ro.append(str(Path(reader_repo).resolve()))
+        else:
+            ro.append(str(_run_repo_path(run_dir)))
+            # A tree of its own repository: that repository read, never
+            # written, so the worker's `git` reads the tree it is in.
+            ro += _tree_repo_read(cwd_r, run_dir)
     if schema_key in _RUN_NOTES_READERS:
         ro += [str(run_dir / "subtasks"), str(run_dir / "task.md"),
                str(run_dir / NOTES_DIRNAME)]
@@ -28964,12 +29185,28 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     tree_home = _tree_home_layer(cwd_r) if tree_stores is not None else None
     if own_home and tree_home is not None and tree_home.is_dir():
         layers = (str(tree_home), *layers)
+    outside = _reads_outside(state_root, tmp=False)
+    ro_paths = _apart(ro, state_root)
+    git_dir = ""
+    if reader:
+        for d in _checkout_repo_dirs(checkout):
+            outside = _without(outside, d)
+        # Leerie's own install, read for its hooks and shell, may be a git
+        # tree (the local runtime mounts the operator's checkout of leerie):
+        # its repository is another, and on a run of leerie it is the run's.
+        for d in _repo_store_dirs(ROOT):
+            outside = _without(outside, d)
+            ro_paths = _without(ro_paths, d)
+        if reader_repo is not None:
+            rr = Path(reader_repo).resolve()
+            run_mise = (*run_mise, (str(cwd_r), str(rr / "view")))
+            git_dir = str(rr / "repo")
     return WorkerGrants(
         tuple(dict.fromkeys(_apart(rw, state_root))),
-        tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
-                            + _apart(ro, state_root))),
+        tuple(dict.fromkeys(outside + ro_paths)),
         egress=True, link=str(_run_worktrees(run_dir)),
-        overlays=_grant_overlays(own_home, layers, layers=run_mise))
+        overlays=_grant_overlays(own_home, layers, layers=run_mise),
+        git_dir=git_dir)
 
 
 # DESIGN §6 *The orchestrator's root is leerie's; a repository's root is
@@ -30416,7 +30653,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
         if restored:
             log(f"  [{sid}] put back {', '.join(restored)} of "
                 f"{_operator_path(Path(cwd))} before the worker started")
-        worker_env.update(_cli_git_env(cwd, worker_env.get("PATH", "")))
+        worker_env.update(_cli_git_env(cwd, worker_env.get("PATH", ""),
+                                       grants.git_dir))
         # The same values on top of the settings the CLI reads, which it
         # applies over this environment (review round 23).
         cmd = _pin_cli_settings(list(cmd), _cli_pinned_env(worker_env))
@@ -36007,7 +36245,12 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
 
     `read_revisions`: for a base-tree reader, the commits besides HEAD its
     input names, which its git may read (DESIGN §8 *A base-tree reader's git
-    names only the commits it is given*).
+    names only the commits it is given*). A base-tree reader
+    (`_is_base_tree_reader(allowed_tools)`) runs on a view of `cwd` whose
+    repository holds HEAD's commit and those commits, and nothing else
+    (`_reader_repo_dir`, DESIGN §8 *A base-tree reader's repository holds
+    only the commits it is given*); `read_revisions` is for a base-tree
+    reader alone.
 
     `db`: in a Prisma repo whose datasource is PostgreSQL, the worker is
     started as `scripts/sandbox-db.sh <pkg> <name> -- claude …` inside its
@@ -36142,6 +36385,18 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         user_prompt = (f"{user_prompt.rstrip()}\n"
                        f"NOTE FROM ORCHESTRATOR: {_notice}")
 
+    # A base-tree reader's commits, resolved before anything is made for the
+    # call, so a revision that is no commit fails it holding nothing.
+    reader = (_is_base_tree_reader(allowed_tools)
+              and not caps.get(HOST_SEAM_CAP))
+    if read_revisions and not reader:
+        raise ValueError(f"read_revisions given to {schema_key!r}, which is "
+                         "no base-tree reader")
+    reader_commits = (await asyncio.to_thread(
+        _reader_commits, cwd, list(read_revisions or ())) if reader else None)
+    reader_dir = (_reader_repo_dir(leerie_dir, cwd, reader_commits)
+                  if reader_commits else None)
+
     # The appended system prompt is a second large argv element (reconciler.md
     # is ~25KB) that compounds with the user prompt toward MAX_ARG_STRLEN —
     # see the incident note above `_append_system_prompt_file_supported`.
@@ -36176,7 +36431,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
         allowed_tools=allowed_tools, env=_genv,
         notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-        state_root=_checked_state_root(st))
+        state_root=_checked_state_root(st),
+        checkout=getattr(st, "repo_root", None), reader_repo=reader_dir)
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -36201,7 +36457,12 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         system_prompt_file = _write_system_prompt_file(
             getattr(st, "run_dir", None), system_prompt)
 
+    reader_held = False
     try:
+        if reader_dir is not None:
+            await _reader_repo_acquire(reader_dir, cwd, reader_commits)
+            reader_held = True
+
         def build(extra_user: str = "") -> list[str]:
             # No positional prompt after `-p`: the prompt is fed over stdin
             # by `_invoke` instead (see its `stdin_data` param). A single
@@ -36585,6 +36846,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
 
         raise WorkerError(f"worker failed schema-valid output twice: {last_problem}")
     finally:
+        if reader_held:
+            _reader_repo_release(reader_dir)
         if system_prompt_file is not None:
             with contextlib.suppress(OSError):
                 os.unlink(system_prompt_file)
