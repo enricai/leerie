@@ -156,9 +156,16 @@ _MEASURED = [{"files": 1, "wall_sec": 8.0, "reported_sec": 3.0},
              {"files": 2, "wall_sec": 11.0, "reported_sec": 6.0}]
 
 
+def _every_file_a_suspect(files: list[str]) -> dict[str, str]:
+    """A failure the run saw in every coupled file (DESIGN §9 *Discovery
+    reruns what the run saw fail*), so sizing alone decides what runs."""
+    return {f"{f} :: seen failing": f for f in files}
+
+
 def _discover(leerie, hub, **caps):
     return asyncio.run(leerie._intermittent_discovery(
         hub["st"], _caps(leerie, **caps), str(hub["staging"]), "x", "base",
+        suspects=_every_file_a_suspect(hub["files"]),
         log_path=hub["st"].run_dir / "t.log", label="t", clock=hub["clock"]))
 
 

@@ -6784,6 +6784,20 @@ base or budget runs again; a result that failed an ID or that the budget
 cut is never kept; a partial result is not reused off the tree that ships;
 a dirty tree is neither served nor stored. 4 of its 8 fail on the pre-fix
 code (the other 4 pin where nothing may be reused).
+`tests/test_discovery_needs_evidence.py` (DESIGN §9 *Discovery reruns what
+the run saw fail*, #606) drives the real `_confirm_final_test_failures` and
+`_ratchet_exec_in` over a fake runner and 301 coupled files: a clean tree
+with no failure seen runs no repeat and no calibration; an ID an earlier
+measurement left unsettled gets exactly its own file rerun 20 times; an ID
+B\* confirmed new is not recorded as seen, and one it left
+`resource_affected` is, and is what a later clean tree reruns; a failure the
+base shares is no suspect; a suspect recorded after a tree's diff (a
+re-drive round elsewhere, then a rollback) makes the real shipping refresh
+discover that tree again, once. All 8 fail on origin/main; with the suspect
+filter removed from `_intermittent_discovery`, 7 of 8 fail (the pure-helper
+test passes); with `_discovery_evidence_changed` dropped from either
+`_refresh_test_id_diff` or `_confirm_final_test_failures`, the rollback test
+fails.
 `tests/test_bstar_one_off_flake_budget.py` is the reviewer's end-to-end
 driver turned regression test: a one-off flake in a file too slow for one
 pair ends `done` with a "could not confirm within the budget" entry in the

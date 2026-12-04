@@ -1023,14 +1023,17 @@ CLOCK = "tests/test_clock.py :: tests.test_clock.test_wall_clock"
 @skip_without_landlock
 def test_intermittent_regression_is_found_typed_and_never_counted(
         leerie, coupled_repo, monkeypatch):
-    """End to end on a real suite: the final run surfaced nothing. Discovery
-    reruns the one import-coupled file, finds both of its intermittent
-    failures, and B* confirms neither as new. Only the assertion failure is
+    """End to end on a real suite: the final run surfaced nothing coupled,
+    but an earlier measurement saw `test_intermittent` fail and no verdict
+    settled it (DESIGN §9 *Discovery reruns what the run saw fail*).
+    Discovery reruns its file, finds both of its intermittent failures, and
+    B* confirms neither as new. Only the assertion failure is
     typed `intermittent_regression`: the timeout-shaped one carries a
     resource signature, and the uncoupled flake (forced into the final run)
     imports nothing the run changed."""
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     st, staging = coupled_repo["st"], coupled_repo["staging"]
+    st.data["observed_failures"] = {INTERMITTENT: "tests/test_core.py"}
     post = {"tests": {"ran": True, "measured": True, "passed": False,
                       "command": COUPLED_CMD, "failing_ids": [CLOCK],
                       "failing_id_files": {CLOCK: "tests/test_clock.py"}}}
@@ -1070,8 +1073,9 @@ def test_discovery_needs_a_scoped_runner(leerie, coupled_repo, monkeypatch):
     st = coupled_repo["st"]
     d = asyncio.run(leerie._intermittent_discovery(
         st, _caps(leerie), str(coupled_repo["staging"]), COUPLED_CMD,
-        coupled_repo["base"], log_path=st.run_dir / "logs" / "t.log",
-        label="t"))
+        coupled_repo["base"],
+        suspects={"tests/test_core.py :: seen": "tests/test_core.py"},
+        log_path=st.run_dir / "logs" / "t.log", label="t"))
     assert d["repeats_run"] == 0
     assert d["skipped"] == "no scoped test runner for the coupled files"
 
