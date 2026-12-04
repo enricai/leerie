@@ -278,3 +278,57 @@ def test_replay_capture_importable(leerie):
         "_replay_capture is not defined in orchestrator/leerie.py")
     assert callable(leerie._replay_capture), (
         "_replay_capture is not callable")
+
+
+# ---------------------------------------------------------------------------
+# The heal loop's sample: a real replay is judged on what it returned
+# ---------------------------------------------------------------------------
+
+def _judge_sample(leerie, tmp_path, monkeypatch) -> list[dict]:
+    """Run `_replay_and_judge_sample` with only the judge stubbed; return
+    the records the judge was handed."""
+    judged: list[dict] = []
+
+    async def judge(record, models, efforts, caps, st):
+        judged.append(record)
+        return {"verdict": "ok"}
+
+    monkeypatch.setattr(leerie, "_judge_capture", judge)
+    monkeypatch.chdir(_repo(tmp_path))
+    out = tmp_path / "verdicts"
+    out.mkdir()
+    asyncio.run(leerie._replay_and_judge_sample(
+        _CAPTURE_RECORD, 0, out, {}, {}, dict(leerie.DEFAULT_CAPS), None))
+    return judged
+
+
+def test_a_heal_sample_judges_the_replay_it_ran(leerie, tmp_path, monkeypatch):
+    """The real `_replay_capture` runs (only the CLI process is stubbed) and
+    the judge sees its result as a success: a replay that cannot run — the
+    missing `state_root` every replay hit — is never a sample judged
+    failed."""
+    monkeypatch.setattr(
+        leerie, "_append_system_prompt_file_supported", lambda: False)
+    _stub_invoke(leerie, monkeypatch)
+    (rec,) = _judge_sample(leerie, tmp_path, monkeypatch)
+    assert rec["success"] is True and rec["parsed_ok"] is True
+    assert rec["response_content"] == _GOOD_ENVELOPE["result"]
+
+
+def test_a_failed_worker_is_a_failed_sample_a_defect_is_raised(
+        leerie, tmp_path, monkeypatch):
+    """A replay that fails as a worker fails is judged a failed sample; any
+    other exception is the replay's own defect and propagates."""
+    async def worker_fails(record, **_kw):
+        raise leerie.WorkerError("schema validation failed twice")
+    monkeypatch.setattr(leerie, "_replay_capture", worker_fails)
+    (rec,) = _judge_sample(leerie, tmp_path, monkeypatch)
+    assert rec["success"] is False
+    assert rec["response_content"] == _CAPTURE_RECORD["response_content"]
+
+    async def broken(record, **_kw):
+        raise AttributeError("'_ReplayState' object has no attribute 'x'")
+    monkeypatch.setattr(leerie, "_replay_capture", broken)
+    (tmp_path / "again").mkdir()
+    with pytest.raises(AttributeError):
+        _judge_sample(leerie, tmp_path / "again", monkeypatch)

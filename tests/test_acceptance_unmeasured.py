@@ -9,7 +9,7 @@ import leerie as l  # noqa: E402
 def test_unmeasured_line_rendered():
     out = l._acceptance_unmeasured_lines(
         {"acceptance": {"unmeasured": [{"index": 2, "error": "boom"}], "sets": {}}})
-    assert any("never measured" in x and "boom" in x for x in out)
+    assert any("not written or measured" in x and "boom" in x for x in out)
 
 
 def test_unmeasured_blocks_all_fixed_by_execution():

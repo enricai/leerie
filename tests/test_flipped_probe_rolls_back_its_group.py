@@ -164,6 +164,7 @@ def test_the_flip_reads_the_probe_on_both_commits_under_b_star(
     flip = g["flip_regressed"][0]
     smp = leerie._redrive_flip_probe({"falsifier": {"samples": [{
         "confirmed": True, "case_id": flip["case_id"],
+        "assertion_quote": "assert add(2, 3) == 5",
         "probe_saved": flip["probe_saved"]}]}})
     assert smp is not None
     yes = asyncio.run(leerie._redrive_probe_flips(

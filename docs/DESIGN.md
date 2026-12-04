@@ -11345,8 +11345,8 @@ timeout (#506). So:
    was free after 5 s: a late claim got 2 CPUs, sized its pool to 2 and
    finished last). So nothing ever resizes a held claim, and a waiter is
    never admitted with less than its entitlement: the set, `nproc`,
-   `os.cpu_count()` and `availableParallelism()` are the grant for the
-   command's whole life.
+   `os.cpu_count()` (from Python 3.13, 7.) and `availableParallelism()` are
+   the grant for the command's whole life.
 3. **The entitlement is fixed against what is live when the claim is
    admitted: the host's runs, and the run's own live demand.** A claim
    cannot be resized, so dividing the budget among the claims open at one
@@ -11456,11 +11456,14 @@ timeout (#506). So:
    command by its shell. Every descendant inherits the set. The affinity is
    what `nproc`, `os.sched_getaffinity`, Node's `availableParallelism()`,
    Go's runtime and the JVM read; Python's `os.cpu_count()` reads the host
-   instead, so the command's environment also carries `PYTHON_CPU_COUNT`.
-   No runner has a flag of its own. A pin the kernel refuses is logged and
-   the command runs on every CPU, as before the budget; its claim still
-   holds its CPUs, so the ledger never grants more than the budget (each
-   run counted up to its share, 4.).
+   instead, so the command's environment also carries `PYTHON_CPU_COUNT`,
+   which an interpreter honours from Python 3.13 (the image's). An older
+   one, a repository's own toolchain, still counts the host there: it is
+   told its grant, and no flag or variable of an interpreter before 3.13
+   makes `os.cpu_count()` say it. No runner has a flag of its own. A pin
+   the kernel refuses is logged and the command runs on every CPU, as
+   before the budget; its claim still holds its CPUs, so the ledger never
+   grants more than the budget (each run counted up to its share, 4.).
 8. **The ledger is the build slots' mechanism.** Each claim and each run is
    a record file in `cpu-ledger/` of the host directory, created, locked
    and filled under a temp name and then linked in, all under the ledger's

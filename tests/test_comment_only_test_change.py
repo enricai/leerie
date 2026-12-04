@@ -557,6 +557,7 @@ def _redrive_world(leerie, tmp_path, monkeypatch, run_added=RUN_ADDED,
         text = _git(staging, "show", "HEAD:src/a.ts")
         fails = [] if kw.get("reach_of") or "PINNED" in text else [CASE]
         return {"files": [PIN], "unmeasured": [], "unsettled": [],
+                "passed": [c for c in (CASE,) if c not in fails],
                 "changed": [{"id": c, "file": PIN, "message": "x"}
                             for c in fails]}
     monkeypatch.setattr(leerie, "_base_form_regressions", base_form)

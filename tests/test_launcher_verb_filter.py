@@ -59,12 +59,13 @@ def _extract_verb_dispatch_verbs() -> set[str]:
     have no "misplaced verb" position to guard against in the
     REWRITTEN_ARGS loop the way a bare verb name does."""
     src = LEERIE_BASH.read_text()
-    # Find the second `case "${1:-}" in` — that's the verb dispatch.
-    matches = list(re.finditer(r'^case "\$\{1:-\}" in$', src, re.MULTILINE))
-    assert len(matches) >= 2, (
-        "expected at least two `case \"${1:-}\" in` blocks in the launcher"
-    )
-    dispatch_start = matches[1].start()
+    # The verb dispatch is the `case "${1:-}" in` right after its COUPLING
+    # comment; counting `case` blocks broke when the workspace resolution
+    # (DESIGN §6 *The workspace*) added one above it.
+    anchor = src.index("# COUPLING: every verb arm below that `exit`s")
+    m = re.compile(r'^case "\$\{1:-\}" in$', re.MULTILINE).search(src, anchor)
+    assert m, "could not find the verb dispatch after its COUPLING comment"
+    dispatch_start = m.start()
     # Find the matching esac (top-level, no leading whitespace).
     esac_match = re.search(r'^esac$', src[dispatch_start:], re.MULTILINE)
     assert esac_match, "could not find `esac` closing the verb dispatch"
@@ -79,6 +80,11 @@ def _extract_verb_dispatch_verbs() -> set[str]:
             token = token.strip()
             if token and token != "*" and not token.startswith("--"):
                 verbs.add(token)
+    # A verb dispatched before the case, by a top-level
+    # `if [ "${1:-}" = <verb> ]` (`workspace`, which runs before the state
+    # root is resolved), is a dispatched verb too.
+    verbs |= set(re.findall(
+        r'^if \[ "\$\{1:-\}" = "?([\w-]+)"? \]; then$', src, re.MULTILINE))
     return verbs
 
 

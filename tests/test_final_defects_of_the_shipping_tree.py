@@ -109,7 +109,7 @@ def test_a_defect_the_redrive_fixed_does_not_veto_the_tree_that_ships(
     assert not Path(call["cwd"]).exists()
     assert call["user_prompt"].startswith(
         "Run the post-integration whole-tree conformance phase")
-    assert f"DIFF_BASE: {st.data['base_sha']}" in call["user_prompt"]
+    assert f"DIFF_BASE: {st.repo_get('base_sha')}" in call["user_prompt"]
     assert call["sid"] == "final-conformer-shipped"
     assert rec == {"sha": shipping, "tree": tree, "result": rec["result"],
                    "residual_defects": []}

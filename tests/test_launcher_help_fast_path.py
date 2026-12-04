@@ -116,7 +116,7 @@ def test_missing_python3_fails_with_one_line_not_the_container(tmp_path):
     bare = tmp_path / "bare-bin"
     bare.mkdir()
     # Only what the launcher touches before the help scan.
-    for tool in ("bash", "env", "dirname", "awk", "git"):
+    for tool in ("bash", "env", "dirname", "basename", "awk", "git"):
         found = shutil.which(tool)
         assert found, tool
         (bare / tool).symlink_to(found)

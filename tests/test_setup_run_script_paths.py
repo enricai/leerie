@@ -23,6 +23,7 @@ name — it does not exist in the per-run layout.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -171,7 +172,7 @@ def test_new_worktree_takes_run_id_arg():
 def test_new_worktree_uses_per_run_paths():
     src = _script("new-worktree.sh")
     assert 'LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"' in src
-    assert ('WT="${LEERIE_ROOT}/runs/${RUN_ID}/worktrees/'
+    assert ('WT="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")/'
             '$(leerie_worktree_name "$RUN_ID" "$ID")"') in src
 
 
@@ -205,7 +206,8 @@ def test_new_worktree_idempotency_check_uses_fixed_string():
     # layout (DESIGN §6 *A repository per committing tree (I6)*, *Leerie's
     # git never takes a tree's repository from the tree*), and needs the
     # absolute $WT.
-    assert 'leerie_tree "${RUN_DIR_ABS}/tree-repos/$(basename "$WT")"' in src
+    assert ('leerie_tree "$(leerie_run_tree_repos "$RUN_DIR_ABS")/'
+            '$(basename "$WT")"') in src
     lib = _script("worktree-lib.sh")
     assert '[ "$(leerie_tree_location "$wt" | sed -n 1p)" = "$tr" ]' in lib
     assert 'grep -q "worktree .*/' not in src
@@ -233,7 +235,8 @@ def test_integrate_takes_run_id_arg():
 def test_integrate_merges_into_per_run_staging():
     src = _script("integrate.sh")
     assert 'LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"' in src
-    assert 'STAGING="${LEERIE_ROOT}/runs/${RUN_ID}/worktrees/staging"' in src
+    assert ('STAGING="$(leerie_run_worktrees '
+            '"${LEERIE_ROOT}/runs/${RUN_ID}")/staging"') in src
 
 
 def test_integrate_branch_uses_subtasks_namespace():
@@ -307,3 +310,29 @@ def test_cleanup_honors_state_dir_env():
             if '.leerie/runs' in line
         )
     )
+
+
+def test_integrate_finds_staging_where_the_orchestrator_puts_it(
+        tmp_path: Path, leerie) -> None:
+    """Substance for the pin above: integrate.sh resolves the staging tree
+    to `_staging_path(run_dir, alias)` -- absent there it stops with the
+    missing-staging error, present there it gets past that check."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    state = tmp_path / "state"
+    run_dir = state / "runs" / "r1"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+           "LEERIE_STATE_DIR": str(state), "LEERIE_REPO_ALIAS": "app",
+           "LEERIE_GIT_DIR": str(repo / ".git")}
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(SCRIPTS / "integrate.sh"),
+                               "x-001", "r1"], cwd=repo, env=env,
+                              capture_output=True, text=True)
+    r = run()
+    assert r.returncode == 2 and "worktree missing" in r.stderr, r.stderr
+    leerie._staging_path(run_dir, "app").mkdir(parents=True)
+    r = run()
+    assert "worktree missing" not in r.stderr, r.stderr
+    assert "does not exist" in r.stderr, r.stderr

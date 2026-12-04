@@ -7460,7 +7460,7 @@ DESIGN.md §8 for the full rationale).
 | `_glob_task_references(task, repo_root)` | Scans the task string for file-path tokens, expands braces, globs each pattern. Returns deduplicated `list[Path]`. Tokens are stripped of markdown emphasis (`*`, `_`, backticks) **before** classification and must still look like a path afterwards — some alphanumeric content plus an extension or a `/` — since a bare `*`/`**` (ordinary markdown emphasis) would otherwise glob to every file in the repo root. Absolute-path tokens are refused, and every glob result is independently re-checked for containment under `repo_root.resolve()` so `../` segments cannot escape either. The task file never appears in its own list (`_is_same_document`). |
 | `_is_same_document(path, text_len, text)` | True when `path` holds exactly `text` modulo surrounding whitespace. Keeps a task file out of its own reference list, since the planner already has the task verbatim. A size pre-check (±8 bytes) means only a same-length candidate is ever opened. |
 | `_repo_rel(path, repo_root)` | Repo-relative string for a path, falling back to its basename when it resolves outside the repo. Pure path arithmetic. |
-| `_git_z_output(argv, *, timeout=None)` | `subprocess.run(argv)` in bytes, `stdout` decoded with `os.fsdecode` (surrogateescape) and `stderr` with `errors="replace"`; returns the `CompletedProcess`. Every git call whose `-z` output carries raw path bytes reads it through this (`_untracked_files`, `_node_lockfile_paths`, `_prisma_project`, `_git_tree_sources`, `_git_paths_at`, `_write_acceptance_set`, `_acceptance_new_files`, `_collect_acceptance_set`): `text=True` decoded strictly and raised `UnicodeDecodeError` on a non-UTF-8 file name (review r2 L2 — out of `_settle_by_execution`, uncaught, killing the wave), and a surrogate-escaped name round-trips to the same file for `unlink`. |
+| `_git_z_output(argv, *, timeout=None)` | `subprocess.run(argv)` in bytes, `stdout` decoded with `os.fsdecode` (surrogateescape) and `stderr` with `errors="replace"`; returns the `CompletedProcess`. Every git call whose `-z` output carries raw path bytes reads it through this (`_untracked_files`, `_node_lockfile_paths`, `_prisma_project`, `_git_tree_sources`, `_git_paths_at`, `_write_acceptance_set`, `_acceptance_new_files`, `_collect_acceptance_set`, `_regression_hunks`): `text=True` decoded strictly and raised `UnicodeDecodeError` on a non-UTF-8 file name (review r2 L2 — out of `_settle_by_execution`, uncaught, killing the wave), and a surrogate-escaped name round-trips to the same file for `unlink`. |
 | `_switched_branch_only_paths(repo_root, rel, wb_ref)` | The repo-relative files under `rel` (a file or a directory) that `git ls-tree -r -z --name-only HEAD -- <rel>` lists but the same query against `wb_ref` (from `_working_branch_ref`) does not: content committed only on a branch the operator switched to mid-run. `_stage_worktree_extras` skips exactly these files (a directory or `.claude/` is copied with `_ignore_repo_paths(repo_root, skip)` as `copytree`'s `ignore`), so untracked or `git add`-ed-but-uncommitted files beside them are still staged (DESIGN §12 L2/L4). `ls-tree` reads commits and matches literally. Output is read as bytes and `os.fsdecode`d; `wb_ref` None, or any git failure or exception, gives the empty set (the pre-existing copy) — an exception escaping here would abandon every later task reference. A task-named file skipped this way is named in a WARNING. |
 | `_ignore_repo_paths(repo_root, skip)` | A `shutil.copytree` `ignore` callable dropping exactly the repo-relative paths in `skip`. |
 | `_porcelain_path(line)` | The target path of one `git status --porcelain` v1 line: `XY <path>`, or the new name of an `R`/`C` line's `<old> -> <new>` (split only on those statuses — porcelain C-quotes any name with whitespace, so an unquoted name never contains ` -> `), with a C-quoted name decoded (`codecs.escape_decode`, then UTF-8 with `surrogateescape`); an undecodable escape (not a whole quoted name) returns the raw text instead of raising. |
@@ -17803,8 +17803,11 @@ and `model`, and returns `(envelope, structured_output)` from the new
 invocation. `override_system_prompt` lets the heal loop replay with a
 patched prompt in place of the captured one. Replays use a throwaway
 in-memory `_ReplayState` and `_suppress_capture=True` — they never write to
-`calls.ndjson`. The replayed call reads the repository at `cwd` (default
-the current directory, the user's checkout) only through
+`calls.ndjson`. The replay is a run of its own state root: `_ReplayState`
+carries `state_root` (the replay's temporary directory) and its run
+directory is `<tmp>/runs/replay`, so `claude_p`'s `_checked_state_root`
+holds for it as for any run. The replayed call reads the repository at
+`cwd` (default the current directory, the user's checkout) only through
 `_ref_less_clone(cwd, <tmp>/replay-checkout, HEAD)`: a ref-less `--shared`
 clone of that repository at its HEAD under the replay's temporary run
 directory, removed with it; INSPECT_TOOLS run there, never in the checkout
@@ -17812,7 +17815,9 @@ itself (DESIGN §8 *A
 worker that does not commit never runs in a tree leerie measures*). A
 `cwd` that is no git repository (no HEAD commit) has no clone to make:
 the replay raises `WorkerError`, which `_replay_and_judge_sample` records as an empty
-envelope. Both judge (n=1 replay, then score) and heal (n=N replays,
+envelope — that and a timeout (`subprocess.TimeoutExpired`) only: any other
+exception is a defect in the replay and propagates, never a sample judged
+failed. Both judge (n=1 replay, then score) and heal (n=N replays,
 baseline vs patched) build on this primitive.
 
 ---

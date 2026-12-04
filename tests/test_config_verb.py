@@ -812,6 +812,8 @@ def _run_real_config_arm_with_state(
         "USER_REPO": str(user_repo),
         "LEERIE_REPO": str(REPO_ROOT),
         "CLAUDE_LOG": str(tmp_path / "claude.log"),
+        # The alias the launcher's workspace resolution sets before any verb.
+        "REPO_ALIAS": "app",
     }
     if state_dir is not None:
         env["LEERIE_STATE_HOST_DIR"] = str(state_dir)

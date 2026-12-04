@@ -673,6 +673,13 @@ _GIT_WORD = re.compile(
     r"(?:^|[\s;(&|`])(?:git|_repo_git_from_root|_repo_git_push|leerie_\w*git)"
     r"(?=\s)(?P<rest>[^|;`]*)")
 _REMOTE_WORD = re.compile(r"\s(fetch|pull)(?=\s|$)")
+# A quoted string is an argument (a reflog message, a path), never the
+# subcommand: "leerie: fetch $branch" names no fetch.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
+
+
+def _remote_op(rest: str) -> bool:
+    return bool(_REMOTE_WORD.search(_QUOTED.sub('""', rest)))
 
 
 def _logical_lines(path: Path) -> list[tuple[int, str]]:
@@ -705,7 +712,7 @@ def _fetches_recursing(path: Path) -> list[str]:
         return bad
     for n, s in _logical_lines(path):
         for g in _GIT_WORD.finditer(s):
-            if _REMOTE_WORD.search(g.group("rest")) and \
+            if _remote_op(g.group("rest")) and \
                     "--no-recurse-submodules" not in g.group("rest"):
                 bad.append(f"{path.name}:{n}: {s}")
     return bad
@@ -729,7 +736,7 @@ def test_the_fetch_rule_sees_the_known_fetches() -> None:
                 r'\[\s*"git",\s*"fetch"', p.read_text())]
             continue
         for n, s in _logical_lines(p):
-            if any(_REMOTE_WORD.search(g.group("rest"))
+            if any(_remote_op(g.group("rest"))
                    for g in _GIT_WORD.finditer(s)):
                 seen.append(p.name)
     for name in ("host-finalize.sh", "fetch-branch.sh",
