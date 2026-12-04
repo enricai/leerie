@@ -4,7 +4,8 @@ with it (I3)*; `tests/conftest.py::_emulated_heldout_sandbox`).
 
     heldout_sandbox_emulator.py --view V [--place SRC REL]...
         [--replace SRC REL]... [--remove REL]...
-        [--report PATH --report-fd N] [--taken-fd N] -- INNER...
+        [--report PATH --report-fd N] [--taken-fd N] [--written-fd N]
+        -- INNER...
 
 It keeps the sandbox's contract with leerie, not its isolation: each placed
 file is copied to `V/REL` for the run (not placed, exit 126, the reason on
@@ -14,17 +15,34 @@ plain), each `--replace` file written over the view's regular file there
 and each `--remove` file taken away (both kept aside and put back after; a
 link or anything but a regular file there is taken), INNER (the real
 shim, without `--sandbox`) runs, the report is copied to descriptor N from
-offset 0 and the copy truncated, and then the placed files, the directories
-made for them and the report are removed — so what leerie reads comes back
+offset 0 and the copy truncated, the view's files the run wrote are listed
+to the `--written-fd` descriptor as the shim lists them (new, or another
+modification time than before the run; regular files, never a placed one),
+and then the placed files, the directories made for them and the report are
+removed — so what leerie reads comes back
 only through the descriptor, as it does from a real sandbox. Product code
 never runs this."""
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _regular_files(view: Path) -> dict[str, int]:
+    """Each regular file under `view` (no link followed), relative, with its
+    modification time: what the shim compares the overlay's layers by."""
+    out: dict[str, int] = {}
+    for d, _dirs, files in os.walk(view):
+        for f in files:
+            p = os.path.join(d, f)
+            st = os.lstat(p)
+            if stat.S_ISREG(st.st_mode):
+                out[os.path.relpath(p, view)] = st.st_mtime_ns
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -36,6 +54,7 @@ def main(argv: list[str]) -> int:
     report = None
     report_fd = None
     taken_fd = None
+    written_fd = None
     i = 0
     while i < len(opts):
         if opts[i] == "--":
@@ -59,6 +78,8 @@ def main(argv: list[str]) -> int:
             report_fd = int(v)
         elif k == "--taken-fd":
             taken_fd = int(v)
+        elif k == "--written-fd":
+            written_fd = int(v)
         else:
             print(f"emulator: unknown option {k}", file=sys.stderr)
             return 126
@@ -122,7 +143,15 @@ def main(argv: list[str]) -> int:
             shutil.copyfile(src, dst)
             os.chmod(dst, 0o444)
             made_files.append(dst)
+        before = _regular_files(view) if written_fd is not None else {}
         rc = subprocess.call(inner, pass_fds=(), close_fds=True)
+        if written_fd is not None:
+            placed = {os.path.normpath(r) for _s, r in place + over}
+            wrote = [rel for rel, t in sorted(_regular_files(view).items())
+                     if rel not in placed and before.get(rel) != t]
+            data = b"".join(os.fsencode(r) + b"\0" for r in wrote)
+            os.pwrite(written_fd, data, 0)
+            os.ftruncate(written_fd, len(data))
         if report is not None and report_fd is not None:
             try:
                 data = report.read_bytes()

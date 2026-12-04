@@ -11,7 +11,8 @@ Usage: landlock_exec.py [--isolate [--egress SOCK] [--forward PORT=SOCK]...
                         [--rw PATH]... [--ro PATH]... -- CMD [ARGS...]
        landlock_exec.py --sandbox --view TREE [--place SRC REL]...
                         [--replace SRC REL]... [--remove REL]...
-                        [--report PATH --report-fd N] [--worker-root DIR]
+                        [--report PATH --report-fd N] [--written-fd N]
+                        [--worker-root DIR]
                         [OVERLAY]...
                         [--refusal-fd N] [--taken-fd N] [--cpus LIST]
                         [--rw PATH]... [--ro PATH]... -- CMD [ARGS...]
@@ -65,6 +66,11 @@ the tree already has its path — a file there, or a link or a non-directory
 on its way — is a fact about the tree, not a refusal. The shim writes that
 reason to N (never to the refusal descriptor), exits 126 and does not run
 CMD.
+
+`--written-fd N` (`--sandbox`): once CMD's namespace has ended, the paths
+(relative to the view, NUL-separated) of the view's files the run wrote —
+new, or with another modification time than beneath the overlay, never a
+placed file — are written to N (DESIGN §8 *Delivery detection*).
 
 `--place SRC REL` (`--sandbox`): the held-out file SRC is placed at REL,
 relative to the view. SRC and REL are two arguments, never one joined by a
@@ -764,6 +770,14 @@ DEV_LINKS = (("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"),
 CONSOLE = "/dev/console"
 _OLDROOT = "/.oldroot"
 _OVERLAY_DIR = "/tmp/.leerie-overlay"
+# The sandbox view's upper layer (`overlay_grants` overlays the view first),
+# and the view as it was beneath the overlay, held open before it was
+# mounted.
+_VIEW_UPPER = _OVERLAY_DIR + "/0/u"
+_VIEW_LOWER_FD: int | None = None
+# The most paths `--written-fd` lists: a cut listing makes fewer reads the
+# run's output, never more (DESIGN §8 *Delivery detection*).
+WRITTEN_MAX = 10000
 # Where the home's upper `tmpfs` and the real home are mounted while the
 # home's overlay is made (`mount_overlay`); both are detached before the
 # command starts, so nothing reaches either but through `$HOME`.
@@ -1101,7 +1115,10 @@ def overlay_grants(rw: list[str], view: str) -> list[str]:
     """A sandbox's write grants, `view` first: each directory an overlay
     whose upper layer is on the private `/tmp`, so the writes vanish with
     the namespace and never reach the directory. An overlay that cannot be
-    made is a failed step: no fallback writes the real directory."""
+    made is a failed step: no fallback writes the real directory. The
+    view's own directory is held open first (`_VIEW_LOWER_FD`): beneath
+    the overlay it is what the run found, which `_written_files` reads."""
+    global _VIEW_LOWER_FD
     kept = []
     order = [view] + [p for p in rw if p != view]
     for n, p in enumerate(order):
@@ -1112,6 +1129,9 @@ def overlay_grants(rw: list[str], view: str) -> list[str]:
         base = f"{_OVERLAY_DIR}/{n}"
         os.makedirs(base + "/u", mode=0o700)
         os.makedirs(base + "/w", mode=0o700)
+        if n == 0:
+            _VIEW_LOWER_FD = os.open(p, os.O_PATH | os.O_DIRECTORY
+                                     | os.O_CLOEXEC)
         _overlay_on(p, [p], base + "/u", base + "/w")
         kept.append(p)
     return kept
@@ -1944,6 +1964,56 @@ def _copy_report(report: str | None, report_fd: int | None) -> None:
         pass
 
 
+def _written_files(upper: str, lower_fd: int | None,
+                   skip: set[str]) -> list[str]:
+    """The view's files the run wrote (DESIGN §6 *A held-out evaluation
+    runs alone*): the regular files under the view's upper layer, relative
+    to the view, that the view beneath the overlay (`lower_fd`) has no
+    regular file at, or one with another modification time. A copy-up
+    alone (a `chmod`, a `touch -a`, an open for writing that writes
+    nothing) keeps the lower's time, so it is not a write (measured).
+    `skip`: the held-out files leerie placed. At most `WRITTEN_MAX`."""
+    out: list[str] = []
+    for d, dirs, files in os.walk(upper):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, upper)
+            if rel in skip:
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            try:
+                lo = (os.stat(rel, dir_fd=lower_fd, follow_symlinks=False)
+                      if lower_fd is not None else None)
+            except OSError:
+                lo = None
+            if (lo is not None and stat.S_ISREG(lo.st_mode)
+                    and lo.st_mtime_ns == st.st_mtime_ns):
+                continue
+            out.append(rel)
+            if len(out) >= WRITTEN_MAX:
+                return out
+    return out
+
+
+def _copy_written(written_fd: int | None, skip: set[str]) -> None:
+    if written_fd is None:
+        return
+    try:
+        data = b"".join(os.fsencode(r) + b"\0" for r in _written_files(
+            _VIEW_UPPER, _VIEW_LOWER_FD, skip))
+        os.lseek(written_fd, 0, os.SEEK_SET)
+        os.ftruncate(written_fd, 0)
+        os.write(written_fd, data)
+    except OSError:
+        pass
+
+
 def run_as_init(cmd: list[str], report: str | None, report_fd: int | None,
                 status_w: int, mask: set, enter: "tuple | None" = None
                 ) -> None:
@@ -2061,9 +2131,13 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
                 report_fd: int | None, worker_root: str | None = None, *,
                 over_pairs: list[tuple[str, str]] = (),
                 remove_paths: list[str] = (),
-                overlays: list[dict] = ()) -> int:
+                overlays: list[dict] = (),
+                written_fd: int | None = None) -> int:
     """`--sandbox`: build it, fork PID 1 of the new PID namespace, forward
-    a stop signal to it, and exit as `cmd` did."""
+    a stop signal to it, and exit as `cmd` did. With `written_fd`, once PID
+    1 has exited, the view's files the run wrote are listed there
+    (`_written_files`): this process is in the sandbox's mount namespace
+    and never confined, so it reads the overlay's layers."""
     enter = None
     try:
         _n, view_ro = isolate(rw, ro, sandbox=True, view=view,
@@ -2084,6 +2158,8 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
     written = _watch_home(overlays)
     if report_fd is not None:
         os.set_inheritable(report_fd, False)
+    if written_fd is not None:
+        os.set_inheritable(written_fd, False)
     status_r, status_w = os.pipe()
     watched = {signal.SIGCHLD, *_STOP_SIGNALS}
     old = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
@@ -2121,6 +2197,8 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
                 pass
     with os.fdopen(status_r, "rb") as f:
         word = f.read().decode(errors="replace")
+    _copy_written(written_fd, {os.path.normpath(r) for _s, r in
+                               [*place_pairs, *over_pairs]})
     full = _home_full()
     if full is not None:
         return _refused(full)
@@ -2189,12 +2267,14 @@ def _parse(argv: list[str]) -> dict | str:
     usage = ("usage: landlock_exec.py [--isolate [--egress SOCK] "
              "[--forward PORT=SOCK]... [--link-root DIR] | --sandbox --view TREE "
              "[--place SRC REL]... [--replace SRC REL]... [--remove REL]... "
-             "[--report PATH --report-fd N]] [--grants-record PATH] "
+             "[--report PATH --report-fd N] [--written-fd N]] "
+             "[--grants-record PATH] "
              "[--rw PATH]... [--ro PATH]... -- CMD")
     o: dict = {"rw": [], "ro": [], "isolate": False, "sandbox": False,
                "view": None, "place": [], "replace": [], "remove": [],
                "report": None,
-               "report_fd": None, "egress": None, "forward": [],
+               "report_fd": None, "written_fd": None, "egress": None,
+               "forward": [],
                "worker_root": None, "cli": False, "refusal_fd": None,
                "taken_fd": None, "link_root": None,
                "grants_record": None, "overlays": [], "cpus": None,
@@ -2220,7 +2300,7 @@ def _parse(argv: list[str]) -> dict | str:
             continue
         if k not in ("--rw", "--ro", "--view",
                      "--remove", "--report",
-                     "--report-fd", "--egress", "--forward",
+                     "--report-fd", "--written-fd", "--egress", "--forward",
                      "--worker-root", "--refusal-fd", "--taken-fd",
                      "--link-root", "--home", "--base", "--overlay", "--lower",
                      "--upper", "--grants-record", "--cpus",
@@ -2296,6 +2376,10 @@ def _parse(argv: list[str]) -> dict | str:
             if not v.isdigit():
                 return f"landlock_exec.py: bad --report-fd {v!r}"
             o["report_fd"] = int(v)
+        elif k == "--written-fd":
+            if not v.isdigit() or int(v) < 3:
+                return f"landlock_exec.py: bad --written-fd {v!r}"
+            o["written_fd"] = int(v)
         elif k in ("--refusal-fd", "--taken-fd"):
             if not v.isdigit() or int(v) < 3:
                 return f"landlock_exec.py: bad {k} {v!r}"
@@ -2314,9 +2398,10 @@ def _parse(argv: list[str]) -> dict | str:
     if not o["sandbox"] and (o["view"] or o["place"] or o["replace"]
                              or o["remove"] or o["report"]
                              or o["report_fd"] is not None
-                             or o["taken_fd"] is not None):
+                             or o["taken_fd"] is not None
+                             or o["written_fd"] is not None):
         return ("landlock_exec.py: --view, --place, --replace, --remove, "
-                "--report and --taken-fd need --sandbox")
+                "--report, --taken-fd and --written-fd need --sandbox")
     if not o["isolate"] and (o["egress"] or o["forward"]):
         return "landlock_exec.py: --egress and --forward need --isolate"
     if (o["report"] is None) != (o["report_fd"] is None):
@@ -2392,7 +2477,8 @@ def main(argv: list[str]) -> int:
         return run_sandbox(cmd, rw, ro, o["view"], o["place"], o["report"],
                            o["report_fd"], wr, over_pairs=o["replace"],
                            remove_paths=o["remove"],
-                           overlays=o["overlays"])
+                           overlays=o["overlays"],
+                           written_fd=o["written_fd"])
     relays: list[tuple[socket.socket, str]] = []
     enter = None
     if o["isolate"]:

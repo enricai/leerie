@@ -5422,7 +5422,15 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   placed `_capture_failing_test_ids` run's — exists inside its sandbox
   only: `_run_streaming(…, sandbox=, report_into=bytearray)` appends the
   bytes the shim copied to the descriptor and writes nothing to disk
-  (`die()` when a sandbox names a report and `report_into` is None). The
+  (`die()` when a sandbox names a report and `report_into` is None).
+  `_run_streaming(…, sandbox=, written_into=list)` (a sandbox only;
+  `die()` without one) opens a second unlinked temp file, passes it as
+  `--written-fd`, and appends the NUL-separated paths the shim wrote
+  there, decoded with `surrogateescape`: the view's files the run wrote
+  (DESIGN §6 *A held-out evaluation runs alone*).
+  `_capture_failing_test_ids(…, written_into: set[str] | None = None)`
+  passes it on each placed run and adds every run's paths. Only
+  `_falsifier_gates` asks for it. The
   readers take the bytes: `_runner_report_cases(kind, report: bytes |
   None, tree=None, *, class_files=True)`,
   `_runner_report_failing_ids(kind, report, tree)`,
@@ -5778,7 +5786,8 @@ landlock_exec.py [--isolate [--egress SOCK] [--forward PORT=SOCK]...
                  [--rw PATH]... [--ro PATH]... -- CMD
 landlock_exec.py --sandbox --view TREE [--place SRC REL]...
                  [--replace SRC REL]... [--remove REL]...
-                 [--report PATH --report-fd N] [--worker-root DIR]
+                 [--report PATH --report-fd N] [--written-fd N]
+                 [--worker-root DIR]
                  [--rw PATH]... [--ro PATH]... -- CMD
 ```
 
@@ -5911,6 +5920,9 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   it, `lowerdir=<it>,upperdir=/tmp/.leerie-overlay/<n>/u,
   workdir=/tmp/.leerie-overlay/<n>/w,userxattr` (made 0700); a failed
   overlay is a failed step (exit 126, naming the path), never a fallback.
+  Just before the view's overlay is mounted, it opens the view
+  `O_PATH | O_DIRECTORY` (`_VIEW_LOWER_FD`), which still names the
+  directory beneath the overlay: what `_written_files` compares against.
 - `build_worker_view(worker_root: str) -> list[str]` (`--worker-root`,
   after `bind_grants`/`overlay_grants`) — DESIGN §6 *The orchestrator's
   root is leerie's; a repository's root is only a confined process's*.
@@ -6043,7 +6055,21 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   (`_die_of` for a signal); no status (PID 1 was killed) → exit 1.
   `report_fd` is a regular file leerie opened, never a pipe: a runner
   report can exceed a pipe's buffer, and nothing reads it until the
-  command exits.
+  command exits. `--written-fd N` (close-on-exec, never passed to PID
+  1): after PID 1 has exited, the outer shim, still in the sandbox's
+  mount namespace and never Landlock-confined, writes
+  `_written_files(upper, lower_fd, skip)` to `N` NUL-separated from offset
+  0. That is the paths, relative to the view, of the regular files
+  (`lstat`, so no link, whiteout or directory) under the view's upper
+  layer (`/tmp/.leerie-overlay/0/u`) that the lower view
+  (`_VIEW_LOWER_FD`) has no regular file at, or has one whose
+  `st_mtime_ns` differs. `skip` is the `--place`/`--replace` paths. A
+  copy-up a `chmod`, `touch -a` or empty open for writing caused keeps
+  the lower's modification time, so it is not listed. At most
+  `WRITTEN_MAX = 10000` paths: a cut listing exempts fewer reads, never
+  more. `_copy_written(written_fd, skip)` writes the list.
+  `run_sandbox(…, written_fd=None)` calls it once it has read PID 1's
+  status, and `main()` passes `--written-fd` there.
 - `isolation_error() -> str | None` — runs the shim itself, `--isolate
   --ro / -- true`, in a child process; None when it exits 0, else the last
   line of its stderr (the step and errno). Tests use it to skip on a host
@@ -6064,7 +6090,7 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   options, read in order up to the first `--` where an option is expected
   (a pair's destination may itself be `--`), or a usage error (exit 2): `--isolate` and `--sandbox`
   exclusive, `--sandbox` needs `--view`, `--view`/`--place`/`--replace`/
-  `--remove`/`--report` need `--sandbox`, `--report` and `--report-fd` together, `--egress
+  `--remove`/`--report`/`--written-fd` need `--sandbox`, `--report` and `--report-fd` together, `--egress
   SOCK` (absolute) and `--forward PORT=SOCK` (1–65535, absolute) need
   `--isolate`, `--worker-root DIR` (absolute, not `/`; normalized) needs
   `--isolate` or `--sandbox`, `--cli` needs `--isolate` and
@@ -6114,8 +6140,8 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   SRC REL` per pair, one `--replace SRC REL` per `replace` pair (each pair
   two arguments, never one joined by a separator, so a path may hold any
   character, `=` included), one
-  `--remove REL` per `remove` path, and `--report <report> --report-fd <report_fd>` (both
-  or neither) when `sandbox` is given, else `--isolate` when `_isolated()`
+  `--remove REL` per `remove` path, `--report <report> --report-fd <report_fd>` (both
+  or neither) and `--written-fd <written_fd>` (with `written_fd=`) when `sandbox` is given, else `--isolate` when `_isolated()`
   — followed, when `grants.egress`, by `--egress
   <_egress_server().socket_path>` and, with `cli` while `_STRICT_PROXY`
   is live, `--forward <its port>=<_egress_server().forward(its port)>`; with
@@ -12324,7 +12350,8 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `expect.any(String)` alone is not one. A facts dict without `asserts`
   has no assertion: the gate fails.
   `not_coupled` (`_falsifier_coupling` returns `coupled: false`: no
-  file read but of a JSON path or a fresh one, and no text-tool exec (R1),
+  file read but of a JSON path, a fresh one or one the confirm runs
+  wrote, and no text-tool exec (R1),
   no eval / Function / vm /
   transpile / non-literal import (R2), no import of an in-repo symbol that
   no production code uses outside its own declaration and the item does not
@@ -12349,7 +12376,41 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   (`_COUPLING_COPY_TOOLS_RE`: `cp`, `ln`, `mv`, `rsync`, `install`,
   `tar`, `ditto`, `dd`, `tee`, `cpio`, `unzip`), makes every read count
   again. Facts without `fresh`, from an older script, count every read as
-  before. Whether production code uses an imported symbol (R3) is
+  before. A read is of a written file when, with nothing copied in as
+  above, it has at least one pathy literal (`_COUPLING_PATHY_RE`) and
+  every one names a written file (`_coupling_names_written`) the probe's
+  file did not write itself (`_coupling_probe_writes_none_of`).
+  `_falsifier_coupling(…, written=)` gets
+  the paths, relative to the confirm checkout, that `_falsifier_gates`
+  collected from its first run and its B\* reruns
+  (`_capture_failing_test_ids(…, written_into=set)`).
+  - `_coupling_lit_tail(lit) -> list[str]`: a literal's `/`-separated
+    segments after the last one that is empty, `.`, `..` or holds `${}`
+    (the facts' rendering of a template's substitution).
+  - `_coupling_tail_ends(path, tail) -> bool`: a non-empty tail is the
+    path's last segments.
+  - `_coupling_names_written(lit, written, tracked) -> bool`: the tail is
+    non-empty, ends a written path, and ends no path tracked at `sha`
+    (`_git_paths_at`) that is not written. A literal that also names an
+    unwritten file of the commit is ambiguous and counts.
+  - `_coupling_probe_writes_none_of(facts, pathy) -> bool`: the probe's
+    whole file put nothing at the read's paths, since the confirm runs
+    run every case. That needs all of:
+    - the facts carry `file_writes` and `file_execs` (False without them,
+      from an older script);
+    - no `file_execs` command matches `_COUPLING_TEXT_TOOLS_RE` or
+      `_COUPLING_COPY_TOOLS_RE`;
+    - every `file_writes` entry has a pathy literal;
+    - no entry's tail and a read literal's tail end one another.
+
+  The facts script emits `file_writes`, each `{fn, lits}`, over the whole
+  file rather than the case's reachable code:
+  - `writeFileSync`, `writeFile`, `appendFileSync`, `appendFile` and
+    `createWriteStream`, with their first argument's literals;
+  - every `copies` function (`COPY_FNS`), with its second argument's.
+
+  It emits `file_execs`, each `{fn, lits}`, for every exec call in the
+  file (DESIGN §8 *Delivery detection*, #637). Whether production code uses an imported symbol (R3) is
   `_coupling_referenced_elsewhere(name, module, repo, sha, tree=, grants=)`:
   the candidates are the tracked non-harness files `git grep -w -F` finds
   naming it at `sha`, its own module among them; a candidate outside

@@ -1243,7 +1243,7 @@ def _emulated_heldout_sandbox(request, monkeypatch):
     real = leerie._confined_argv
 
     def _argv(grants, cmd, *, sandbox=None, report_fd=None, taken_fd=None,
-              **kw):
+              written_fd=None, **kw):
         if sandbox is None:
             return real(grants, cmd, **kw)
         out = [sys.executable, "-I", str(HELDOUT_SANDBOX_EMULATOR),
@@ -1259,6 +1259,8 @@ def _emulated_heldout_sandbox(request, monkeypatch):
         if sandbox.report is not None and report_fd is not None:
             out += ["--report", sandbox.report, "--report-fd",
                     str(report_fd)]
+        if written_fd is not None:
+            out += ["--written-fd", str(written_fd)]
         return out + ["--", *real(grants, cmd)]
     monkeypatch.setattr(leerie, "_confined_argv", _argv)
 

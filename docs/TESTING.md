@@ -10538,3 +10538,68 @@ the judge then got the run's `State`. On origin/main fb736ef3
 `test_replay_capture.py` gives 5 failed, 1 passed (#617). Mutants: the old
 `<tmp>/replay-run` layout fails 6 of its 8 and 1 of
 `test_payload_only_workers.py`; the broad catch restored fails 1.
+
+## A falsifier's read of what the exercised code wrote is behaviour (#637)
+
+`tests/test_delivery_detection.py::TestAReadOfWhatTheRunWrote` (4 tests) runs
+the real `_falsifier_gates`: real git, and real pytest B\* runs through the
+held-out sandbox emulator. Only the TS AST facts are stubbed, with a
+`readFileSync("out/schema.ts")` read and a probe file that writes and execs
+nothing itself. The repository's program writes `out/schema.ts` when called,
+and the probe asserts on its content. The sample confirms with
+`coupling == {"coupled": False, "reasons": []}`, and the pristine checkout
+keeps neither the probe nor `out/`. Three controls on the same runs stay
+coupled with their reason:
+- a read of the tracked `gen.py`, which the runs did not write;
+- the written read after a non-fresh copy;
+- the written read when the probe file itself writes `out/schema.ts`.
+
+`TestWrittenPolicy` (18 cases) pins which literals name the runs' output.
+- Behaviour:
+  - a whole-segment suffix;
+  - a template's tail;
+  - a rewritten tracked file;
+  - a probe that only writes an input elsewhere and execs the program.
+- Still counted:
+  - a partial segment;
+  - a basename that also names an unwritten tracked file (`index.ts` with
+    `src/index.ts`);
+  - a tail-less `${}.ts`;
+  - a second literal that is not written;
+  - an empty `written`;
+  - a probe file that writes the read path (directly, or as a copy's
+    destination);
+  - a write whose target no literal names;
+  - a shell text or copying tool anywhere in the file;
+  - facts without `file_writes`/`file_execs`.
+
+`TestCouplingPolicy::test_another_cases_copy_is_in_the_whole_files_facts`
+(2 cases) runs the real facts script on a two-case TS probe. The `reads` case
+reaches no copy, but the `copies` case puts `src/lib.ts` at the path `reads`
+reads. The facts' `file_writes` carries it, and the read counts. Without
+that case it is the run's output.
+
+`tests/test_sandbox_written_files.py` (4 tests, runs on any host) pins the
+shim's `_written_files` over two plain directories standing in for the
+overlay's layers:
+- a new file and a rewritten one are listed;
+- a copy-up with the lower's modification time, a link and a placed file
+  are not;
+- a regular file over a lower link is listed;
+- the `WRITTEN_MAX` bound holds;
+- `--written-fd` needs `--sandbox`.
+
+`tests/test_landlock_isolation.py::test_the_files_the_run_wrote_come_out`
+runs the real `--sandbox` (skipped where the host cannot build one). It
+passed in the leerie image under the `leerie-container` profile, run by hand
+without pytest. A `chmod`, a `touch -a`, an open for appending, a deletion,
+a link and the placed probe leave only the created `gen/schema.ts` and the
+rewritten `tree.txt` on the list, and the view on disk is unchanged.
+
+Mutants:
+- the R1 exemption disabled fails 8 of the 24 tests in the three classes
+  above;
+- `_coupling_probe_writes_none_of` always true fails 8;
+- `_falsifier_gates` passing `written_into=None` fails the confirm test;
+- the shim's modification-time comparison removed fails 1 of
+  `test_sandbox_written_files.py`.
