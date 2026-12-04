@@ -2467,6 +2467,26 @@ PATH additions (mise's shims dir) — a source pin, an argv-capture pin,
 and a regression control reproducing the PATH-loss mechanism against
 real subprocesses.
 
+### A red test result reaches the conformer by its cases (#675)
+
+`tests/test_blt_results_no_verdict_cases.py` pins DESIGN §9 *A red test
+result is handed over by its cases, as B\* typed them*. Two tests drive the
+real path — a real git repository, a real pytest test that fails on its
+first run and passes on the next (its reruns disagree), real
+`_measure_axes`, the real B\* confirm, `_run_final_conformance` and
+`_redecide_final_defects`, with only `claude_p` stubbed — and assert the
+exact `BLT_RESULTS:` tests lines each conformer received: round 0 (no
+verdict of the tree yet) names the case and its message as not yet
+confirmed; round 1 and the re-decision on the tree that ships (the
+`test_id_diff` of that tree typed it `resource_affected`) render
+`UNMEASURED` with "its reruns disagreed", never `FAILED` and never the
+output tail. The pure tests cover a mixed result (`new`, pre-existing by
+`pre_existing` and by being no candidate on the verdict's `final_ids`, an ID
+the verdict never saw, and the three no-verdict reasons), a verdict of
+another tree or with `ids_unknown` typing nothing, and a result naming no
+case keeping its tail. Before #675 every one failed: the block read
+`tests: FAILED` over the tail.
+
 ### A defect's standing comes from the tree that ships (#495)
 
 `tests/test_defect_standing_from_shipped_tree.py` pins DESIGN §9 *The final

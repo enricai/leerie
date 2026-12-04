@@ -51298,10 +51298,14 @@ async def _unprefixed_conformer_commits(worktree: str, before_sha: str,
 
 
 def _append_conformer_context_sections(up: list[str], blt_results: dict[str, dict],
-                                        blt_scope: str, st: State) -> None:
+                                        blt_scope: str, st: State, *,
+                                        tree_sha: str | None = None) -> None:
     """Build and append the blt/baseline/recipe context sections shared by
-    the per-subtask conformer and the whole-tree final conformance pass."""
-    blt_section = _format_blt_results_section(blt_results, blt_scope)
+    the per-subtask conformer and the whole-tree final conformance pass.
+    `tree_sha`: the tree `blt_results` measured, whose failing-test-ID diff
+    types the red tests' cases (`_tests_verdict_of`)."""
+    blt_section = _format_blt_results_section(
+        blt_results, blt_scope, _tests_verdict_of(st, tree_sha))
     if blt_section is not None:
         up.append(blt_section)
     # The baseline the round's own checks judge these results against: a
@@ -51786,9 +51790,15 @@ async def _run_checked_loop(
 
 
 def _format_blt_results_section(measured: dict[str, dict],
-                                scope: str) -> str | None:
+                                scope: str,
+                                verdict: dict | None = None) -> str | None:
     """Render the orchestrator's own build/lint/test measurements as a
     `BLT_RESULTS:` prompt block, or None when nothing was measured.
+
+    A red `tests` result that names its failing cases is rendered by them,
+    as `verdict` — the failing-test-ID diff of the same tree, or None —
+    typed them (`_tests_case_verdicts`, `_format_tests_cases`); only one
+    naming none falls back to its output tail.
 
     Replaces the `BUILD_CMD:` / `LINT_CMD:` / `TEST_CMD:` lines the conformer
     used to receive. That substitution is the §12 lever: without the command
@@ -51824,12 +51834,120 @@ def _format_blt_results_section(measured: dict[str, dict],
                          f"({why}; attribute failures "
                          "yourself for this axis)")
             continue
+        cases = (_tests_case_verdicts(a, verdict)
+                 if axis == "tests" and not a.get("passed") else None)
+        if cases is not None:
+            lines.extend(_format_tests_cases(a, cases))
+            continue
         lines.append(f"- {axis}: {'PASSED' if a.get('passed') else 'FAILED'} "
                      f"— `{a.get('command', '')}`")
         summary = (a.get("summary") or "").strip()
         if summary and not a.get("passed"):
             lines.append(f"    {summary}")
     return "\n".join(lines)
+
+
+# What a candidate B* left unsettled is, for display (DESIGN §9 *A red test
+# result is handed over by its cases, as B* typed them*).
+_NO_VERDICT_CASE_REASONS = (
+    ("resource_affected", "its reruns disagreed"),
+    ("no_verdict", "no rerun produced a verdict"),
+    ("budget_short_unsettled",
+     "it could not be confirmed within the confirm budget"),
+)
+
+# Failing cases a `BLT_RESULTS:` tests line names, the rest counted.
+_BLT_CASES_SHOWN = 20
+
+
+def _tests_verdict_of(st: "State", tree_sha: str | None) -> dict | None:
+    """The failing-test-ID diff's verdict (`test_id_diff`) when it is of the
+    tree whose content sha is `tree_sha` and its final side's IDs were
+    known, else None: a verdict of another tree types nothing here."""
+    v = st.data.get("test_id_diff")
+    if (not tree_sha or not isinstance(v, dict)
+            or v.get("tree_sha") != tree_sha or v.get("ids_unknown")):
+        return None
+    return v
+
+
+def _tests_case_verdicts(tests: dict, verdict: dict | None
+                         ) -> dict[str, list[tuple[str, str]]] | None:
+    """A measured red `tests` result's failing cases, each as B* typed it on
+    the same tree (DESIGN §9 *A red test result is handed over by its cases,
+    as B* typed them*): `{failing: [(id, kind)], no_verdict: [(id, why)]}`,
+    `kind` "new", "pre-existing" (B* found the base failing it, or it is on
+    the final side the diff was taken on, `final_ids`, and the base failed it
+    so it was no candidate) or "unconfirmed" (no `verdict`, or an ID the
+    verdict did not see). None when the result names no failing case: its
+    tail is all there is. Pure."""
+    if not _axis_measured(tests) or tests.get("passed"):
+        return None
+    ids = [str(i) for i in tests.get("failing_ids") or []]
+    if not ids:
+        return None
+    out: dict[str, list[tuple[str, str]]] = {"failing": [], "no_verdict": []}
+    if verdict is None:
+        out["failing"] = [(i, "unconfirmed") for i in ids]
+        return out
+    new = {str(x) for x in verdict.get("new") or []}
+    settled = {str(x) for x in _settled_ids(verdict)}
+    cand = {str(x) for x in verdict.get("final_candidates",
+                                        verdict.get("candidates")) or []}
+    seen = {str(x) for x in verdict.get("final_ids") or []}
+    for i in ids:
+        if i in new:
+            out["failing"].append((i, "new"))
+        elif i in settled or (i in seen and i not in cand):
+            out["failing"].append((i, "pre-existing"))
+        elif i not in cand:
+            out["failing"].append((i, "unconfirmed"))
+        else:
+            why = next((w for k, w in _NO_VERDICT_CASE_REASONS
+                        if i in {str(x) for x in verdict.get(k) or []}),
+                       "its reruns did not settle it")
+            out["no_verdict"].append((i, why))
+    return out
+
+
+def _format_tests_cases(tests: dict,
+                        cases: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """The `BLT_RESULTS:` lines of a red `tests` result by its cases
+    (`_tests_case_verdicts`): unmeasured when every failing case has no
+    verdict, else failed with each failing case's ID and message; the cases
+    with no verdict named as no failure. Never the output tail."""
+    cmd = tests.get("command", "")
+    msgs = tests.get("failing_messages") or {}
+
+    def shown(rows: list[str], total: int) -> list[str]:
+        more = total - len(rows)
+        return rows + ([f"      (+{more} more)"] if more > 0 else [])
+
+    nv = cases["no_verdict"]
+    nv_rows = shown([f"      {i} — {why}" for i, why in nv[:_BLT_CASES_SHOWN]],
+                    len(nv))
+    if not cases["failing"]:
+        return ([f"- tests: UNMEASURED — `{cmd}` (its only failing case(s) "
+                 "had no verdict) — no verdict either way; not yours to run, "
+                 "measure or attribute:"] + nv_rows)
+    unconfirmed = all(k == "unconfirmed" for _, k in cases["failing"])
+    lines = [f"- tests: FAILED — `{cmd}` — "
+             f"{len(cases['failing'])} failing case(s)"
+             + (" on this tree, not yet confirmed against the base"
+                if unconfirmed else "") + ":"]
+    rows = []
+    for i, kind in cases["failing"][:_BLT_CASES_SHOWN]:
+        msg = " ".join(str(msgs.get(i) or "").split())[:300]
+        tag = ("" if unconfirmed else
+               " [not yet confirmed against the base]"
+               if kind == "unconfirmed" else f" [{kind}]")
+        rows.append(f"      {i}{tag}" + (f": {msg}" if msg else ""))
+    lines.extend(shown(rows, len(cases["failing"])))
+    if nv:
+        lines.append(f"    {len(nv)} more failed but had no verdict — not "
+                     "failures, not yours to attribute:")
+        lines.extend(nv_rows)
+    return lines
 
 
 def _apply_measured_axes(conf_res: dict,
@@ -57801,7 +57919,8 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     if not all_cand:
         verdict = await _confirm_new_failures([], _no_rerun, _no_rerun, caps,
                                               label=label, observed="unseen")
-        verdict.update(final_candidates=cand, tree_sha=tree_sha,
+        verdict.update(final_candidates=cand, final_ids=sorted(final_ids),
+                       tree_sha=tree_sha,
                        discovery=disc, intermittent_regression=[],
                        **({"ids_unknown": True} if ids_unknown else {}),
                        **({"base_ids_unknown": True}
@@ -57828,6 +57947,9 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         sorted({id_files.get(c) or c for c in unsettled if c not in sized}),
         sized_out=verdict.get("sized_out_files") or [])
     verdict["final_candidates"] = cand
+    # The final side the diff was taken on: a failing ID of it that is no
+    # candidate is one the base failed (`_tests_case_verdicts`).
+    verdict["final_ids"] = sorted(final_ids)
     verdict["tree_sha"] = tree_sha
     verdict.pop("no_base_side", None)
     if no_base_side:
@@ -87171,7 +87293,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             defect_feedback: str | None,
                             keep_pr_ids: set[str] | None = None,
                             extra_findings: list[tuple[str, dict]] | None
-                            = None) -> list[str]:
+                            = None,
+                            tree_sha: str | None = None) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
     on the tree that ships (`_redecide_final_defects`) build it here, so the
@@ -87204,7 +87327,7 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
     pr_section = _format_pr_review_section(st, keep_pr_ids, extra_findings)
     if pr_section:
         up.append(pr_section)
-    _append_conformer_context_sections(up, pre or {}, "full", st)
+    _append_conformer_context_sections(up, pre or {}, "full", st, tree_sha=tree_sha)
     if blt_feedback is not None:
         up.append(blt_feedback)
     if defect_feedback is not None:
@@ -87419,7 +87542,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             st, leerie_dir, working_branch, rules_paths_str, pre,
             unmet_required_items,
             _gate_contract if _gate_contract.get("verdict") == "unmet"
-            else None, blt_feedback, defect_feedback)
+            else None, blt_feedback, defect_feedback, tree_sha=pre_tree)
 
         try:
             st.bump_workers(caps)
@@ -88079,7 +88202,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             pre, unmet, contract_unmet, None,
             _format_standing_defects_note(standing) if standing else None,
             keep_pr_ids=None if still_unmet is None else keep_pr_ids,
-            extra_findings=new_findings)
+            extra_findings=new_findings, tree_sha=tree if pre else None)
         st.bump_workers(caps)
         res = await claude_p(
             user_prompt="\n".join(up),
