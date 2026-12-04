@@ -6605,7 +6605,9 @@ It is constructed, not checked, in two halves.
    command leerie runs on the repository's code exists in its run. Every
    worker holds the run's execution lock shared for its process's
    lifetime, as every confined command does, and an evaluation holds it
-   exclusive. What a namespace cannot hide — the evaluation's
+   exclusive. A worker's lifetime ends at its result (*A worker ends at
+   its result*): nothing it would do after its verdict holds the lock.
+   What a namespace cannot hide — the evaluation's
    `/proc/<pid>/cmdline`, its cgroup's counters, CPU, memory, page-cache
    and disk contention, a socket a worker holds open — has no observer in
    the run while it exists.
@@ -11107,6 +11109,38 @@ unchanged: an enroll the broker rejects still releases the gate and the
 worker runs uncapped (the run-level gate below is the fail-closed one);
 an orchestrator that is cancelled before the release closes the pipe
 instead, and the gate exits without running anything.
+
+**A worker ends at its result.** *Designed 2026-12-03 (issue #607).*
+The worker's verdict is its session's genuine `result` event — the first
+one not tagged `origin.kind: "task-notification"`, which carries its
+`structured_output`. Nothing leerie reads comes after it: a later `result`
+the CLI emits when a background command of the session finishes is
+discarded by rule, and its re-submitted payload with it. Yet `claude -p`
+does not exit at its result while a `run_in_background` command of the
+session is still running: it waits for the command, then opens a new turn
+to acknowledge it. So a worker whose process outlives its result keeps,
+for no consumer, everything a live worker holds — the run's execution lock
+(every held-out evaluation queues behind it, and a waiting evaluation stops
+new workers), its place in the run's CPU share, its cgroup, its tree (a
+post-verdict turn can still edit it after the handoff was read) — and a
+hard kill at its ceiling turns a delivered verdict into a timeout.
+Measured on one run: a delivery falsifier submitted its verdict, then its
+session waited 1,841 s on a 196-file background test run, silent but for
+background-task events, and answered again (discarded); the two held-out
+evaluations queued behind it waited 2,586 s and 2,579 s. Across 325 worker
+sessions of three runs that delivered a result, 4 outlived it, by 577 to
+1,841 s, every one a falsifier waiting on its own background command.
+
+**Invariant.** A worker's lifetime ends at its result. When `_invoke`
+reads the genuine `result` event it ends the worker's process tree then —
+the teardown the timeout and abort paths use — and the worker's ordinary
+end follows: its backgrounded descendants reaped, its cgroup destroyed, its
+execution-lock hold released. The CLI appends each message to its session
+file as it produces it, so ending its process at the result leaves every
+message up to the verdict in place, and a later `--resume` of the session
+(a re-ask) continues from the verdict.
+What this does not bound is a worker's work *before* its result: that is
+its own, under the lock by I3 (*A held-out evaluation runs alone*).
 
 **Reap the worker's own subprocesses before destroying its cgroup.** The
 `finally` that tears a worker down calls
