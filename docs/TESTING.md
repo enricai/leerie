@@ -9351,6 +9351,18 @@ ID diff is unmeasured, never empty. Falsified by putting back the 0.45 report-ru
 read (every case but the premise goes red, the red one because nothing ran) and by making a red run with no
 report read as zero IDs (the red case goes red).
 
+`tests/test_redrive_final_reuses_verdict.py` (#674; DESIGN §8 *A finished
+verdict is reused only on the commit it was measured on*) drives the real
+`_run_delivery_redrive` (`RD.World`, only the set evaluation, the workers,
+the test-ID diff and the merge checks stubbed) with its budget spent and
+detection of an older commit, so its end reads the commit that ships again
+having driven nothing. A gate verdict already of that commit is kept as it
+is, with no `redrive-final` measurement; one of another commit has every set
+measured once there; one of that commit lacking a set (`final_lacks`) has
+that set alone measured and added. Falsified by putting back the end's
+direct `_acceptance_remeasure_final` over every set: the first and third go
+red, the second (which measures everything either way) is the control.
+
 ## An existing test's base form runs in place
 
 `tests/test_base_form_in_place.py` (DESIGN §8 *What an existing test pins on

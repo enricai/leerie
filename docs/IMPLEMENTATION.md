@@ -13136,8 +13136,10 @@ after it get `rollback_reason` (a later one "built on round <n>, rolled
 back: …") and `rolled_back: true`, a culprit's round also
 `flip_regressed[culprits]`; the notes join
 `delivery_redrive.pending_controls` (unless their key is there), in the
-same save. Then `_acceptance_remeasure_final(…, rollback_to,
-"gate-item-flip")` over every set, `_refresh_shipping_test_id_diff(label=
+same save. Then `_acceptance_final_cover(st, caps, staging, rollback_to,
+"gate-item-flip")` (the sets measured on `rollback_to` unless the gate's
+`final` is already of it, DESIGN §8 *A finished verdict is reused only on the
+commit it was measured on*), `_refresh_shipping_test_id_diff(label=
 "test-id-diff-item-flip")` and `_run_delivery_detection`, and the check
 loops. On entry, an `item_flips` entry with `landed: None` is reset first
 (no probe runs), then finished as above.
@@ -14249,9 +14251,14 @@ its charge back, once*), and the evidence keys it was charged
   re-drive")` instead of being stamped `redrive_recheck.sha` (DESIGN §8 *A
   re-judge that crashed read nothing*), and `items_rechecked_sha` moves to
   HEAD; and `_run_ci_parity_final` re-runs when a check was routed. When the re-drive
-  ends on a HEAD other than its start, every valid set is measured once:
-  `acceptance.gate.final` / `final_sha` and `residual`
-  (`_acceptance_residual_of`) are rewritten, or kept when nothing measured;
+  ends on a HEAD other than its start (or read detection of another
+  commit), `_acceptance_final_cover(st, caps, staging, HEAD,
+  "redrive-final")`: a `final` already of HEAD is kept, the sets it lacks
+  (`final_lacks`) measured there and added; otherwise every valid set is
+  measured once and `acceptance.gate.final` / `final_sha` and `residual`
+  (`_acceptance_residual_of`) are rewritten, or kept when nothing measured
+  (DESIGN §8 *A finished verdict is reused only on the commit it was
+  measured on*; never every set again on the commit the gate measured);
   `_run_ci_parity_final` runs; `_redrive_refresh_test_id_diff(leerie_dir,
   st, caps, staging)` calls `_refresh_test_id_diff` (below, *The final
   diff describes the tree that ships*) with `label="redrive-final"`;
@@ -14715,7 +14722,10 @@ it*; *A validity tree that could not be built is a measurement failure*.
   measured on `sha` (`_acceptance_remeasure_final` as before, which drops
   `final_lacks` when it measured a set). The resumed
   gate whose `final` exists calls it on staging's HEAD (label
-  `gate-final-resume`) in place of the old HEAD-only comparison.
+  `gate-final-resume`) in place of the old HEAD-only comparison; the
+  delivery re-drive's end (label `redrive-final`) and
+  `_acceptance_item_flips`' restored commit (label `gate-item-flip`) call it
+  too, so it is `_acceptance_remeasure_final`'s only caller.
   `_acceptance_unmeasured_lines` lists a counted valid set `final` lacks
   (`no verdict on the final tree — measured after the acceptance gate's
   verdict was taken, and not since`).

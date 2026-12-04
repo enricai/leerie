@@ -19902,6 +19902,15 @@ checks re-run. A held-out verdict of HEAD is reused only for the sets it
 holds a result for: a valid set it lacks (one a resume measured after the
 verdict was taken, §8 *An unmeasured held-out set is unfinished work*) is
 measured on HEAD, its result added, again with no repair round.
+The rule is about the commit, not about a resume: every re-measure of the
+held-out sets on a commit — a resume's, the delivery re-drive's end on the
+commit that ships, a rolled-back repair round's restored commit — reuses the
+verdict already recorded for that commit and measures only the sets it lacks.
+Until #674 the re-drive's end measured every set whenever it ended off its
+start or read detection of an older commit, so a re-drive that drove nothing
+(its budget spent) re-ran every set on the commit the acceptance gate had
+just measured, and again on each resume: four repeats of an 80-minute
+measurement, the last ending with no verdict on a commit that held one.
 The re-drive's own verdict is re-keyed rather than
 re-measured: when the detection it routed from was of the commit it
 started on, and it has re-checked on the commit it ends on every item
