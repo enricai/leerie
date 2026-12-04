@@ -2102,9 +2102,11 @@ dep-capture makes again after finalize removed it, and the rebaser's on
 the host (review round 19 claims H1, exec M1). The same exit removes the
 run's other per-process scratch: the measurement directories
 (`measure/`), every store the trees install from (`worktrees/.stores/`:
-the trees' own, the run's and the workers' caches) and the ref-less clones'
+the trees' own, the run's and the workers' caches), the ref-less clones'
 git directories
-(`clone-gits/`), which nothing reads once the process is gone (review
+(`clone-gits/`) and the base-tree readers' repositories (`reader-repos/`,
+§8 *A base-tree reader's repository holds only the commits it is given*),
+which nothing reads once the process is gone (review
 round 19 exec L2). The auto-resume after a rate limit
 replaces the process image (`os.execv`), which runs no exit handlers, so
 `_sleep_then_reexec` releases first. A SIGKILL, an OOM kill or a
@@ -2897,7 +2899,7 @@ worker gets the first block, then its kind's.
 | its own home | `$HOME`, an overlay of the toolchain home layer and the pristine home with a private upper, made by the shim when isolated (*Every confined process has its own home*); not isolated (a test, a host harness), `$HOME` read, unless it holds `/tmp` | write | the shim |
 | its side's download caches | one set per side of the run, shared by that side's workers (every store variable, the pnpm store, `XDG_CACHE_HOME`): `<run-dir>/worktrees/.stores/cache-held-out/` for a held-out-side worker (`HELD_OUT_LOG_WORKERS`), `<run-dir>/worktrees/.stores/cache/` for every other; never both (`_worker_cache_dir`) | write | `_worker_cache_env` |
 | its tree's own stores | `<run-dir>/worktrees/.stores/tree-stores/<tree>/`, only for a tree leerie installed for in this process (`_installed_tree_stores`; *A worker started in a tree leerie installed for runs on that tree's stores*); in a tree no worker writes, the worker's per-tree store variables then name it in place of its side's cache, and in a tree a worker writes, they stay at its side's cache, as every process's there do (*A tree's stores are the tree's, whoever writes it*) | write for a worker that writes its tree, else read | `_tree_store_env` |
-| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above) | read | — |
+| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above); for a base-tree reader, not the user's checkout, its git directory or the object directories it borrows from, nor where leerie's own install keeps its repository (§8 *A base-tree reader's repository holds only the commits it is given*) | read | — |
 | the run's system prompts | `<run-dir>/sysprompt/` | read | — |
 | the run's tools file | `<run-dir>/mise-tools.toml`, which `MISE_GLOBAL_CONFIG_FILE` names to every process of the run (§6½ *The tools a repository needs are read from it*): without it a worker's `mise` cannot load its configuration | read | `_discover_tools` |
 
@@ -7381,7 +7383,9 @@ satisfied probe, a judge) is granted its tree repository read, never
 written, beside the run repository every non-committing worker reads: its
 `git status` in the tree it was started in read the tree's `.git` file,
 which names `tree-repos/<tree>/worktrees/<tree>`, and failed with "not a
-git repository" (review round 30, execution).
+git repository" (review round 30, execution). A base-tree reader reads
+neither: its git reads the repository leerie made for its call (§8 *A
+base-tree reader's repository holds only the commits it is given*).
 
 **Runtimes.** Local rootless and rootful: everything is under the state
 root, made and used by the same identity. Fly and EC2: the same layout under
@@ -19830,7 +19834,9 @@ last line of defense (per §12, the code check is the guarantee; the LLM
 probe only reduces how often it fires). Two disciplines, established by
 calibration: (1) the probe judges the **base tree only**, never
 `git log --all` or another ref — a worktree shares the object DB, so a
-history-spanning probe "finds" the deliverable on an unrelated branch; (2)
+history-spanning probe "finds" the deliverable on an unrelated branch
+(held in code: *A base-tree reader's repository holds only the commits it
+is given*, below); (2)
 the probe defaults to *not satisfied* on any uncertainty, since a false
 "already done" silently deletes real work, strictly worse than a false
 "still needed."
@@ -19859,10 +19865,12 @@ nothing a reader could not write before: its grant writes only its own
 directories (§6 *A worker writes only where it is granted (I5)*), so
 `awk`'s `system()`, `sed`'s `w`, `sort -o` and `git grep -O` reach no tree
 and no run state. They do run programs, and a program a reader starts can
-read another ref of the run's repository, which its grant reads. A git the
-command line runs is held to the base tree in code (below); one `awk`'s
-`system()` or a pipe in its program, or `sed`'s `e` command, starts is not
-read by that rule — held there by the prompt alone.
+read another ref of the run's repository. A git the command line runs is
+held to the base tree by the reader hook (below); one `awk`'s `system()` or
+a pipe in its program, or `sed`'s `e` command, starts is not read by that
+rule, and finds no ref and no commit beyond the ones the reader is given all
+the same (*A base-tree reader's repository holds only the commits it is
+given*, below).
 
 **A reader's grant names the form its prompt prescribes, as the CLI reads
 it.** The CLI reads a rule body ending `:*` as its legacy prefix rule: the
@@ -19882,7 +19890,8 @@ names every command in it, so `for f in a b; do git show HEAD:$f; done` was
 refused under the prefix rule and runs under the wildcard (measured, CLI
 2.1.333, with the hook leerie gives the worker). A wildcard's `*` matches
 spaces too, so `git show HEAD:<path> <ref>:<path>` still matches the rule;
-the base-tree rule below denies it.
+the base-tree rule below denies it, and the `<ref>` it names is not in the
+reader's repository either.
 
 **A reader's grant holds in every shape the shell composes it.** A worker
 whose shell grant is a list of Bash rules (`Bash(<verb>:*)`, no bare
@@ -20015,6 +20024,68 @@ is told the change since (`git diff <pre> HEAD`). No other base-tree reader
 is given one, so HEAD is all it reads. A deny costs the worker one turn and
 names the rule; the prompts keep stating discipline (1), now as
 documentation.
+
+**A base-tree reader's repository holds only the commits it is given.**
+*Designed 2026-12-04 (#662).* Discipline (1) — a base-tree reader reads
+HEAD's tree, never another ref — was held by the reader's grant, its prompt
+and checks on the git command lines it runs. None of those sees a git that
+a granted program starts: `awk`'s `system()` or a pipe in its program, GNU
+`sed`'s `e` command, a script. Reading the program text cannot close that
+soundly: telling an awk command pipe from regex alternation, or a sed `e`
+command from a pattern letter, is a full parse of each language, and the
+next program that can start one is another. The root is that another ref
+was there to reach at all. The reader's tree is a worktree of the run's
+repository (or of a tree's), so its `.git` leads to every branch the run
+has, and its grant read the run's repository, its tree's repository and
+the user's checkout (`/work`, every branch the user has), so a git told
+where to look (`git -C <dir>`, `GIT_DIR=`) reached them too.
+
+So the reader's git has nothing else to find, by any route. Every
+base-tree reader (a worker on `SATISFIED_PROBE_TOOLS` or
+`TREE_READER_TOOLS`) runs on a view of its tree whose `.git` names a
+repository leerie made for that call (`_reader_repo`):
+
+- it holds HEAD's commit and each commit the call names
+  (`claude_p(read_revisions=)`: the run base for the delivery enumerator and
+  judge, whose RUN BASE section tells them `git diff <base>`; the
+  verification commit for the delivery ratchet, told `git diff <pre_sha>
+  HEAD`), fetched shallow — no parent, no ref but HEAD, no other object;
+- its index is HEAD's tree, refreshed against the tree, so `git status` and
+  `git diff` read the tree as they did;
+- the shim puts it in place for the worker alone: a read-only overlay on
+  the tree whose top layer holds one `.git` file naming that repository
+  (`Overlay(<tree>, (<view>,))`). The tree keeps its path, so citations and
+  stores are unchanged, and other workers in the same tree see its own
+  `.git`. A file, not a directory: overlayfs merges a directory with a
+  clone's own `.git/`, whose refs would show through; a file hides it whole;
+- the CLI's own git names it too (`_cli_git_env`, *The CLI's own git runs
+  on leerie's terms*);
+- the reader's grant reads it and no other repository: not the run's, not a
+  tree's, not the user's checkout, its git directory or the object
+  directories it borrows from, and not where leerie's own install keeps its
+  repository when that install is a git tree (the local runtime mounts the
+  operator's checkout of leerie, and on a run of leerie that repository is
+  the run's); the install's files are still read (`_worker_grants`, *A
+  worker writes only where it is granted (I5)*).
+
+Without the overlay (a process not isolated) the tree's `.git` names a
+repository the grant does not read, and every git fails: the rule fails
+closed. Calls on the same tree and commits share one repository, removed
+when the last of them ends and its build has ended, so a later call never
+starts a second build beside it (one a killed process left goes with the
+run's other scratch, when the run's next process starts). When it cannot be made the call raises
+`WorkerError`: the worker read nothing, so it takes its crash path, as
+`_judge_checkout`'s does.
+
+Measured 2026-12-04 in the leerie image with the real shim isolating: in a
+tree whose run repository had a branch holding a file HEAD lacks, git
+started by `awk`'s `system()`, by a pipe in an awk program and by `sed`'s
+`e` printed HEAD's commit alone for `git log --all`/`git rev-list --all`;
+`git cat-file -e` of that branch's commit found nothing; `git -C <run
+repository>` and `GIT_DIR=<run repository>` were not a repository;
+`git status` was clean, `git diff --stat <base>` and `git show HEAD:<path>`
+answered, and the `.git` was read-only. Building the repository for
+leerie's own tree (1,139 files, 7.7 MB) took 6–9 s at a load of 60+.
 
 **A subtask is dropped as already satisfied only when the falsifier cannot
 show its criterion unmet on the base.** The probe *reads*; a reading is not

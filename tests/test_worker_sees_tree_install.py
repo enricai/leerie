@@ -70,7 +70,7 @@ def installed(leerie, monkeypatch):
 def _grants(leerie, run, tree: Path, schema_key: str, tools: str):
     return leerie._worker_grants(
         run_dir=run["run_dir"], state_root=Path(run["run_dir"]).resolve().parent.parent, state={}, schema_key=schema_key, cwd=tree,
-        allowed_tools=tools, env=run["env"])
+        allowed_tools=tools, env=run["env"], checkout=run["user"])
 
 
 def _worker_env(leerie, run, tree: Path, grants) -> dict:
