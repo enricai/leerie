@@ -19840,15 +19840,15 @@ the delivery judge (*The delivery gate*) read one tree, and a reader
 searches and slices it: `git grep`, `git ls-files`, `sed -n`, `awk`,
 `sort` and `cut`, beside the base list (`TREE_READER_TOOLS`). Without them
 the CLI refused the command at its permission prompt and the judge left
-the item unread. Two rules ride with the verbs, in leerie's PreToolUse
-hook for these two workers (`scripts/tree-reader-hook.py`):
-
-- `git grep` searches the working tree, the index or HEAD only. A
-  positional argument naming any other commit or tree is denied, so the
-  verb keeps discipline (1).
-- A leading `cd` into the worker's own working directory is not a
-  different command. The hook drops it, and the CLI matches what remains
-  against the allow list; without that, the CLI refuses the compound.
+the item unread. `git grep` keeps discipline (1) as every base-tree
+reader's git does (*A base-tree reader's git names only the commits it is
+given*, below): it searches the working tree, the index or HEAD, and a
+positional argument naming any other commit or tree is denied. One rule
+rides with the verbs, in leerie's PreToolUse hook for these two workers
+(`scripts/tree-reader-hook.py`): a leading `cd` into the worker's own
+working directory is not a different command. The hook drops it, and the
+CLI matches what remains against the allow list; without that, the CLI
+refuses the compound.
 
 Measured (bench LB re-run 3: three recorded judge calls and seven recorded
 probes replayed, 6 samples per arm, this list and hook against the base
@@ -19859,9 +19859,10 @@ nothing a reader could not write before: its grant writes only its own
 directories (§6 *A worker writes only where it is granted (I5)*), so
 `awk`'s `system()`, `sed`'s `w`, `sort -o` and `git grep -O` reach no tree
 and no run state. They do run programs, and a program a reader starts can
-read another ref of the run's repository, which its grant reads: the
-residual `git diff <ref>` already left, held by the probe's prompt, not by
-code.
+read another ref of the run's repository, which its grant reads. A git the
+command line runs is held to the base tree in code (below); one `awk`'s
+`system()` or a pipe in its program, or `sed`'s `e` command, starts is not
+read by that rule — held there by the prompt alone.
 
 **A reader's grant names the form its prompt prescribes, as the CLI reads
 it.** The CLI reads a rule body ending `:*` as its legacy prefix rule: the
@@ -19880,8 +19881,8 @@ every shape the shell composes it*, below) is allowed only when the grant
 names every command in it, so `for f in a b; do git show HEAD:$f; done` was
 refused under the prefix rule and runs under the wildcard (measured, CLI
 2.1.333, with the hook leerie gives the worker). A wildcard's `*` matches
-spaces too, so `git show HEAD:<path> <ref>:<path>` still matches: the same
-residual as `git diff <ref>`, held by the prompt.
+spaces too, so `git show HEAD:<path> <ref>:<path>` still matches the rule;
+the base-tree rule below denies it.
 
 **A reader's grant holds in every shape the shell composes it.** A worker
 whose shell grant is a list of Bash rules (`Bash(<verb>:*)`, no bare
@@ -19920,9 +19921,9 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
   name, is not a reader builtin. A variable the reader sets is its own
   data; it changes neither what a later command runs nor its environment.
 
-Anything else is left to the CLI, which decides as before. A tree reader's
-`git grep` holding an expansion is never allowed: its ref check reads
-literal arguments only, and discipline (1) stays in code. The CLI still
+Anything else is left to the CLI, which decides as before. A base-tree
+reader's git holding an expansion whose value the command does not state
+is denied, not allowed (below). The CLI still
 applies every deny rule to a call the hook allows, and a deny from any hook
 wins over an allow (both measured on the CLI). An allowed call does skip
 the CLI's check that a path stays in the working directories; what it reads
@@ -19958,6 +19959,62 @@ section, and the grant they already hold answers every one of those
 questions exactly — `git diff --stat <base>`, `git diff <base> -- <path>`,
 `git diff -S'<text>' --stat <base>` — with no history verb added. A run with no
 base yet has none to name, and the section is absent.
+
+**A base-tree reader's git names only the commits it is given.**
+Discipline (1) was held by the grant alone, and a grant only pre-approves:
+it denies nothing. The CLI approves read-only git with no grant at all
+(measured, CLI 2.1.333, with `--allowedTools Read` only and user settings
+excluded: `git show HEAD~1:README.md` and `git log -1` ran, `touch` was
+refused), and the wildcard of `git show HEAD:**` matches `git show
+HEAD:<path> <ref>:<path>`, which the hook above then allowed in a loop or
+variable form. So a reader could read another ref, held only by its prompt
+— against §12.
+
+Leerie holds it in code, in the PreToolUse hook every reader carries
+(`scripts/forbidden-command-hook.py`), for every worker on a base-tree list
+(`SATISFIED_PROBE_TOOLS`, `TREE_READER_TOOLS`) — the ones on the base list
+carry no tree reader's hook, so the rule cannot live there. Every git the
+command runs, in every spelling the forbidden-command matcher reads (lists,
+pipelines, loops, substitutions, `sh -c`, `env`, `eval`), is denied when
+
+- its verb is not one the worker's own git rules name (`show`, `diff`,
+  `status`; `grep` and `ls-files` for a tree reader): `log`, `rev-list`,
+  `cat-file`, `blame`, `branch`, `reflog` and the rest walk history or other
+  refs, and the grant is the discipline;
+- it takes a global option (`-C`, `--git-dir`, `-c`, …) other than
+  `--no-pager`, or an environment setting other than the reader's own
+  lower-case variables (`GIT_DIR=`, `IFS=`, `env -C <dir>`): either
+  reaches another repository, splits its words otherwise or runs a
+  program; or it runs under `xargs`, whose arguments come from its input;
+- the command leaves the worker's working directory (`cd` or `pushd` to a
+  path outside it or to anything but one literal word, `popd`): its
+  revisions are resolved in the worker's own repository, and git run
+  elsewhere would read another's;
+- an argument before `--` holds an expansion whose values the command
+  does not itself state. A variable the command sets only as a literal —
+  `f=<value>`, or `for f in <values>` — is read as each of its values, so
+  `for f in a b; do git show HEAD:$f; done` is checked as the two commands
+  it runs; any other expansion (a substitution, `read`, the environment, a
+  value holding a blank or a glob, any `IFS` or arithmetic in the command)
+  can be anything and split into more arguments, a revision among them; or
+- it names a revision that is not HEAD's commit or tree, nor a commit the
+  worker's input names. Git's own revision parser decides what an argument
+  names (`git rev-parse --revs-only`, in the worker's working directory), so
+  a range, an exclusion, a reflog entry and a message search (`^{/…}`) all
+  count; `<rev>:<path>` names `<rev>`, `--opt=<value>` names `<value>`,
+  `:<path>` is the index, and `git grep`'s pattern and every argument after
+  `--` name no revision. What selects commits by anything but a literal
+  argument is denied outright: `:/<text>` (every ref's messages) and the
+  revision walk's ref-selecting options (`--all`, `--branches`, `--glob`,
+  `--reflog`, `--stdin`, …).
+
+A commit the worker's input names is one leerie put there: the run base of
+the delivery judge and its enumerator (*A reader of the run's change is
+told where the run started*), and the commit the delivery ratchet's judge
+is told the change since (`git diff <pre> HEAD`). No other base-tree reader
+is given one, so HEAD is all it reads. A deny costs the worker one turn and
+names the rule; the prompts keep stating discipline (1), now as
+documentation.
 
 **A subtask is dropped as already satisfied only when the falsifier cannot
 show its criterion unmet on the base.** The probe *reads*; a reading is not

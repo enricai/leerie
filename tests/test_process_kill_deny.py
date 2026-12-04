@@ -318,7 +318,7 @@ def test_a_shell_less_worker_gets_none_of_it(leerie, monkeypatch, tmp_path):
                for h in m["hooks"]]
     payload = json.loads(base64.b64decode(hook.split()[-1]))
     assert (payload["forbidden"], payload["kills"]) == ([], False)
-    assert payload["reader"]["tree"] is False
+    assert payload["reader"]["revisions"] is None
     assert _kill_lines(prompt) == []
 
 
