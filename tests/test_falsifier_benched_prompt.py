@@ -27,17 +27,28 @@ SW_STEP_1_TAIL = """   When the item carries `parts`, each part is one thing it 
    item text that states it (`item_span_quote`, copied
    character-for-character from the item's sentence or from one of its
    parts)."""
+# DESIGN §8 *What ships is what was measured*, item 8 (#660): the two Output
+# lines naming what a sample conceded, as data. Not benched.
+CONCESSION_OUTPUT_LINES = """- `observed_deviation`: what the finished tree does that differs from the
+  item's own words, as you observed it ("" if you observed none)
+- `untested_scope`: each span of the item text, copied verbatim, that a
+  probe through a public entry point could assert and yours did not ([] if
+  none)
+"""
 
 
 def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
-    """The frozen F+ text but for the leads directory and bench SW's step-1
-    sentence on the item's parts — each edit present exactly once."""
+    """The frozen F+ text but for the leads directory, bench SW's step-1
+    sentence on the item's parts and the concession Output lines — each edit
+    present exactly once."""
     shipped = (ROOT / "prompts" / "falsifier.md").read_text()
     lead = leerie.FALSIFIER_LEADS_DIR + "/"
     assert shipped.count(lead) == 2
     assert shipped.count(SW_STEP_1_TAIL) == 1
-    frozen = shipped.replace(lead, ".q2ctx/").replace(SW_STEP_1_TAIL,
-                                                      F_PLUS_STEP_1_TAIL)
+    assert shipped.count(CONCESSION_OUTPUT_LINES) == 1
+    frozen = (shipped.replace(lead, ".q2ctx/")
+              .replace(SW_STEP_1_TAIL, F_PLUS_STEP_1_TAIL)
+              .replace(CONCESSION_OUTPUT_LINES, ""))
     assert hashlib.sha256(frozen.encode()).hexdigest() == FROZEN_SHA256
 
 
