@@ -314,8 +314,9 @@ merges and are synthesised for verification-only work, so the id says nothing
 about whether a symptom exists to reproduce.
 
 Before implementing, reproduce the reported failure **on the base tree**, and
-say in your summary what you observed. If you cannot reproduce it, stop and
-report that instead of implementing — the finding may already be fixed.
+say in your summary what you observed. If you run the base and the symptom
+does not happen, stop and report that instead of implementing — the finding
+may already be fixed.
 
 This is not "write a test that fails before the code exists". That is free and
 proves nothing: measured on run `fa979580`, all four findings' new tests
@@ -332,19 +333,28 @@ Record what you found in `symptom_evidence`:
 
 ```json
 "symptom_evidence": {
-  "reproduced": true,
+  "outcome": "reproduced",
   "how": "git stash && python3 -c '<the failing call>'",
   "observed": "returned None; the declared heap is never seen"
 }
 ```
 
-If it does not reproduce, say so — `reproduced: false` plus a
-`not_reproduced_reason`. That is a finding, not a failure, and it is the most
-valuable thing you can report: it means the work may already be done.
+`outcome` is one of three values, and they mean different things:
+
+- `"reproduced"` — you ran the base and the symptom happened.
+- `"did_not_reproduce"` — you ran the base and the symptom did **not**
+  happen. Add a `not_reproduced_reason`. That is a finding, not a failure,
+  and it is the most valuable thing you can report: it means the work may
+  already be done.
+- `"not_attempted"` — you did not run the base: you confirmed the defect by
+  reading the code, or the base could not be run here. Add a
+  `not_attempted_reason`. Never report `did_not_reproduce` for a base you
+  did not run — that tells the run the finding may already be fixed, and
+  can end the run with nothing delivered.
 
 This axis is **advisory**. It is logged and attached to your result; it never
 blocks you or costs you a retry. Report it honestly rather than defensively —
-a false `reproduced: true` buys you nothing and costs the next reader the
+a false `"reproduced"` buys you nothing and costs the next reader the
 same hour it cost this one.
 
 ### 5b. Prove it fires — `production_evidence` (mechanically checked)
