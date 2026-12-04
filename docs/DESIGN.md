@@ -19805,6 +19805,27 @@ The rule adds no verb. Most of that batch's remaining refusals were
 message names the whole pipe segment it refused, so `tail`, `sed -n` and
 `head` beside it in the message were never the refused part.
 
+**A reader of the run's change is told where the run started.** The
+delivery judge and its enumerator read the commit the run ships, and what
+they verify is the run's change: the lines this run added, what it
+plausibly touched, whether a string it was told to remove is gone. Their
+input named no commit to compare against, so each judge found one from
+history — `git log --oneline -8`, then `git diff HEAD~8 --stat`, guessing a
+depth — and `git log` is refused to them by discipline (1), so every such
+turn was lost: in one batch a plain `git log --oneline -40` was refused
+120 times. Measured over the 1,015 delivery-judge and enumerator
+transcripts on one host: 58 `git log` calls, 25 of them followed, in the
+same command or the next two, by a `git diff` against a guessed `HEAD~N`
+or `<sha>~1`, and 30 asking the same question about one path (`git log -N
+-- <path>`) or one string (`git log -S'<text>'`) — 48 of the 58 are one
+or the other. Code knows the answer: the commit the run
+branch was cut from (`_diff_base`), the base its "lines this run added"
+hunks are already computed from. So their input carries it as a RUN BASE
+section, and the grant they already hold answers every one of those
+questions exactly — `git diff --stat <base>`, `git diff <base> -- <path>`,
+`git diff -S'<text>' --stat <base>` — with no history verb added. A run with no
+base yet has none to name, and the section is absent.
+
 **A subtask is dropped as already satisfied only when the falsifier cannot
 show its criterion unmet on the base.** The probe *reads*; a reading is not
 a measurement, and the default-to-not-satisfied discipline above is a

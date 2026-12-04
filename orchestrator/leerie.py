@@ -62016,12 +62016,33 @@ def _delivery_item_entry(item: dict, i: int,
                if checklist else {})}
 
 
-def _delivery_enumerator_prompt(task: str, entries: list[dict]) -> str:
-    """The `delivery_enumerator`'s input: the task and the pack's REQUIRED
-    ITEMS entries, each with its declared checklist."""
+def _run_base_section(base: str | None) -> str | None:
+    """The RUN BASE section of a reader of the run's change (DESIGN §8 *A
+    reader of the run's change is told where the run started*): the commit
+    the run branch was cut from, and the granted `git diff` forms that show
+    the run's change against it. Without it the delivery judge found a base
+    from history — `git log`, which discipline (1) refuses it — guessing a
+    depth. None when there is no base to name."""
+    if not base:
+        return None
+    return ("RUN BASE: " + base + " — the commit this run started from. "
+            "What this run changed is the diff from it to your cwd: "
+            f"`git diff --stat {base}` (every file the run changed), "
+            f"`git diff {base} -- <path>` (one path), "
+            f"`git diff -S'<text>' --stat {base}` (files where the run "
+            "added or removed <text>). `git log` is not available to you.")
+
+
+def _delivery_enumerator_prompt(task: str, entries: list[dict],
+                                base: str | None) -> str:
+    """The `delivery_enumerator`'s input: the task, the pack's REQUIRED
+    ITEMS entries, each with its declared checklist, and the run's base
+    (`_run_base_section`)."""
+    run_base = _run_base_section(base)
     return ("TASK:\n" + task + "\n\nREQUIRED ITEMS (your cwd is a clean "
             "checkout of the commit this run is about to ship):\n"
             + json.dumps(entries, indent=2)
+            + (f"\n\n{run_base}" if run_base else "")
             + "\n\nReturn one `sets` entry per checklist entry that "
             "quantifies over a set, per your schema; none for an entry that "
             "does not.")
@@ -62393,6 +62414,11 @@ async def _delivery_judge_unmet(
     # runs for every pack before any judge (then `_delivery_repack`).
     checklists: dict[int, list[dict]] = {
         i: _delivery_checklist(normalized[i]) for i in judge_idx}
+    # What the judges compare the run's change against (DESIGN §8 *A reader
+    # of the run's change is told where the run started*): the base its
+    # "lines this run added" members are computed from.
+    run_base = _diff_base(st)
+    run_base_section = _run_base_section(run_base)
 
     def _pack_prompt(pack: list[int], with_contract: bool,
                      asked: dict[int, list[int] | None] | None = None
@@ -62416,6 +62442,8 @@ async def _delivery_judge_unmet(
             "ship):\n"
             + json.dumps(entries, indent=2) + slice_note,
         ]
+        if run_base_section:
+            sections.append(run_base_section)
         if exec_digest:
             sections.append(
                 "EXECUTED COMMANDS RECORD (every build/lint/test command "
@@ -62506,7 +62534,7 @@ async def _delivery_judge_unmet(
             raw = await claude_p(
                 user_prompt=_delivery_enumerator_prompt(task, [
                     _delivery_item_entry(normalized[i], i, declared[i])
-                    for i in declared]),
+                    for i in declared], run_base),
                 system_prompt=_load_prompt("delivery_enumerator"),
                 schema_key="delivery_enumerator", cwd=str(judge_cwd[0]),
                 allowed_tools=TREE_READER_TOOLS,
@@ -62525,7 +62553,7 @@ async def _delivery_judge_unmet(
             raw, staging, declared, cwd=judge_cwd[0],
             cap=int(caps.get("delivery_set_members",
                              DEFAULT_CAPS["delivery_set_members"])),
-            base=_diff_base(st))
+            base=run_base)
         for i, ms in members.items():
             checklists[i] = _delivery_checklist(normalized[i], ms)
         if members:
