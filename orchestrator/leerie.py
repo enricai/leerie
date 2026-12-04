@@ -6781,13 +6781,15 @@ async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
     SIGKILL the remainder; reap the leader. Init reaps any descendants we
     cannot, once they exit.
 
-    Idempotent and exception-safe: this runs only from `_invoke`'s and
-    `_run_proc`'s `except` blocks (abnormal-exit paths). Success-path
-    cleanup of detached backgrounded subprocesses (Claude Code's Bash
-    tool with `run_in_background: true`) is handled separately by
-    `_DescendantTracker`, because by the time a clean `claude -p` exit
-    is observable to leerie those subprocesses have already reparented to
-    PID 1 and are no longer reachable from this helper's PPID walk.
+    Idempotent and exception-safe: this runs from `_invoke`'s and
+    `_run_proc`'s `except` blocks (abnormal-exit paths) and from
+    `_invoke`'s stream reader at a worker's genuine result, which ends the
+    worker (DESIGN §6 *A worker ends at its result*) while its PPID chain
+    is still intact. Cleanup of detached backgrounded subprocesses (Claude
+    Code's Bash tool with `run_in_background: true`) after a clean
+    `claude -p` exit is handled separately by `_DescendantTracker`,
+    because by then those subprocesses have already reparented to PID 1
+    and are no longer reachable from this helper's PPID walk.
     All signal-delivery races (process already gone, PGID recycled)
     are swallowed; the helper never raises.
 
@@ -30135,7 +30137,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # sub-cgroup — the cgroup path never aborts the worker; enforcement was
     # gated at run start (_enforce_and_record_cgroup_containment).
     # The worker is a holder of the execution lock from before its spawn
-    # until its process has exited (the `finally` below), so no held-out
+    # until its process has exited (the `finally` below) — which is at its
+    # result at the latest (`_read_stream`), so no held-out
     # evaluation runs while it exists, and none is running when it starts:
     # one would stop the run here (DESIGN §6 *A held-out evaluation runs
     # alone, in a world that dies with it (I3)*).
@@ -30547,6 +30550,19 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                                 == "task-notification":
                             continue
                         envelope = event
+                        # The worker's lifetime ends at its result (DESIGN
+                        # §6 *A worker ends at its result*): nothing after
+                        # it is read, yet a CLI with a background command
+                        # still running stays alive for it, holding the
+                        # execution lock every held-out evaluation waits on
+                        # (measured: 1,841 s past a falsifier's verdict).
+                        # The watchdog first, as on the timeout path: a
+                        # worker being ended is not a silent one. The
+                        # teardown's synchronous `ps` walk now runs once per
+                        # worker end — the cost the abort paths already pay.
+                        watchdog_task.cancel()
+                        await _terminate_proc_tree(proc)
+                        return
             except ValueError as e:
                 # asyncio's StreamReader raises ValueError("Separator
                 # is not found, and chunk exceed the limit") when a

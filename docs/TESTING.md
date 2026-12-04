@@ -7875,12 +7875,20 @@ sample's probe never counts for the next.
     end with it.
   - Leerie's own temp directory is in the run directory, and `_run_phases`
     moves it first.
-- `tests/test_exec_lock.py` (19 test functions, 21 cases; DESIGN §6 *A
+- `tests/test_exec_lock.py` (21 test functions, 23 cases; DESIGN §6 *A
   held-out evaluation runs alone, in a world that dies with it (I3)*, the
   time half; *The run's execution lock, then a host build slot,
-  everywhere*): an evaluation runs with no measurement beside it and waits
-  for running ones without starving; it waits for a running real `_invoke`
-  worker, and a worker asked for meanwhile starts after it; a worker
+  everywhere*; *A worker ends at its result*): an evaluation runs with no
+  measurement beside it and waits for running ones without starving; it
+  waits for a running real `_invoke` worker, and a worker asked for
+  meanwhile starts after it; a real worker that stays alive for its
+  background commands after emitting its result (one in its process group,
+  one detached into its own session) is ended at its result — the
+  evaluation asked for meanwhile starts in seconds rather than after the
+  30 s tail, the envelope carries the worker's own payload, both background
+  processes are gone and the lock is free — and a result delivered before
+  a tail longer than the worker's timeout is returned, not lost to the
+  timeout (#607; both fail with the teardown at the result removed); a worker
   spawned inside an evaluation stops the run before spawning; a cancelled
   worker and a cancelled waiter release the lock; sections nest, a shared
   holder's own commands pass through a waiting evaluation, and an

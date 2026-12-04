@@ -1,6 +1,7 @@
 """The execution lock (DESIGN §6 *A held-out evaluation runs alone, in a
 world that dies with it (I3)*, the time half): every worker holds it shared
-from its spawn until its process has exited, as every confined command does;
+from its spawn until its process has exited — at its result at the latest
+(DESIGN §6 *A worker ends at its result*) — as every confined command does;
 a held-out evaluation holds it exclusive, in its run only (`_ExecLock`; no
 level spans runs). A worker spawned inside an evaluation stops the run, and by rule nothing reachable inside an evaluation spawns a worker or
 waits on a semaphore a shared holder may hold, so the lock cannot deadlock.
@@ -152,6 +153,83 @@ def test_an_evaluation_waits_for_a_running_worker_and_no_worker_starts(
     assert (at["held-asked"] < at["worker-done"] <= at["held-start"]
             < at["held-end"] <= at["late-done"]), events
     assert at["late-asked"] < at["held-end"], events
+
+
+# A worker whose session outlives its verdict: it emits its genuine result,
+# then stays alive for a background command (one in its process group, one
+# detached into its own session), as `claude -p` does while a
+# `run_in_background` command is pending. TAIL is far longer than any bound
+# asserted below, so only a worker ended at its result can pass.
+TAIL = 30
+VERDICT = {"verdict": "could_not_demonstrate", "probe_path": ""}
+
+
+def _outliving_worker_cmd(pids: Path) -> list[str]:
+    result = json.dumps({"type": "result", "subtype": "success",
+                         "is_error": False, "result": "{}",
+                         "structured_output": VERDICT})
+    return ["bash", "-c",
+            f"sleep {TAIL} & echo $! > {pids}; "
+            f"setsid sleep {TAIL} & echo $! >> {pids}; "
+            f"echo '{result}'; sleep {TAIL}"]
+
+
+def _alive(pid: int) -> bool:
+    """A process that exists and is not a zombie (pytest may be a subreaper
+    holding an unreaped one)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def test_a_worker_ends_at_its_result_and_frees_the_evaluation(leerie,
+                                                              tmp_path):
+    """DESIGN §6 *A worker ends at its result* (#607): an evaluation asked
+    for while a worker runs starts once the worker has delivered its
+    result, not once a background command the worker left running ends —
+    and the worker's processes, the detached one included, are gone."""
+    pids = tmp_path / "pids"
+    events: list = []
+    got: dict = {}
+
+    async def worker():
+        events.append(("worker-asked", time.monotonic()))
+        got["envelope"] = await leerie._invoke(
+            _outliving_worker_cmd(pids), str(tmp_path), 120, "outliving",
+            tmp_path, "quiet", grants=None)
+        events.append(("worker-done", time.monotonic()))
+
+    async def held():
+        await asyncio.sleep(0.3)
+        async with leerie._held_out_section(object()):
+            events.append(("held-start", time.monotonic()))
+
+    async def go():
+        await asyncio.gather(worker(), held())
+        lock = leerie._exec_lock()
+        return lock.readers, lock.workers, lock.writer
+    assert asyncio.run(asyncio.wait_for(go(), 90)) == (0, 0, False)
+    at = dict(events)
+    assert at["held-start"] - at["worker-asked"] < 10, events
+    assert at["worker-done"] - at["worker-asked"] < 10, events
+    assert got["envelope"]["structured_output"] == VERDICT
+    left = [int(p) for p in pids.read_text().split()]
+    assert len(left) == 2
+    assert [p for p in left if _alive(p)] == []
+
+
+def test_a_delivered_result_is_not_lost_to_the_timeout(leerie, tmp_path):
+    """A worker whose process would outlive its timeout after its result
+    returns that result: its ceiling bounds its work, not a tail nothing
+    reads."""
+    async def go():
+        return await leerie._invoke(
+            _outliving_worker_cmd(tmp_path / "pids"), str(tmp_path), 3,
+            "outliving-timeout", tmp_path, "quiet", grants=None)
+    envelope = asyncio.run(asyncio.wait_for(go(), 90))
+    assert envelope["structured_output"] == VERDICT
 
 
 def test_a_worker_spawned_inside_an_evaluation_stops_the_run(leerie,
