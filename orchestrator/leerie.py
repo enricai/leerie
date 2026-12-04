@@ -9600,13 +9600,15 @@ def _run_status_for(run: dict, leerie_root: Path) -> str:
 
 def _with_run_layout(status: str, state: dict | None) -> str:
     """`other-leerie` for a run with work left whose run directory another
-    leerie's layout made, which this one refuses to resume (DESIGN §6 *A run
-    directory is continued only by a leerie of its layout*); else `status`.
+    leerie's layout made, which this one neither resumes nor carries forward
+    (DESIGN §6 *A run directory is continued only by a leerie of its
+    layout*); else `status`.
     `state` is the run's `state.json`; an orphan or unread one says nothing
     about a layout."""
     if (status in _AUTO_RESUMABLE_STATUSES and state
             and not state.get("_orphan")
-            and state.get("run_layout") != RUN_LAYOUT_VERSION):
+            and state.get("run_layout") != RUN_LAYOUT_VERSION
+            and not _run_layout_migratable(state.get("run_layout"))):
         return "other-leerie"
     return status
 
@@ -14549,13 +14551,190 @@ def _record_run_id_for_launcher(run_id: str) -> None:
 # The run-directory layout this leerie writes and reads (DESIGN §6 *A run
 # directory is continued only by a leerie of its layout*). Bump it with any
 # change to what a run directory holds that a later process of the run reads
-# back. The layout before the field, which recorded nothing, counts as 1.
+# back, AND add the step that carries a directory of the previous layout to
+# it (`_RUN_LAYOUT_STEPS`). The layout before the field, which recorded
+# nothing, counts as 1.
 # 4: every store a tree installs from moved beside the trees, into
 # `<run-dir>/worktrees/.stores/` (DESIGN §6 *The write grants on one mount
 # are one mount*). 5: the workspace's sibling layout, `repo.<alias>`,
 # `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
 # per-repo keys held only in `repos` (DESIGN §6 *The workspace*).
 RUN_LAYOUT_VERSION = 5
+# The oldest layout a resume carries forward: the steps begin with the first
+# bump made after a run directory of an older layout stopped being refused
+# (#619). Layouts 1 to 3 have no step.
+OLDEST_MIGRATABLE_LAYOUT = 4
+
+
+class RunLayoutMigrationError(RuntimeError):
+    """A run directory a layout step cannot carry forward as it stands."""
+
+
+def _moved_path(p: Path, moves: Mapping[Path, Path]) -> Path:
+    """`p` re-rooted at the new place of the moved directory it lies beneath
+    (or is), else `p`."""
+    for old, new in moves.items():
+        if p == old or p.is_relative_to(old):
+            return new / p.relative_to(old)
+    return p
+
+
+def _repoint_path_record(text: str, prefix: str, old_base: Path,
+                         new_base: Path, moves: Mapping[Path, Path]) -> str:
+    """A line-oriented path record re-pointed after `moves` (DESIGN §6 *A run
+    directory is continued only by a leerie of its layout*): each line that,
+    past its indentation, starts with `prefix` holds a path, absolute or
+    relative to `old_base` (where the record stood before the move). It is
+    resolved there, moved, and written back in its own form: absolute as
+    absolute, relative to `new_base` as relative. A path is a mechanical
+    string; nothing else on the record changes."""
+    out = []
+    for line in text.split("\n"):
+        body = line.lstrip()
+        if not body.startswith(prefix) or not body[len(prefix):].strip():
+            out.append(line)
+            continue
+        raw = body[len(prefix):].strip()
+        p = Path(raw)
+        absolute = p if p.is_absolute() else Path(
+            os.path.normpath(old_base / p))
+        moved = _moved_path(absolute, moves)
+        val = str(moved) if p.is_absolute() else os.path.relpath(moved,
+                                                                 new_base)
+        out.append(line[:len(line) - len(body)] + prefix + val)
+    return "\n".join(out)
+
+
+def _moved_state_paths(value: object, moves: Mapping[Path, Path]) -> object:
+    """`value` (a `state.json` subtree) with every string that IS an absolute
+    path beneath a moved directory re-rooted; every other value as it is."""
+    if isinstance(value, dict):
+        return {k: _moved_state_paths(v, moves) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_moved_state_paths(v, moves) for v in value]
+    if isinstance(value, str) and value.startswith("/") \
+            and "\n" not in value:
+        moved = _moved_path(Path(value), moves)
+        if moved != Path(value):
+            return str(moved)
+    return value
+
+
+def _run_layout_4_to_5(st: "State") -> None:
+    """Layout 4 → 5 (DESIGN §6 *A run directory is continued only by a
+    leerie of its layout*, *The workspace*): the run's one repository's
+    flat directories become their `.<alias>` siblings, every git record
+    naming them is re-pointed, what an install made for the old paths goes,
+    and the per-repo keys move into `repos`. Idempotent: a step an
+    interruption cut short is run again whole."""
+    rd = Path(st.run_dir)
+    alias = _repo_alias()
+    moves = {rd / n: rd / f"{n}.{alias}" for n in (
+        RUN_REPO_NAME, TREES_DIRNAME, TREE_REPOS_NAME, CLONE_GITS_NAME)}
+    for old, new in moves.items():
+        if os.path.lexists(old) and os.path.lexists(new):
+            raise RunLayoutMigrationError(
+                f"both {old.name} and {new.name} exist in the run directory")
+        if os.path.lexists(old):
+            _rename_dir_beneath(rd, old, new)
+    olds = {new: old for old, new in moves.items()}
+
+    def old_of(p: Path) -> Path:
+        return _moved_path(p, olds)
+
+    def repoint(path: Path, prefix: str, base: Path) -> None:
+        if not path.is_file():
+            return
+        text = _read_text_beneath(rd, path, limit=READ_LIMIT_CONFIG,
+                                  errors="strict")
+        new = _repoint_path_record(text, prefix, old_of(base), base, moves)
+        if new != text:
+            _write_beneath(rd, path, new.encode())
+
+    trees_dir = _run_worktrees(rd, alias)
+    trees = sorted(trees_dir / n for n in (
+        _listdir_beneath(rd, trees_dir) if trees_dir.is_dir() else [])
+        if not n.startswith("."))
+    repos = [_run_repo_path(rd, alias)]
+    for parent in (_run_tree_repos(rd, alias), _run_clone_gits(rd, alias)):
+        if parent.is_dir():
+            repos += sorted(parent / n for n in _listdir_beneath(rd, parent))
+    # A ref-less clone's own `.git` borrows the run repository's objects too.
+    repos += [t / ".git" for t in trees if (t / ".git").is_dir()]
+    for g in (r for r in repos if _is_git_dir(r)):
+        # Relative alternates are relative to the objects directory.
+        repoint(g / "objects" / "info" / "alternates", "", g / "objects")
+        repoint(g / "config", "worktree = ", g)
+        admin = g / "worktrees"
+        for n in (_listdir_beneath(rd, admin) if admin.is_dir() else []):
+            # `gitdir` is relative to its own administrative directory.
+            repoint(admin / n / "gitdir", "", admin / n)
+    for t in trees:
+        repoint(t / ".git", "gitdir: ", t)
+    # What an install made for the old paths is its output, not a record:
+    # the resume's install makes it again for the new ones.
+    for derived in (STORES_HOME_NAME, SELFCHECK_COPIES_NAME):
+        _remove_beneath(rd, trees_dir / derived)
+    for t in trees:
+        # Only a tree of the run has an install of leerie's to make again; a
+        # directory git cannot read as one is no tree leerie uses.
+        if not isinstance(_run_tree_location(t), tuple):
+            continue
+        ignored = _ignored_paths(t)
+        if ignored is None:
+            raise RunLayoutMigrationError(
+                f"the ignored files of {t.name} cannot be listed")
+        for rel in sorted(ignored):
+            _remove_beneath(t, t / rel.rstrip("/"))
+    data = st.data
+    for key in ("working_branch", "pr_base_branch", "base_sha"):
+        if key in data:
+            value = data.pop(key)
+            if value is not None:
+                st.repo_entry(alias).setdefault(key, value)
+    if data.get("run_repo") == RUN_REPO_NAME:
+        data["run_repo"] = _run_repo_path(rd, alias).name
+    for k in list(data):
+        data[k] = _moved_state_paths(data[k], moves)
+    st.save()
+
+
+# Layout n -> the step that carries a run directory from n to n + 1. Every
+# layout from OLDEST_MIGRATABLE_LAYOUT up to RUN_LAYOUT_VERSION has one.
+_RUN_LAYOUT_STEPS: dict[int, Callable[["State"], None]] = {
+    4: _run_layout_4_to_5,
+}
+
+
+def _run_layout_migratable(layout: object) -> bool:
+    """True when a resume carries a run directory of `layout` forward to
+    RUN_LAYOUT_VERSION, one step per layout."""
+    return (isinstance(layout, int) and not isinstance(layout, bool)
+            and OLDEST_MIGRATABLE_LAYOUT <= layout < RUN_LAYOUT_VERSION
+            and all(n in _RUN_LAYOUT_STEPS
+                    for n in range(layout, RUN_LAYOUT_VERSION)))
+
+
+def _migrate_run_layout(st: "State", verb: str) -> None:
+    """Carry the run directory `st` holds (locked, its `state.json` loaded)
+    forward to RUN_LAYOUT_VERSION when its layout has the steps for it
+    (DESIGN §6 *A run directory is continued only by a leerie of its
+    layout*). `run_layout` is rewritten to n + 1 only after the step from n
+    finished, so an interrupted step runs again on the next `resume`. Any
+    other layout is left for `_refuse_other_run_layout`."""
+    while _run_layout_migratable(layout := st.data.get("run_layout")):
+        log(f"run {st.run_id}: carrying its run directory from run layout "
+            f"{layout} to {layout + 1} before `{verb}`")
+        try:
+            _RUN_LAYOUT_STEPS[layout](st)
+        except (OSError, subprocess.SubprocessError, ValueError,
+                RunLayoutMigrationError) as e:
+            die(f"run {st.run_id}: could not carry its run directory from "
+                f"run layout {layout} to {layout + 1} before `{verb}`: {e}. "
+                "Nothing recorded it as done; `leerie resume` runs the step "
+                "again once the cause is fixed.")
+        st.data["run_layout"] = layout + 1
+        st.save()
 
 
 def _refuse_other_run_layout(st: "State", verb: str) -> None:
@@ -95645,9 +95824,13 @@ def main() -> int | None:
     # the verbs that spawn workers in an existing run directory (`--phase`
     # names its run with `--run-id`, so `st` is that run). No state.json:
     # each says so itself further on.
+    # A run directory of an older layout that has the steps for it is
+    # carried forward first, at the same point and under the same lock (DESIGN
+    # §6 *A run directory is continued only by a leerie of its layout*).
     if (args.resume or args.phase) and st.load():
-        _refuse_other_run_layout(
-            st, "resume" if args.resume else f"--phase {args.phase}")
+        verb = "resume" if args.resume else f"--phase {args.phase}"
+        _migrate_run_layout(st, verb)
+        _refuse_other_run_layout(st, verb)
     # The run's invocation is this process's from here: every exit of
     # `main()` below, whichever statement it comes from, is seen by the one
     # owner of the death record (DESIGN §6 *A run that died says so*). Not a

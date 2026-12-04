@@ -8270,19 +8270,40 @@ sample's probe never counts for the next.
   layout's run over a later old one; `--phase` on an old layout is refused
   before its workers; a fresh run records `run_layout` and a resume never
   rewrites it; `leerie list` shows an old run with work left as
-  `other-leerie`, and the overlay leaves orphans and finished runs alone.
+  `other-leerie`, and the overlay leaves orphans and finished runs alone
+  (a migratable layout 4 is not overlaid).
   Replaces `tests/test_run_repo.py`'s pins of the old refusal, which keyed
   on `run_repo`-absent-and-`branch`-present and refused only after the run
   directory was loaded. Three pin the workspace's sibling layout (DESIGN §6
-  *The workspace*, layout 5): a layout-4 run directory (flat `repo`,
-  `worktrees/`) is refused on `resume`, naming layout 4 and the leerie that
-  made it, and left untouched; `_run_repo_path`, `_run_worktrees`,
+  *The workspace*, layout 5): a layout-3 run directory, older than every
+  step, is refused on `resume`, naming layout 3 and the leerie that made it,
+  and left untouched (a layout-4 one is carried forward:
+  `tests/test_run_layout_migration.py`); `_run_repo_path`, `_run_worktrees`,
   `_run_tree_repos` and `_run_clone_gits` are `repo.<alias>`,
   `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>` beside
   `state.json`, two aliases never share one, and the unsuffixed call is
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
+- `tests/test_run_layout_migration.py` (6 tests; DESIGN §6 *A run
+  directory is continued only by a leerie of its layout*, #619): over a
+  layout-4 run directory carrying the git records leerie 0.113.43 itself
+  wrote (flat `repo`, tree repositories with absolute `alternates`, each
+  tree's `.git` and each `gitdir` naming the other, a ref-less clone's
+  `clone-gits/` `core.worktree`, the stores beside the trees) and the flat
+  per-repo keys and path values of a real layout-4 `state.json`, the real
+  `main()`'s `resume` carries it to layout 5 and drives it: the four
+  directories are renamed to `.<alias>`, no file outside the reflogs names
+  an old path, `_run_tree_location` finds each tree in its new repository,
+  the subtask's commit and uncommitted edit come through while its ignored
+  install output and the old stores go, `repos[<alias>]` holds the moved
+  keys, `planning_worktree` and the provision path are re-rooted while prose
+  and an unmoved path keep their exact spelling, and the run repository
+  passes `_run_repo_unusable`. A bare `resume` picks such a run and
+  carries it forward; `--phase judge` carries it forward before the judge
+  runs; the step run twice after a partial rename gives the same result
+  and records no layout itself; a relative record stays relative; and the
+  steps cover exactly `OLDEST_MIGRATABLE_LAYOUT` to `RUN_LAYOUT_VERSION`.
 - `tests/test_workspace_resolution.py` (12 functions, 13 cases; DESIGN §6
   *The workspace*, *Workspace manifest is operator authority*), the real
   launcher over a stub container runtime (`tests/launcher_stub_run.py`): a
