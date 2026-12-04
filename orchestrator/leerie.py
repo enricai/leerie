@@ -34517,16 +34517,21 @@ def _ensure_orchestrator_bytecode() -> None:
 
 def _forbidden_command_hook_settings(forbidden: list[str | dict],
                                      deny_kills: bool = False,
-                                     reader: dict | None = None) -> str | None:
+                                     reader: dict | None = None,
+                                     probe_shell: dict | None = None
+                                     ) -> str | None:
     """The `--settings` JSON carrying the PreToolUse hook, or None when the
-    task forbids nothing, kills are not denied and the worker is no reader
+    task forbids nothing, kills are not denied, the worker is no reader
     (`reader`: `_reader_hook_payload`, DESIGN §8 *A reader's grant holds in
-    every shape the shell composes it*). The payload travels
+    every shape the shell composes it*) and no falsifier (`probe_shell`:
+    `_falsifier_shell_payload`, DESIGN §8 *A falsifier's shell runs its
+    probe and reads*). The payload travels
     base64-encoded in the hook's own argv — no file is shared with the
     worker, so no ownership question arises on any runtime. The
     orchestrator's own interpreter runs it, so the hook imports exactly the
     leerie the orchestrator is running."""
-    if not forbidden and not deny_kills and reader is None:
+    if (not forbidden and not deny_kills and reader is None
+            and probe_shell is None):
         return None
     # The hook loads leerie from the bytecode this makes, never compiling it
     # before every Bash call; here, so every producer of the hook (each
@@ -34541,6 +34546,8 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
     body: dict = {"forbidden": entries, "kills": bool(deny_kills)}
     if reader is not None:
         body["reader"] = reader
+    if probe_shell is not None:
+        body["probe_shell"] = probe_shell
     payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode(
         "ascii")
     command = " ".join(shlex.quote(w) for w in (
@@ -34889,21 +34896,26 @@ def _pin_cli_settings(cmd: list[str], pinned: Mapping[str, str]
     return out
 
 def _hook_payload(raw: object
-                  ) -> tuple[list[str | dict], bool, dict | None]:
-    """(forbidden entries, deny kills, reader grant) from the hook's decoded
-    payload. A bare list is the forbidden-commands-only shape; an entry is a
-    command string or a scoped `_process_constraints` entry; the reader
-    grant is `_reader_hook_payload`'s, None when absent."""
+                  ) -> tuple[list[str | dict], bool, dict | None,
+                             dict | None]:
+    """(forbidden entries, deny kills, reader grant, falsifier shell) from
+    the hook's decoded payload. A bare list is the forbidden-commands-only
+    shape; an entry is a command string or a scoped `_process_constraints`
+    entry; the reader grant is `_reader_hook_payload`'s and the falsifier's
+    shell `_falsifier_shell_payload`'s, each None when absent."""
     if isinstance(raw, list):
-        return [c for c in raw if _forbidden_spec(c) is not None], False, None
+        return ([c for c in raw if _forbidden_spec(c) is not None], False,
+                None, None)
     if isinstance(raw, dict):
         f = raw.get("forbidden")
         reader = raw.get("reader")
+        shell = raw.get("probe_shell")
         return ([c for c in f if _forbidden_spec(c) is not None]
                 if isinstance(f, list) else [],
                 raw.get("kills") is True,
-                reader if isinstance(reader, dict) else None)
-    return [], False, None
+                reader if isinstance(reader, dict) else None,
+                shell if isinstance(shell, dict) else None)
+    return [], False, None, None
 
 
 # --- A reader's grant in every shape (DESIGN §8 *A reader's grant holds in
@@ -34988,17 +35000,23 @@ def _reader_hook_payload(allowed_tools: str) -> dict | None:
 
 def _reader_command_granted(command: object, reader: Mapping, *,
                             root: str, cwd: str,
-                            env: Mapping[str, str]) -> bool:
+                            env: Mapping[str, str],
+                            runs: Callable[[list[str], str], bool] | None
+                            = None) -> bool:
     """True when every command `command` runs (`_shell_subcommands`) is one
     `reader["allow"]` names, or shell structure that runs no program (DESIGN
-    §8 *A reader's grant holds in every shape the shell composes it*). Reads
-    only shell-command strings. False on anything it cannot read."""
+    §8 *A reader's grant holds in every shape the shell composes it*), or
+    — with `runs` — one `runs(words, cwd)` grants, `cwd` being where a
+    granted `cd` left the command (the falsifier's probe runs, DESIGN §8 *A
+    falsifier's shell runs its probe and reads*). Reads only shell-command
+    strings. False on anything it cannot read."""
     try:
         if not isinstance(command, str) or not command.strip():
             return False
         allow = [p for p in reader.get("allow") or [] if isinstance(p, str)]
         tree = reader.get("tree") is True
         root_r = os.path.realpath(root)
+        cur = cwd
         segs = _shell_subcommands(command)
         if not segs:
             return False
@@ -35017,6 +35035,8 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                         and _reader_own_name(words[1], env)
                         and (len(words) == 2 or words[2] == "in")):
                     return False
+                continue
+            if runs is not None and runs(words, cur):
                 continue
             assigned = False
             while words and _READER_ASSIGN.match(words[0]):
@@ -35040,9 +35060,10 @@ def _reader_command_granted(command: object, reader: Mapping, *,
             if head == "cd":
                 if len(words) != 2 or any(c in words[1] for c in "$`~*?["):
                     return False
-                to = os.path.realpath(os.path.join(cwd, words[1]))
+                to = os.path.realpath(os.path.join(cur, words[1]))
                 if to != root_r and not to.startswith(root_r + os.sep):
                     return False
+                cur = to
                 continue
             text = " ".join(words)
             if not any(_rule_matches(text, p) for p in allow):
@@ -35056,15 +35077,196 @@ def _reader_command_granted(command: object, reader: Mapping, *,
         return False
 
 
+# --- A falsifier's shell runs its probe and reads (DESIGN §8 *A falsifier's
+# shell runs its probe and reads*) ---
+#
+# Existing tests' outcome is leerie's own measurement and a sample's verdict
+# rests on its one probe, which code re-runs: the falsifier's shell is a
+# granted shell, decided by the forbidden-command hook. An ALLOW list, so a
+# shape it does not read is refused, never let through.
+
+# The read verbs of the grant, as `_rule_matches` globs. No `find`, `awk` or
+# `sed`: each can run a program.
+FALSIFIER_SHELL_READS = (
+    "git diff *", "git show *", "git log *", "git status *",
+    "git ls-files *", "git grep *", "ls *", "cat *", "head *", "tail *",
+    "wc *", "grep *", "rg *", "pwd", "echo *", "file *", "stat *")
+# A word a probe run may not hold: an expansion, a substitution's stand-in
+# (`$_`), a glob or a home reference — what it names is not read here.
+_PROBE_RUN_UNREAD_CHARS = frozenset("$`*?[~")
+# What the notice and the deny reason show in place of each placeholder.
+_PROBE_RUN_FORM_SHOWN = {
+    "{files}": "<your probe file>", "{test_files}": "<your probe file>",
+    "{test_packages}": "./<your probe's directory>",
+    "{test_targets}": "--test <your probe's file stem>", "{base}": "HEAD"}
+
+
+def _falsifier_shell_payload(repo_root: str | Path,
+                             state_data: Mapping) -> dict:
+    """The falsifier's shell grant the hook decides by: `{allow: read
+    verbs, runs: [{template, env}], globs, leads}`. `runs` holds the
+    repository's scoped test-file command (`resolve_test_files_scoped`) and,
+    when the run's browser channel is viable, the suite's (with its
+    environment's names, the only assignments allowed before it)."""
+    runs: list[dict] = []
+    template = resolve_test_files_scoped(Path(repo_root))
+    if template:
+        runs.append({"template": template, "env": []})
+    suite = _browser_suite_of(state_data)
+    if suite is not None and suite.get("template"):
+        runs.append({"template": str(suite["template"]),
+                     "env": sorted(_browser_suite_env(suite))})
+    return {"allow": list(FALSIFIER_SHELL_READS), "runs": runs,
+            "globs": resolve_test_file_globs(Path(repo_root)),
+            "leads": FALSIFIER_LEADS_DIR}
+
+
+def _probe_run_form(template: str) -> str:
+    """`template` as the notice shows it: each placeholder named."""
+    for k, v in _PROBE_RUN_FORM_SHOWN.items():
+        template = template.replace(k, v)
+    return template
+
+
+def _falsifier_shell_notice(shell: Mapping) -> str:
+    """The notice paired with the falsifier's shell grant (deny alone ended
+    2/2 workers `blocked`, #292), and the hook's deny reason."""
+    forms = [_probe_run_form(str(r.get("template") or ""))
+             for r in shell.get("runs") or []]
+    run = ("; ".join(f"`{f}`" for f in forms) if forms
+           else "none: this repository has no scoped test command")
+    return ("YOUR SHELL RUNS YOUR PROBE AND READS, nothing else: leerie "
+            "measures the repository's existing tests itself, and re-runs "
+            "your probe itself. A Bash call is refused unless every command "
+            "in it is a read (" + ", ".join(
+                f"`{r.removesuffix(' *')}`" for r in shell.get("allow") or [])
+            + ") or a run of the files you created in this tree, or of the "
+            f"held-out files under {shell.get('leads') or FALSIFIER_LEADS_DIR}"
+            "/, named literally (no variable, glob or substitution), in this "
+            f"form: {run} — options may follow. Read files with your Read, "
+            "Grep and Glob tools.")
+
+
+def _probe_run_permitted(lane: Path, shell: Mapping) -> list[str]:
+    """The files a falsifier sample may run, relative to its checkout
+    `lane`: the tests it created (`_falsifier_created_tests`) and its
+    held-out leads (regular files under the leads directory, reached
+    without a link: `_glob_beneath`, `_regular_file_beneath`)."""
+    globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
+    out = _falsifier_created_tests(lane, globs)
+    leads = str(shell.get("leads") or FALSIFIER_LEADS_DIR)
+    out += [str(p.relative_to(lane))
+            for p in _glob_beneath(lane, f"{leads}/**/*")
+            if _regular_file_beneath(lane, p)]
+    return out
+
+
+def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
+    """Whether the path `rel` (relative to `lane`) is a tracked file or a
+    directory holding a tracked test-shaped file: a run of it would run the
+    repository's existing tests. True when git cannot say."""
+    args, env = _git_view(lane)
+    r = subprocess.run(["git", *args, "--literal-pathspecs", "ls-files",
+                        "-z", "--", rel], capture_output=True, check=False,
+                       env=env, timeout=60)
+    if r.returncode != 0:
+        return True
+    listed = [p for p in os.fsdecode(r.stdout).split("\0") if p]
+    norm = os.path.normpath(rel)
+    return any(p == norm or _is_test_file(p, globs) for p in listed)
+
+
+def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
+                       cwd: str) -> bool:
+    """Whether the command `words` (one subcommand, run in `cwd` in the
+    checkout `root`) is a probe run the falsifier's shell grants (DESIGN §8
+    *A falsifier's shell runs its probe and reads*): one of `shell["runs"]`'
+    templates, its words first (after only its environment's
+    assignments), naming at least one file the sample may run
+    (`_probe_run_permitted`) by that file's own rendering
+    (`_render_scoped`), every other word one of those, one of the
+    template's own, an option or an option's value; no word unread here;
+    no word naming a tracked file or a directory holding a tracked test
+    file. Mechanical strings only."""
+    if any(c in w for w in words for c in _PROBE_RUN_UNREAD_CHARS):
+        return False
+    lane = Path(os.path.realpath(root))
+    globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
+    permitted: list[str] | None = None
+
+    def rel_in_lane(w: str) -> str | None:
+        p = os.path.realpath(os.path.join(cwd, w))
+        if p != str(lane) and not p.startswith(str(lane) + os.sep):
+            return None
+        return os.path.relpath(p, lane)
+
+    for run in shell.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        template = str(run.get("template") or "")
+        try:
+            lit = shlex.split(template)
+        except ValueError:
+            continue
+        cut = next((k for k, w in enumerate(lit) if "{" in w), len(lit))
+        prefix, own = lit[:cut], {w for w in lit[cut:] if "{" not in w}
+        envs = {str(e) for e in run.get("env") or []}
+        i = 0
+        while (i < len(words) and _READER_ASSIGN.match(words[i])
+               and _READER_ASSIGN.match(words[i]).group(1) in envs):
+            i += 1
+        body = words[i:]
+        if not prefix or body[:len(prefix)] != prefix:
+            continue
+        if permitted is None:
+            permitted = _probe_run_permitted(lane, shell)
+        tokens: set[str] = set()
+        for f in permitted:
+            r = _render_scoped(template, [f], "HEAD", globs)
+            if r:
+                tokens |= {os.path.normpath(w) for w in shlex.split(r)
+                           if w not in lit}
+        hit = False
+        value_ok = False
+        for w in body[len(prefix):]:
+            name = w.split("::", 1)[0]
+            rel = rel_in_lane(name) if name else None
+            if w.startswith("-"):
+                # An option; its `=value` or next word may name a path.
+                value_ok = "=" not in w
+                v = w.split("=", 1)[1] if "=" in w else ""
+                vrel = rel_in_lane(v) if v else None
+                if (vrel is not None and os.path.exists(lane / vrel)
+                        and _names_tracked_test(lane, vrel, globs)):
+                    return False
+                continue
+            if rel is not None and os.path.exists(lane / rel) and \
+                    _names_tracked_test(lane, rel, globs):
+                return False
+            if os.path.normpath(name) in tokens or rel in tokens:
+                hit = True
+            elif w in own or value_ok:
+                pass
+            else:
+                return False
+            value_ok = False
+        if hit:
+            return True
+    return False
+
+
 def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                                  stdout: TextIO) -> int:
     """The hook process: deny a Bash call that runs a forbidden command or
     kills processes by name; else, for a reader, allow one its grant holds
-    (`_reader_command_granted`). Always returns 0 and fails open — a matcher
-    error, a malformed event or payload allows the call (the deny rules
-    still stand); a crash here must not block every Bash call of a run."""
+    (`_reader_command_granted`); else, for a falsifier, deny one its shell
+    grant does not hold (`_probe_run_granted`; DESIGN §8 *A falsifier's
+    shell runs its probe and reads*). Always returns 0 and fails open — a
+    matcher error, a malformed event or payload allows the call (the deny
+    rules still stand); a crash here must not block every Bash call of a
+    run. A command the grant cannot read is not granted: that is denied."""
     try:
-        forbidden, deny_kills, reader = _hook_payload(
+        forbidden, deny_kills, reader, shell = _hook_payload(
             json.loads(base64.b64decode(argv[1]).decode("utf-8")))
         event = json.load(stdin)
         command = ((event.get("tool_input") or {}).get("command")
@@ -35078,12 +35280,20 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                        command, reader,
                        root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
                        cwd=cwd, env=os.environ))
+        root = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+        refused = (shell is not None and not hit and not kill
+                   and not _reader_command_granted(
+                       command, {"allow": shell.get("allow") or []},
+                       root=root, cwd=cwd, env=os.environ,
+                       runs=lambda words, at: _probe_run_granted(
+                           words, shell, root=root, cwd=at)))
     except Exception:
         return 0
     reason = (f"forbidden command: {hit} — the task forbids it" if hit else
               f"process kill by name or pattern ({kill}) — other workers "
               "share this process table; stop your own background task "
-              "with TaskStop, or `kill` a PID you saved" if kill else None)
+              "with TaskStop, or `kill` a PID you saved" if kill else
+              _falsifier_shell_notice(shell) if refused else None)
     if reason:
         stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -35298,14 +35508,22 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # orchestrator notice (DESIGN §9 *A command the task forbids*): measured,
     # the classifier returned the whole-suite notice as a task constraint.
     # Its deny rules, hook and env still bind it.
+    # A falsifier's shell runs its probe and reads (DESIGN §8 *A
+    # falsifier's shell runs its probe and reads*): the hook denies the
+    # rest, so its notice goes with it from here, never apart (#292).
+    probe_shell = (_falsifier_shell_payload(repo_root, state_data)
+                   if worker == "falsifier" else None)
     notices = [] if worker in NOTICE_FREE_WORKERS else [
         n for n in (suite_notice, forbidden_notice,
                     PROCESS_KILL_NOTICE if deny_kills else None,
-                    db_notice) if n]
+                    db_notice,
+                    _falsifier_shell_notice(probe_shell)
+                    if probe_shell is not None else None) if n]
     # A reader's grant decided in every shape the shell composes it (DESIGN
     # §8 *A reader's grant holds in every shape the shell composes it*).
     settings = _forbidden_command_hook_settings(
-        forbidden, deny_kills, _reader_hook_payload(allowed_tools))
+        forbidden, deny_kills, _reader_hook_payload(allowed_tools),
+        probe_shell)
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
@@ -58450,8 +58668,12 @@ def _browser_suite_candidate(recs: list[dict], tree: Path,
 def _browser_suite(st: "State") -> dict | None:
     """The run's browser channel: `ci_parity.browser_suite` when code saw it
     run here (`viable`), else None."""
-    data = getattr(st, "data", None)
-    ci = data.get("ci_parity") if isinstance(data, dict) else None
+    return _browser_suite_of(getattr(st, "data", None))
+
+
+def _browser_suite_of(data: object) -> dict | None:
+    """`_browser_suite` of a run's state data."""
+    ci = data.get("ci_parity") if isinstance(data, Mapping) else None
     bs = ci.get("browser_suite") if isinstance(ci, dict) else None
     return bs if isinstance(bs, dict) and bs.get("viable") else None
 
@@ -74346,6 +74568,21 @@ def _falsifier_runs_probe(cmd: str, rel: str, lane: str | Path,
     return False
 
 
+def _falsifier_created_tests(lane: Path, globs: list[str]) -> list[str]:
+    """The test-shaped files a falsifier sample created in its checkout
+    `lane`, sorted, relative to it: untracked and not ignored, outside the
+    leads, regular files (leerie's addressed listing, never a link
+    followed) — whatever tool wrote them. Its probe activity is read from
+    them (`_falsifier_probe_activity`), and its shell may run them
+    (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe
+    and reads*)."""
+    return sorted(
+        rel for rel in (_untracked_listing(lane) or [])
+        if not rel.startswith(FALSIFIER_LEADS_DIR + "/")
+        and _is_test_file(rel, globs)
+        and _regular_file_beneath(lane, lane / rel))
+
+
 def _falsifier_probe_activity(log_path: Path, tree: str | Path,
                               repo_root: Path) -> dict:
     """Did the sample leave a probe in its lane, and run it? `{created,
@@ -74356,13 +74593,8 @@ def _falsifier_probe_activity(log_path: Path, tree: str | Path,
     followed) — whatever tool wrote them, a shell heredoc included (review
     round 24 M1). `ran`: a Bash command of its registered transcript runs
     one of them (`_falsifier_runs_probe`)."""
-    globs = resolve_test_file_globs(repo_root)
     lane = Path(tree)
-    files = sorted(
-        rel for rel in (_untracked_listing(lane) or [])
-        if not rel.startswith(FALSIFIER_LEADS_DIR + "/")
-        and _is_test_file(rel, globs)
-        and _regular_file_beneath(lane, lane / rel))
+    files = _falsifier_created_tests(lane, resolve_test_file_globs(repo_root))
     verbs = frozenset(_blt_verbs(repo_root))
     cmds = [str(inp.get("command") or "") for _k, inp, _r
             in _iter_log_tool_use(log_path, kinds=("Bash",))]

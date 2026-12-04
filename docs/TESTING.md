@@ -10391,6 +10391,33 @@ On origin/main the real-path test fails by value (`[] == [0]`). Mutation-
 checked: dropping the `surface` break turns 5 tests red; skipping the
 witness check turns 7 red.
 
+## A falsifier's shell runs its probe and reads
+
+`tests/test_falsifier_probe_shell.py` (DESIGN §8 *A falsifier's shell runs
+its probe and reads*, issue #622) runs the real `_falsify_items` on the
+synthetic pytest repository of `tests/test_regression_item_falsified.py`,
+only `claude_p` and the TS AST facts stubbed. Inside the sample, after it
+writes its probe and a lead, the settings are built as `claude_p` builds
+them (`_worker_guard` for the call's own tools and worker) and the real
+`scripts/forbidden-command-hook.py` decides real PreToolUse events in the
+sample's own checkout.
+
+- Denied, each with the reason naming the repository's scoped form: the
+  tracked test file alone or beside the probe, the whole suite, the root,
+  a file list in a shell variable (the #622 shape), a loop over test
+  files, a background batch, a substitution, `sh -c`, `xargs`, and an
+  ad-hoc interpreter call.
+- Let through: the probe (with options and a `::case`), the probe after a
+  `cd` into its directory, a lead, `git diff`, and reads.
+- The deny reason is one of the notices `_worker_guard` sends the same
+  worker (#292); no other acting worker gets the payload or the notice;
+  the real `claude_p` argv of a falsifier carries the grant built from
+  the repository's `test_scoped`.
+
+Against origin/main's code 3 of the 5 are red (the let-through test and the
+other-workers test hold there too). Mutation-checked: turning the hook's
+deny off turns 2 red; `_names_tracked_test` always False turns 1 red.
+
 ## A "no regressions" item is always a falsifier item, confirmed base against head
 
 `tests/test_regression_item_falsified.py` (DESIGN §8 *A test outcome is the

@@ -15390,7 +15390,8 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   the falsifier runs no existing test file or suite, only its one probe
   (the held-out acceptance files in its leads are not the repository's
   tests and stay leads it may run): what is left to it is behaviour no
-  existing test pins. The note is shown
+  existing test pins, and its shell enforces it (*A falsifier's
+  shell runs its probe and reads*). The note is shown
   whether or not there are hunks or findings, never for an item without a
   test outcome, and never to the base-tree falsifier (no diff exists
   there). It is the falsifier's half of what the conformer is told
@@ -16303,6 +16304,58 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   the judge's typed unmet parts for that item (hypotheses, never
   expected values). It writes ONE new probe test through a public entry
   point, asserting the item's own words, and runs it.
+- **A falsifier's shell runs its probe and reads; code enforces it.**
+  Existing tests' outcome on a tree is leerie's own measurement (*A test
+  outcome is the failing-test-ID diff's to settle*), and a sample's
+  verdict rests on its one probe, which code re-runs itself (B\*, below):
+  nothing leerie consumes comes out of a falsifier running the
+  repository's existing tests. Telling it so was not enough. Measured on
+  two live runs after the payload note: a "no regressions" item's sample
+  ran "the existing tests that reference the changed functions" in
+  background batches and polled them until it was killed at its
+  5,400-second ceiling, its verdict lost, and the three held-out
+  evaluations queued behind it on the execution lock waited 5,399, 5,381
+  and 5,309 s; a second ran coupled test batches for 85 minutes before
+  its result (evaluations waiting 5,079, 5,061 and 5,009 s). A waiting
+  evaluation stops every new worker, so one such sample idles the whole
+  falsifier pool. So the falsifier's shell is a granted shell, decided by
+  leerie's PreToolUse hook for every falsifier sample (the final tree's
+  and the base tree's alike), sent by the one owner of every worker's
+  guard layers with its notice (deny alone ended 2/2 workers `blocked`,
+  #292). Every command a Bash call runs (the quote-aware subcommand scan
+  of *The whole suite is orchestrator-owned*) must be one of:
+  - a read verb of its grant (`git diff`/`show`/`log`/`status`/`ls-files`/
+    `grep`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `pwd`,
+    `echo`, `file`, `stat`) or shell structure that runs no program, as a
+    reader's grant is decided (*A reader's grant holds in every shape the
+    shell composes it*) — no `find`, `awk` or `sed`, each of which can
+    run a program;
+  - a **probe run**: the repository's own scoped test-file command
+    (`resolve_test_files_scoped`), or the run's browser suite's, over files
+    the sample may run — the test-shaped files it created in its checkout
+    (untracked and not ignored, the set its probe activity is read from)
+    and its held-out leads. Which words name such a file is the
+    repository's own rendering of that file (`_render_scoped`: a path, a
+    Go package directory, a cargo `--test` target), so the rule is the
+    same in every language. The command starts with the template's words;
+    it names at least one such file; every other word is one of those
+    files' words, one of the template's own, an option or an option's
+    value; no word holds an expansion, a substitution or a glob; and no
+    word names a tracked file or a directory holding a tracked test file.
+    The only assignments before it are the browser suite's own
+    environment names.
+
+  Anything else is denied, with a reason naming the form. It is an allow
+  list, not a deny list: a shape the rule does not read — a file list in a
+  shell variable, `sh -c`, `xargs`, a script, the repository's own `test`
+  script — is refused, never let through, so there is no arms race of
+  spellings (the whole-suite deny matches roots only, and lets a
+  multi-file list through). The probe is re-run by code wherever it
+  counts; whatever the sample's own runs printed is its own working, and
+  its other uses of a shell (an ad-hoc script, a one-line interpreter
+  call) are what it gives up. A deny the hook cannot decide (a malformed
+  event) fails open, as every decision of the hook does: the deny rules
+  still stand. *Not benched* (*What ships is what was measured*, item 7).
 - **What ships is what was measured.** The falsifier's system prompt
   is the frozen F+ prompt and its leads addendum, concatenated
   verbatim, and its input is the frozen F+ user prompt. The only
@@ -16380,6 +16433,10 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      also gets its regression leads (the run's changed hunks and verified
      review findings; *A test outcome is the failing-test-ID diff's to
      settle*). Neither was benched; the Q2 numbers do not describe them.
+  7. its shell is a granted shell (*A falsifier's shell runs its probe and
+     reads*), and its input ends with the orchestrator's notice naming
+     the form. The F+ samples had an unrestricted shell. Not benched; the
+     Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
