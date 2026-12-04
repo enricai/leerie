@@ -308,13 +308,15 @@ def test_a_set_aside_the_redrive_met_is_scoped_out_and_does_not_veto(
     assert out == "done", reasons
 
 
-def test_a_new_set_aside_the_pass_never_settled_is_not_asked_and_not_a_defect(
+def test_a_new_set_aside_the_pass_never_settled_is_asked_and_adds_no_veto(
         env, monkeypatch):  # noqa: F811
-    """Reuse-only: the shipping-tree conformer sets aside a finding the pass
-    never set aside (no settled intent verdict). The re-decision runs AFTER
-    the last intent stop, so it must NOT register/ask a new question — it
-    skips the set-aside. Not a silent false-done: the finding's item is in
-    `unmet_final`, which `_decide_outcome` vetoes on in its own right."""
+    """The shipping-tree conformer sets aside a finding the pass never set
+    aside (no settled intent verdict). The re-decision asks the resolver,
+    as the pass does (#638), under an id of the finding's content and
+    reason, not of `pr-0`. One it leaves open, on an item still unmet on
+    the shipped tree, adds no defect: that item is already a veto
+    `_decide_outcome` makes in its own right. It is returned open, with no
+    row, for the operator's stop."""
     leerie, st = env["leerie"], env["st"]
     _set_aside_env(env, still_unmet=True)
     # The pass settled nothing about pr-0: no intent question for it.
@@ -324,16 +326,21 @@ def test_a_new_set_aside_the_pass_never_settled_is_not_asked_and_not_a_defect(
 
     async def fake(**kw):
         schemas.append(kw["schema_key"])
-        # A resolver call here is the bug: the re-decision asks a new
-        # question at outcome time. Fail loudly if it happens.
-        assert kw["schema_key"] == "conformer", (
-            f"re-decision opened a new question: {kw['schema_key']}")
+        if kw["schema_key"] == "intent_resolver":
+            return {"decision": "the sources pull both ways", "answer": "no",
+                    "task_asks": "part", "base_has_it": False,
+                    "status": "unsettled", "evidence": []}
         return _set_aside_reply(Path(kw["cwd"]))
     monkeypatch.setattr(leerie, "claude_p", fake)
     rec = _redecide(env)
-    assert schemas == ["conformer"], schemas
+    assert schemas == ["conformer", "intent_resolver"], schemas
     assert rec["residual_defects"] == [], rec["residual_defects"]
-    # No new intent question was left open after the last stop.
-    assert "intent-finding-pr-0" not in (st.data.get("intent_questions") or {})
+    [(qid, q)] = list(st.data["intent_questions"].items())
+    assert qid.startswith("intent-finding-shipped-") and qid != \
+        "intent-finding-pr-0"
+    assert q["context"]["shipping_tree"] is True
+    assert leerie._intent_decision(st, qid) is None
+    assert [(o["qid"], o["row"]) for o in rec["open_set_asides"]] == [
+        (qid, None)]
     out, reasons = _outcome(env)
     assert _defect_reasons(reasons) == [], reasons

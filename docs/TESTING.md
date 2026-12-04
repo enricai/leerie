@@ -2485,8 +2485,10 @@ reason. The defect-contract finding is scoped by the latest contract verdict
   pass's rounds but not to the re-decision. A correct `incorrect` set-aside
   of it is then no `set_aside_unsettled` veto, and the outcome is `done`, on
   both an unmoved and a moved tree.
-- One the recheck still calls unmet stays shown with the pass's own text,
-  and the same set-aside, with nothing settled for it, is `unconverged`.
+- One the recheck still calls unmet stays shown with the pass's own text.
+  The same set-aside, with nothing settled for it, is asked of the resolver
+  (#638), and the resolver's `yes` makes it a `set_aside_refused` defect, so
+  the run is `unconverged`.
 - The pass's settled `no` for that set-aside is reused there, and the
   outcome is `done`.
 
@@ -2497,15 +2499,38 @@ the shipped tree's review's own (`prs-<k>`). Paths covered: a verified
 shipped-only finding on an item final detection calls met is shown
 (`pr-1`, `prs-0`) while the first review's finding on that same met item
 stays scoped out in the same round, and the outcome is `unconverged` on it
-(judge 535 P1b); the same finding set aside with no settled verdict is a
-`set_aside_unsettled` defect, with no intent question asked, and the outcome
-is `unconverged`; with `_PR_REVIEW_SHOWN` first-review findings on the met
+(judge 535 P1b); with `_PR_REVIEW_SHOWN` first-review findings on the met
 item, the scope drops them before the display bound, so the shipped review's
 finding is still shown and counted; the standing-defects note asks for an answer to every
 `defect-<j>` and says an unanswered one leaves once its code changed, which
 is what a silent re-judge of #495's two fixed defects then does (`done`).
 Its fixture holds off the re-drive's own judgment the same way
 (`_redrive_judged_after`).
+
+The same file pins #638 on that path. The resolver runs through the real
+`_settle_intent_question`, with only `claude_p` stubbed. A set-aside of the
+shipped review's finding (`prs-0`, `deliberate`) has no settled verdict by
+construction, so the re-decision asks the resolver under
+`intent-finding-shipped-<hash>`:
+- The resolver's `no` lets the set-aside stand: no residual defect, and the
+  outcome is `done`. Before #638 it was `unconverged` on
+  `set_aside_unsettled`.
+- Its `yes` is a `set_aside_refused` defect, `driven`, and the outcome is
+  `unconverged`.
+- A question it leaves open stops the run after the re-decision
+  (`EXIT_NEEDS_ANSWERS`, that question pending), with a
+  `set_aside_unsettled` row standing until then.
+  - The operator's `no` is applied to the record and the outcome is `done`,
+    with nothing asked again.
+  - The operator's `yes` replaces the row with the refused set-aside, and
+    the pass's own `_apply_set_aside_answers` is not handed the question.
+- A question a later re-decision no longer has open is stale: it is not
+  asked, the outcome is `done`, and the PR lists it as not asked.
+
+Mutations: with the resolver call removed, the resolver tests fail, and
+`test_final_defects_of_the_shipping_tree.py`'s never-settled set-aside fails
+too, since it is now asked and adds no veto on a still-unmet item. With
+`_apply_shipped_set_aside_answers` a no-op, both operator-answer tests fail.
 
 ### A defect the re-decision finds is driven while budget remains (#608)
 
