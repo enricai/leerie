@@ -17714,7 +17714,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `no`, a `both_can_hold` not asked, and a failed judge leave the case a
    regression,
    and the conflict rule above stands (rolled back, the probe contested,
-   or first a keep-both swing). Verdicts are keyed by case **and form**: a
+   or first a keep-both swing) — unless the resolver's `no` states that
+   the task asks for none of what the probe asserts, which withdraws the
+   probe (*A probe the task does not ask for is withdrawn*, below).
+   Verdicts are keyed by case **and form**: a
    run-written verdict's key is over the text it judged, so it is reused
    while that text is unchanged and never stands for another form, and a
    verdict on the run's form never makes the case's base form
@@ -17765,7 +17768,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    case asserts as it is. Whether the task wants the new distinction, or
    wants the run's test changed, is the same reading. Only the resolver's
    `yes` makes the case task-required; its `no` leaves the case a
-   regression and the keep-both swing as before. A `both_can_hold` that
+   regression and the keep-both swing as before, unless it withdraws the
+   probe (below). A `both_can_hold` that
    needs no new distinction, on different entry points or observables,
    asks nothing, and a base case's never does: for a base case a new
    distinction that keeps both is the fix's job. The rule reads the judge's
@@ -17791,6 +17795,45 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    special-case the test's values to keep it, and to meet the items and
    commit even if that breaks it again, since the orchestrator judges
    which of the two the task requires.
+
+   *A probe the task does not ask for is withdrawn.* The resolver's `no`
+   on a run-written case says the run's test stands, and that has two
+   readings: the task requires what the run's test asserts *and* what the
+   probe asserts (keeping both is the fix's job, so the keep-both swing is
+   right), or the task does not ask for what the probe asserts at all. The
+   second is not evidence that the item is unmet. Measured on a target
+   repository's run (issue #682): a round made an item's confirmed probe
+   pass and broke two cases of a test the run had written; the resolver
+   settled `no` with verified quotes — the probe "expects … the old
+   behaviour the task removes" — and leerie, reading only `yes`, swung
+   for the probe anyway, contested it, and ended `unconverged` on an item
+   whose only failing evidence was that probe. So the two readings are
+   told apart by the resolver's typed fact, never its prose: the
+   run-written question names the behaviour the probe asserts as the
+   statement its `task_asks` is about (§11 *Intent conflicts are settled
+   with evidence, else asked*, source (c)). A settled, trusted resolver
+   `no` whose `task_asks` is `none` (the derived class `not_required`) on
+   a case the group broke **withdraws** the probe, unless some verdict of
+   the group made a case task-required for the same item: the confirmed
+   falsifier sample the group was handed is marked unconfirmed with the
+   question that withdrew it (an unconfirmed sample is no evidence for
+   any reader, as a regression item's base check already makes one), the
+   item gets no keep-both swing and no contest, the group is still rolled
+   back (its run-written case is a regression, and its note says so), and
+   the item is re-judged at once on the rolled-back tree without the
+   probe: its other sources are read again, and an item the probe alone
+   made unmet goes to the delivery judge, then, if met, to a fresh
+   falsifier, as any re-check does. The re-judge is owed although the
+   tree did not change, since the evidence did; every later re-check
+   routes the same way, since it reads the withdrawn sample from the row,
+   and a re-drive pass that starts with such an item still unmet by the
+   withdrawn probe (an interruption cut its re-judge off) reads it first.
+   `task_asks` `all` or `part`, a user's bare `no` (which states no
+   facts), and a verdict recorded before the fact keep the conflict rule
+   exactly as above. A fresh falsifier probe of the same behaviour is new
+   evidence with its own key: its verdict is keyed over its own text, so
+   it is judged and its question asked afresh, and it is bounded as any
+   evidence key is, by rule 8's one swing per key.
 
    When the item wins, the run's test is changed, in the same round, and
    measured before the round is kept; the case is never dropped from the
@@ -28175,7 +28218,12 @@ the evidence, and its answer is applied by code:
      required item, and asks whether the task requires the behaviour the
      probe asserts, so the run's test case must change — `no` when that
      test carries out this or another required item. Only `yes` makes it
-     task-required. A run-written case's `both_can_hold` on the same entry
+     task-required. Its `task_asks` is stated of the behaviour the probe
+     asserts, which the question names as its statement: a settled,
+     trusted `no` with `task_asks` `none` withdraws the probe as the
+     item's evidence, and the item is re-judged without it (§8 *A probe
+     the task does not ask for is withdrawn*). A run-written case's
+     `both_can_hold` on the same entry
      point and the same observable, or one whose joint implementation needs
      a distinction the code does not make today, is asked too, with the
      judge's joint implementation in the question: such a pair passes

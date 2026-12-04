@@ -9733,6 +9733,43 @@ the three set-case tests; the settled pairs kept in `trade_pairs` fails the
 settled-case test. `tests/test_delivery_redrive.py`'s recurring-trade test
 reads `conflicts[0]`.
 
+## A probe the task does not ask for is withdrawn
+
+`tests/test_redrive_withdrawn_probe.py` (DESIGN §8 *A probe the task does not
+ask for is withdrawn*, §11 source (c), issue #682), over `RunWritten`
+(`tests/test_redrive_run_written_contradiction.py`: the real
+`_run_delivery_redrive`, real git, a real pytest; `claude_p` stubbed as
+implementer, judge and intent resolver) with the item re-judge's workers
+stubbed too (`_delivery_judge_unmet`, `_falsify_items`, as
+`tests/test_redrive_recheck_vote.py` does).
+`test_an_exclusive_probe_the_task_does_not_ask_for_is_withdrawn`: an
+`exclusive` verdict and a resolver `no` with `task_asks` `none` — the group
+rolls back, `probe_withdrawn == [0]`, nothing contested, no swing, no
+`rollback_pass`, `withdrawn_probes` names the verdict's question, the judge
+re-reads item 0 and a fresh falsifier runs, the item leaves `unmet_final`,
+and the outcome's only reason is the world's own missing failing-test-ID diff
+(on origin/main the probe is contested and the run ends `unconverged` on it).
+`test_a_withdrawn_probe_leaves_the_judges_unmet_standing`: the judge still
+finds it unmet — unmet by `judge` alone, the sample `confirmed: False` with
+`withdrawn`, and the next swing is not handed the withdrawn probe.
+`test_a_special_case_for_a_probe_the_task_does_not_ask_for_gets_no_swing`: a
+`both_can_hold` (`SPECIAL_CASE`) withdrawn the same way schedules no swing.
+`test_a_no_that_requires_both_keeps_the_keep_both_swing`, the converse:
+`task_asks` `all` withdraws nothing and the swing and contest stand (passes on
+origin/main by design). `test_only_a_resolver_no_on_none_withdraws` pins
+`_contradiction_probe_not_required` (`part`/`all`, a user's `no` over a
+resolver `none`, and a base case withdraw nothing);
+`test_the_run_written_question_names_the_probe_as_its_statement` the
+question's last sentence; `test_a_later_recheck_reads_a_withdrawn_item_without_its_probe`
+`_redrive_recheck_items`' routing (judged, the probe never re-run); and
+`test_a_pass_reads_a_withdrawn_item_an_interruption_left_unread` the
+pass-start re-judge. The existing `_intent("no")` tests of the run-written
+file state no `task_asks`, so they keep the conflict rule unchanged. On
+origin/main 10 of the first 11 tests fail (the converse passes); with
+`_redrive_withdraw_probes` returning nothing, the three withdrawal re-drive
+tests fail; with the pass-start re-judge placed after the pass's early exit,
+the interruption test fails.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
