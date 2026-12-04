@@ -23200,7 +23200,16 @@ Two further disciplines sit at the §12 axis:
     `not_run`: in no rerun did it run — its file failed to load or the
     runner never collected it; a load error is never `fails`. `flaky`: the
     reruns disagree. Of a case the run wrote or changed, only `fails` is
-    evidence — and the one case below.
+    evidence — and the one case below. "Every rerun" is every base rerun
+    that finished with a report: one that ended with none — the budget cut
+    it, or the runner gave no verdict — is no run (§9 *A timeout is no
+    verdict*; *Which failures are new*, step 4), counts neither way, and
+    takes nothing from the reruns that did finish. A case no finished rerun
+    measured has no status. Requiring the full pair count instead voided
+    every finished rerun's evidence on one cut: measured (#610), 104 cases
+    with two of three base reruns finished read nothing, and the 32-minute
+    measurement gave no verdict at all. The same holds for both sides of
+    the pass below.
   - **A file the base cannot load: the head decides, in the same
     measurement.** A subtask that adds a module and its own tests cannot
     have a case that fails on the base: there is no module there, so the
@@ -23261,6 +23270,15 @@ Two further disciplines sit at the §12 axis:
     as changed. A change outside every case's block (a shared helper, a
     fixture) leaves the case counted, as it counts with no rule at all.
     A file that does not load on the head is still evidence of nothing.
+    Since nothing the base does can change how such a case counts, it is
+    read from the texts first and never rerun on the base: only the cases
+    the run wrote or changed are B\*'s candidates, and a file every case of
+    which the run left as it was is not rerun there at all. Measuring them
+    and then setting their statuses aside spent the base reruns on what
+    could not change a verdict (#610: three of the eight files measured had
+    only comment changes, one an 18.7 s end-to-end file, and every case of
+    theirs whose block a comment left as it was was rerun on the base for
+    nothing).
   - **A file that loads nowhere is evidence of nothing.** A run-written
     file whose own run on the tree is a load error has no case that ran:
     it covers nothing and a citation into it verifies nothing, rather than
