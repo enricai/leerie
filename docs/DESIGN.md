@@ -7054,7 +7054,15 @@ that one process, and execs the command with `DATABASE_URL` and
 grant; the shim ends the server with the command. A worker that needs a
 database for its session (the acceptance writer, the re-drive implementer
 for its self-check) is started the same way: its cluster lives in its own
-`/tmp`, inside its own Landlock domain, for its process's lifetime. The
+`/tmp`, inside its own Landlock domain, for its process's lifetime. It is
+started on a tree leerie has already installed: the wrapper pushes the
+schema with the tree's own installed CLI, and it runs once, before the
+worker, so a session started on a tree nothing has installed into has no
+database for its whole life, whatever the worker installs afterwards. The
+re-drive implementer was spawned on staging, which leerie never installs
+(its measurements run in the committed view), so its self-check ran the
+test command with no database and failed before any test ran, in the
+re-drive workers of three runs (#686). The
 URL check (`_test_db_url_refusal`) is kept: leerie runs it on the URL the
 wrapper will compose for the name it is handed (`_test_db_url`), before
 the command starts, and the wrapper refuses any name outside
@@ -19644,7 +19652,13 @@ orchestrator); one call:
    selection included), with its worker's own throwaway database
    (`claude_p(db=True)`: `DATABASE_URL` and `DIRECT_URL` name the socket in
    that worker's `/tmp`) when the repository has one, else the caller's
-   own;
+   own. In such a repository, a channel the evaluation runs with a
+   database — the test command always, a browser suite that requires
+   one — runs only when the call was handed the database its worker was
+   promised: without it, a set run fails for the missing database, not
+   the defect, so the channel is not launched, its files are unmeasured
+   (`no_database`) and the call has no verdict, as for a channel the task
+   forbids — never a failed run (#686);
 5. prints the runner's output and a one-line verdict, and deletes the
    copy.
 
