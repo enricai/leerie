@@ -250,6 +250,13 @@ UNRELATED = {**BOTH_CAN_HOLD, "same_entry_point": False,
 SPECIAL_CASE = {**BOTH_CAN_HOLD, "same_input_by_meaning": False,
                 "explanation": "return 4 only when the first argument is "
                                "at least 1000"}
+# #665, #659's pacing pair: different entry points and observables, like the
+# unrelated pairs, but the judge passes both only through a distinction the
+# code does not make today (a new keying option no item asks for).
+NEW_DISTINCTION = {**UNRELATED, "needs_new_distinction": True,
+                   "explanation": "give the helper a new option that keys "
+                                  "its result by the first argument only, "
+                                  "and pass it from the probe's entry point"}
 
 
 def test_a_reconcilable_run_test_gets_the_keep_both_swing(
@@ -298,6 +305,42 @@ def test_both_can_hold_by_a_special_case_goes_to_the_resolver(
     assert "could pass both only this way" in r["user_prompt"]
     assert "found that no implementation can pass both" not in \
         r["user_prompt"]
+    assert len(w.calls) == 2
+    assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]
+    assert _git(w.staging, "show", "HEAD:calc.py") == HONEST.rstrip("\n")
+    assert _git(w.staging, "show", f"HEAD:{PIN_REL}") == \
+        PIN_AGREES.rstrip("\n")
+    assert w.staging_pytest().returncode == 0
+    assert w.st.data["delivery_gate"]["unmet_final"] == []
+
+
+def test_both_can_hold_by_a_new_distinction_goes_to_the_resolver(
+        leerie, tmp_path, monkeypatch):
+    """#665: the judge puts the two cases on different entry points and
+    observables (every fact false, as an unrelated pair), but passes both
+    only through a distinction the code does not make today — a new keying
+    option. The resolver is asked with that joint implementation; on its
+    `yes` the run's test is changed in the same round, the group kept, the
+    item met, and no keep-both swing keeps the run's test."""
+    w = RunWritten(leerie, tmp_path, [NEW_DISTINCTION], intent="yes")
+    w.edits = [_fix, _change_run_test]
+    rec = w.run(monkeypatch)
+    [g] = _groups(rec)
+    assert g["probes_after"] == {"0": "pass"}
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert g.get("new_failures") == []
+    assert "keep_both_scheduled" not in g
+    assert rec.get("keep_both_open", []) == []
+    assert rec["contested_probes"] == []
+    [v] = rec["contradiction_verdicts"]
+    assert (v["form"], v["status"], v["same_entry_point"],
+            v["same_observable"], v["needs_new_distinction"],
+            v["intent_decision"]) == (
+        "run", "both_can_hold", False, False, True, "yes")
+    [r] = w.resolved
+    assert "this run itself wrote earlier" in r["user_prompt"]
+    assert NEW_DISTINCTION["explanation"] in r["user_prompt"]
+    assert "could pass both only this way" in r["user_prompt"]
     assert len(w.calls) == 2
     assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]
     assert _git(w.staging, "show", "HEAD:calc.py") == HONEST.rstrip("\n")
@@ -495,14 +538,19 @@ def test_a_swing_probe_judges_a_run_written_case(leerie, tmp_path,
 def _verdict(facts: dict, **kw) -> dict:
     return {"case": "c", "status": "both_can_hold",
             "same_entry_point": facts["same_entry_point"],
-            "same_observable": facts["same_observable"], **kw}
+            "same_observable": facts["same_observable"],
+            "needs_new_distinction": facts["needs_new_distinction"], **kw}
 
 
 @pytest.mark.parametrize("facts,asks", [
     (SPECIAL_CASE, True), (UNRELATED, False),
     # One of the two facts alone is no question.
     ({**UNRELATED, "same_entry_point": True}, False),
-    ({**UNRELATED, "same_observable": True}, False)])
+    ({**UNRELATED, "same_observable": True}, False),
+    # A joint implementation needing a distinction the code does not make
+    # today asks, whatever the other facts (#665).
+    (NEW_DISTINCTION, True),
+    ({**NEW_DISTINCTION, "same_entry_point": True}, True)])
 def test_a_run_written_both_can_hold_asks_only_on_a_special_case(
         leerie, facts, asks):
     run = _verdict(facts, form="run")

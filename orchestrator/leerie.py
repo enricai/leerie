@@ -5959,13 +5959,18 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["same_entry_point", "same_input_by_meaning",
-                     "same_observable", "mutually_exclusive", "evidence",
-                     "explanation"],
+                     "same_observable", "mutually_exclusive",
+                     "needs_new_distinction", "evidence", "explanation"],
         "properties": {
             "same_entry_point": {"type": "boolean"},
             "same_input_by_meaning": {"type": "boolean"},
             "same_observable": {"type": "boolean"},
             "mutually_exclusive": {"type": "boolean"},
+            # Whether the joint implementation needs a distinction the
+            # production code does not make today (#665, benched: DESIGN
+            # §8 *"Both can hold" does not keep a run-written case against
+            # an item*). Read only by `_contradiction_asks`.
+            "needs_new_distinction": {"type": "boolean"},
             "evidence": {
                 "type": "array",
                 "minItems": 1,
@@ -78134,7 +78139,7 @@ def _contradiction_user_prompt(pinned: tuple[str, str],
             + ", ".join(f"`code/{c}`" for c in code)
             + " (and anything else under `code/`).\n\n"
             "Can any implementation of the production code make both cases "
-            "pass? Decide the four facts and return them with quoted "
+            "pass? Decide the five facts and return them with quoted "
             "evidence.\n")
 
 
@@ -78194,12 +78199,14 @@ def _contradiction_asks(verdict: dict) -> bool:
     """Whether a verdict is a question for the intent resolver (DESIGN §11
     source (c)): `unsettled`; and for a case of a test the run itself wrote
     (`form: run`), `exclusive` too, and `both_can_hold` when both cases
-    drive the same entry point and assert the same observable: two tests
-    written from the task about one property of one behaviour, which the
-    judge can pass together only by telling their inputs apart — whether
-    the task wants that distinction, or wants the run's test changed, is a
-    reading of it (DESIGN §8 *"Both can hold" does not keep a run-written
-    case against an item*; #659). A failed judge (`error`) asks nothing."""
+    drive the same entry point and assert the same observable (#659), or
+    when the joint implementation needs a distinction the production code
+    does not make today — a new branch, threshold, option or keying
+    (`needs_new_distinction`, #665): the judge passes both only by telling
+    the two cases apart, and whether the task wants that distinction, or
+    wants the run's test changed, is a reading of it (DESIGN §8 *"Both can
+    hold" does not keep a run-written case against an item*). A failed
+    judge (`error`) asks nothing."""
     if verdict.get("error"):
         return False
     status = verdict.get("status")
@@ -78209,9 +78216,10 @@ def _contradiction_asks(verdict: dict) -> bool:
         return False
     if status == "exclusive":
         return True
-    return (status == "both_can_hold"
-            and verdict.get("same_entry_point") is True
-            and verdict.get("same_observable") is True)
+    return status == "both_can_hold" and (
+        (verdict.get("same_entry_point") is True
+         and verdict.get("same_observable") is True)
+        or verdict.get("needs_new_distinction") is True)
 
 
 def _contradiction_rule(verdict: dict | None) -> str:
@@ -78464,7 +78472,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         {t: (facts[t].get("asserts") or []) for t in facts})
     out.update({k: res.get(k) for k in (
         "same_entry_point", "same_input_by_meaning", "same_observable",
-        "mutually_exclusive")})
+        "mutually_exclusive", "needs_new_distinction")})
     out["evidence"] = [
         {"test": str(e.get("test")),
          "quote": str(e.get("quote"))[:_CONTRADICTION_TEXT_MAX]}

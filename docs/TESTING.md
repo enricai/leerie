@@ -9602,6 +9602,24 @@ continues past a task-required `both_can_hold`; and
 `both_can_hold` clause of `_contradiction_asks` off fails five tests; the
 rollback note site ignoring `run_written` fails the resolver-rejects test.
 
+Issue #665 (the judge's fifth fact, `needs_new_distinction`):
+`test_both_can_hold_by_a_new_distinction_goes_to_the_resolver` drives the same
+`RunWritten` world with `NEW_DISTINCTION` — every other fact false, as an
+unrelated pair, but a joint implementation that needs a new keying option — and
+asserts the verdict records the fact, the resolver is asked once with the
+judge's explanation, and on `yes` the run's test is changed in the same round
+with no swing scheduled. On origin/main the verdict drops the field, the
+resolver is never asked, and the group rolls back. Two more rows of
+`test_a_run_written_both_can_hold_asks_only_on_a_special_case` pin that the
+fact alone asks for a run-written case and never for a base case.
+`tests/test_contradiction_judge.py::test_the_prompt_is_the_benched_one` pins
+the prompt the fact was benched with (DESIGN §8 *"Both can hold" does not keep
+a run-written case against an item* has the counts), and
+`tests/test_contradiction_judge_cross_invocation_state.py::test_fact_five_states_its_true_and_false_cases`
+pins fact 5's load-bearing clauses inside fact 5 (what makes it true, the three
+ways it is false, no mention of the task); that file's fact-4 slice now ends
+where fact 5 begins.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case

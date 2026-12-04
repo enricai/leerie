@@ -38,8 +38,34 @@ def _fact_four(text: str) -> str:
     the prompt so a clause present elsewhere (the JSON field list, the
     other facts) cannot satisfy the check."""
     start = text.index("4. `mutually_exclusive`")
+    end = text.index("5. `needs_new_distinction`", start)
+    return text[start:end]
+
+
+def _fact_five(text: str) -> str:
+    """The `needs_new_distinction` fact's own text (#665)."""
+    start = text.index("5. `needs_new_distinction`")
     end = text.index("Evidence.", start)
     return text[start:end]
+
+
+def test_fact_five_states_its_true_and_false_cases(leerie):
+    """The fifth fact (#665, benched with this prompt) is the distinction
+    `_contradiction_asks` reads for a run-written case: its load-bearing
+    clauses — what makes it true, and the three ways it is false — stay
+    inside fact 5, not merely somewhere in the prompt."""
+    fact5 = _fact_five(leerie._load_prompt("contradiction_judge"))
+    assert "a distinction the code does not make now" in fact5
+    for kind in ("a new branch or condition",
+                 "a threshold or special-cased value",
+                 "a new option, parameter, flag or mode",
+                 "a different keying or grouping"):
+        assert kind in fact5, kind
+    assert "the code already makes every distinction" in fact5
+    assert "the two cases do not meet in any decision" in fact5
+    assert "whenever `mutually_exclusive` is true" in fact5
+    # The fact judges the implementation, not which case is right.
+    assert "the task" not in fact5.lower()
 
 
 def test_prompt_forbids_non_persisted_cross_invocation_reconciliations(leerie):
