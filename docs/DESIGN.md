@@ -28591,6 +28591,35 @@ run that stops here has its `subtasks`/`waves` already recoverable from
 check, under a higher `--max-workers` or `--skip-budget-check`, rather
 than discarding the plan and forcing the operator to re-run from scratch.
 
+**Judging cannot spend the budget the fixing rounds need.** Every
+`claude -p` call draws on the one `max_total_workers` pool, so a stage
+whose cost has no bound of its own can spend it all before the stages that
+write the fix get a single call. Decomposition already has its share
+(`decompose_budget_share`). The delivery judge gate now has one too. The
+gate asks every entry of an item that lists the run's own hunks, then asks
+the entries a round leaves unanswered again, in smaller calls. Its cost
+grows with samples × rounds × pending entries, plus one break check per
+break: one run spent 1,959 of its 2,000 calls there, against a
+planning-time estimate of 44. The held-out repair, the contradiction judge,
+every delivery re-drive round, the final judge and the falsifier then all
+failed on budget, and the run's two fixable problems never got a single
+attempt.
+
+The rule: every call the delivery judge gate makes across the run (its
+samples and re-asks, its enumerator, its break checks) may spend at most
+`delivery_judge_budget_share` of `max_total_workers`. That is a runaway
+backstop of the same shape as decomposition's, sized far above a healthy
+run's whole spend. The share is checked before any counter moves, so a
+refused call charges nothing. A refused call is a judge call that failed,
+and the gate already handles one that way: a refused follow-up leaves its
+entries unanswered; any other refused call (a sample's first call, the
+enumerator, a break check) ends the gate. Each reader then reads the ended
+gate as it reads a crashed one: before the fix rounds it is skipped as
+advisory; in final detection its items are unknown and go to a human; in a
+re-drive re-check they stay unmet. None is ever read as met. Whatever decomposition and
+judging leave is kept for the rest of the run, the fixing rounds
+among it.
+
 ---
 
 ## 14. Telemetry, judging, and self-healing

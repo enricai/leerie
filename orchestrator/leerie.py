@@ -259,6 +259,16 @@ DEFAULT_CAPS = {
     # the low-scoring nodes decompose_fit_threshold exists to keep
     # splitting).
     "decompose_budget_share": 0.40,
+    # Share of max_total_workers every call the delivery judge gate makes
+    # (`_delivery_judge_unmet`: samples, re-asks, per-entry follow-ups, the
+    # enumerator, break checks) may spend across the whole run (DESIGN §13
+    # *Judging cannot spend the budget the fixing rounds need*). Same shape
+    # as `decompose_budget_share`: its per-entry sampling grows with
+    # samples x rounds x pending entries, and one run spent 1,959 of 2,000
+    # calls there, leaving every fixing round to fail on budget. A runaway
+    # backstop, not a tuned threshold: 800 calls at the default cap, where
+    # healthy runs spend 39-130 calls in total.
+    "delivery_judge_budget_share": 0.40,
     # Concurrent workers within a wave. Per-worker cgroup containment
     # (DESIGN §6 *Memory containment*) keeps an OOM inside one worker's
     # cgroup, so wave-level parallelism can be high without cascading to
@@ -682,6 +692,9 @@ STATE_FIELDS = (
     "decompose_snapshot",
     "blocked",
     "worker_count", "decompose_worker_count", "decompose_share", "telemetry",
+    # delivery_judge_worker_count: the calls charged to
+    # `delivery_judge_budget_share` (`_bump_delivery_judge_workers`).
+    "delivery_judge_worker_count",
     "categories", "classifier_questions", "prescribed_procedure",
     "required_items", "answers",
     # requirement_coverage: the requirement-coverage gate's record (DESIGN
@@ -17425,40 +17438,68 @@ def _peel_oversized_file(subtask: dict, repo_root: Path,
     return [dense_child, rest_child]
 
 
+def _bump_share_workers(st: "State", caps: dict, *, counter: str,
+                        share_key: str, exc: type[WorkerError],
+                        what: str, then: str) -> None:
+    """Charge one call to a stage's share of `max_total_workers` and bump
+    the shared worker budget (DESIGN §13 *Judging cannot spend the budget
+    the fixing rounds need*; N3+N4 for decomposition).
+
+    Checks the stage's ceiling BEFORE bumping anything: a refused call must
+    not touch `worker_count` or `st.data[counter]` -- callers keep reaching
+    their spawn sites after the share is spent, and if refusal still
+    incremented the counters, those phantom bumps would themselves eat
+    into the budget the partition exists to protect, and `counter` would
+    grow past the share instead of holding at it.
+
+    Once the share is available, `st.bump_workers` still runs and can still
+    raise the global-budget `WorkerBudgetExhausted` -- this only adds an
+    earlier, stage-specific ceiling in front of it. The stage's refusal is a
+    `WorkerError` (`exc`), never `WorkerBudgetExhausted`: the run's budget is
+    not spent, only this stage's share of it."""
+    share = caps.get(share_key, DEFAULT_CAPS[share_key])
+    cap = caps["max_total_workers"]
+    spent = st.data.get(counter, 0)
+    if spent >= share * cap:
+        raise exc(f"{what} budget exceeded ({spent} calls, "
+                  f"{share:.0%} share of {cap} reached); {then}")
+    st.bump_workers(caps)
+    st.data[counter] = spent + 1
+    st.save()
+
+
 def _bump_decompose_workers(st: "State", caps: dict) -> None:
     """Reserve one decomposition call against `decompose_budget_share *
     max_total_workers` and bump the shared worker budget (N3+N4 --
     partition the budget so recursive decomposition cannot starve
-    execution).
-
-    Checks the decomposition-specific ceiling BEFORE bumping anything: a
-    refused call must not touch `worker_count` or `decompose_worker_count`
-    -- every recursion node still visits this function once even after the
-    share is exhausted (each sibling/child in the tree independently
-    reaches its own fit_judge/splitter spawn site), and if refusal still
-    incremented the counters, those phantom bumps would themselves eat
-    into the execution budget the partition exists to protect, and
-    `decompose_worker_count` would grow unbounded past the share instead
-    of holding at it.
+    execution). Every recursion node still visits this function once even
+    after the share is exhausted (each sibling/child in the tree
+    independently reaches its own fit_judge/splitter spawn site), which is
+    why the check precedes every bump (`_bump_share_workers`).
 
     Called instead of a bare `st.bump_workers(caps)` at every fit_judge /
-    splitter spawn site in `_recursive_decompose`. Once the share is
-    available, `st.bump_workers` still runs and can still raise the
-    global-budget `WorkerBudgetExhausted` -- this only adds an earlier,
-    decomposition-specific ceiling in front of it."""
-    share = caps.get("decompose_budget_share",
-                     DEFAULT_CAPS["decompose_budget_share"])
-    cap = caps["max_total_workers"]
-    spent = st.data.get("decompose_worker_count", 0)
-    if spent >= share * cap:
-        raise DecompositionBudgetExceeded(
-            f"decomposition budget exceeded ({spent} calls, "
-            f"{share:.0%} share of {cap} reached); accepting as leaf to "
-            "preserve execution budget."
-        )
-    st.bump_workers(caps)
-    st.data["decompose_worker_count"] = spent + 1
-    st.save()
+    splitter spawn site in `_recursive_decompose`; a refusal raises
+    `DecompositionBudgetExceeded`, and the node is accepted as a leaf."""
+    _bump_share_workers(
+        st, caps, counter="decompose_worker_count",
+        share_key="decompose_budget_share", exc=DecompositionBudgetExceeded,
+        what="decomposition",
+        then="accepting as leaf to preserve execution budget.")
+
+
+def _bump_delivery_judge_workers(st: "State", caps: dict) -> None:
+    """Charge one delivery judge gate call (`_delivery_judge_unmet`'s
+    judge, enumerator and break-check spawns) against
+    `delivery_judge_budget_share * max_total_workers` and bump the shared
+    worker budget, so the gate cannot spend the calls the fixing rounds
+    need (DESIGN §13 *Judging cannot spend the budget the fixing rounds
+    need*). A refusal raises `DeliveryJudgeBudgetExceeded`, which the
+    gate handles as a failed judge call."""
+    _bump_share_workers(
+        st, caps, counter="delivery_judge_worker_count",
+        share_key="delivery_judge_budget_share",
+        exc=DeliveryJudgeBudgetExceeded, what="delivery judge",
+        then="the call is refused to keep the fixing rounds' budget.")
 
 
 async def _recursive_decompose(
@@ -24289,6 +24330,18 @@ class DecompositionBudgetExceeded(WorkerError):
     future refactor that let this propagate would have it silently
     classified as a worker crash by `_retryable_failure`.
     """
+
+
+class DeliveryJudgeBudgetExceeded(WorkerError):
+    """The delivery judge gate has spent its share of the worker budget
+    (DEFAULT_CAPS["delivery_judge_budget_share"]; DESIGN §13 *Judging cannot
+    spend the budget the fixing rounds need*). Raised by
+    `_bump_delivery_judge_workers` before any counter moves. Deliberately
+    a WorkerError with no handler of its own: it is a judge call that
+    failed, and the gate handles it as one (a per-entry follow-up's entries
+    stay unanswered; any other refused call ends the gate, which every
+    reader reads as a crashed gate), so no reader ever takes a refusal for
+    a met."""
 
 
 class WorktreeSetupError(WorkerError):
@@ -62364,7 +62417,7 @@ async def _delivery_judge_unmet(
                     if checklists.get(i) and not normalized[i].get("sweep_of")}
         if not declared:
             return
-        st.bump_workers(caps)
+        _bump_delivery_judge_workers(st, caps)
         try:
             raw = await claude_p(
                 user_prompt=_delivery_enumerator_prompt(task, [
@@ -62567,7 +62620,7 @@ async def _delivery_judge_unmet(
             async def _one_check(n: int, brk: dict,
                                  e: dict) -> tuple[str, bool | None]:
                 async with limit:
-                    st.bump_workers(caps)
+                    _bump_delivery_judge_workers(st, caps)
                     try:
                         out = await claude_p(
                             user_prompt=_delivery_break_prompt(
@@ -62605,7 +62658,7 @@ async def _delivery_judge_unmet(
             # Bounded like a wave's workers, a call at a time: an item's
             # chunks run side by side within the bound.
             async with limit:
-                st.bump_workers(caps)
+                _bump_delivery_judge_workers(st, caps)
                 smp = await claude_p(
                     user_prompt=prompt,
                     system_prompt=_load_prompt("delivery_judge"),
