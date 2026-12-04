@@ -54038,7 +54038,8 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                        measure_peak: bool = False,
                        run_id: str | None = None,
                        forbidden: list[str | dict],
-                       report: dict | None = None) -> dict:
+                       report: dict | None = None,
+                       ci_env: dict[str, str] | None = None) -> dict:
     """Run one build/lint/test axis command in `tree` and return its verdict.
 
     The single place leerie executes a repo's own BLT command. Extracted
@@ -54071,7 +54072,12 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
     `report` (`_axis_report_request`): what actually runs is its `run_cmd`,
     `cmd` with a structured report asked for beside its output, in its
     `env`. The verdict is that same run's, and the result still names `cmd`
-    (DESIGN §9 *Which failures are new*)."""
+    (DESIGN §9 *Which failures are new*).
+
+    `ci_env` (`_ci_axis_env` of the axis): the variables
+    the repository's CI gives that command, set beneath the run's own
+    (`_with_ci_env`; DESIGN §9 *An axis command runs in the environment its
+    merge check declares*)."""
     if not (cmd or "").strip():
         # Every axis dict carries `measured` so no consumer needs a
         # default; a not-applicable axis is unmeasured (and, being
@@ -54089,6 +54095,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             argv = _blt_shell_argv(report["run_cmd"], forbidden,
                                    source=report["source"])
             env = report["env"]
+        env = _with_ci_env(env, ci_env or {})
         # Every measurement in a cgroup of its own, uncapped: its kill
         # counters are then the command's (DESIGN §9 *A kill is read from the
         # cgroup's kill counters*). The name is unique per call, since one
@@ -54567,16 +54574,24 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
                 "`leerie resume` continues once they are gone.")
 
 
-def _blt_memo_key(axis: str, cmd: str, tree_sha: str) -> str:
+def _blt_memo_key(axis: str, cmd: str, tree_sha: str,
+                  env: dict[str, str] | None = None) -> str:
     """Key for one measured axis on one tree.
 
     Deliberately NOT including a dependency fingerprint: lockfiles are
     tracked files and are therefore already inside `tree_sha`, while the
     provision recipe and the container image are constant within a run. A
     separate fingerprint would add a second thing to keep correct without
-    distinguishing any state the tree sha does not."""
+    distinguishing any state the tree sha does not.
+
+    `env`, the CI environment the command runs in (`_ci_axis_env`), is
+    part of what was measured, so it is part of the key when there is one
+    (DESIGN §9 *An axis command runs in the environment its merge check
+    declares*)."""
     return hashlib.sha256(
-        f"{axis}\x00{cmd}\x00{tree_sha}".encode()).hexdigest()[:32]
+        (f"{axis}\x00{cmd}\x00{tree_sha}"
+         + (f"\x00{json.dumps(sorted(env.items()))}" if env else "")
+         ).encode()).hexdigest()[:32]
 
 
 # The committed view of each worker tree measured in this process:
@@ -55478,13 +55493,16 @@ async def _measured_tree(st: "State", tree: str | Path, caps: dict, *,
 
 
 def _axis_report_request(st: "State", tree: str, cmd: str,
-                         label: str) -> dict | None:
+                         label: str,
+                         ci_env: dict[str, str] | None = None) -> dict | None:
     """How the run of `cmd` that gives an axis its verdict also gives its
     per-test report (DESIGN §9 *Which failures are new*): `{run_cmd, env,
     source, kind, report, own}`, or None when it cannot, and the verdict's
     run then stays as written. A package-manager script call runs its body
     (`_runner_command`, as the report runs always have), but not when the
-    script has a `pre`/`post` hook, which the body would skip."""
+    script has a `pre`/`post` hook, which the body would skip. `ci_env`:
+    the axis's CI environment (`_ci_axis_env`), which the request's own
+    variables are composed onto."""
     resolved, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS)
     runner = _acceptance_runner(resolved, _RUNNER_REPORTS)
     if runner is None:
@@ -55497,7 +55515,8 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
             return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
-    spec = _acceptance_report_spec(resolved, report, beside_output=True)
+    spec = _acceptance_report_spec(resolved, report, beside_output=True,
+                                   base_env=_with_ci_env(None, ci_env or {}))
     if spec is None:
         return None
     run_cmd, env, kind = spec
@@ -55812,7 +55831,12 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     A build or test axis (`_BUILD_CLASS_AXES`) holds a host build slot
     around its command (DESIGN §6 *A host-wide build semaphore*).
     `measure_peak` runs each command in an uncapped measurement cgroup and
-    records its `peak` (the base-health baseline)."""
+    records its `peak` (the base-health baseline).
+
+    Each axis runs in the environment the repository's CI gives the axis's
+    command (`_ci_axis_env`, DESIGN §9 *An axis command runs in the
+    environment its merge check declares*), whatever form of it is passed:
+    the whole command or a scoped one."""
     results: dict[str, dict] = {}
     # A worker tree is measured in its committed view, installed there below
     # (DESIGN §8 *Every measurement reads the committed view*).
@@ -55829,6 +55853,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     forbidden = _forbidden_specs(getattr(st, "data", None))
     for axis, cmd in axes.items():
         cmd = (cmd or "").strip()
+        # The axis's CI environment, whatever scoped or selected form of its
+        # command runs below.
+        ci_env = _ci_axis_env(st, axis)
         if not cmd:
             results[axis] = await _measure_blt(
                 axis, "", tree, grants=WorkerGrants((), ()), timeout=0.0,
@@ -55861,7 +55888,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             log(f"  {log_prefix}: {axis} not run — the task forbids `{hit}`")
             continue
 
-        key = _blt_memo_key(axis, cmd, tree_sha) if tree_sha else None
+        key = (_blt_memo_key(axis, cmd, tree_sha, ci_env) if tree_sha
+               else None)
         if key and key in store:
             results[axis] = dict(store[key])
             if replacement is not None:
@@ -55918,15 +55946,16 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 res["scoped_replacement"] = replacement
             results[axis] = res
             _ledger_keep_carried(st, selection)
-            store[_blt_memo_key(axis, whole_cmd, tree_sha)] = dict(res)
+            store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
             st.save()
             continue
         run_cmd = selection["command"] if selection is not None else cmd
         budget = float(caps.get("worker_timeout_sec")
                        or DEFAULT_CAPS["worker_timeout_sec"])
-        to_key = hashlib.sha256(
-            f"{axis}\x00{run_cmd}\x00{tree_sha}\x00{int(budget)}".encode()
-        ).hexdigest()[:32]
+        to_key = hashlib.sha256((
+            f"{axis}\x00{run_cmd}\x00{tree_sha}\x00{int(budget)}"
+            + (f"\x00{json.dumps(sorted(ci_env.items()))}" if ci_env else "")
+        ).encode()).hexdigest()[:32]
         if memo and tree_sha and deps_ok and to_key in timeouts:
             res = dict(timeouts[to_key])
             if replacement is not None:
@@ -55939,7 +55968,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 f"same {int(budget)}s budget — not re-running")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
-                                        f"{label_prefix}-{axis}")
+                                        f"{label_prefix}-{axis}", ci_env)
                    if axis in failing_ids_axes else None)
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
@@ -55956,7 +55985,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     log_path=log_path, verbosity=verbosity,
                     label_prefix=label_prefix, measure_peak=measure_peak,
                     run_id=getattr(st, "run_id", None), forbidden=forbidden,
-                    report=request)
+                    report=request, ci_env=ci_env)
         cases = _read_axis_report(st, tree, res, request)
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
@@ -56003,7 +56032,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         if not res.get("ran") or not res.get("measured"):
             continue                      # crashed, or runner absent
         if near is None:
-            store[_blt_memo_key(axis, whole_cmd, tree_sha)] = dict(res)
+            store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
         if carry and axis == "tests":
             _ledger_record(st, tree_sha, res, cases, selection)
         st.save()
@@ -57044,7 +57073,11 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     `written_into` (a set; a sandboxed run only), every run adds the paths,
     relative to the tree, of the tree's files it wrote, the placed files
     never among them (DESIGN §8 *Delivery detection*: a probe's read of
-    one observes behaviour)."""
+    one observes behaviour). Every run is a run of the test axis's runner,
+    in the environment the repository's CI gives the test command
+    (`_ci_axis_env`; DESIGN §9 *An axis command runs in the environment its
+    merge check declares*)."""
+    ci_env = _ci_axis_env(st, "tests")
     if why is not None:
         why.clear()
         why["reason"] = "no_runner_verdict"
@@ -57090,7 +57123,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     spent = 0.0
     for i, attempt in enumerate(attempts):
         report = reports / f"{label}-{i}-{uuid.uuid4().hex[:8]}"
-        spec = _acceptance_report_spec(attempt, report, run_files)
+        spec = _acceptance_report_spec(attempt, report, run_files,
+                                       base_env=_with_ci_env(None, ci_env))
         if spec is None:
             continue
         run_cmd, env, kind = spec
@@ -57109,6 +57143,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
             return None
         if path_env:
             env = {**(env if env is not None else os.environ), **path_env}
+        env = _with_ci_env(env, ci_env)
         if suite is not None:
             env = {**(env if env is not None else os.environ),
                    **_browser_suite_env(suite)}
@@ -59086,6 +59121,65 @@ def _ci_select(checks: list[dict], tree: Path,
     return out
 
 
+def _ci_command_env_map(checks: list[dict], cmds: Iterable[str],
+                        tree: Path) -> dict[str, dict[str, str]]:
+    """The literal environment the repository's CI gives each of `cmds` (the
+    axis commands), keyed by the command: the `env` of the first discovered
+    check that runs exactly that command — its argv is the command's words,
+    at the repository root — with a merge-gating trigger and clean provenance
+    (`_ci_check_problems`, so a CI placeholder never matches). A command no
+    such check runs is absent (DESIGN §9 *An axis command runs in the
+    environment its merge check declares*). Mechanical: argv, cwd, typed
+    fields."""
+    out: dict[str, dict[str, str]] = {}
+    for cmd in cmds:
+        cmd = (cmd or "").strip()
+        if not cmd or cmd in out:
+            continue
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            continue
+        for c in checks:
+            if not isinstance(c, dict):
+                continue
+            env = {str(e["name"]): str(e.get("value") or "")
+                   for e in c.get("env") or []
+                   if isinstance(e, dict) and e.get("name")}
+            if (env
+                    and [str(a) for a in c.get("argv") or []] == words
+                    and os.path.normpath((c.get("cwd") or ".").strip()
+                                         or ".") == "."
+                    and set(c.get("trigger") or []) & CI_GATING_TRIGGERS
+                    and not _ci_check_problems(c, tree)):
+                out[cmd] = env
+                break
+    return out
+
+
+def _ci_axis_env(st: "State", axis: str) -> dict[str, str]:
+    """The environment the repository's CI gives `axis`'s command
+    (`ci_parity.axis_env`, from `_ci_command_env_map`), {} when it declares
+    none. Every run of the axis takes it — its whole command or a scoped
+    form of it, on any tree — so base and final are measured alike."""
+    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    envs = ci.get("axis_env") if isinstance(ci, dict) else None
+    got = envs.get(axis) if isinstance(envs, dict) else None
+    return dict(got) if isinstance(got, dict) else {}
+
+
+def _with_ci_env(env: dict[str, str] | None,
+                 ci_env: dict[str, str]) -> dict[str, str] | None:
+    """`env` (a run's whole environment, None for the process's own) with
+    the CI's variables for the command beneath what the run itself sets: a
+    variable the run changed from the process's own (a report flag, a PATH
+    entry) keeps the run's value."""
+    if not ci_env:
+        return env
+    own = {k: v for k, v in (env or {}).items() if os.environ.get(k) != v}
+    return {**os.environ, **ci_env, **own}
+
+
 def _ci_rel(path: str, tree: Path, cwd: str) -> str:
     """A tool-printed path, made relative to the check's cwd."""
     path = path.strip()
@@ -59628,6 +59722,40 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
            else "not offered (no case passed here)"))
 
 
+async def _discover_ci_checks(
+        leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
+        efforts: dict[str, str | None]) -> None:
+    """Discover the repository's own merge checks on the untouched base
+    (`_ci_discover`), once, before anything measures it: the base-health
+    baseline's axes run in the environment a check declares for the same
+    command (DESIGN §9 *An axis command runs in the environment its merge
+    check declares*). Records `ci_parity.discovery` (the worker's output)
+    and `ci_parity.axis_env` (`_ci_command_env_map` over the resolved
+    build/lint/test commands, by axis); `_capture_ci_parity_baseline` runs
+    what it found. Idempotent: a recorded discovery, or a finished baseline,
+    is kept."""
+    ci = st.data.get("ci_parity")
+    if isinstance(ci, dict) and ("discovery" in ci
+                                 or ci.get("baseline_done")):
+        return
+    staging = (_staging_path(leerie_dir)).resolve()
+    if not staging.is_dir():
+        return
+    log("phase 4: CI parity — discovering the repository's own merge checks")
+    disc = await _ci_discover(staging, st, caps, models, efforts)
+    blt = resolve_blt(st.repo_root)
+    cmds = {a: (blt.get(_AXIS_CMD_KEY[a]) or "").strip()
+            for a in ("build", "lint", "tests")}
+    by_cmd = _ci_command_env_map(disc.get("checks") or [], cmds.values(),
+                                 staging)
+    envs = {a: by_cmd[c] for a, c in cmds.items() if c in by_cmd}
+    for a, env in envs.items():
+        log(f"  ci parity: the {a} axis runs in its CI environment "
+            f"({', '.join(sorted(env))[:200]})")
+    st.data["ci_parity"] = {"discovery": disc, "axis_env": envs}
+    st.save()
+
+
 async def _capture_ci_parity_baseline(
         leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
         efforts: dict[str, str | None]) -> None:
@@ -59644,10 +59772,12 @@ async def _capture_ci_parity_baseline(
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
-    log("phase 4: CI parity — discovering the repository's own merge checks")
-    disc = await _ci_discover(staging, st, caps, models, efforts)
+    await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
+    found = st.data.get("ci_parity") or {}
+    disc = found.get("discovery") or {}
     ci = {"baseline_done": True, "config_files": disc.get("config_files")
-          or [], "excluded_by_worker": disc.get("excluded") or []}
+          or [], "excluded_by_worker": disc.get("excluded") or [],
+          "axis_env": found.get("axis_env") or {}}
     if disc.get("skipped"):
         ci["skipped"] = disc["skipped"]
         ci["checks"] = []
@@ -62606,6 +62736,24 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         _remove()
 
 
+def _base_shares_failure(final: dict, base: object) -> str:
+    """What the base said of a final axis that failed, for the judge's record
+    (DESIGN §8 *Execution-shaped items are judged from the run's own
+    records*): "" unless the base ran the same command and it failed there
+    too, else whether its output was the same. Only the command and the
+    output tail are compared, as strings; the judge reads them."""
+    if (not isinstance(base, dict) or not _axis_measured(base)
+            or base.get("passed")
+            or str(base.get("command") or "").strip()
+            != str(final.get("command") or "").strip()):
+        return ""
+    same = (str(base.get("summary") or "").strip()
+            == str(final.get("summary") or "").strip())
+    return (" — the base failed this command too, with the same output "
+            "(pre-existing, not this run's)" if same
+            else " — the base failed this command too, with different output")
+
+
 def _orchestrator_results_digest(st: "State",
                                  tree: str | Path | None) -> str:
     """The orchestrator's OWN results for the executed-commands record
@@ -62633,6 +62781,8 @@ def _orchestrator_results_digest(st: "State",
     final = ((st.data.get("conformance") or {}).get("_final") or {})
     res = (final.get("result") if isinstance(final, dict) and head_tree
            and final.get("tree_sha") == head_tree else None)
+    base_axes = (((st.data.get("conformance") or {}).get("_baseline")
+                  or {}).get("axes") or {})
     for axis in ("build", "lint", "tests"):
         a = (res or {}).get(axis) if isinstance(res, dict) else None
         if not isinstance(a, dict) or not a.get("command"):
@@ -62640,6 +62790,8 @@ def _orchestrator_results_digest(st: "State",
         verdict = ("not measured" if not a.get("measured", True)
                    or a.get("deps_failed")
                    else "passed" if a.get("passed") else "failed")
+        if verdict == "failed":
+            verdict += _base_shares_failure(a, base_axes.get(axis))
         summary = str(a.get("summary") or "").replace("\n", " | ")[:200]
         carried = a.get("carried") if isinstance(a.get("carried"), dict) else {}
         lines.append(f"[orchestrator final-tree {axis}] $ "
@@ -65824,7 +65976,8 @@ _PYTEST_JUNIT_OPTS = frozenset({"--junitxml", "--junit-xml"})
 
 
 def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
-                            *, beside_output: bool = False
+                            *, beside_output: bool = False,
+                            base_env: Mapping[str, str] | None = None
                             ) -> tuple[str, dict[str, str] | None, str] | None:
     """`(command, env, report kind)` asking the invoked runner to write a
     structured report to `path`, or None when the runner has no known report,
@@ -65832,7 +65985,13 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     `beside_output` the runner's own output must survive the request, for a
     run whose output is also read as the verdict's (`_axis_report_request`):
     vitest keeps its default reporter, and a runner whose report IS its
-    stdout (go, cargo) gets none."""
+    stdout (go, cargo) gets none. `base_env` is the environment the run
+    starts from (the process's own when None): a variable the request adds
+    to (`PYTEST_ADDOPTS`, `RUBYLIB`) keeps what it holds there — the
+    repository CI's value for the test command among it (`_with_ci_env`,
+    DESIGN §9 *An axis command runs in the environment its merge check
+    declares*)."""
+    base = dict(base_env if base_env is not None else os.environ)
     runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
     if runner is None:
         return None
@@ -65848,8 +66007,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
             tokens, _runner_positions(tokens, runner, files)):
         return None
     if how == "rbplugin":
-        prior = os.environ.get("RUBYLIB", "")
-        return cmd, {**os.environ,
+        prior = base.get("RUBYLIB", "")
+        return cmd, {**base,
                      "RUBYLIB": (f"{MINITEST_REPORT_LIB}:{prior}" if prior
                                  else str(MINITEST_REPORT_LIB)),
                      "LEERIE_MT_REPORT": str(path)}, kind
@@ -65858,8 +66017,9 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                                       how[len("stdout:"):])
         if placed is None:
             return None
-        env = ({**os.environ, **_RUNNER_REPORT_ENV[runner]}
-               if runner in _RUNNER_REPORT_ENV else None)
+        env = ({**base, **_RUNNER_REPORT_ENV[runner]}
+               if runner in _RUNNER_REPORT_ENV
+               else (base if base_env is not None else None))
         # The flags landed as the last words of the runner's own simple
         # command, so a redirect after them is that command's stdout.
         return f"{placed} >{shlex.quote(str(path))}", env, kind
@@ -65867,7 +66027,7 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         placed = _append_runner_flags(cmd, runner, files, "--reporter=json")
         if placed is None:
             return None
-        return placed, {**os.environ, **{v: str(path) for v in
+        return placed, {**base, **{v: str(path) for v in
                                          _PLAYWRIGHT_JSON_ENV}}, kind
     if how == "env":
         flags = f"--junitxml={shlex.quote(str(path))}"
@@ -65875,8 +66035,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                 k == "word" and d == 0
                 and t.split("=", 1)[0] in _PYTEST_JUNIT_OPTS
                 for k, t, d in tokens):
-            prior = os.environ.get("PYTEST_ADDOPTS", "")
-            return cmd, {**os.environ,
+            prior = base.get("PYTEST_ADDOPTS", "")
+            return cmd, {**base,
                          "PYTEST_ADDOPTS": f"{prior} {flags}".strip()}, kind
         # The command names its own report path, which beats PYTEST_ADDOPTS
         # (pytest reads that before the command line); appended after it,
@@ -65886,7 +66046,7 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     placed = _append_runner_flags(cmd, runner, files, flags)
     if placed is None:
         return None
-    return placed, None, kind
+    return placed, (base if base_env is not None else None), kind
 
 
 def _append_runner_flags(cmd: str, runner: str, files: Iterable[str],
@@ -66841,7 +67001,11 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
                 sandbox=HeldOutSandbox(view=str(tree),
                                        place=(*place, (str(src), probe)),
                                        report=str(marker)),
-                report_into=got, kill_lines=kill_lines)
+                report_into=got, kill_lines=kill_lines,
+                # The test runner in the test command's CI environment
+                # (DESIGN §9 *An axis command runs in the environment its
+                # merge check declares*).
+                env=_with_ci_env(None, _ci_axis_env(st, "tests")))
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, 0)
         rc, out = int(ran["rc"]), ran["tail"]
@@ -67143,11 +67307,17 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     got_report = bytearray()
     kill_lines: list[str] = []
     if validating or cases_out is not None:
-        spec = _acceptance_report_spec(cmd, report, [rel])
+        spec = _acceptance_report_spec(
+            cmd, report, [rel],
+            base_env=_with_ci_env(None, _ci_axis_env(st, "tests")))
         if spec is not None:
             run_cmd, env, _kind = spec
     if path_env:
         env = {**(env if env is not None else os.environ), **path_env}
+    # The test runner in the environment the repository's CI gives the test
+    # command, as every other run of it (DESIGN §9 *An axis command runs in
+    # the environment its merge check declares*).
+    env = _with_ci_env(env, _ci_axis_env(st, "tests"))
     if suite is not None:
         env = {**(env if env is not None else os.environ),
                **_browser_suite_env(suite)}
@@ -94515,6 +94685,17 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
             f"({type(e).__name__}: {e}); continuing")
 
     if not st.data.get("skip_base_baseline"):
+        # Discovery first: an axis command a merge check runs is measured in
+        # the environment that check declares, from the baseline on (DESIGN
+        # §9 *An axis command runs in the environment its merge check
+        # declares*). Advisory, like the rest of CI parity.
+        try:
+            await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
+        except WorkerError:
+            raise
+        except Exception as e:
+            log(f"phase 4: CI parity discovery errored "
+                f"({type(e).__name__}: {e}); proceeding without it")
         try:
             await _capture_conformance_baseline(leerie_dir, st, caps)
         except Exception as e:
