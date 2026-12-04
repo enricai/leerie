@@ -7448,24 +7448,25 @@ owner per run dir*) still applies.
 
 *Per-repo state.* `st.data["repos"] = {alias: {root, working_branch,
 pr_base_branch, base_sha, …}}` holds the keys that are inherently per repo,
-and they live only there: no flat copy is kept beside them, since no run of
-the older layout is ever resumed (below). A reader of *another* run's
-`state.json` (the prior-runs backfill) reads it by that run's recorded
-`run_layout`, the one record that says which shape it has. A run's own
-repository is found by the name its state records (`run_repo`), never by
+and they live only there: no flat copy is kept beside them, since a run of
+the older layout is carried forward before it is resumed (below). A reader of
+*another* run's `state.json` (the prior-runs backfill) reads it by that run's
+recorded `run_layout`, the one record that says which shape it has. A run's
+own repository is found by the name its state records (`run_repo`), never by
 rebuilding the path, so the host's `finalize` and `prune` find it in a run
-directory of any layout.
-A subtask belongs to one repo, so per-subtask keys need no change; run-level
-keys stay where they are. A repo's `leerie.toml` applies only to that repo's
-own measurements; run-level knobs come from flags and the environment.
+directory of any layout. A subtask belongs to one repo, so per-subtask keys
+need no change; run-level keys stay where they are. A repo's `leerie.toml`
+applies only to that repo's own measurements; run-level knobs come from flags
+and the environment.
 
 *A run laid out by an older leerie* (the flat `repo`, `worktrees`,
-`tree-repos`, `clone-gits`) is not migrated: the layout is run layout 5, and
-resuming a run of layout 4 or earlier dies under *A run directory is
-continued only by a leerie of its layout* — finish it, or prune it, with the
-leerie that made it. No second check infers the old layout from which
-directories exist: that is the per-change inference the layout record
-replaced.
+`tree-repos`, `clone-gits`, the flat per-repo keys) is migrated when it is
+resumed: the layout is run layout 5, and the step from layout 4 renames the
+four directories to their `.<alias>` siblings, re-points every record that
+names them and moves the flat keys into `repos` (*A run directory is
+continued only by a leerie of its layout*). The step reads the recorded
+`run_layout`; no check infers the old layout from which directories exist:
+that is the per-change inference the layout record replaced.
 
 **Invariants restated for N repos.**
 
@@ -7875,9 +7876,11 @@ only the runs that are actually resumable — those whose derived status is
 `in-progress`, `paused`, or `incomplete` — and picks the most recent. A
 run that has finished (`done`, `done-pushed-pr`) has nothing to resume, and
 one that needs operator attention first (`seed-failed`, `sync-failed`,
-`failed`) is never auto-picked: both are listed, not chosen. Nor is a run another
-leerie's layout made (`other-leerie`, *A run directory is continued only by
-a leerie of its layout*): this leerie refuses to resume it. When no run is resumable,
+`failed`) is never auto-picked: both are listed, not chosen. Nor is a run
+whose layout this leerie can neither resume nor carry forward
+(`other-leerie`, *A run directory is continued only by a leerie of its
+layout*): it refuses to resume it. A run of an older layout it carries
+forward is picked like any other. When no run is resumable,
 or the newest cannot be identified, `resume` lists the candidates and
 requires an explicit id.
 
@@ -8293,49 +8296,100 @@ check and resumed with its transcripts unread.
 The root cause is that nothing recorded which layout a directory has, so
 each layout change was guarded, if at all, by a check inferring "old" from
 the absence of its own new record — one check per change, each blind to
-the others. The invariant: **only a leerie whose layout made a run
-directory spawns workers in it or writes its records.** No migration: a
-migration is one more code path per layout change, run only for directories
-in flight at an upgrade, and a missed record is exactly the L1 failure.
+the others. The invariant: **only a leerie whose layout a run directory has
+spawns workers in it or writes its records.**
+
+That invariant was first kept by refusal alone, with no migration: "a
+migration is one more code path per layout change, run only for
+directories in flight at an upgrade". **Refusal alone throws runs away
+(#619).** Layout 5 (0.113.44) refused every run 0.113.42 and 0.113.43 had
+in flight: eight runs, interrupted 9 to 40 hours into their work by an
+expired login, each resumable only by checking out the release that made
+it and rebuilding its image by hand. Interruptions (rate limits, login
+expiry, host reboots) are routine and a long run spans releases, so every
+layout bump stranded live work, or kept the operator on old releases.
+**So a directory of an older layout is carried forward, not refused:**
+`resume` and `--phase` migrate it to this leerie's layout before anything
+reads it, and the invariant then holds because the directory has this
+leerie's layout. The cost the refusal avoided is bounded and paid where
+the change is made: one step per layout bump, written with it by the
+author who knows what moved, and tested against a directory of the layout
+it reads.
 
 The mechanism:
 
-- A fresh run records `run_layout` in `state.json`, set once from
-  `RUN_LAYOUT_VERSION` and never rewritten by a resume. A directory with no
-  `run_layout` is an older layout: every directory made before the field
-  existed. Any change to what a run directory holds that a later process of
-  the run reads back bumps `RUN_LAYOUT_VERSION`. Layout 4 (2026-11-08)
-  moved every store a tree installs from into `worktrees/.stores/` (*The
-  write grants on one mount are one mount*): a layout-3 run directory is
-  finished by the leerie that made it, 0.48.0 or earlier. Layout 5
-  (2026-12) is the workspace's sibling layout (*The workspace*):
-  `repo.<alias>`, `worktrees.<alias>`, `tree-repos.<alias>`,
-  `clone-gits.<alias>`, and the per-repo keys in `repos`.
+- A fresh run records `run_layout` in `state.json`, set from
+  `RUN_LAYOUT_VERSION`. A directory with no `run_layout` is an older
+  layout: every directory made before the field existed. Any change to
+  what a run directory holds that a later process of the run reads back
+  bumps `RUN_LAYOUT_VERSION`, **and ships the step that carries a
+  directory of the previous layout to it.** Layout 4 (2026-11-08) moved
+  every store a tree installs from into `worktrees/.stores/` (*The write
+  grants on one mount are one mount*). Layout 5 (2026-12) is the
+  workspace's sibling layout (*The workspace*): `repo.<alias>`,
+  `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
+  per-repo keys in `repos`.
 - `resume` and `--phase judge|heal`, the two verbs that spawn workers in an
-  existing run directory, compare it as soon as `State` holds the
+  existing run directory, read its layout as soon as `State` holds the
   directory's lock and its `state.json` is read — before anything else
-  writes there — and stop with a message naming the run's layout, the
-  leerie version that made it, and the fix: finish it with that leerie, or
-  start the task again as a fresh run. The refusal happens before the
-  orchestrator's exit arms are armed, so it stamps nothing and cleans up
-  nothing: the directory stays exactly as the other leerie left it, for
-  that leerie to resume. A run that never reached its first phase is
-  refused too; its recorded task is the whole of it, and a fresh run with
-  the same task is the restart.
-- `leerie list` shows a run of another layout that still has work left
-  (`in-progress`, `paused`, `incomplete`) as `other-leerie`, and a bare
-  `resume` does not auto-pick it. Finished runs keep their status.
-- The other verbs need no particular layout, because they read or write
-  only records every layout has: `list` and `--report` read `state.json`,
-  `run.json`, `calls.ndjson` and `memory.ndjson`; `accept-blocked` and `accept-integration`
-  edit `state.json` fields that layout never moved (so the leerie that made
-  the run then resumes past them); the host's `finalize` and `prune`
-  already handle both the run's own repository and its absence, finding
-  it by the name the run's `state.json` records as `run_repo` (`repo`
-  before layout 5, `repo.<alias>` from it) — `host_bring_back_run_branch`
-  is a no-op without one — and `prune` reaps a run's worktrees in every
-  layout's directory (`worktrees`, `worktrees.<alias>`) and deregisters an
-  old run's worktrees from the user's repository.
+  reads or writes there, and before the orchestrator's exit arms are armed.
+  An older layout with a step is migrated there, one layout at a time, each
+  step from layout *n* to *n + 1*, and `run_layout` is rewritten to *n + 1*
+  only once that step has finished and the state saved, so the record never
+  claims a layout the directory does not have. A step is idempotent: a
+  migration interrupted mid-step leaves `run_layout` at *n*, and the next
+  `resume` runs the step again and finishes it. A test pins that the steps
+  cover every layout from the oldest migratable one to
+  `RUN_LAYOUT_VERSION`, so a bump without its step is red.
+- Refused, as before, with a message naming the run's layout, the leerie
+  version that made it, and the fix (finish it with that leerie, or start
+  the task again as a fresh run), stamping and cleaning up nothing: a
+  **newer** layout (this leerie cannot know what it holds), and a layout
+  older than the oldest step. The oldest step is 4 → 5: the steps begin
+  with the first bump made after this rule, and layouts 1 to 3 (runs of
+  0.48.0 or earlier, whose worktrees may even live in the user's repository)
+  have no step.
+- **A step moves what the layout moved and re-points every record that
+  names it.** A path is a mechanical string, so the step rewrites it
+  exactly: each record naming a moved directory, by its absolute path or
+  one relative to the record's own location, is resolved against where it
+  stood, moved with the directory, and written back in the form it had.
+  What an install made for the old path is no record but the install's
+  output, made for a path that no longer exists (a Python environment's
+  scripts, a gem binstub carry it); the step discards it, and the resume's
+  install, which runs again in every tree a new process uses, makes it for
+  the new path. Committed work and a tree's uncommitted edits move intact.
+- **4 → 5.** For the run's one repository (layout 4 had one; its alias is
+  the resuming invocation's `LEERIE_REPO_ALIAS`): `repo`, `worktrees`,
+  `tree-repos` and `clone-gits` are renamed to their `.<alias>`
+  siblings; each repository's `objects/info/alternates` and
+  `worktrees/*/gitdir`, each tree's `.git` file and each clone git
+  directory's `core.worktree` are re-pointed; the stores and self-check
+  copies beside the trees (`.stores`, `.selfcheck`) and every tree's
+  ignored files go (an install's output, made for the old path — measured
+  on a layout-4 directory made by 0.113.43's own code: renaming alone left
+  every tree's git unreadable, re-pointing those records alone made each
+  readable with its commits and uncommitted edits); and in `state.json`
+  the flat `working_branch`, `pr_base_branch` and `base_sha` move into
+  `repos[<alias>]`, `run_repo` becomes `repo.<alias>`, and every value
+  that is a path beneath a renamed directory (`planning_worktree`, the
+  provision's version-file paths) names its new place.
+- `leerie list` shows a run whose layout cannot be carried forward that
+  still has work left (`in-progress`, `paused`, `incomplete`) as
+  `other-leerie`, and a bare `resume` does not auto-pick it. A run of a
+  migratable older layout keeps its own status and is picked like any
+  other. Finished runs keep their status.
+- The other verbs need no particular layout and migrate nothing, because
+  they read or write only records every layout has: `list` and `--report`
+  read `state.json`, `run.json`, `calls.ndjson` and `memory.ndjson`;
+  `accept-blocked` and `accept-integration` edit `state.json` fields that
+  no layout moved; the host's `finalize` and `prune` already handle both
+  the run's own repository and its absence, finding it by the name the
+  run's `state.json` records as `run_repo` (`repo` before layout 5,
+  `repo.<alias>` from it) — `host_bring_back_run_branch` is a no-op
+  without one — and `prune` reaps a run's worktrees in every layout's
+  directory (`worktrees`, `worktrees.<alias>`) and deregisters an old
+  run's worktrees from the user's repository.
 
 ### A resumed run continues under the choices it was started with
 
