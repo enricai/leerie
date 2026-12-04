@@ -394,6 +394,45 @@ def test_a_stop_signal_ends_the_whole_namespace(root):
             pass
 
 
+def test_the_files_the_run_wrote_come_out(root):
+    """`--written-fd`: the view's files the run created or rewrote, never a
+    file a copy-up alone put in the upper layer (a `chmod`, a `touch -a`,
+    an open for writing that writes nothing keep the lower's modification
+    time), a link, a deletion or a placed file (DESIGN §8 *Delivery
+    detection*). The view on disk is untouched."""
+    v = _view(root)
+    for name in ("chmod.ts", "atime.ts", "opened.ts", "gone.ts", "same.ts"):
+        (v / name).write_text(name)
+    old = 1_577_836_800
+    for p in v.iterdir():
+        os.utime(p, (old, old))
+    src = root / "probe.py"
+    src.write_text("probe\n")
+    out = root / "written.out"
+    with open(out, "w+b") as f:
+        v_ = root / "view"
+        opts = ["--sandbox", "--view", str(v_), "--rw", str(v_), "--rw",
+                "/dev/null", "--ro", "/", "--place", str(src),
+                "probe/p.py", "--written-fd", str(f.fileno())]
+        r = _shim(opts, """
+            import os
+            os.makedirs("gen", exist_ok=True)
+            open("gen/schema.ts", "w").write("new")
+            open("tree.txt", "w").write("rewritten")
+            os.chmod("chmod.ts", 0o600)
+            os.utime("atime.ts", (1, os.stat("atime.ts").st_mtime))
+            open("opened.ts", "a").close()
+            os.unlink("gone.ts")
+            os.symlink("same.ts", "link.ts")
+            """, cwd=v_, extra_fds=(f.fileno(),))
+        assert r.returncode == 0, r.stderr
+        f.seek(0)
+        got = sorted(x.decode() for x in f.read().split(b"\0") if x)
+    assert got == ["gen/schema.ts", "tree.txt"]
+    assert (v / "tree.txt").read_text() == "tree\n"
+    assert not (v / "gen").exists()
+
+
 # --- isolation for every confined process (--isolate) ----------------------
 
 

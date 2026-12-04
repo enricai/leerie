@@ -389,6 +389,25 @@ for (const r of reach) (function v(x) {
   }
   ts.forEachChild(x, v);
 })(r);
+// Over the whole file, not the case: the confirm runs run every case of the
+// probe, so a file another case writes is among what the runs wrote. Each
+// call that puts a file at a path (a write, an append, a write stream, a
+// copy's, link's or move's destination) with its target's literals, and
+// each exec with its literals (DESIGN §8 *Delivery detection*: a read of a
+// file the runs wrote is the exercised code's output only where the probe
+// itself put nothing there).
+const WRITE_FNS = new Set(['writeFileSync', 'writeFile', 'appendFileSync', 'appendFile', 'createWriteStream']);
+const file_writes = []; const file_execs = [];
+(function v(x) {
+  if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
+    const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
+    const args = x.arguments || [];
+    if (name && WRITE_FNS.has(name)) file_writes.push({ fn: name, lits: args.length ? litsIn(args[0]) : [] });
+    if (name && COPY_FNS.has(name)) file_writes.push({ fn: name, lits: args.length > 1 ? litsIn(args[1]) : [] });
+    if (name && EXEC_FNS.has(name)) file_execs.push({ fn: name, lits: args.flatMap(a => litsIn(a)) });
+  }
+  ts.forEachChild(x, v);
+})(sf);
 const usedImports = [];
 for (const [local, b] of importBind) if (usedNames.has(local)) usedImports.push({ local, ...b });
 for (const s of dyn) usedImports.push({ local: null, spec: s, imported: '*dynamic', typeOnly: false });
@@ -500,5 +519,5 @@ for (const r of reach) (function v(x) {
   ts.forEachChild(x, v);
 })(r);
 const reach_src = [...reach].map(n => n.getText(sf));
-emit({ title: best.title, reach_src, literals, case_src: best.node.getText(sf), steps, asserts, reads, copies, execs, evals, imports: usedImports,
+emit({ title: best.title, reach_src, literals, case_src: best.node.getText(sf), steps, asserts, reads, copies, execs, file_writes, file_execs, evals, imports: usedImports,
   vm_import: imports.some(s => s === 'vm' || s === 'node:vm'), all_imports: imports });

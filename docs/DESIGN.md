@@ -6574,7 +6574,11 @@ its runner report, through descriptors leerie holds — the report parsed
 from the descriptor's bytes, never written to a path (*Leerie never writes
 through a path confined code shaped*) — and leerie reduces
 the report to identifiers it holds itself (set indices, the writer's
-declared case names, file paths from the set's declaration). I3's older
+declared case names, file paths from the set's declaration). A delivery
+falsifier's confirm runs also hand back, on a descriptor of their own,
+the paths of the tree's files the run wrote (§8 *Delivery detection*):
+paths only, read by the coupling check as a set it matches against and
+shown to no worker. I3's older
 half (§8 *A held-out set never enters a tree a worker commits from*) keeps
 the set out of every tree a worker commits from; this keeps it out of
 everything else.
@@ -6603,7 +6607,15 @@ It is constructed, not checked, in two halves.
    never a result*); loopback as its only network. The shim is the
    namespace's PID 1: when the command exits it sends every process in the
    namespace SIGTERM, then SIGKILL, copies the runner's report to a
-   descriptor leerie holds, and exits as the command did; the kernel frees
+   descriptor leerie holds, and exits as the command did. When leerie
+   asks, the shim then lists the tree's files the run wrote, from the
+   overlay's upper layer, to another descriptor. A file counts as written
+   when it is a regular file the tree did not have or one whose
+   modification time differs from the tree's own. The upper layer alone
+   is not that list: a `chmod`, a `touch -a` or an open for writing that
+   writes nothing copies a file up with its modification time unchanged
+   (measured). The held-out files leerie placed are not on it. Then the
+   kernel frees
    the namespaces and everything in them — IPC objects, sockets, keyrings,
    the tmpfs and the overlay's writes. A database the set needs is started
    inside the sandbox, on its `/tmp` and loopback, and dies with it (*No
@@ -16412,10 +16424,28 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   JSON literal, rejected it because the path is a variable. The item
   shipped `met`, shown unmet in 5 of 6 samples, and an independent audit
   reproduced the leak 3 of 3 times. Replayed under this rule it confirms.
-  A probe that runs a generator writing into the tree and reads what it
-  wrote still counts as a read (a2a825c2 item 19): the trace sees a path
-  under the tree, and syntax cannot tell a new file there from an old
-  one. The coupling
+  Besides a JSON path and a fresh directory's file, a file the
+  probe's confirm runs wrote into the tree cannot be one of the tree's
+  either. Syntax cannot tell a new file there from an old one, so the
+  sandbox reports which files each confirm run wrote (§6 *A held-out
+  evaluation runs alone*). A read whose every path literal names only
+  such files is a read of what the exercised code produced: a code
+  generator's, compiler's, formatter's or CLI's output, whatever its
+  file type. A literal names a file when its trailing segments end that
+  file's path. The read must still be one where nothing the case runs
+  copies, links or moves another file in. And the probe itself must have
+  put nothing there. The confirm runs run every case of the probe's file,
+  so this is read from the whole file, not the case: no case writes,
+  appends, copies, links or moves a file to a path a read literal names,
+  or to a path no literal names, and no case's exec runs a text or
+  copying tool. A literal that also names a
+  file of the commit the runs did not write is ambiguous and still
+  counts. So `index.ts` still counts when the run wrote `gen/index.ts`
+  and the commit has `src/index.ts`. Until #637 such a read counted
+  (a2a825c2 item 19, and a later run whose two samples each confirmed 3
+  of 3 that the generated file emits as required a field the task makes
+  optional). Every gate but `not_coupled` passed, and the item read
+  `met` with `unmet_final` empty. The coupling
   check is JS/TS-only, as benched. Its facts are syntax-only — a parse
   of one file, no type checking, no program — so the repository's own
   compiler version does not matter to them, and any TypeScript with the

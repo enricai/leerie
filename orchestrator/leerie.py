@@ -13324,6 +13324,7 @@ async def _run_streaming(
     report_into: bytearray | None = None,
     kill_lines: list[str] | None = None,
     enroll_failure: list[str] | None = None,
+    written_into: list[str] | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -13389,6 +13390,11 @@ async def _run_streaming(
     leerie parses is one no other process wrote, and it is never put on
     disk, where the path it named lies in a directory confined code writes
     (DESIGN §6 *Leerie never writes through a path confined code shaped*).
+    `written_into` (a sandbox only): gets the paths, relative to
+    `sandbox.view`, of the view's files the run wrote, which the shim lists
+    through a descriptor of its own once the command has exited (DESIGN §6
+    *A held-out evaluation runs alone*; read by the falsifier's coupling
+    check, DESIGN §8 *Delivery detection*).
 
     `enroll_failure`: with `cgroup_sid`, gets `_cgroup_enroll`'s reason when
     the broker refused to enroll the process. The command still runs, but
@@ -13431,12 +13437,21 @@ async def _run_streaming(
             "nowhere to go but disk — leerie's own invariant is broken "
             "(DESIGN §6 *Leerie never writes through a path confined code "
             "shaped*). Report this.")
+    if written_into is not None and sandbox is None:
+        die("leerie asked which files a command wrote outside a held-out "
+            "sandbox, where no overlay records them — leerie's own "
+            "invariant is broken (DESIGN §6 *A held-out evaluation runs "
+            "alone*). Report this.")
     # The report comes back through an unlinked file in the run's own temp
     # directory, never through the sandbox's paths.
     report_fh = (tempfile.TemporaryFile()
                  if sandbox is not None and sandbox.report is not None
                  else None)
     report_fd = report_fh.fileno() if report_fh is not None else None
+    # So does the list of the view's files the run wrote.
+    written_fh = (tempfile.TemporaryFile() if written_into is not None
+                  else None)
+    written_fd = written_fh.fileno() if written_fh is not None else None
     # Checked in the `finally`, before the caller sees an exit status (DESIGN
     # §6 *A confinement failure stops the run; it is never a result*). A
     # held-out file the tree leaves no room for comes back on a descriptor
@@ -13457,7 +13472,7 @@ async def _run_streaming(
                                        refusal_fd=refusals.fd,
                                        taken_fd=(taken.fd if taken is not None
                                                  else None),
-                                       cpus=None)
+                                       cpus=None, written_fd=written_fd)
             # A command in a run's tree runs on that tree's store set: its
             # own stores for `_TREE_STORE_VARS`, or in a tree a worker
             # writes that side's cache for every store variable (DESIGN §6
@@ -13475,6 +13490,7 @@ async def _run_streaming(
                 proc = await asyncio.create_subprocess_exec(
                     *spawn_cmd,
                     pass_fds=tuple(fd for fd in (gate_r, report_fd,
+                                                 written_fd,
                                                  refusals.fd,
                                                  taken.fd if taken is not None
                                                  else None)
@@ -13583,11 +13599,18 @@ async def _run_streaming(
             if report_fh is not None and report_into is not None:
                 report_fh.seek(0)
                 report_into += report_fh.read()
+            if written_fh is not None and written_into is not None:
+                written_fh.seek(0)
+                written_into.extend(
+                    os.fsdecode(p) for p in written_fh.read().split(b"\0")
+                    if p)
             return rc, "\n".join(tail)
     finally:
         _cpu_release(cpu_claim)
         if report_fh is not None:
             report_fh.close()
+        if written_fh is not None:
+            written_fh.close()
         try:
             refusals.check()
         except ConfinementRefused:
@@ -28990,7 +29013,8 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
                    report_fd: int | None = None, cli: bool = False,
                    worker_root: bool = True,
                    taken_fd: int | None = None,
-                   cpus: list[int] | None = None) -> list[str]:
+                   cpus: list[int] | None = None,
+                   written_fd: int | None = None) -> list[str]:
     """`cmd` started through the Landlock shim with `grants`. With
     `sandbox`, in a held-out sandbox (always: a held-out file never runs
     outside one, and the shim refuses where it cannot build one), its
@@ -29042,6 +29066,10 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
         if sandbox.report is not None and report_fd is not None:
             argv += ["--report", sandbox.report, "--report-fd",
                      str(report_fd)]
+        if written_fd is not None:
+            # The view's files the run wrote, listed once it has ended
+            # (DESIGN §8 *Delivery detection*).
+            argv += ["--written-fd", str(written_fd)]
         if wr is not None:
             argv += ["--worker-root", wr]
         argv += _overlay_argv(grants)
@@ -55958,7 +55986,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     replace: tuple[tuple[str, str], ...] = (),
                                     remove: tuple[str, ...] = (),
                                     suite: dict | None = None,
-                                    why: dict | None = None
+                                    why: dict | None = None,
+                                    written_into: set[str] | None = None
                                     ) -> dict | None:
     """Run `cmd` (its scoped form over `files` when given and renderable)
     once in `tree` with a structured report requested, and return
@@ -55990,7 +56019,11 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     repository's browser suite is a channel the run provisions*). With
     `why` (a dict), a None result says why in it, typed (DESIGN §9 *A
     timeout is no verdict*): `{reason: "timed_out", budget_sec}` when the
-    run hit its budget, else `{reason: "no_runner_verdict"}`."""
+    run hit its budget, else `{reason: "no_runner_verdict"}`. With
+    `written_into` (a set; a sandboxed run only), every run adds the paths,
+    relative to the tree, of the tree's files it wrote, the placed files
+    never among them (DESIGN §8 *Delivery detection*: a probe's read of
+    one observes behaviour)."""
     if why is not None:
         why.clear()
         why["reason"] = "no_runner_verdict"
@@ -56072,6 +56105,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         # planted (DESIGN §6 *Leerie never writes through a path confined
         # code shaped*).
         got = bytearray()
+        wrote: list[str] | None = (
+            [] if sandboxed and written_into is not None else None)
         run_wall = 0.0
         try:
             _mkdir_private(reports, own)
@@ -56095,7 +56130,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     report=str(report),
                                     replace=tuple(replace),
                                     remove=tuple(remove)),
-                                report_into=got)
+                                report_into=got, written_into=wrote)
                     else:
                         async with _build_class_slot(st,
                                                      label=f"{label}-ids"):
@@ -56107,6 +56142,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                 finally:
                     run_wall = time.monotonic() - t_run
                     spent += run_wall
+                    if wrote and written_into is not None:
+                        written_into.update(wrote)
         except Exception as e:
             # A timeout or a spawn failure: no verdict from this run, and the
             # reason is said. A bare `return None` reported "no verdict" for
@@ -74070,16 +74107,82 @@ def _coupling_referenced_elsewhere(name: str, module: str, repo: str | Path,
     return bool(got["referenced"])
 
 
+def _coupling_lit_tail(lit: str) -> list[str]:
+    """A path literal's tail: its `/`-separated segments after the last one
+    that is empty, `.`, `..` or holds a template's `${}` (the facts'
+    rendering of a substitution) — the part that names a file whatever the
+    prefix resolved to. Empty when there is none."""
+    segs = lit.split("/")
+    cut = max((i for i, x in enumerate(segs)
+               if x in ("", ".", "..") or "${}" in x), default=-1)
+    return segs[cut + 1:]
+
+
+def _coupling_tail_ends(path: str, tail: list[str]) -> bool:
+    return bool(tail) and path.split("/")[-len(tail):] == tail
+
+
+def _coupling_names_written(lit: str, written: frozenset[str],
+                            tracked: set[str]) -> bool:
+    """True when the read path literal `lit` names only files the probe's
+    runs wrote (DESIGN §8 *Delivery detection*): its tail
+    (`_coupling_lit_tail`) is non-empty, ends some `written` path segment by
+    segment, and ends no `tracked` path that is not written (a literal that
+    may name the commit's own file is not the run's output)."""
+    tail = _coupling_lit_tail(lit)
+    return (any(_coupling_tail_ends(w, tail) for w in written)
+            and not any(_coupling_tail_ends(t, tail)
+                        for t in tracked if t not in written))
+
+
+def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
+    """True when the probe itself — any case of its file, since the confirm
+    runs run them all — put nothing at the paths `pathy` names, so what the
+    runs wrote there is the exercised code's (DESIGN §8 *Delivery
+    detection*): the facts carry the whole file's writes (`file_writes`)
+    and execs (`file_execs`); no exec names a text or copying tool; every
+    write names its target by a path literal; and no target's tail and a
+    read literal's tail end one another. Facts without either list (an
+    older script) say nothing: False."""
+    writes, execs = facts.get("file_writes"), facts.get("file_execs")
+    if not isinstance(writes, list) or not isinstance(execs, list):
+        return False
+    for e in execs:
+        cmd = " ".join(str(x) for x in ((e or {}).get("lits") or []))
+        if (_COUPLING_TEXT_TOOLS_RE.search(cmd)
+                or _COUPLING_COPY_TOOLS_RE.search(cmd)):
+            return False
+    reads = [_coupling_lit_tail(x) for x in pathy]
+    for w in writes:
+        targets = [_coupling_lit_tail(str(x))
+                   for x in ((w or {}).get("lits") or [])
+                   if _COUPLING_PATHY_RE.search(str(x))]
+        if not any(targets):
+            return False
+        for t in targets:
+            for r in reads:
+                if (not t or not r
+                        or _coupling_tail_ends("/".join(t), r)
+                        or _coupling_tail_ends("/".join(r), t)):
+                    return False
+    return True
+
+
 def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
                         sha: str, item_text: str, *, tree: str | Path,
                         grants: WorkerGrants,
-                        sandbox: HeldOutSandbox | None = None) -> dict:
+                        sandbox: HeldOutSandbox | None = None,
+                        written: frozenset[str] = frozenset()) -> dict:
     """The AST coupling check on one failing probe case (bench n2d, frozen):
     `{"coupled": bool | None, "reasons": [...]}` — None when the facts could
     not be read. Coupled when its reachable code reads a source or document
-    file's text (R1: any read but of a JSON path or of a path inside a
-    directory the probe made fresh, `fresh` in the facts, with nothing
-    copied, linked or moved in from elsewhere), evaluates code text (R2), or
+    file's text (R1: any read but of a JSON path, of a path inside a
+    directory the probe made fresh, `fresh` in the facts, or of files the
+    probe's confirm runs wrote, `written` — paths relative to the confirm
+    checkout, `_coupling_names_written`, where the probe's file itself put
+    nothing, `_coupling_probe_writes_none_of` — either of the last two only
+    with nothing copied, linked or moved in from elsewhere), evaluates code
+    text (R2), or
     imports an in-repo symbol
     that no production code uses outside its own declaration
     (`_coupling_referenced_elsewhere`, over `tree`, an installed copy of
@@ -74101,6 +74204,7 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         _COUPLING_COPY_TOOLS_RE.search(
             " ".join(str(x) for x in (e.get("lits") or [])))
         for e in facts.get("execs") or [])
+    tracked: set[str] | None = None
     for r in facts.get("reads") or []:
         if r.get("fresh") is True and not copied_in:
             continue
@@ -74108,6 +74212,15 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         pathy = [x for x in lits if _COUPLING_PATHY_RE.search(x)]
         if pathy and all(x.endswith(".json") for x in pathy):
             continue
+        # What the exercised code wrote while the probe ran is its
+        # behaviour, whatever the file's type (#637).
+        if (pathy and written and not copied_in
+                and _coupling_probe_writes_none_of(facts, pathy)):
+            if tracked is None:
+                tracked = _git_paths_at(repo, sha)
+            if all(_coupling_names_written(x, written, tracked)
+                   for x in pathy):
+                continue
         reasons.append(f"R1 {r.get('fn')}({','.join(lits)[:80]})")
     for e in facts.get("execs") or []:
         cmd = " ".join(str(x) for x in (e.get("lits") or []))
@@ -74820,6 +74933,9 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
         # where in the probe it failed.
         msgs: dict[str, str] = {}
         runs_msgs: dict[str, list[str]] = {}
+        # The confirm checkout's files its runs wrote: a read of one
+        # observes what the exercised code produced (`_falsifier_coupling`).
+        written: set[str] = set()
         try:
             # Read from the lane, which its falsifier wrote, without
             # following a link it left there.
@@ -74832,7 +74948,8 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                     str(confirm_tree), cmd, st, caps,
                     label=f"falsifier-{label}", log_path=log_path,
                     timeout=min(left, timeout), serial=True, files=[rel],
-                    db=True, place=place, suite=suite)
+                    db=True, place=place, suite=suite,
+                    written_into=written)
                 if got is not None:
                     msgs.update({str(k): str(v) for k, v in
                                  (got.get("messages") or {}).items()
@@ -74899,7 +75016,8 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                     # a held-out file runs as a held-out run does, offline
                     # and in a sandbox whose writes die with it.
                     grants=_heldout_grants(st, confirm_tree),
-                    sandbox=HeldOutSandbox(view=str(confirm_tree)))
+                    sandbox=HeldOutSandbox(view=str(confirm_tree)),
+                    written=frozenset(written))
             if str(cp.get("error") or "").startswith("facts_failed"):
                 # The symbol-use script did not run: the same miss as the
                 # facts read's, never a coupling verdict.
