@@ -1044,6 +1044,10 @@ STATE_FIELDS = (
     # the run-level worker time charged against `redrive_budget_sec`, and the
     # record of every subtask settled `unconverged`.
     "redrive_rounds", "redrive_spent_sec", "unconverged_subtasks",
+    # accounting_rules: the rule each persisted accounting value above was
+    # charged under (DESIGN §13 *A persisted accounting value carries the
+    # rule it was charged under*); `_reconciled_accounting_rules`.
+    "accounting_rules",
     # I1 (DESIGN §8 *A worker leaves its tree clean*): a staging or
     # conformer round rolled back because its worker left its tree unclean
     # past `clean_tree_reasks`, keyed "<worker>:<where>", with the porcelain
@@ -89011,6 +89015,59 @@ def _close_redrive_clock(st: "State", sid: str) -> float:
     return max(0.0, clock.seconds() - at)
 
 
+# The rule each persisted accounting value is charged under now (DESIGN §13
+# *A persisted accounting value carries the rule it was charged under*).
+# Change what a value means -> give it a new rule name here, and a resume
+# drops (or re-derives) the value charged under the old one.
+ACCOUNTING_RULES: dict[str, str] = {
+    # Each re-drive window's worker time (#604), since 0.113.48; before it,
+    # the window's wall time.
+    "redrive_spent_sec": "worker_time",
+}
+# For a value the `accounting_rules` record does not name (a state made
+# before the record, or before the value joined it): the first release that
+# charged each value under its current rule.
+_ACCOUNTING_RULE_SINCE: dict[str, tuple[int, int, int]] = {
+    "redrive_spent_sec": (0, 113, 48),
+}
+
+
+def _accounting_rule_charged(st: "State", key: str) -> str | None:
+    """The rule `st.data[key]` was charged under: the one `accounting_rules`
+    records for it; for a state whose record does not name it (made before
+    the record, or before `key` joined it), the current rule when every
+    leerie version that ran the run is a release of it, else None (an
+    earlier rule's charge is in the value)."""
+    recorded = st.data.get("accounting_rules")
+    if isinstance(recorded, dict) and key in recorded:
+        return recorded[key]
+    since = _ACCOUNTING_RULE_SINCE[key]
+    versions = [st.data.get("leerie_version"),
+                *(e.get("version") if isinstance(e, dict) else None
+                  for e in st.data.get("leerie_versions") or [])]
+    releases = [_parse_claude_version(v) if isinstance(v, str) else None
+                for v in versions]
+    if all(r is not None and r >= since for r in releases):
+        return ACCOUNTING_RULES[key]
+    return None
+
+
+def _reconciled_accounting_rules(st: "State") -> dict[str, str]:
+    """Drop each persisted accounting value charged under a rule other than
+    the current one, and return the rules to record (DESIGN §13 *A
+    persisted accounting value carries the rule it was charged under*).
+    No value has a re-derivation from the run's records — no re-drive
+    record carries a time, and a call record names no re-drive window — so
+    such a value starts again at zero. Read before anything charges."""
+    for key, rule in ACCOUNTING_RULES.items():
+        charged = _accounting_rule_charged(st, key)
+        if charged != rule and key in st.data:
+            log(f"WARNING: {key} = {st.data.pop(key)} was charged under "
+                f"{charged or 'an earlier rule'}, not {rule}; it is not read "
+                f"as {rule} and starts again at zero")
+    return dict(ACCOUNTING_RULES)
+
+
 def _charge_redrive_time(st: "State", seconds: float) -> None:
     if seconds <= 0:
         return
@@ -96569,6 +96626,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "commit": os.environ.get("LEERIE_COMMIT") or None,
             "at": now(),
         })
+        # Before anything below charges a persisted accounting value: one
+        # charged under another rule is never read in this one's unit.
+        st.data["accounting_rules"] = _reconciled_accounting_rules(st)
         st.save()
         # Fail-closed containment gate + recording, now that st.data is
         # loaded and this resume is past the completed/no-work short-
@@ -96673,6 +96733,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                    # directory of another layout would pass for this one
                    # (`_refuse_other_run_layout`).
                    "run_layout": RUN_LAYOUT_VERSION,
+                   # The rule each accounting value is charged under
+                   # (`_reconciled_accounting_rules` on every resume).
+                   "accounting_rules": dict(ACCOUNTING_RULES),
                    "leerie_version": _read_version(),
                    # Must stay beside leerie_version in BOTH branches: the
                    # resume path above sets these as subscript assignments,
