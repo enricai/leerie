@@ -5836,9 +5836,17 @@ that coincidence.
 - **Resume mid-repair** (`test_resume_mid_repair_still_rolls_back_a_red_repair`,
   `test_pre_repair_state_is_persisted_before_the_first_round`): `before_sha` and
   `pre_tests_passed` are on disk before round 1, and spent rounds count.
-- **Budget exhaustion mid-repair still rolls back**
-  (`test_budget_exhaustion_mid_repair_still_rolls_back`); in the writer it
-  still propagates (`test_writer_budget_exhaustion_propagates`).
+- **Budget exhaustion mid-repair stops the run, the bad round already
+  rolled back** (`test_budget_exhaustion_mid_repair_still_rolls_back`:
+  `WorkerBudgetExhausted` leaves the gate, round 1 is recorded rolled back
+  and staging is at its start); in the writer it propagates too
+  (`test_writer_budget_exhaustion_propagates`). An exhausted budget stops
+  the run in the final conformance pass
+  (`tests/test_run_final_conformance.py::test_an_exhausted_worker_budget_stops_the_run`:
+  the real `bump_workers` past the cap, no conformer called, no `_final`
+  record — #621, whose final conformer recorded the stop as a crashed round
+  and went on to a held-out evaluation) and in a subtask's conformance
+  (`tests/test_run_conformance_phase.py::test_bump_workers_exhaustion_stops_the_run`).
 - **Cap, concurrency, deps** (`test_repair_rounds_follow_the_cap`,
   `test_writers_respect_max_parallel`, and — since round 4 installs in the
   evaluation worktree — `test_evaluation_installs_deps_before_running`).
@@ -7891,7 +7899,7 @@ sample's probe never counts for the next.
     end with it.
   - Leerie's own temp directory is in the run directory, and `_run_phases`
     moves it first.
-- `tests/test_exec_lock.py` (21 test functions, 23 cases; DESIGN §6 *A
+- `tests/test_exec_lock.py` (23 test functions, 25 cases; DESIGN §6 *A
   held-out evaluation runs alone, in a world that dies with it (I3)*, the
   time half; *The run's execution lock, then a host build slot,
   everywhere*; *A worker ends at its result*): an evaluation runs with no
@@ -7934,7 +7942,20 @@ sample's probe never counts for the next.
   order tests, and the first one's slot-held case (its slot-free case
   passes either way; the slot-held case waited forever on a starter that
   died, and now bounds that wait). Both cases of the pass-through test
-  hang against that order.
+  hang against that order. A worker's hold ends with its teardown however
+  the teardown ends (#621; DESIGN §6 *A worker's hold ends with its
+  teardown, however the teardown ends*): a real `_invoke` cancelled while
+  its cgroup destroy is blocked keeps its hold until the destroy returns,
+  then releases it (`(readers, workers)` `(1, 1)` during, `(0, 0)` after,
+  the next `exclusive()` taken), and a `_gather_or_cancel` whose other
+  branch raises `WorkerBudgetExhausted` while the worker is in that
+  teardown leaves no hold behind. The first fails on the pre-fix code,
+  whose release followed the destroy's await (`(1, 1)` forever,
+  `exclusive()` never taken); the second fails there for want of
+  `WorkerBudgetExhausted`, and its sequence with the budget's former
+  `WorkerError` left the same `(1, 1)`. Both fail against either half of
+  the fix undone (the destroy not awaited to its end, or the release out
+  of the `finally`).
   `tests/test_build_peak_sizing.py::test_slots_are_shared_through_the_host_dir`
   is unchanged but for its comment: its two holders now each hold the
   run's lock shared, then a slot.

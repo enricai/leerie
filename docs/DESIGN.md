@@ -6612,6 +6612,20 @@ It is constructed, not checked, in two halves.
    and disk contention, a socket a worker holds open — has no observer in
    the run while it exists.
 
+   *A worker's hold ends with its teardown, however the teardown ends.* The
+   release is not a step of the teardown that a step before it can skip: it
+   is the `finally` around the whole teardown, so no exception and no
+   cancellation leaves the run with a reader that no process stands
+   behind. And the teardown runs to its end when the worker's task is
+   cancelled during it — its last step, the cgroup's destroy, is bounded,
+   and is waited for before the cancellation is passed on — so the hold
+   still ends only once the worker's tree is gone. Observed (#621): a run
+   whose later evaluation waited, forever, for "1 shared holder (1
+   worker)" with no worker process left. Reproduced on the real `_invoke`:
+   a sibling's failure cancels the workers of its gather, and one
+   cancelled while its cgroup was being destroyed skipped a release that
+   came after that wait.
+
 *The world that dies is the overlay, not the tree on disk.* The "world
 that dies with it" an evaluation runs in is the per-command sandbox the
 shim builds, not the git worktree the evaluation runs over. Every write an
@@ -25469,8 +25483,9 @@ invariant the per-subtask settled-head check, §6 *Integrated means the
 settled commit is on the run branch*, makes unreachable), a run
 branch gone after cleanup, `finalize.sh` failing — or an operator's own
 opt-in stop (`--stop-on-blocked`, `--stop-on-repo-change`,
-`--strict-conformer`). A gap in the work is never one of them: it settles
-the subtask or the run `unconverged`.
+`--strict-conformer`), or the operator's worker ceiling (`--max-workers`;
+§13 *An exhausted budget stops the run*). A gap in the work is never one
+of them: it settles the subtask or the run `unconverged`.
 
 **An advisory whole-PR review feeds the final conformer.** Every check
 above is anchored to something the run already wrote down — a required
@@ -28394,9 +28409,20 @@ and the routing agreed with the hand label on 36 and 37 of 47, 38 of 47 once
 
 `max_total_workers` is a hard ceiling on the number of `claude -p`
 invocations a single run may spawn. The late check, `State.bump_workers()`,
-raises `WorkerError` the moment the counter would exceed the cap — a
-necessary backstop, but it fires *during execution*, discovering
+raises `WorkerBudgetExhausted` the moment the counter would exceed the
+cap — a necessary backstop, but it fires *during execution*, discovering
 infeasibility mid-run and leaving only a partial set of integrated waves.
+
+**An exhausted budget stops the run; no step absorbs it.** It is the
+operator's ceiling, not a worker that failed, so it is not a
+`WorkerError`: a step that degrades a crashed worker to a warning, a
+retry or an advisory skip cannot see it. Like a disk that is full, it
+passes every such handler and `main()` ends the run with its state saved
+(`re-run with resume after raising --max-workers`). While it was a
+`WorkerError`, the stop held only where a step happened to count the
+worker outside its own `except WorkerError`; the final conformer counted
+inside, recorded the stop as a round's crash, and the run went on to its
+held-out evaluation (#621).
 
 The corresponding *early* check runs once at the plan/execute boundary.
 By the time `_schedule()` returns its `(subtasks, waves)` pair, every
@@ -28431,8 +28457,8 @@ merges the post-drop plans, so anything running before it sees a
 pre-drop, systematically inflated count — a guard conservative enough to
 be safe there would fire only when upstream spend alone nearly exhausts
 the cap, which is almost never. The gate accepts the probe's spend as the
-price of an accurate post-drop estimate; `WorkerError` still bounds the
-run either way.
+price of an accurate post-drop estimate; `WorkerBudgetExhausted` still
+bounds the run either way.
 
 This is the §12 principle applied: fail-fast at planner-output time saves
 the most compute (implementers/conformers have not yet been spawned) and

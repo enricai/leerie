@@ -8,13 +8,15 @@ waits on a semaphore a shared holder may hold, so the lock cannot deadlock.
 
 Real code throughout: the real `_invoke` spawning a real process (unconfined:
 `grants=None`, the host-side seam's form, so no CLI is needed), the real
-`_run_streaming` and shim."""
+`_run_streaming` and shim. The two teardown tests (#621) stub only the
+cgroup broker's round-trips, to hold a worker in its cgroup destroy."""
 from __future__ import annotations
 
 import ast
 import asyncio
 import json
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -270,6 +272,104 @@ def test_a_cancelled_worker_releases_the_lock(leerie, tmp_path):
         async with lock.exclusive() as outer:
             return outer, lock.readers
     assert asyncio.run(asyncio.wait_for(go(), 30)) == (True, 0)
+
+
+def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
+    """A real `_invoke` of a process that exits at once, whose teardown
+    blocks in its cgroup destroy until `release` is set; only the broker
+    round-trips are stubbed. Returns (worker coroutine factory, entered,
+    release, destroyed)."""
+    entered, release = threading.Event(), threading.Event()
+    destroyed: list[str] = []
+    monkeypatch.setattr(leerie, "_cgroup_create", lambda sid, m, p: sid)
+    monkeypatch.setattr(leerie, "_cgroup_enroll", lambda sid, pid: None)
+    monkeypatch.setattr(leerie, "_cgroup_stat", lambda sid: None)
+
+    def destroy(sid):
+        entered.set()
+        release.wait(20)
+        destroyed.append(sid)
+    monkeypatch.setattr(leerie, "_cgroup_destroy", destroy)
+    (tmp_path / "logs").mkdir(exist_ok=True)
+
+    def worker():
+        return leerie._invoke(
+            ["bash", "-c", f"echo '{RESULT}'"], str(tmp_path), 60, "w",
+            tmp_path, "quiet", worker_memory_max_bytes=1 << 30,
+            worker_pids_max=64, run_id="deadbeef1234", grants=None)
+    return worker, entered, release, destroyed
+
+
+async def _until(event: threading.Event) -> None:
+    while not event.is_set():
+        await asyncio.sleep(0.02)
+
+
+async def _exclusive_within(lock, secs: float) -> bool:
+    async def take():
+        async with lock.exclusive():
+            return True
+    try:
+        return await asyncio.wait_for(take(), secs)
+    except asyncio.TimeoutError:
+        return False
+
+
+def test_a_worker_cancelled_in_its_teardown_keeps_then_releases_the_lock(
+        leerie, tmp_path, monkeypatch):
+    """#621: a worker cancelled while its cgroup is being destroyed still
+    releases its hold — after the destroy has ended, never before, and
+    never not at all (DESIGN §6 *A worker's hold ends with its teardown,
+    however the teardown ends*)."""
+    worker, entered, release, destroyed = _teardown_blocked_in_destroy(
+        leerie, monkeypatch, tmp_path)
+    seen: dict = {}
+
+    async def go():
+        lock = leerie._exec_lock()
+        t = asyncio.ensure_future(worker())
+        await _until(entered)
+        t.cancel()
+        await asyncio.sleep(0.3)
+        # Cancelled mid-destroy: the tree is not gone yet, so neither is
+        # the hold.
+        seen["during"] = (t.done(), lock.readers, lock.workers)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        seen["destroyed"] = list(destroyed)
+        seen["after"] = (lock.readers, lock.workers)
+        seen["exclusive"] = await _exclusive_within(lock, 5)
+    asyncio.run(asyncio.wait_for(go(), 60))
+    assert seen == {
+        "during": (False, 1, 1),
+        "destroyed": [leerie._cgroup_worker_sid("deadbeef1234", "w")],
+        "after": (0, 0), "exclusive": True}
+
+
+def test_a_siblings_budget_stop_leaves_no_hold_behind(leerie, tmp_path,
+                                                      monkeypatch):
+    """#621's sequence: a branch of a `_gather_or_cancel` stops on the worker
+    budget while its sibling worker is in its teardown; the stop propagates
+    and the next held-out evaluation still gets the lock."""
+    worker, entered, release, destroyed = _teardown_blocked_in_destroy(
+        leerie, monkeypatch, tmp_path)
+    seen: dict = {}
+
+    async def budget_branch():
+        await _until(entered)
+        threading.Timer(0.3, release.set).start()
+        raise leerie.WorkerBudgetExhausted("worker budget exhausted (2000).")
+
+    async def go():
+        lock = leerie._exec_lock()
+        with pytest.raises(leerie.WorkerBudgetExhausted):
+            await leerie._gather_or_cancel(worker(), budget_branch())
+        seen["destroyed"] = len(destroyed)
+        seen["after"] = (lock.readers, lock.workers)
+        seen["exclusive"] = await _exclusive_within(lock, 5)
+    asyncio.run(asyncio.wait_for(go(), 60))
+    assert seen == {"destroyed": 1, "after": (0, 0), "exclusive": True}
 
 
 def test_nested_sections_and_their_commands_pass_through(leerie):

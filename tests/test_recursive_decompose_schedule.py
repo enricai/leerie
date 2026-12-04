@@ -61,7 +61,7 @@ def _make_state(leerie, caps: dict) -> MagicMock:
     def bump(c):
         st.data["worker_count"] += 1
         if st.data["worker_count"] > c.get("max_total_workers", 200):
-            raise leerie.WorkerError("budget exhausted")
+            raise leerie.WorkerBudgetExhausted("budget exhausted")
 
     st.bump_workers = MagicMock(side_effect=bump)
     return st

@@ -326,7 +326,8 @@ def test_budget_exhaustion_propagates_not_swallowed(leerie, tmp_path,
     st = _make_state(leerie, tmp_path / "run")
     plans = [{"domain": "d", "status": "ready",
               "subtasks": [_sub("feat-001"), _sub("feat-002")]}]
-    # max_total_workers=0 → the first bump_workers() raises WorkerError.
+    # max_total_workers=0 → the first bump_workers() raises
+    # WorkerBudgetExhausted.
     caps = {"max_parallel": 4, "max_total_workers": 0}
     # claude_p should never be reached (bump_workers raises first); make it
     # loud if it is.
@@ -334,7 +335,7 @@ def test_budget_exhaustion_propagates_not_swallowed(leerie, tmp_path,
         raise AssertionError("claude_p reached despite budget exhaustion")
     monkeypatch.setattr(leerie, "claude_p", unreached)
 
-    with pytest.raises(leerie.WorkerError):
+    with pytest.raises(leerie.WorkerBudgetExhausted):
         _run(leerie._filter_satisfied_subtasks(
             plans, tmp_path, st, caps, _MODELS, _EFFORTS))
     # No drops recorded — the run aborts rather than silently keeping/dropping.

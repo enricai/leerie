@@ -382,12 +382,13 @@ def test_judge_failure_leaves_the_set_unbounded(leerie, tmp_path,
 def test_budget_exhaustion_propagates(leerie, tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     st = _judge_state(tmp_path, repo)
-    st.bump_workers = mock.Mock(side_effect=leerie.WorkerError("budget"))
+    st.bump_workers = mock.Mock(
+        side_effect=leerie.WorkerBudgetExhausted("budget"))
 
     async def fake(**kw):
         pytest.fail("no call past an exhausted budget")
     monkeypatch.setattr(leerie, "claude_p", fake)
-    with pytest.raises(leerie.WorkerError):
+    with pytest.raises(leerie.WorkerBudgetExhausted):
         asyncio.run(leerie._acceptance_scope_judge_sets(
             "Fix it, see BUG.md", st, dict(leerie.DEFAULT_CAPS), {}, {},
             [_valid_set(tmp_path)]))

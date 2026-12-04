@@ -39,12 +39,12 @@ def _make_real_state(leerie):
             pass  # no persistence needed for this test
 
         # Bound copy of the real State.bump_workers implementation's logic
-        # (module-level WorkerError + comparison), so the test exercises the
+        # (WorkerBudgetExhausted + comparison), so the test exercises the
         # same raise condition production code hits.
         def bump_workers(self, caps):
             self.data["worker_count"] = self.data.get("worker_count", 0) + 1
             if self.data["worker_count"] > caps["max_total_workers"]:
-                raise leerie.WorkerError(
+                raise leerie.WorkerBudgetExhausted(
                     f"worker budget exhausted ({caps['max_total_workers']})."
                 )
 

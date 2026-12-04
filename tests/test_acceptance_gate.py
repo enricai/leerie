@@ -2112,7 +2112,7 @@ def test_writer_budget_exhaustion_propagates(leerie, tmp_path, monkeypatch):
     _writer_stub(leerie, monkeypatch, {})
     caps = _caps(leerie, 2)
     caps["max_total_workers"] = 0
-    with pytest.raises(leerie.WorkerError, match="budget exhausted"):
+    with pytest.raises(leerie.WorkerBudgetExhausted, match="budget exhausted"):
         asyncio.run(leerie.phase_acceptance_write(
             st.data["task"], st, caps, MODELS, EFFORTS))
 
@@ -2123,12 +2123,12 @@ def test_write_or_skip_lets_budget_exhaustion_stop_the_run(
     st = _st(leerie, tmp_path, repo, head)
 
     async def budget(*a, **k):
-        raise leerie.WorkerError("worker budget exhausted (3)")
+        raise leerie.WorkerBudgetExhausted("worker budget exhausted (3)")
 
     async def other(*a, **k):
         raise OSError("disk full")
     monkeypatch.setattr(leerie, "phase_acceptance_write", budget)
-    with pytest.raises(leerie.WorkerError):
+    with pytest.raises(leerie.WorkerBudgetExhausted):
         asyncio.run(leerie._acceptance_write_or_skip(
             "t", st, _caps(leerie, 1), MODELS, EFFORTS))
     monkeypatch.setattr(leerie, "phase_acceptance_write", other)
@@ -2155,7 +2155,7 @@ def test_budget_exhaustion_cancels_the_other_writers(leerie, tmp_path,
     caps["max_total_workers"] = 1
 
     async def drive():
-        with pytest.raises(leerie.WorkerError):
+        with pytest.raises(leerie.WorkerBudgetExhausted):
             await leerie.phase_acceptance_write(st.data["task"], st, caps,
                                                 MODELS, EFFORTS)
         await asyncio.sleep(1.0)
@@ -2473,10 +2473,11 @@ def test_evaluation_installs_deps_before_running(leerie, tmp_path, monkeypatch):
 def test_budget_exhaustion_mid_repair_still_rolls_back(leerie, tmp_path,
                                                       monkeypatch):
     """Round 1 commits a repair that turns the test axis red; round 2's
-    `bump_workers` exhausts the budget. The rollback check must still run
-    (the budget error used to escape the gate before it). The repair fixes
-    no failing case either, so it is the per-round rule that resets it,
-    before round 2 — and nothing is left for the gate-wide one."""
+    `bump_workers` exhausts the budget, which stops the run (DESIGN §13 *An
+    exhausted budget stops the run*). Round 1's rollback check has run by
+    then: the repair fixes no failing case either, so the per-round rule
+    resets it before round 2 counts its worker, and the stop leaves no
+    unchecked commit on staging."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     staging = _staging(st, repo)
@@ -2499,15 +2500,16 @@ def test_budget_exhaustion_mid_repair_still_rolls_back(leerie, tmp_path,
     _script_axes(leerie, monkeypatch, fake_axes)
     caps = _caps(leerie, 5)
     caps["max_total_workers"] = 1
-    asyncio.run(leerie._run_acceptance_gate(st.run_dir, st, caps, MODELS,
-                                            EFFORTS))
+    with pytest.raises(leerie.WorkerBudgetExhausted,
+                       match=r"^worker budget exhausted \(1\)\. State saved"):
+        asyncio.run(leerie._run_acceptance_gate(st.run_dir, st, caps, MODELS,
+                                                EFFORTS))
     gate = st.data["acceptance"]["gate"]
     assert len(calls) == 1
-    assert "budget exhausted" in gate["rounds"][-1]["error"]
+    assert [r["round"] for r in gate["rounds"]] == [1]
     assert gate["rounds"][0]["rollback_reason"] == "fixed no failing case"
     assert gate["rounds"][0]["rolled_back"] is True
     assert _git(staging, "rev-parse", "HEAD") == before
-    assert gate["final"] is not None
 
 
 @needs_landlock

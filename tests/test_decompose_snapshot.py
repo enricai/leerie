@@ -49,7 +49,7 @@ def _make_decompose_state(leerie, caps):
         st.data["worker_count"] += 1
         count = st.data["worker_count"]
         if count > c.get("max_total_workers", 200):
-            raise leerie.WorkerError("budget exhausted")
+            raise leerie.WorkerBudgetExhausted("budget exhausted")
 
     st.bump_workers = MagicMock(side_effect=bump)
     return st

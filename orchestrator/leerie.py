@@ -6341,6 +6341,20 @@ class DiskLowSpace(BaseException):
         self.raw_message = raw_message
 
 
+class WorkerBudgetExhausted(BaseException):
+    """Raised by `State.bump_workers` when the run would spawn a worker past
+    `max_total_workers` (DESIGN §13 *An exhausted budget stops the run*).
+
+    The operator's ceiling, not a worker that failed: a `BaseException`, as
+    `DiskLowSpace`, so no step's `except WorkerError` / `except Exception`
+    — which degrade a crashed worker to a warning, a retry or an advisory
+    skip — can absorb it. While it was a `WorkerError`, the final conformer
+    counted its worker inside its own `except WorkerError`, recorded the
+    stop as a crashed round and the run went on to a held-out evaluation
+    (#621). `main()` ends the run in its `WorkerError` arm: state saved,
+    exit 1, resumable once `--max-workers` is raised."""
+
+
 class TerminalAuthFailure(BaseException):
     """Raised when a `claude -p` envelope shows the container's OAuth
     session has expired or was never logged in — a state that cannot
@@ -13588,6 +13602,24 @@ async def _gather_or_cancel(*aws):
         raise
 
 
+async def _finish_despite_cancel(aw: Awaitable[object]) -> object:
+    """Await `aw` to its end even when the calling task is cancelled
+    meanwhile, then re-raise that cancellation; its result otherwise. For a
+    bounded teardown step whose end something else waits on: a worker's
+    cgroup destroy, which its execution-lock release follows (DESIGN §6 *A
+    worker's hold ends with its teardown, however the teardown ends*)."""
+    fut = asyncio.ensure_future(aw)
+    cancelled: asyncio.CancelledError | None = None
+    while not fut.done():
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        raise cancelled
+    return fut.result()
+
+
 # Backstop for `_run_script` invocations of the bundled worktree scripts
 # (cleanup.sh, finalize.sh, etc). Unbounded (`timeout=None`) previously —
 # if the script itself ever hit an unbounded git/filesystem stall, the
@@ -17402,7 +17434,7 @@ def _bump_decompose_workers(st: "State", caps: dict) -> None:
     Called instead of a bare `st.bump_workers(caps)` at every fit_judge /
     splitter spawn site in `_recursive_decompose`. Once the share is
     available, `st.bump_workers` still runs and can still raise the
-    pre-existing global-budget WorkerError -- this only adds an earlier,
+    global-budget `WorkerBudgetExhausted` -- this only adds an earlier,
     decomposition-specific ceiling in front of it."""
     share = caps.get("decompose_budget_share",
                      DEFAULT_CAPS["decompose_budget_share"])
@@ -21458,9 +21490,9 @@ async def _probe_criteria_satisfied_on_head(
            "lines, and what is missing."
            if claimed else "")
     )
-    # bump_workers OUTSIDE the try, same as _filter_satisfied_subtasks: a
-    # budget-exhaustion WorkerError must propagate to abort the run, not be
-    # swallowed into a silent no-rescue.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) stops
+    # the run whatever the try below catches — never a silent no-rescue
+    # (DESIGN §13 *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         out = await claude_p(
@@ -22653,7 +22685,7 @@ async def _backstop_capture_prior_runs(
         # EXIT_LOCKED pause). Catch them here so capture stays non-fatal.
         except (Exception, TerminalAuthFailure, RateLimitedExit,
                 ContextOverflow, DiskLowSpace,
-                ConfinementRefused) as exc:
+                WorkerBudgetExhausted, ConfinementRefused) as exc:
             log(f"backstop: non-fatal error capturing {run_dir.name}: {exc}")
 
 
@@ -22780,7 +22812,7 @@ def run_recapture_deps(
                 # call it guards ever drift apart.
                 except (Exception, TerminalAuthFailure, RateLimitedExit,
                         ContextOverflow, DiskLowSpace,
-                        ConfinementRefused) as exc:
+                        WorkerBudgetExhausted, ConfinementRefused) as exc:
                     log(f"recapture: error during dep_capture for "
                         f"{target_run_dir.name}: {exc}")
                     return False
@@ -22796,7 +22828,7 @@ def run_recapture_deps(
                 ran_any = True
         except (Exception, TerminalAuthFailure, RateLimitedExit,
                 ContextOverflow, DiskLowSpace,
-                ConfinementRefused) as exc:
+                WorkerBudgetExhausted, ConfinementRefused) as exc:
             log(f"recapture: error during dep_capture for "
                 f"{target_run_dir.name}: {exc}")
 
@@ -24207,7 +24239,7 @@ async def _best_effort_capture_deps(
         )
     except (Exception, KeyboardInterrupt, TerminalAuthFailure,
             RateLimitedExit, ContextOverflow, DiskLowSpace,
-            ConfinementRefused) as _cap_exc:
+            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
         log(f"capture: {_capture_failure_note(_cap_exc)} during "
             f"{context_label} ({_cap_exc})")
 
@@ -30887,89 +30919,95 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
             await descendant_tracker.stop_and_reap()
             raise
     finally:
-        # The worker's session ends with this block whatever its
-        # teardown raises, and its place in the run's demand with it
-        # (DESIGN §6 *CPU is one host-wide budget, and a command waits
-        # for its share of it*).
         try:
-            # Un-register the worker PID: asyncio has now finished awaiting it
-            # (proc.wait() resolved inside the gather, or we terminated it), so the
-            # zombie reaper may safely reap it if it lingers as a <defunct>.
-            _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
-            # The watchdog runs for the whole worker lifetime and must be
-            # cancelled on every exit path (success, timeout, abort) so it
-            # doesn't outlive the worker and fire spuriously against a stale
-            # `last_event_at`. The contextlib.suppress is the standard
-            # asyncio pattern for awaiting a cancelled task without
-            # propagating the CancelledError.
-            watchdog_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watchdog_task
-            # Read the cgroup's final oom_kill counter BEFORE destroy tears the
-            # cgroup down — destroy rmdirs it, so this is the last point a stat
-            # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
-            # *Detecting memory OOM*); None when containment is off or the
-            # broker errors, same "cannot tell" contract as every other
-            # _cgroup_stat call site.
-            final_stat = _cgroup_stat(cgroup_sid)
-            # Reap any backgrounded subprocesses the worker left behind BEFORE
-            # destroying the cgroup. `claude -p` workers use Claude Code's Bash
-            # tool with `run_in_background: true` for long-running tasks (test
-            # runners, builds, dev servers — DESIGN §6). Those subprocesses are
-            # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
-            # still be alive (and thus still cgroup members) at this point on the
-            # success path — the timeout/abort paths above already reap before
-            # terminating, but this success-path finally previously destroyed the
-            # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
-            # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
-            # so stop_and_reap must run before _cgroup_destroy here too.
-            leaked = await descendant_tracker.stop_and_reap()
-            if leaked:
-                log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
-                    f"that survived `claude -p` exit")
-            # cgroup teardown via the broker. The broker's destroy atomically
-            # reaps any worker-tree process that survived _terminate_proc_tree /
-            # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
-            # parent on v1) — a backstop for the backgrounded grandchild class —
-            # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
-            # across a long-running orchestrator. Best-effort: socket errors are
-            # logged inside _cgroup_destroy, never raised.
-            #
-            # Off the event loop, unlike the other _cgroup_* round-trips in this
-            # coroutine. Those are bounded by _cgroup_request's 5s default and
-            # return as fast as the broker can read two files; this one BLOCKS
-            # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
-            # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
-            # timeout now 15s. A conformer's teardown would otherwise stall every
-            # other streaming worker on the loop for seconds at a time.
-            #
-            # Awaiting inside a `finally` is done cautiously here: this block
-            # already contains two awaits, `_gather_or_cancel` cancels each task
-            # exactly once and then waits on the cleanup gather with no timeout,
-            # and this is the teardown's last await — so a suspension here resumes
-            # normally rather than re-raising. `to_thread` is not itself
-            # cancellable, but the worker thread completes the round-trip
-            # regardless, so the broker still receives the destroy.
-            await asyncio.to_thread(_cgroup_destroy, cgroup_sid)
-        finally:
-            _cpu_worker_live(-1)
-
-        # Drop the staged prompt file. The child holds its own dup of the
-        # descriptor, so this neither disturbs a still-running worker nor
-        # leaves the payload on disk after one exits. Best-effort for the
-        # same reason every other teardown step here is: a cleanup failure
-        # must not mask the worker's real outcome.
-        if stdin_file is not None:
+            # The worker's session ends with this block whatever its
+            # teardown raises, and its place in the run's demand with it
+            # (DESIGN §6 *CPU is one host-wide budget, and a command waits
+            # for its share of it*).
             try:
-                stdin_file.close()
-            except OSError:
-                pass
-        if stdin_path is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(stdin_path)
-        # Its process tree has ended and been reaped: the worker no longer
-        # exists.
-        await exec_hold.aclose()
+                # Un-register the worker PID: asyncio has now finished awaiting it
+                # (proc.wait() resolved inside the gather, or we terminated it), so the
+                # zombie reaper may safely reap it if it lingers as a <defunct>.
+                _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
+                # The watchdog runs for the whole worker lifetime and must be
+                # cancelled on every exit path (success, timeout, abort) so it
+                # doesn't outlive the worker and fire spuriously against a stale
+                # `last_event_at`. The contextlib.suppress is the standard
+                # asyncio pattern for awaiting a cancelled task without
+                # propagating the CancelledError.
+                watchdog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watchdog_task
+                # Read the cgroup's final oom_kill counter BEFORE destroy tears the
+                # cgroup down — destroy rmdirs it, so this is the last point a stat
+                # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
+                # *Detecting memory OOM*); None when containment is off or the
+                # broker errors, same "cannot tell" contract as every other
+                # _cgroup_stat call site.
+                final_stat = _cgroup_stat(cgroup_sid)
+                # Reap any backgrounded subprocesses the worker left behind BEFORE
+                # destroying the cgroup. `claude -p` workers use Claude Code's Bash
+                # tool with `run_in_background: true` for long-running tasks (test
+                # runners, builds, dev servers — DESIGN §6). Those subprocesses are
+                # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
+                # still be alive (and thus still cgroup members) at this point on the
+                # success path — the timeout/abort paths above already reap before
+                # terminating, but this success-path finally previously destroyed the
+                # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
+                # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
+                # so stop_and_reap must run before _cgroup_destroy here too.
+                leaked = await descendant_tracker.stop_and_reap()
+                if leaked:
+                    log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
+                        f"that survived `claude -p` exit")
+                # cgroup teardown via the broker. The broker's destroy atomically
+                # reaps any worker-tree process that survived _terminate_proc_tree /
+                # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
+                # parent on v1) — a backstop for the backgrounded grandchild class —
+                # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
+                # across a long-running orchestrator. Best-effort: socket errors are
+                # logged inside _cgroup_destroy, never raised.
+                #
+                # Off the event loop, unlike the other _cgroup_* round-trips in this
+                # coroutine. Those are bounded by _cgroup_request's 5s default and
+                # return as fast as the broker can read two files; this one BLOCKS
+                # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
+                # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
+                # timeout now 15s. A conformer's teardown would otherwise stall every
+                # other streaming worker on the loop for seconds at a time.
+                #
+                # Awaited to its end even when this task is cancelled meanwhile
+                # (a sibling's failure cancels every worker of its gather, one
+                # in this teardown among them): the destroy ends the worker's
+                # tree, which the execution lock's release below waits on
+                # (DESIGN §6 *A worker's hold ends with its teardown, however
+                # the teardown ends*). It is bounded by the broker client's
+                # timeout; the cancellation is re-raised once it returns.
+                await _finish_despite_cancel(
+                    asyncio.to_thread(_cgroup_destroy, cgroup_sid))
+            finally:
+                _cpu_worker_live(-1)
+
+            # Drop the staged prompt file. The child holds its own dup of the
+            # descriptor, so this neither disturbs a still-running worker nor
+            # leaves the payload on disk after one exits. Best-effort for the
+            # same reason every other teardown step here is: a cleanup failure
+            # must not mask the worker's real outcome.
+            if stdin_file is not None:
+                try:
+                    stdin_file.close()
+                except OSError:
+                    pass
+            if stdin_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(stdin_path)
+        finally:
+            # However the teardown above ended — a step raised, or the task
+            # was cancelled — the worker's hold ends here, never skipped: a
+            # hold no process stands behind would stop every later held-out
+            # evaluation of the run (DESIGN §6 *A worker's hold ends with its
+            # teardown, however the teardown ends*; #621).
+            await exec_hold.aclose()
         # Last, so every step above has run: a refusal replaces whatever
         # this worker's exit is about to be read as.
         if refusals is not None:
@@ -36075,7 +36113,7 @@ class State:
         count = self.data["worker_count"]
         self.save()
         if count > caps["max_total_workers"]:
-            raise WorkerError(
+            raise WorkerBudgetExhausted(
                 f"worker budget exhausted ({caps['max_total_workers']}). "
                 "State saved; re-run with resume after raising --max-workers."
             )
@@ -39025,8 +39063,9 @@ async def _confirm_no_work_on_converged_gate(
     # ends the whole run with real work undone, a strictly worse cost
     # than the probe's false drop of one subtask.
     await _ensure_planning_worktree(st)
-    # bump_workers stays OUTSIDE the try: its WorkerError is the budget
-    # backstop and must propagate, not be read as a judge dispute.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) is the
+    # backstop and stops the run, never read as a judge dispute (DESIGN §13
+    # *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         out = await claude_p(
@@ -45777,10 +45816,9 @@ async def phase_planning_coverage_gate(plans: list[dict], task: str, st: State,
     # it because every test stubs `claude_p`, and a stub accepts any
     # signature; `test_call_signature_binds_against_the_real_claude_p` is
     # the guard that would have.
-    # bump_workers OUTSIDE the try, the same as `_probe_criteria_satisfied_on_head`
-    # and `_filter_satisfied_subtasks`: a budget-exhaustion WorkerError is the
-    # run being over budget, not this judge failing, and must abort rather than
-    # be swallowed into a silent advisory degrade.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) is the
+    # run being over budget, not this judge failing: it stops the run, never
+    # an advisory degrade (DESIGN §13 *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         judge_result = await claude_p(
@@ -65717,7 +65755,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             if hits:
                 # One fix-up call (Q6/R4): a set that mocks the client is
                 # the hand-rolled fake the real database exists to replace.
-                _bump_or_stop(st, caps)
+                st.bump_workers(caps)
                 fix = await _call(
                     user + "\n\nNOTE FROM ORCHESTRATOR (typed): "
                     + json.dumps({"files_mocking_the_prisma_client": hits})
@@ -65739,7 +65777,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                 and rounds >= 1):
             log(f"  acceptance set {k}: no defect case fails at the own "
                 "start — asking the writer once more")
-            _bump_or_stop(st, caps)
+            st.bump_workers(caps)
             summary = "\n".join(
                 f"- {rel}: " + (", ".join(f"{c} {s}" for c, s in cs.items())
                                 or "(no case reported)")
@@ -65761,8 +65799,6 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         got.pop("no_defect_fails", None)
         out.update(got)
         return out
-    except _BudgetStop as e:
-        raise e.err from None
     except (AcceptanceTreeError, subprocess.TimeoutExpired) as e:
         # Infrastructure, not a verdict on the set: typed, never `reason`
         # (so never a discard or `fixed_on_head_by_execution`).
@@ -65781,24 +65817,6 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         finally:
             _rmtree_owned(st.run_dir / "acceptance" / f"{dest_name}.written")
             _remove_acceptance_checkout(st, wt)
-
-
-
-class _BudgetStop(Exception):
-    """Carries a worker-budget `WorkerError` past a writer's own
-    `except WorkerError` (which reads a worker failure as an invalid set):
-    budget exhaustion must stop the run."""
-
-    def __init__(self, err: WorkerError) -> None:
-        super().__init__(str(err))
-        self.err = err
-
-
-def _bump_or_stop(st: "State", caps: dict) -> None:
-    try:
-        st.bump_workers(caps)
-    except WorkerError as e:
-        raise _BudgetStop(e) from e
 
 
 def _acceptance_new_files(wt: Path, pre_untracked: set[str],
@@ -69925,9 +69943,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     held_back=bool(hidden)),
             ]
             try:
-                # Inside the try: an exhausted worker budget ends the
-                # repair like any worker failure, and the rollback check
-                # below still runs on the rounds already committed.
+                # An exhausted worker budget is no `Exception`: it stops the
+                # run here (DESIGN §13 *An exhausted budget stops the run*).
+                # Every round already committed has had its rollback check —
+                # each round's runs before the next round counts its worker.
                 st.bump_workers(caps)
                 await claude_p(
                     user_prompt="\n".join(up),
@@ -70626,9 +70645,10 @@ async def _restore_tree(tree: str | Path, rev: str, *, where: str,
 
 async def _acceptance_write_or_skip(task: str, st: "State", caps: dict,
                                     models: dict, efforts: dict) -> dict:
-    """`phase_acceptance_write`, recording any failure as a skip — except
-    budget exhaustion (`WorkerError` from `bump_workers`), which stops the
-    run as it does everywhere else. Per-writer failures never reach here."""
+    """`phase_acceptance_write`, recording any failure as a skip — except a
+    `WorkerError`, which stops the run (budget exhaustion,
+    `WorkerBudgetExhausted`, is no `Exception` and passes on its own).
+    Per-writer failures never reach here."""
     try:
         return await phase_acceptance_write(task, st, caps, models, efforts)
     except WorkerError:
@@ -93312,9 +93332,9 @@ async def _compose_pr_via_llm(st: "State",
         effort = efforts.get("pr_writer")
         # Pre-check the worker budget. If the run already saturated
         # max_total_workers in execution, bump_workers() would raise
-        # WorkerError — which the fail-open except below would catch
-        # and log as "composition failed (WorkerError: ...)", which is
-        # misleading (the worker never ran; the budget said no). Skip
+        # WorkerBudgetExhausted, which stops the run (DESIGN §13 *An
+        # exhausted budget stops the run*) — at finalize, after the work is
+        # done, for a PR body the launcher composes without it. Skip
         # cleanly and let the launcher's deterministic fallback run.
         wc = st.data.get("worker_count", 0)
         if wc >= caps["max_total_workers"]:
@@ -93895,7 +93915,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # a crash. Capture is best-effort; catch them so it never blocks the run.
     except (Exception, KeyboardInterrupt, TerminalAuthFailure,
             RateLimitedExit, ContextOverflow, DiskLowSpace,
-            ConfinementRefused) as _cap_exc:
+            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
         log(f"capture: {_capture_failure_note(_cap_exc)} during dep capture "
             f"({_cap_exc}); "
             "continuing")
@@ -96465,7 +96485,7 @@ def main() -> int | None:
     try:
         asyncio.run(_orchestrate(args, caps, st.run_dir, st,
                                 sot_pref, verbosity, models, efforts))
-    except WorkerError as e:
+    except (WorkerError, WorkerBudgetExhausted) as e:
         abnormal = True
         full_purge = False
         _save_state_best_effort(st, "WorkerError exit")

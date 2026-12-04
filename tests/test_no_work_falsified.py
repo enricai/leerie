@@ -149,7 +149,7 @@ def test_budget_exhaustion_in_the_falsifier_stops_the_run(
         leerie, tmp_path, monkeypatch, finished):
     st = _st(leerie, tmp_path)
     _falsifier(leerie, monkeypatch, set(),
-               raises=leerie.WorkerError("worker budget exhausted"))
-    with pytest.raises(leerie.WorkerError):
+               raises=leerie.WorkerBudgetExhausted("worker budget exhausted"))
+    with pytest.raises(leerie.WorkerBudgetExhausted):
         _settle(leerie, monkeypatch, st, None)
     assert finished == []
