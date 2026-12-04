@@ -630,10 +630,11 @@ def test_a_confirmed_sample_is_kept_in_the_items_store_alone(
     got = _falsify(leerie, monkeypatch, st, caps, sha, [TID], {})["0"]
     (smp,) = got["samples"]
     assert smp["confirmed"] is True
-    store = st.run_dir / "acceptance" / "probes" / "i0"
+    store = st.run_dir / "acceptance" / "probes" / (
+        "i0-" + leerie._probe_digest(PROBE_REL, PROBE_SRC.encode()))
     assert smp["probe_saved"] == {"dir": str(store), "file": PROBE_REL}
     assert (store / PROBE_REL).read_text() == PROBE_SRC
-    assert sorted(p.name for p in store.parent.iterdir()) == ["i0"]
+    assert sorted(p.name for p in store.parent.iterdir()) == [store.name]
 
 
 def test_the_watch_reads_a_case_its_commit_never_ran_as_no_verdict(

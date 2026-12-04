@@ -74200,23 +74200,51 @@ def _falsifier_failed_at_assertion(messages: list[str], rel: str,
     return False
 
 
+def _probe_digest(rel: str, body: bytes) -> str:
+    """A saved probe's identity: the first 16 hex digits of the sha256 of
+    its path, a NUL and its bytes. Names its store (`_falsifier_save_probe`)
+    and keys its evidence (`_redrive_probe_key`)."""
+    return hashlib.sha256(rel.encode() + b"\0" + body).hexdigest()[:16]
+
+
 def _falsifier_save_probe(st: "State", lane: Path, i: int,
                           res: dict, *, name: str | None = None,
-                          root: Path | None = None) -> dict | None:
+                          root: Path | None = None,
+                          scratch: bool = False) -> dict | None:
     """Keep a confirmed sample's probe beside the held-out sets, under
-    `<run_dir>/acceptance/probes/i<k>/` (outside every fixer's grant,
+    `<run_dir>/acceptance/probes/` (outside every fixer's grant,
     `_worker_grants`), so the delivery re-drive can re-run it on a
-    later tree (DESIGN §8 *Delivery re-drive*); under `root/<name>` when
-    given. `{dir, file}`, or None when it cannot be copied."""
+    later tree (DESIGN §8 *Delivery re-drive*); under `root` when given.
+    Its store is `<name>-<_probe_digest>` (`name` by default `i<k>`), named
+    by what it holds: the same probe saved again is the same store, left
+    as it is, and no save empties or overwrites another, so every record
+    naming a saved probe reads the probe it was saved with (DESIGN §8 *A
+    saved probe is never replaced*). `scratch`: the store is `<name>`
+    itself, emptied first — a regression sample's base-check store, which
+    its caller removes. `{dir, file}`, or None when it cannot be copied."""
     rel = _delivery_cite_rel(str(res.get("probe_path") or ""), lane)
     if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
         return None
-    dst_dir = ((root if root is not None
-                else st.run_dir / "acceptance" / "probes")
-               / (name or f"i{i}"))
+    base = name or f"i{i}"
+    root = root if root is not None else st.run_dir / "acceptance" / "probes"
     try:
-        _rmtree_owned(dst_dir)
-        _copy_beneath(lane / rel, st.run_dir, dst_dir / rel, src_anchor=lane, limit=READ_LIMIT_TEXT)
+        if scratch:
+            dst_dir = root / base
+            _rmtree_owned(dst_dir)
+            _copy_beneath(lane / rel, st.run_dir, dst_dir / rel,
+                          src_anchor=lane, limit=READ_LIMIT_TEXT)
+            return {"dir": str(dst_dir), "file": rel}
+        body = _read_beneath(lane, lane / rel, limit=READ_LIMIT_TEXT)
+        dst_dir = root / f"{base}-{_probe_digest(rel, body)}"
+        if not _regular_file_beneath(dst_dir, dst_dir / rel):
+            # Absent, else saved before: a store's file is written whole
+            # (`_write_beneath` renames it into place), so one at this
+            # name holds these bytes. The bytes read are the bytes kept.
+            with _dir_beneath(lane, (lane / rel).parent) as sfd:
+                m = os.stat(Path(rel).name, dir_fd=sfd,
+                            follow_symlinks=False).st_mode
+            _write_beneath(st.run_dir, dst_dir / rel, body,
+                           mode=stat.S_IMODE(m))
     except OSError:
         return None
     return {"dir": str(dst_dir), "file": rel}
@@ -74257,8 +74285,9 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     the tree the run starts from (`_falsify_satisfied_drops`); record each
     item's samples into `progress["items"]` and hand `progress` to
     `persist` as each item finishes (by default detection's record, so a
-    resume skips them). `names` names an item's samples and saved probe
-    (`i<k>` by default), under `probes_root`. Returns the falsifier meta
+    resume skips them). `names` names an item's samples and prefixes its
+    saved probes' content-named stores (`i<k>` by default), under
+    `probes_root`. Returns the falsifier meta
     `{enabled, skipped?, lanes?}`.
 
     A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
@@ -74438,12 +74467,13 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         elif rec.get("confirmed"):
             # Base against head: B* on the final tree alone says the probe
             # fails there, not that the run broke it. The sample's probe is
-            # checked from a store of its own, and only a confirmed one
-            # replaces the item's: a sample the check does not confirm
-            # never touches what an earlier confirmed sample saved (a
-            # re-check, the ratchet's watch read it).
+            # checked from a scratch store of its own, and only a confirmed
+            # one is kept: a sample the check does not confirm never touches
+            # what an earlier confirmed sample saved (a re-check, the
+            # ratchet's watch read it).
             own_store = _falsifier_save_probe(
-                st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root)
+                st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root,
+                scratch=True)
             if own_store:
                 rec["probe_saved"] = own_store
             try:
@@ -75607,8 +75637,7 @@ def _redrive_probe_key(row: object) -> str:
         body = _read_beneath(d, d / rel, limit=_REDRIVE_PROBE_KEY_MAX)
     except OSError:
         return "falsifier"
-    return "falsifier:" + hashlib.sha256(
-        rel.encode() + b"\0" + body).hexdigest()[:16]
+    return "falsifier:" + _probe_digest(rel, body)
 
 
 def _redrive_evidence_keys(u: dict, row: object, *,

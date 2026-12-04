@@ -1100,7 +1100,9 @@ def test_falsifier_probe_saved_and_rechecked(leerie, tmp_path, monkeypatch):
     st = leerie.State(tmp_path / "state", "run-f")
     saved = leerie._falsifier_save_probe(
         st, lane, 3, {"probe_path": "probe/p.test.ts"})
-    assert saved == {"dir": str(st.run_dir / "acceptance" / "probes" / "i3"),
+    digest = leerie._probe_digest("probe/p.test.ts", b"probe\n")
+    assert saved == {"dir": str(st.run_dir / "acceptance" / "probes"
+                                / f"i3-{digest}"),
                      "file": "probe/p.test.ts"}
     assert Path(saved["dir"], saved["file"]).read_text() == "probe\n"
     assert leerie._falsifier_save_probe(
