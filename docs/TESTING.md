@@ -4267,6 +4267,13 @@ throwaway repo AND sets `LEERIE_STATE_DIR`; both halves are load-bearing, and
 `test_no_worktree_leaks_into_this_repo` is the standing proof. Its subtlest
 pin is `test_staging_runs_after_the_reset` — staging before the script means
 `git clean -fd` deletes it, which presence-only assertions cannot see.
+`tests/test_resume_reestablishes_judgment_worktree.py` pins that every entry
+establishes it (#611): the real `_run_phases` resumed over a state that
+already holds `waves`, with the planning worktree's directory deleted as an
+abnormal exit leaves it, and the real script; the first judgment worker
+past the re-entry (contract-literal extraction, stubbed to record its cwd)
+finds that cwd a directory at the working branch's tip. Putting the call
+back inside the `waves` guard fails it.
 All three guards were falsified live — restoring the `autonomous or …` OR
 fails 2 tests, neutering `_diff_repo_state` fails exactly the 4 detection
 tests, and moving the staging call above the script fails 3.

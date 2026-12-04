@@ -27527,6 +27527,14 @@ included — skipping, file by file, only files committed on a branch the
 operator switched to mid-run and absent from the run's own branch, which
 are not the run's tree (`_switched_branch_only_paths`); untracked files
 beside them in the same directory are still staged.
+**Every entry of a run establishes it** — a fresh run, and a resume at
+whichever phase it re-enters — before any step that can spawn a judgment
+worker. The worktree is a filesystem fact an abnormal exit removes, not run
+state, and judgment workers run in every phase, not only planning:
+contract-literal extraction, the re-plan judges and the satisfied-probe all
+spawn after the waves exist. Established only on the planning path, a run
+resumed past planning spawned them into a directory that did not exist, and
+contract-literal extraction lost its evidence to the crash (#611).
 **L2 is worth nothing without L1** — a worktree is not a boundary, it is
 where the boundary lands once L1 restores one (confirmed above: with the
 flag on, the worktree did not stop the checkout being overwritten).
