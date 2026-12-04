@@ -9851,6 +9851,18 @@ the PR's "Needs human verification" listing it as before:
   that raised, a file it gave no verdict for, or a case its B\* budget left
   unsettled, unless the task requires changing what that case pins (§8
   *What an existing test pins on the base holds on the tree that ships*).
+- *The required items:* an item final delivery detection's verdict of the
+  tree that ships leaves `unknown` with no record that anything read it —
+  its judge crashed on every attempt, and no falsifier, untouched-paths
+  diff or later re-read settled it (§8 *Delivery detection*). Its verdict
+  is the absence of a read, the same as an item the ratchet lists
+  unverified (§8 *A re-judge that crashed read nothing*). Before #632 the
+  decider read only the items shown unmet, so a judge that crashed on every
+  item left "nothing unmet", and only a subtask that did not converge could
+  stop `done`. An item a judge did read but could not settle — a met
+  resting only on a worker's run, a part the run cannot observe, a clause
+  the tree cannot show (`not_inspected`) — and an item whose test outcome
+  is the failing-test-ID diff's are not this: they are reported, as before.
 
 The rule is in the decider, read from what the measurements recorded, so
 any future cause of an unmeasured tree ends the same way, whatever it is.

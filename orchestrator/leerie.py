@@ -47006,8 +47006,9 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     left unsettled within the budget; the held-out sets the final tree left
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
-    budget left unsettled. A test command the task
-    forbids is the task's own constraint, not a gap here."""
+    budget left unsettled; the required items final delivery detection
+    left unread there (`_items_unread_on_shipping_tree`). A test command
+    the task forbids is the task's own constraint, not a gap here."""
     out: list[str] = []
     data = st.data
     diff = data.get("test_id_diff")
@@ -47134,7 +47135,40 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                 + _budget_unsettled_why(
                     {**verdict, "budget_sec": behaviour.get("budget_sec")},
                     unsettled) + ")")
+    unread = _items_unread_on_shipping_tree(st)
+    if unread:
+        out.append(f"{len(unread)} required item(s) were not read on the "
+                   "tree that ships: the final delivery judge read nothing "
+                   "for them (" + ", ".join(f"item {i}" for i in unread)
+                   + ")")
     return out
+
+
+def _items_unread_on_shipping_tree(st: State) -> list[int]:
+    """The `item_index` of each required item final delivery detection's
+    verdict of the tree that ships leaves `unknown` with no record that
+    anything read it: not the failing-test-ID diff's (`test_id_diff` in
+    `by`), no judge detail, no unobservable part, no re-read stamp — the
+    rows a judge that crashed on every attempt leaves (DESIGN §6 *`done`
+    rests on measurements that ran*, #632). An item a judge read but could
+    not settle carries its `judge` detail or `unobservable` and is
+    reported, not counted here; an item the delivery ratchet lists
+    unverified is the ratchet's to say (`_decide_outcome`'s "not
+    re-verified")."""
+    gate = st.data.get("delivery_gate")
+    verdict = _delivery_latest_verdict(gate)
+    if (verdict is None or verdict[2] != "final detection"
+            or not _of_shipping(verdict[1], _shipping_tree(st))):
+        # No verdict of the tree that ships at all: the decider says so.
+        return []
+    ratchet = {str(i) for i in _ratchet_record(st).get("unverified") or {}}
+    return [r.get("item_index") for r in gate.get("items") or []
+            if isinstance(r, dict) and r.get("verdict") == "unknown"
+            and str(r.get("item_index")) not in ratchet
+            and "test_id_diff" not in (r.get("by") or [])
+            and not isinstance(r.get("judge"), dict)
+            and not r.get("unobservable")
+            and not isinstance(r.get("redrive_recheck"), dict)]
 
 
 def _stale_verdict_reason(verdict: str, tree: object, shipping: str) -> str:
