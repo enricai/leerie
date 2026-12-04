@@ -74028,15 +74028,34 @@ async def _run_plan_item_check(st: "State", subtasks: dict, caps: dict,
            "conflicts": [], "rejected": 0}
     log("phase 3: plan-versus-items check (DESIGN §11)")
     try:
-        st.bump_workers(caps)
-        out = await claude_p(
-            user_prompt=_plan_item_check_prompt(items, subtasks),
-            system_prompt=_load_prompt("plan_item_checker"),
-            schema_key="plan_item_checker", cwd=_payload_only_cwd(st),
-            allowed_tools=PAYLOAD_ONLY_TOOLS,
-            max_turns=PLAN_ITEM_CHECK_MAX_TURNS, autonomous=False,
-            caps=caps, st=st, model=rec["model"], effort=rec["effort"],
-            sid="plan_item_checker")
+        fb_slot: list[str] = []
+
+        async def _fb(fb: str) -> dict:
+            fb_slot[:] = [fb]
+            return {}
+
+        async def _once() -> dict:
+            st.bump_workers(caps)
+            return await claude_p(
+                user_prompt=_plan_item_check_prompt(items, subtasks)
+                + "".join("\n\n" + f for f in fb_slot),
+                system_prompt=_load_prompt("plan_item_checker"),
+                schema_key="plan_item_checker", cwd=_payload_only_cwd(st),
+                allowed_tools=PAYLOAD_ONLY_TOOLS,
+                max_turns=PLAN_ITEM_CHECK_MAX_TURNS, autonomous=False,
+                caps=caps, st=st, model=rec["model"], effort=rec["effort"],
+                sid="plan_item_checker")
+
+        # An off-repo path is sent back for a re-ask; what is left after
+        # the rounds is dropped per conflict below.
+        out, _w = await _run_checked_loop(
+            invoke=_once,
+            check=lambda r: _planning_path_issues(
+                "plan_item_checker", r or {}, st),
+            name="plan_item_checker",
+            max_rounds=caps.get("judgment_check_rounds",
+                                DEFAULT_CAPS["judgment_check_rounds"]),
+            make_feedback_prompt=_fb)
         for c in (out or {}).get("conflicts") or []:
             if (isinstance(c, dict)
                     and _verify_plan_conflict(c, items, subtasks)
@@ -74301,17 +74320,35 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     log(f"  intent: asking the resolver {qid}")
     try:
         async with _intent_reading(st) as (cwd, base):
-            st.bump_workers(caps)
-            out = await claude_p(
-                user_prompt=_intent_resolver_prompt(st, q["question"], base,
-                                                    files),
-                system_prompt=_load_prompt("intent_resolver"),
-                schema_key="intent_resolver", cwd=str(cwd),
-                allowed_tools=INTENT_RESOLVER_TOOLS,
-                max_turns=INTENT_RESOLVER_MAX_TURNS, autonomous=False,
-                caps=caps, st=st, model=rec["model"], effort=rec["effort"],
-                sid=f"intent-resolver-{qid}",
-                add_dirs=[str(files_root)] if files else None)
+            fb_slot: list[str] = []
+
+            async def _fb(fb: str) -> dict:
+                fb_slot[:] = [fb]
+                return {}
+
+            async def _once() -> dict:
+                st.bump_workers(caps)
+                return await claude_p(
+                    user_prompt=_intent_resolver_prompt(
+                        st, q["question"], base, files)
+                    + "".join("\n\n" + f for f in fb_slot),
+                    system_prompt=_load_prompt("intent_resolver"),
+                    schema_key="intent_resolver", cwd=str(cwd),
+                    allowed_tools=INTENT_RESOLVER_TOOLS,
+                    max_turns=INTENT_RESOLVER_MAX_TURNS, autonomous=False,
+                    caps=caps, st=st, model=rec["model"],
+                    effort=rec["effort"], sid=f"intent-resolver-{qid}",
+                    add_dirs=[str(files_root)] if files else None)
+
+            # Off-repo evidence paths are sent back for a re-ask.
+            out, _w = await _run_checked_loop(
+                invoke=_once,
+                check=lambda r: _planning_path_issues(
+                    "intent_resolver", r or {}, st),
+                name="intent_resolver",
+                max_rounds=caps.get("judgment_check_rounds",
+                                    DEFAULT_CAPS["judgment_check_rounds"]),
+                make_feedback_prompt=_fb)
             ev = [{**e, "ok": _verify_repo_evidence(
                       st, e, task_files=files, files_root=files_root,
                       tree=Path(cwd), base=base)}
@@ -91266,6 +91303,21 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
         # consume the handoff/clarification budget. Skipped for a result
         # rescued from `empty_handoff`: the worker was reaped mid-turn, so
         # re-spawning it would just repeat the doomed background step.
+        # A result of any other status naming a foreign repo is sent back
+        # too: its paths are not the subtask's, whatever it reports.
+        if status != "complete" and res.get("repo_mismatches") and \
+                confidence_retries < caps.get("implementer_confidence_retries", 2):
+            _mm = list(res["repo_mismatches"])
+            log(f"  {sid}: off-repo paths in a {status} result: {_mm}")
+            confidence_retries += 1
+            continuation = True
+            note = _format_check_feedback(
+                _mm, confidence_retries - 1,
+                caps.get("implementer_confidence_retries", 2))
+            st.data.setdefault("subtask_status", {})[sid] = "in_progress"
+            st.save()
+            continue
+
         if status == "complete" and not rescued_from_empty_handoff and \
                 confidence_retries < caps.get("implementer_confidence_retries", 2):
             # Mechanical checks on the implementer's output.
