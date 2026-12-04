@@ -77590,9 +77590,11 @@ def _redrive_location_owners(staging: Path, rec: dict,
     group (`pre_sha..post_sha`, members only) contains it.
     A line blamed to any other commit routes to no one: a pre-run commit,
     a conformer or acceptance-repair commit, or a subtask no longer
-    routed (blocked, accepted). Ownership is who wrote the line. A location
-    without line numbers falls back to whole-file matching
-    (`subfiles | _redrive_kept_files`). Test and vendored files never route.
+    routed (blocked, accepted). Ownership is who wrote the line, in any
+    file but a vendored one: a test file's cited lines route too. A
+    location without line numbers falls back to whole-file matching
+    (`subfiles | _redrive_kept_files`, production files only), so a
+    line-less test or vendored location never routes.
     Git only: no language knowledge."""
 
     def revs(rng: str) -> set[str]:
@@ -77631,11 +77633,15 @@ def _redrive_location_owners(staging: Path, rec: dict,
         if not isinstance(x, dict) or not x.get("path"):
             continue
         path = os.path.normpath(str(x["path"]))
-        if not _redrive_routable(path):
+        # A cited line is owned by who wrote it, whatever kind of file holds
+        # it (DESIGN §8 *Delivery re-drive* rule 2, #685): only a vendored
+        # path is no one's.
+        if not path.strip() or _acceptance_is_cache_path(path):
             continue
         s_, e_ = x.get("start_line"), x.get("end_line")
         if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
-            whole.add(path)
+            if _redrive_routable(path):
+                whole.add(path)
             continue
         if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
             e_ = s_
@@ -82911,6 +82917,53 @@ def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
                   and _redrive_exists_at(repo, post_sha, f))
 
 
+def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
+                                  post_sha: str, notes: Iterable[dict]
+                                  ) -> list[str]:
+    """The files a group may change because a process item's located note
+    it was handed cites lines in them, sorted — read only by the run-added
+    test rule, so only a test file's entry matters (DESIGN §8 *No re-drive
+    round changes a test the run added*, *Delivery re-drive* rule 2): the
+    verdict named those lines as the code at fault. A cited path counts
+    when it is still present at `post_sha` and every hunk of
+    `pre_sha`..`post_sha` in it (`git diff -U0`, old-side line numbers, read
+    at `pre_sha`) lies inside one cited range — a changed line within it, an
+    insertion next to or within it. The licence is the cited lines only, so
+    the round can rewrite nothing the verdict did not name. Paths and line
+    numbers only, every language."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for n in notes:
+        if (not isinstance(n, dict) or n.get("kind") != "unmet_item"
+                or not n.get("process")):
+            continue
+        for x in (n.get("locations") or [])[:_REDRIVE_LOCATIONS_MAX]:
+            if not isinstance(x, dict) or not x.get("path"):
+                continue
+            s_, e_ = x.get("start_line"), x.get("end_line")
+            if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
+                continue
+            if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
+                e_ = s_
+            ranges.setdefault(os.path.normpath(str(x["path"])),
+                              []).append((s_, e_))
+    out: list[str] = []
+    for path, rs in sorted(ranges.items()):
+        if not _redrive_exists_at(repo, post_sha, path):
+            continue
+        hunks = [(int(m.group(1)), 1 if m.group(2) is None
+                  else int(m.group(2)))
+                 for m in _DIFF_HUNK_BOTH_RE.finditer(_redrive_git(
+                     repo, "--literal-pathspecs", "diff", "-U0",
+                     "--no-renames", "--no-ext-diff", "--no-color", pre_sha,
+                     post_sha, "--", path))]
+        if hunks and all(
+                any((s <= a and a + k - 1 <= e) if k
+                    else s - 1 <= a <= e for s, e in rs)
+                for a, k in hunks):
+            out.append(path)
+    return out
+
+
 def _redrive_added_tests(repo: str | Path, base: str, pre_sha: str,
                          post_sha: str, globs: list[str] | None = None,
                          comment_verdicts: dict[str, bool | None]
@@ -84784,7 +84837,13 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
         "Fix the cause in the production code. Do not special-case test "
         "inputs or copy literals from tests into production code, and do not "
         "weaken, delete or skip any existing test. Do not change or delete a "
-        "test file this run added: a round that does is rolled back. Done "
+        "test file this run added: a round that does is rolled back"
+        + ("; but where a kind=unmet_item entry's `locations` cite lines of "
+           "such a file, those lines are the code at fault: change them, "
+           "and nothing else in that file"
+           if any(n["kind"] == "unmet_item" and n.get("process")
+                  and n.get("locations") for n in notes) else "")
+        + ". Done "
         "means every listed case passes" + (" with the command above" if selfcheck else "")
         + ", every listed item is met, and no test that passes on this tree "
         "now fails. Commit your change.")
@@ -87143,16 +87202,28 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         st, caps, staging, pre_sha, post_sha,
                         label=f"redrive-r{rnd}g{gi}-comments",
                         log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                    # The lines a located process note handed to this group
+                    # cites (#685): there the test is the code at fault, so
+                    # its change stays, comments included — the restore
+                    # below puts back no file of it.
+                    located = set(await asyncio.to_thread(
+                        _redrive_located_test_licence, _run_repo(st),
+                        pre_sha, post_sha, gnotes))
+                    kept_v = {f: v for f, v in comment_v.items()
+                              if f in located}
                     post_sha, comment_v, restored = (
                         await _comment_only_restore(
-                            st, caps, staging, pre_sha, post_sha, comment_v,
+                            st, caps, staging, pre_sha, post_sha,
+                            {f: v for f, v in comment_v.items()
+                             if f not in located},
                             label=f"redrive-r{rnd}g{gi}-comments",
                             log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                    comment_v = {**comment_v, **kept_v}
                     if restored:
                         ge["comments_restored"] = restored
-                    licensed_files = await asyncio.to_thread(
+                    licensed_files = sorted(set(await asyncio.to_thread(
                         _redrive_licensed_test_files, _run_repo(st), pre_sha,
-                        post_sha, ge.get("run_test_change"))
+                        post_sha, ge.get("run_test_change"))) | located)
                     ge["added_test_breach"] = await asyncio.to_thread(
                         _redrive_added_test_breach, _run_repo(st),
                         _diff_base(st) or "", pre_sha, post_sha,

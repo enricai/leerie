@@ -17275,11 +17275,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    but a confirmed probe that it fails, or the verdict's typed offending
    locations, name a concrete defect in specific code. It is driven on a
    shown probe, or on the verdict's typed offending locations (path and
-   line range, taken from the verified cites of its unmet parts; routing
-   consults only the test-file check and the vendored / provisioned-path
-   rule `_acceptance_is_cache_path`, never a list of languages or source
-   extensions), to the subtasks whose diff touches a production module the
-   probe imports (the import graph, as for a defect file) or whose own
+   line range, taken from the verified cites of its unmet parts; a cited
+   line is routed by who wrote it, consulting only the vendored /
+   provisioned-path rule `_acceptance_is_cache_path`, never a list of
+   languages, source extensions or file kinds), to the subtasks whose
+   diff touches a production module the probe imports (the import graph, as for a defect file) or whose own
    commits wrote the cited lines: ownership of a located path is
    line-level. A subtask's diff is its `leerie: integrate <sid>` merge
    and every kept re-drive group it was a member of, since a group's
@@ -17296,9 +17296,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    none when no location has an owner among them. A location owned by
    subtask A is not shown to a group of subtask B alone, and a location
    no routed subtask owns is dropped from every copy. A note routed by a
-   probe's owners alone carries no location. Whole-file matching (any
-   change to the path) owns only a location with no line numbers, and uses
-   the same agnostic filter. A test file is never routed this way.
+   probe's owners alone carries no location. A cited line in a test file
+   is routed like any other: a constraint over the whole change (explicit
+   return types, the repository's rules) covers the tests the run wrote,
+   and a verdict citing lines of a test the run added names the subtask
+   whose commits wrote them as surely as it does in production code.
+   Before this, every test-file location was dropped before blame, so such
+   an item was recorded `no_code_target`, its outcome saying its evidence
+   "names no code a subtask changed" — false, and the item could never
+   converge (#685: judged unmet 3 of 3, every cited line blamed inside a
+   test subtask's integrate merge). Whole-file matching (any change to the
+   path) owns only a location with no line numbers, and matches the
+   subtask's production diff (the files of its `leerie: integrate <sid>`
+   merge or its kept groups, less test and vendored files): a test file
+   cited with no line numbers names no line, so no writer, and is not
+   routed. The subtask a located test line routes to may change those
+   lines even in a test the run added (*No re-drive round changes a test
+   the run added*, below).
    Located judge evidence uses the same single judge key as every other
    judge-routed item (not a hash of the locations), so each item and key
    gets at most one swing. With no shown probe and no typed location, or
@@ -21268,6 +21282,12 @@ change to a test is kept for the runner's sake. Once the runner agrees,
 leerie commits the round-start form of each such file back over the round's
 commit (`_comment_only_restore`), and that commit is the round: it keeps
 the round's production change, and its tests are as the round found them.
+A file whose change lies inside the lines a located process note handed to
+the round cites (`_redrive_located_test_licence`, *No re-drive round changes
+a test the run added*) is not put back: the verdict named those lines as the
+code at fault, so a comment there can be the fix itself (a required doc
+comment, a rule about comments), and putting it back would keep the round
+while undoing its fix, the item unmet every round (#685).
 
 A comment can also be what a merge check asks for. In #481 the suppressions
 were the lint fix, for a check that was red at the round's start because of
@@ -21392,7 +21412,21 @@ licensed to change (`run_test_change.files`) and changed, when the follow-up
 was not void, the group's own commit (`pre_sha` to the follow-up's
 `from_sha`) did not touch it, and the round leaves it in place, is not
 counted (`_redrive_licensed_test_files`); the group's own commit changing
-it, or anything deleting it, still is. Found on the real path (#551,
+it, or anything deleting it, still is. A second change is not counted
+either: the lines of a run-added test file that a process item's located
+note handed to the group cites (*Delivery re-drive* rule 2, the per-recipient
+`locations` the note carries). There the verdict found the test's own lines
+violating a constraint over the whole change, so the test is the code at
+fault, and a round that may not touch it can never fix it. The licence is
+the cited lines and nothing else, read at the group's start: a file every
+hunk of whose change (`git diff -U0`, by line number) lies inside one cited
+range — a changed line within it, an insertion next to or within it — and
+that the round leaves in place is not counted
+(`_redrive_located_test_licence`); a change outside the cited lines, or a
+deletion, still is. That keeps the reason above: a round can rewrite only
+what the verdict cited as wrong, never an assertion the verdict did not
+name, and the item is judged again on the tree it leaves (#685). Found on
+the real path (#551,
 while reworking #481): the run's test carried a comment a merge check reads
 as an assertion about the code, and the run's own commit broke what it
 pinned. The base-form group's rewrite of that comment was a breach and was
@@ -21403,7 +21437,8 @@ it, ran only for a group holding a base-form note. A round may add test
 files of its own and change the tests the repository already had (those
 are measured in their base form and listed in the PR); the run's own tests
 are what the run's change was checked against, and a re-drive round fixes
-the code, never them. A fix
+the code, never them — but the lines a located note cites as the code at
+fault, above. A fix
 that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.

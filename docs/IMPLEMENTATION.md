@@ -8282,7 +8282,8 @@ against the task before anything restores it*; rows below).
 | `_base_form_case_file_kept(base_text, pre_text, post_text)` | Whether a round that left a base-form case file as `post_text` kept its test (DESIGN §8 *A round changes what the test is run against, never the test*): `post_text` is not None, the lines of `base_text` (`str.splitlines(keepends=True)`) are a subsequence of `post_text`'s, and every line of `post_text` is a line of `base_text` or of `pre_text`. Whole lines, no parsing; `_base_form_closure_breach` passes each blob's raw bytes (`_git_blob_bytes`) decoded `utf-8` with `surrogateescape`, so two different undecodable bytes are two different lines. |
 | `_base_form_closure_breach(repo, base, pre_sha, post_sha, case_files, globs=None, comment_verdicts=None, licensed=None)` | Each path `git diff --name-status pre_sha post_sha` changed that is in `_base_form_closure(pre_sha)` and either is a base-form case file — `_base_form_case`, a suffix outside `_BASE_FORM_NO_REPORT_EXT`, present at `base` — whose blobs at `base`, `pre_sha` and `post_sha` fail `_base_form_case_file_kept` ("<path> (a base-form case file whose base lines were changed or removed, or with lines neither the base nor the round's start had)"), or is any other closure file not, at `post_sha`, the same blob as at `base` ("<path> (its cases' test closure, not put back exactly as at the run's base)"); or is a test file present at `pre_sha` and absent at `base` ("<path> (a test this run added)", `_redrive_added_test_breach`'s entries, with `comment_verdicts` and `licensed`); `[]` when none. `comment_verdicts=None` (`_comment_only_verdicts`' result): a path of `_comment_only_files(pre_sha, post_sha)` whose verdict is `True` is none of these, whichever it is; `False`, `None` or no entry leaves it to the rules above. |
 | `_redrive_licensed_test_files(repo, pre_sha, post_sha, change)` | The test files a group's same-round follow-up was licensed to change and did (DESIGN §8 *No re-drive round changes a test the run added*, *A test the run wrote is judged too*), sorted: `change` is `ge["run_test_change"]` (`_redrive_run_test_change`); `[]` when it is absent, `void`, or has no `post_sha` (no commit) or no `from_sha`; else each of `change["files"]` that `git diff --name-only --no-renames pre_sha change["from_sha"]` does not name (the group's own commit left it alone) and that is present at `post_sha` (deleting it is no change of its cases). Paths and blobs only. |
-| `_redrive_added_tests(repo, base, pre_sha, post_sha, globs=None, comment_verdicts=None, licensed=None)` | The paths behind `_redrive_added_test_breach`'s entries (and `_base_form_closure_breach`'s run-added clause), sorted: each path `git diff --name-status --no-renames pre_sha post_sha` changed (modified or deleted) that is a test file (`_is_test_file(path, globs)`), present at `pre_sha` and absent at `base`, less those in `_comment_only_files(pre_sha, post_sha)` with `comment_verdicts[path] is True` and those in `licensed` (`_redrive_licensed_test_files`). |
+| `_redrive_located_test_licence(repo, pre_sha, post_sha, notes)` | The files a group may change because a process item's located note it was handed cites lines in them (read only by the run-added test rule, so only a test file's entry matters) (DESIGN §8 *No re-drive round changes a test the run added*, *Delivery re-drive* rule 2), sorted: over every `unmet_item` note with `process` true, its `locations` (the per-recipient list, first `_REDRIVE_LOCATIONS_MAX`, as `_redrive_note` shows them) with an int `start_line` ≥ 1 (`end_line` below it, or absent, reads as `start_line`), grouped by `os.path.normpath` path; each such path present at `post_sha` whose every `git --literal-pathspecs diff -U0 --no-renames --no-ext-diff --no-color pre_sha post_sha -- <path>` hunk `@@ -a[,n] …` lies inside one cited range `[s, e]` — `n > 0`: `s <= a` and `a + n - 1 <= e`; `n = 0` (an insertion after old line `a`): `s - 1 <= a <= e` — and that has at least one hunk. A path with no hunk, any hunk outside every range, or absent at `post_sha` (deleted) is not licensed. Line numbers are read at `pre_sha`. Paths and line numbers only, every language. |
+| `_redrive_added_tests(repo, base, pre_sha, post_sha, globs=None, comment_verdicts=None, licensed=None)` | The paths behind `_redrive_added_test_breach`'s entries (and `_base_form_closure_breach`'s run-added clause), sorted: each path `git diff --name-status --no-renames pre_sha post_sha` changed (modified or deleted) that is a test file (`_is_test_file(path, globs)`), present at `pre_sha` and absent at `base`, less those in `_comment_only_files(pre_sha, post_sha)` with `comment_verdicts[path] is True` and those in `licensed` (`_redrive_licensed_test_files`, and in a re-drive group also `_redrive_located_test_licence`). |
 | `_redrive_added_test_breach(repo, base, pre_sha, post_sha, globs=None, comment_verdicts=None, licensed=None)` | Each `_redrive_added_tests` path as "<path> (a test this run added)" (`_ADDED_TEST_WORDS`); `[]` when none (DESIGN §8 *No re-drive round changes a test the run added*). |
 | `_executable_form(path, source)` | `(events, gaps)` of `source` (bytes) parsed by `tree_sitter_language_pack` (`detect_language(path)`): `events`, every node whose type does not contain `_COMMENT_NODE_WORD` (`"comment"`, the grammars' own naming) in document order, `("(", type)` … `(")",)` around a node with children and `("tok", type, bytes)` for a childless one (its exact bytes); a comment node's subtree is skipped. `gaps`, one per stretch between two consecutive tokens, plus the stretch before the first and the one after the last: `(bytes, has_comment, blank, breaks, comments)`, where `blank` means the stretch less its comments is only `_GAP_BLANK_BYTES` (ASCII whitespace), `breaks` is the frozenset of `_LINE_BREAK_BYTES` (`\n`, `\r`, U+2028, U+2029, U+0085) it holds, and `comments` is each comment node in it as `(start, end)` offsets into `bytes`, in order. None when no grammar knows the path, the parse raises, or the root `has_error`. |
 | `_comment_only_change(path, before, after)` | Whether two blobs differ in comments alone (DESIGN §8 *A change to a test's comments alone is no change to the test, when its runner agrees*): False when either is None; True when they are equal bytes; else the same first two lines (`bytes.splitlines(keepends=True)[:2]`), both `_executable_form`s not None with equal `events` and as many gaps, and each gap pair equal bytes or, failing that, `has_comment` on at least one side, `blank` on both and equal `breaks`. Raw bytes, no decoding. |
@@ -8339,14 +8340,19 @@ Where it runs:
   that commit's near stage, which a non-empty one skips (`may_keep`).
   Then every group, whatever its notes,
   takes its `_comment_only_verdicts(pre_sha, post_sha)` (label
-  `redrive-r<n>g<i>-comments`) through `_comment_only_restore`, whose
+  `redrive-r<n>g<i>-comments`), less the verdicts of the files
+  `_redrive_located_test_licence(pre_sha, post_sha, notes)` licenses (put
+  back into the verdicts after, never restored), through
+  `_comment_only_restore`, whose
   `head` is the group's `post_sha` from there on — the breach checks, the
   dropped cases, the escalation gate and the ratchet read it — and whose
   non-empty `record` is `comments_restored`; and records
   `added_test_breach` (`_redrive_added_test_breach` against `_diff_base`,
   with `resolve_test_file_globs`, those verdicts and
   `_redrive_licensed_test_files(pre_sha, post_sha, ge["run_test_change"])`
-  as `licensed`); any entry voids it
+  together with that `_redrive_located_test_licence` result
+  as `licensed`, sorted and deduplicated, for both
+  breach checks); any entry voids it
   (`_redrive_rollback_reason`: "it changed or deleted a test this run
   added, which no re-drive round may: …"; DESIGN §8 *No re-drive round
   changes a test the run added*). A base-form group also records
@@ -13432,8 +13438,12 @@ its charge back, once*), and the evidence keys it was charged
   so absent from `subfiles`); it is recorded `no_code_target`.
   Whole-file matching (a located path in the subtask's
   `subfiles` / `_redrive_kept_files` set) owns only a location with
-  no line numbers. A test file or vendored / provisioned path is never
-  routed this way: `_redrive_subtask_files` drops them. The located list is capped at
+  no line numbers. Before blame, a location is dropped only when its
+  path (`os.path.normpath`) is empty or vendored / provisioned
+  (`_acceptance_is_cache_path`): a test file's cited lines are blamed and
+  owned like any other (#685). Whole-file matching reaches no test file:
+  its sets are `_redrive_subtask_files` / `_redrive_kept_files`, which
+  drop test and vendored files (`_redrive_routable`). The located list is capped at
   `_REDRIVE_LOCATIONS_MAX` (its own constant, not `_REDRIVE_CASES_MAX`).
   `_redrive_item_notes` calls `location_owners` once per location (not once
   for the list), keeps only the owned locations, and records each kept
@@ -13795,7 +13805,11 @@ its charge back, once*), and the evidence keys it was charged
   failing_assertion, why_it_fails}` and, when any note has one, a PROBES
   paragraph naming the self-check, the rollback of a commit that leaves
   the probe failing or breaks a case an existing test pins, and the
-  `probe_objections` fields. `_redrive_probe_objections(raw, probes) ->
+  `probe_objections` fields. Its closing paragraph forbids changing or
+  deleting a test file this run added, and, when a note is a `process`
+  `unmet_item` carrying `locations`, adds that lines of such a file its
+  `locations` cite are the code at fault, to change and nothing else in
+  that file (`_redrive_located_test_licence`). `_redrive_probe_objections(raw, probes) ->
   list[dict]` keeps each `{item_index, probe_test_file, kind, reason}`
   (first 10, `reason` cut to 1200) whose `probe_test_file` is a probe of
   `probes` (its relative path, or a path ending in `/<path>`) and whose
