@@ -7841,7 +7841,7 @@ sample's probe never counts for the next.
   20 claims L3: under umask 0 a plain `mkdir` left them 0777); each manager's no-code fetch
   runs its argv on data files only (6 cases); a bun install copies; a
   replaced view takes its tree stores with it.
-- `tests/test_tree_git_is_addressed.py` (9 tests, review round 19
+- `tests/test_tree_git_is_addressed.py` (10 tests, review round 19
   isolation H1, DESIGN §6 *Leerie's git never takes a tree's repository
   from the tree*):
   - A view and a subtask tree have their `.git` rewritten, as a file
@@ -7852,6 +7852,12 @@ sample's probe never counts for the next.
     programs runs.
   - A tree repository whose worktree's `commondir` names another
     repository is refused.
+  - A repository whose git records relative worktree paths (#625,
+    `worktree.useRelativePaths=true`, git >= 2.48, skipped below): a view
+    and a subtask tree are each located as exactly (repository,
+    administrative directory, run directory) from a cwd outside the run,
+    and git through `_tree_git_args` reads their edit and HEAD. Falsified:
+    `_admin_dir_of` resolving the record against the cwd returns False.
   - The round's measurement proof, inverted: the confined command's
     planted fsmonitor never runs, and the held-back set, the run branch
     and `state.json` stay as they were.

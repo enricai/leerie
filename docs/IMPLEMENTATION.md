@@ -9387,8 +9387,10 @@ DESIGN §8 *The settings are leerie's* and *One ignore rule*.
   `<run>/tree-repos/<name>` when that is a git directory, else
   `<run>/repo.<alias>`; the git dir is `_admin_dir_of(common, tree)` (the
   `<common>/worktrees/<id>` whose `gitdir` names `tree`) whose `commondir`
-  resolves to `common`; with no such record and `common` the run
-  repository, a ref-less clone: `_clone_git_dir(tree)`
+  resolves to `common`, each `gitdir` read as git reads it: a relative one
+  (git ≥ 2.48 with `worktree.useRelativePaths=true`) is relative to its
+  administrative directory, never to the process cwd; with no such record
+  and `common` the run repository, a ref-less clone: `_clone_git_dir(tree)`
   (`<run>/clone-gits/<name>`, `CLONE_GITS_NAME`) when it is a git
   directory, returned as both, and never the tree's own `.git`; otherwise
   False. None for a tree outside every run. `_ref_less_clone(src, wt, rev)`
