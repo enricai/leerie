@@ -1685,6 +1685,36 @@ Both defaults remain overridable via the existing `--max-workers` /
 (`decompose_budget_share` has no CLI/env/TOML override — it is not
 exposed as a user-facing knob).
 
+### Delivery judge budget partition
+
+DESIGN §13 *Judging cannot spend the budget the fixing rounds need*.
+`_bump_decompose_workers`' check-then-bump is the shared helper
+`_bump_share_workers(st, caps, *, counter, share_key, exc, what, then)`: when
+`st.data[counter] >= caps[share_key] * max_total_workers` it raises `exc`
+before touching either counter; otherwise it calls `st.bump_workers(caps)`
+(the global ceiling still applies) and then increments `st.data[counter]`.
+`_bump_decompose_workers` is that helper over `decompose_worker_count` /
+`decompose_budget_share` / `DecompositionBudgetExceeded`;
+`_bump_delivery_judge_workers(st, caps)` is it over:
+
+- **`DEFAULT_CAPS["delivery_judge_budget_share"] = 0.40`** — the fraction
+  of `max_total_workers` every call `_delivery_judge_unmet` makes, across
+  every pass of the run (pre-judge, re-drive re-checks, final detection),
+  may spend. A runaway backstop sized like decomposition's: healthy runs
+  spend 39–130 calls in total.
+- **`st.data["delivery_judge_worker_count"]`** — the calls charged to it.
+- **`DeliveryJudgeBudgetExceeded(WorkerError)`** — raised by a refused call.
+
+`_delivery_judge_unmet`'s three spawn points call it instead of a bare
+`st.bump_workers`: `_enumerate` (`delivery_enumerator`), `_one_check`
+(`delivery_break_check`) and `_ask` (every `delivery_judge` sample, re-ask
+and per-entry follow-up). No new handler: a refusal reaches the existing
+`WorkerError` handling — a refused per-entry follow-up leaves its entries
+unanswered; any other refused call (a sample's first call, `_enumerate`,
+`_one_check`, whose charges sit outside their handlers) ends the gate,
+which the pre-judge skips as advisory, final detection reads as unknown
+items and the re-drive re-check keeps unmet. No CLI/env/TOML override.
+
 ### Single-owner-per-run-dir enforcement
 
 DESIGN §6 *Single owner per run dir*. The orchestrator refuses to
@@ -17142,6 +17172,7 @@ command line overrides it.
 | `worker_count` | int | running total of `claude -p` invocations against `max_total_workers` |
 | `decompose_worker_count` | int | running total of `claude -p` invocations spent inside `_recursive_decompose` (fit_judge + splitter, including the label-only migration splitter), against `decompose_budget_share * max_total_workers`. |
 | `decompose_share` | float | decomposition's share of the run's realized spend (`decompose_worker_count / worker_count`), recorded by `_warn_decomposition_share` after `phase_plan`'s expansion loop completes. |
+| `delivery_judge_worker_count` | int | running total of `claude -p` invocations the delivery judge gate (`_delivery_judge_unmet`: judge samples and follow-ups, enumerator, break checks) spent across the run, against `delivery_judge_budget_share * max_total_workers` (`_bump_delivery_judge_workers`). |
 | `current_phase` | str | the orchestrator's active phase string (e.g. |
 | `telemetry` | dict | calls, cost_usd, input_tokens, output_tokens — printed at run end |
 | `categories` | list[str] | classifier output, post-whitelist filtering |

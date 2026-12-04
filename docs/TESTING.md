@@ -10074,6 +10074,26 @@ With the long form disabled, 9 of the 10 far-leak, large-selection,
 long-command and 2,700-file tests fail; the one that passes is the forbidden
 check, which runs before any launch.
 
+## The delivery judge cannot spend the fixing rounds' budget
+
+`tests/test_delivery_judge_budget_share.py` pins DESIGN §13 *Judging cannot
+spend the budget the fixing rounds need* (#631) through the real
+`_delivery_judge_unmet` over a real git tree whose diff adds 12 separate
+hunks; only `claude_p` is scripted, as a judge that answers one hunk per
+round (so every round asks every pending hunk again):
+- with `max_total_workers` 50 and a 0.40 share, exactly 20 calls are
+  charged (`worker_count` and `delivery_judge_worker_count` both 20), the
+  gate ends in `DeliveryJudgeBudgetExceeded`, and the next fixing
+  `bump_workers` is the run's 21st call;
+- at the default cap the same gate pays its full 95 calls and returns no
+  unmet item: the share is a backstop;
+- a share already spent refuses the gate's first call: nothing is spawned
+  and neither counter moves;
+- `_bump_delivery_judge_workers` refuses at exactly `share * cap`
+  (parametrized over two shares).
+Mutation: the three spawn points put back to a bare `st.bump_workers`
+fail 3 of its 8 tests (the counter runs to 50; a spent share still spawns).
+
 ## A decision the fix adds is decided by code, and a break is checked twice
 
 `tests/test_delivery_decisions.py` pins DESIGN §8 *A set over the code the
