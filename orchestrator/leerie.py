@@ -36255,7 +36255,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         raise ValueError(
             f"claude_p: {schema_key!r} is not run over several repositories "
             "yet; its paths name no repository (REPO_DEFERRED_SCHEMAS)")
-    worker_schema = _workspace_schema(schema_key, _repo_aliases())
+    # Only a run of several repositories rewrites the schema; a host seam of
+    # one repository names no alias and needs none.
+    worker_schema = (_workspace_schema(schema_key, _repo_aliases())
+                     if _multi_repo() else SCHEMAS[schema_key])
     schema = json.dumps(worker_schema, separators=(",", ":"))
     leerie_dir = st.path.parent
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
