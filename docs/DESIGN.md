@@ -17754,6 +17754,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    ran dies with it, and the gap until a resume is not re-drive time), and
    each resume granted the same swing again, without end (#544, found while
    fixing #505).
+   A group cut off by leerie's own account pause hands its keys back
+   uncounted, however often, as its round does (§13 *A round a crash
+   interrupted hands its charge back, once*, *An account pause is not
+   charged*).
    A fix that passed is not a fix that did not pass. A group whose commit
    made an item's probe pass and was rolled back for harm elsewhere — a
    test it newly broke, a merge check it turned red, a met item it made
@@ -28309,6 +28313,25 @@ the same round counts it as spent.**
   nesting. A count a later draw moved past stays spent only when that later
   draw stays spent too — it reached its verdict, or was handed back once
   already.
+- **An account pause is not charged.** A rate limit, an exhausted credit
+  balance and an expired login are the account's standing, never anything
+  a round did: leerie stops the run itself, on purpose, and the rounds it
+  cut off reached no verdict and spent no fixing effort. The bound above
+  exists for a crash the round may cause every time; a pause cannot be one.
+  So the pause marks every open draw — and a delivery group's in-flight key
+  charge (§8 rule 8) — as cut off by it, in the save the pause writes, and
+  the load hands a marked draw back without counting it toward the once,
+  however many times it happens, and even when a crash already used that
+  draw's once. A crash, a signal, a full disk, a prompt the CLI refuses as
+  too long and a confinement refusal keep the bound: each can be the
+  round's own doing. In one run, delivery rounds of three subtasks were cut
+  off twice by leerie's own rate-limit pause; the second cut-off of each
+  counted, and each went straight to its last, escalated round with a round
+  spent on the pause rather than on fixing (#639).
+- **Each hand-back is announced once.** A resume reads the state more than
+  once before it writes (the check that refuses another leerie's run
+  directory must run before anything is written), and each read replays the
+  same hand-back; its owner logs it once.
 - **A round that reached its verdict is never handed back.** Its record
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the
