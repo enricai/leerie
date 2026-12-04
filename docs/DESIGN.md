@@ -26560,7 +26560,9 @@ adds two steps:
 1. *Discovery.* The run's import-coupled tests are the test files that
    directly import a production file the run changed. They come from the
    mechanical import graph: JS/TS specifiers, and Python `import` read with
-   `ast`. These are rerun serially `confirm_intermittent_repeats` (20)
+   `ast`. Of these, the files the run has seen a failure in (*Discovery
+   reruns what the run saw fail*, below) are rerun serially
+   `confirm_intermittent_repeats` (20)
    times on the final tree, under the host-pressure gate and inside
    `confirm_budget_sec`, as many of them as that budget holds at the full
    repeat count (*Sized to the budget*, below). Every ID that failed in the final run or a discovery
@@ -26635,8 +26637,8 @@ adds two steps:
    *Discovery on a tree that may not ship.* The run's own failures are
    confirmed first, and a tree they reject is not repeated: it is already
    rejected, and its findings would describe a tree about to change. Off the
-   tree that ships, discovery runs only when every coupled file fits at the
-   full repeat count; otherwise it records `deferred`, repeats nothing and
+   tree that ships, discovery runs only when every file it would rerun fits
+   at the full repeat count; otherwise it records `deferred`, repeats nothing and
    waits, and the tree that ships takes what fits, as above. Whether it fits
    the durations on record is known before the gate wait or a calibration.
    Measured over the 133 recorded discoveries (41 runs, 66.3 hours at their
@@ -26654,9 +26656,50 @@ adds two steps:
    ten) stays covered where it matters, on the tree that ships, as evidence: if
    a round introduced one, it is reported there rather than rolling that round
    back, which no recorded round's did.
+   *Discovery reruns what the run saw fail.* A rerun is worth its cost
+   when a failure needs a verdict, not as a standing charge on every
+   measurement. So discovery reruns an import-coupled file only when it
+   holds a **suspect**: an ID that failed in a measurement of a tree
+   carrying the run's change, that the base did not fail, and that no
+   verdict has settled. Suspects come from two places. One is this
+   measurement's own candidates that B\* did not confirm new or
+   pre-existing: they failed, then passed. The other is the run's record of
+   every such ID an earlier measurement left unsettled
+   (`observed_failures`): a failing-test-ID diff's or a ratchet round's
+   candidates, and discovery finds, that B\* confirmed neither new nor
+   pre-existing. A failure B\* confirmed new has its verdict; that a later
+   round fixed it is no sign the test is intermittent. An ID whose file the report did not name cannot be
+   rerun on its own and is not a suspect. With no suspect, discovery runs
+   nothing, waits for no gate, and records `skipped: "no failure needs a
+   verdict"`. Every measurement the run already pays for runs every
+   coupled file, so the sweep that finds an intermittent failure is those
+   measurements: a test that fails one run in ten is seen with
+   probability 1 − 0.9^N over N of them. Discovery is the targeted
+   repeat that turns a seen failure into a rate. A tree's verdict
+   settles its discovery only for the evidence it was discovered with: a
+   suspect recorded since (a re-drive round on another tree, then a
+   rollback to this one) is discovered on the tree again, its confirm
+   kept.
+   Measured (#606): five barnacle runs on 0.113.39–0.113.45 ran 16
+   discovery passes, each about 20–30 min, 0.9–2.4 hours a run, and they
+   failed no ID. Those on the tree that ships reran 11 to 43 of 470 to
+   1012 coupled files, the shortest first, so the file a flaky test is in
+   was rarely among them. Across the 102 archived runs, two of 84 logged
+   discovery passes failed an ID. In cr-nav-253d2c08d8 the ID was
+   already a candidate of that measurement's own final run and already
+   confirmed new. In nav14-4ad44faa85 discovery typed one
+   intermittent regression, which is evidence and decides no verdict. The
+   record no longer names that ID. The rule gives up two things. One is
+   the evidence row for an intermittent failure the run never saw fail
+   on its own; when it is the run's, a later measurement sees it with the
+   probability above. The other is web 6f147a0c's find above: tests red
+   on every repeat of their file alone while the whole command was green.
+   That is not an intermittent failure, and it is not a failure of the
+   command the repository runs.
    *A tree already discovered is not discovered again.* What a discovery
    runs depends on nothing but its inputs: the tree, the base it couples
-   against, the command, the repeat count and the budget. So a discovery
+   against, the command, the files it reruns, the repeat count and the
+   budget. So a discovery
    that ran every repeat it required and failed nothing is kept by those
    inputs, and a later discovery with the same inputs reuses it instead of
    rerunning. The evidence is of that exact tree, so none of the doubts

@@ -346,9 +346,10 @@ DEFAULT_CAPS = {
     "confirm_pairs": 3,
     "confirm_pairs_escalated": 5,
     "confirm_budget_sec": 1800,
-    # Discovery repeats of the import-coupled tests on the final tree (DESIGN
-    # §9 *An intermittent failure the run introduced is evidence*): at a
-    # 10.5% per-run failure rate, 20 repeats find it with p = 0.89.
+    # Discovery repeats, on the final tree, of the import-coupled test files
+    # holding a failure the run saw and no verdict has settled (DESIGN §9
+    # *Discovery reruns what the run saw fail*): at a 10.5% per-run failure
+    # rate, 20 repeats find it with p = 0.89.
     "confirm_intermittent_repeats": 20,
     # Discovery reruns of a held-out set's defect files that did not end
     # failing (DESIGN §8 *A held case that fails again is a failure, not a
@@ -1061,9 +1062,15 @@ STATE_FIELDS = (
     "run_written_base_status",
     # Run-level memo of completed intermittent discoveries that failed
     # nothing (DESIGN §9 *A tree already discovered is not discovered
-    # again*): {_discovery_memo_key(tree, base, cmd, reps, budget): result}.
+    # again*): {_discovery_memo_key(tree, base, cmd, files, reps, budget):
+    # result}.
     # Absent until one is kept.
     "discovery_memo",
+    # Every test ID a final-side measurement of a run tree failed that its
+    # base did not and no B* verdict settled, {id: file} (DESIGN §9
+    # *Discovery reruns what the run saw fail*): what makes a coupled file
+    # worth a discovery rerun. Absent until a measurement fails such an ID.
+    "observed_failures",
     # Why the tree that ships has no failing-test-ID diff (DESIGN §6 *The
     # run outcome is decided once*, "`done` rests on measurements that
     # ran"); None once it has one.
@@ -56512,7 +56519,15 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
             and list(prior.get("no_base_side") or []) == no_base_side
             and prior.get("final_candidates",
                           prior.get("candidates")) == cand)
-    if same and not (shipping and prior.get("discovery_deferred")):
+    # The evidence discovery reruns is an input too: a suspect recorded since
+    # (a ratchet round on another tree, then a rollback to this one) is
+    # discovered on this tree, its confirm kept (DESIGN §9 *Discovery reruns
+    # what the run saw fail*).
+    rediscover = (same and not near
+                  and not (prior.get("new") and not shipping)
+                  and _discovery_evidence_changed(st, prior))
+    if same and not rediscover and not (shipping
+                                         and prior.get("discovery_deferred")):
         return prior
     cmd = tests.get("command") or ""
     base_sha = ((st.data.get("conformance") or {}).get("_baseline")
@@ -56552,7 +56567,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
                                   "not repeated: this tree is already "
                                   "rejected")}
     else:
+        # Only a failure the run saw that no verdict settled is worth the
+        # repeats (DESIGN §9 *Discovery reruns what the run saw fail*).
+        suspects = _discovery_suspects(
+            st, {c: id_files.get(c) for c in cand}, base_ids,
+            _settled_ids(verdict))
         disc = await _intermittent_discovery(st, caps, staging, cmd, base_sha,
+                                             suspects=suspects,
                                              log_path=log_path, label=label,
                                              partial_ok=shipping)
     for run in disc.pop("_runs", []):
@@ -56575,6 +56596,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
                           if base_unknown else {}),
                        **({"discovery_deferred": True}
                           if disc.get("deferred") else {}))
+        verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
         st.data["test_id_diff"] = verdict
         st.save()
         _set_confirm_budget_gap(st, _FINAL_DIFF_SITE, [])
@@ -56631,6 +56653,10 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         log(f"  B* {label}: {len(verdict['intermittent_regression'])} "
             "intermittent regression(s) typed — evidence for the delivery "
             "judge and the PR, not counted")
+    _record_observed_failures(st, {
+        c: id_files.get(c) for c in all_cand
+        if c not in _settled_ids(verdict)})
+    verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
     st.data["test_id_diff"] = verdict
     st.save()
     return verdict
@@ -56701,14 +56727,70 @@ def _discovery_select(ranked: list[str], durations: dict[str, float],
             if chosen else 0.0}
 
 
-def _discovery_memo_key(tree: str, base_sha: str, cmd: str, reps: int,
-                        budget: float) -> str:
+def _discovery_memo_key(tree: str, base_sha: str, cmd: str,
+                        files: list[str], reps: int, budget: float) -> str:
     """The inputs a discovery's result depends on (DESIGN §9 *A tree already
     discovered is not discovered again*), as a hex SHA-256."""
     payload = json.dumps({"tree": tree, "base": base_sha, "cmd": cmd,
+                          "files": sorted(files),
                           "reps": int(reps), "budget": float(budget)},
                          sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _settled_ids(verdict: dict | None) -> set[str]:
+    """The IDs a B* verdict settled: confirmed `new` or `pre_existing`."""
+    v = verdict or {}
+    return set(v.get("new") or []) | set(v.get("pre_existing") or [])
+
+
+def _record_observed_failures(st: "State",
+                              ids: dict[str, str | None]) -> None:
+    """Merge `{id: file}` — IDs a final-side measurement of a run tree failed
+    that its base did not and no verdict settled — into the run-wide
+    `observed_failures` (DESIGN §9 *Discovery reruns what the run saw
+    fail*). A known file is kept over None."""
+    if not ids:
+        return
+    cur = st.data.get("observed_failures")
+    cur = dict(cur) if isinstance(cur, dict) else {}
+    before = dict(cur)
+    for cid, f in ids.items():
+        if f or cid not in cur:
+            cur[cid] = f
+    if cur != before:
+        st.data["observed_failures"] = cur
+        st.save()
+
+
+def _discovery_suspects(st: "State", own: dict[str, str | None],
+                        base_ids: Iterable[str],
+                        settled: Iterable[str]) -> dict[str, str]:
+    """The IDs whose files discovery reruns (DESIGN §9 *Discovery reruns
+    what the run saw fail*): the run's `observed_failures` and `own` (this
+    measurement's failures), minus the base's `base_ids` and the IDs a
+    verdict has `settled`, keeping only those whose file is known."""
+    rec = st.data.get("observed_failures")
+    pool = {**(rec if isinstance(rec, dict) else {}),
+            **{c: f for c, f in own.items() if f}}
+    drop = set(base_ids) | set(settled)
+    return {c: f for c, f in pool.items()
+            if f and isinstance(f, str) and c not in drop}
+
+
+def _discovery_evidence(st: "State", verdict: dict | None) -> list[str]:
+    """The files of the suspects a stored verdict leaves (`observed_failures`
+    it did not settle), sorted: what its discovery is evidence of."""
+    return sorted(set(_discovery_suspects(st, {}, (),
+                                          _settled_ids(verdict)).values()))
+
+
+def _discovery_evidence_changed(st: "State", verdict: dict) -> bool:
+    """True when a suspect has been recorded since `verdict` was stored
+    (DESIGN §9 *Discovery reruns what the run saw fail*): its tree's
+    discovery is to run again for it."""
+    return (list(verdict.get("discovery_evidence") or [])
+            != _discovery_evidence(st, verdict))
 
 
 def _record_discovery(st: "State", key: str, out: dict) -> None:
@@ -56731,6 +56813,7 @@ def _record_discovery(st: "State", key: str, out: dict) -> None:
 
 async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                                   cmd: str, base_sha: str, *,
+                                  suspects: dict[str, str],
                                   log_path: Path, label: str,
                                   clock: Callable[[], float] | None = None,
                                   partial_ok: bool = True
@@ -56738,8 +56821,12 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
     """Discovery for the intermittent-regression rule (DESIGN §9 *An
     intermittent failure the run introduced is evidence*): the import-coupled
     tests — test files that directly import a production file changed since
-    `base_sha` — rerun serially `confirm_intermittent_repeats` times on the
-    final tree, after the host-pressure gate and inside `confirm_budget_sec`.
+    `base_sha` and hold one of `suspects` ({id: file}: a failure the run saw
+    that no verdict has settled, `_discovery_suspects`) — rerun serially
+    `confirm_intermittent_repeats` times on the final tree, after the
+    host-pressure gate and inside `confirm_budget_sec`. With no such file it
+    runs nothing (`skipped: "no failure needs a verdict"`; DESIGN §9
+    *Discovery reruns what the run saw fail*).
     Sized to the budget: only the files whose every repeat fits, by their
     measured durations (`test_file_durations`; files with none are first
     calibrated inside one repeat's share of the budget), ranked by
@@ -56777,6 +56864,13 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         if not files:
             out["skipped"] = "no test file imports a changed production file"
             return out
+        seen = set(suspects.values())
+        files = [t for t in files if t in seen]
+        if not files:
+            out["skipped"] = "no failure needs a verdict"
+            log(f"  B* {label}: discovery not run — no import-coupled test "
+                "file holds a failure that needs a verdict")
+            return out
         if not _acceptance_cmd(st, files, staging):
             # Without a scoped runner a repeat would run the whole suite.
             out["skipped"] = "no scoped test runner for the coupled files"
@@ -56784,7 +56878,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         tree = await _worktree_tree_sha(staging)
         if tree:
             memo_key = _discovery_memo_key(
-                tree, base_sha, cmd, reps,
+                tree, base_sha, cmd, files, reps,
                 float(caps.get("confirm_budget_sec",
                                DEFAULT_CAPS["confirm_budget_sec"])))
             memo = st.data.get("discovery_memo")
@@ -56809,7 +56903,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         known_sec = known_sec if isinstance(known_sec, dict) else {}
         if not partial_ok and reps * sum(
                 float(v) for f, v in known_sec.items()
-                if f in out["coupled"] and isinstance(v, (int, float))
+                if f in files and isinstance(v, (int, float))
                 ) > float(caps.get("confirm_budget_sec",
                                    DEFAULT_CAPS["confirm_budget_sec"])):
             # Known without a rerun, the gate wait or a calibration.
@@ -56826,7 +56920,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
             known = st.data.get("test_file_durations")
             durations = {f: float(v) for f, v in (
                 known.items() if isinstance(known, dict) else ())
-                if f in out["coupled"] and isinstance(v, (int, float))}
+                if f in files and isinstance(v, (int, float))}
             # Calibrate (DESIGN §9 *A rerun's cost is measured, not
             # assumed*): the unmeasured files first, then the measured ones,
             # in rank order and doubling chunks, inside one repeat's share
@@ -78553,8 +78647,12 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
     disc: dict = {"skipped": "near stage" if after.get("near_stage")
                   else "not repeated: the round is already rejected"}
     if (not newv["new"] or may_keep) and not after.get("near_stage"):
+        after_files = dict(after.get("files") or {})
         disc = await _intermittent_discovery(
             st, caps, str(staging), after.get("command") or "", pre_sha,
+            suspects=_discovery_suspects(
+                st, {c: after_files.get(c) for c in after.get("ids") or []},
+                before.get("ids") or [], _settled_ids(newv)),
             log_path=log_path, label=f"{label}-discovery", partial_ok=False)
     messages: dict[str, list[str]] = {}
     for cid, msg in (after.get("messages") or {}).items():
@@ -78588,6 +78686,11 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
         "files", "repeats_required", "repeats_run", "budget_exhausted",
         "fail_counts", "skipped", "deferred") if k in disc}
     newv["load_error"] = sorted(set(newv.get("new") or []) & load_error)
+    if not after.get("near_stage"):
+        _record_observed_failures(st, {
+            c: files.get(c)
+            for c in (set(after.get("ids") or []) | found)
+            - set(before.get("ids") or []) - _settled_ids(newv)})
     return newv
 
 
@@ -83523,12 +83626,13 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
     rebased = await _retry_failed_baseline(st, caps, log_path=log_path)
     reusable = (diff is not None and not rebased
                 and not diff.get("base_install_failed"))
-    # A near stage's verdict, or one whose discovery waited for the tree that
-    # ships, does not settle this tree: measuring it is a memo hit if the
+    # A near stage's verdict, one whose discovery waited for the tree that
+    # ships, or one a suspect was recorded since, does not settle this tree: measuring it is a memo hit if the
     # closure has run, and the closure if it has not.
     if (tree_sha and reusable and diff.get("tree_sha") == tree_sha
             and not diff.get("near_stage")
-            and not diff.get("discovery_deferred")):
+            and not diff.get("discovery_deferred")
+            and not _discovery_evidence_changed(st, diff)):
         _set_final_diff_gap(st, _final_diff_base_gap(st, diff))
         return tree_sha
     if tree_sha and reusable and diff.get("stale_for_tree") == tree_sha:
