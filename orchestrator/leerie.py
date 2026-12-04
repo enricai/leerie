@@ -15032,9 +15032,10 @@ async def _ensure_planning_worktree(st: "State") -> str:
     """Create (or reset) this run's disposable judgment-worker worktree and
     return its absolute path, recording it in `st.data["planning_worktree"]`.
 
-    Called before `phase_classify`, again by
-    `_confirm_no_work_on_converged_gate` before the `no_work_judge`
-    spawns, and again before the satisfied-probe
+    Called by `_run_phases` on every entry (fresh, `resume` at any phase),
+    right after the run's repository, because judgment workers run in every
+    phase (DESIGN §12 L2); again by `_confirm_no_work_on_converged_gate`
+    before the `no_work_judge` spawns, and again before the satisfied-probe
     sweep. It is NOT guarded on the state key being absent: the worktree is a
     filesystem fact, not run state, so a resume must re-establish it (an
     abnormal exit removes it) and a second call must re-reset it (the probe
@@ -15043,10 +15044,10 @@ async def _ensure_planning_worktree(st: "State") -> str:
 
     Fails closed. A silent fallback to the real checkout would reinstate
     exactly the exposure this exists to remove — that holds at every call
-    site, which is why the later two (post-classification, pre-sweep)
-    still die() despite real spend already sunk by then; the "cheapest
-    possible moment to refuse" argument applies only to the first,
-    pre-phase-1 call (DESIGN §13)."""
+    site, which is why the later ones (post-classification, pre-sweep and
+    the rest) still die() despite real spend already sunk by then; the
+    "cheapest possible moment to refuse" argument applies only to the
+    entry call, before any worker of that invocation spawns (DESIGN §13)."""
     await _ensure_run_repo_or_die(st)
     await _refresh_run_repo_base_or_die(st, "planning worktree")
     proc = await _run_script("planning-worktree.sh", st.run_id,
@@ -94504,6 +94505,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # before any tree a worker gets: every one hangs off it. Idempotent, so
     # a resume re-establishes it at whichever phase it re-enters.
     await _ensure_run_repo_or_die(st)
+    # DESIGN §12 *Judgment-worker isolation* (L2): the judgment worktree is a
+    # filesystem fact an abnormal exit removes, not run state, and judgment
+    # workers run in every phase — contract-literal extraction, the re-plan
+    # judges and the satisfied-probe after `waves` exists, the held-out
+    # re-measure below — so every entry establishes it, before any branch
+    # that can spawn one. Inside the `waves` guard, a run resumed past
+    # planning spawned them into a missing cwd (#611).
+    await _ensure_planning_worktree(st)
     # The toolchains are the host's, not run state: every entry makes sure
     # they are installed (idempotent), outside the `waves` and recipe
     # guards, before any phase that measures.
@@ -94525,15 +94534,6 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     if args.resume and _acceptance_unfinished(st.data.get("acceptance")):
         await _acceptance_measure_unmeasured(task, st, caps, models, efforts)
     if "waves" not in st.data:
-        # DESIGN §12 *Judgment-worker isolation*. Deliberately here — inside
-        # the `waves` guard (a run resumed into execution spawns no judgment
-        # worker and needs neither) but ABOVE the `plans_after_classify`
-        # guard, so EVERY planning resume re-establishes it at whichever
-        # `plans_after_*` cursor it re-enters. Nesting it one level deeper is
-        # the N8 trap this function's own header comment documents: work
-        # placed inside the inner guard silently stops happening on every
-        # resume past classify, which is the common case.
-        await _ensure_planning_worktree(st)
         # Baseline for the sentinel. Guarded on absence, so it is captured
         # once and kept across resumes: a later pass must compare against the
         # tree as it was before ANY judgment worker ran, or a modification
