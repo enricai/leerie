@@ -2107,8 +2107,15 @@ git directories
 (`clone-gits/`), which nothing reads once the process is gone (review
 round 19 exec L2). The auto-resume after a rate limit
 replaces the process image (`os.execv`), which runs no exit handlers, so
-`_sleep_then_reexec` releases first. A SIGKILL runs no exit; the preflight
-reap and `leerie prune` remove what such a run left. A resume makes the
+`_sleep_then_reexec` releases first. A SIGKILL, an OOM kill or a
+container torn down runs no exit, so the owner's start releases too: a
+process that takes the run's lock first releases whatever an earlier owner
+left there for its own use, before it makes anything, so everything under
+those names is the current owner's however the last one ended. A template
+an earlier owner left is never this process's snapshot: reused, it carried
+a login hours old into every resume, each of which failed auth (#634). The
+preflight reap and `leerie prune` remove what a run nobody opens again
+left. A resume makes the
 template again at its first worker; a worker session the process recorded
 is then not resumable across processes (its transcript was in
 `workers/`), and the re-ask that would resume it takes its no-session
