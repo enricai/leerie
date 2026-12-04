@@ -36011,8 +36011,12 @@ async def _replay_capture(record: dict, *,
     # discarded after replay.
     import tempfile
     with tempfile.TemporaryDirectory() as _tmpdir:
-        tmp_run_dir = Path(_tmpdir) / "replay-run"
-        tmp_run_dir.mkdir()
+        # A run of its own state root, `<tmp>/runs/replay`: `claude_p`
+        # asserts every state's run directory is `<state_root>/runs/<id>`
+        # (`_checked_state_root`, DESIGN §6 *The state root is explicit*).
+        tmp_state_root = Path(_tmpdir)
+        tmp_run_dir = tmp_state_root / "runs" / "replay"
+        tmp_run_dir.mkdir(parents=True)
         tmp_state_path = tmp_run_dir / "state.json"
         tmp_state_path.write_text("{}")
 
@@ -36023,7 +36027,8 @@ async def _replay_capture(record: dict, *,
         # which it has always been exempt from, since it never carried a
         # `repo_root` for that guard to compare against. Keeping the exemption
         # explicit beats acquiring it from a missing attribute.
-        replay_st = _ReplayState(tmp_run_dir, tmp_state_path, tmp_run_dir)
+        replay_st = _ReplayState(tmp_run_dir, tmp_state_path, tmp_run_dir,
+                                 state_root=tmp_state_root)
         caps = dict(DEFAULT_CAPS)
         # Honour the operator's global ceiling here too, for the same reason
         # the two host-side entrypoints do: a replay has no CLI, but env and
@@ -36111,14 +36116,16 @@ class _ReplayState:
 
     Satisfies the interface claude_p() calls on the state object
     (bump_workers, add_telemetry, .data, .run_id, .run_dir, .path,
-    .repo_root) without touching the state root on disk. All save() calls
+    .repo_root, .state_root) without touching the run's state root on
+    disk: its own is the replay's temporary directory. All save() calls
     are no-ops. last_envelope captures the envelope returned by _invoke so
     _replay_capture can return (envelope, structured_output).
     """
 
     def __init__(self, run_dir: Path, state_path: Path,
-                 repo_root: Path) -> None:
+                 repo_root: Path, *, state_root: Path) -> None:
         self.run_dir = run_dir
+        self.state_root = state_root
         self.path = state_path
         # claude_p reads this for the checkout write-denial
         # (`_repo_write_denials`) and the §12 cwd guard. See the call site in
@@ -36561,7 +36568,10 @@ async def _replay_and_judge_sample(record: dict, replay_idx: int,
             )
         else:
             envelope, _ = await _replay_capture(record)
-    except Exception:
+    except (WorkerError, subprocess.TimeoutExpired):
+        # A replay that failed as a worker fails is a failed sample; any
+        # other exception is a defect in the replay itself, never a verdict
+        # (every replay judged failed hid a missing `state_root` here).
         envelope = {}
     judge_record = dict(record)
     judge_record["response_content"] = (
@@ -74489,10 +74499,8 @@ def _regression_hunks(st: "State", own: str | None, sha: str) -> str:
     # whole file as added.
     # A name git cannot decode survives as itself and reaches the per-file
     # diff unchanged (the OS's own escape for undecodable bytes).
-    names = subprocess.run(["git", "--git-dir", repo, "diff", "-z", "-M",
-                            "--name-status", own, sha],
-                           capture_output=True, text=True, check=False,
-                           errors="surrogateescape")
+    names = _git_z_output(["git", "--git-dir", repo, "diff", "-z", "-M",
+                           "--name-status", own, sha])
     if names.returncode != 0:
         return ""
     globs = resolve_test_file_globs(Path(st.repo_root))

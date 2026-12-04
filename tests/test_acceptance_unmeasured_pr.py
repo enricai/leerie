@@ -432,6 +432,6 @@ def test_an_infrastructure_failed_set_is_listed_for_a_human(leerie, tmp_path):
         "unmeasured": [{"index": 1, "error": "worktree add failed: boom"}]}
     body = leerie._format_pr_end_state_section(st.data)
     line = _nhv_line(body, "held-out set")
-    assert "never measured" in line and "boom" in line
+    assert "not written or measured" in line and "boom" in line
     assert leerie._acceptance_all_fixed_by_execution(
         st.data["acceptance"]) is False

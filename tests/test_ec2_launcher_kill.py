@@ -132,7 +132,9 @@ def _setup_fixture(tmp_path: Path, *, with_completed_run: bool = True):
     run_dir, instance_id)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    repo = _make_git_repo(tmp_path, subdir="hostrepo")
+    # Named `app`: the launcher derives the alias from the repository's
+    # basename, and the instance fixture's run repository is `repo.app`.
+    repo = _make_git_repo(tmp_path, subdir="app")
     instance_root, instance_work = _setup_instance(tmp_path)
 
     fetch_run_id = "feat-ec2-kill-test-001"
@@ -171,7 +173,11 @@ def _setup_fixture(tmp_path: Path, *, with_completed_run: bool = True):
 
 
 def _launcher(args: list[str], env: dict) -> subprocess.CompletedProcess:
-    return _run_launcher_shared(args, env, launcher=LAUNCHER, timeout=60)
+    # The launcher resolves the workspace (and so the alias the fetch reads
+    # `repo.<alias>` by) from its working directory, never from USER_REPO in
+    # its environment (DESIGN §6 *The workspace*): run it in the host repo.
+    return _run_launcher_shared(args, env, launcher=LAUNCHER, timeout=60,
+                                cwd=Path(env["USER_REPO"]))
 
 
 # ---------------------------------------------------------------------------

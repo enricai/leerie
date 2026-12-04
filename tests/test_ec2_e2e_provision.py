@@ -316,8 +316,10 @@ def _build_stub_transport_repo(dest: Path) -> Path:
     preamble-defined path variable.
 
     Every OTHER script (ec2-lib.sh, ec2-provision.sh,
-    ec2-resume-instance.sh, ec2-fetch-branch.sh, _log.sh, and
-    scripts/terminal-text.py) is a real copy —
+    ec2-resume-instance.sh, ec2-fetch-branch.sh, _log.sh,
+    scripts/terminal-text.py, and scripts/host-finalize.sh, which
+    ec2-fetch-branch.sh sources for `host_publish_fetched_run_branch`) is a
+    real copy —
     only the three transport-heavy scripts are swapped, so
     provision_instance()/resume_instance()/decide_ec2_teardown() and the
     credential-ordering assertions all still exercise the genuine code.
@@ -339,6 +341,8 @@ def _build_stub_transport_repo(dest: Path) -> Path:
     # (`_terminal_relay`), real.
     (dest / "scripts" / "terminal-text.py").write_text(
         (REPO_ROOT / "scripts" / "terminal-text.py").read_text())
+    (dest / "scripts" / "host-finalize.sh").write_text(
+        (REPO_ROOT / "scripts" / "host-finalize.sh").read_text())
     (dest_remote_dir / "ec2-seed-auth.sh").write_text(
         "ec2_seed_auth() { remote_log \"stub: ec2_seed_auth\"; return 0; }\n"
     )

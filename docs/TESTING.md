@@ -9891,7 +9891,9 @@ budget counting each run up to its share now, never hold a CPU twice within
 one run, never admit a claim before an older claim of its own run, never
 change a held claim's CPUs, and every command's affinity, `nproc`,
 `os.cpu_count()` and Node's `availableParallelism()` equal its grant at every
-sample of its life; two runs' simultaneous uncapped measurements (real
+sample of its life (`os.cpu_count()` from Python 3.13; on an older
+interpreter, which ignores it, the `PYTHON_CPU_COUNT` the command is told —
+CI runs 3.10–3.12, `_PY_COUNT`); two runs' simultaneous uncapped measurements (real
 `_run_contained`) hold disjoint halves of the CPUs, where before the budget
 each saw every CPU (this one fails on the code before the budget); another
 run's holder of 3 of 4 CPUs, admitted while it was alone, keeps its tree's 3
@@ -9914,7 +9916,9 @@ all four fail on the code before, never granted); three other runs and this
 one divide 9 CPUs (2 here), and a
 SIGKILLed run's record is reaped (3 here); a measurement beside three live
 workers keeps one unit each for their commands, which are their sessions' and
-not counted again; a run with no worker live gives its capped command its
+not counted again (on 8 CPUs whatever the host's: `_host_cpu_list` stubbed,
+since a grant is drawn only from the CPUs the process may run on and these
+in-process claims pin nothing); a run with no worker live gives its capped command its
 whole share, half once one worker is live, and that worker's next command the
 whole share once it is alone; a SIGKILLed holder's waiter is admitted; three
 processes churning 60 claims each never lose a live record to a reader's reap;
@@ -10458,3 +10462,27 @@ controls and the confirmation passing. Mutants: the retype in
 measured red fails 1; `_round_axis_regressions` back to launch failures only
 fails 1; the reason text removed fails 2; `_axis_no_test_ran` reading a run
 after a failed install fails 1.
+
+## A heal replay is a run of its own state root, and only a worker's failure is a failed sample
+
+`_replay_capture` builds a `_ReplayState` whose run directory is
+`<tmp>/runs/replay` under its own `state_root` (the replay's temporary
+directory), so `claude_p`'s `_checked_state_root` holds for it. Since #599
+every replay raised `AttributeError` there, and `_replay_and_judge_sample`'s
+`except Exception` turned each into an empty envelope: every baseline and
+patched heal sample was judged failed, and no test saw it, since the heal
+tests stub `_replay_capture`. The catch is now `(WorkerError,
+subprocess.TimeoutExpired)`. `tests/test_replay_capture.py`:
+`test_a_heal_sample_judges_the_replay_it_ran` drives the real
+`_replay_and_judge_sample` and `_replay_capture` with only `_invoke` and the
+judge stubbed, and asserts the judge was handed the replay's result as a
+success; `test_a_failed_worker_is_a_failed_sample_a_defect_is_raised` asserts
+a `WorkerError` is a failed sample with the captured response kept, and an
+`AttributeError` propagates. `tests/test_phase_single_state.py`'s heal test
+passed only because the replay crashed: its capture record now carries the
+`user_content` `_capture_call` writes, and its stub fails a `_ReplayState`
+spawn as a worker fails, asserting the replay ran first on its own state and
+the judge then got the run's `State`. On origin/main fb736ef3
+`test_replay_capture.py` gives 5 failed, 1 passed (#617). Mutants: the old
+`<tmp>/replay-run` layout fails 6 of its 8 and 1 of
+`test_payload_only_workers.py`; the broad catch restored fails 1.

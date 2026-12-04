@@ -687,18 +687,18 @@ host_publish_fetched_run_branch() {
   raw="$(git -C "$USER_REPO" rev-parse --verify -q "$incoming^{commit}" 2>/dev/null)" \
     || return 1
   if ! tip="$(_host_settled_tip "$git_dir" "$state" "$raw")" || [ -z "$tip" ]; then
-    echo "[leerie] fetch: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — $(_terminal_safe "$branch") left as it is; the run's tip is at $raw under $incoming" >&2
+    echo "[leerie] fetch: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — $(_terminal_safe "$branch") left as it is; the run's tip is at $raw under $(_terminal_safe "$incoming")" >&2
     return 1
   fi
   if ! git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref \
       -m "leerie: fetch $branch" "refs/heads/$branch" "$tip"; then
-    echo "[leerie] fetch: could not set $(_terminal_safe "$branch") to $tip; the run's tip is under $incoming" >&2
+    echo "[leerie] fetch: could not set $(_terminal_safe "$branch") to $tip; the run's tip is under $(_terminal_safe "$incoming")" >&2
     return 1
   fi
   if [ "$tip" = "$raw" ]; then
     git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
   else
-    echo "[leerie] fetch: $(_terminal_safe "$branch") is at $raw on the machine, but a step of the run has no verdict yet — $(_terminal_safe "$branch") is at the settled $tip; the rest is under $incoming" >&2
+    echo "[leerie] fetch: $(_terminal_safe "$branch") is at $raw on the machine, but a step of the run has no verdict yet — $(_terminal_safe "$branch") is at the settled $tip; the rest is under $(_terminal_safe "$incoming")" >&2
   fi
   return 0
 }
