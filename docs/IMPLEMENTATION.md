@@ -1571,8 +1571,19 @@ Resolution order (same shape as `--dangerously-skip-permissions`):
 
 `max_total_workers` (DESIGN §13 *Budget feasibility — fail fast at
 the cheapest moment*) is enforced two ways. The cheap, late check is
-`State.bump_workers()`, which raises `WorkerError` the moment the
-counter would exceed the cap mid-execution. The complementary *early*
+`State.bump_workers()`, which raises `WorkerBudgetExhausted` the moment
+the counter would exceed the cap mid-execution: a `BaseException` (same
+shape as `DiskLowSpace`), never a `WorkerError`, so no `except
+WorkerError` / `except Exception` of a step degrades it to a crashed
+round, a retry or an advisory skip (DESIGN §13 *An exhausted budget stops
+the run*). `main()` catches it in its `WorkerError` arm: state saved,
+worktree-only cleanup, exit 1 with the message `worker budget exhausted
+(<cap>). State saved; re-run with resume after raising --max-workers.`
+Every best-effort dependency-capture guard catches it with the other
+run-ending signals (`tests/test_capture_swallows_exit_signals.py`). The
+acceptance writer's re-asks call `st.bump_workers` directly: no wrapper
+carries the stop past the writer's own `except WorkerError`.
+The complementary *early*
 check is `check_budget_feasibility()`, called once in `_run_phases()`
 immediately after `_schedule()` returns its `(subtasks, waves)` pair
 and before `_write_plan()` persists anything. It estimates the
@@ -6238,9 +6249,15 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   `die()`s without it), the `mise ls` spawn, and `_invoke` (so
   `_invoke_admitted`, which delegates to it) from before the worker's
   spawn until its process has exited and been reaped (an
-  `AsyncExitStack` closed in its `finally`, and on every path that fails
-  before it); `_invoke` ends that process itself at the worker's genuine
-  `result` event (DESIGN §6 *A worker ends at its result*). A shared holder's own nested `shared()` passes through
+  `AsyncExitStack` closed on every path that fails before the stream, and
+  after it in the `finally` that encloses the whole teardown, so no
+  exception or cancellation in the teardown skips it; the teardown's cgroup
+  destroy is awaited through `_finish_despite_cancel`, which waits for it
+  to end and then re-raises a cancellation that arrived meanwhile —
+  DESIGN §6 *A worker's hold ends with its teardown, however the teardown
+  ends*); `_invoke` ends that process itself at the worker's genuine
+  `result` event (DESIGN §6 *A worker ends at its result*). A shared
+  holder's own nested `shared()` passes through
   (`_EXEC_SHARED`, set in the holder's context), so a command run under a
   hold never waits behind an evaluation that waits for that hold;
   `exclusive()` called where `_EXEC_SHARED` is set `die()`s (`invariant:

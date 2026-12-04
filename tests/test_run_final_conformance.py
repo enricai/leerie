@@ -327,13 +327,13 @@ def test_malformed_result_surfaces_warning(env):
     assert any("malformed" in w for w in block["warnings"])
 
 
-# --- WorkerError: caught, recorded as warning, never raised ---------------
+# --- WorkerError (a crashed worker): recorded as warning, never raised -----
 
 def test_worker_error_does_not_raise(env):
     c = env["leerie"]
 
     async def _stub(**kwargs):
-        raise c.WorkerError("budget exhausted")
+        raise c.WorkerError("worker crashed")
     c.claude_p = _stub
 
     # Must not raise — advisory framing.
@@ -343,6 +343,28 @@ def test_worker_error_does_not_raise(env):
 
     block = env["st"].data["conformance"]["_final"]
     assert any("WorkerError" in w for w in block["warnings"])
+
+
+def test_an_exhausted_worker_budget_stops_the_run(env):
+    """#621: the budget is the operator's ceiling, not a crashed round. The
+    real `bump_workers`, past the cap, stops the pass before any conformer
+    runs — never a round warning the run continues from (DESIGN §13 *An
+    exhausted budget stops the run*)."""
+    c = env["leerie"]
+    state = _stub_claude_p(c, [_clean_result()])
+    caps = {**env["caps"], "max_total_workers": 0}
+
+    with pytest.raises(c.WorkerBudgetExhausted,
+                       match=r"worker budget exhausted \(0\)\. State saved; "
+                             r"re-run with resume after raising "
+                             r"--max-workers\."):
+        asyncio.run(c._run_final_conformance(
+            env["run_dir"], env["st"], caps, env["models"],
+            env["efforts"]))
+
+    assert state["i"] == 0
+    assert env["st"].data["worker_count"] == 1
+    assert "_final" not in (env["st"].data.get("conformance") or {})
 
 
 # --- protected-path commit gets rolled back -------------------------------

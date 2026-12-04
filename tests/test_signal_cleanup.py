@@ -462,14 +462,17 @@ def test_main_interrupted_by_signal_no_full_purge():
 
 
 def test_main_worker_error_no_full_purge():
-    """WorkerError → preserve for resume (user can fix the issue and continue)."""
+    """WorkerError and an exhausted worker budget → preserve for resume
+    (user can fix the issue, or raise --max-workers, and continue)."""
     body = _main_body()
     m = re.search(
-        r"except WorkerError[^:]*:(.*?)(?=^\s*except |^\s*finally:)",
+        r"except (\(WorkerError, WorkerBudgetExhausted\)|WorkerError)"
+        r"[^:]*:(.*?)(?=^\s*except |^\s*finally:)",
         body, re.DOTALL | re.MULTILINE,
     )
     assert m, "could not locate except WorkerError block in main()"
-    block = m.group(1)
+    assert m.group(1) == "(WorkerError, WorkerBudgetExhausted)"
+    block = m.group(2)
     assert "full_purge = False" in block
 
 
