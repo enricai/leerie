@@ -1072,6 +1072,10 @@ STATE_FIELDS = (
     # "fpa..."}}, one status per base rerun that produced a report. Absent
     # until a base rerun is kept.
     "base_rerun_memo",
+    # Per commit, the exit code of each required item's `passing_command`
+    # (DESIGN §8 *Code settles what code can*): one run per commit and
+    # command, whichever pass reads the item there.
+    "passing_command_runs",
     # run_written_base_status: the run-written test cases' status on their
     # base (DESIGN §8 *A run-written case counts as evidence only if it
     # fails on the base*): `memo` {key: measurement}, `delivery` the
@@ -3657,6 +3661,11 @@ SCHEMAS: dict[str, dict] = {
                         # `git diff` in code at the delivery gate.
                         "untouched_paths": {"type": "array",
                                             "items": {"type": "string"}},
+                        # Set only when the item's whole content is that
+                        # this command, copied from the item, succeeds;
+                        # settled by its exit code in code at the delivery
+                        # gate (DESIGN §8 *Code settles what code can*).
+                        "passing_command": {"type": "string"},
                         # A part that holds at EVERY place a pattern occurs
                         # (DESIGN §8 *A sweep's instances are items*): the
                         # classifier says which part and what pattern; code
@@ -59353,14 +59362,17 @@ def _ci_teardown(st: "State", wt: Path) -> None:
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
 
 
-async def _ci_run(argv: list[str], *, tree: Path, rec: dict, st: "State",
-                  caps: dict, label: str, kind: str = MEASURE_KIND) -> dict:
+async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
+                  st: "State", caps: dict, label: str,
+                  kind: str = MEASURE_KIND) -> dict:
     """Run one check argv in `tree` — exec'd directly, spawn-held in a broker
     cgroup at the worker caps, holding a host build slot (DESIGN §6). Its
     whole output lands in a log file of its own (read back for the
     diagnostic ratchet). Returns `{rc, passed, timed_out, dirty, log}`; a
     run that changed tracked files is reset. `kind`: a check is measured
-    (`MEASURE_KIND`); a prerequisite sets the tree up (`INSTALL_KIND`)."""
+    (`MEASURE_KIND`); a prerequisite sets the tree up (`INSTALL_KIND`).
+    `argv` may be a shell string (a required item's `passing_command`,
+    `_passing_command_verdict`), run as `_blt_shell_argv` runs one."""
     cwd = tree / (rec.get("cwd") or ".")
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("PRISMA_USER_CONSENT")}
@@ -59374,9 +59386,12 @@ async def _ci_run(argv: list[str], *, tree: Path, rec: dict, st: "State",
                     or DEFAULT_CAPS["worker_timeout_sec"])
     out = {"rc": None, "passed": False, "timed_out": False, "dirty": False,
            "log": str(log_path)}
-    if _ci_runs_db_reset(argv, _db_reset_rule_patterns(st.repo_root)):
+    text = (argv if isinstance(argv, str)
+            else shlex.join(str(a) for a in argv))
+    if _ci_runs_db_reset([argv] if isinstance(argv, str) else argv,
+                         _db_reset_rule_patterns(st.repo_root)):
         log(f"  ci parity: {label} not run — it pushes to or resets a "
-            f"database: {shlex.join(str(a) for a in argv)[:200]}")
+            f"database: {text[:200]}")
         out["skipped"] = "db_reset"
         return out
     try:
@@ -62934,13 +62949,123 @@ def _test_id_diff_item(it: object) -> bool:
 def _falsifier_item(it: object) -> bool:
     """A required item the falsifier is asked about, at detection and at
     every re-check: never an `external` item (the PR's "needs human
-    verification" owns it) or an `untouched_paths` one (code settles it).
-    A `test_id_diff` item is asked: the diff settles only its existing-
-    tests part (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*)."""
+    verification" owns it), an `untouched_paths` one or a
+    `passing_command` one (code settles both). A `test_id_diff` item is
+    asked: the diff settles only its existing-tests part (DESIGN §8 *A test
+    outcome is the failing-test-ID diff's to settle*)."""
     return (isinstance(it, dict) and it.get("verifiability") != "external"
             and not (isinstance(it.get("untouched_paths"), list)
-                     and it["untouched_paths"]))
+                     and it["untouched_paths"])
+            and _item_passing_command(it) is None)
+
+
+def _item_passing_command(it: object) -> str | None:
+    """The command a required item's whole content says succeeds (the
+    classifier's `passing_command`), whitespace-normalised, when it appears
+    verbatim in the item's own words (`_falsifier_item_text`) — a check on
+    a mechanical string; else None and the item is judged (DESIGN §8 *Code
+    settles what code can*)."""
+    if not isinstance(it, dict) or not isinstance(it.get("passing_command"),
+                                                  str):
+        return None
+    cmd = " ".join(it["passing_command"].split())
+    if not cmd:
+        return None
+    words = " ".join(_falsifier_item_text(it).split())
+    return cmd if cmd in words else None
+
+
+# Commits whose `passing_command_runs` are kept: the commit judged, the one
+# before it and the re-drive's rounds after it.
+_PASSING_COMMAND_RUNS_KEEP = 4
+
+
+async def _passing_command_verdict(st: "State", caps: dict, sha: str,
+                                   command: str) -> dict | None:
+    """Settle "`command` succeeds" on commit `sha` by its exit code (DESIGN
+    §8 *Code settles what code can*): `{met, rc, source, tail}`, or None —
+    no verdict, and the item is judged. Read from `passing_command_runs`
+    when that commit and command were settled before; else from leerie's
+    own measurement of the same argv on that commit (a CI-parity gate check,
+    `ci_parity.measured`); else run once, confined, in the kept helper tree
+    `item-commands` at `sha`, installed from the run's stores, as the CI
+    check whose argv it is runs (its env, cwd, prerequisites and database)
+    when there is one. A run that gives no exit code on the tree — no
+    checkout, a refusal, an error, a timeout, exit 126/127 (the command
+    could not be found or run) — is no verdict, never a failure, and is
+    recorded so that commit never runs it again unchanged."""
+    if not sha or not command:
+        return None
+    memo = st.data.get("passing_command_runs")
+    memo = dict(memo) if isinstance(memo, dict) else {}
+    got = (memo.get(sha) or {}).get(command)
+    if isinstance(got, dict):
+        return got if isinstance(got.get("met"), bool) else None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = None
+    rec = next((r for r in _ci_gating_recs(st)
+                if r.get("gate") and words is not None
+                and _ci_gate_argv(r) == words), None)
+    verdict: dict
+    ci = st.data.get("ci_parity")
+    measured = (((ci.get("measured") or {}).get(sha) or {}).get("results")
+                if isinstance(ci, dict) else None)
+    seen = ((measured or {}).get(rec["id"])
+            if rec is not None and isinstance(measured, dict) else None)
+    if (isinstance(seen, dict) and isinstance(seen.get("rc"), int)
+            and not seen.get("timed_out")):
+        verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
+                   "source": "ci_parity", "tail": ""}
+    else:
+        verdict = await _passing_command_run(st, caps, sha, command, rec)
+    by_sha = dict(memo.pop(sha, None) or {})
+    by_sha[command] = verdict
+    memo[sha] = by_sha
+    while len(memo) > _PASSING_COMMAND_RUNS_KEEP:
+        memo.pop(next(iter(memo)))
+    st.data["passing_command_runs"] = memo
+    st.save()
+    if not isinstance(verdict.get("met"), bool):
+        log(f"  passing command: `{command[:120]}` gave no verdict on "
+            f"{sha[:12]} ({verdict.get('why')}) — the item is judged")
+        return None
+    return verdict
+
+
+async def _passing_command_run(st: "State", caps: dict, sha: str,
+                               command: str, rec: dict | None) -> dict:
+    """`_passing_command_verdict`'s run of `command` on `sha`: `{met, rc,
+    source: "run", tail}`, or `{met: None, why}`."""
+    wt = await _ci_worktree(st, "item-commands", sha, reuse=True)
+    if wt is None:
+        return {"met": None, "why": "no checkout of the commit"}
+    await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
+                      "item-commands")
+    label = ("item-command-" + sha[:12] + "-"
+             + hashlib.sha256(command.encode()).hexdigest()[:8])
+    run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
+                        tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
+    rc = run.get("rc")
+    why = (run.get("skipped") or run.get("error")
+           or ("timed out" if run.get("timed_out") else None)
+           or ("no exit code" if not isinstance(rc, int) else None)
+           or (f"exit {rc}: the command could not be found or run"
+               if rc in (126, 127) else None))
+    if why:
+        return {"met": None, "why": str(why)[:300]}
+    return {"met": rc == 0, "rc": rc, "source": "run",
+            "tail": _ci_log_text(run)[-600:]}
+
+
+def _passing_command_evidence(command: str, sha: str, v: dict) -> str:
+    """An unmet `passing_command` item's evidence: the command, its exit
+    code on the commit and its output's tail."""
+    tail = " | ".join(ln for ln in str(v.get("tail") or "").splitlines()
+                      if ln.strip())
+    return (f"`{command}` exits {v.get('rc')} on {sha[:12]}"
+            + (f": {tail}" if tail else ""))[:1200]
 
 
 def _test_outcome_parts(it: object) -> list[str]:
@@ -63538,6 +63663,9 @@ async def _delivery_judge_unmet(
     item typed `verifiability: external` is never judged; an item with
     `untouched_paths` is settled by `_d1_untouched_verdict` when it can
     be (an unmet one is confirmed with `settled_by: "untouched_paths"`);
+    an item with an `_item_passing_command` is settled by that command's
+    exit code on staging's HEAD (`_passing_command_verdict`; an unmet one
+    is confirmed with `settled_by: "passing_command"`) when it gives one;
     the rest are cut by `_d1_judge_packs` into prompts that each know
     their slice, run concurrently, and merge by `item_index`. The
     contract is asked of the first pack only. `routing`, when given, is
@@ -63610,6 +63738,8 @@ async def _delivery_judge_unmet(
     external: list[int] = []
     untouched: list[dict] = []
     test_outcome: list[dict] = []
+    commands: list[dict] = []
+    head_sha: str | None = None
     confirmed: list[dict] = []
     judge_idx: list[int] = []
     tid = (_test_outcome_verdict(st, await _committed_tree_sha(str(staging)))
@@ -63640,6 +63770,22 @@ async def _delivery_judge_unmet(
                             + ", ".join(verdict["files"][:10])),
                         "settled_by": "untouched_paths"})
                 continue
+        cmd = _item_passing_command(it)
+        if cmd is not None:
+            if head_sha is None:
+                head_sha = await _branch_head_sha(str(staging)) or ""
+            v = await _passing_command_verdict(st, caps, head_sha, cmd)
+            if v is not None:
+                commands.append({"item_index": i, "command": cmd,
+                                 "met": v["met"], "rc": v["rc"],
+                                 "source": v["source"]})
+                if not v["met"]:
+                    confirmed.append({
+                        "item_index": i, "item": it["item"],
+                        "evidence": _passing_command_evidence(cmd, head_sha,
+                                                              v),
+                        "settled_by": "passing_command"})
+                continue
         judge_idx.append(i)
     packs = _d1_judge_packs(
         normalized, judge_idx, spans,
@@ -63653,6 +63799,8 @@ async def _delivery_judge_unmet(
                         "packs": len(packs)})
         if test_outcome:
             routing["test_outcome"] = test_outcome
+        if commands:
+            routing["commands"] = commands
 
     # Each item's numbered checklist (DESIGN §8 *An item is judged on its
     # declared parts*): its declared parts here, the members of the sets
@@ -68399,7 +68547,8 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     base-form check's base confirm worktree is kept too*) — the CI-parity
     trees `_ci_worktree` makes with `reuse`: `ci-round`, `ci-round-pre`,
     `ci-final` and `ci-confirm-base` (*The merge checks' trees are kept
-    too*) — and, with `writer_checkout`, the falsifier's checkouts
+    too*), and `item-commands`, where a required item's `passing_command`
+    runs (`_passing_command_run`) — and, with `writer_checkout`, the falsifier's checkouts
     (`falsifier-confirm`, `falsifier-lane<n>`; DESIGN §8 *The falsifier's
     checkouts are kept too*): a writer's checkout of `tip`
     (`_acceptance_writer_checkout`, a ref-less clone, `writer` the worker
@@ -73259,7 +73408,10 @@ def _log_delivery_routing(routing: dict) -> None:
         "unmet)"
         + (f"; {len(tou)} test-outcome item(s) settled by the failing-test-ID "
            "diff (" + ", ".join(str(t.get("verdict")) for t in tou) + ")"
-           if (tou := routing.get("test_outcome") or []) else ""))
+           if (tou := routing.get("test_outcome") or []) else "")
+        + (f"; {len(cmds)} passing-command item(s) settled by exit code "
+           f"({sum(1 for c in cmds if not c.get('met'))} unmet)"
+           if (cmds := routing.get("commands") or []) else ""))
 
 
 async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
@@ -77405,6 +77557,16 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             evidence.append("changed under paths the item keeps unchanged: "
                             + ", ".join(settled["files"][:10]))
             evidence_by["untouched_paths"] = evidence[-1][:1200]
+        cmd = _item_passing_command(it)
+        if crashed and not by and settled is None and cmd is not None:
+            # Its exit code on this commit, as the crashed judge's routing
+            # read it (`passing_command_runs`) or run now.
+            cv = await _passing_command_verdict(st, caps, sha, cmd)
+            settled = cv
+            if cv is not None and not cv["met"]:
+                by.append("passing_command")
+                evidence.append(_passing_command_evidence(cmd, sha, cv))
+                evidence_by["passing_command"] = evidence[-1][:1200]
         unknown_why = _judged_unknown_reason(details_by_idx.get(i))
         if not by and unknown_why:
             # The judge read nothing that settles it: unknown, listed for a
@@ -81084,7 +81246,7 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     (`_ratchet_mark_unverified`), never keeps met."""
     ex = exec_result or {}
     out: dict = {"pre_sha": pre_sha, "post_sha": post_sha, "prior_met": [],
-                 "untouched": [], "execution": [], "exec_flagged": [],
+                 "untouched": [], "commands": [], "execution": [], "exec_flagged": [],
                  "exec_unchecked": [], "judge": None, "regressed": [],
                  "unverified": [],
                  "new_failures": list(ex.get("new") or []),
@@ -81135,6 +81297,15 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         paths = normalized[i].get("untouched_paths")
         v = (_d1_untouched_verdict(staging, own, paths)
              if isinstance(paths, list) and paths else None)
+        cmd = _item_passing_command(normalized[i]) if v is None else None
+        cv = (await _passing_command_verdict(st, caps, post_sha, cmd)
+              if cmd is not None else None)
+        if cv is not None:
+            out["commands"].append(
+                {"item_index": i, "met": cv["met"], "rc": cv["rc"]})
+            if not cv["met"]:
+                regressed.add(i)
+            continue
         if v is None:
             rest.append(i)
             continue
@@ -81190,7 +81361,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     # candidates unsettled (`exec_unchecked`) was not read either — the
     # route review round 14 M3 drove, which had kept such an item `met`
     # and re-keyed to the repair's commit.
-    read = {u["item_index"] for u in out["untouched"]}
+    read = ({u["item_index"] for u in out["untouched"]}
+            | {c["item_index"] for c in out["commands"]})
     if kinds is not None:
         read |= set(out["execution"]) - set(out["exec_unchecked"])
         judge = out["judge"] if isinstance(out["judge"], dict) else {}
@@ -84972,8 +85144,9 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict, efforts: dict,
                                  staging: Path, indices: list[int]
                                  ) -> dict[int, dict]:
-    """item_index -> `{unmet, by[], evidence}` on staging's HEAD: judge-
-    and untouched-paths-unmet items re-judged (`_delivery_judge_unmet`),
+    """item_index -> `{unmet, by[], evidence}` on staging's HEAD: judge-,
+    untouched-paths- and passing-command-unmet items re-judged
+    (`_delivery_judge_unmet`, which settles the last two in code),
     falsifier-unmet items by re-running their saved probe. A check that
     crashes or measures nothing keeps the item unmet."""
     items = st.data.get("required_items") or []
@@ -84985,7 +85158,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
     out: dict[int, dict] = {}
     judge_idx = [i for i in indices if i < len(items) and (
         set((prior.get(i) or {}).get("by") or ["judge"])
-        & {"judge", "untouched_paths"})]
+        & {"judge", "untouched_paths", "passing_command"})]
     if judge_idx:
         ds = st.data.get("defect_scope") or {}
         record = _delivery_record(
