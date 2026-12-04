@@ -10283,6 +10283,19 @@ given flip result or a raise (named in its docstring).
 - `_regression_hunks` diffs a renamed file as its old and new path, so only
   the edited lines are shown. A file name git cannot decode still reaches
   the hunks.
+- Every item carrying a test outcome, the whole item or a part its
+  `part_checks` type `test_id_diff`, gets `_test_outcome_note` in its
+  falsifier payload (#614): existing tests' outcome is leerie's, the
+  worker runs none of them, only its probe, and the held-out leads stay
+  runnable. A mixed item's note names its test-outcome part, and the item
+  gets neither the regression leads nor the base check. A whole item gets
+  the note with no hunks and no findings. A plain item's payload is byte
+  for byte unchanged, the base-tree falsifier gets no note, and a
+  `part_checks` entry naming no declared part types nothing.
+  Mutation-checked: against origin/main's `leerie.py` 6 of the 7 new tests
+  are red (the base-tree one holds there too); narrowing
+  `_test_outcome_claim` to the whole item turns 2 red; dropping the note
+  from `_falsifier_user_prompt` turns 2 red.
 
 ## A restored regression is the one progress that pays for a break
 
