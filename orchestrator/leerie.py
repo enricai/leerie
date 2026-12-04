@@ -78227,11 +78227,13 @@ def _redrive_passing_rollback(ge: dict, live: Iterable[dict]
     pass (DESIGN §8 *Delivery re-drive* rule 8): it was undone for harm
     elsewhere, so its drive does not spend the item's key the first time.
     An item whose passing probe broke a pinned case keeps its own path —
-    contested (`probe_conflict`) or given a keep-both swing
-    (`keep_both_scheduled`) — and is not one."""
+    contested (`probe_conflict`), given a keep-both swing
+    (`keep_both_scheduled`), or its probe withdrawn (`probe_withdrawn`) —
+    and is not one."""
     after = ge.get("probes_after") or {}
     own = (set((ge.get("probe_conflict") or {}).get("items") or ())
-           | set(ge.get("keep_both_scheduled") or ()))
+           | set(ge.get("keep_both_scheduled") or ())
+           | set(ge.get("probe_withdrawn") or ()))
     out: list[tuple[int, list[str]]] = []
     for n in live:
         i = n.get("item_index")
@@ -79010,7 +79012,13 @@ def _contradiction_question(v: dict, item: str,
                 "with it? Answer no if this test case asserts what the task "
                 "requires — "
                 + ("for this item or for any other required item."
-                   if side is None else "for any required item."))
+                   if side is None else "for any required item.")
+                # The typed fact that tells a `no` meaning "both are
+                # required" from "this side asserts what the task does not
+                # ask" (DESIGN §8 *A probe the task does not ask for is
+                # withdrawn*): this names which statement it is about.
+                + " The statement this question is about — the one whose "
+                f"task_asks you state — is the behaviour {other} asserts.")
     return ("An existing test case, `" + str(v.get("case")) + "` in `"
             + str(v.get("file")) + "`, pins behaviour the repository has at "
             "the run's base"
@@ -79057,6 +79065,84 @@ async def _contradiction_intent(st: "State", caps: dict, models: dict,
         _stop_for_intent_questions(st)
         d = _intent_decision(st, qid)
     v["intent_qid"], v["intent_decision"] = qid, d
+
+
+def _contradiction_probe_not_required(st: "State", v: object) -> bool:
+    """Whether a contradiction verdict withdraws its probe (DESIGN §8 *A
+    probe the task does not ask for is withdrawn*): a run-written case's
+    question decided `no` by a settled, trusted resolver verdict whose typed
+    facts say the task asks for none of what the probe asserts
+    (`_intent_no_class` `not_required`). A user's `no` states no facts and
+    withdraws nothing; `task_asks` `all` or `part` keeps the conflict rule."""
+    if (not isinstance(v, dict) or v.get("form") != "run"
+            or _contradiction_set_side(v) is not None):
+        return False
+    qid = v.get("intent_qid")
+    if not isinstance(qid, str) or not qid:
+        return False
+    q = (st.data.get("intent_questions") or {}).get(qid)
+    verdict = q.get("verdict") if isinstance(q, dict) else None
+    return (_intent_decided_by(st, qid) == "resolver"
+            and _intent_decision(st, qid) == "no"
+            and _intent_no_class(verdict) == "not_required")
+
+
+def _redrive_withdraw_probes(st: "State", rec: dict,
+                             probe_fixed: Iterable[int], pinned: list[dict],
+                             probe_sets: list[dict], *, rnd: int,
+                             gi: int) -> set[int]:
+    """Withdraw each `probe_fixed` item's probe that a verdict on one of the
+    `pinned` cases this group broke names not required by the task
+    (`_contradiction_probe_not_required`), unless a verdict of the item made
+    one of them task-required (DESIGN §8 *A probe the task does not ask for
+    is withdrawn*). The row's falsifier sample whose saved probe is the one
+    the group was handed (`probe_sets`) is marked unconfirmed with the
+    question that withdrew it — no reader takes an unconfirmed sample as
+    the item's evidence — and the withdrawal is recorded in
+    `rec["withdrawn_probes"]`. Returns the items withdrawn: they get no
+    keep-both swing and no contest, and are re-judged without the probe."""
+    pinned_ids = {str(c.get("id")) for c in pinned}
+    sets = {p_.get("item_index"): p_ for p_ in probe_sets
+            if isinstance(p_, dict)}
+    gate = st.data.get("delivery_gate") or {}
+    rows = {r.get("item_index"): r for r in gate.get("items") or []
+            if isinstance(r, dict)}
+    out: set[int] = set()
+    for i in probe_fixed:
+        vs = [v for v in rec.get("contradiction_verdicts") or []
+              if isinstance(v, dict) and v.get("item_index") == i
+              and str(v.get("case")) in pinned_ids]
+        by = next((v for v in vs if _contradiction_probe_not_required(st, v)),
+                  None)
+        p_ = sets.get(i)
+        if (by is None or p_ is None or any(
+                _contradiction_rule(v) == "task_required" for v in vs)):
+            continue
+        fi = (rows.get(i) or {}).get("falsifier")
+        hit = False
+        for s_ in (fi.get("samples") or []) if isinstance(fi, dict) else []:
+            saved = s_.get("probe_saved") if isinstance(s_, dict) else None
+            if (s_.get("confirmed") and isinstance(saved, dict)
+                    and str(saved.get("dir")) == str(p_.get("dir"))
+                    and [str(saved.get("file"))] == [
+                        str(f) for f in p_.get("defect_files") or []]):
+                s_["confirmed"] = False
+                s_["withdrawn"] = {"qid": by["intent_qid"], "round": rnd,
+                                   "group": gi}
+                hit = True
+        if not hit:
+            continue
+        fi["confirmed"] = any(isinstance(s_, dict) and s_.get("confirmed")
+                              for s_ in fi.get("samples") or [])
+        rec.setdefault("withdrawn_probes", []).append({
+            "item_index": i,
+            "probe_test_file": (p_.get("defect_files") or [""])[0],
+            "qid": by["intent_qid"], "round": rnd, "group": gi})
+        out.add(i)
+    if out:
+        st.data["delivery_gate"] = gate
+        st.save()
+    return out
 
 
 def _redrive_task_required_cases(rec: object) -> dict[str, dict]:
@@ -85140,6 +85226,18 @@ def _judge_majority_items(unmet: Iterable[object]) -> list[int]:
     return sorted(set(out))
 
 
+def _falsifier_withdrawn(row: object) -> bool:
+    """Whether a `delivery_gate.items[]` row's falsifier evidence was
+    withdrawn (`_redrive_withdraw_probes`): a sample carries `withdrawn` and
+    none is still confirmed."""
+    fi = row.get("falsifier") if isinstance(row, dict) else None
+    samples = [x for x in ((fi.get("samples") or [])
+                           if isinstance(fi, dict) else [])
+               if isinstance(x, dict)]
+    return (any(x.get("withdrawn") for x in samples)
+            and not any(x.get("confirmed") for x in samples))
+
+
 async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict, efforts: dict,
                                  staging: Path, indices: list[int]
@@ -85148,17 +85246,26 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
     untouched-paths- and passing-command-unmet items re-judged
     (`_delivery_judge_unmet`, which settles the last two in code),
     falsifier-unmet items by re-running their saved probe. A check that
-    crashes or measures nothing keeps the item unmet."""
+    crashes or measures nothing keeps the item unmet. An item whose
+    falsifier probe was withdrawn (`_falsifier_withdrawn`) is read without
+    it: its other sources, or the judge when the probe was its only one
+    (DESIGN §8 *A probe the task does not ask for is withdrawn*)."""
     items = st.data.get("required_items") or []
     gate = st.data.get("delivery_gate") or {}
     prior = {u.get("item_index"): u for u in (gate.get("unmet_final") or [])
              if isinstance(u, dict)}
     rows = {r.get("item_index"): r for r in (gate.get("items") or [])
             if isinstance(r, dict)}
+    withdrawn = {i for i in indices if _falsifier_withdrawn(rows.get(i))}
+
+    def sources(i: int) -> set[str]:
+        by = set((prior.get(i) or {}).get("by") or ["judge"])
+        if i in withdrawn:
+            by = (by - {"falsifier"}) or {"judge"}
+        return by
     out: dict[int, dict] = {}
     judge_idx = [i for i in indices if i < len(items) and (
-        set((prior.get(i) or {}).get("by") or ["judge"])
-        & {"judge", "untouched_paths", "passing_command"})]
+        sources(i) & {"judge", "untouched_paths", "passing_command"})]
     if judge_idx:
         ds = st.data.get("defect_scope") or {}
         record = _delivery_record(
@@ -85224,7 +85331,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                 if p_.get("locations"):
                     out[i]["locations"] = list(p_["locations"])
     for i in indices:
-        if "falsifier" not in set((prior.get(i) or {}).get("by") or []):
+        if ("falsifier" not in set((prior.get(i) or {}).get("by") or [])
+                or i in withdrawn):
             continue
         fi = (rows.get(i) or {}).get("falsifier") or {}
         # Never a sample a check rejected (`confirmed: False`, e.g. a
@@ -86515,6 +86623,20 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("keep_both_open", [])
     rec.setdefault("keep_both_driven", {})
     rec.setdefault("probe_objections", [])
+    # A withdrawn probe's item whose re-judge an interruption cut off still
+    # reads unmet by that probe: it is read first, on the tree staging is
+    # on, as the group would have (DESIGN §8 *A probe the task does not ask
+    # for is withdrawn*) — before anything decides what is left to drive.
+    dg0 = st.data.get("delivery_gate") or {}
+    rows0 = {r.get("item_index"): r for r in dg0.get("items") or []
+             if isinstance(r, dict)}
+    owed = sorted(u["item_index"] for u in dg0.get("unmet_final") or []
+                  if isinstance(u, dict) and "falsifier" in (u.get("by") or [])
+                  and _falsifier_withdrawn(rows0.get(u.get("item_index"))))
+    if owed:
+        _redrive_apply_read(st, await _redrive_recheck_items(
+            leerie_dir, st, caps, models, efforts, staging, owed), head,
+            await _committed_tree_sha(str(staging)))
     # The browser suite's prerequisites run in staging once per pass.
     suite_prepared: set[str] = set()
     st.data["current_phase"] = "phase 5: delivery re-drive"
@@ -87578,6 +87700,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             void = True
                     if v["worse"] or void:
                         contested: list[dict] = []
+                        withdrawn: set[int] = set()
                         if pinned and not _redrive_break_judged(pinned):
                             # A break too wide for the judge to read is no
                             # evidence of a conflict: the commit's regression,
@@ -87593,6 +87716,26 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                 "regression of this change, not a conflict: "
                                 "rolled back, driven again")
                         elif pinned:
+                            # A probe the intent resolver found the task does
+                            # not ask for is no evidence: no swing for it, no
+                            # contest, and its item is re-judged without it
+                            # once the rollback lands (DESIGN §8 *A probe the
+                            # task does not ask for is withdrawn*).
+                            withdrawn = _redrive_withdraw_probes(
+                                st, rec, probe_fixed, pinned, probe_sets,
+                                rnd=rnd, gi=gi)
+                            if withdrawn:
+                                ge["probe_withdrawn"] = sorted(withdrawn)
+                                _save()
+                                for i in sorted(withdrawn):
+                                    log(f"  delivery re-drive r{rnd} g{gi}: "
+                                        f"probe of item {i} withdrawn — the "
+                                        "intent resolver found the task does "
+                                        "not ask for what it asserts; not "
+                                        "contested, the item is re-judged "
+                                        "without it")
+                            live_fixed = [i for i in probe_fixed
+                                          if i not in withdrawn]
                             # A probe whose made-to-pass form broke only pinned
                             # cases a judge found reconcilable (`both_can_hold`)
                             # gets one escalated keep-both swing before it is
@@ -87604,7 +87747,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             # swing is the next round's escalated
                             # `keep_both_case` note on opus/high.
                             kb_sched = _redrive_keep_both_schedule(
-                                rec, live, probe_fixed, pinned, rnd=rnd, gi=gi)
+                                rec, live, live_fixed, pinned, rnd=rnd, gi=gi)
                             if kb_sched:
                                 ge["keep_both_scheduled"] = sorted(kb_sched)
                                 _save()
@@ -87614,7 +87757,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                         "(both_can_hold) pinned case(s) — one "
                                         "keep-both swing scheduled on opus/high, "
                                         "not contested")
-                            contest = [i for i in probe_fixed if i not in kb_sched]
+                            contest = [i for i in live_fixed if i not in kb_sched]
                             if contest:
                                 ge["probe_conflict"] = {
                                     "items": contest, "tests": pinned}
@@ -87660,6 +87803,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                     if len(rp[hk]) == 1:
                                         handed.discard(hk)
                             rec["evidence_handed"] = sorted(handed)
+                        if ok and withdrawn:
+                            # The evidence changed, not the tree: no re-read
+                            # the tree's moves trigger reaches these items, so
+                            # they are read now without the withdrawn probe.
+                            now_sha = await _branch_head_sha(str(staging))
+                            if now_sha:
+                                ver = await _redrive_recheck_items(
+                                    leerie_dir, st, caps, models, efforts,
+                                    staging, sorted(withdrawn))
+                                _redrive_apply_read(
+                                    st, ver, now_sha,
+                                    await _committed_tree_sha(str(staging)))
+                                _save()
                         if not ok:
                             ge["rollback_failed"] = True
                             log("  WARNING: delivery re-drive: stopping with the "

@@ -51,7 +51,8 @@ Decide the two facts first; your answer follows from them.
 
 - `task_asks`: what the task and its referenced files, read as above, ask for
   of the statement the question quotes (the required items' words, or the
-  behaviour it names):
+  behaviour it names; when it quotes several and says which one it is
+  about, that one):
   - `all`: they ask for all of it.
   - `part`: they ask for part of it; the statement goes further than their
     words (an exception, a limit, or fewer cases than it names).
