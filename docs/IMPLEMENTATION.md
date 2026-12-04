@@ -11977,6 +11977,19 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   (`_falsifier_item`; a `_test_id_diff_item` is included — DESIGN §8 *A
   test outcome is the failing-test-ID diff's to settle*).
   `_observability_verdicts` is not asked about a `_test_id_diff_item`.
+  **Test-outcome note** (not `base_claim`): every item for which
+  `_test_outcome_claim(item)` holds (`_test_id_diff_item(item)` or a
+  non-empty `_test_outcome_parts(item)`) gets
+  `_test_outcome_note(item)` in its payload
+  (`_falsifier_user_prompt(..., outcome_note=)`, after the reviewer's
+  parts and before `leads`): whether any existing test newly fails on this
+  tree is leerie's own measurement (the failing-test-ID diff of the run's
+  start against it), not the falsifier's evidence; it runs no existing
+  test file or suite, only its one probe (the held-out acceptance files
+  under `FALSIFIER_LEADS_DIR` are named as not among them, still leads it
+  may run); for a mixed item the
+  test-outcome parts are named. `_test_outcome_note` is `""` for any other
+  item, and `""` leaves the payload unchanged.
   **Regression items** (`_test_id_diff_item`, not `base_claim`): the
   payload carries `_regression_leads(st, own, hunks)` after the
   reviewer's parts (`_falsifier_user_prompt(..., leads=)`; `""` leaves

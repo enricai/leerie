@@ -73720,18 +73720,21 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                            parts: list[dict],
                            suite: dict | None = None, *,
                            base_claim: bool = False,
+                           outcome_note: str = "",
                            leads: str = "") -> str:
     """The falsifier's payload: the frozen F+ user prompt line for line
-    (DESIGN §8 *What ships is what was measured* — the only differences
-    are an unknown start commit and the item's span as its
-    `source_ref`). With the run's browser channel (`suite`), its section
+    (DESIGN §8 *What ships is what was measured* — the differences are
+    the ones listed there: an unknown start commit, the item's span as its
+    `source_ref`, its parts, its shown leads, and an item's test-outcome
+    note and regression leads). With the run's browser channel (`suite`), its section
     follows the reviewer's parts, and a probe may be written for it; with
     none the payload is unchanged. With `base_claim` the tree is the run's
     start, where a reader judged the item already delivered: the start
     commit lines and the closing line say so (`_FALSIFIER_BASE_START`,
-    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `leads` (a regression
-    item's, `_regression_leads`) follows the reviewer's parts; "" leaves
-    the payload unchanged."""
+    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `outcome_note` (an
+    item carrying a test outcome, `_test_outcome_note`) and then `leads` (a
+    regression item's, `_regression_leads`) follow the reviewer's parts;
+    "" leaves the payload unchanged."""
     lines = ["TASK:", task, "",
              "Files the task references:",
              *[f"- {r}" for r in refs], "",
@@ -73759,6 +73762,8 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                  "by execution):\n" + json.dumps(parts, indent=1)[:6000]
                  if parts else "")
     lines.append("")
+    if outcome_note:
+        lines += [outcome_note, ""]
     if leads:
         lines += [leads, ""]
     if suite is not None:
@@ -73863,12 +73868,45 @@ def _regression_leads(st: "State", own: str | None, hunks: str) -> str:
                    + json.dumps(found, indent=1, ensure_ascii=False))
     if not out:
         return ""
-    out.append("This item is a \"no regressions\" item: existing tests "
-               "newly failing are checked separately. Look for behaviour "
+    out.append("This item is a \"no regressions\" item. Look for behaviour "
                "the START COMMIT tree had that the finished tree lost and "
                "that the task does not ask to change. A probe counts only "
                "if it passes on the start commit and fails on this tree.")
     return "\n\n".join(out)
+
+
+def _test_outcome_claim(it: object) -> bool:
+    """An item carrying a test outcome — the whole item
+    (`_test_id_diff_item`) or a typed part (`_test_outcome_parts`): whether
+    an existing test newly fails is the failing-test-ID diff's (DESIGN §8 *A
+    test outcome is the failing-test-ID diff's to settle*)."""
+    return _test_id_diff_item(it) or bool(_test_outcome_parts(it))
+
+
+def _test_outcome_note(item: dict) -> str:
+    """The falsifier payload's note for an item carrying a test outcome
+    (`_test_outcome_claim`), "" for any other: existing tests' outcome on
+    the tree is leerie's own measurement, never the falsifier's evidence, so
+    it runs none of them, only its one probe (DESIGN §8 *A test outcome is
+    the failing-test-ID diff's to settle*; the conformer's *falsify, don't
+    re-run*). For a mixed item the parts it concerns are named."""
+    if not _test_outcome_claim(item):
+        return ""
+    parts = ([] if _test_id_diff_item(item)
+             else _test_outcome_parts(item))
+    which = ("This item's" if not parts else
+             "Of this item, the part(s) "
+             + "; ".join(json.dumps(p, ensure_ascii=False) for p in parts)
+             + " — their")
+    return (f"EXISTING TESTS ARE MEASURED BY LEERIE: {which} \"existing "
+            "tests do not newly fail\" is settled by leerie itself, which "
+            "runs the repository's tests on the START COMMIT and on this "
+            "tree and compares the failing test IDs. Their outcome is not "
+            "your evidence: do not run the repository's existing test files "
+            "or suites. Run only your one probe (the held-out acceptance "
+            f"files under {FALSIFIER_LEADS_DIR}/ are not among those tests: "
+            "you may still run them as leads). What is left to you is "
+            "behaviour no existing test pins.")
 
 
 async def _regression_base_check(st: "State", caps: dict, rec: dict,
@@ -74316,7 +74354,9 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     start and fails on `sha` (`gates.passes_on_base`, through the flip
     runner): a probe failing on both asserts what the base never had
     (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*)."""
+    settle*). Every item carrying a test outcome, a mixed one included
+    (`_test_outcome_claim`, not `base_claim`), is told in its payload that
+    existing tests' outcome is leerie's to measure (`_test_outcome_note`)."""
     k = int(caps.get("falsifier_samples", DEFAULT_CAPS["falsifier_samples"]))
     if k <= 0:
         return {"enabled": False, "skipped": "falsifier_samples is 0"}
@@ -74424,6 +74464,9 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         user = _falsifier_user_prompt(task, item, own, stat, ctx, refs,
                                       parts_by_idx.get(i) or [],
                                       suite=suite, base_claim=base_claim,
+                                      outcome_note=(
+                                          "" if base_claim
+                                          else _test_outcome_note(item)),
                                       leads=leads if is_regression else "")
         sid = f"falsifier-{_name(i)}-s{n}"
         common = dict(system_prompt=_load_prompt("falsifier"),

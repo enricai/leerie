@@ -773,3 +773,133 @@ def test_the_recheck_reads_only_a_confirmed_samples_probe(
         st.run_dir, st, {}, MODELS, EFFORTS, staging, [0]))
     assert len(ran) == 1 and "/nowhere/b" in str(ran[0])
     assert out[0]["unmet"] is False
+
+
+# === every item carrying a test outcome is told it is leerie's (#614) ======
+#
+# Whether an existing test newly fails is leerie's own measurement (the
+# failing-test-ID diff), never the falsifier's evidence. A mixed item whose
+# "No regressions" PART is typed `test_id_diff` reached its falsifier as a
+# bare part, and every sample ran the existing suites (barnacle b14-911: 77
+# test files, 399 tests, 63 of 106 falsifier minutes).
+
+MIXED = {"item": "Fix the cause and introduce no regressions.", "span": "S3",
+         "verifiability": "tree",
+         "parts": ["The cause is fixed", "No regressions"],
+         "part_checks": [{"part": "No regressions",
+                          "verifiability": "execution",
+                          "check": "test_id_diff"}]}
+NOTE_HEAD = "EXISTING TESTS ARE MEASURED BY LEERIE"
+_KEYED = {"mixed": MIXED, "tid": TID, "tree": TREE}
+
+
+def _keyed_writer(prompts: dict, probe_for: str):
+    """A falsifier sample recording its payload under its item's key,
+    writing the probe `add(2, 3) == 5` for the item keyed `probe_for`
+    (quoting its words "No regressions") and demonstrating nothing for any
+    other."""
+    def behave(kw, n):
+        up = kw["user_prompt"]
+        key = next(k for k, it in _KEYED.items() if it["item"] in up)
+        prompts.setdefault(key, []).append(up)
+        if key != probe_for:
+            return _claim(verdict="could_not_demonstrate", probe_path="")
+        p = Path(kw["cwd"]) / PROBE_REL
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(PROBE_SRC)
+        return _claim(item_span_quote="No regressions")
+    return behave
+
+
+def _falsify_keyed(leerie, monkeypatch, st, caps, sha, items, prompts, *,
+                   probe_for: str = "", base_claim: bool = False) -> dict:
+    _falsifier_stub(leerie, monkeypatch, st, _keyed_writer(prompts,
+                                                           probe_for))
+    progress: dict = {}
+    asyncio.run(leerie._falsify_items(
+        st, caps, MODELS, EFFORTS, sha=sha,
+        normalized=[leerie._delivery_norm_item(it) for it in items],
+        indices=list(range(len(items))), parts_by_idx={},
+        progress=progress, persist=None, base_claim=base_claim))
+    return progress["items"]
+
+
+def test_a_mixed_items_falsifier_is_told_the_existing_tests_are_leeries(
+        leerie, tmp_path, monkeypatch):
+    """The mixed item's payload names its test-outcome part and tells the
+    worker to run no existing test file or suite; a plain item's payload is
+    byte-for-byte what it was. The mixed item gets no regression leads and
+    its confirmed sample no base check: those stay the whole item's."""
+    _r, own, sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, FIXED, items=(TREE, MIXED))
+    prompts: dict = {}
+    got = _falsify_keyed(leerie, monkeypatch, st, caps, sha, [TREE, MIXED],
+                         prompts, probe_for="mixed")
+    (mixed,) = prompts["mixed"]
+    note = leerie._test_outcome_note(leerie._delivery_norm_item(MIXED))
+    assert note.startswith(NOTE_HEAD + ": Of this item, the part(s) "
+                           '"No regressions" — their')
+    assert '"The cause is fixed"' not in note
+    assert ("do not run the repository's existing test files or suites"
+            in note)
+    # The held-out leads stay runnable: the system prompt allows them.
+    assert (f"the held-out acceptance files under "
+            f"{leerie.FALSIFIER_LEADS_DIR}/ are not among those tests: you "
+            "may still run them as leads" in note)
+    assert note in mixed
+    # After the reviewer's parts, before the closing line.
+    assert mixed.index(note) < mixed.index(
+        "Your working directory is a disposable copy of the FINISHED tree")
+    assert "CHANGED HUNKS" not in mixed
+    (smp,) = got["1"]["samples"]
+    assert smp["confirmed"] is True and "base_check" not in smp
+    (tree,) = prompts["tree"]
+    assert NOTE_HEAD not in tree
+    assert tree == leerie._falsifier_user_prompt(
+        st.data["task"], leerie._delivery_norm_item(TREE), own,
+        subprocess.run(["git", "--git-dir", str(leerie._run_repo(st)),
+                        "diff", "--stat=160", f"{own}..{sha}"],
+                       capture_output=True, text=True).stdout,
+        [], [], [])
+
+
+def test_a_whole_regression_item_is_told_so_without_any_leads(
+        leerie, tmp_path, monkeypatch):
+    """No known start, so no hunks and no findings: the regression leads
+    are empty, and the note still reaches the payload — it used to be
+    inside the leads and went with them."""
+    _r, _o, sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, FIXED)
+    st.data["repo_state_before_planning"] = {}
+    st.save()
+    prompts: dict = {}
+    _falsify_keyed(leerie, monkeypatch, st, caps, sha, [TID], prompts)
+    (tid,) = prompts["tid"]
+    assert "CHANGED HUNKS" not in tid
+    note = leerie._test_outcome_note(leerie._delivery_norm_item(TID))
+    assert note.startswith(NOTE_HEAD + ": This item's")
+    assert note in tid
+
+
+def test_the_base_tree_falsifier_gets_no_note(leerie, tmp_path,
+                                              monkeypatch):
+    """On the run's start no change exists, so there is no diff to own."""
+    _r, own, _sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, FIXED, items=(MIXED,))
+    prompts: dict = {}
+    _falsify_keyed(leerie, monkeypatch, st, caps, own, [MIXED], prompts,
+                   base_claim=True)
+    (mixed,) = prompts["mixed"]
+    assert NOTE_HEAD not in mixed
+
+
+@pytest.mark.parametrize("item,claim", [
+    (TID, True), (MIXED, True), (TREE, False),
+    # A `part_checks` entry naming no declared part types nothing.
+    ({**MIXED, "part_checks": [{"part": "Not a part",
+                                "verifiability": "execution",
+                                "check": "test_id_diff"}]}, False)])
+def test_the_note_is_for_an_item_carrying_a_test_outcome_only(
+        leerie, item, claim):
+    assert leerie._test_outcome_claim(item) is claim
+    assert bool(leerie._test_outcome_note(item)) is claim

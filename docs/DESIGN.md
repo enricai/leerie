@@ -15268,7 +15268,31 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   start, each file a fair share of the budget so a generated file cannot
   crowd out the rest — the changed predicates a regression moves) and the
   whole-PR review's verified `regression` findings, both as hypotheses to
-  test. A probe of this item is confirmed by every gate a falsifier probe
+  test. **Whether an existing test newly fails is leerie's measurement,
+  never the falsifier's,** and its payload says so for every item that
+  carries a test outcome: this item, and a mixed item whose
+  `part_checks` type a part `test_id_diff`, that part named. Existing
+  tests' outcome on the tree is the failing-test-ID diff's (below), and
+  the falsifier runs no existing test file or suite, only its one probe
+  (the held-out acceptance files in its leads are not the repository's
+  tests and stay leads it may run): what is left to it is behaviour no
+  existing test pins. The note is shown
+  whether or not there are hunks or findings, never for an item without a
+  test outcome, and never to the base-tree falsifier (no diff exists
+  there). It is the falsifier's half of what the conformer is told
+  (`prompts/conformer.md` §4, *falsify, don't re-run*), and a payload
+  line beside the leads, outside the benched system prompt (*What ships
+  is what was measured*). Measured before it (barnacle b14-911, leerie
+  0.113.43): the mixed item "… root cause … and introduces no
+  regressions", its "No regressions" part typed `test_id_diff`, reached
+  its falsifier as a bare part; all three samples ran the existing suites
+  instead (one "77 … test files (399 tests)", one cut at the ten-minute
+  limit), 63 of the run's 106 falsifier minutes, on the tree the diff had
+  already measured. Across the 103 archived runs, 9 of the 18 samples on
+  mixed items carrying a test outcome, on 4 of the 6 such items, describe
+  running the repository's existing tests. The
+  leads and the base check below stay the whole item's: a mixed item's
+  probe may test another of its parts, which the start need not have had. A probe of this item is confirmed by every gate a falsifier probe
   meets and one more that code runs: it passes on the run's start and
   fails on the final commit (the saved probe through the pre/post flip
   runner, B\* with the start as the base side). A probe failing on both
@@ -16235,6 +16259,13 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      same defect: kept, and not counted closed. The cases are clustered
      (two pairs share a report section) and only one is not a defect. The
      Q2 numbers below describe F+, not this input.
+  6. an item carrying a test outcome (the whole item or a typed part) gets
+     a note, after the reviewer's parts, that whether an existing test
+     newly fails is leerie's measurement and the worker runs none of the
+     repository's tests, only its probe; a whole "no regressions" item
+     also gets its regression leads (the run's changed hunks and verified
+     review findings; *A test outcome is the failing-test-ID diff's to
+     settle*). Neither was benched; the Q2 numbers do not describe them.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
