@@ -64244,6 +64244,104 @@ def _data_readers(g: dict, data: Iterable[str],
     return out
 
 
+# A quoted literal of one line in program text (an unpaired quote or a
+# backtick in a comment must not swallow the literals after it), and what
+# may join two literals into one path (`join(R, "a", "b")`, `R / "a" / "b"`,
+# `"a/" + "b"`): mechanical strings (DESIGN §12), read the same in every
+# language.
+_PATH_LITERAL_RE = re.compile(
+    r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n]|\\.)*`")
+_PATH_LITERAL_JOIN_RE = re.compile(r"\s*[,/+]\s*")
+_PATH_LITERAL_CONTINUED_RE = re.compile(r"\s*[,/+]\s*([^\s)\]}])")
+_PATH_INTERPOLATION_RE = re.compile(r"^(?:\$\{[^}]*\}|\{[^}]*\})")
+_LISTED_PATHS: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def _listed_paths(path: str, text: str) -> frozenset[str]:
+    """The directories and globs the test file `path` names whole (DESIGN §9
+    *A test that names a directory whole lists it*): repo-relative values
+    of its literal paths that end where the text ends them — never one
+    continued by a further segment or a computed part, which names a file
+    there."""
+    key = (path, hashlib.sha1(text.encode()).hexdigest())
+    if key in _LISTED_PATHS:
+        return _LISTED_PATHS[key]
+    here = posixpath.dirname(path)
+    lits = list(_PATH_LITERAL_RE.finditer(text))
+    out: set[str] = set()
+    i = 0
+    while i < len(lits):
+        parts = [lits[i].group(0)[1:-1]]
+        end = lits[i].end()
+        i += 1
+        while (i < len(lits) and _PATH_LITERAL_JOIN_RE.fullmatch(
+                text[end:lits[i].start()])):
+            parts.append(lits[i].group(0)[1:-1])
+            end = lits[i].end()
+            i += 1
+        if _PATH_LITERAL_CONTINUED_RE.match(text, end):
+            continue                   # a computed part follows: a file there
+        values = ["/".join(p.strip("/") for p in parts if p.strip("/"))]
+        if len(parts) > 1 and all("/" in p.strip("/") for p in parts):
+            values += parts            # a list of paths, each its own
+        for v in values:
+            v = _PATH_INTERPOLATION_RE.sub("", v.strip()).strip("/")
+            if not v or "{" in v:
+                continue
+            if ("*" in v or "?" in v) and not re.sub(r"[*?/.\[\]]", "", v):
+                continue               # wildcards alone name nothing
+            for r in (posixpath.normpath(v),
+                      posixpath.normpath(posixpath.join(here, v))):
+                if r in (".", "") or r == ".." or r.startswith("../"):
+                    continue
+                out.add(r)
+    got = frozenset(out)
+    if len(_LISTED_PATHS) > 4096:
+        _LISTED_PATHS.clear()
+    _LISTED_PATHS[key] = got
+    return got
+
+
+def _path_glob_matches(pattern: str, path: str) -> bool:
+    """`pattern` against the whole of `path`: `**/` any run of directories,
+    `**` anything, `*` and `?` within one segment."""
+    rx, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            rx, i = rx + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            rx, i = rx + ".*", i + 2
+        elif pattern[i] == "*":
+            rx, i = rx + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            rx, i = rx + "[^/]", i + 1
+        else:
+            rx, i = rx + re.escape(pattern[i]), i + 1
+    return re.fullmatch(rx, path) is not None
+
+
+def _tree_listers(g: dict, changed: Iterable[str],
+                  globs: list[str] | None) -> dict[str, set[str]]:
+    """The test case files of graph `g` listing a changed path (DESIGN §9 *A
+    test that names a directory whole lists it*): test file -> the changed
+    paths under a directory it names whole, or matching a glob it names.
+    What it imports does not bound what it lists."""
+    changed = [c for c in changed if isinstance(c, str) and c]
+    out: dict[str, set[str]] = {}
+    if not changed:
+        return out
+    for t, text in (g.get("src") or {}).items():
+        if not _is_test_case_file(t, globs):
+            continue
+        named = _listed_paths(t, text)
+        hit = {c for c in changed for d in named
+               if (_path_glob_matches(d, c) if ("*" in d or "?" in d)
+                   else c.startswith(d + "/"))}
+        if hit:
+            out[t] = hit
+    return out
+
+
 def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
                         globs: list[str] | None = None, *,
                         direct: bool = False) -> dict[str, list[str]]:
@@ -64255,7 +64353,8 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
     intermittent-regression rule — and no changed test file on its own
     (on barnacle one module's closure reached 864-956 of ~1,200 test files).
     Without `direct`, a test file whose imports reach no production file is
-    coupled to every changed production file (`_unreached_test_coupling`).
+    coupled to every changed production file (`_unreached_test_coupling`),
+    and a test file listing a changed path to that path (`_tree_listers`).
     Never raises: a graph that cannot be read couples nothing through it."""
     changed = [c for c in changed if isinstance(c, str) and c]
     out: dict[str, set[str]] = {} if direct else {
@@ -64264,8 +64363,6 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
     # Fixtures live under test directories: a non-test-case file there is
     # a candidate data file too.
     cands = [c for c in changed if not _is_test_case_file(c, globs)]
-    if not cands:
-        return {t: sorted(v) for t, v in sorted(out.items())}
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -64286,6 +64383,9 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
                           if prods else ()):
                 out.setdefault(t, set()).update(ps)
             for t, ps in _data_readers(g, data, globs).items():
+                out.setdefault(t, set()).update(ps)
+            # What a test imports does not bound what it lists (#670).
+            for t, ps in _tree_listers(g, changed, globs).items():
                 out.setdefault(t, set()).update(ps)
     return {t: sorted(v) for t, v in sorted(out.items())}
 
@@ -64538,15 +64638,14 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
     candidate referencing no definition of the product at all (a guard
     reading the file) cannot be narrowed by name and stays coupled. A
     changed path outside the graphs couples the tests naming it by its path
-    (`_path_readers`). Never raises: a graph that cannot be read couples
-    nothing through it."""
+    (`_path_readers`), and every changed path the tests listing it
+    (`_tree_listers`), never narrowed by name. Never raises: a graph that
+    cannot be read couples nothing through it."""
     changed = [c for c in changed if isinstance(c, str) and c]
     out: dict[str, set[str]] = {
         c: set() for c in changed if _is_test_case_file(c, globs)}
     prods = [c for c in changed if not _is_test_file(c, globs)]
     cands = [c for c in changed if not _is_test_case_file(c, globs)]
-    if not cands:
-        return {t: sorted(v) for t, v in sorted(out.items())}
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -64593,6 +64692,10 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
                 elif not held[t] & product:
                     out.setdefault(t, set()).add(prod)
         for t, ps in _path_readers(g, data, globs).items():
+            out.setdefault(t, set()).update(ps)
+        # A test listing a changed path reads it, whatever it imports or
+        # references: no name narrows it (#670).
+        for t, ps in _tree_listers(g, changed, globs).items():
             out.setdefault(t, set()).update(ps)
     return {t: sorted(v) for t, v in sorted(out.items())}
 
@@ -64657,7 +64760,9 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     (test helpers included, which `_coupled_test_files` does not walk), by
     a test file or test helper naming a changed file's basename in its text
     (a read of a source file, a spawned script), or, for a changed
-    production file, by importing no production file at all.
+    production file, by importing no production file at all; and, for any
+    changed path, by listing it (`_tree_listers`), which makes no path's
+    reach known.
 
     A path's reach is unknown, and the caller must then measure everything,
     when no import graph holds it (a manifest, lockfile, config, fixture,
@@ -64715,6 +64820,8 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
             if prods:
                 reached |= set(_unreached_test_coupling(g, prods, globs))
             reached |= set(_data_readers(g, data, globs))
+    for g in graphs:
+        reached |= set(_tree_listers(g, changed, globs))
     return reached, unknown
 
 

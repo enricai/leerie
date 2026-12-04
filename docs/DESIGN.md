@@ -18821,7 +18821,10 @@ It is reached by every change, as it is coupled to every change under a
 forbidden command (§9 *A command the task forbids*). The replay below found
 none. Barnacle #800 has one: its vocabulary guard lists `src/` and reads every
 file. Barnacle #920 has another, whose allowlist names nine files it does not
-read for that reason (#605).
+read for that reason (#605). A test that names a directory whole, or a glob
+(§9 *A test that names a directory whole lists it*), is reached by every
+change under that directory or matching that glob, whatever it imports;
+reaching it makes no changed path's reach known (#670).
 
 **The replay**, mechanical and with no worker call, of the selection over the
 actual commits and failures of the 40 recorded runs with two or more measurements
@@ -25304,6 +25307,43 @@ Three layers follow, each derived from that one list:
   to nothing, never ran, and the PR's CI failed on it. Its text named files,
   so it was taken to read only those; naming says nothing of what a test
   reads.
+  *A test that names a directory whole lists it, whatever it imports.* A
+  test that walks a directory or globs over it reads every file there, and
+  importing production code says nothing of what else it reads. Its text
+  names that directory *whole*: a string literal, or a run of literals
+  joined into one path (`join(ROOT, "src", "components")`, `ROOT /
+  "scripts"`), whose value ends at the directory and is not continued by a
+  further segment or a computed tail, or a glob literal (`src/**/*.tsx`)
+  that matches the path. Such a test is coupled to every changed path under
+  that directory (or matching that glob), a source file, a data file, an
+  added or a deleted one alike, and runs in the replacement whatever it
+  imports. A value is read against the repository root and against the
+  test's own directory (`"../components"`). A directory named as the start of a
+  path to one file (`"scripts/" + "run.sh"`, `join(R, "scripts",
+  "x.sh")`) names that file, not a listing, and one continued by a computed
+  part (`join(R, "src", "sites", siteId)`, `` `src/${x}` ``) names a file
+  computed there. Neither is a listing. A run of literals that are each a path
+  of their own (`["src/app", "src/components"]`) names each of them. The rule reads
+  program text as a mechanical string and names no language. It
+  costs extra measurement, never a missed test: a test naming a directory
+  whole for another reason (a scratch folder of the same name, an import of
+  a directory's index) is coupled too. *Measured on funeralworks (leerie
+  0.113.76, #670):* the task forbade the test command. The run added a
+  component file whose large heading lacked the class the repository's
+  typography guard requires. The guard imports two style helpers of the
+  product and walks `src/app` and `src/components`, so it was neither
+  import-coupled to the new file nor unreached. The replacement left it out,
+  CI parity left the unit-test check to that test axis, and the PR's CI
+  failed on it. Measured over every test that lists or globs, this rule
+  names a repository directory or glob in 31 of 32 such tests on
+  funeralworks, 11 of 11 on navegando, 3 of 18 on barnacle and 139 of 157
+  on this repository; every miss sampled lists a temporary directory. For
+  one changed source file it couples 33 of 1,517 test files on
+  funeralworks (`src/components`), 10 of 1,617 on barnacle, 21 of 768 on
+  navegando, and 37 to 44 of 949 here (`orchestrator/leerie.py`,
+  `scripts/host-finalize.sh`). A changed test file couples the tests
+  listing its directory too: 29 of 1,517 on funeralworks, 16 of 1,617 on
+  barnacle, 185 of 949 here, where many guards list `tests`.
   *The replacement runs the tests of what changed, never every importer.*
   The coupled tests above say which tests *can* reach a changed file. Under
   a module nearly every test imports, that is nearly every test file, and
@@ -25334,10 +25374,12 @@ Three layers follow, each derived from that one list:
     the tests whose text holds its path, or its file name when that is not
     shaped like an identifier: a file name that is also a word of code
     (`leerie`, `Makefile`) cannot tell a read of the file from a use of the
-    word. Nor does a test naming the path's directory read it: a directory
-    names every file under it, and is named for other reasons (a state
-    root, a scripts folder); a test computing a file name there is listed,
-    not run.
+    word. A test naming the path's directory only as the start of a path,
+    to another file or to a name it computes there, does not read it: a
+    test computing a file name there is listed, not run.
+  - *The tests listing it.* A test naming a directory holding a changed
+    path whole, or a glob matching it, lists it (above): it runs, whatever
+    it imports and whatever names it references.
   - *Tests that reference nothing.* A test coupled to a changed file that
     references no definition of the product at all (a guard reading the
     file) cannot be narrowed by name and stays coupled. Nor can a test whose
