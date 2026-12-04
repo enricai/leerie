@@ -9626,6 +9626,27 @@ group's charges, its round (`in_flight.charge`) and its evidence keys
 (`in_flight.handed`, #544), each once: dropping either call fails it
 (`redrive_rounds` reads `{'s1': 2}`, or `evidence_handed` keeps `0:judge`),
 and it fails on the code before #505, which has no `_charge_round`.
+`tests/test_round_charge_pause.py` (DESIGN §13 *An account pause is not
+charged*, *Each hand-back is announced once*; #639) drives the real `main()`
+with only `_orchestrate` stubbed — it draws a round on the run's `State`,
+has the load's refund use the round's once (a crash), redraws the same
+count and raises `TerminalAuthFailure`, a rate-limit `RateLimitedExit` or an
+out-of-credits one — and reloads from disk: the saved record carries
+`paused` (`login`, `rate_limit`, `out_of_credits`) and the load hands the
+round back to 0 with `round_refunds` still naming only the crash's draw. The
+same history unmarked (a crash) keeps the round spent. The real delivery
+re-drive cut off by a rate-limit pause three times in a row reads
+`redrive_rounds {'s1': 0}` after each resume, records no `round_refunds`,
+then reaches its verdict on the fourth with one round charged; a group's
+evidence key (#544) whose once a crash used is handed back by
+`_resolve_in_flight_redrive` on each of two login pauses; and one `State`
+loading an open charge four times logs its hand-back once. Six of the seven
+fail on the code before #639 (the crash case passes there, as it must);
+undoing the paused branches and the once-per-owner log fails the same six,
+and removing only `main()`'s `_mark_round_charges_paused` calls fails the
+three `main()` cases. `tests/test_terminal_auth_routing.py`'s executed
+auth-handler body also asserts the open charge it is given comes out marked
+`login`.
 
 ## Every confined process has its own home
 

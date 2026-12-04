@@ -76296,11 +76296,15 @@ def _redrive_charge_handed(rec: dict, live: Iterable[dict]) -> list[dict]:
     return charge
 
 
-def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None) -> None:
+def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
+                           paused: str | None = None) -> None:
     """Hand back the key charge of a group cut off before its verdict, once
     per draw: a `"<key>@<n>"` already in `handed_refunds` (its draw was
     interrupted before) stays spent. Without this bound a run killed on every
-    attempt is granted the same swing on every resume (#544)."""
+    attempt is granted the same swing on every resume (#544). A group
+    leerie's own account pause cut off (`paused`) hands every key back,
+    however often, and counts none (DESIGN §13 *An account pause is not
+    charged*)."""
     if not charge:
         return
     refunds = rec.setdefault("handed_refunds", [])
@@ -76308,12 +76312,16 @@ def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None) -> None:
     draws = rec.setdefault("handed_draws", {})
     for c in charge:
         did = f"{c['key']}@{int(c['n'])}"
-        if did in refunds:
+        if did in refunds and not paused:
             log(f"  delivery re-drive: evidence {c['key']} was cut off before "
                 "a verdict again — it stays handed")
             continue
         handed.discard(c["key"])
         draws[c["key"]] = int(c["n"]) - 1
+        if paused:
+            log(f"  delivery re-drive: evidence {c['key']} was cut off by "
+                f"leerie's own {paused} pause — handed back, uncounted")
+            continue
         refunds.append(did)
         log(f"  delivery re-drive: evidence {c['key']} was cut off before a "
             "verdict — handed back once")
@@ -84155,7 +84163,7 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
     # No verdict: the group's evidence keys are handed back once per draw
     # (#544), and its round charge once (a no-op when the load that found it
     # open already did; #505). Each bounds a different budget; both apply.
-    _redrive_refund_handed(rec, flight.get("handed"))
+    _redrive_refund_handed(rec, flight.get("handed"), flight.get("paused"))
     _refund_round_charge(st, flight.get("charge"))
     rec.pop("in_flight", None)
     _settle(st, "redrive")
@@ -86959,7 +86967,11 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
     """Hand back the charge of a round a crash interrupted before its
     verdict — the one refund path of every round-charged loop. Each draw is
     handed back once: a draw already handed back (`round_refunds`), or whose
-    counter a later draw moved, stays spent. A record whose `undecided`
+    counter a later draw moved, stays spent. A record leerie's own account
+    pause marked (`paused`, `_mark_round_charges_paused`) is handed back
+    however often, and never counts toward the once: the pause is the
+    account's standing, never the round's doing (DESIGN §13 *An account
+    pause is not charged*). A record whose `undecided`
     (`{path, equals}`: the state value that stands for its round having no
     verdict yet) no longer holds was decided, and is closed spent.
     Idempotent: a record already settled is gone. Returns the draws handed
@@ -86974,27 +86986,62 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
         got = _round_counter_box(st.data, list(und.get("path") or []))
         if got is None or got[0].get(got[1]) != und.get("equals"):
             return []
+    paused = rec.get("paused")
     refunds = st.data.setdefault("round_refunds", {})
     back: list[str] = []
     for c in rec.get("cells") or []:
         did = _round_draw_id(c["path"], int(c["n"]))
         got = _round_counter_box(st.data, list(c["path"]))
-        if did in refunds:
-            log(f"  round {did} was interrupted again — its charge stays "
-                "spent")
+        if did in refunds and not paused:
+            _log_refund_once(st, f"  round {did} was interrupted again — its "
+                             "charge stays spent")
             continue
         if got is None or int(got[0].get(got[1]) or 0) != int(c["n"]):
             # A later draw moved the counter and stays spent (refunds run
             # newest first, `_refund_round_charges`): this one is spent.
             continue
         got[0][got[1]] = int(c["n"]) - 1
-        refunds[did] = now()
         back.append(did)
-        log(f"  round {did} was interrupted before it reached a verdict — "
-            "its charge is handed back")
+        if paused:
+            _log_refund_once(st, f"  round {did} was cut off by leerie's own "
+                             f"{paused} pause — its charge is handed back, "
+                             "uncounted")
+            continue
+        refunds[did] = now()
+        _log_refund_once(st, f"  round {did} was interrupted before it "
+                         "reached a verdict — its charge is handed back")
     if not refunds:
         st.data.pop("round_refunds", None)
     return back
+
+
+def _log_refund_once(st: "State", line: str) -> None:
+    """Log a hand-back once per owner: a resume reads `state.json` several
+    times before it writes (`_refuse_other_run_layout` must run before
+    anything is written), and every read replays the same hand-back of what
+    was left open on disk (DESIGN §13 *Each hand-back is announced once*)."""
+    notes = getattr(st, "_refund_notes", None)
+    if notes is None:
+        notes = set()
+        st._refund_notes = notes
+    if line not in notes:
+        notes.add(line)
+        log(line)
+
+
+def _mark_round_charges_paused(st: "State", reason: str) -> None:
+    """Leerie's own account pause (`reason`: `login`, `out_of_credits`,
+    `rate_limit`) cut the run off: every round still open — its record in
+    `round_charges`, and a delivery group's in-flight key charge — reached
+    no verdict through nothing it did, so each is marked `paused` and the
+    load hands it back uncounted (DESIGN §13 *An account pause is not
+    charged*). The caller's save writes the marks."""
+    for rec in (st.data.get("round_charges") or {}).values():
+        if isinstance(rec, dict):
+            rec["paused"] = reason
+    flight = (st.data.get("delivery_redrive") or {}).get("in_flight")
+    if isinstance(flight, dict):
+        flight["paused"] = reason
 
 
 def _refund_round_charges(st: "State", idents: list[str]) -> list[str]:
@@ -96994,6 +97041,9 @@ def main() -> int | None:
         # (state + run branch preserved), a resume hint, and
         # EXIT_LOCKED — the launcher's preserve-state pause pivot.
         full_purge = False
+        # The rounds it cut off are not charged (DESIGN §13 *An account
+        # pause is not charged*).
+        _mark_round_charges_paused(st, "login")
         _save_state_best_effort(st, "TerminalAuthFailure exit")
         log(f"auth session locked — {e.raw_message}")
         log(f"  run `claude /login` (or refresh CLAUDE_CODE_OAUTH_TOKEN), "
@@ -97034,6 +97084,8 @@ def main() -> int | None:
         # BaseException guard kills the rate-limited claude -p child; sibling
         # wave-tasks cancel through gather.
         full_purge = False
+        _mark_round_charges_paused(
+            st, "out_of_credits" if e.out_of_credits else "rate_limit")
         _save_state_best_effort(st, "RateLimitedExit exit")
         if e.out_of_credits:
             # Pause-and-surface. Run worktree-only cleanup directly here (state
