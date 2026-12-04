@@ -34432,14 +34432,17 @@ def _ensure_orchestrator_bytecode() -> None:
 
 
 def _forbidden_command_hook_settings(forbidden: list[str | dict],
-                                     deny_kills: bool = False) -> str | None:
+                                     deny_kills: bool = False,
+                                     reader: dict | None = None) -> str | None:
     """The `--settings` JSON carrying the PreToolUse hook, or None when the
-    task forbids nothing and kills are not denied. The payload travels
+    task forbids nothing, kills are not denied and the worker is no reader
+    (`reader`: `_reader_hook_payload`, DESIGN §8 *A reader's grant holds in
+    every shape the shell composes it*). The payload travels
     base64-encoded in the hook's own argv — no file is shared with the
     worker, so no ownership question arises on any runtime. The
     orchestrator's own interpreter runs it, so the hook imports exactly the
     leerie the orchestrator is running."""
-    if not forbidden and not deny_kills:
+    if not forbidden and not deny_kills and reader is None:
         return None
     # The hook loads leerie from the bytecode this makes, never compiling it
     # before every Bash call; here, so every producer of the hook (each
@@ -34451,9 +34454,11 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
                {k: f[k] for k in ("command", "scope", "test_roots",
                                   "package_name") if k in f}
                for f in forbidden if _forbidden_spec(f) is not None]
-    payload = base64.b64encode(json.dumps(
-        {"forbidden": entries, "kills": bool(deny_kills)}
-    ).encode("utf-8")).decode("ascii")
+    body: dict = {"forbidden": entries, "kills": bool(deny_kills)}
+    if reader is not None:
+        body["reader"] = reader
+    payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode(
+        "ascii")
     command = " ".join(shlex.quote(w) for w in (
         sys.executable, "-I", str(FORBIDDEN_COMMAND_HOOK), payload))
     return json.dumps({"hooks": {"PreToolUse": [{
@@ -34799,28 +34804,183 @@ def _pin_cli_settings(cmd: list[str], pinned: Mapping[str, str]
     out[i] = json.dumps(settings, separators=(",", ":"))
     return out
 
-def _hook_payload(raw: object) -> tuple[list[str | dict], bool]:
-    """(forbidden entries, deny kills) from the hook's decoded payload. A
-    bare list is the forbidden-commands-only shape; an entry is a command
-    string or a scoped `_process_constraints` entry."""
+def _hook_payload(raw: object
+                  ) -> tuple[list[str | dict], bool, dict | None]:
+    """(forbidden entries, deny kills, reader grant) from the hook's decoded
+    payload. A bare list is the forbidden-commands-only shape; an entry is a
+    command string or a scoped `_process_constraints` entry; the reader
+    grant is `_reader_hook_payload`'s, None when absent."""
     if isinstance(raw, list):
-        return [c for c in raw if _forbidden_spec(c) is not None], False
+        return [c for c in raw if _forbidden_spec(c) is not None], False, None
     if isinstance(raw, dict):
         f = raw.get("forbidden")
+        reader = raw.get("reader")
         return ([c for c in f if _forbidden_spec(c) is not None]
                 if isinstance(f, list) else [],
-                raw.get("kills") is True)
-    return [], False
+                raw.get("kills") is True,
+                reader if isinstance(reader, dict) else None)
+    return [], False, None
+
+
+# --- A reader's grant in every shape (DESIGN §8 *A reader's grant holds in
+# every shape the shell composes it*) ---
+#
+# The CLI matches a `Bash(<verb>:*)` grant only where it can read a command
+# statically; a variable, loop or substitution makes it refuse the whole
+# command though every command in it is granted. The hook decides those by
+# the same grant. It only ever allows: what it does not decide, the CLI
+# decides as before, and the CLI still applies every deny rule to a call
+# the hook allows (measured on CLI 2.1.333: a hook's `allow` on `sort a.txt`
+# with `--disallowedTools Bash(sort:*)` was still denied).
+
+READER_ALLOW_REASON = ("every command this runs is one your granted tools "
+                       "name, or shell structure that runs no program")
+# Words that open or close a compound command; what follows one is the
+# command itself.
+READER_CONTROL_WORDS = frozenset({
+    "do", "done", "then", "else", "elif", "fi", "if", "while", "until",
+    "!", "{", "}", "esac"})
+# Shell builtins that run no program and change neither what a later
+# command runs nor its environment. `set` only as `set -- …` (positional
+# parameters): its options (`-a` exports every later assignment) are not.
+# `read` and `printf` assign too, so they are checked further
+# (`_reader_builtin_assigns_only_its_own`); `[[` is not here, since its
+# arithmetic operands can assign any name.
+READER_SHELL_BUILTINS = frozenset({
+    "echo", "printf", "read", "test", "[", "true", "false", ":",
+    "shift", "break", "continue"})
+# `read`'s options that take no value.
+_READER_READ_FLAGS = frozenset({"-r", "-s", "-e", "-rs", "-sr", "-re",
+                                "-er", "-se", "-es"})
+_READER_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+_READER_VAR_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+# A `${name=…}` / `${name:=…}` expansion assigns `name`.
+_READER_EXPANSION_ASSIGN = re.compile(r"\$\{[^}]*=")
+
+
+def _reader_own_name(name: str, env: Mapping[str, str]) -> bool:
+    """A reader's own variable: a name bash and the environment give no
+    meaning (theirs are upper-case or set), so assigning it changes neither
+    what a later command runs nor how."""
+    return bool(_READER_VAR_NAME.fullmatch(name)) and name not in env
+
+
+def _reader_builtin_assigns_only_its_own(words: list[str],
+                                         env: Mapping[str, str]) -> bool:
+    """Whether the builtin `words` runs assigns only the reader's own
+    variables: `read [-r|-s|-e] <names>` with every name its own; `printf`
+    never with `-v`; every other reader builtin assigns nothing."""
+    if words[0] == "read":
+        return all(w in _READER_READ_FLAGS if w.startswith("-")
+                   else _reader_own_name(w, env) for w in words[1:])
+    if words[0] == "printf":
+        return not any(w.startswith("-v") for w in words[1:])
+    return True
+
+
+def _reader_hook_payload(allowed_tools: str) -> dict | None:
+    """The reader grant the hook decides by, for a worker whose shell grant
+    is a list of Bash rules: `{"allow": [rule bodies as the CLI's glob],
+    "tree": allowed_tools == TREE_READER_TOOLS}`. None for bare `Bash` (an
+    acting worker's shell is not decided by rules) or no `Bash(...)` rule."""
+    tools = [t.strip() for t in (allowed_tools or "").split(",")]
+    if "Bash" in tools:
+        return None
+    allow: list[str] = []
+    for t in tools:
+        if not (t.startswith("Bash(") and t.endswith(")")):
+            continue
+        body = t[len("Bash("):-1]
+        # The CLI's legacy `<prefix>:*` is its `<prefix> *`: the prefix
+        # alone or followed by a space.
+        if body.endswith(":*"):
+            body = body[:-2] + " *"
+        if body and body not in allow:
+            allow.append(body)
+    if not allow:
+        return None
+    return {"allow": allow, "tree": allowed_tools == TREE_READER_TOOLS}
+
+
+def _reader_command_granted(command: object, reader: Mapping, *,
+                            root: str, cwd: str,
+                            env: Mapping[str, str]) -> bool:
+    """True when every command `command` runs (`_shell_subcommands`) is one
+    `reader["allow"]` names, or shell structure that runs no program (DESIGN
+    §8 *A reader's grant holds in every shape the shell composes it*). Reads
+    only shell-command strings. False on anything it cannot read."""
+    try:
+        if not isinstance(command, str) or not command.strip():
+            return False
+        allow = [p for p in reader.get("allow") or [] if isinstance(p, str)]
+        tree = reader.get("tree") is True
+        root_r = os.path.realpath(root)
+        segs = _shell_subcommands(command)
+        if not segs:
+            return False
+        for seg in segs:
+            words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+            if any(_READER_EXPANSION_ASSIGN.search(w) for w in words):
+                return False
+            while words and words[0] in READER_CONTROL_WORDS:
+                words = words[1:]
+            if not words:
+                continue
+            if words[0] == "for":
+                # `for <name> [in <words>]`: the loop's header runs nothing;
+                # a substitution in its words is its own subcommand.
+                if not (len(words) >= 2
+                        and _reader_own_name(words[1], env)
+                        and (len(words) == 2 or words[2] == "in")):
+                    return False
+                continue
+            assigned = False
+            while words and _READER_ASSIGN.match(words[0]):
+                if not _reader_own_name(
+                        _READER_ASSIGN.match(words[0]).group(1), env):
+                    return False
+                assigned = True
+                words = words[1:]
+            if not words:
+                continue
+            head = words[0]
+            if head in READER_SHELL_BUILTINS:
+                if not _reader_builtin_assigns_only_its_own(words, env):
+                    return False
+                continue
+            if head == "set" and words[1:2] == ["--"]:
+                continue
+            if assigned:
+                # A prefix assignment reaches the program's environment.
+                return False
+            if head == "cd":
+                if len(words) != 2 or any(c in words[1] for c in "$`~*?["):
+                    return False
+                to = os.path.realpath(os.path.join(cwd, words[1]))
+                if to != root_r and not to.startswith(root_r + os.sep):
+                    return False
+                continue
+            text = " ".join(words)
+            if not any(_rule_matches(text, p) for p in allow):
+                return False
+            if (tree and words[:2] == ["git", "grep"]
+                    and any("$" in w or "`" in w for w in words)):
+                # Its ref check reads literal arguments only.
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                                  stdout: TextIO) -> int:
     """The hook process: deny a Bash call that runs a forbidden command or
-    kills processes by name. Always returns 0 and fails open — a matcher
+    kills processes by name; else, for a reader, allow one its grant holds
+    (`_reader_command_granted`). Always returns 0 and fails open — a matcher
     error, a malformed event or payload allows the call (the deny rules
     still stand); a crash here must not block every Bash call of a run."""
     try:
-        forbidden, deny_kills = _hook_payload(
+        forbidden, deny_kills, reader = _hook_payload(
             json.loads(base64.b64decode(argv[1]).decode("utf-8")))
         event = json.load(stdin)
         command = ((event.get("tool_input") or {}).get("command")
@@ -34828,6 +34988,12 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
         hit = _forbidden_command_hit(command, forbidden)
         kill = (_process_kill_hit(command)
                 if deny_kills and not hit else None)
+        cwd = str(event.get("cwd") or os.getcwd())
+        granted = (reader is not None and not hit and not kill
+                   and _reader_command_granted(
+                       command, reader,
+                       root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
+                       cwd=cwd, env=os.environ))
     except Exception:
         return 0
     reason = (f"forbidden command: {hit} — the task forbids it" if hit else
@@ -34839,6 +35005,11 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason}}))
+    elif granted:
+        stdout.write(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": READER_ALLOW_REASON}}))
     return 0
 
 
@@ -35047,7 +35218,10 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
         n for n in (suite_notice, forbidden_notice,
                     PROCESS_KILL_NOTICE if deny_kills else None,
                     db_notice) if n]
-    settings = _forbidden_command_hook_settings(forbidden, deny_kills)
+    # A reader's grant decided in every shape the shell composes it (DESIGN
+    # §8 *A reader's grant holds in every shape the shell composes it*).
+    settings = _forbidden_command_hook_settings(
+        forbidden, deny_kills, _reader_hook_payload(allowed_tools))
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
