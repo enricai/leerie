@@ -25775,10 +25775,17 @@ last step that commits: the held-out gate's repair rounds and the delivery
 re-drive's groups commit after it. Its record is a verdict of the tree its
 last measurement read, stamped `tree_sha`; once a later step moved the run
 branch, its failed axes, residuals and warnings describe a tree no reviewer
-can check out from the PR. So the `pr_writer` payload carries
-`final_conformance` only when `tree_sha` is the run branch's tree
-(`_shipping_tree`), and leaves it out — with a log line naming both trees —
-when the trees differ or either is unknown. It is not re-labelled with its
+can check out from the PR. The final conformance is then decided again on
+the tree that ships (§9 *The final conformance's verdict is of the tree
+that ships*), and the PR states the same judgment the outcome reads: the
+latest that did not crash (`_final_defects_record`: `conformance._shipped`,
+else `_final`). So the `pr_writer` payload carries `final_conformance` from
+that record only when its tree is the run branch's tree (`_shipping_tree`),
+and leaves it out — with a log line naming both trees — when the trees
+differ or either is unknown. Its failed axes, residuals and warnings are
+that record's alone: the pass's warnings are about the pass's rounds on the
+pass's tree (one names a defect the re-decision may have cleared), so they
+are never shown beside a re-decision's result. It is not re-labelled with its
 commit for the worker to state: the worker composes prose, and a label it
 can drop is a prompt rule, not a guarantee (§12). Nothing the reviewer
 needs is lost: every test outcome of the tree that ships is measured
@@ -25786,8 +25793,10 @@ again after the last commit and rendered by code — the failing-test-ID
 diff, the held-out gate's `final` (`final_sha`), the merge checks
 (`ci_parity.final.sha`), detection's `unmet_final` (`final_tree`) and the
 base forms of existing tests (`existing_behaviour.tree_sha`). What is
-lost is the pass's own rule residuals on a moved tree, the same as the
-test outcomes: a statement about a tree that does not ship. Measured on
+lost is a judgment of a tree that does not ship, the same as the test
+outcomes: the pass's rule residuals on a moved tree when no re-decision of
+the tree that ships exists (it did not run, crashed, or was made on an
+earlier tree). Measured on
 barnacle 39c4c5ad (leerie 0.60.0): `_final.tree_sha` was `b0ef30f`'s tree,
 the run shipped `4304168`'s, and the PR's "Conformance notes" said
 `recon-generate-shape-verdict-base-headers.test.ts` failed — it fails only

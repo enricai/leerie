@@ -2555,6 +2555,21 @@ run is `unconverged` on it after one hand. On origin/main the first two fail
 removing the re-drive's two `judge_defects()` calls fails all three, and
 making `_redrive_never_handed` ignore defect notes fails the second.
 
+### The PR's conformance notes are the judgment the outcome reads (#676)
+
+`tests/test_pr_writer_reads_the_shipped_conformance.py` (5 tests) pins
+DESIGN §9 final-tree pass, *Every test outcome the PR states was measured on
+the tree that ships*: the real `_final_conformance_payload` reads the record
+`_final_defects_record` names, the one the outcome reads. Paths covered: the
+pass's `_final` of an earlier tree and a re-decision `_shipped` of the tree
+that ships give that re-decision's residuals and failed axes, with none of
+the pass's warnings; a crashed `_shipped` falls back to a `_final` of the
+tree that ships, and to nothing when `_final` is of another tree; a
+`_shipped` of an earlier tree is left out; a clean `_shipped` says nothing
+although the pass had residuals. On origin/main 2 of 5 fail (the moved tree
+and the clean re-decision); with the payload reading `_final` directly again,
+the same 2 fail.
+
 ### A resolver quote out of an embedded diff verifies (#596)
 
 Two tests in `tests/test_intent_resolver.py` pin DESIGN §11's quote check
