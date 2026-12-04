@@ -77582,7 +77582,7 @@ _REDRIVE_ROUTES: dict[str, dict] = {
                            "runnable": "set_file"},
     "held_defect": {"owner": "defects", "open": "held", "runnable": None},
     "held_control": {"owner": "touching", "open": "held", "runnable": None},
-    "unmet_item": {"owner": "claimers", "open": "always", "runnable": "item"},
+    "unmet_item": {"owner": "claimers", "open": "unswung", "runnable": "item"},
     "ci_check": {"owner": "touching", "open": "uncleared", "runnable": None},
     "solution_defect": {"owner": "touching", "open": "undriven",
                         "runnable": None},
@@ -77608,7 +77608,11 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
     no earlier kept group drove (`closed`), a base-form note still open and
     not yet driven this round (`base_forms_open`, `round_bf`), a keep-both
     note still open and not yet driven this round (`keep_both_open`,
-    `round_kb`), or always (an item: re-checked after the round)."""
+    `round_kb`), or an item unless its keep-both swing is scheduled and not
+    finished (in `keep_both_open`) or was this round's drive (in
+    `round_kb`): no other group is handed it, so none contests it before its
+    one swing (DESIGN §8 *A keep-both swing before a reconcilable probe is
+    contested*); it is re-checked after the round."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
     if rule == "failing":
@@ -77617,8 +77621,9 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return bool(n.get("file")) and key in failing
     if rule == "held":
         return key in held
-    if rule == "always":
-        return True
+    if rule == "unswung":
+        kb = _keep_both_key(n.get("item_index"))
+        return kb not in keep_both_open and kb not in round_kb
     if rule == "uncleared":
         return key not in cleared
     if rule == "undriven":
@@ -83402,6 +83407,13 @@ def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
             d["outcome"] = d["attempts"][-1].get("outcome")
 
 
+def _keep_both_key(item_index: object) -> str:
+    """The key of an item's keep-both swing: its `keep_both_case` note's, its
+    `keep_both_driven` record's, and what closes its `unmet_item` note while
+    the swing is pending (`_redrive_open_at_start`'s `unswung`)."""
+    return f"keep_both:{item_index}"
+
+
 def _redrive_keep_both_open(rec: dict) -> list[dict]:
     """The keep-both notes still to drive: an item one escalated keep-both
     swing has not yet finished (DESIGN §8 *A keep-both swing before a
@@ -83468,7 +83480,7 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
                   if v.get("status") == "both_can_hold"}
         if judged != pinned_ids:
             continue
-        key = f"keep_both:{i}"
+        key = _keep_both_key(i)
         if key in driven or key in open_keys:
             continue
         rec.setdefault("keep_both_open", []).append({

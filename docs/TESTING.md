@@ -9755,7 +9755,19 @@ kept; with the re-drive's wall time spent the swing is not driven; and
 `_redrive_escalation_open` reads the `escalation` mark. The first three and
 the unit test fail on the pre-fix code (barnacle batch 2 #795: the swing
 scheduled in round 1 was skipped for `budget`). The existing keep-both and
-base-form tests run with rounds to spare, which is why they never saw it. Each escalation also leaves the owner's counter at the
+base-form tests run with rounds to spare, which is why they never saw it.
+`tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
+drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in
+different files, so each round has two groups (DESIGN §8 *A keep-both swing
+before a reconcilable probe is contested*, #683): round 1's group 0 schedules
+the swing and group 1 is not handed the item (`nothing_left`, nothing
+contested); round 2's swing runs on opus/high and keeps both, and the group
+after it is not handed the item either. With
+`test_an_item_is_not_open_while_its_swing_is_pending_or_driving` (the
+`unswung` open rule) it fails on the pre-fix code (group 1 contested the item
+before its swing ran); with the rule made always-open both fail, and with only
+the this-round half (`round_kb`) dropped both fail (round 2's group 1
+contested the item the swing had just met). Each escalation also leaves the owner's counter at the
 rounds before it (it draws none), and the #748 shape — one owner holding a
 base-form note and an unmet item, two rounds — drives the item in round 3
 after the opus attempt alone in round 2, instead of skipping it for `budget`;

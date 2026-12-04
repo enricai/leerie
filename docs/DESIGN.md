@@ -17840,6 +17840,22 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    on, is a JS/TS path; elsewhere no `both_can_hold` verdict is produced and
    a broken pinned case contests as before.
 
+   Exactly one swing before any contest holds only if no other group can
+   reach the item first. An item is routed to every subtask that claims it,
+   so several groups of one round hold it; a group can contest only an item
+   it was handed (its probes are the ones it measures). So while an item's
+   swing is scheduled and has no finished attempt, the item is handed to no
+   group — not a later group of the round that scheduled it, not a group of
+   any later round: its swing is its drive. Nor, in the round the swing runs,
+   is it handed to a group after it: the swing was that round's drive, and
+   the item is re-checked after the round like any other. Only then is it
+   open again — met if the swing kept both, else back on the normal path,
+   where its next break of a pinned case contests it. Measured (#683): group
+   0 of a round scheduled an item's swing; group 1 of the same round, handed
+   the same item, broke the same `both_can_hold` cases, and — the swing being
+   already open, so not scheduled again — contested it; the run ended with
+   the swing open and never driven.
+
    After each
    group the orchestrator re-runs the sets and the repository's tests — a
    test command the task forbids replaced by the scoped run of the coupled
@@ -18114,7 +18130,9 @@ that reads it. Each kind has three settings:
 - **open** (rule 3): whether the finding is still open at a group's start. A set file is
   re-measured. A red check is read from the start's kept measurement. A solution defect is read
   from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item is re-checked after its
-  round.
+  round, and is handed to no group while its keep-both swing is scheduled and unfinished, nor
+  after that swing in the round it runs (*A keep-both swing before a reconcilable probe is
+  contested*).
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
   base-form note is evidence the fixer reads, and a held-back name is neither.
