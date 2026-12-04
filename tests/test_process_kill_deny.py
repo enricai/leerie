@@ -311,8 +311,14 @@ def test_a_shell_less_worker_gets_none_of_it(leerie, monkeypatch, tmp_path):
     deny = argv[argv.index("--disallowedTools") + 1]
     assert "Bash(pkill" not in deny
     # Its settings carry the shell prefix every confined worker gets, and
-    # no hook.
-    assert "hooks" not in json.loads(argv[argv.index("--settings") + 1])
+    # the one hook every reader carries (DESIGN §8 *A reader's grant holds in
+    # every shape the shell composes it*), with kills not denied.
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    (hook,) = [h["command"] for m in settings["hooks"]["PreToolUse"]
+               for h in m["hooks"]]
+    payload = json.loads(base64.b64decode(hook.split()[-1]))
+    assert (payload["forbidden"], payload["kills"]) == ([], False)
+    assert payload["reader"]["tree"] is False
     assert _kill_lines(prompt) == []
 
 

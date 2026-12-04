@@ -7,6 +7,7 @@ real script, a real event on stdin, a real repository."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import json
 import os
@@ -206,8 +207,13 @@ def test_a_tree_reader_gets_the_verbs_and_the_hook(
                                allowed_tools=leerie.TREE_READER_TOOLS,
                                schema_key=worker)
     assert allowed[-len(MEASURED_VERBS):] == list(MEASURED_VERBS)
-    assert _hook_commands(settings) == [
-        f"{sys.executable} -I {leerie.TREE_READER_HOOK}"]
+    # The reader's grant hook (`forbidden-command-hook.py`, DESIGN §8 *A
+    # reader's grant holds in every shape the shell composes it*), then the
+    # tree reader's own.
+    commands = _hook_commands(settings)
+    assert len(commands) == 2
+    assert str(leerie.FORBIDDEN_COMMAND_HOOK) in commands[0]
+    assert commands[1] == f"{sys.executable} -I {leerie.TREE_READER_HOOK}"
     assert settings["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
 
 
@@ -229,4 +235,9 @@ def test_a_worker_on_the_base_list_gets_neither(leerie, monkeypatch,
                                allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
                                schema_key="no_work_judge")
     assert not set(MEASURED_VERBS) & set(allowed)
-    assert _hook_commands(settings) == []
+    # Neither the measured verbs nor the tree reader's hook; only the hook
+    # every reader carries, its grant not marked a tree reader's.
+    (command,) = _hook_commands(settings)
+    assert str(leerie.FORBIDDEN_COMMAND_HOOK) in command
+    assert json.loads(base64.b64decode(command.split()[-1]))["reader"][
+        "tree"] is False

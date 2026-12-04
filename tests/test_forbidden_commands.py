@@ -465,12 +465,18 @@ def test_nothing_forbidden_means_no_forbidden_rule_or_notice(
                           leerie._forbidden_command_rule_patterns(
                               list(leerie.PROCESS_KILL_DENY_COMMANDS))]
     assert _forbid_lines(prompt) == []
-    # A shell-less worker on a task that forbids nothing: no hook at all.
-    # (Its settings still carry the shell prefix every confined worker
+    # A worker without bare `Bash` on a task that forbids nothing: no
+    # forbidden command and no kill in its hook, only its reader grant
+    # (DESIGN §8 *A reader's grant holds in every shape the shell composes
+    # it*). (Its settings still carry the shell prefix every confined worker
     # gets — DESIGN §6 *A worker's commands cannot reach its CLI*.)
     argv, prompt = _spawn(leerie, monkeypatch, repo, schema_key="classifier",
                           allowed_tools=leerie.INSPECT_TOOLS)
-    assert "hooks" not in json.loads(argv[argv.index("--settings") + 1])
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    payload = json.loads(base64.b64decode(hook.split()[-1]))
+    assert (payload["forbidden"], payload["kills"]) == ([], False)
+    assert set(payload) == {"forbidden", "kills", "reader"}
     assert not [r for r in argv[argv.index("--disallowedTools") + 1]
                 .split(",") if r.startswith("Bash(")]
     assert _forbid_lines(prompt) == []

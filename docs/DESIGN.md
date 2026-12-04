@@ -19701,6 +19701,61 @@ read another ref of the run's repository, which its grant reads: the
 residual `git diff <ref>` already left, held by the probe's prompt, not by
 code.
 
+**A reader's grant holds in every shape the shell composes it.** A worker
+whose shell grant is a list of Bash rules (`Bash(<verb>:*)`, no bare
+`Bash`: the inspect, base-tree and tree-reader lists, and the inspect list
+widened with the repository's verbs) has its grant stated only as rules the
+CLI matches, and the CLI matches them only where it can read a command
+statically. A variable, a loop, a command substitution or an `IFS=`
+assignment makes it refuse the whole command — "A variable in this command
+can't be checked before it runs" — even when every command in it is one the
+grant names, and a `-p` worker has no one to approve it, so each refusal is
+a lost turn. Measured over one batch of delivery-judge transcripts (eleven
+runs): 1,826 refusals of this kind (1,542 for a variable, 172 for a nested
+command, 56 for `IFS`, 31 for brace expansion, the rest quoted text and
+rarer forms). Replayed through the rule below with the judge's own grant,
+976 of them are commands it now allows; the rest hold a verb the grant does
+not name (mostly `git log`, often inside `$(…)`) or a form the rule leaves
+to the CLI (`IFS=`, quoted text).
+
+So leerie decides it, by the same grant, in the PreToolUse hook every such
+worker carries (`scripts/forbidden-command-hook.py`, after its forbidden
+and kill checks): the command is split into every command it runs, as the
+deny matcher splits it (`_shell_subcommands`: pipelines, lists, loops,
+subshells, `$(…)` and backticks), and the call is allowed when each one is
+
+- a command the worker's own allow rules match on its text, the CLI's glob
+  (`_rule_matches`); an expansion can stand only where a rule's wildcard
+  stands, so it reaches nothing a literal could not; or
+- shell structure that runs no program: a control word, a `for <name> in`
+  header, a reader builtin (`echo`, `printf`, `read`, `test`, `[`, `true`,
+  `false`, `:`, `shift`, `break`, `continue`, `set --`), a `cd` to a
+  literal path inside the worker's working directory, or an assignment to a
+  lower-case name the environment does not hold — never a prefix assignment
+  to a program, since that reaches the program's environment. Whatever
+  assigns is held to the same names: `read`'s, `printf -v`'s and a
+  `${name:=…}` expansion's, and `[[`, whose arithmetic can assign any
+  name, is not a reader builtin. A variable the reader sets is its own
+  data; it changes neither what a later command runs nor its environment.
+
+Anything else is left to the CLI, which decides as before. A tree reader's
+`git grep` holding an expansion is never allowed: its ref check reads
+literal arguments only, and discipline (1) stays in code. The CLI still
+applies every deny rule to a call the hook allows, and a deny from any hook
+wins over an allow (both measured on the CLI). An allowed call does skip
+the CLI's check that a path stays in the working directories; what it reads
+inside the state root is still only what the worker's Landlock grant reads
+(`_worker_grants`, §6 *A worker writes only where it is granted (I5)*),
+which names neither the run's state nor its held-out sets, so the rule adds
+no read of run state. A redirection in an allowed call writes only
+where the worker's grant writes, its own directories, as `sort -o` and
+`awk`'s `system()` already could.
+
+The rule adds no verb. Most of that batch's remaining refusals were
+`git log`, which no base-tree list grants (discipline (1)); the CLI's
+message names the whole pipe segment it refused, so `tail`, `sed -n` and
+`head` beside it in the message were never the refused part.
+
 **A subtask is dropped as already satisfied only when the falsifier cannot
 show its criterion unmet on the base.** The probe *reads*; a reading is not
 a measurement, and the default-to-not-satisfied discipline above is a
