@@ -14870,7 +14870,7 @@ repository receives only `leerie/runs/<id>`, by the host-side bring-back.
 
 | Function | Contract |
 |---|---|
-| `_run_repo(st) -> Path` | `Path(st.run_dir) / RUN_REPO_NAME` (`"repo"`): the one spelling of the path. `State.run_repo` returns it. |
+| `_run_repo(st) -> Path` | `_run_repo_path(Path(st.run_dir))` = `<run-dir>/repo.<alias>` (alias from `_repo_alias()`): the one spelling of the path. `State.run_repo` returns it. |
 | `_git_at(path) -> list[str]` | `["--git-dir", path]` when `path` holds a `HEAD` file and an `objects/` directory (a git directory: the run's repository), else `["-C", path]` (a work tree). Every orchestrator git call on a path that may be the run's repository builds its argv with it, so none relies on discovering a bare repository, which `safe.bareRepository=explicit` refuses (review round 17 M3). |
 | `_run_repo_of(run_dir) -> Path \| None` | `<run_dir>/repo.<alias>` when it has a `HEAD` file and `git --git-dir <repo> rev-parse --git-dir` succeeds, else None: a run made before per-run repositories, or not yet started. It never reads `core.bare`, which a worker's `git init` in a linked worktree rewrites (round 17 H1). The prune and abnormal-exit cleanup use it to pick the registry a run's worktrees are in. |
 | `_run_repo_unusable(st, repo) -> str` | "" when `repo/HEAD` exists and `git --git-dir repo rev-parse --verify <anchor>^{commit}` succeeds, where `<anchor>` is `st.repo_get("base_sha")`, else `refs/leerie/user-head`; otherwise the reason. |
