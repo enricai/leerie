@@ -6775,6 +6775,23 @@ moved out of `unsettled` into `task_required` by
 refreshed too. Mutation: no longer moving `unsettled` ids fails the cut and
 reused tests; not refreshing the gap on reuse fails the reused test.
 
+#632 (a required item final delivery detection left unread on the tree that
+ships is never `done`; DESIGN §6 *`done` rests on measurements that ran*):
+`tests/test_unread_items_are_never_done.py` drives the real
+`_run_delivery_detection` with the judge raising on every attempt, then the
+real `_decide_outcome`:
+- the two items nothing read end the run `unconverged` with the reason naming
+  them, everything else holding on the tree that ships (main: `done`);
+- the crashed row alone on an otherwise read gate is the same reason;
+- an `unknown` row a judge read (worker-only, `not_inspected`), an
+  unobservable one, one a later read re-stamped, and the failing-test-ID
+  diff's own row still end `done` (reported, not a veto);
+- a row the delivery ratchet lists unverified is said once, by its own
+  "not re-verified" reason.
+Mutation: dropping the `_items_unread_on_shipping_tree` line from
+`_unmeasured_on_shipping_tree` fails the first two (2 of 8); dropping the
+ratchet exclusion fails the ratchet test.
+
 `tests/test_discovery_memo.py` (DESIGN §9 *A tree already discovered is not
 discovered again*) drives the real `_intermittent_discovery` over
 `test_discovery_budget.py`'s `hub` fixture with only the tree identity

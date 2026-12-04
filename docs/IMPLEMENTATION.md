@@ -11602,7 +11602,7 @@ verdict of another tree*, below), never whether it vetoes.
 | V10 | `delivery_redrive.conflict.reason`, verbatim | `delivery_redrive.conflict` | none | no | the re-drive's own rule (the same trade recurred) |
 | V11 | `_residual_defects_reason(st)` | `_final_defects_record(st)`'s `residual_defects`: `conformance._shipped` when not crashed, else `conformance._final` | that record's `tree` / `tree_sha` | for the wording only (below) | the final conformer's own list, on the tree that ships when `_redecide_final_defects` decided it again there |
 | V12 | `_unclean_reason("the <worker> at <where>", lines)`, one per record | `unclean_trees` | the worker's tree | n/a | the tree's porcelain |
-| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour` | — | yes: this row is the comparison | — |
+| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour`, and `delivery_gate.items` through `_items_unread_on_shipping_tree(st) -> list[int]` (the `item_index` of each row that is `unknown` with no record of a read — `test_id_diff` not in its `by`, no `judge` dict, no `unobservable`, no `redrive_recheck` dict, not in `delivery_ratchet.unverified` (V4u's): the rows a final judge that crashed on every attempt leaves — read only when `_delivery_latest_verdict` is final detection's and `_of_shipping(final_tree, _shipping_tree(st))`; reason `"<N> required item(s) were not read on the tree that ships: the final delivery judge read nothing for them (item <i>, …)"`, DESIGN §6 *`done` rests on measurements that ran*, #632) | — | yes: this row is the comparison | — |
 
 Only when V5 holds, the decider also appends sentences about the unmet items
 themselves: the `unrouted_item` count and each one's reason, each contested
@@ -11610,7 +11610,7 @@ probe (`_redrive_contest_text`) and each probe objection
 (`_redrive_objection_text`). They are not inputs: none can make the run
 `unconverged` on its own. What the run could not verify and does not veto on
 is reported, never an input: an `unconverged` subtask when V1 is not read
-(the PR's `## Unconverged` list), item rows `unknown` (`needs_human_verification`),
+(the PR's `## Unconverged` list), item rows `unknown` that a judge read or the failing-test-ID diff owns (`needs_human_verification`; an `unknown` row nothing read is V13),
 held-out sets typed
 broken or variant, intermittent regressions, and the whole-PR review's
 findings. `budget_short_unsettled` IDs and checks of the tree that ships are no longer
