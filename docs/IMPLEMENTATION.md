@@ -11636,7 +11636,24 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   int]` — the status and, for a file `ok` / `drift`, the 0-based span
   `lo`–`hi` the quote matched in (the cited lines, the 3-line window, or
   the whole file), `(status, 0, 0)` otherwise; `_verify_delivery_cite`
-  is it plus that rule. A file citation that would be `ok` / `drift` into a file
+  is it plus that rule.
+  `_delivery_entry_cite_status(cite, entry, tree, record, cache=None) ->
+  str` is a part's citation's status for the checklist entry it answers
+  (DESIGN §8 *A part's citation of the hunk its own entry lists locates
+  code too*; #612): `ok` when `entry` is an `addition` entry, the cite's
+  span (`_delivery_cite_span`) is on the entry's `path` and shares a line
+  with its `line`–`end`, and `_delivery_cite_located` gives `ok`; else
+  `_verify_delivery_cite`'s status. `_delivery_part_entry(p, entries) ->
+  dict | None` is the entry of the checklist list `entries` whose
+  `checklist_index` is part `p`'s (typed integers only), None otherwise.
+  Every reader of an item part's citations goes through it:
+  `_delivery_verdict_check` (per part, when `entries` is the list),
+  `_part_held_by_unshown_cite(p, tree, record, cache, entry=None)`,
+  `_part_is_mechanical_unmet(p, tree, record, cache, entry=None)` (each
+  given the part's entry by `_delivery_screen_sample`),
+  `_uncited_worker_commands` (through `_mark_worker_only`'s
+  `checklists`), `_delivery_answered_entries` and `_delivery_decide_hunk`.
+  A file citation that would be `ok` / `drift` into a file
   `record.base_status` measured (DESIGN §8 *A run-written case counts as
   evidence only if it fails on the base*), when HEAD's blob of the file
   (`git rev-parse HEAD:<path>`, memoised as `("BLOB", path)`) is the one
@@ -11669,9 +11686,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   Then (DESIGN §8 *Execution-shaped items are judged from the run's own
   records*; review round 12 L3, round 14) each screened sample goes,
   with its unscreened original, through `_mark_worker_only(sample, raw,
-  tree, record, cache) -> dict`: for a verdict the raw sample claims met,
-  `_uncited_worker_commands(v, tree, record, cache) -> list[list[str]] |
-  None` gives, per part with no verified citation, the commands of the
+  tree, record, cache, checklists=None) -> dict`: for a verdict the raw
+  sample claims met, `_uncited_worker_commands(v, tree, record, cache,
+  entries=None) -> list[list[str]] | None` (`entries`: the item's
+  checklist from `checklists`) gives, per part with no verified citation
+  (`_delivery_entry_cite_status` against the part's entry), the commands of the
   worker entries its `RECORD` quotes are in (`_ExecutedRecord.workers`,
   `(text, command)` pairs from `_executed_command_entries(leerie_dir,
   repo_root, max_entries=40, tail_chars=300, repro_command=None) ->
@@ -11838,11 +11857,13 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   asked, entries) -> dict | None` (the earlier parts for the other
   entries, the new parts for `asked`, an extra part kept only when
   `unmet`; `met` when every part is met and every listed entry answered);
-  `_delivery_answered_entries(v, tree, record, cache) -> set[int]` counts
-  an entry answered by an `unmet` part or a `met` part with a citation in
-  `_DELIVERY_CITE_OK`. The merged verdict is screened; still uninspected
-  and with no `unmet` part, the sample is `{uninspected: [i], verdicts:
-  []}`. The judge's part schema carries an optional `decisions` array of
+  `_delivery_answered_entries(v, tree, record, cache, entries=()) ->
+  set[int]` counts an entry answered by an `unmet` part or a `met` part
+  with a citation whose `_delivery_entry_cite_status` against the part's
+  entry (`_delivery_part_entry(p, entries)`) is in `_DELIVERY_CITE_OK`;
+  `_sample_entries` passes the item's checklist. The merged verdict is
+  screened; still uninspected and with no `unmet` part, the sample is
+  `{uninspected: [i], verdicts: []}`. The judge's part schema carries an optional `decisions` array of
   `{at: cite, handles, excluded_by: [cite], failure: none | surfaced |
   carried_past, asked_by: [cite], text_read?: {token, source: cite,
   witness: cite, misread, misread_kind}}` (`misread_kind` in
@@ -11888,7 +11909,8 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_delivery_breaks` is None; `unmet` when `checks` maps some break's key
   to `True`; None when a break's key is not in `checks` (not yet checked,
   or its check failed: the entry is asked again); else `met` when the part
-  has a decision or a citation of the part verifies (`_DELIVERY_CITE_OK`),
+  has a decision or a citation of the part verifies
+  (`_delivery_entry_cite_status` against `entry`, in `_DELIVERY_CITE_OK`),
   the verifying `at` cites appended to the part's `cites`, else None.
   Entries of other sets and declared parts keep the judge's status
   (`tests/test_delivery_decisions.py`).

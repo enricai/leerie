@@ -59823,6 +59823,42 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     return status
 
 
+def _delivery_entry_cite_status(cite: dict, entry: dict | None,
+                               tree: str | Path, record: str,
+                               cache: dict | None = None) -> str:
+    """One citation's status as a part's answer to its checklist `entry`
+    (DESIGN §8 *A part's citation of the hunk its own entry lists locates
+    code too*): for an `addition` entry, a citation on the entry's path
+    sharing a line with its `line`–`end` shows the very lines the entry
+    asks about, so it is checked for its file, lines and content only —
+    `ok` when `_delivery_cite_located` says so. Every other citation is
+    `_verify_delivery_cite`'s, the base-status rule included (#612: a hunk
+    of a run-written test file outside a base-failing case was otherwise
+    unanswerable, asked again every round)."""
+    if isinstance(entry, dict) and entry.get("addition"):
+        s = _delivery_cite_span(cite, tree)
+        lo = entry.get("line") or 0
+        hi = entry.get("end") or lo
+        if (s is not None and s[0] == str(entry.get("path") or "")
+                and s[1] <= hi and s[2] >= lo
+                and _delivery_cite_located(cite, tree, record, cache)[0]
+                == "ok"):
+            return "ok"
+    return _verify_delivery_cite(cite, tree, record, cache)
+
+
+def _delivery_part_entry(p: object, entries: object) -> dict | None:
+    """The entry of checklist `entries` (a list) whose `checklist_index` is
+    part `p`'s, or None. Typed integers only."""
+    if not isinstance(p, dict) or not isinstance(entries, list):
+        return None
+    ci = p.get("checklist_index")
+    if not isinstance(ci, int) or isinstance(ci, bool):
+        return None
+    return next((e for e in entries if isinstance(e, dict)
+                 and e.get("checklist_index") == ci), None)
+
+
 # A citation of a run-written test case that is no evidence of the change
 # (DESIGN §8 *A run-written case counts as evidence only if it fails on the
 # base*): the case passes on the base, never ran there, its reruns there
@@ -60029,7 +60065,9 @@ def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
     """`met` only for a verdict claiming met whose every part is `met` and
     carries at least one verified citation, and — when its item has a
     checklist `entries` (the list, or its length) — whose parts answer
-    every entry (`_checklist_unanswered`); a met claim
+    every entry (`_checklist_unanswered`) — each part's citations read as
+    answers to its entry when `entries` is the list
+    (`_delivery_entry_cite_status`); a met claim
     failing that is `unverified` (with the reason) — rejected, so a
     fabricated quote cannot buy a met, nor a part the judge chose to leave
     out. A verdict not claiming met is `unmet`."""
@@ -60043,8 +60081,9 @@ def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
     if any(p.get("status") != "met" for p in parts):
         return "unverified", "part_not_met"
     for p in parts:
+        e = _delivery_part_entry(p, entries)
         if not any(isinstance(c, dict)
-                   and _verify_delivery_cite(c, tree, record, cache)
+                   and _delivery_entry_cite_status(c, e, tree, record, cache)
                    in _DELIVERY_CITE_OK
                    for c in (p.get("cites") or [])):
             return "unverified", "part_uncited"
@@ -60165,19 +60204,23 @@ _DELIVERY_CITE_SHOWS_NOTHING = (_ABSENT_UNCHECKED
 
 
 def _part_held_by_unshown_cite(p: object, tree: str | Path, record: str,
-                               cache: dict | None) -> bool:
+                               cache: dict | None,
+                               entry: dict | None = None) -> bool:
     """A part typed `met` none of whose citations verifies, one of them a
-    citation that shows nothing (`_DELIVERY_CITE_SHOWS_NOTHING`)."""
+    citation that shows nothing (`_DELIVERY_CITE_SHOWS_NOTHING`) — each
+    read as an answer to the checklist `entry` the part answers
+    (`_delivery_entry_cite_status`)."""
     if not isinstance(p, dict) or p.get("status") != "met":
         return False
-    got = [_verify_delivery_cite(c, tree, record, cache)
+    got = [_delivery_entry_cite_status(c, entry, tree, record, cache)
            for c in p.get("cites") or [] if isinstance(c, dict)]
     return (any(g in _DELIVERY_CITE_SHOWS_NOTHING for g in got)
             and not any(g in _DELIVERY_CITE_OK for g in got))
 
 
 def _part_is_mechanical_unmet(p: dict, tree: str | Path, record: str,
-                              cache: dict | None = None) -> bool:
+                              cache: dict | None = None,
+                              entry: dict | None = None) -> bool:
     """A `met` part a check refutes on the tree: it carries a citation that
     verifies to a status outside success, a worker's record and an absence
     no search checked — a fabricated quote or a wrong line. Its unmet vote
@@ -60186,13 +60229,16 @@ def _part_is_mechanical_unmet(p: dict, tree: str | Path, record: str,
     one (the bound cut the search, or `git grep -E` could not read the
     regex) and a run-written case that does not fail on the base
     (`_DELIVERY_CITE_NOT_BASE_FAILING`: a real test, only no evidence) are
-    not, so a part resting only on those is no refutation."""
+    not, so a part resting only on those is no refutation. Each citation is
+    read as an answer to the checklist `entry` the part answers
+    (`_delivery_entry_cite_status`)."""
     if not isinstance(p, dict) or p.get("status") != "met":
         return False
     soft = (_DELIVERY_CITE_OK | {"record_worker"}
             | _DELIVERY_CITE_SHOWS_NOTHING)
     return any(isinstance(c, dict)
-               and _verify_delivery_cite(c, tree, record, cache) not in soft
+               and _delivery_entry_cite_status(c, entry, tree, record,
+                                               cache) not in soft
                for c in p.get("cites") or [])
 
 
@@ -60238,10 +60284,12 @@ def _delivery_screen_sample(sample: dict, tree: str | Path, record: str,
             # part a check refutes on the tree (`_part_is_mechanical_unmet`)
             # keeps its unmet vote, while a part held only by a worker's
             # record rides to human verification with the cut (round 3 B).
-            held = [_part_held_by_unshown_cite(p, tree, record, cache)
+            held = [_part_held_by_unshown_cite(
+                p, tree, record, cache, _delivery_part_entry(p, entries))
                     for p in v["parts"]]
             if any(held) and not any(
-                    _part_is_mechanical_unmet(p, tree, record, cache)
+                    _part_is_mechanical_unmet(p, tree, record, cache,
+                                              _delivery_part_entry(p, entries))
                     for p in v["parts"]):
                 v = {**v, "parts": [{**p, "status": "not_inspected"} if h
                                     else p for p, h in zip(v["parts"], held)]}
@@ -60422,20 +60470,24 @@ def _delivery_entry_chunks(entries: list[dict], pending: Iterable[int],
 def _delivery_answered_entries(v: dict | None,
                                tree: str | Path | None = None,
                                record: str = "",
-                               cache: dict | None = None) -> set[int]:
+                               cache: dict | None = None,
+                               entries: Iterable[dict] = ()) -> set[int]:
     """The checklist entries a part of verdict `v` answers `unmet`, or
     `met` — with `tree`, only by a part one of whose citations verifies
-    against its HEAD (`_verify_delivery_cite`): a met no citation shows is
-    no answer yet. Typed fields only."""
+    against its HEAD as an answer to its entry of the checklist `entries`
+    (`_delivery_entry_cite_status`): a met no citation shows is no answer
+    yet. Typed fields only."""
     out: set[int] = set()
+    listed = list(entries)
     for p in (v or {}).get("parts") or []:
         ci = p.get("checklist_index") if isinstance(p, dict) else None
         if not isinstance(ci, int) or isinstance(ci, bool):
             continue
         if p.get("status") == "unmet" or (
                 p.get("status") == "met" and (tree is None or any(
-                    isinstance(c, dict) and _verify_delivery_cite(
-                        c, tree, record, cache) in _DELIVERY_CITE_OK
+                    isinstance(c, dict) and _delivery_entry_cite_status(
+                        c, _delivery_part_entry(p, listed), tree,
+                        record, cache) in _DELIVERY_CITE_OK
                     for c in p.get("cites") or []))):
             out.add(ci)
     return out
@@ -60633,8 +60685,8 @@ def _delivery_decide_hunk(part: dict, entry: dict, tree: str | Path,
     if any(g is None for g in got):
         return None
     if part.get("decisions") or any(
-            isinstance(c, dict) and _verify_delivery_cite(
-                c, tree, record, cache) in _DELIVERY_CITE_OK
+            isinstance(c, dict) and _delivery_entry_cite_status(
+                c, entry, tree, record, cache) in _DELIVERY_CITE_OK
             for c in part.get("cites") or []):
         return "met"
     return None
@@ -60831,12 +60883,15 @@ RECORD_WORKER_GAP_SOURCE = "record_worker_only"
 
 
 def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
-                             cache: dict | None = None
+                             cache: dict | None = None,
+                             entries: list[dict] | None = None
                              ) -> list[list[str]] | None:
-    """For a verdict claiming met: per part with no verified citation, the
-    commands of the worker entries its `record_worker` citations quote —
-    or None when some such part has none (a re-run cannot verify it), or
-    the verdict is not a met that only record citations hold back."""
+    """For a verdict claiming met: per part with no verified citation (each
+    read as an answer to its entry of the checklist `entries`,
+    `_delivery_entry_cite_status`), the commands of the worker entries its
+    `record_worker` citations quote — or None when some such part has none
+    (a re-run cannot verify it), or the verdict is not a met that only
+    record citations hold back."""
     if v.get("met") is not True:
         return None
     workers = getattr(record, "workers", ()) or ()
@@ -60845,7 +60900,8 @@ def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
         if not isinstance(p, dict) or p.get("status") != "met":
             return None
         cites = [c for c in (p.get("cites") or []) if isinstance(c, dict)]
-        if any(_verify_delivery_cite(c, tree, record, cache)
+        e = _delivery_part_entry(p, entries)
+        if any(_delivery_entry_cite_status(c, e, tree, record, cache)
                in _DELIVERY_CITE_OK for c in cites):
             continue
         cmds: list[str] = []
@@ -60865,7 +60921,8 @@ def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
 
 
 def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
-                      record: str, cache: dict | None = None) -> dict:
+                      record: str, cache: dict | None = None,
+                      checklists: dict[int, list] | None = None) -> dict:
     """A screened sample whose rejected mets rest only on commands a worker
     ran (`_uncited_worker_commands`) are typed `rejected:
     record_worker_only`, with those commands: a worker's run happened in a
@@ -60873,7 +60930,8 @@ def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
     met is neither confirmed nor refuted — it goes to human verification,
     never to a re-drive no implementer could satisfy (DESIGN §8
     *Execution-shaped items are judged from the run's own records*; review
-    round 12 L3, round 14)."""
+    round 12 L3, round 14). `checklists` maps an item index to its checklist
+    (`_delivery_checklist`), whose entries its parts' citations answer."""
     raws = {v.get("item_index"): v for v in raw.get("verdicts") or []
             if isinstance(v, dict)}
     out = []
@@ -60881,7 +60939,8 @@ def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
         if v.get("rejected") == "part_uncited":
             per = _uncited_worker_commands(
                 _drop_test_outcome_parts(raws.get(v.get("item_index")) or {}),
-                tree, record, cache)
+                tree, record, cache,
+                list((checklists or {}).get(v.get("item_index")) or ()))
             if per:
                 v = {**v, "rejected": "record_worker_only", "commands": [
                     c for cs in per for c in cs][:5]}
@@ -62085,7 +62144,7 @@ async def _delivery_judge_unmet(
                     verdict = _delivery_merge_entries(verdict, nv, chunk,
                                                       entries)
                 answered = _delivery_answered_entries(
-                    verdict, staging, exec_digest, cite_cache)
+                    verdict, staging, exec_digest, cite_cache, entries)
                 left = [j for j in pending if j not in answered]
                 r += 1
                 if len(left) == len(pending) and size == 1:
@@ -62163,7 +62222,7 @@ async def _delivery_judge_unmet(
             return _mark_worker_only(
                 _delivery_screen_sample(raw, staging, exec_digest,
                                         cite_cache, checklists),
-                raw, staging, exec_digest, cite_cache)
+                raw, staging, exec_digest, cite_cache, checklists)
 
         async def _check_breaks(breaks: list[tuple[dict, dict]],
                                 sid: str) -> dict[str, bool]:

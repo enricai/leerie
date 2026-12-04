@@ -10175,6 +10175,33 @@ gives `_delivery_breaks` the `defensive` break on those lines, and
 `_verify_delivery_cite` still reads the two cites `test_outside_case` /
 `test_passes_on_base`. With `_delivery_breaks` reading `_verify_delivery_cite`
 instead of `_delivery_cite_located` it fails (`None` for the breaks).
+`test_a_whole_diff_item_is_answered_by_its_hunks_own_lines` (parametrized
+over `run_additions` and `run_decisions`) pins #612 on the real
+`_delivery_judge_unmet` over the same real measurement, only `claude_p`
+stubbed: an item over the run's whole diff, its judge answering every hunk
+`met` by the first line the hunk adds — for the two whole run-written test
+files an import above every case (`test_outside_case` as evidence), on
+`run_decisions` one of them as a decision's `at` — is answered by its first
+call: one judge call showing all six entries, one sample, the item met, no
+`not_inspected`. Before the fix (and with `_delivery_entry_cite_status`'s
+own-hunk branch disabled) both cases fail: each sample asks the two hunks
+again over `d1_pack_items` rounds and the item ends unknown.
+`test_the_base_status_rule_still_holds_off_the_entrys_own_hunk` pins the
+rule's scope: the header import and a base-passing case inside the entry's
+hunk read `ok` for that entry, but the import answering a declared entry
+reads `test_outside_case` and the base-passing case cited for another
+file's hunk `test_passes_on_base`; a fabricated quote inside the hunk stays
+`absent` (a mechanical unmet); `_delivery_answered_entries` and
+`_delivery_screen_sample` answer only the own-hunk part; a decided part
+whose decision is on the header answers its hunk. With the own-hunk branch
+disabled it fails.
+`test_a_hunk_answered_by_its_own_lines_leaves_a_worker_only_met_to_a_person`
+pins that `_mark_worker_only` reads a part's citations as the screen does
+(`_uncited_worker_commands` through `_delivery_entry_cite_status`): a met
+whose hunk part is answered by its own lines and whose other part rests
+only on a worker's `RECORD` entry is `record_worker_only` with that
+command, not `part_uncited`. With `_mark_worker_only` not passing the
+checklists it fails.
 `test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
 normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
 on the lines it returns the window's start (0) instead of line 4.
