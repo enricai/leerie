@@ -10603,3 +10603,20 @@ Mutants:
 - `_falsifier_gates` passing `written_into=None` fails the confirm test;
 - the shim's modification-time comparison removed fails 1 of
   `test_sandbox_written_files.py`.
+
+## A reader of the run's change is told where the run started
+
+The delivery judge and its enumerator read the commit the run ships and
+judge the run's change, but their payload named no commit to compare
+against, so they looked for one with `git log`, which discipline (1)
+refuses them (#645). `tests/test_run_base_named_to_judges.py` drives the
+real `_delivery_judge_unmet` over a real git tree (the run branch cut at one
+commit, one more file committed on it) with only `claude_p` stubbed. Inside
+the stub, in each reader's real working directory, it diffs the commit the
+prompt's `RUN BASE` section names with the command the grant already holds
+(`git diff --name-only <base>`) and asserts the result is exactly the run's
+changed file, for the enumerator and the judge alike, with
+`TREE_READER_TOOLS` unchanged and no `git log` in it. A run with no
+`base_sha` names none, and `_run_base_section` states the three
+`git diff` forms against the base. Against origin/main's `leerie.py` 2 of
+the 3 tests are red; dropping the section from `_pack_prompt` turns 1 red.

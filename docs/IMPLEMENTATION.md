@@ -8298,6 +8298,7 @@ continues. After the last step that commits (the second
 | `_check_contract_literals(st, leerie_dir)` | For each record with `extracted`: tree = `git ls-tree -r --name-only HEAD`, grep = `git grep -n -F -e <literal> HEAD`, owner/counterpart sides from `_integration_commit` (`_diff_added_lines([sha^1, sha])`, `git diff --name-only`). Writes `flag`, `why`; returns the flagged records; never raises. |
 | `_contract_literal_evidence_section(flagged)` | `None` or the `CONTRACT LITERAL FLAGS` section: up to 20 `{owner_sid, counterpart_sid, literal, literal_kind, why, risk}`. |
 | `_delivery_typed_evidence(st, leerie_dir, *, refresh_tokens)` | `(sections, {site_token_hits, contract_flags, intermittent_regressions?, sweep_instances_left?})` (the INTERMITTENT REGRESSIONS section, from `test_id_diff`, is added when rows exist; the SWEEP INSTANCES STILL PRESENT section, `_sweep_evidence_section` over `_sweep_still_present(required_items, <run>/worktrees.<alias>/staging)`, when a derived sweep item has an instance left) for `_delivery_judge_unmet(typed_evidence=…)`; the prejudge uses the recorded hits, the recheck recomputes them; both rerun the contract check. The counts are recorded as `delivery_gate.evidence_before` / `evidence_after`. Never raises. |
+| `_run_base_section(base: str \| None) -> str \| None` | `None` when `base` is falsy. Else the `RUN BASE` section (DESIGN §8 *A reader of the run's change is told where the run started*): names `base` — `_diff_base(st)`, the commit the run branch was cut from — and the granted commands that show the run's change against it: `git diff --stat <base>`, `git diff <base> -- <path>`, `git diff -S'<text>' --stat <base>`. `_delivery_enumerator_prompt(task, entries, base)` puts it after REQUIRED ITEMS; `_delivery_judge_unmet`'s `_pack_prompt` puts it after REQUIRED ITEMS in every pack, follow-up and recheck prompt. No `git log`: discipline (1). |
 
 `_delivery_judge_unmet(…, typed_evidence=None)` appends each section to every
 pack prompt before the closing instruction; with none the prompt is
@@ -11921,7 +11922,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   checklist_index, set, members[{path, line, place}], searches[{regex,
   pathspec}]}`; TREE_READER_TOOLS, cwd the judge checkout, `max_turns`
   `min(30 + 6 × items, 90)`, `sid="delivery_enumerator-<label>[-p<k>]"`)
-  on `_delivery_enumerator_prompt(task, entries)`; a `WorkerError` or
+  on `_delivery_enumerator_prompt(task, entries, base=_diff_base(st))`; a `WorkerError` or
   timeout is logged and lists nothing. `_delivery_enumeration(raw, tree,
   checklists, cwd=None, cap=54) -> dict[int, list[dict]]` keeps a set only for a
   judged index and a declared `checklist_index` (a malformed `members`,

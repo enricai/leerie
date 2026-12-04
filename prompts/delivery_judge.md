@@ -25,10 +25,16 @@ You run **read-only**. Inspect **only the current working tree** (its
 - Read files on disk (`Read`, `ls`, `cat`, `grep`).
 - For git, use **only** `git show HEAD:<path>`, `git diff`, and
   `git status` — against the **current** checkout.
-- Do **not** use `git log --all`, `git log <branch>`, or any ref other
-  than the current `HEAD`. A worktree shares the repo's full object
-  database, so history-spanning commands will show you code that is
-  *not on this tree*.
+- Do **not** use `git log` (it is not available to you), or any ref other
+  than the current `HEAD` and the run's base. A worktree shares the repo's
+  full object database, so history-spanning commands will show you code
+  that is *not on this tree*.
+- To see what this run changed, diff against the commit your payload's
+  `RUN BASE` section names — never a guessed `HEAD~N`:
+  `git diff --stat <base>` (every file the run changed),
+  `git diff <base> -- <path>` (one path), and
+  `git diff -S'<text>' --stat <base>` (files where the run added or
+  removed `<text>`).
 
 ## How to verify
 

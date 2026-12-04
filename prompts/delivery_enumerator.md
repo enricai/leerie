@@ -62,7 +62,11 @@ member itself. Its `over` is:
   anywhere in the change").
 
 Inspect only this tree: `git show HEAD:<path>`, `git grep`, `git
-ls-files` and reading files on disk. Never use another ref or history.
+ls-files` and reading files on disk. Never use a ref other than `HEAD`
+and the run's base, nor history; `git log` is not available to you. To
+see what this run changed, diff against the commit your payload's
+`RUN BASE` section names:
+`git diff --stat <base>`, or `git diff <base> -- <path>` for one path.
 
 Return **only** the JSON object your schema describes. `sets: []` is
 the right answer when no entry quantifies over a set.
