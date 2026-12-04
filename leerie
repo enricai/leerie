@@ -689,6 +689,66 @@ _extract_claude_credentials_json() {
   printf '%s' "$creds"
 }
 
+# A resolved credentials blob as the container gets it: without
+# claudeAiOauth.refreshToken. The host is the only refresher of its login
+# (DESIGN §6 *Credential strategy*, *The host refreshes; the run follows*):
+# Anthropic rotates the refresh token on every use, so a worker that
+# refreshed with the host's would take the login from under the host. The
+# CLI runs on the access token alone and the server decides; a later one
+# reaches the run through _login_relay below. Any other shape (the
+# synthesized CLAUDE_CODE_OAUTH_TOKEN blob carries no refresh token) is
+# printed as it is.
+_claude_creds_for_container() {
+  printf '%s' "$1" | python3 -I -c \
+    'import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stdout.write(raw)
+    sys.exit(0)
+o = d.get("claudeAiOauth") if isinstance(d, dict) else None
+if isinstance(o, dict) and "refreshToken" in o:
+    del o["refreshToken"]
+    raw = json.dumps(d)
+sys.stdout.write(raw)'
+}
+
+# The run's subscription login is the host's current one (DESIGN §6 *The
+# host refreshes; the run follows*). The launch stages the host's login
+# once; the host goes on renewing it, so while the container runs this
+# re-resolves it every LOGIN_RELAY_SEC (LEERIE_LOGIN_RELAY_SEC overrides)
+# the way the launch did and, when it differs, atomically replaces the
+# staged copy. $STAGE is mounted read-only into the container, so the
+# orchestrator sees each replacement and hands it to its workers
+# (_renew_worker_login). A host credential that does not resolve leaves the
+# staged one as it is. Same lifecycle as _stage_keepalive: no stdio, its
+# `sleep` a background child its TERM trap kills, and it ends once the
+# launcher's PID is gone.
+LOGIN_RELAY_SEC=60
+_login_relay() {
+  local _launcher=$1 _sleep="" _every _creds _dst _next
+  _every="${LEERIE_LOGIN_RELAY_SEC:-$LOGIN_RELAY_SEC}"
+  case "$_every" in ''|*[!0-9]*|0) _every=$LOGIN_RELAY_SEC ;; esac
+  _dst="$STAGE_CLI/.claude/.credentials.json"
+  _next="$_dst.next"
+  trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; rm -f "$_next"; exit 0' TERM
+  while kill -0 "$_launcher" 2>/dev/null; do
+    sleep "$_every" &
+    _sleep=$!
+    wait "$_sleep" || true
+    _sleep=""
+    kill -0 "$_launcher" 2>/dev/null || break
+    _creds="$(_extract_claude_credentials_json)" || _creds=""
+    rm -f "$_CLAUDE_CREDS_REJECT_REASON_FILE"
+    [ -n "$_creds" ] || continue
+    _creds="$(_claude_creds_for_container "$_creds")" || continue
+    [ "$_creds" = "$(cat "$_dst" 2>/dev/null)" ] && continue
+    ( umask 077 && printf '%s' "$_creds" >"$_next" ) && mv -f "$_next" "$_dst"
+  done
+  exit 0
+}
+
 # Preflight the TTL of a resolved Claude credentials JSON blob (as
 # returned by _extract_claude_credentials_json) before staging it into
 # a container that cannot refresh it. Only the subscription OAuth
@@ -754,9 +814,11 @@ PY
         "import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]) / 1000.0, datetime.timezone.utc).isoformat())" \
         "$expires_at_ms" 2>/dev/null || echo "$expires_at_ms")"
       echo "leerie: warning: the resolved Claude credential expires soon ($expiry_human)." >&2
-      echo "  A container cannot refresh a host subscription OAuth token. For" >&2
-      echo "  long headless runs, generate a durable one-year token with" >&2
-      echo "  'claude setup-token' and export it as CLAUDE_CODE_OAUTH_TOKEN." >&2
+      echo "  A container cannot refresh a host subscription OAuth token. A local" >&2
+      echo "  run takes the host's login each time the host renews it, which the" >&2
+      echo "  host's own Claude Code does while it is in use; a remote run keeps" >&2
+      echo "  this one. For long headless runs, generate a durable one-year token" >&2
+      echo "  with 'claude setup-token' and export it as CLAUDE_CODE_OAUTH_TOKEN." >&2
       return 0
       ;;
     *)
@@ -9635,7 +9697,7 @@ _stage_keepalive_pid=$!
 # container-arm EXIT trap is set. Bash keeps only the last EXIT trap per scope;
 # the container arm re-sets it (adding container-kill) and still removes $STAGE
 # + kills the keepalive, so this early trap only matters for exits before that.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true; rm -rf "$STAGE" 2>/dev/null' EXIT
+trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true; rm -rf "$STAGE" 2>/dev/null' EXIT
 # `|| true`: under set -e a failed kill (keepalive already gone) would end
 # the trap before $STAGE — staged credentials — is removed.
 # Each file is staged by its purpose (DESIGN §6 *A repository command gets
@@ -9797,9 +9859,16 @@ if _CLAUDE_CREDS_JSON="$(_extract_claude_credentials_json)" \
    && [ -n "$_CLAUDE_CREDS_JSON" ]; then
   rm -f "$_CLAUDE_CREDS_REJECT_REASON_FILE"
   _check_claude_credential_ttl "$_CLAUDE_CREDS_JSON" || exit 1
-  printf '%s' "$_CLAUDE_CREDS_JSON" >"$STAGE_CLI/.claude/.credentials.json"
+  _claude_creds_for_container "$_CLAUDE_CREDS_JSON" >"$STAGE_CLI/.claude/.credentials.json"
   chmod 600 "$STAGE_CLI/.claude/.credentials.json"
   unset _CLAUDE_CREDS_JSON
+  # The host's subscription login, which the host goes on renewing: keep
+  # the staged copy equal to it while the container runs. A long-lived
+  # token never changes, and a remote runtime has no live view of $STAGE.
+  if [ "$RUNTIME" = "local" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    ( _login_relay "$$" ) </dev/null >/dev/null 2>&1 &
+    _login_relay_pid=$!
+  fi
 else
   rm -f "$STAGE_CLI/.claude/.credentials.json"
   # Read the rejection reason back from the file _extract_claude_credentials_json
@@ -10043,7 +10112,7 @@ AUTH_MOUNTS+=(-v "$STAGE:/opt/leerie-home-src:ro")
 
 # Best-effort host cleanup. Container is --rm; its writes inside the
 # mounts vanish with the container. This removes the host scratch.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; rm -rf "$STAGE"; rm -f "${_cidfile:-}" 2>/dev/null; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; rm -rf "$STAGE"; rm -f "${_cidfile:-}" 2>/dev/null; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
 
 # --- finalize-phase auth is host-side now -------------------------------
 # Previous versions of leerie bind-mounted ~/.config/gh, ~/.git-credentials,
@@ -11853,7 +11922,7 @@ else
       _kill_container_from_cidfile || true
     fi
   }
-  trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; _reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; rm -rf "$STAGE" || true; rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+  trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; _reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; rm -rf "$STAGE" || true; rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 130' INT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 143' TERM
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 129' HUP
@@ -11890,6 +11959,8 @@ else
   #     before the container starts; nothing inside reads it.
   #   - LEERIE_RUN_END_GRACE_S: how long the launcher waits on the runtime
   #     once the run has ended (`_wait_run`); nothing inside reads it.
+  #   - LEERIE_LOGIN_RELAY_SEC: how often `_login_relay` re-reads the
+  #     host's login; nothing inside reads it.
   _leerie_env_denylist=" \
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
@@ -11898,6 +11969,7 @@ else
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
     LEERIE_RUN_END_GRACE_S \
+    LEERIE_LOGIN_RELAY_SEC \
     LEERIE_NO_AUTO_PUBLISH LEERIE_LOCAL_BUILD LEERIE_FORCE_KILL \
     LEERIE_NO_RUNTIME_INSTALL LEERIE_INSPECT_HOST_TARGETS \
     LEERIE_FLY_APP LEERIE_FLY_IMAGE LEERIE_RUNTIME LEERIE_MACHINE_ID \

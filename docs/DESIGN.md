@@ -6178,8 +6178,10 @@ the entry's probe fails closed naming the fix.
 *Claude's credentials.* Unchanged by this: each worker's CLI configuration
 is already its own copy (`_worker_dirs`, from the run's template), and
 `CLAUDE_CONFIG_DIR` names it, outside the home. A container cannot refresh
-a subscription token (*Credential strategy*), so there is no refreshed token
-for a later worker to need; the long-lived token is the answer, as before.
+a subscription token, but the host does, and the launcher relays the host's
+current login into the staged directory; each worker's copy takes it when it
+is later than its own (`_renew_worker_login`, *Credential strategy* *The host
+refreshes; the run follows*).
 
 ### The setup hook writes the run layer, never the host's toolchains
 
@@ -9905,6 +9907,56 @@ at all once removed from their original context
 (anthropics/claude-code#21765). Container-side token refresh is therefore
 **architecturally impossible**, not merely unimplemented.
 
+**The host refreshes; the run follows.** *(Designed 2026-12-04, issue #652.)*
+A copy that is never renewed is not a safe consequence of that: the host
+renews its login while the run keeps the one it launched with, so the run's
+copy dies at its own `expiresAt` while the source it came from is still
+valid. Measured on 2026-12-04: eight concurrent runs stopped within five
+minutes, each worker at its first turn with "OAuth session expired and could
+not be refreshed", while the host's credential had about six hours left —
+each copy's refresh token had been rotated by the host's own refresh, and a
+resume (which re-stages from the host) was all any of them needed. The
+relationship is therefore: **a run's subscription login is the host's
+current one, and the host is its only refresher.**
+
+- *The launcher keeps the staged login current* (`_login_relay`, local
+  runtime, subscription login only). While its container runs, it
+  re-resolves the host's credential every `LOGIN_RELAY_SEC` the same way the
+  launch did (Keychain, else `~/.claude/.credentials.json`) and, when it
+  differs, atomically replaces the staged `.claude/.credentials.json`. The
+  staged directory is already mounted read-only, so the container sees each
+  replacement without a new mount, and nothing inside the container writes
+  to the host. A remote runtime has no live channel to the host and keeps
+  the launch copy.
+- *Each worker holds the later of its own login and the staged one*
+  (`_renew_worker_login`): before a worker starts, and every
+  `LOGIN_RELAY_SEC` while it runs, the staged login replaces the worker's
+  copy when its `expiresAt` is later. A new worker starts on the host's
+  current login; a running one finds it on disk when its old token is
+  refused (the CLI re-reads its stored credential on a 401 before giving
+  up — measured: a session holding a refused token adopted a valid one
+  written to its configuration while it ran, and failed without it). The
+  host renews hours before a copy dies (in the incident the host's login had about six
+  hours left when the copies died; with the roughly eight-hour lifetime above,
+  the copies outlived the host's refresh by about two hours — inferred, not
+  measured), so a minute's cadence leaves
+  wide slack.
+- *No container copy carries a refresh token.* The launcher stages and
+  relays the subscription credential without `claudeAiOauth.refreshToken`.
+  Relaying the host's live refresh token would let a worker that starts
+  inside the CLI's pre-expiry window refresh first, rotating the token out
+  from under the host — breaking the operator's login and, since every other
+  worker still holds the old one, the run with it. Without it the CLI uses
+  the access token it is given and the server decides (measured: a copy with
+  no refresh token and an `expiresAt` an hour past ran normally). So the
+  rule above holds by construction, not by the CLI's choice.
+
+A run now stops on a terminal auth failure (`TerminalAuthFailure`, below)
+only when the host had no later login to give it either — the case where a
+`claude /login` (or a long-lived token) really is the remedy. No retry or
+resume loop is added: the copy is kept current instead of recovered after it
+fails.
+
 The credential Anthropic's own docs prescribe here is the **long-lived
 OAuth token** minted by `claude setup-token` — lasting roughly a year,
 meant for CI/automation, and — critically — still authenticating against
@@ -9954,7 +10006,11 @@ for AWS SSO token freshness in `scripts/remote/aws-credentials.sh`:
 - **Inside a near-expiry threshold** (proposed 90 minutes — long enough to
   cover realistic run durations without false-alarming on every launch) →
   warn with the credential's exact expiry time and point at
-  `claude setup-token` as the durable fix, but still launch.
+  `claude setup-token` as the durable fix, but still launch. On the local
+  runtime the run takes the host's login each time the host renews it
+  (*The host refreshes; the run follows*), which the host's own Claude Code
+  does only while it is in use; a remote runtime keeps the launch copy. The
+  warning says both.
 - **`expiresAt` absent or malformed** → proceed silently. The 1-year token
   has no `expiresAt` field at all, and a best-effort freshness check must
   never harden into a hard requirement for a field that legitimately may

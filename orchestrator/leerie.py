@@ -6388,7 +6388,10 @@ class TerminalAuthFailure(BaseException):
     """Raised when a `claude -p` envelope shows the container's OAuth
     session has expired or was never logged in — a state that cannot
     recover without a human running `claude /login` (or the run being
-    restarted with a fresh `CLAUDE_CODE_OAUTH_TOKEN`).
+    restarted with a fresh `CLAUDE_CODE_OAUTH_TOKEN`). A worker holds the
+    host's current login (`_renew_worker_login`, DESIGN §6 *The host
+    refreshes; the run follows*), so this is reached only when the host had
+    no later one to give it either.
 
     Distinct from RateLimitedExit's 401/429/529 case: there the gateway
     rejected an in-flight request and a later retry can succeed once the
@@ -15606,6 +15609,60 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
         _rmtree_owned(tmp)
         _mkdir_private(tmp, Path(run_dir))
     return config, tmp
+
+
+# How often a running worker's login is renewed from the host's
+# (`_keep_login_current`); the launcher relays the host's at the same pace.
+LOGIN_RELAY_SEC = 60
+
+
+def _login_expires_at(data: bytes | None) -> int | None:
+    """`claudeAiOauth.expiresAt` of a credentials file's bytes; None when
+    there is none (no bytes, not JSON, no such integer)."""
+    try:
+        exp = json.loads(data)["claudeAiOauth"]["expiresAt"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return exp if isinstance(exp, int) and not isinstance(exp, bool) else None
+
+
+def _read_login(anchor: Path, path: Path) -> bytes | None:
+    """The credentials file `path` beneath `anchor`, read without following
+    a link; None when there is none to read."""
+    try:
+        return _read_beneath(anchor, path, limit=READ_LIMIT_CONFIG)
+    except OSError:
+        return None
+
+
+def _renew_worker_login(config: Path) -> bool:
+    """Give the worker whose CLI configuration is `config` the host's
+    current login when it is later than its own (DESIGN §6 *The host
+    refreshes; the run follows*): the host renews its login and the
+    launcher relays it to `_HOST_LOGIN`; a worker's copy otherwise dies at
+    its own `expiresAt` while the host's is valid (#652). Later is decided
+    by `expiresAt` alone, so a copy no newer than the worker's own is never
+    written over it. True when the copy was replaced. Nothing to compare
+    (no relayed login: a remote runtime or the host-side seam; the
+    long-lived token's blob has no `expiresAt`) changes nothing. The
+    worker writes its own configuration, so neither side is reached
+    through a link. A write that fails is logged and leaves the worker the
+    copy it had: renewal never ends the worker it renews."""
+    config = Path(config)
+    dst = config / ".credentials.json"
+    host = _read_login(HOME_SRC, _HOST_LOGIN)
+    host_exp = _login_expires_at(host)
+    own_exp = _login_expires_at(_read_login(config, dst))
+    if host_exp is None or own_exp is None or host_exp <= own_exp:
+        return False
+    try:
+        _write_beneath(config, dst, host, mode=0o600, make=False)
+    except OSError as e:
+        log(f"warning: could not give {_operator_path(config)} the host's "
+            f"later login ({e.strerror or type(e).__name__}); it keeps its "
+            f"own")
+        return False
+    return True
 
 
 def _confined_cli_env(run_dir: Path, sid: str,
@@ -28040,6 +28097,9 @@ LAUNCHER_ENV_ENV = "LEERIE_LAUNCHER_ENV"
 # The directory the launcher stages the operator's files in, mounted
 # read-only for the entry to copy from: no confined process reads it.
 HOME_SRC = Path("/opt/leerie-home-src")
+# The host's current Claude login, as the launcher's `_login_relay` keeps it
+# (DESIGN §6 *The host refreshes; the run follows*).
+_HOST_LOGIN = HOME_SRC / "cli" / ".claude" / ".credentials.json"
 
 
 def _command_home() -> str:
@@ -30353,6 +30413,14 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
         # applies over this environment (review round 23).
         cmd = _pin_cli_settings(list(cmd), _cli_pinned_env(worker_env))
 
+    # The worker starts on the host's current login, and keeps it while it
+    # runs (`_keep_login_current` below; DESIGN §6 *The host refreshes; the
+    # run follows*).
+    login_config = (Path(worker_env["CLAUDE_CONFIG_DIR"])
+                    if worker_env.get("CLAUDE_CONFIG_DIR") else None)
+    if login_config is not None:
+        _renew_worker_login(login_config)
+
     # The prompt is staged to a temp file BEFORE the spawn, and that file —
     # already positioned at byte 0 with the whole payload on disk — becomes
     # the child's stdin. The CLI's 3 s first-byte deadline is therefore
@@ -30984,7 +31052,17 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 f"(pid={proc.pid}, hard kill at "
                 f"{timeout}s){tail_note}")
 
+    async def _keep_login_current():
+        # A running worker's copy of the login takes the host's later one
+        # as it comes, so the CLI finds it on disk when its old token is
+        # refused (DESIGN §6 *The host refreshes; the run follows*).
+        while True:
+            await asyncio.sleep(LOGIN_RELAY_SEC)
+            _renew_worker_login(login_config)
+
     watchdog_task = asyncio.create_task(_idle_watchdog())
+    login_task = (asyncio.create_task(_keep_login_current())
+                  if login_config is not None else None)
     try:
         # Mark this worker as asyncio-managed so `_zombie_reaper` never
         # `waitpid`s it and steals its exit status from asyncio's child watcher.
@@ -31041,6 +31119,10 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 watchdog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await watchdog_task
+                if login_task is not None:
+                    login_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await login_task
                 # Read the cgroup's final oom_kill counter BEFORE destroy tears the
                 # cgroup down — destroy rmdirs it, so this is the last point a stat
                 # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
