@@ -451,9 +451,15 @@ def _with_unmet_before(leerie, tmp_path):
 def test_recheck_records_remedied(leerie, tmp_path, monkeypatch):
     st, run_dir = _with_unmet_before(leerie, tmp_path)
     calls = _patch_judge(leerie, monkeypatch, [_verdicts(True, True)] * 3)
+    lines: list[str] = []
+    monkeypatch.setattr(leerie, "log", lines.append)
     asyncio.run(leerie._run_delivery_recheck(
         run_dir, st, _caps(leerie), MODELS, EFFORTS))
     gate = st.data["delivery_gate"]
+    # Read and found met: remedied, and said so (#613's positive control).
+    assert gate["unknown_after"] == []
+    assert ("  delivery gate: 1 of 1 previously-unmet required item(s) "
+            "verified remedied") in lines
     # The 2-of-3 unmet verdict it replaces is re-voted whole: one met
     # sample never overturns a majority (DESIGN §8 *A re-check replaces a
     # verdict only on a tree that changed, and only by the vote that made
@@ -493,6 +499,133 @@ def test_recheck_is_idempotent(leerie, tmp_path, monkeypatch):
     asyncio.run(leerie._run_delivery_recheck(
         run_dir, st, _caps(leerie), MODELS, EFFORTS))
     assert calls == []
+
+
+# === #613: unknown is never remedied (DESIGN §8 *Remedied is a verdict the
+# recheck reached, never an absence*) =======================================
+
+def _patch_judge_fn(leerie, monkeypatch, make):
+    """Stub claude_p answering every delivery_judge call — samples and the
+    re-asks for uninspected items alike — with `make(kwargs)`."""
+    calls: list[dict] = []
+
+    async def fake_claude_p(**kwargs):
+        if kwargs.get("schema_key") == "delivery_enumerator":
+            return {"sets": []}
+        assert kwargs.get("schema_key") == "delivery_judge"
+        calls.append(kwargs)
+        return make(kwargs)
+
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    return calls
+
+
+def _recheck_logged(leerie, st, run_dir, monkeypatch) -> list[str]:
+    lines: list[str] = []
+    monkeypatch.setattr(leerie, "log", lines.append)
+    asyncio.run(leerie._run_delivery_recheck(
+        run_dir, st, _caps(leerie), MODELS, EFFORTS))
+    return lines
+
+
+def test_recheck_never_reports_an_uninspected_item_remedied(
+        leerie, tmp_path, monkeypatch):
+    """#613, measured: the recheck logged an item uninspected and, on the
+    next line, "all previously-unmet required items verified remedied".
+    No sample ever returns a verdict for the confirmed-unmet item 1, not
+    even re-asked: it is unknown, recorded so, and nothing is remedied."""
+    st, run_dir = _with_unmet_before(leerie, tmp_path)
+    calls = _patch_judge_fn(leerie, monkeypatch, lambda kw: {
+        "verdicts": [_judge_verdict(0, True, "ok")]})
+    lines = _recheck_logged(leerie, st, run_dir, monkeypatch)
+    gate = st.data["delivery_gate"]
+    # Three samples, each re-asked once for item 1.
+    assert len(calls) == 6
+    assert gate["routed_after"]["not_inspected"] == [1]
+    assert gate["unmet_after"] == []
+    assert gate["unknown_after"] == [{
+        "item_index": 1, "item": ITEMS[1]["item"],
+        "reason": ("the delivery judge did not inspect it, even when "
+                   "re-asked for it")}]
+    assert json.loads(st.path.read_text())["delivery_gate"][
+        "unknown_after"] == gate["unknown_after"]
+    assert not any("remedied" in ln and "never counted" not in ln
+                   for ln in lines), lines
+    assert any(ln.startswith("  delivery gate: 1 previously-unmet required "
+                             "item(s) NOT verified")
+               and ITEMS[1]["item"] in ln for ln in lines), lines
+
+
+def test_recheck_never_reports_a_worker_only_item_remedied(
+        leerie, tmp_path, monkeypatch):
+    """The other `unknown`: every unmet vote for item 1 is a met resting
+    only on a command a worker ran (`record_worker_only`) — not confirmed
+    unmet, not met."""
+    st, run_dir = _with_unmet_before(leerie, tmp_path)
+
+    def make(kw):
+        v = _judge_verdict(1, False, "a worker ran it")
+        v["rejected"] = "record_worker_only"
+        return {"verdicts": [_judge_verdict(0, True, "ok"), v]}
+
+    _patch_judge_fn(leerie, monkeypatch, make)
+    lines = _recheck_logged(leerie, st, run_dir, monkeypatch)
+    gate = st.data["delivery_gate"]
+    assert gate["unmet_after"] == []
+    assert [(u["item_index"], u["reason"]) for u in gate["unknown_after"]] \
+        == [(1, "its only evidence is a command a worker ran in its own "
+                "working tree, which leerie does not re-run")]
+    assert not any("verified remedied" in ln for ln in lines), lines
+
+
+def test_recheck_counts_only_read_items_remedied(
+        leerie, tmp_path, monkeypatch):
+    """Two confirmed-unmet items: the recheck reads item 0 met and never
+    inspects item 1. One is remedied, one unknown — the count says 1 of 2."""
+    st, run_dir = _state(leerie, tmp_path, delivery_gate={
+        "unmet_before": [{"item_index": i, "item": ITEMS[i]["item"],
+                          "evidence": "e"} for i in (0, 1)],
+        "samples_before": 3})
+    _patch_judge_fn(leerie, monkeypatch, lambda kw: {
+        "verdicts": [_judge_verdict(0, True, "ok")]})
+    lines = _recheck_logged(leerie, st, run_dir, monkeypatch)
+    gate = st.data["delivery_gate"]
+    assert [u["item_index"] for u in gate["unknown_after"]] == [1]
+    assert ("  delivery gate: 1 of 2 previously-unmet required item(s) "
+            "verified remedied") in lines
+
+
+def test_contract_only_recheck_reports_no_item_remedied(
+        leerie, tmp_path, monkeypatch):
+    """A recheck run for the contract alone had no unmet item to remedy."""
+    st, run_dir = _state(
+        leerie, tmp_path,
+        delivery_gate={"unmet_before": [], "samples_before": 3,
+                       "contract_before": {"verdict": "unmet",
+                                           "evidence": "x"}},
+        defect_scope={"applicable": True, "defect_shape": "s",
+                      "sites": ["a"]})
+    _patch_judge_fn(leerie, monkeypatch, lambda kw: {
+        **_verdicts(True, True), "contract": {"verdict": "met",
+                                              "evidence": "fine"}})
+    lines = _recheck_logged(leerie, st, run_dir, monkeypatch)
+    gate = st.data["delivery_gate"]
+    assert gate["contract_after"]["verdict"] == "met"
+    assert gate["unknown_after"] == []
+    assert not any("remedied" in ln for ln in lines), lines
+
+
+@pytest.mark.parametrize("detail, want", [
+    ({"worker_only": True, "not_inspected": True},
+     "its only evidence is a command a worker ran in its own working tree, "
+     "which leerie does not re-run"),
+    ({"not_inspected": True},
+     "the delivery judge did not inspect it, even when re-asked for it"),
+    ({"unmet_votes": 0, "uninspected": 1}, None),
+    (None, None),
+])
+def test_judged_unknown_reason(leerie, detail, want):
+    assert leerie._judged_unknown_reason(detail) == want
 
 
 # === the conformer section (the routed value) ==============================

@@ -15194,6 +15194,18 @@ matching (Language-to-JSON). Two reliability rules shape the consumer:
   that pass, the judge runs again (same vote rules): the fixer's
   self-report is never trusted, same discipline as
   `check_rebaser_worktree_state`.
+- **Remedied is a verdict the recheck reached, never an absence.** The
+  recheck's word on each confirmed-unmet item is one of three: still
+  unmet (its vote confirmed it), unknown (no sample inspected it even
+  when re-asked, or its met rests only on a command a worker ran —
+  *Every item is judged before its vote counts*), or remedied (it read
+  the item and did not confirm it unmet). Absence from the unmet list
+  is not the third: measured on one run, the recheck logged two items
+  uninspected and, on the next line, "all previously-unmet required
+  items verified remedied" — one of those two had been confirmed unmet
+  before the pass. An unknown item is recorded as unknown and named so;
+  only an item the recheck read is reported remedied, and a recheck
+  that ran for the contract alone reports nothing remedied.
 
 A residual after the recheck ships anyway — fail-open toward shipping,
 recorded loudly in `state.data["delivery_gate"].unmet_after` — because

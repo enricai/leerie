@@ -782,13 +782,14 @@ STATE_FIELDS = (
     "no_work_falsifier",
     # delivery_gate: audit record of the finalize-side required-items
     # verification on the integrated staging tree (DESIGN §8 *The
-    # delivery gate*): {unmet_before[], unmet_after[], samples_before,
-    # samples_after, contract_before?, contract_after?} — the contract
-    # halves carry the finding-level verdict (DESIGN §8 *The gate
-    # judges the finding, not only the items*). unmet_after == [] means
-    # every confirmed-unmet item
-    # was remedied by the final-conformer round it was routed into;
-    # non-empty unmet_after is the persisted residual the operator (and
+    # delivery gate*): {unmet_before[], unmet_after[], unknown_after[],
+    # samples_before, samples_after, contract_before?, contract_after?} —
+    # the contract halves carry the finding-level verdict (DESIGN §8 *The
+    # gate judges the finding, not only the items*). An unmet_before item
+    # is remedied only when it is in neither unmet_after nor unknown_after
+    # (the ones the recheck left unknown — DESIGN §8 *Remedied is a
+    # verdict the recheck reached, never an absence*); non-empty
+    # unmet_after is the persisted residual the operator (and
     # the next run's planner, via the classifier) can see. judged_before /
     # judged_after {sha, tree, unmet[], details[]} record what each judge pass
     # saw; final delivery detection (DESIGN §8 *Delivery detection*) adds
@@ -71543,7 +71544,10 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     """Second half of the delivery gate: after the final-conformer pass
     was handed the confirmed-unmet items, mechanically re-verify — never
     trust the fixer's self-report (the same discipline as
-    `check_rebaser_worktree_state`). Records `unmet_after` either way;
+    `check_rebaser_worktree_state`). Records `unmet_after` either way,
+    and `unknown_after`: the previously-unmet items the pass left unknown
+    — never reported remedied, since remedied is a verdict the recheck
+    reached, never an absence from its unmet list (DESIGN §8);
     a non-empty residual ships anyway (fail-open toward shipping) but
     loudly, and the record is what the operator and the next run's
     classifier can see."""
@@ -71604,6 +71608,20 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
             "residual unrecorded (advisory)")
         return
     gate["unmet_after"] = unmet
+    # Remedied is a verdict the recheck reached, never an absence from its
+    # unmet list (DESIGN §8): a previously-unmet item it left unknown is
+    # recorded as unknown.
+    still = {u["item_index"] for u in unmet}
+    unknown_after = []
+    for u in unmet_before:
+        i = u.get("item_index")
+        why = (None if i in still
+               else _judged_unknown_reason(details.get(i)))
+        if why:
+            unknown_after.append({"item_index": i,
+                                  "item": str(u.get("item") or ""),
+                                  "reason": why})
+    gate["unknown_after"] = unknown_after
     gate["samples_after"] = n
     gate["evidence_after"] = ev_counts
     gate["judged_after"] = _delivery_judged_record(judged_sha, unmet,
@@ -71636,9 +71654,19 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
             "proceeds (fail-open), residual recorded in state.json "
             "delivery_gate.unmet_after: "
             + "; ".join((i.get("item") or "")[:80] for i in unmet))
-    else:
-        log("  delivery gate: all previously-unmet required items "
-            "verified remedied")
+    if unknown_after:
+        log(f"  delivery gate: {len(unknown_after)} previously-unmet "
+            "required item(s) NOT verified — the recheck left them unknown, "
+            "never counted remedied, recorded in "
+            "delivery_gate.unknown_after: "
+            + "; ".join(f"{u['item'][:80]} ({u['reason']})"
+                        for u in unknown_after))
+    remedied = (len(unmet_before) - len(unknown_after)
+                - sum(1 for u in unmet_before
+                      if u.get("item_index") in still))
+    if remedied:
+        log(f"  delivery gate: {remedied} of {len(unmet_before)} "
+            "previously-unmet required item(s) verified remedied")
 
 
 # --- Contract literals (DESIGN §8 *Typed evidence for the delivery judge*;
@@ -73331,6 +73359,22 @@ def _pr_intent_lines(state: dict) -> list[str]:
                          f"{_pr_code(e.get('locator'))}: "
                          f"\"{_pr_entry(e.get('quote'))}\"")
     return lines
+
+
+def _judged_unknown_reason(detail: object) -> str | None:
+    """Why a delivery-judge pass's item detail is `unknown` — neither met
+    nor unmet — or None when the pass settled it (DESIGN §8 *Every item is
+    judged before its vote counts*). The one rule every reader of a pass's
+    details applies: an item absent from the confirmed-unmet list is not
+    thereby met."""
+    if not isinstance(detail, dict):
+        return None
+    if detail.get("worker_only"):
+        return ("its only evidence is a command a worker ran in its own "
+                "working tree, which leerie does not re-run")
+    if detail.get("not_inspected"):
+        return "the delivery judge did not inspect it, even when re-asked for it"
+    return None
 
 
 def _delivery_judged_record(sha: str, unmet: list[dict],
@@ -75265,23 +75309,13 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             evidence.append("changed under paths the item keeps unchanged: "
                             + ", ".join(settled["files"][:10]))
             evidence_by["untouched_paths"] = evidence[-1][:1200]
-        if not by and (details_by_idx.get(i) or {}).get("worker_only"):
-            # Its met rests only on a command a worker ran: unknown, and
-            # listed for a human (`_set_record_worker_gap`), never met.
+        unknown_why = _judged_unknown_reason(details_by_idx.get(i))
+        if not by and unknown_why:
+            # The judge read nothing that settles it: unknown, listed for a
+            # human (`_set_record_worker_gap`, `_set_judge_uninspected_gap`),
+            # never met.
             row.update(verdict="unknown", by=[], falsifier=fi,
-                       judge=details_by_idx.get(i),
-                       reason=("its only evidence is a command a worker ran "
-                               "in its own working tree, which leerie does "
-                               "not re-run"))
-            rows.append(row)
-            continue
-        if not by and (details_by_idx.get(i) or {}).get("not_inspected"):
-            # No judge sample read it, even when re-asked for it: unknown,
-            # listed for a human (`_set_judge_uninspected_gap`), never met.
-            row.update(verdict="unknown", by=[], falsifier=fi,
-                       judge=details_by_idx.get(i),
-                       reason=("the delivery judge did not inspect it, even "
-                               "when re-asked for it"))
+                       judge=details_by_idx.get(i), reason=unknown_why)
             rows.append(row)
             continue
         if crashed and not by and settled is None:
