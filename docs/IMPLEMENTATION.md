@@ -10590,8 +10590,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     (`delivery_judge_crash_retries`, then `unknown`) and the ratchet's
     (`error` → every prior met item unverified) take it. Each
     judge verdict's citation paths are made relative to that `cwd`
-    (`_relative_cites(v, cwd)`, `_delivery_cite_rel`; `RECORD`/`ABSENT`
-    left alone) before screening against staging's HEAD. `_verify_delivery_cite` reads
+    (`_relative_cites(v, cwd)`, `_delivery_cite_rel`; `RECORD`/`ABSENT`/
+    `UNCHANGED` left alone) before screening against staging's HEAD. `_verify_delivery_cite` reads
     `git show HEAD:<rel>` / `git grep … HEAD`, `_d1_untouched_verdict`
     `git diff <own_start>..HEAD`, `_evaluate_acceptance_sets` the run's kept
     evaluation tree at `rev`, and a `RECORD` cite verifies only against
@@ -11884,7 +11884,8 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   both (`_delivery_cite_norm`) — DESIGN §8 *A citation is anchored on its
   file, its lines and its content*), in one of the record's
   orchestrator entries (`RECORD` → `record_ok` when the quote is in
-  `record.own` — `_ExecutedRecord(text, own, workers, base_status)`, `own` built by
+  `record.own` — `_ExecutedRecord(text, own, workers, base_status,
+  own_start)`, `own` built by
   `_delivery_record` from `_orchestrator_results_digest` alone, so no
   worker text can enter it; a plain `str` record has no `own` and verifies
   nothing; review round 12 claims H1, round 13 H1. `_executed_commands_digest` joins a
@@ -11896,11 +11897,25 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `absent_found`, anything else `bad_regex`; a run cut at
   `DELIVERY_GREP_TIMEOUT_SEC` = 60 s is `absent_unmeasured`, logged; neither
   it nor `bad_regex` (no search ran: `_ABSENT_UNCHECKED`) is in
-  `_DELIVERY_CITE_OK`. Those two and the base-status rule's four
+  `_DELIVERY_CITE_OK`), or an `UNCHANGED:<path>` claim
+  (`_verify_unchanged_cite(spec, tree, own_start, cache)`, memoised by
+  path and own start; both git calls `--literal-pathspecs`, so a
+  bracketed directory is itself): `unchanged_ok` (in `_DELIVERY_CITE_OK`)
+  when `git diff --name-only <own_start>..HEAD -- <path>` lists no file,
+  `unchanged_found` (a refutation, outside every soft set) when it lists
+  one — a file the run added under a path that named nothing at the own
+  start included — and `unchanged_unmeasured` when no `record.own_start`
+  (a plain `str` record has none), the path is empty, absolute or has a
+  `..` component, git fails, or the diff lists nothing and `git ls-tree
+  -r --name-only <own_start> -- <path>` names no file: a path that named
+  nothing then and names nothing since shows nothing (DESIGN §8 *Delivery detection*, #669). `_ExecutedRecord.own_start` is
+  `_acceptance_own_start(st)`, set by `_delivery_record`. Those three
+  unchecked statuses (`_ABSENT_UNCHECKED` = `{absent_unmeasured,
+  bad_regex, unchanged_unmeasured}`) and the base-status rule's four
   (`_DELIVERY_CITE_NOT_BASE_FAILING`, below) are
   `_DELIVERY_CITE_SHOWS_NOTHING = _ABSENT_UNCHECKED |
   _DELIVERY_CITE_NOT_BASE_FAILING`: a real citation that neither shows nor
-  refutes the part (DESIGN §8 *Delivery detection*, #748, #587). A met part
+  refutes the part (DESIGN §8 *Delivery detection*, #748, #587, #669). A met part
   no citation verifies, one of them in that set, is typed
   `not_inspected` by `_delivery_screen_sample` (`_part_held_by_unshown_cite`)
   — re-asked, then unknown, never an unmet vote — but only when no other
@@ -12245,9 +12260,14 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   "test_outcome"` are removed; when any was, whatever the judge's `met`,
   `met` becomes True if every remaining part is `met` (then
   citation-checked as usual) or none remains (`settled_by:
-  "test_id_diff"`, no citation check, never `no_parts`); otherwise the
-  judge's `met` stands (a `met: true` over an unmet part is rejected
-  `part_not_met` downstream). `_delivery_screen_sample` passes `owns=True`
+  "test_id_diff"`, no citation check, never `no_parts`); when none was,
+  a non-empty parts list all typed `met` makes `met` True too, whatever
+  the judge's `met` (a verdict is the reading of its typed parts, DESIGN
+  §8 *Delivery detection*, #669 — a `met: false` over parts that all hold
+  names no failing fact; the ratchet's `_sample` reads its verdicts
+  through the same function); otherwise the judge's `met` stands (a
+  `met: true` over an unmet part is rejected `part_not_met` downstream;
+  a verdict with no parts keeps its boolean). `_delivery_screen_sample` passes `owns=True`
   for an item whose `_delivery_checklist` is non-empty (it declares a part
   the judge owns): a verdict with no part left is then not settled — its
   `met` stands, it is rejected `no_parts` if it claimed met, and its

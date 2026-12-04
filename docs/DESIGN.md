@@ -16319,7 +16319,29 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   (`_verify_delivery_cite`); `path: "RECORD"` is checked against the
   executed-commands record; `path: "ABSENT"` / `"ABSENT:<pathspec>"`
   is the absence claim, which code re-runs as `git grep -E` and accepts
-  only when nothing matches. The regex is a worker's, so its run is
+  only when nothing matches; `path: "UNCHANGED:<path>"` is the claim
+  that a file or directory is as the run found it, which code re-runs as
+  `git diff --name-only <own start>..HEAD -- <path>` (the diff that
+  settles an `untouched_paths` item, over a literal path: `app/[id]/` is
+  that directory, not a glob class) and accepts only when no file is
+  listed — a listed file refutes it. **Every observable a part can rest
+  on has a citation form code checks**: without one, a judge that
+  verified a part correctly has nothing to cite, and its `met` is
+  rejected as uncited. #669: an item "remove the fallback from one page
+  only; leave two other paths untouched" was split into those two
+  parts; the second is not the item's whole content, so it was not
+  `untouched_paths` and went to the judge, which could show it only by
+  running `git diff` itself — a command that is in no record code
+  checks. Two of three samples found both parts met and were rejected,
+  the item was confirmed unmet with no unmet part, no location and no
+  falsifier probe, the re-drive spent both rounds on an implementer
+  reporting the item already held, and the run ended `unconverged`. An
+  `UNCHANGED` claim no diff could check — no own start recorded, a path
+  that is absolute or climbs out with `..`, a git error, or a path that
+  named no file at the own start and names none since (a diff over
+  nothing lists nothing, and would read "unchanged" about nothing; a file
+  the run added there is listed, and refutes the claim) — shows nothing, like an absence
+  no search ran. The regex is a worker's, so its run is
   bounded (`DELIVERY_GREP_TIMEOUT_SEC`); a run the bound cuts measured
   nothing, so the citation verifies nothing and is no finding against
   the regex either, and a `met` part only such a claim holds back was not
@@ -16356,7 +16378,18 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   unmeasured part, never to a re-drive no implementer could satisfy. A `met` whose parts are not all `met`, or
   whose every part does not carry at least one verified citation, is
   rejected — counted as an unmet vote — so a fabricated quote cannot buy
-  a `met`. The pack and the 2-of-3 dispute vote are unchanged; the
+  a `met`. **A verdict is the reading of its typed parts, never of its
+  `met` alone**: a verdict whose parts are all `met` is a `met` claim
+  whatever its `met` says, checked as one; an unmet vote comes from a
+  part typed `unmet` — the failing fact, handed on as the item's
+  `unmet_parts` — or from a `met` claim the check rejects. A `met:
+  false` over parts that all hold names no failing fact, and counted on
+  the boolean it would confirm an item nothing shows undelivered (#669;
+  the judge prompt asks for `met: false` when a part cannot be verified,
+  which is what `not_inspected` is for). The ratchet's re-verification
+  reads its verdicts the same way. A verdict with no parts keeps its
+  boolean: a `met` with none is rejected, an unmet with none is the
+  judge's vote. The pack and the 2-of-3 dispute vote are unchanged; the
   benched pipeline's per-item re-judge is not added (*Grouped judging*
   measured it at 8.6× a pass for no catch). Unlike the benched verifier,
   a real quote cited at the wrong lines still verifies: it is a

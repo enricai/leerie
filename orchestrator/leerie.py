@@ -5224,7 +5224,9 @@ SCHEMAS: dict[str, dict] = {
                 "properties": {
                     # Repo-relative path, or "RECORD" (the executed-
                     # commands record), or "ABSENT" / "ABSENT:<pathspec>"
-                    # (an extended regex that must match nothing).
+                    # (an extended regex that must match nothing), or
+                    # "UNCHANGED:<path>" (a literal file or directory no
+                    # file of which changed since the run's own start).
                     "path": {"type": "string"},
                     "line_start": {"type": "integer"},
                     "line_end": {"type": "integer"},
@@ -61091,7 +61093,8 @@ def _executed_command_entries(leerie_dir: Path, repo_root: Path,
 # A quote shorter than this once whitespace-normalised matches by accident.
 _DELIVERY_CITE_MIN_QUOTE = 8
 # Citation statuses that verify (`_verify_delivery_cite`).
-_DELIVERY_CITE_OK = frozenset({"ok", "drift", "record_ok", "absent_ok"})
+_DELIVERY_CITE_OK = frozenset({"ok", "drift", "record_ok", "absent_ok",
+                               "unchanged_ok"})
 # The bound on one re-run of a worker's regex (an `ABSENT` citation, an
 # enumerator's search) as `git grep -E` on HEAD: the regex is the worker's,
 # and its run blocks the event loop. The bound `_sweep_site_lines` puts on
@@ -61135,15 +61138,20 @@ class _ExecutedRecord(str):
     # of the tree judged, from state alone): which test citations are
     # evidence (`_verify_delivery_cite`).
     base_status: dict
+    # The commit the run started from (`_acceptance_own_start`): what an
+    # `UNCHANGED:<pathspec>` cite is diffed against. None verifies none.
+    own_start: str | None
 
     def __new__(cls, text: str, own: str = "",
                 workers: Iterable[tuple[str, str]] = (),
-                base_status: dict | None = None
+                base_status: dict | None = None,
+                own_start: str | None = None
                 ) -> "_ExecutedRecord":
         obj = super().__new__(cls, text)
         obj.own = own
         obj.workers = tuple(workers)
         obj.base_status = dict(base_status or {})
+        obj.own_start = own_start or None
         return obj
 
 
@@ -61182,6 +61190,46 @@ def _delivery_head_text(tree: str | Path, rel: str,
     return memo[rel]
 
 
+def _verify_unchanged_cite(spec: str, tree: str | Path,
+                           own_start: str | None,
+                           cache: dict | None = None) -> str:
+    """The status of an `UNCHANGED:<spec>` citation — the claim that the
+    file or directory `spec` names, taken literally, is as the run found it
+    (DESIGN §8 *Delivery detection*, #669): `unchanged_ok` when `git diff
+    --name-only <own start>..HEAD -- <spec>` lists no file,
+    `unchanged_found` when it lists one — a file the run added under a path
+    that named nothing at the own start too. `unchanged_unmeasured` — no
+    diff checked the claim — when there is no own start, the path is
+    empty, absolute or climbs out with `..`, git fails, or the diff lists
+    nothing and `spec` names no file at the own start: a claim about
+    nothing shows nothing. A literal pathspec,
+    so `app/[id]/` is that directory, never a glob class. Memoised in
+    `cache` by path and own start."""
+    memo = cache if cache is not None else {}
+    p = spec.strip()
+    key = ("UNCHANGED", p, own_start)
+    if key in memo:
+        return memo[key]
+    status = "unchanged_unmeasured"
+    if own_start and p and not p.startswith("/") \
+            and ".." not in p.split("/"):
+        diff = subprocess.run(
+            ["git", "--literal-pathspecs", *_tree_git_args(tree), "diff",
+             "--name-only", f"{own_start}..HEAD", "--", p],
+            capture_output=True, text=True, check=False)
+        if diff.returncode == 0 and diff.stdout.strip():
+            status = "unchanged_found"
+        elif diff.returncode == 0:
+            named = subprocess.run(
+                ["git", "--literal-pathspecs", *_tree_git_args(tree),
+                 "ls-tree", "-r", "--name-only", own_start, "--", p],
+                capture_output=True, text=True, check=False)
+            if named.returncode == 0 and named.stdout.strip():
+                status = "unchanged_ok"
+    memo[key] = status
+    return status
+
+
 def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                            cache: dict | None = None
                            ) -> tuple[str, int, int]:
@@ -61205,9 +61253,11 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
     must find nowhere — `absent_unmeasured` when that run is cut by
     `DELIVERY_GREP_TIMEOUT_SEC`: it verifies nothing, and a met part it
     alone holds back is not inspected (`_delivery_screen_sample`), never
-    an unmet vote. Substring checks after NFC/whitespace normalisation
-    with backslashes removed from both sides (`_delivery_cite_norm`) —
-    never a parse of the judge's prose."""
+    an unmet vote; `unchanged_ok` / `unchanged_found` /
+    `unchanged_unmeasured` for `path: "UNCHANGED:<pathspec>"`
+    (`_verify_unchanged_cite`). Substring checks after NFC/whitespace
+    normalisation with backslashes removed from both sides
+    (`_delivery_cite_norm`) — never a parse of the judge's prose."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
@@ -61227,6 +61277,10 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                          {0: "absent_found", 1: "absent_ok"}.get(
                              r.returncode, "bad_regex"))
         return memo[key], 0, 0
+    if head.startswith("UNCHANGED:"):
+        return _verify_unchanged_cite(
+            path.split(":", 1)[1].strip(), tree,
+            getattr(record, "own_start", None), cache), 0, 0
     q = _delivery_cite_norm(quote)
     short = len(q) < _DELIVERY_CITE_MIN_QUOTE
     ls, le = cite.get("line_start"), cite.get("line_end")
@@ -61608,8 +61662,9 @@ def _delivery_unmet_parts(v: dict, tree: str | Path, record: str,
 
 def _delivery_unmet_locations(parts: list | None) -> list[dict]:
     """Typed offending locations `[{path, start_line, end_line}]` of an
-    item's judge `unmet_parts` (their cites already verified): `RECORD`
-    and `ABSENT` cites name no file and are dropped; duplicates collapse."""
+    item's judge `unmet_parts` (their cites already verified): `RECORD`,
+    `ABSENT` and `UNCHANGED` cites name no file and are dropped;
+    duplicates collapse."""
     out: list[dict] = []
     seen: set = set()
     for p in parts or []:
@@ -61618,7 +61673,7 @@ def _delivery_unmet_locations(parts: list | None) -> list[dict]:
                 continue
             path = str(c.get("path") or "").strip()
             if not path or path.upper() == "RECORD" \
-                    or path.upper().startswith("ABSENT"):
+                    or path.upper().startswith(("ABSENT", "UNCHANGED:")):
                 continue
             loc: dict = {"path": path}
             for src, dst in (("line_start", "start_line"),
@@ -61650,7 +61705,7 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
             return c
         path = str(c.get("path") or "")
         if path.upper() in ("RECORD", "TASK") or path.upper().startswith(
-                "ABSENT"):
+                ("ABSENT", "UNCHANGED:")):
             return c
         return {**c, "path": _delivery_cite_rel(path, cwd)}
 
@@ -61684,8 +61739,11 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
 
 # An `ABSENT` claim no search checked: the bound cut its run
 # (`absent_unmeasured`), or `git grep -E` could not read its regex
-# (`bad_regex`). Neither shows the absence, and neither refutes it.
-_ABSENT_UNCHECKED = frozenset({"absent_unmeasured", "bad_regex"})
+# (`bad_regex`); or an `UNCHANGED` claim no diff checked
+# (`unchanged_unmeasured`: no own start, an unsafe path, a git error, a
+# path naming nothing then or since). None shows its claim, and none refutes it.
+_ABSENT_UNCHECKED = frozenset({"absent_unmeasured", "bad_regex",
+                               "unchanged_unmeasured"})
 
 
 # A real citation that shows nothing and refutes nothing (DESIGN §8
@@ -62678,7 +62736,8 @@ def _delivery_record(leerie_dir: Path, st: "State",
     files = (bs.get("files") if isinstance(bs, dict) and bs.get("measured")
              else None)
     return _ExecutedRecord("\n".join(x for x in (workers, own) if x), own,
-                           entries, files if isinstance(files, dict) else None)
+                           entries, files if isinstance(files, dict) else None,
+                           _acceptance_own_start(st))
 
 
 async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
@@ -62847,12 +62906,14 @@ def _settle_test_outcome_part(row: dict) -> dict:
 
 def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     """A judge verdict without its parts typed `test_outcome` — the failing-
-    test-ID diff settles those, not the judge (DESIGN §8). When any was
-    dropped, the verdict is the judge's over the parts it owns, whatever its
-    `met` said: met if every remaining part is met (still citation-checked
-    downstream), or if none remains (`settled_by: test_id_diff`) — a met
-    claim with no judge-owned part left has nothing to check, so it is not
-    `no_parts`. `owns`: the item declares a part the judge owns (a
+    test-ID diff settles those, not the judge (DESIGN §8) — and read from
+    the parts it owns, whatever its `met` said (DESIGN §8 *Delivery
+    detection*: a verdict is the reading of its typed parts, #669): met if
+    every one is met (still citation-checked downstream) — a `met: false`
+    over parts that all hold names no failing fact. When a test-outcome
+    part was dropped, also met if none remains (`settled_by:
+    test_id_diff`) — a met claim with no judge-owned part left has nothing
+    to check, so it is not `no_parts`. `owns`: the item declares a part the judge owns (a
     non-empty `_delivery_checklist`); then a verdict with none left answered
     none of its entries and is not settled — it stays for
     `_delivery_uninspected` to re-ask (DESIGN §8 *An item is judged on its
@@ -62864,6 +62925,9 @@ def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     rest = [p for p in parts
             if not (isinstance(p, dict) and p.get("kind") == "test_outcome")]
     if len(rest) == len(parts):
+        if rest and all(isinstance(p, dict) and p.get("status") == "met"
+                        for p in rest):
+            return {**v, "met": True}
         return v
     out = {**v, "parts": rest,
            "test_outcome_parts_dropped": len(parts) - len(rest)}
