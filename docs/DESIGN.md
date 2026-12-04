@@ -17506,14 +17506,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    rewrite of it, which would be a test agreeing with the probe), the
    probe, and every production module either test reaches through the
    import graph at the base (`_contradiction_code_files`; B3's one
-   sonnet miss, below, lacked a module). It answers four facts — the same
-   entry point, the same input by meaning, the same observable, and
-   `mutually_exclusive` — with quotes. Code then checks every quote is
-   verbatim in the file it names, and that each test supplies at least
-   one quoted assertion inside its named case's assertion spans
+   sonnet miss, below, lacked a module). It answers five facts — the same
+   entry point, the same input by meaning, the same observable,
+   `mutually_exclusive`, and whether the joint implementation it found
+   needs a distinction the code does not make today
+   (`needs_new_distinction`, below) — with quotes. Code then checks every
+   quote is verbatim in the file it names, and that each test supplies at
+   least one quoted assertion inside its named case's assertion spans
    (`scripts/test-case-facts.cjs` `asserts`, run on the base form and the
    probe in a held-out sandbox, as the falsifier's facts are). Only when
-   all four facts are true and every check holds is the verdict
+   the first four facts are all true and every check holds is the verdict
    `exclusive`, and only when every pinned case the commit broke is
    `exclusive` with some item's probe does the rule change: the cases are
    task-required. They stop counting as the commit's base-form changes and
@@ -17658,16 +17660,38 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    when both cases drive the same entry point and assert the same
    observable (`same_entry_point` and `same_observable`): two tests written
    from the task about one property of one behaviour, which can pass
-   together only by telling their inputs apart. Only its `yes` makes the
-   case task-required; its `no` leaves the case a regression and the
-   keep-both swing as before. A `both_can_hold` on different entry points
-   or observables asks nothing (in that run, 13 of the 16 pairs, 12 of them
-   different functions with every fact false), and a base case's never
-   does. The rule reads the judge's benched facts only. The pacing pair is
-   one it does not reach: by the judge's own facts its cases differ in
-   entry point and observable, as the 12 unrelated pairs do, and telling
-   it apart from them would take a new judge fact — a change to the benched
-   prompt, which ships only measured (#665). A case task-required this way is
+   together only by telling their inputs apart. It goes there too when the
+   joint implementation needs a distinction the production code does not
+   make today — a new branch or condition, a threshold or special-cased
+   value, a new option, parameter or mode, a different keying for one case
+   than the other (`needs_new_distinction`, the judge's fifth fact; #665).
+   The pacing pair is that shape: by the judge's own facts its cases
+   differ in entry point and observable, as the 12 unrelated pairs do, and
+   what sets it apart is that the only way to pass both is a keying option
+   no item asks for, while an unrelated pair passes both with no
+   distinction at all — a change that meets the item leaves what the other
+   case asserts as it is. Whether the task wants the new distinction, or
+   wants the run's test changed, is the same reading. Only the resolver's
+   `yes` makes the case task-required; its `no` leaves the case a
+   regression and the keep-both swing as before. A `both_can_hold` that
+   needs no new distinction, on different entry points or observables,
+   asks nothing, and a base case's never does: for a base case a new
+   distinction that keeps both is the fix's job. The rule reads the judge's
+   benched facts only. The fifth fact was benched before it shipped
+   (synthetic representative cases, as the cross-invocation carve-out was;
+   claude -p, opus high, 6 samples per arm, the prompt before and after):
+   `mutually_exclusive` did not move — the cross-invocation-state shape
+   judged `exclusive` 6 of 6 on both prompts, and the four both-can-hold
+   shapes above gave 0 false `exclusive` of 24 on both; the new fact was
+   true 6 of 6 on a joint implementation that special-cases a fixture
+   value (a threshold) and 6 of 6 on one that adds a keying option to a
+   helper the item's entry point calls, and false on 18 of 18 unrelated
+   pairs (two modules; two functions of one module; two functions sharing
+   a helper). It is also true when the item asks for a real new branch (an
+   input selecting a different redirect code, 6 of 6; a column the code
+   does not read yet, 6 of 6): for a run-written case the resolver, given
+   the joint implementation, tells a distinction the task asks for from a
+   special case for two tests. A case task-required this way is
    never one a swing is told to keep (`keep_pinned`), and it does not stop
    the judging of the group's other cases. A rollback's note on a run-written case calls it
    the run's own test, never "this existing test", and it is never told to
@@ -27842,11 +27866,12 @@ the evidence, and its answer is applied by code:
      probe asserts, so the run's test case must change — `no` when that
      test carries out this or another required item. Only `yes` makes it
      task-required. A run-written case's `both_can_hold` on the same entry
-     point and the same observable is asked too, with the judge's joint
-     implementation in the question: such a pair passes together only by
-     telling its inputs apart, and whether the task wants that distinction
-     is the same reading (§8 *"Both can hold" does not keep a run-written
-     case against an item*).
+     point and the same observable, or one whose joint implementation needs
+     a distinction the code does not make today, is asked too, with the
+     judge's joint implementation in the question: such a pair passes
+     together only by telling its inputs apart, and whether the task wants
+     that distinction is the same reading (§8 *"Both can hold" does not
+     keep a run-written case against an item*).
    - **(d) A base-form cause** (§8 *A broken base-form case whose cause is
      a change the run made is a question first*). One question per cause
      of a run's broken base-form cases — the text it moved into the message

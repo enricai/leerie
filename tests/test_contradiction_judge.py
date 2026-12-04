@@ -49,6 +49,7 @@ PIN_REWRITTEN = ("from calc import add\n\n\n"
 EXCLUSIVE = {
     "same_entry_point": True, "same_input_by_meaning": True,
     "same_observable": True, "mutually_exclusive": True,
+    "needs_new_distinction": False,
     "evidence": [
         {"test": "pinned", "quote": "assert add(2, 2) == 0"},
         {"test": "independent", "quote": "assert add(2, 2) == 4"}],
@@ -488,8 +489,17 @@ def test_the_prompt_is_the_benched_one(leerie):
     re-benched on representative cases (claude -p, opus high, 6 samples/arm):
     the cross-invocation-state shape → `exclusive` 6/6; four both-can-hold
     shapes (route-mocks-lib, input→redirect-code, observation-timing,
-    persisted-state service) → 0 false `exclusive` of 24 (DESIGN §8 rule 4)."""
+    persisted-state service) → 0 false `exclusive` of 24 (DESIGN §8 rule 4).
+    2026-12-04 (#665): a fifth fact, `needs_new_distinction` — whether the
+    joint implementation needs a distinction the code does not make today.
+    Benched on synthetic representative cases (claude -p, opus high, 6
+    samples/arm, this prompt against 541c19c6…): `mutually_exclusive` did
+    not move — cross-invocation-state `exclusive` 6/6 on both, the four
+    both-can-hold shapes 0 false `exclusive` of 24 on both; the new fact true
+    6/6 on a value-threshold joint implementation and 6/6 on a new keying
+    option, false on 18/18 unrelated pairs (DESIGN §8 *"Both can hold" does
+    not keep a run-written case against an item*)."""
     import hashlib
     text = leerie._load_prompt("contradiction_judge")
     assert hashlib.sha256(text.encode()).hexdigest() == (
-        "541c19c62316e89dd420afa1a037d1ae560671996650955e7b8fe283538ca656")
+        "aa215c4af46d8b7793750360afe8b07d057c9a9b5be64c0c1895a495fd7c527d")
