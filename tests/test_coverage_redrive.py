@@ -323,7 +323,7 @@ def test_redrive_closes_the_gap_and_round_two_says_why(leerie, env):
             "still executed by no test: src/a.ts:6, src/a.ts:8") in notes[1]
     assert rec["final"] == "covered"
     assert [r["round"] for r in rec["rounds"]] == [1, 2]
-    assert env["st"].data["redrive_rounds"]["feat-001"] == 2
+    assert rec["drawn"] == 2
     assert results["feat-001"]["summary"] == "tests"
 
 
@@ -344,6 +344,88 @@ def test_spent_budget_lists_untested_and_never_unconverges(leerie, env):
     assert "feat-001" not in (st.data.get("unconverged_subtasks") or {})
     sec = leerie._format_pr_end_state_section(st.data)
     assert "- **feat-001**: `src/a.ts` lines 5, 6, 8" in sec
+
+
+# ---- the coverage re-drive's own budget (DESIGN §13, #609) --------------------
+
+def _noop_settle(calls: list[str]):
+    async def settle(sid, note):
+        calls.append(note)
+        return {"subtask_id": sid, "status": "complete", "summary": "noop"}
+    return settle
+
+
+def test_coverage_rounds_leave_the_shared_counter_to_the_gating_redrives(
+        leerie, env):
+    """Two coverage rounds spend the coverage counter only: the delivery
+    re-drive that comes later still finds both of the subtask's shared
+    rounds (barnacle e49e97b0: an owner entered it with both spent on
+    coverage, and the group holding an open defect was skipped `budget`)."""
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    calls: list[str] = []
+    _results, rec = _redrive(env, _noop_settle(calls))
+    st, caps = env["st"], env["caps"]
+    assert len(calls) == 2
+    assert rec["drawn"] == 2
+    assert rec["final"] == "untested"
+    assert (st.data.get("redrive_rounds") or {}).get("feat-001", 0) == 0
+    assert leerie._redrive_allowed(st, caps, "feat-001") is True
+    assert leerie._coverage_redrive_allowed(st, caps, "feat-001") is False
+    # Persisted: a resume reads the same split.
+    on_disk = json.loads((env["run_dir"] / "state.json").read_text())
+    assert on_disk["coverage_redrive"]["feat-001"]["drawn"] == 2
+    assert (on_disk.get("redrive_rounds") or {}).get("feat-001", 0) == 0
+
+
+def test_a_spent_shared_counter_does_not_stop_the_coverage_redrive(
+        leerie, env):
+    """The converse: the gating re-drives' spent rounds are not the
+    coverage re-drive's — it still takes its own two."""
+    env["st"].data["redrive_rounds"] = {"feat-001": 2}
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    calls: list[str] = []
+    _results, rec = _redrive(env, _noop_settle(calls))
+    assert len(calls) == 2
+    assert [r["round"] for r in rec["rounds"]] == [1, 2]
+    assert env["st"].data["redrive_rounds"] == {"feat-001": 2}
+
+
+def test_coverage_rounds_are_bounded_by_their_own_cap(leerie, env):
+    env["caps"]["coverage_redrive_rounds"] = 1
+    env["caps"]["subtask_redrive_rounds"] = 5
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    calls: list[str] = []
+    _results, rec = _redrive(env, _noop_settle(calls))
+    assert len(calls) == 1
+    assert "round 1 of at most 1" in calls[0]
+    assert rec["drawn"] == 1 and rec["final"] == "untested"
+
+
+def test_a_coverage_round_in_flight_charges_its_own_counter(leerie, env):
+    """The write-ahead marker names the coverage counter's draw, so a crash
+    hands back the coverage round, never a shared one."""
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    seen: list[dict] = []
+
+    async def settle(sid, note):
+        st_ = env["st"]
+        seen.append({"mark": list(st_.data["redrive_in_flight"][sid]
+                                  ["charges"]),
+                     "open": sorted(st_.data.get("round_charges") or {})})
+        return {"subtask_id": sid, "status": "complete", "summary": "noop"}
+
+    _redrive(env, settle)
+    path = ["coverage_redrive", "feat-001", "drawn"]
+    want = [leerie._round_draw_id(path, n) for n in (1, 2)]
+    assert [s_["mark"] for s_ in seen] == [[w] for w in want]
+    assert [s_["open"] for s_ in seen] == [[w] for w in want]
+    # Re-open the last round's charge as a crash would leave it: the refund
+    # takes the coverage count back, and the shared counter is untouched.
+    st = env["st"]
+    st.data["round_charges"] = {want[1]: {"cells": [{"path": path, "n": 2}]}}
+    assert leerie._refund_round_charges(st, [want[1]]) == [want[1]]
+    assert st.data["coverage_redrive"]["feat-001"]["drawn"] == 1
+    assert (st.data.get("redrive_rounds") or {}).get("feat-001", 0) == 0
 
 
 def test_below_threshold_is_not_redriven(leerie, env):
@@ -461,4 +543,5 @@ def test_typecheck_gap_needs_the_file_in_tscs_own_list(leerie, env):
 
 def test_coverage_cap_is_registered(leerie):
     assert leerie.DEFAULT_CAPS["coverage_uncovered_share"] == 0.25
+    assert leerie.DEFAULT_CAPS["coverage_redrive_rounds"] == 2
     assert "coverage_redrive" in leerie.STATE_FIELDS

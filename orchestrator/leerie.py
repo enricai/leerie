@@ -312,15 +312,17 @@ DEFAULT_CAPS = {
     "completeness_retry_rounds": 1,
     # Shared re-drive budget (DESIGN §13 *One re-drive budget per subtask*).
     # ONE persisted counter per subtask (`state.data["redrive_rounds"]`)
-    # that every re-drive kind draws from — the completeness re-drive above
-    # and the wave-end re-drive of a `blocked` subtask — so per-gate budgets
+    # that every re-drive kind whose residual can stop the run draws from —
+    # the completeness re-drive above, the wave-end re-drive of a `blocked`
+    # subtask and the delivery re-drive's groups — so per-gate budgets
     # cannot multiply across settles and resumes (one measured run spent
-    # 15,017 s re-driving). Exhausted -> the subtask settles `unconverged`,
-    # never left `blocked`. `redrive_budget_sec` is the run-level hard stop
-    # on re-drive worker time — the time a re-drive's workers run, never its
-    # measurements or lock waits (#604). Benched as the P7 replay: p95
-    # re-drive time fit the budget in 90 of 90 historical runs, max 2 rounds
-    # on any subtask.
+    # 15,017 s re-driving). The advisory coverage re-drive has its own
+    # counter (`coverage_redrive_rounds`, below). Exhausted -> the subtask
+    # settles `unconverged`, never left `blocked`. `redrive_budget_sec` is
+    # the run-level hard stop on re-drive worker time — the time a
+    # re-drive's workers run, never its measurements or lock waits (#604).
+    # Benched as the P7 replay: p95 re-drive time fit the budget in 90 of 90
+    # historical runs, max 2 rounds on any subtask.
     "subtask_redrive_rounds": 2,
     "redrive_budget_sec": 14400,
     # I1 (DESIGN §8 *A worker leaves its tree clean*): how many times a
@@ -469,8 +471,19 @@ DEFAULT_CAPS = {
     # share of its changed executable lines is executed by no test (own
     # tests, then importing tests). Bench Q7/G v8: fired on 16/19 hard
     # seeds and on 4/20 fresh clean subtasks; rounds come from
-    # `subtask_redrive_rounds`.
+    # `coverage_redrive_rounds`.
     "coverage_uncovered_share": 0.25,
+    # The coverage re-drive's own per-subtask round counter
+    # (`coverage_redrive[sid].drawn`; DESIGN §13 *One re-drive budget per
+    # subtask*). Its residual is only listed ("Untested after re-drive"),
+    # and it runs as each subtask settles, before any delivery evidence
+    # exists: drawn from `subtask_redrive_rounds` it spent the rounds the
+    # gating re-drives needed later: in barnacle e49e97b0 and 78a1f768 an
+    # owner entered the delivery re-drive with both rounds gone to coverage
+    # and its groups drove without it; in e49e97b0 the group holding an open
+    # solution defect was then skipped `budget`. Its worker time still counts
+    # against `redrive_budget_sec`.
+    "coverage_redrive_rounds": 2,
     # Longest rate-limit reset `main()` will sleep through before it stops
     # auto-resuming and pauses resumably instead (the `out_of_credits`
     # disposition). Sized to the subscription's own windows: the five-hour
@@ -86364,6 +86377,31 @@ def _consume_redrive(st: "State", sid: str) -> int:
     return int(st.data["redrive_rounds"][sid])
 
 
+def _coverage_draw_path(sid: str) -> list:
+    """The coverage re-drive's own counter for `sid`: never the shared
+    `redrive_rounds[sid]`, which the re-drives whose residual can stop the
+    run need (DESIGN §13 *One re-drive budget per subtask*)."""
+    return ["coverage_redrive", sid, "drawn"]
+
+
+def _coverage_redrive_allowed(st: "State", caps: dict, sid: str) -> bool:
+    """Whether `sid` may take one more coverage re-drive round: its own
+    coverage counter is under `coverage_redrive_rounds` and the run has
+    re-drive time left."""
+    drawn = int(((st.data.get("coverage_redrive") or {}).get(sid) or {})
+                .get("drawn") or 0)
+    cap = int(caps.get("coverage_redrive_rounds",
+                       DEFAULT_CAPS["coverage_redrive_rounds"]))
+    return drawn < cap and _redrive_time_left(st, caps)
+
+
+def _consume_coverage_redrive(st: "State", sid: str) -> int:
+    """Draw one coverage round on `sid` through `_charge_round` (its crash
+    refund is every round's). Returns the count drawn."""
+    _charge_round(st, [_coverage_draw_path(sid)])
+    return int(st.data["coverage_redrive"][sid]["drawn"])
+
+
 # --- Round charges (DESIGN §13 *A round a crash interrupted hands its charge
 # back, once*) ----------------------------------------------------------------
 #
@@ -86510,15 +86548,18 @@ def _refund_open_round_charges(st: "State") -> None:
 
 
 def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
-                            rnd: int, status: str | None) -> None:
+                            rnd: int, status: str | None,
+                            path: list | None = None) -> None:
     """Write-ahead for a re-drive round on `sid`'s branch (DESIGN §6 *A
     re-drive interrupted mid-round is undone, never integrated*): the commit
     and status the round started from, and `charges`, the round's draw
-    (`rnd` on the shared counter) plus any a completeness re-drive inside
-    it adds. The caller saves it before any settle runs."""
+    (`rnd` on `path`, the counter it drew from: the shared counter unless
+    given) plus any a completeness re-drive inside it adds. The caller saves
+    it before any settle runs."""
     st.data.setdefault("redrive_in_flight", {})[sid] = {
         "kind": kind, "pre_sha": pre_sha or "", "round": rnd,
-        "status": status, "charges": [_redrive_draw_id(sid, rnd)]}
+        "status": status,
+        "charges": [_round_draw_id(path or ["redrive_rounds", sid], rnd)]}
 
 
 def _clear_redrive_in_flight(st: "State", sid: str) -> None:
@@ -87771,13 +87812,15 @@ async def _redrive_uncovered_subtasks(
         evaluated: dict[str, dict] | None = None) -> None:
     """Re-drive this wave's `complete` subtasks whose changed lines no test
     executes, or whose `test_missing` / `test_weak` risks are unsettled
-    (DESIGN §9 *Changed lines no test executes are re-driven*), from the
-    shared budget, before integration. Fires when the unexecuted share is
-    at least `coverage_uncovered_share` or a typed gap is open. A re-drive
+    (DESIGN §9 *Changed lines no test executes are re-driven*), from their
+    own coverage counter (`coverage_redrive_rounds`; never the shared
+    `redrive_rounds`, DESIGN §13), before integration. Fires when the
+    unexecuted share is at least `coverage_uncovered_share` or a typed gap
+    is open. A re-drive
     that does not end `complete` is rolled back to the pre-re-drive commit
     and its earlier result restored; one a crash interrupts is rolled back
     on resume (`_mark_redrive_in_flight`). Persists `coverage_redrive[sid]`
-    `{rounds[], final}`; `final` is `covered` (nothing fires),
+    `{rounds[], drawn, final}`; `final` is `covered` (nothing fires),
     `untested` (still firing when the budget is spent — listed in the PR,
     never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
     `results`. `evaluated` holds a first evaluation made as a subtask
@@ -87787,8 +87830,8 @@ async def _redrive_uncovered_subtasks(
     evaluated = dict(evaluated or {})
     share_min = float(caps.get("coverage_uncovered_share",
                                DEFAULT_CAPS["coverage_uncovered_share"]))
-    cap = int(caps.get("subtask_redrive_rounds",
-                       DEFAULT_CAPS["subtask_redrive_rounds"]))
+    cap = int(caps.get("coverage_redrive_rounds",
+                       DEFAULT_CAPS["coverage_redrive_rounds"]))
     redrive_changed: dict[str, set[str]] = {}
 
     async def evaluate(sid: str) -> dict:
@@ -87823,7 +87866,7 @@ async def _redrive_uncovered_subtasks(
                 entry["final"] = ("covered" if rec.get("measured")
                                   or rec.get("gaps") else "unmeasured")
                 entry["uncovered"] = rec.get("uncovered") or {}
-            elif _redrive_allowed(st, caps, s):
+            elif _coverage_redrive_allowed(st, caps, s):
                 due.append(s)
                 continue
             else:
@@ -87839,7 +87882,7 @@ async def _redrive_uncovered_subtasks(
         notes: dict[str, str] = {}
         pre: dict[str, str] = {}
         for s in due:
-            n = _consume_redrive(st, s)
+            n = _consume_coverage_redrive(st, s)
             notes[s] = _coverage_note(recs[s], n, cap, previous.get(s))
             # Read in the run repository, where leerie took the branch: the
             # tree went when the subtask settled.
@@ -87852,7 +87895,8 @@ async def _redrive_uncovered_subtasks(
                  "pre_sha": pre[s]})
             # The status stays `complete` through the session: without
             # this, a crash in it merged its commits unverified on resume.
-            _mark_redrive_in_flight(st, s, "coverage", pre[s], n, "complete")
+            _mark_redrive_in_flight(st, s, "coverage", pre[s], n, "complete",
+                                    path=_coverage_draw_path(s))
             log(f"  {s}: coverage — re-driving (round {n} of {cap}): share "
                 f"{float(recs[s].get('share') or 0.0):.2f} of changed "
                 "executable lines unexecuted, "
