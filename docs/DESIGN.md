@@ -28869,6 +28869,31 @@ unchanged: every round that drives work runs a worker, so it charges the
 clock, and every counter, handed key and escalation record still bounds
 its own loop.
 
+**A persisted accounting value carries the rule it was charged under.** A
+total a run persists and later reads against a budget means what the rule
+that charged it meant; when the rule changes, a value charged under the old
+one is in another unit. So the run records, beside such a value, the rule
+it was charged under, and a resume reads that record before any charge: a
+value of the current rule is read as it is; a value charged under another
+rule is re-derived from the run's own records when they can yield it, and
+otherwise is not carried forward — it starts again at zero under the
+current rule, with what was dropped logged. It is never read as if it used
+the current unit. A value the record does not name (a run made before the
+record existed, or before the value joined it) has its rule read from the
+leerie versions that ran it (every version a run has run under is
+recorded): a run only ever run by releases of the current rule charged
+under it; any earlier release means the value holds an earlier rule's
+charge. Measured (#673): a run started under the wall-time rule had its two
+delivery re-drive groups charged 20,432 s of wall time against the
+14,400 s budget, about 2,006 s of worker time by its own call records; on
+each of four resumes under the worker-time rule the re-drive read the
+budget as spent and stopped at once, and three groups with confirmed unmet
+items were never driven. The wall-time charge cannot be re-derived: no
+re-drive record carries a time, and a call record names no re-drive
+window. Starting the counter again cannot loop: every re-drive kind's own
+persisted round counter still bounds it, and the rule is recorded at once,
+so a value is dropped at most once per rule change.
+
 An exhausted subtask is settled `unconverged` (§5), never left `blocked`;
 its dependents settle `unconverged` without running (except a dependent of
 a zero-commit `undecidable_no_op`, which runs: §8 *A no-op the base already

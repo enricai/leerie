@@ -10952,3 +10952,24 @@ Mutations: dropping the environment from `_measure_blt` fails 3 tests, from
 `_capture_failing_test_ids` 1, the digest's base note 2, and running
 discovery after the baseline 1; building the report request from the
 process's environment instead of `base_env` 2.
+
+## A persisted accounting value is never read in a unit it was not charged in
+
+`redrive_spent_sec` changed from each re-drive window's wall time to its
+worker time in 0.113.48, and nothing recorded which rule a stored value was
+charged under: a run started on 0.113.43 was resumed four times with
+20,432 s of wall time read as worker time against the 14,400 s budget, and
+its delivery re-drive stopped at once with unmet items open (#673).
+`tests/test_accounting_rule_reconciled.py` drives the real `main()` on a
+fresh run, rewrites its `state.json` to the shape an older release left, and
+drives a real `resume` through `_run_phases`' resume branch, stopped at the
+containment gate after the branch's state is saved. Pinned: a value from a
+run any pre-0.113.48 release ran is dropped and the budget reads as left; an
+unrecorded value from a run only 0.113.48+ releases ran is kept (and still
+reads as spent); a recorded rule is read over the versions (the two disagree
+in the test); a value recorded under another rule is dropped; a fresh run
+records the rule. `_accounting_rule_charged` is pinned directly over
+version histories (one pre-0.113.48 entry or one unparseable entry makes it
+None) and over a record that does not name the key (the version history
+decides). With the resume branch recording the rules without reconciling,
+the wall-time and other-rule cases fail.
