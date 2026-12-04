@@ -7477,6 +7477,19 @@ log, and `claude_p` adding the resume flag. Through the real
 `test_a_previous_samples_probe_is_not_the_next_samples` shows a previous
 sample's probe never counts for the next.
 
+`tests/test_falsifier_concession_reask.py` (6 tests; DESIGN §8 *One
+re-ask*, #660), through the real `_run_delivery_detection`: a sample that
+wrote and ran a probe but answered `could_not_demonstrate` with a non-blank
+`observed_deviation`, or a non-blank `untested_scope` span, is resumed in
+the same session with `FALSIFIER_CONCESSION_NOTE` and its own concession
+quoted back as JSON, and its demonstration then puts the item in
+`unmet_final`; blank fields are no concession; a sample re-asked for its
+missing probe whose next answer concedes gets `-reask2`; each reason
+re-asks at most once; `_falsifier_conceded` reads the fields, never
+`reason`. All 6 fail on the commit before the rule; with
+`_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
+control passes).
+
 ## The rev 9 redesign's other new and rewritten test files
 
 - `tests/test_resume_staging_is_reset.py` (7 tests, DESIGN §8 *The final

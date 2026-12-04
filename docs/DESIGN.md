@@ -16497,6 +16497,12 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      reads*), and its input ends with the orchestrator's notice naming
      the form. The F+ samples had an unrestricted shell. Not benched; the
      Q2 numbers do not describe it.
+  8. its output carries what it conceded as data — `observed_deviation`,
+     what the finished tree does that differs from the item's own words,
+     and `untested_scope`, the spans of the item a probe through a public
+     entry point could assert and its probe did not — and the prompt's
+     Output section names both (*One re-ask* below says what code does
+     with them). Not benched; the Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -16632,6 +16638,26 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   M1: reading `created` from `Write`/`Edit` calls classed all 15 of 15
   real first samples, each of which had written and run a probe in one
   heredoc command, as having done neither, and re-asked every one.)
+  A `could_not_demonstrate` that reports a concession — a non-blank
+  `observed_deviation`, or any non-blank `untested_scope` span — is no
+  answer either, whatever probe the sample ran: the verdict contradicts
+  the sample's own observations, and the item's words are the
+  requirement (a deviation from them is the demonstration; a part left
+  untested is no evidence it holds). It is resumed once in the same
+  session and tree with a note that quotes back what it reported and
+  asks for a probe asserting the item's own words over the whole of its
+  scope. Each reason re-asks a sample at most once, so a sample re-asked
+  for its missing probe whose next answer concedes is asked once more;
+  whatever it answers after that is its answer, recorded with what it
+  conceded. Measured (#660, leerie 0.113.43, one run): at the first
+  detection, every sample of four tree-verifiable items answered
+  `could_not_demonstrate`, each `reason` recording the gap — a quoted
+  literal the tree splits, media the item names left untested, a case
+  the sample decided the item "does not clearly call" — and the items
+  read met; a later detection on code unchanged for them demonstrated
+  all four unmet in one or two samples each, after the re-drive budget
+  had gone elsewhere. The concession lived only in prose, which code
+  may not read (§12), so nothing noticed the contradiction.
 
 An item is unmet when the judge confirmed it unmet OR any of its
 samples is confirmed (`delivery_gate.unmet_final`, with the per-item

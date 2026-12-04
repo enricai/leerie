@@ -5395,7 +5395,8 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
-                     "item_span_quote", "entry_point", "reason"],
+                     "item_span_quote", "entry_point", "observed_deviation",
+                     "untested_scope", "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -5409,6 +5410,14 @@ SCHEMAS: dict[str, dict] = {
             # The span of the item text the assertion tests, verbatim.
             "item_span_quote": {"type": "string"},
             "entry_point": {"type": "string"},
+            # What the sample conceded, as data (DESIGN §8 *One re-ask*,
+            # #660): what the finished tree does that differs from the
+            # item's own words ("" if none), and the item's spans a probe
+            # through a public entry point could assert and its probe did
+            # not. A could_not_demonstrate reporting either is re-asked
+            # (`_falsifier_conceded`).
+            "observed_deviation": {"type": "string"},
+            "untested_scope": {"type": "array", "items": {"type": "string"}},
             "reason": {"type": "string"},
         },
     },
@@ -74817,6 +74826,19 @@ FALSIFIER_REASK_NOTE = (
     "entry point and run it with the repository's test runner before "
     "answering. Do that now (the tree is the same finished tree), then "
     "return the JSON object per your schema.")
+# DESIGN §8 *One re-ask* (#660): a could_not_demonstrate that conceded a
+# deviation or an untested span. Followed by the answer's own concession.
+FALSIFIER_CONCESSION_NOTE = (
+    "You returned could_not_demonstrate while reporting that the finished "
+    "tree differs from the item's own words (`observed_deviation`) or that "
+    "your probe left part of the item untested (`untested_scope`); what you "
+    "reported is below. Per your rules, the item's words are the "
+    "requirement: if the finished tree differs from what the item states, "
+    "that is the demonstration, and a part left untested is no evidence "
+    "that it holds. Make your probe assert the item's own words, exactly as "
+    "the item states them, over the whole of its scope, including what you "
+    "reported; run it with the repository's test runner (the tree is the "
+    "same finished tree), then return the JSON object per your schema.")
 # The AST facts script the coupling check reads (JS/TS only, as benched).
 TEST_CASE_FACTS = ROOT / "scripts" / "test-case-facts.cjs"
 # Whether production code uses a symbol a probe imports, by syntax (R3).
@@ -75276,6 +75298,48 @@ def _falsifier_needs_reask(result: dict | None, activity: dict) -> bool:
     return (isinstance(result, dict)
             and result.get("verdict") == "could_not_demonstrate"
             and not (activity.get("created") and activity.get("ran")))
+
+
+def _falsifier_conceded(result: dict | None) -> bool:
+    """A `could_not_demonstrate` whose own output concedes the item: a
+    non-blank `observed_deviation`, or a non-blank `untested_scope` span
+    (DESIGN §8 *One re-ask*, #660). Its verdict contradicts what the sample
+    observed, so it is no answer."""
+    if not (isinstance(result, dict)
+            and result.get("verdict") == "could_not_demonstrate"):
+        return False
+    dev = result.get("observed_deviation")
+    spans = result.get("untested_scope")
+    return ((isinstance(dev, str) and bool(dev.strip()))
+            or (isinstance(spans, list)
+                and any(isinstance(x, str) and x.strip() for x in spans)))
+
+
+def _falsifier_reask_reasons(result: dict | None, activity: dict,
+                             asked: Iterable[str]) -> list[str]:
+    """Why `result` is re-asked, each reason at most once per sample
+    (`asked`: the reasons already re-asked): `no_probe`
+    (`_falsifier_needs_reask`) and `conceded` (`_falsifier_conceded`)."""
+    done = set(asked)
+    return [r for r, hit in (("no_probe",
+                              _falsifier_needs_reask(result, activity)),
+                             ("conceded", _falsifier_conceded(result)))
+            if hit and r not in done]
+
+
+def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
+    """The re-ask's note: `FALSIFIER_REASK_NOTE` for `no_probe`, then
+    `FALSIFIER_CONCESSION_NOTE` and the answer's own concession for
+    `conceded`."""
+    notes = []
+    if "no_probe" in reasons:
+        notes.append(FALSIFIER_REASK_NOTE)
+    if "conceded" in reasons:
+        notes.append(FALSIFIER_CONCESSION_NOTE + "\n" + json.dumps(
+            {"observed_deviation": result.get("observed_deviation", ""),
+             "untested_scope": result.get("untested_scope") or []},
+            indent=1, ensure_ascii=False))
+    return "\n\n".join(notes)
 
 
 def _falsifier_checkout(st: "State", name: str, sha: str, *,
@@ -76278,7 +76342,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         # The sets this sample read: what makes its probe showable to a
         # fixer (DESIGN §6 *A falsifier reads only what a fixer may
         # read*, `_falsifier_shown_probe`).
-        rec: dict = {"sample": n, "reasked": False,
+        rec: dict = {"sample": n, "reasked": False, "reask_reasons": [],
                      "lead_sets": sorted(
                          s_["index"] for s_ in
                          _falsifier_lead_sets(sets))}
@@ -76286,24 +76350,34 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             _worker_log_path(st.run_dir, sid, "falsifier"), lane,
             st.repo_root)
         rec["probe_activity"] = activity
-        if _falsifier_needs_reask(res, activity):
+        # Each reason re-asks the sample at most once (DESIGN §8 *One
+        # re-ask*), so a sample re-asked for its missing probe whose next
+        # answer concedes is asked once more.
+        sids = [sid]
+        while reasons := _falsifier_reask_reasons(
+                res, activity, [r for rs in rec["reask_reasons"] for r in rs]):
             session = _log_session_id(
-                _worker_log_path(st.run_dir, sid, "falsifier"))
-            if session:
-                st.bump_workers(caps)
-                res = await claude_p(user_prompt=FALSIFIER_REASK_NOTE,
-                                     sid=f"{sid}-reask",
-                                     resume_session=session, **common)
-                rec["reasked"] = True
+                _worker_log_path(st.run_dir, sids[-1], "falsifier"))
+            if not session:
+                break
+            st.bump_workers(caps)
+            sids.append(f"{sid}-reask" + (f"{len(sids)}" if len(sids) > 1
+                                          else ""))
+            res = await claude_p(user_prompt=_falsifier_reask_note(
+                                     reasons, res),
+                                 sid=sids[-1], resume_session=session,
+                                 **common)
+            rec["reasked"] = True
+            rec["reask_reasons"].append(reasons)
         rec.update({key: res.get(key) for key in (
             "verdict", "probe_path", "case_name", "assertion_quote",
-            "item_span_quote", "entry_point", "reason")})
+            "item_span_quote", "entry_point", "observed_deviation",
+            "untested_scope", "reason")})
         # A probe the sample ran through the browser suite's runner is
         # confirmed through it; any other through the test command.
         via = None
         if suite is not None and res.get("probe_path"):
-            cmds = [str(inp.get("command") or "") for sid_ in (
-                        sid, f"{sid}-reask")
+            cmds = [str(inp.get("command") or "") for sid_ in sids
                     for _k, inp, _r in _iter_log_tool_use(
                         _worker_log_path(st.run_dir, sid_, "falsifier"),
                         kinds=("Bash",))]
