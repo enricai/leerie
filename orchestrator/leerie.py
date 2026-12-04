@@ -94965,27 +94965,31 @@ def _record_run_health(st: "State") -> None:
 
 def _final_conformance_payload(st: "State",
                                shipping_tree: str) -> dict | None:
-    """Compact view of the final-tree conformer pass for the pr_writer
-    payload. Returns None when there is nothing advisory to say —
-    pass was skipped, crashed without recording, or returned a fully
-    clean result with no warnings — so the field is simply absent
-    from the payload (the prompt treats absence as "nothing to add").
+    """Compact view of the final conformance's latest judgment for the
+    pr_writer payload: the record `_final_defects_record` names — the
+    re-decision on the tree that ships (`conformance._shipped`) when it did
+    not crash, else the pass's own (`_final`) — the same record the outcome
+    reads (DESIGN §9 final-tree pass, *Every test outcome the PR states was
+    measured on the tree that ships*). Its failed axes, residuals and
+    warnings are that record's alone. Returns None when there is nothing
+    advisory to say — no record, or a fully clean result with no warnings —
+    so the field is simply absent from the payload (the prompt treats
+    absence as "nothing to add").
 
-    None too when the record is not of `shipping_tree`, the tree the run
-    branch holds (DESIGN §9 final-tree pass, *Every test outcome the PR
-    states was measured on the tree that ships*): an acceptance repair
-    round or a re-drive group committed after the pass, so its failed
-    axes, residuals and warnings describe a tree the PR does not ship. An
-    unknown tree on either side is not shown to be the shipping one.
+    None too when that record is not of `shipping_tree`, the tree the run
+    branch holds: a step committed after it, so it describes a tree the PR
+    does not ship. An unknown tree on either side is not shown to be the
+    shipping one.
 
     The serialized JSON is bounded by
     `PR_WRITER_FINAL_CONFORMANCE_MAX_BYTES`. A pathological run that
     produces many residuals / many warnings would otherwise add an
     unbounded field to the pr_writer worker's LLM context (the payload
     travels over stdin, not argv — see PR_WRITER_* caps above)."""
-    block = (st.data.get("conformance") or {}).get("_final")
-    if not block:
+    got = _final_defects_record(st)
+    if got is None:
         return None
+    block, measured_on = got
     res = block.get("result") or {}
     residuals = [
         {"rule": (r.get("rule") or "").strip(),
@@ -95005,7 +95009,6 @@ def _final_conformance_payload(st: "State",
     warnings = [w for w in (block.get("warnings") or []) if w]
     if not residuals and not failed_axes and not warnings:
         return None
-    measured_on = str(block.get("tree_sha") or "")
     if not _of_shipping(measured_on, shipping_tree):
         log("pr_writer: final conformance notes left out — measured on "
             f"tree {measured_on[:12] or '(unrecorded)'}, the run ships "
