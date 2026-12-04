@@ -456,7 +456,8 @@ reads your output (DESIGN §8 / §12, prompts-advisory-code-enforces).
 Return your structured output. Be precise:
 
 - `repo` (only in a run over several repositories, where the schema requires
-  it): every path you report names its repository, which is the `repo` of your
+  it): give it on the result itself, and every path you report names its
+  repository, which is the `repo` of your
   subtask's spec. Each `file_updates` entry and each `solution_defects` entry
   carries `repo`, and each `rules_files_read` item is `{"repo": "<alias>",
   "path": "<path>"}` instead of a bare string. Paths, including the file in a

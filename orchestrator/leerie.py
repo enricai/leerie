@@ -5996,6 +5996,7 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("properties", "defects", "items"), "object"),
         (("properties", "defects", *_ITEMS, "coverage_elsewhere"), "object")),
     "conformer": (
+        ((), "object"),
         (("properties", "solution_defects", "items"), "object"),
         (("properties", "file_updates", "items"), "object"),
         (("properties", "rules_files_read"), "list")),
