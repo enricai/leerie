@@ -241,14 +241,25 @@ def test_a_run_test_guarding_another_item_is_asked_with_that_item(
     assert _git(w.staging, "show", f"HEAD:{PIN_REL}") == PIN_SRC.rstrip("\n")
 
 
+# A `both_can_hold` on cases that drive different code and observe different
+# things: nothing for the task to decide (in #659's run, 12 of the 16 pairs).
+UNRELATED = {**BOTH_CAN_HOLD, "same_entry_point": False,
+             "same_input_by_meaning": False, "same_observable": False}
+# #659's message pair: the same entry point and observable; the judge passes
+# both by branching on a fixture value.
+SPECIAL_CASE = {**BOTH_CAN_HOLD, "same_input_by_meaning": False,
+                "explanation": "return 4 only when the first argument is "
+                               "at least 1000"}
+
+
 def test_a_reconcilable_run_test_gets_the_keep_both_swing(
         leerie, tmp_path, monkeypatch):
-    """`both_can_hold`: the run's test and the probe can both pass, so the
-    resolver is not asked and the case is a regression — the keep-both swing
-    is scheduled, as for a base case. The swing (its probe a
-    `keep_both_case` note's) breaks the run's test again; the reused verdict
-    gives no second swing, and the probe contests."""
-    w = RunWritten(leerie, tmp_path, [BOTH_CAN_HOLD], rounds=1)
+    """`both_can_hold` on cases unrelated by every fact (`UNRELATED`): the
+    resolver is not asked and the case is a regression — the keep-both
+    swing is scheduled, as for a base case. The swing (its probe a
+    `keep_both_case` note's) breaks the run's test again; the reused
+    verdict gives no second swing, and the probe contests."""
+    w = RunWritten(leerie, tmp_path, [UNRELATED], rounds=1)
     w.edits = [_fix, _fix]
     rec = w.run(monkeypatch)
     g1, g2 = _groups(rec)
@@ -257,6 +268,68 @@ def test_a_reconcilable_run_test_gets_the_keep_both_swing(
     assert g2["notes"] == ["keep_both_case"] and g2["rolled_back"] is True
     assert [c["item_index"] for c in rec["contested_probes"]] == [0]
     assert w.resolved == [] and len(w.calls) == 2 and len(w.judged) == 1
+
+
+def test_both_can_hold_by_a_special_case_goes_to_the_resolver(
+        leerie, tmp_path, monkeypatch):
+    """#659: the judge says both can hold, but the two cases drive the same
+    entry point and assert the same observable — it passes both only by
+    telling their inputs apart (a fixture value). Which one the task
+    requires is a reading of it: the resolver is asked — with the judge's
+    joint implementation in the question — and on its `yes` the run's test
+    is changed in the same round, the group kept, the item met. No
+    keep-both swing is spent keeping the run's own test."""
+    w = RunWritten(leerie, tmp_path, [SPECIAL_CASE], intent="yes")
+    w.edits = [_fix, _change_run_test]
+    rec = w.run(monkeypatch)
+    [g] = _groups(rec)
+    assert g["probes_after"] == {"0": "pass"}
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert g.get("new_failures") == []
+    assert "keep_both_scheduled" not in g
+    assert rec.get("keep_both_open", []) == []
+    assert rec["contested_probes"] == []
+    [v] = rec["contradiction_verdicts"]
+    assert (v["form"], v["status"], v["intent_decision"]) == (
+        "run", "both_can_hold", "yes")
+    [r] = w.resolved
+    assert "this run itself wrote earlier" in r["user_prompt"]
+    assert SPECIAL_CASE["explanation"] in r["user_prompt"]
+    assert "could pass both only this way" in r["user_prompt"]
+    assert "found that no implementation can pass both" not in \
+        r["user_prompt"]
+    assert len(w.calls) == 2
+    assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]
+    assert _git(w.staging, "show", "HEAD:calc.py") == HONEST.rstrip("\n")
+    assert _git(w.staging, "show", f"HEAD:{PIN_REL}") == \
+        PIN_AGREES.rstrip("\n")
+    assert w.staging_pytest().returncode == 0
+    assert w.st.data["delivery_gate"]["unmet_final"] == []
+
+
+def test_a_special_case_the_resolver_rejects_gets_the_keep_both_swing(
+        leerie, tmp_path, monkeypatch):
+    """The resolver says the run's test asserts what the task requires: the
+    case stays a regression and the keep-both swing is scheduled as before
+    — asked once, the reused verdict asks nothing more. The rollback's
+    note calls the case the run's own test, never an existing test to keep
+    passing."""
+    w = RunWritten(leerie, tmp_path, [SPECIAL_CASE], intent="no", rounds=1)
+    w.edits = [_fix, _fix]
+    rec = w.run(monkeypatch)
+    g1, g2 = _groups(rec)
+    assert g1["rolled_back"] is True
+    assert g1.get("keep_both_scheduled") == [0]
+    assert g2["notes"] == ["keep_both_case"] and g2["rolled_back"] is True
+    [kb] = rec["keep_both_open"]
+    assert len(kb["keep_pinned"]) == 1 and PIN_ID in kb["keep_pinned"][0]
+    assert len(w.resolved) == 1 and len(w.judged) == 1
+    [n] = [n for n in rec["pending_controls"] if PIN_ID in n["key"]]
+    assert n["kind"] == "control_regression"
+    assert "this run itself wrote earlier" in n["detail"]
+    assert "Do not special-case the values this test uses" in n["detail"]
+    assert "existing test" not in n["detail"]
+    assert "Keep it passing" not in n["detail"]
 
 
 def test_a_far_base_break_is_measured_after_the_follow_up(
@@ -415,3 +488,88 @@ def test_a_swing_probe_judges_a_run_written_case(leerie, tmp_path,
         w.st, w._caps(), {}, {}, w.staging, {}, base_row, {}, rnd=2, gi=0,
         run_probes={0: probe})) == {}
     assert len(calls) == 2
+
+
+# --- #659: which `both_can_hold` verdicts are a question ---------------------
+
+def _verdict(facts: dict, **kw) -> dict:
+    return {"case": "c", "status": "both_can_hold",
+            "same_entry_point": facts["same_entry_point"],
+            "same_observable": facts["same_observable"], **kw}
+
+
+@pytest.mark.parametrize("facts,asks", [
+    (SPECIAL_CASE, True), (UNRELATED, False),
+    # One of the two facts alone is no question.
+    ({**UNRELATED, "same_entry_point": True}, False),
+    ({**UNRELATED, "same_observable": True}, False)])
+def test_a_run_written_both_can_hold_asks_only_on_a_special_case(
+        leerie, facts, asks):
+    run = _verdict(facts, form="run")
+    assert leerie._contradiction_asks(run) is asks
+    assert leerie._contradiction_rule({**run, "intent_decision": "yes"}) == (
+        "task_required" if asks else "regression")
+    assert leerie._contradiction_rule({**run, "intent_decision": "no"}) == \
+        "regression"
+    # A base case's `both_can_hold` is never a question, whatever its facts:
+    # the base's test pins a promise, and keeping both is the fix's job.
+    base = _verdict(facts)
+    assert leerie._contradiction_asks(base) is False
+    assert leerie._contradiction_rule({**base, "intent_decision": "yes"}) == \
+        "regression"
+    # A failed judge asks nothing.
+    assert leerie._contradiction_asks({**run, "error": "boom"}) is False
+
+
+def test_a_task_required_case_is_not_kept_by_the_swing(leerie):
+    """A group broke a run-written case the item wins over (a `both_can_hold`
+    the resolver made task-required) and a reconcilable base case: the
+    swing keeps the base case only."""
+    run = {"case": "run-c", "item_index": 0, "form": "run",
+           "status": "both_can_hold", "same_entry_point": True,
+           "same_observable": True, "intent_decision": "yes"}
+    base = {"case": "base-c", "item_index": 0, "status": "both_can_hold"}
+    rec = {"contradiction_verdicts": [run, base]}
+    live = [{"kind": "unmet_item", "item_index": 0, "item": ITEM,
+             "probe": {"file": "p.py"}, "key": "item-0"}]
+    got = leerie._redrive_keep_both_schedule(
+        rec, live, [0], [{"id": "run-c"}, {"id": "base-c"}], rnd=1, gi=0)
+    assert got == {0}
+    [kb] = rec["keep_both_open"]
+    assert kb["keep_pinned"] == ["base-c"]
+
+
+def test_a_task_required_both_can_hold_keeps_the_rest_judged(
+        leerie, tmp_path, monkeypatch):
+    """A run-written `both_can_hold` the resolver makes task-required, then
+    a case no item settles: the second is still judged (the swing needs a
+    verdict on every broken case), and the route ends `{}`."""
+    w, calls, rows, probe = _judge_world(leerie, tmp_path, monkeypatch, 2)
+    w.verdicts = [SPECIAL_CASE, UNRELATED]
+    rec: dict = {}
+    got = asyncio.run(leerie._redrive_task_required(
+        w.st, w._caps(), {}, {}, w.staging, rec, rows, {}, rnd=1, gi=0,
+        run_probes={0: probe}))
+    assert got == {}
+    assert calls == ["contradiction_judge", "intent_resolver",
+                     "contradiction_judge"]
+    v1, v2 = rec["contradiction_verdicts"]
+    assert leerie._contradiction_rule(v1) == "task_required"
+    assert (v2["status"], leerie._contradiction_rule(v2)) == (
+        "both_can_hold", "regression")
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_run_written_break_note_is_never_an_existing_test(leerie, kept):
+    note = leerie._redrive_break_note("t::c", {}, {"t::c"}, kept=kept)
+    assert (note["kind"], note["key"], note["test"]) == (
+        "control_regression", "t::c", "t::c")
+    d = note["detail"]
+    assert "this run itself wrote earlier" in d
+    assert "never outranks a required item" in d
+    assert "existing test" not in d and "Keep it passing" not in d
+    assert ("restored more regressions" in d) is kept
+    # Any other new failure keeps the existing-test wording.
+    other = leerie._redrive_break_note("t::c", {}, set(), kept=kept)["detail"]
+    assert "existing test" in other
+    assert ("Keep it passing." in other) is (not kept)

@@ -17605,7 +17605,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    task require the behaviour the probe asserts, so the run's test case
    must change? Only its `yes` makes the case task-required
    (`_contradiction_rule`); `no`, an open question asked and answered
-   `no`, `both_can_hold` and a failed judge leave the case a regression,
+   `no`, a `both_can_hold` not asked, and a failed judge leave the case a
+   regression,
    and the conflict rule above stands (rolled back, the probe contested,
    or first a keep-both swing). Verdicts are keyed by case **and form**: a
    run-written verdict's key is over the text it judged, so it is reused
@@ -17619,6 +17620,49 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    are `keep_both_case`, not
    `unmet_item`), a run-written case is judged against the swing's probes
    too; a base case is judged against `unmet_item` probes only, as before.
+
+   *"Both can hold" does not keep a run-written case against an item.*
+   A `both_can_hold` says only that some implementation could pass both,
+   and the judge finds one by distinguishing the two cases on any input
+   difference it can see. Measured on a target repository's run (leerie
+   0.113.43, issue #659): a round made four items' probes pass and was
+   rolled back for four cases of tests the run had written, which pinned
+   what the items forbid. The judge returned `both_can_hold` on all 16
+   pairs. Of the message pair it found the same entry point and the same
+   observable, and passed both by "add the prefix only when the stored
+   retry-after is at least 1000" (the two tests use 900 and 1600). Of the
+   pacing pair it found different entry points and passed both through a
+   new keying option on the pacer that no item asks for. The verdicts
+   scheduled four keep-both swings, one per item, each told to keep all
+   four of the run's cases — a swing whose only way through was that
+   special case — and the rollback told later rounds to keep the run's
+   tests passing.
+   For a base case that is the right reading: the base's test pins a
+   promise, and keeping both is the fix's job. For a run-written case it is
+   not: whether the task wants the special case, or wants the run's test
+   changed, is the same reading of the task as an `exclusive` one. So a
+   run-written case's `both_can_hold` goes to the intent resolver, with the
+   judge's joint implementation (its explanation) and every item's words,
+   when both cases drive the same entry point and assert the same
+   observable (`same_entry_point` and `same_observable`): two tests written
+   from the task about one property of one behaviour, which can pass
+   together only by telling their inputs apart. Only its `yes` makes the
+   case task-required; its `no` leaves the case a regression and the
+   keep-both swing as before. A `both_can_hold` on different entry points
+   or observables asks nothing (in that run, 13 of the 16 pairs, 12 of them
+   different functions with every fact false), and a base case's never
+   does. The rule reads the judge's benched facts only. The pacing pair is
+   one it does not reach: by the judge's own facts its cases differ in
+   entry point and observable, as the 12 unrelated pairs do, and telling
+   it apart from them would take a new judge fact — a change to the benched
+   prompt, which ships only measured (#665). A case task-required this way is
+   never one a swing is told to keep (`keep_pinned`), and it does not stop
+   the judging of the group's other cases. A rollback's note on a run-written case calls it
+   the run's own test, never "this existing test", and it is never told to
+   be kept passing on its own authority: the fixer is told not to
+   special-case the test's values to keep it, and to meet the items and
+   commit even if that breaks it again, since the orchestrator judges
+   which of the two the task requires.
 
    When the item wins, the run's test is changed, in the same round, and
    measured before the round is kept; the case is never dropped from the
@@ -27785,7 +27829,12 @@ the evidence, and its answer is applied by code:
      required item, and asks whether the task requires the behaviour the
      probe asserts, so the run's test case must change — `no` when that
      test carries out this or another required item. Only `yes` makes it
-     task-required.
+     task-required. A run-written case's `both_can_hold` on the same entry
+     point and the same observable is asked too, with the judge's joint
+     implementation in the question: such a pair passes together only by
+     telling its inputs apart, and whether the task wants that distinction
+     is the same reading (§8 *"Both can hold" does not keep a run-written
+     case against an item*).
    - **(d) A base-form cause** (§8 *A broken base-form case whose cause is
      a change the run made is a question first*). One question per cause
      of a run's broken base-form cases — the text it moved into the message

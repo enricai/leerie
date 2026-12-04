@@ -8353,7 +8353,10 @@ Where it runs:
   given its swing (`keep_both_driven`) or open, appends a `keep_both_case`
   note to `delivery_redrive.keep_both_open` — `{kind, key: "keep_both:<i>",
   escalation: True, item_index, item, claimed_by, probe, evidence,
-  keep_pinned: [case id,…], round, group}` — and returns the items
+  keep_pinned: [case id,…], round, group}` (`keep_pinned` without a case
+  whose verdict `_contradiction_rule` made task-required: the item wins
+  over it, DESIGN §8 *"Both can hold" does not keep a run-written case
+  against an item*) — and returns the items
   scheduled, which `ge["keep_both_scheduled"]` records and the contest loop
   skips (the others still contest). The group is still rolled back; the note
   is routed next round by `owner="claimers"` and is live while
@@ -13801,7 +13804,9 @@ its charge back, once*), and the evidence keys it was charged
   per pinned case, in
   order, items ascending, `_contradiction_verdict` until one is
   task-required (`_contradiction_rule`); the first case with none ends it
-  with `{}`; pinned cases `_redrive_break_judged` refuses (more than
+  with `{}` unless every case so far has a `both_can_hold` verdict (one
+  `_contradiction_rule` made task-required counts), when the next is
+  judged too; pinned cases `_redrive_break_judged` refuses (more than
   `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written
   together), no `_diff_base`, or no probe in either map is `{}` with no
   call. A raise is logged and is `{}`. When it returns
@@ -13819,7 +13824,22 @@ its charge back, once*), and the evidence keys it was charged
   requires the probe's behaviour (intent question <qid>: yes) …";
   `kept=True`, for a group kept on its restores, says in either form that
   the re-drive kept the change that left it failing in place of the
-  reverted sentence). A
+  reverted sentence). Every other new failure's note is
+  `_redrive_break_note(k, settled, run_written, *, kept) -> dict`
+  (`{kind: control_regression, key: k, test: k, detail}`): a settled `k`
+  gets the task-required detail above; a `k` in `run_written` (the
+  `form: run` IDs of the group's last `_redrive_pinned_breaks`) "an
+  earlier re-drive attempt broke this test case, which this run itself
+  wrote earlier — not a test the repository had at the run's base —
+  (confirmed against the tree before it) and was reverted. …", never
+  "existing test" nor "Keep it passing": it says the case never outranks a
+  required item, not to special-case the values the test uses to keep it
+  passing, and to meet the items and commit anyway if that breaks it
+  again (the orchestrator judges which one the task requires); `kept=True`
+  says the re-drive kept the change that broke it;
+  any other `k` keeps the existing-test wording ("… broke this existing
+  test … Keep it passing." / kept: "… Make it pass again without undoing
+  what was restored."). A
   group's `task_required[]` entry of a `form: run` case carries `form:
   "run"`. When `_redrive_run_test_licence(newv, settled, committed) ->
   [(id, verdict)]` is non-empty — every `newv["new"]` ID is a settled
@@ -13956,18 +13976,24 @@ its charge back, once*), and the evidence keys it was charged
   `base`, so it is reused while that text is unchanged; an unreadable file
   is "the run's test file at the group's start or the probe is
   unreadable".
-  `_contradiction_rule(verdict) -> "task_required" | "regression"` is the
-  one place a status becomes a rule (`task_required` on `exclusive`, and on
-  `unsettled` with `intent_decision == "yes"`; for `form: "run"`, only on
-  `exclusive` or `unsettled` with `intent_decision == "yes"`). In
-  `_redrive_task_required`
+  `_contradiction_asks(verdict) -> bool` is whether a verdict without
+  `error` is handed to the intent resolver: `unsettled`; for `form: "run"`
+  also `exclusive`, and `both_can_hold` when `same_entry_point` and
+  `same_observable` are both true (DESIGN §8
+  *"Both can hold" does not keep a run-written case against an item*;
+  #659). `_contradiction_rule(verdict) -> "task_required" | "regression"`
+  is the one place a status becomes a rule (`task_required` on
+  `exclusive`; else on `_contradiction_asks` with `intent_decision ==
+  "yes"`; for `form: "run"`, only on `_contradiction_asks` with
+  `intent_decision == "yes"`). In `_redrive_task_required`
   each verdict first goes through `_contradiction_intent(st, caps, models,
-  efforts, v)`: an `unsettled` verdict without `error` (for `form: "run"`,
-  an `exclusive` one too) becomes the intent
+  efforts, v)`: a verdict `_contradiction_asks` names becomes the intent
   question `intent-contradiction-<case, [^A-Za-z0-9_.-] → ->-i<item>`
   (`form: "run"`: `…-i<item>-run-<key[:8]>`)
   (`_contradiction_question(v, item_text, items=())`: for `form: "run"`,
-  with every required item's text, first 20 at 300 characters, "Does the
+  with every required item's text, first 20 at 300 characters — on a
+  `both_can_hold` saying the judge found both could pass only as it
+  explains, with its `explanation` cut at 600 characters — "Does the
   task require the behaviour the probe asserts, so that this test case
   the run wrote must change to agree with it? Answer no if this test case
   asserts what the task requires — for this item or for any other
