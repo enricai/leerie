@@ -8376,9 +8376,9 @@ Where it runs:
   (`delivery_redrive.contradiction_verdicts`), and for each `probe_fixed`
   item whose broken pinned cases are **all** `both_can_hold` and not already
   given its swing (`keep_both_driven`) or open, appends a `keep_both_case`
-  note to `delivery_redrive.keep_both_open` — `{kind, key: "keep_both:<i>",
-  escalation: True, item_index, item, claimed_by, probe, evidence,
-  keep_pinned: [case id,…], round, group}` (`keep_pinned` without a case
+  note to `delivery_redrive.keep_both_open` — `{kind, key:
+  _keep_both_key(i) ("keep_both:<i>"), escalation: True, item_index, item,
+  claimed_by, probe, evidence, keep_pinned: [case id,…], round, group}` (`keep_pinned` without a case
   whose verdict `_contradiction_rule` made task-required: the item wins
   over it, DESIGN §8 *"Both can hold" does not keep a run-written case
   against an item*) — and returns the items
@@ -8394,7 +8394,11 @@ Where it runs:
   `_redrive_keep_both_settled` marks it `kept` (no rollback / conflict /
   new failure / base-form change) or `not_kept` after, bounding the item to
   one swing — a `not_kept` pair's probe contests on the normal path next
-  time it breaks a pinned case. The swing draws on no owner's
+  time it breaks a pinned case. Until then its item's `unmet_item` note is
+  open at no group's start (the `unswung` open rule of
+  `_redrive_open_at_start`): from the group that scheduled the swing to the
+  end of the round that drives it, no other group is handed the item, so
+  none can contest it first. The swing draws on no owner's
   `subtask_redrive_rounds`: the group is admitted while `_redrive_time_left`
   (`escalation_swing`, DESIGN §8 rule 8's second exception). The swing's item joins `routed_items`, so the
   round's `_redrive_recheck_items` re-reads it: a kept swing credits the item
@@ -13531,7 +13535,7 @@ its charge back, once*), and the evidence keys it was charged
   | `control_regression` | `touching` | `failing_file` | `set_file` |
   | `held_defect` | `defects` | `held` | None |
   | `held_control` | `touching` | `held` | None |
-  | `unmet_item` | `claimers` | `always` | `item` |
+  | `unmet_item` | `claimers` | `unswung` | `item` |
   | `ci_check` | `touching` | `uncleared` | None |
   | `solution_defect` | `touching` | `undriven` | None |
   | `base_form_case` | `touching` | `base_form` | None |
@@ -13542,7 +13546,12 @@ its charge back, once*), and the evidence keys it was charged
   base_forms_open, round_bf, keep_both_open=(), round_kb=()) -> bool` (pure)
   reads `open`: `failing`, the
   key in `failing` (F's keys); `failing_file`, the note has a `file` and its
-  key is in `failing`; `held`, the key in `held` (H's keys); `always`;
+  key is in `failing`; `held`, the key in `held` (H's keys); `unswung`,
+  the item's `_keep_both_key(item_index)` neither in `keep_both_open` (its
+  swing scheduled and not finished) nor in `round_kb` (its swing was this
+  round's drive) — the item is handed to no group until its one swing has
+  run, and is re-checked after that round (DESIGN §8 *A keep-both swing
+  before a reconcilable probe is contested*);
   `uncleared`, the key not in `cleared`; `undriven`, not in `closed`;
   `base_form`, in `base_forms_open` (the keys of
   `_redrive_base_form_open(rec)`) and not in `round_bf`; `keep_both`, in
