@@ -1473,8 +1473,9 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # checkout are allowed; the prompt reinforces the same rule (§12: the code
 # constraint is the guarantee, the prompt is documentation).
 #
-# Every verb carries the `:*` trailing-wildcard suffix. A bare `Bash(verb)`
-# is an EXACT-STRING match per the Claude Code permission docs ("Bash(npm run
+# Every verb but `git show HEAD:**` (below) carries the `:*` trailing-wildcard
+# suffix. A bare `Bash(verb)` is an EXACT-STRING match per the Claude Code
+# permission docs ("Bash(npm run
 # build) matches the exact command npm run build"), so `Bash(git status)`
 # would permit only the literal zero-argument `git status` and deny every
 # real invocation (`git status --porcelain=v1`, `--short`, …). The probe then
@@ -1483,11 +1484,19 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # arguments. (`git -C <dir> status` and compound `a && b` commands remain
 # denied by design — the pattern is prefix-anchored and each subcommand of a
 # compound must match independently.)
+#
+# `git show HEAD:**` is not a `:*` rule, deliberately. The CLI reads a body
+# ending `:*` as a prefix followed by a space, so `Bash(git show HEAD:*)`
+# never matched `git show HEAD:<path>` — the form the prompts prescribe — and
+# did match `git show HEAD <other-ref>`. A body holding a `*` that does not
+# end `:*` is the CLI's wildcard rule: `git show HEAD:` then anything (DESIGN
+# §8 *A reader's grant names the form its prompt prescribes, as the CLI
+# reads it*).
 SATISFIED_PROBE_TOOLS = (
     f"{_JUDGE_READ_BASE},"
     "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(wc:*),Bash(grep:*),"
     "Bash(rg:*),Bash(file:*),Bash(stat:*),Bash(pwd),Bash(echo:*),"
-    "Bash(git show HEAD:*),Bash(git diff:*),Bash(git status:*)"
+    "Bash(git show HEAD:**),Bash(git diff:*),Bash(git status:*)"
 )
 # TREE_READER_TOOLS — SATISFIED_PROBE_TOOLS plus the read-only verbs a reader
 # of the tree reaches for, for the two base-tree readers whose refusals were
