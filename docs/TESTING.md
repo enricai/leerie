@@ -9563,6 +9563,35 @@ follow-up changed, the group's own commit left alone and the round keeps,
 and nothing for a void follow-up or one with no commit; and
 `_base_form_closure_breach` honours the same licence in its run-added clause.
 
+## "Both can hold" does not keep a run-written case against an item
+
+`tests/test_redrive_run_written_contradiction.py` (DESIGN §8 *"Both can hold"
+does not keep a run-written case against an item*, issue #659), over its
+`RunWritten` world (the real `_run_delivery_redrive`, real git, a real pytest;
+`claude_p` stubbed as implementer, judge and intent resolver).
+`test_both_can_hold_by_a_special_case_goes_to_the_resolver`: a `both_can_hold`
+on the same entry point and observable (`SPECIAL_CASE`, a joint implementation
+keyed on a fixture value) is asked of the resolver, whose question carries the
+judge's explanation; on `yes` the run's test is changed in the same round, the
+group kept, the item met, no swing scheduled. On origin/main the resolver is
+never asked, a keep-both swing is scheduled for the run's own test, and the
+rollback note reads "… this existing test … Keep it passing."
+`test_a_special_case_the_resolver_rejects_gets_the_keep_both_swing`: on `no`
+the swing is scheduled as before, the resolver asked once, and the rollback's
+note calls the case the run's own test, with neither "existing test" nor "Keep
+it passing". `test_a_reconcilable_run_test_gets_the_keep_both_swing` now uses
+`UNRELATED` (every fact false): no question, the swing as before.
+`test_a_run_written_both_can_hold_asks_only_on_a_special_case` pins
+`_contradiction_asks` / `_contradiction_rule` values (one of the two facts
+alone asks nothing; a base case never does; a failed judge never does);
+`test_a_task_required_case_is_not_kept_by_the_swing` pins `keep_pinned`;
+`test_a_task_required_both_can_hold_keeps_the_rest_judged` pins that judging
+continues past a task-required `both_can_hold`; and
+`test_a_run_written_break_note_is_never_an_existing_test` pins
+`_redrive_break_note`'s wording, both `kept` values. Mutations: the
+`both_can_hold` clause of `_contradiction_asks` off fails five tests; the
+rollback note site ignoring `run_written` fails the resolver-rejects test.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case

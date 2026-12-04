@@ -78178,26 +78178,46 @@ def _contradiction_status(res: dict, failures: list[str]) -> str:
     return "both_can_hold"
 
 
+def _contradiction_asks(verdict: dict) -> bool:
+    """Whether a verdict is a question for the intent resolver (DESIGN §11
+    source (c)): `unsettled`; and for a case of a test the run itself wrote
+    (`form: run`), `exclusive` too, and `both_can_hold` when both cases
+    drive the same entry point and assert the same observable: two tests
+    written from the task about one property of one behaviour, which the
+    judge can pass together only by telling their inputs apart — whether
+    the task wants that distinction, or wants the run's test changed, is a
+    reading of it (DESIGN §8 *"Both can hold" does not keep a run-written
+    case against an item*; #659). A failed judge (`error`) asks nothing."""
+    if verdict.get("error"):
+        return False
+    status = verdict.get("status")
+    if status == "unsettled":
+        return True
+    if verdict.get("form") != "run":
+        return False
+    if status == "exclusive":
+        return True
+    return (status == "both_can_hold"
+            and verdict.get("same_entry_point") is True
+            and verdict.get("same_observable") is True)
+
+
 def _contradiction_rule(verdict: dict | None) -> str:
     """What a contradiction verdict does to its pinned case:
-    `task_required` on `exclusive`, and on `unsettled` when the intent
-    question it was handed to is decided `yes` (`intent_decision`, set by
-    `_contradiction_intent`; DESIGN §11 *Intent conflicts are settled with
-    evidence, else asked*, source (c)); else `regression` — the conflict
-    rule stands. A case of a test the run itself wrote (`form: run`) is
-    task-required only on the intent resolver's `yes`, `exclusive` or
-    `unsettled`: both sides were written from the task, so which one it
-    requires is a reading of it (DESIGN §8 *A test the run wrote is judged
-    too*)."""
+    `task_required` on `exclusive`, and on a verdict `_contradiction_asks`
+    hands to the intent resolver when its question is decided `yes`
+    (`intent_decision`, set by `_contradiction_intent`; DESIGN §11 *Intent
+    conflicts are settled with evidence, else asked*, source (c)); else
+    `regression` — the conflict rule stands. A case of a test the run itself
+    wrote (`form: run`) is task-required only on the intent resolver's
+    `yes`, never on `exclusive` alone: both sides were written from the
+    task, so which one it requires is a reading of it (DESIGN §8 *A test the
+    run wrote is judged too*)."""
     if not isinstance(verdict, dict):
         return "regression"
-    if verdict.get("form") == "run":
-        return ("task_required" if verdict.get("status") in (
-            "exclusive", "unsettled")
-            and verdict.get("intent_decision") == "yes" else "regression")
-    if verdict.get("status") == "exclusive":
+    if verdict.get("form") != "run" and verdict.get("status") == "exclusive":
         return "task_required"
-    return ("task_required" if verdict.get("status") == "unsettled"
+    return ("task_required" if _contradiction_asks(verdict)
             and verdict.get("intent_decision") == "yes" else "regression")
 
 
@@ -78208,11 +78228,15 @@ def _contradiction_question(v: dict, item: str,
     task ask to change what that case pins? Not whether the item's probe may
     pass: a pair that can both hold answers that yes too, and the test would
     change for nothing (T9 bench 1). For a case of a test the run itself
-    wrote (`form: run`, `exclusive` or `unsettled`): does the task require
-    the behaviour the probe asserts, so the run's test case must change —
-    with every required item's words (`items`), since the run's test may
-    carry out another one (DESIGN §8 *A test the run wrote is judged
-    too*)."""
+    wrote (`form: run`, any verdict `_contradiction_asks` names): does the
+    task require the behaviour the probe asserts, so the run's test case
+    must change — with every required item's words (`items`), since the
+    run's test may carry out another one (DESIGN §8 *A test the run wrote
+    is judged too*); on a `both_can_hold`, with the joint implementation
+    the judge found (its `explanation`), so the resolver can tell a
+    distinction the task asks for from a special case for the two tests
+    (DESIGN §8 *"Both can hold" does not keep a run-written case against
+    an item*)."""
     q = v.get("quotes") if isinstance(v.get("quotes"), dict) else {}
     pinned, probe = q.get("pinned") or "", q.get("independent") or ""
     probe_part = (f"A change that makes the run's probe for required item "
@@ -78228,6 +78252,14 @@ def _contradiction_question(v: dict, item: str,
                 + probe_part
                 + ("An independent judge found that no implementation can "
                    "pass both." if v.get("status") == "exclusive" else
+                   "An independent judge found that one implementation "
+                   "could pass both only this way: \""
+                   + _normalize_risk_text(str(v.get("explanation") or ""),
+                                          600)
+                   + "\". If the task does not ask for that distinction, "
+                   "it is a special case written for these two tests, not "
+                   "a reason to keep this test case."
+                   if v.get("status") == "both_can_hold" else
                    "An independent judge could not settle whether one "
                    "implementation can pass both.")
                 + (" The task's required items: "
@@ -78249,15 +78281,15 @@ def _contradiction_question(v: dict, item: str,
 
 async def _contradiction_intent(st: "State", caps: dict, models: dict,
                                 efforts: dict, v: dict) -> None:
-    """Source (c): hand an `unsettled` verdict (a judge that answered, not
-    one that failed) to the intent resolver, and record its decision on the
-    verdict as `intent_qid` / `intent_decision`. An open question is asked
-    now (`_stop_for_intent_questions`): on a terminal, once; unattended, the
+    """Source (c): hand a verdict `_contradiction_asks` names (a judge that
+    answered, not one that failed) to the intent resolver, and record its
+    decision on the verdict as `intent_qid` / `intent_decision`. An open
+    question is asked now (`_stop_for_intent_questions`): on a terminal,
+    once; unattended, the
     run exits `EXIT_NEEDS_ANSWERS` mid-group, a resume rolls the group back
     (`in_flight`) and the answer decides the same verdict next time."""
     run = v.get("form") == "run"
-    if v.get("error") or v.get("status") not in (
-            ("unsettled", "exclusive") if run else ("unsettled",)):
+    if not _contradiction_asks(v):
         return
     case = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(v.get("case") or ""))[:80]
     # A run-written form's question is its own: the key is over the text
@@ -78480,10 +78512,13 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                    if v.get("failures") else "")
                 + (f" ({v['error']})" if v.get("error") else ""))
             await _contradiction_intent(st, caps, models, efforts, v)
+            # Read before the break: a `both_can_hold` the resolver made
+            # task-required (a run-written case, `_contradiction_asks`) keeps
+            # the rest of the group's cases judged, as any `both_can_hold`.
+            reconcilable = reconcilable or v.get("status") == "both_can_hold"
             if _contradiction_rule(v) == "task_required":
                 got = v
                 break
-            reconcilable = reconcilable or v.get("status") == "both_can_hold"
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
             settled_all = False
@@ -78502,9 +78537,12 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
     q = (v.get("quotes") or {}).get("independent") or ""
     if v.get("form") == "run":
         return (f"required item {v.get('item_index')} contradicts this test "
-                f"case, which this run itself wrote earlier: no "
-                f"implementation passes both it and the item's probe "
-                f"{v.get('probe_test_file')}"
+                f"case, which this run itself wrote earlier: "
+                + ("it and the item's probe could both pass only through a "
+                   "special case the task does not ask for"
+                   if v.get("status") == "both_can_hold" else
+                   "no implementation passes both it and the item's probe")
+                + f" {v.get('probe_test_file')}"
                 + (f" (which asserts `{_normalize_risk_text(q, 300)}`)" if q
                    else "")
                 + ", and the task requires the probe's behaviour (intent "
@@ -78528,6 +78566,49 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
                "reverted. ")
             + "Change this test case to what the item requires; do "
             "not leave it failing, and do not restore the old behaviour.")
+
+
+def _redrive_break_note(k: str, settled: dict[str, dict],
+                        run_written: set[str], *, kept: bool) -> dict:
+    """The `control_regression` note for a confirmed new failure `k` a
+    re-drive group's commit caused (`kept`: the group was kept for the
+    regressions it restored, DESIGN §8 rule 4; else rolled back). A
+    task-required case (`settled`) gets `_redrive_task_required_detail`. A
+    case of a test the run itself wrote (`run_written`, `form: run` in
+    `_redrive_pinned_breaks`) is never called an existing test nor kept
+    passing on its own authority: it is the run's own work, which never
+    outranks a required item, so the fixer is told not to special-case its
+    values to keep it, and to meet the items and commit even if that breaks
+    it again — the orchestrator judges which one the task requires (DESIGN
+    §8 *"Both can hold" does not keep a run-written case against an item*;
+    #659). Any other case is an existing test's."""
+    if k in settled:
+        detail = _redrive_task_required_detail(settled[k], kept=kept)
+    elif k in run_written:
+        detail = (("the re-drive kept the change that broke this test case "
+                   "(confirmed against the tree before it) because it "
+                   "restored more regressions than it broke. "
+                   if kept else "an earlier re-drive attempt broke this test "
+                   "case (confirmed against the tree before it) and was "
+                   "reverted. ")
+                  + "It is a test this run itself wrote earlier — not a test "
+                  "the repository had at the run's base — and it never "
+                  "outranks a required item. Do not special-case the values "
+                  "this test uses to keep it passing. Meet the required "
+                  "items; if meeting one breaks this test case again, commit "
+                  "anyway: the orchestrator judges which of the two the task "
+                  "requires.")
+    elif kept:
+        detail = ("the re-drive kept the change that broke this existing "
+                  "test (confirmed against the tree before it) because it "
+                  "restored more regressions than it broke. Make it pass "
+                  "again without undoing what was restored.")
+    else:
+        detail = ("an earlier re-drive attempt broke this existing test "
+                  "(confirmed against the tree before it) and was reverted. "
+                  "Keep it passing.")
+    return {"kind": "control_regression", "key": k, "test": k,
+            "detail": detail}
 
 
 def _redrive_run_test_licence(newv: dict, settled: dict[str, dict],
@@ -83061,7 +83142,12 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
             "item_index": i, "item": src.get("item"),
             "claimed_by": list(src.get("claimed_by") or []),
             "probe": src["probe"], "evidence": src.get("evidence"),
-            "keep_pinned": sorted({str(v.get("case")) for v in vs}),
+            # A case the item wins over (`_contradiction_rule`) is no case
+            # to keep (DESIGN §8 *"Both can hold" does not keep a
+            # run-written case against an item*).
+            "keep_pinned": sorted({str(v.get("case")) for v in vs
+                                   if _contradiction_rule(v)
+                                   != "task_required"}),
             "round": rnd, "group": gi})
         scheduled.add(i)
     return scheduled
@@ -86309,6 +86395,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             _run_repo(st), _diff_base(st) or "", post_sha, newv,
                             pre_sha=pre_sha)
                             if probe_fixed else [])
+                        # Read before a settle empties `pinned`: a test the
+                        # run wrote is never noted as an existing one
+                        # (`_redrive_break_note`).
+                        run_written = {str(c["id"]) for c in pinned
+                                       if c.get("form") == "run"}
                         settled: dict[str, dict] = {}
                         if pinned:
                             shown_probes = {
@@ -86624,15 +86715,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         have = {n["key"] for n in rec["pending_controls"]}
                         for k in newv["new"]:
                             if k not in have:
-                                rec["pending_controls"].append({
-                                    "kind": "control_regression", "key": k,
-                                    "test": k, "detail": (
-                                        _redrive_task_required_detail(
-                                            settled[k]) if k in settled else
-                                        "an earlier re-drive attempt broke this "
-                                        "existing test (confirmed against the tree "
-                                        "before it) and was reverted. Keep it "
-                                        "passing.")})
+                                rec["pending_controls"].append(
+                                    _redrive_break_note(k, settled, run_written,
+                                                        kept=False))
                         for k in v["ctl_new"]:
                             if k not in have:
                                 rec["pending_controls"].append(
@@ -86683,18 +86768,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         for k in newv.get("new", []):
                             if k not in have:
                                 have.add(k)
-                                rec["pending_controls"].append({
-                                    "kind": "control_regression", "key": k,
-                                    "test": k, "detail": (
-                                        _redrive_task_required_detail(
-                                            settled[k], kept=True)
-                                        if k in settled else
-                                        "the re-drive kept the change that "
-                                        "broke this existing test (confirmed "
-                                        "against the tree before it) because "
-                                        "it restored more regressions than it "
-                                        "broke. Make it pass again without "
-                                        "undoing what was restored.")})
+                                rec["pending_controls"].append(
+                                    _redrive_break_note(k, settled, run_written,
+                                                        kept=True))
                         for k in v.get("ctl_new") or []:
                             if k not in have:
                                 have.add(k)
