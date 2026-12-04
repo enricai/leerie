@@ -201,6 +201,18 @@ def test_an_undecided_record_is_decided_by_its_state(leerie, tmp_path):
 
 # --- the wave-end re-drives (blocked, coverage) -------------------------------
 
+# The counter each wave-end round draws from: a blocked round the shared one,
+# a coverage round its own (DESIGN §13 *One re-drive budget per subtask*).
+_COUNTER = {"b": lambda sid: ["redrive_rounds", sid],
+            "a": lambda sid: ["coverage_redrive", sid, "drawn"]}
+_CAP = {"b": "subtask_redrive_rounds", "a": "coverage_redrive_rounds"}
+
+
+def _drawn(leerie, data: dict, sid: str) -> int:
+    got = leerie._round_counter_box(data, _COUNTER[sid](sid))
+    return 0 if got is None else int(got[0].get(got[1]) or 0)
+
+
 def _wave(leerie, tmp_path, monkeypatch, kill_sid):
     from tests import test_resume_interrupted_redrive as W
     repo, root, st = W._setup(leerie, tmp_path, monkeypatch)
@@ -213,7 +225,7 @@ def _wave(leerie, tmp_path, monkeypatch, kill_sid):
                      redrive_note=None):
         if sid == kill_sid and redrive_note is not None:
             with log.open("a") as f:   # the count this session drew
-                f.write(f"{st_.data['redrive_rounds'][sid]}\n")
+                f.write(f"{_drawn(leerie, st_.data, sid)}\n")
             if ctl["kill"]:
                 W._commit(repo, sid, f"{sid}-redrive.txt", W.HALF)
                 st_.save()
@@ -231,11 +243,12 @@ def test_a_wave_end_round_killed_once_is_handed_back_and_rerun(
     assert _forked(lambda: W._run(leerie, st, None, [])) == "killed"
     st.release_lock()
     left = _disk(st)
-    assert left["redrive_rounds"][sid] == 1
+    assert _drawn(leerie, left, sid) == 1
     mark = left["redrive_in_flight"][sid]
     assert mark["kind"] == kind
+    assert mark["charges"] == [leerie._round_draw_id(_COUNTER[sid](sid), 1)]
     st2 = W._resume(leerie, root, repo)
-    assert st2.data["redrive_rounds"][sid] == 0
+    assert _drawn(leerie, st2.data, sid) == 0
     ctl["kill"] = False
     W._run(leerie, st2, None, [])
     # The redo is the same round, run from the rolled-back tree: one
@@ -245,7 +258,10 @@ def test_a_wave_end_round_killed_once_is_handed_back_and_rerun(
     (row,) = [r for r in st2.data["round_rollbacks"]
               if r["worker"] == f"{kind} re-drive"]
     assert row["pre_sha"] == mark["pre_sha"] and row["rolled_back"] is True
-    assert st2.data["redrive_rounds"][sid] == 1
+    assert _drawn(leerie, st2.data, sid) == 1
+    if kind == "coverage":
+        # The kill, the refund and the redo left the gating counter alone.
+        assert (st2.data.get("redrive_rounds") or {}).get(sid, 0) == 0
     assert st2.data["subtask_status"][sid] == "complete"
     assert not st2.data.get("round_charges")
     st2.release_lock()
@@ -255,7 +271,7 @@ def test_a_wave_end_round_killed_once_is_handed_back_and_rerun(
 def test_a_wave_end_round_killed_every_time_ends(leerie, tmp_path,
                                                  monkeypatch, sid):
     W, repo, root, st, ctl, log = _wave(leerie, tmp_path, monkeypatch, sid)
-    cap = int(leerie.DEFAULT_CAPS["subtask_redrive_rounds"])
+    cap = int(leerie.DEFAULT_CAPS[_CAP[sid]])
     outcomes = []
     for _ in range(4 * cap):
         outcomes.append(_forked(lambda: W._run(leerie, st, None, [])))
@@ -268,9 +284,10 @@ def test_a_wave_end_round_killed_every_time_ends(leerie, tmp_path,
     assert outcomes == ["killed"] * (2 * cap) + [0]
     assert _lines(log) == [str(n) for n in range(1, cap + 1)
                            for _twice in (1, 2)]
-    assert st.data["redrive_rounds"][sid] == cap
+    assert _drawn(leerie, st.data, sid) == cap
     assert sorted(st.data["round_refunds"]) == [
-        leerie._redrive_draw_id(sid, n) for n in range(1, cap + 1)]
+        leerie._round_draw_id(_COUNTER[sid](sid), n)
+        for n in range(1, cap + 1)]
     st.release_lock()
 
 

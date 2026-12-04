@@ -5553,7 +5553,15 @@ threshold, both re-drive rounds with round 2's "NOT ADDRESSED" line, the
 spent-budget `untested` listing, the rollback of a re-drive that does not
 complete, the resume skip and the typed-gap settles (`test_missing` by an
 importing test, `typecheck` only for a file in `tsc --listFiles`) run
-unmodified.
+unmodified. The coverage re-drive's own budget (DESIGN §13 *One re-drive
+budget per subtask*, #609): two coverage rounds draw
+`coverage_redrive[sid].drawn` and leave `redrive_rounds[sid]` at 0, so
+`_redrive_allowed` still admits the later delivery re-drive; a shared
+counter already spent does not stop coverage's own two rounds;
+`coverage_redrive_rounds` alone bounds them; and the in-flight marker's
+charge names the coverage counter, whose refund leaves the shared one
+untouched. With the loop put back on the shared counter, 5 of the file's 19
+tests fail.
 
 **The gating robustness kinds**, in `tests/test_solution_defects.py`:
 `external_contract_assumption` / `unrevalidated_precondition` pass the
@@ -9509,7 +9517,9 @@ handed before the charge. All six fail on the pre-fix code, where the kill
 loop runs five sessions, one per resume (#544).
 `tests/test_round_charge_refund.py` drives every round-charged repair loop
 for real (DESIGN §13 *A round a crash interrupted hands its charge back,
-once*) — the wave-end blocked and coverage re-drives, the completeness
+once*) — the wave-end blocked and coverage re-drives (each read on the
+counter it draws: `redrive_rounds[sid]`, and `coverage_redrive[sid].drawn`
+for a coverage round, #609), the completeness
 re-drive (alone and nested in a blocked round), the delivery re-drive, the integration repair round and the held-out rewrite —
 each interrupted by a real SIGKILL in a forked child and resumed from a
 fresh `State` loaded from disk: one kill hands the round back and reruns it,

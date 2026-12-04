@@ -23487,8 +23487,11 @@ Two further disciplines sit at the §12 axis:
 
   One note per subtask names the unexecuted `file:line`s and the unsettled
   gaps, and the implementer continues on its own branch. Each round draws
-  from the subtask's shared re-drive counter (§13 *One re-drive budget per
-  subtask*), so there are at most two, and round 2 is told why round 1 was
+  from the subtask's own coverage counter, `coverage_redrive_rounds` (2),
+  never from the shared re-drive counter the gating re-drives need (§13
+  *One re-drive budget per subtask*): its residual never drafts the PR, so
+  it may not spend the rounds a later delivery finding needs. There are at
+  most two rounds, and round 2 is told why round 1 was
   not enough: the lines still unexecuted and the tests that failed twice.
   A re-drive that does not end `complete` is rolled back to the subtask's
   pre-re-drive commit — adding tests must never cost finished work. What
@@ -27909,18 +27912,34 @@ multiplied: a completeness re-drive inside one settle, then a fresh settle on
 **one persisted counter per subtask**, `redrive_rounds[sid]`, capped by
 `subtask_redrive_rounds` (2): the completeness gate's re-drive and the
 wave-end re-drive of a `blocked` subtask take from the same counter, and so
-does each coverage re-drive round (§9 *Changed lines no test executes are
-re-driven*) and each delivery re-drive group (§8 *Delivery re-drive*),
-as will every later re-drive kind that re-runs the subtask's implementer
-because its work is unfinished or unproven. Integration repair does not
+does each delivery re-drive group (§8 *Delivery re-drive*), as will every
+later re-drive kind that re-runs the subtask's implementer because its work
+is unfinished or unproven **and whose residual can stop the run** (settle
+the subtask or the run `unconverged`). Integration repair does not
 (§6 *When integration cannot succeed*): it repairs a merge leerie made of
 work already finished, so it has its own counter, at most
 `integration_repair_rounds` per subtask on the gate record, under the same
 `redrive_budget_sec`. Sharing it let earlier, cheaper re-drives — advisory
 coverage among them — spend the rounds and turn the first merge finding
-into a back-out of the whole subtask with no repair attempted. Every counter
-stays finite and persisted, and the time budget bounds them all, so the
-termination argument below is unchanged. An unbacked claim settle-by-execution cannot
+into a back-out of the whole subtask with no repair attempted.
+
+**A re-drive whose residual cannot stop the run never draws from the
+counter of the re-drives whose residual can.** The coverage re-drive (§9
+*Changed lines no test executes are re-driven*) is one: what it leaves
+unexecuted is listed in the PR and never drafts it, and it runs as each
+subtask settles, before the delivery re-drive's evidence exists. Drawn from
+the shared counter, it spent the rounds first, and the gating evidence that
+arrived later found them gone: in two measured runs a subtask entered the
+delivery re-drive with both rounds spent on coverage, so its groups drove
+without it, and in one of them the group holding an open solution defect,
+two of whose four owners had spent both rounds on coverage, was skipped
+`budget` once the other two had spent theirs. So the coverage re-drive has
+its own counter, `coverage_redrive[sid].drawn`, capped by
+`coverage_redrive_rounds` (2), and charges its worker time to the same
+`redrive_budget_sec`. Each re-drive kind is attributed to the evidence it
+answers: an advisory finding can spend only an advisory budget. Every
+counter stays finite and persisted, and the time budget bounds them all,
+so the termination argument below is unchanged. An unbacked claim settle-by-execution cannot
 settle (§8 *Settled by execution*) ends its attempt `blocked` and so enters
 through the wave-end re-drive. The per-attempt budgets (`failed_retries`,
 `implementer_confidence_retries`, `subtask_continuations`) still bound one
@@ -28001,9 +28020,11 @@ the same round counts it as spent.**
   handed back at most once, so a crash the round causes every time costs at
   most two sessions per count and the loop still reaches its cap.
 - **Open draws are handed back newest first, as a stack.** A round can draw
-  again inside itself from the counter it drew from: a blocked or coverage
-  round's settle takes a completeness re-drive, so one crash leaves two open
-  draws on one counter, the outer count and the nested one above it. Every
+  again inside itself from the counter it drew from: a blocked round's
+  settle takes a completeness re-drive, so one crash leaves two open draws
+  on one counter, the outer count and the nested one above it (a coverage
+  round's settle can take one too, from the shared counter while the round
+  drew its own; the same order hands both back). Every
   refund — the load's, and a loop's own undo of a round — takes the open
   draws in the reverse of the order they were drawn, so the nested draw goes
   back first and the outer one then finds the counter at its own count: the
