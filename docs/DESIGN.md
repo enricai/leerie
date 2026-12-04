@@ -17761,6 +17761,32 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    item's words, and on the follow-up's commit the ratchet re-verifies
    every met item, so a met item the change unmeets rolls the round back.
 
+   *A held-out set case the run's test contradicts is judged the same way.*
+   The other side of a run-written break need not be an item's probe. A
+   group whose commit makes a shown held-out set case pass and breaks a
+   case of a test the run wrote is the same question: the set case was
+   written from the task too, and the run's test never outranks what the
+   task requires. Measured on a target repository's run (issue #684): a
+   commit fixed a held-out set file and broke one case of a test the run
+   had written; the old path read that only as a trade (rule 5), so no
+   judge saw it, the rollback note called it an existing test to keep
+   passing, the next attempt broke it again, and the conflict stopped the
+   whole re-drive. So each case a shown set's file fails on the group's
+   start and passes on its commit (`_redrive_set_sides`, a per-case record
+   only: a file with none names no case to judge) is an independent side
+   of every run-written case the commit broke, judged after the item
+   probes by the same `contradiction_judge` and, as above, handed to the
+   intent resolver with every item's words; only its `yes` makes the run's
+   case task-required, and then the same-round follow-up changes the run's
+   test toward the set case. The judge gets the set file as the set has
+   it. A held-back set's case is never an independent side: a win licenses
+   a fixer's change toward the other side's assertion, and a fixer reads
+   only shown sets (§6). A base case is judged against item probes only, as
+   before: what a repository's own test pinned before the task is not a
+   question a held-out case written by the run settles. The set cases a
+   group is judged against are bounded like the cases it broke: more than
+   `_REDRIVE_CONTEST_TESTS_MAX` and none is judged, the trade rule stands.
+
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
    by any of this, and no mechanical check is added for it. The candidate
@@ -18000,13 +18026,28 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    control or a passing test is rolled back, and the broken behaviour goes
    as a typed `control_regression` note to every remaining group and to the
    next round. Only when the same (fixed, broken) pair breaks again is the
-   work declared a `conflict`: the re-drive stops, the run is
-   `unconverged`, and the PR is a draft whose reason names both sides. When
-   the broken side is a test already tracked in the repository, the pair
-   is recorded as a contradiction with that test — typed PR evidence; the
-   set is never dropped for it.
+   pair declared a `conflict` (`delivery_redrive.conflicts[]`): the run is
+   `unconverged`, and the PR is a draft whose reason names both sides. A
+   conflict stops only the work its pair involves: the fixed side's set
+   file is no longer handed to any group, and every other open note —
+   items, merge checks, solution defects, base-form cases, keep-both
+   swings, other set files, the held-back round — keeps its rounds, bounded
+   as before by its owners' counters and the re-drive budget. A later
+   recurring pair is a conflict of its own. Measured (issue #684): the
+   first conflict ended the whole re-drive, so a base-form regression a
+   rolled-back group had already been shown how to fix was never driven
+   again and shipped, and the held-back sets were never run. A case of a
+   test the run itself wrote is judged before it can be half of a trade
+   (*A held-out set case the run's test contradicts is judged the same
+   way*, rule 4): a case the set wins is task-required, not a broken side,
+   so its pair is never recorded. When the broken side is a test already
+   tracked in the repository, the pair is recorded as a contradiction with
+   that test — typed PR evidence; the set is never dropped for it: it stays
+   failing, measured at the end like every set.
 6. *Held-back names.* With four or more valid sets two are held back
-   (*Held-out acceptance tests*). Once the shown sets pass, the held-back
+   (*Held-out acceptance tests*). Once the shown sets pass — or every shown
+   file still failing is the fixed side of a conflict (rule 5), which no
+   group is handed again — the held-back
    ones run; if any fail, one round names their failing cases — names
    only, never source or output, with "fitting these names will fail the
    recheck". It takes its round from the same counter.
@@ -18403,7 +18444,7 @@ reached a worker, so it stays an ordinary unmet item and the run is
 `unconverged` on it. An item no subtask claims is not
 `no_owner`: rule 2 drives it by every subtask. `no_owner` is recorded
 only when the loop stopped before a group was handed the item (a
-conflict, a failed rollback, the round ceiling, a head it could not read),
+failed rollback, the round ceiling, a head it could not read),
 or when no
 subtask the re-drive may drive is left at all. So is an item rule 4 does not drive, with reason
 `unreproducible` and the item words its probe tested (`probed`); the
@@ -28046,7 +28087,13 @@ the evidence, and its answer is applied by code:
      judge's joint implementation in the question: such a pair passes
      together only by telling its inputs apart, and whether the task wants
      that distinction is the same reading (§8 *"Both can hold" does not
-     keep a run-written case against an item*).
+     keep a run-written case against an item*). The other side of a
+     run-written case may be a shown held-out set case the commit made pass
+     rather than an item's probe (§8 *A held-out set case the run's test
+     contradicts is judged the same way*): the question then names that
+     held-out case, a test written from the task, and asks whether the task
+     requires the behaviour it asserts — `no` when the run's test carries out
+     any required item.
    - **(d) A base-form cause** (§8 *A broken base-form case whose cause is
      a change the run made is a question first*). One question per cause
      of a run's broken base-form cases — the text it moved into the message

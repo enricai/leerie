@@ -9665,6 +9665,45 @@ pins fact 5's load-bearing clauses inside fact 5 (what makes it true, the three
 ways it is false, no mention of the task); that file's fact-4 slice now ends
 where fact 5 begins.
 
+## A trade against the run's own test is judged, and a conflict stops only its pair
+
+`tests/test_redrive_trade_scope.py` (DESIGN §8 *Delivery re-drive* rules 5 and
+6, *A held-out set case the run's test contradicts is judged the same way*,
+issue #684). Every test drives the real `_run_delivery_redrive`.
+`test_a_conflict_on_the_shown_sets_still_runs_the_held_back_round`
+(`tests/test_delivery_redrive.py`'s `World`, four sets, two held back, the set
+evaluation stubbed): two attempts each fix both shown defect files by breaking
+their controls, so the recurring pairs are one conflict (round 2, four pairs),
+and a third drive is the held-back round — `held_defect` notes only, naming the
+held-back cases, kept, both held-back files fixed — with the outcome
+`unconverged` on the conflict's reason. On origin/main the conflict ended the
+re-drive after two drives. `test_a_legacy_single_conflict_is_still_an_outcome_reason`
+pins `_redrive_conflicts` / `_redrive_conflicted` over a state carrying the
+old single `conflict` beside the list. The other three use
+`tests/test_redrive_run_written_contradiction.py`'s `RunWritten` world (real
+git, a real pytest; the item met, the shown set's case asserting the opposite
+of the run's own test; `claude_p` stubbed as implementer, judge and intent
+resolver): `test_a_set_case_the_task_requires_changes_the_run_test_in_the_same_round`
+— the run's case is judged against the set case (the set file in the payload's
+`independent/`, the verdict's `set_case`, `item_index` null), the resolver is
+asked about "the behaviour that held-out case asserts", the same-round
+follow-up names the held-out set's case, and the round is kept with no trade
+pair and every test green; `test_a_set_case_the_task_does_not_require_leaves_the_trade_rule`
+— on `no` the group rolls back as a trade, the note calls the case the run's
+own test (neither "existing test" nor "Keep it passing"), the verdict is
+reused, and the recurring pair is a conflict;
+`test_a_settled_case_left_red_is_never_half_of_a_trade` — the set case wins
+but each follow-up changes nothing: both rounds roll back, no trade pair and no
+conflict is recorded, and the note says to change the run's test to what that
+case asserts. On origin/main the two set-case tests before it fail (with the
+held-back and legacy tests): no judge is asked, the note reads "this existing
+test … Keep it passing", and the second attempt is a conflict that stops the
+re-drive. Mutations: the per-pair filter off
+(`F_open = F`) fails the held-back test; no set sides (`set_sides = []`) fails
+the three set-case tests; the settled pairs kept in `trade_pairs` fails the
+settled-case test. `tests/test_delivery_redrive.py`'s recurring-trade test
+reads `conflicts[0]`.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
