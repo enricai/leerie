@@ -24412,6 +24412,30 @@ ONE application ahead of every such gate, never one per gate: a gate added
 between the worker's return and the overwrite, carrying its own copy, is
 the shape that lets the next gate added there carry the claim out.
 
+**A red test result is handed over by its cases, as B\* typed them.** An
+exit code says the command failed; it does not say which test did, or
+whether that failure is a verdict at all. When the result names its failing
+cases, `BLT_RESULTS:` names them, each with the runner's own message, and
+never stands an output tail in for them. When the failing-test-ID diff
+(*Which failures are new*) has a verdict of the same tree, each case is
+said as that verdict typed it: one B\* confirmed `new`, or found failing on
+the base (`pre_existing`, or — on the final side the diff was taken on — no
+candidate at all because the base failed it), is a failing case; one the
+verdict never saw is not yet confirmed against the base; one B\* left
+unsettled — `resource_affected`, `no_verdict`, `budget_short_unsettled` —
+has no verdict, is named with its typed reason, and is not a failure (*A
+timeout is no verdict* applies to a case as it does to an axis). A result
+whose only failing cases have no verdict is rendered unmeasured, not
+failed: no verdict either way, not the worker's to run, measure or
+attribute. With no verdict of that tree yet (a round's first measurement),
+the cases are named as failing on this tree and not yet confirmed against
+the base; the `BASELINE:` block beside them carries the base side. The tail
+is shown only when the failing cases are unknown — no report named them.
+Measured (#675): a reused result whose one failing case B\* typed
+`resource_affected` reached the final conformer on the tree that ships as
+`tests: FAILED` over a tail of package-manager notices, and the conformer
+recorded a residual it could not act on.
+
 This does *not* fix over-firing conformers (measured, implementers ran the
 full suite zero times and conformers ran it almost exactly once per round
 as prompted); moving execution into the orchestrator saves little by
