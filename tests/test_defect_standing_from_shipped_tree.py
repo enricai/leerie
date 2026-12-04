@@ -11,7 +11,8 @@ that tree — never on a worker's report and never on silence alone.
 
 Real path, in `_run_phases` order: `_run_pr_review` (an earlier tree), a
 later commit, `_run_final_conformance`, `_run_delivery_redrive` (the
-implementer reports "already fixed", commits nothing), `_stop_for_intent_
+implementer reports "already fixed", commits nothing; its own judgment of
+the defects held off, `_redrive_judged_after`), `_stop_for_intent_
 questions`, `_redecide_final_defects`, `_run_shipping_pr_review`,
 `_decide_outcome`. Real git, State and run repository; only `claude_p` is
 stubbed.
@@ -144,8 +145,7 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
                           "unmet": [], "details": []})
         w.st.save()
     head = leerie._shipping_commit(w.st)
-    asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, models,
-                                             efforts))
+    _redrive_judged_after(leerie, monkeypatch, w, models, efforts)
     assert leerie._shipping_commit(w.st) == head      # nothing committed
     assert w.st.data["delivery_redrive"]["defects_driven"]
     if move:
@@ -155,6 +155,24 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
         dict(f) for f in (LATE, EMPTY, NEW)
         if f["quote"] in (w.staging / "src/b.ts").read_text()])
     return w, wk, models, efforts
+
+
+def _redrive_judged_after(leerie, monkeypatch, w, models, efforts) -> None:
+    """The real delivery re-drive, with its own judgment of the defects
+    (`judge_defects`, #608) held off, so the re-decision these tests judge is
+    the one after it, of the state a "handed, nothing committed" round
+    leaves. That judgment inside the re-drive is
+    tests/test_redecided_defects_are_redriven.py's subject."""
+    real = leerie._redecide_final_defects
+
+    async def held(*a, **k):
+        return None
+    monkeypatch.setattr(leerie, "_redecide_final_defects", held)
+    try:
+        asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, models,
+                                                 efforts))
+    finally:
+        monkeypatch.setattr(leerie, "_redecide_final_defects", real)
 
 
 def _finalize_tail(leerie, w, wk, models, efforts):

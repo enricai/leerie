@@ -2462,8 +2462,11 @@ real subprocesses.
 `tests/test_defect_standing_from_shipped_tree.py` pins DESIGN §9 *The final
 conformance's verdict is of the tree that ships* for #495: the real
 `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive` (the
-implementer reports the handed defects already fixed and commits nothing),
-`_stop_for_intent_questions`, `_redecide_final_defects`,
+implementer reports the handed defects already fixed and commits nothing;
+its own judgment of the defects, `judge_defects`, held off by
+`_redrive_judged_after` so the re-decision these tests judge is the one
+after it — `tests/test_redecided_defects_are_redriven.py` covers that
+judgment), `_stop_for_intent_questions`, `_redecide_final_defects`,
 `_run_shipping_pr_review` and `_decide_outcome`, on the
 `tests/test_delivery_redrive.py` `World` (real git, State and run
 repository); only `claude_p` is stubbed. Paths covered: the #495 replay on
@@ -2501,6 +2504,31 @@ item, the scope drops them before the display bound, so the shipped review's
 finding is still shown and counted; the standing-defects note asks for an answer to every
 `defect-<j>` and says an unanswered one leaves once its code changed, which
 is what a silent re-judge of #495's two fixed defects then does (`done`).
+Its fixture holds off the re-drive's own judgment the same way
+(`_redrive_judged_after`).
+
+### A defect the re-decision finds is driven while budget remains (#608)
+
+`tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery
+re-drive* rules 1 and 8 and §9 *Where it runs, and what it starts from*: the
+re-decision is the re-drive's judgment of solution defects, at its start and
+after each pass. Real path: `_run_pr_review`, `_run_final_conformance`,
+`_run_delivery_redrive` with the real `_redecide_final_defects` inside it,
+then the finalize tail (`_redecide_final_defects`, `_run_shipping_pr_review`,
+`_decide_outcome`), on the `tests/test_delivery_redrive.py` `World`; only
+`claude_p` is stubbed (the reviewer returns a queue, the conformer reports
+what it is shown and the checkout still holds, the implementer fixes what its
+note names). Paths covered: the audit's shape — a clean pass, a later step
+moves the tree, only the review of that tree finds a defect — is driven at
+the re-drive's start, not left for the outcome, and the run is `done`; a fix
+of the pass's defect that leaves a new one, found only by the judgment of the
+tree the pass leaves, is driven in another pass (never handed, so rule 8's
+re-entry), and the run is `done`; a handed defect the next judgment reports
+again is open again (`defects_driven`) but grants no further pass, and the
+run is `unconverged` on it after one hand. On origin/main the first two fail
+(0 and 1 re-drive calls) and the third fails on the missing `defects_handed`;
+removing the re-drive's two `judge_defects()` calls fails all three, and
+making `_redrive_never_handed` ignore defect notes fails the second.
 
 ### A resolver quote out of an embedded diff verifies (#596)
 

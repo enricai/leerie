@@ -1268,7 +1268,8 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
     assert p.startswith("Execute subtask `s2`.")
     assert '"kind": "solution_defect"' in p
     assert "results arrive after the first read" in p
-    assert rec["defects_driven"] == ["solution-defect-0"]
+    row = w.st.data["conformance"]["_final"]["residual_defects"][0]
+    assert rec["defects_driven"] == [w.L._solution_defect_key(row)]
     assert rec["rounds"][0]["groups"][0]["no_change"] is True
     assert rec["done"]
     assert w.L._decide_outcome(w.st, any_commits=True) == "unconverged"

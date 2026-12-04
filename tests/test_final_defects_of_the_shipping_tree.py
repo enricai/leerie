@@ -186,19 +186,28 @@ def test_a_resume_reuses_the_record_of_the_tree_that_ships(env, monkeypatch):  #
     leerie, st = env["leerie"], env["st"]
     _final_pass(env, monkeypatch)
     _redrive_fixes(env)
-    calls = _stub(leerie, monkeypatch, [_clean_result()])
+    calls = _stub(leerie, monkeypatch,
+                  [_clean_result(solution_defects=[DEFECT])])
     rec = _redecide(env)
     assert _redecide(env) is rec and len(calls) == 1
-    # A record of another tree is not reused, and not read by the outcome.
+    assert len(rec["residual_defects"]) == 1
+    # A record of another tree is not reused. Until the next re-decision
+    # replaces it, it is still the latest judgment, so the outcome reads it,
+    # as of its own tree — not the pass's older one (DESIGN §9 *Where it
+    # runs, and what it starts from*).
     _commit(env["staging"], "src.py", "def f():\n    return None\n",
             "later: f returns None")
-    assert leerie._final_defects_record(st)[0] is st.data[
-        "conformance"]["_final"]
+    got, tree = leerie._final_defects_record(st)
+    assert got is rec and tree == rec["tree"]
+    assert tree != leerie._shipping_tree(st)
+    # Its standing defect is judged again on the moved tree: the round
+    # reports it again, so it stays, now of the tree that ships.
     _stub(leerie, monkeypatch, [_clean_result(solution_defects=[DEFECT])])
     again = _redecide(env)
     assert again is not rec
     assert again["tree"] == leerie._shipping_tree(st)
-    assert len(again["residual_defects"]) == 1
+    assert [d["concrete_case"] for d in again["residual_defects"]] == [
+        DEFECT["concrete_case"]]
 
 
 # --- The faithful re-derivation: the re-decision runs the pass's own

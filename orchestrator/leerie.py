@@ -71956,13 +71956,17 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
                                   efforts: dict[str, str | None]
                                   ) -> dict | None:
     """The review made again on the tree that ships (DESIGN §9 *The review
-    the PR shows is of the tree that ships*), after the last step that
-    commits: when the run branch's tree is not the tree of the commit
-    `pr_review` read, the same review (`_pr_review_record`) of the run
-    branch's head. Persists `pr_review_shipped` and returns it; read by
-    `_record_pr_review_shown` and by the final conformance's re-decision on
-    that tree (`_redecide_final_defects`, which calls this first, through
-    `_shipped_review_new_findings`) — never by a fixer or a gate.
+    the PR shows is of the tree that ships*): when the run branch's tree is
+    not the tree of the commit `pr_review` read, the same review
+    (`_pr_review_record`) of the run branch's head. Made by the final
+    conformance's re-decision (`_redecide_final_defects`, which calls this
+    first) wherever it runs: inside the delivery re-drive and once more
+    after the last step that commits. Persists `pr_review_shipped` and
+    returns it; read by `_record_pr_review_shown` and, through
+    `_shipped_review_new_findings`, by that re-decision — never by a fixer
+    or a gate directly: a new finding reaches the re-drive only as a
+    solution defect the re-decision's round reports (DESIGN §8 *Delivery
+    re-drive* rule 1).
 
     None, with nothing run, when there was no first review, the run
     branch cannot be read, or the first review read the tree that ships.
@@ -71983,7 +71987,7 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
         return prev
     log(f"phase 5: whole-PR review again — the run branch moved from "
         f"{str(first['head'])[:12]} to {commit[:12]} since the review "
-        "(DESIGN §9, for the PR only)")
+        "(DESIGN §9, for the PR and the final conformance's re-decision)")
     st.data["current_phase"] = "phase 5: pr review of the shipping tree"
     st.save()
     record = await _pr_review_record(st, caps, models, efforts, staging,
@@ -75510,8 +75514,8 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
     return out
 
 
-def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str]
-                          ) -> bool:
+def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
+                          defects_handed: Iterable[str]) -> bool:
     """Whether any `unmet_item` note carries a drivable evidence key never
     handed to a worker (`"<item_index>:<key>"` ∉ `handed`): a first attempt
     at something no re-drive worker has seen. This is the one basis, with
@@ -75521,11 +75525,15 @@ def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str]
     rule 8). A note's `evidence_keys` are exactly the drivable keys it
     carries, so an already-handed key (a fix that did not pass) grants no
     further swing: the handed set only grows and each `(item, key)` swings
-    at most once."""
-    h = set(handed)
+    at most once. A `solution_defect` note whose key is not in
+    `defects_handed` is the same: a defect no worker was handed (rule 8;
+    #608)."""
+    h, dh = set(handed), set(defects_handed)
     return any(f"{n.get('item_index')}:{k}" not in h
                for n in notes if n.get("kind") == "unmet_item"
-               for k in n.get("evidence_keys") or ())
+               for k in n.get("evidence_keys") or ()) or any(
+        n.get("key") not in dh
+        for n in notes if n.get("kind") == "solution_defect")
 
 
 
@@ -83546,6 +83554,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("trade_pairs", [])
     rec.setdefault("contradictions", [])
     rec.setdefault("defects_driven", [])
+    rec.setdefault("defects_handed", [])
     rec.setdefault("contested_probes", [])
     rec.setdefault("contradiction_verdicts", [])
     rec.setdefault("keep_both_open", [])
@@ -83683,15 +83692,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return out
 
     def open_defects() -> list[dict]:
-        # The final conformance's residual solution defects (DESIGN §8
-        # *Delivery re-drive* rule 1), each until a kept group drove it.
-        fin = (st.data.get("conformance") or {}).get("_final")
-        rows = fin.get("residual_defects") if isinstance(fin, dict) else None
+        # The solution defects the latest judgment reports (DESIGN §8
+        # *Delivery re-drive* rule 1): the final conformance's residue, or
+        # its re-decision on the tree the re-drive works on — each until a
+        # kept group drove it, and again once a re-decision reports it again.
+        got = _final_defects_record(st)
+        rows = got[0].get("residual_defects") if got else None
         allf = sorted({f for fs in subfiles.values() for f in fs})
         out = []
-        for j, d in enumerate(rows or []):
-            key = _solution_defect_key(j)
-            if not isinstance(d, dict) or key in rec["defects_driven"]:
+        for d in rows or []:
+            if not isinstance(d, dict):
+                continue
+            key = _solution_defect_key(d)
+            if key in rec["defects_driven"]:
                 continue
             f = _solution_defect_file(d.get("where") or "", allf)
             out.append({"kind": "solution_defect", "key": key,
@@ -83732,6 +83745,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     def open_keep_both() -> list[dict]:
         return _redrive_keep_both_open(rec)
 
+    async def judge_defects() -> None:
+        # The re-decision is the re-drive's judgment of solution defects, on
+        # the tree it works on (DESIGN §8 *Delivery re-drive* rule 1, §9
+        # *Where it runs, and what it starts from*). It reads and updates
+        # this record, which `_save` makes the state's own: a defect it
+        # reports again leaves `defects_driven`, so it is open again.
+        _save()
+        await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
+
+    def never_handed(notes: list[dict]) -> bool:
+        return _redrive_never_handed(notes, rec["evidence_handed"],
+                                     rec["defects_handed"])
+
     async def measure(subset: list[dict], label: str
                       ) -> tuple[dict[str, dict], list]:
         if not subset:
@@ -83755,6 +83781,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("items_budget_skipped", [])
     rec.setdefault("evidence_handed", [])
     stopped_on_budget = False
+    # Solution defects are judged on the tree this pass starts from before
+    # anything decides there is no work (DESIGN §8 rule 1; #608).
+    await judge_defects()
     if not (F or (held and H_known is None) or H_known or open_items()
             or open_checks() or open_defects() or open_base_forms()
             or open_keep_both()):
@@ -83892,8 +83921,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             rnd += 1
             if (rnd > max_rounds
-                    and not _redrive_never_handed(open_items(),
-                                                  rec["evidence_handed"])
+                    and not never_handed(open_items() + open_defects())
                     and not _redrive_escalation_open(open_base_forms()
                                                      + open_keep_both())):
                 # Every driven round spends a member's counter, so this never
@@ -84026,7 +84054,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                if _redrive_allowed(st, caps, m)]
                 if (not members and not escalation_group
                         and _redrive_time_left(st, caps)
-                        and _redrive_never_handed(live, rec["evidence_handed"])):
+                        and never_handed(live)):
                     # Its owners' shared counters are spent, but it still
                     # holds a drivable evidence key no worker was handed: one
                     # swing before the run is declared unconverged, bounded
@@ -84064,6 +84092,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # draw on resume (DESIGN §8 rule 8; #544).
                 rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi,
                                     "handed": _redrive_charge_handed(rec, live)}
+                # A solution defect's key is charged handed with it, kept or
+                # rolled back (DESIGN §8 rule 8).
+                rec["defects_handed"] += [
+                    n["key"] for n in live if n["kind"] == "solution_defect"
+                    and n["key"] not in rec["defects_handed"]]
                 # Saved with `in_flight`: the group's commits are not brought
                 # back before its verdict (DESIGN §6 *Only a settled tip is
                 # brought back*).
@@ -84939,8 +84972,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # time left, when this pass drove work (progress: a drive charged the
         # budget, so re-entry is bounded by it; a pass that drove nothing cannot
         # spin here) and a never-handed drivable key remains. Else stop.
+        # The solution defects are judged again on the tree this pass leaves
+        # (DESIGN §8 rule 1): one it finds that no worker was handed is
+        # drivable work, and gets its swing here like a never-handed key.
+        await judge_defects()
         if (_redrive_time_left(st, caps) and drove_this_pass
-                and _redrive_never_handed(open_items(), rec["evidence_handed"])):
+                and never_handed(open_items() + open_defects())):
             reread = True
             continue
         break
@@ -85552,17 +85589,18 @@ def _format_final_defects_note(defects: list[dict]) -> str:
 
 
 def _final_defects_record(st: "State") -> tuple[dict, str] | None:
-    """The record of the final conformance's residual solution defects that
-    the outcome reads, with the tree it is of (DESIGN §9 *The final
-    conformance's verdict is of the tree that ships*): its re-decision on
-    the tree that ships (`conformance._shipped`, `_redecide_final_defects`)
-    when that record is of the tree that ships and did not crash, else the
-    pass's own (`conformance._final`, stamped `tree_sha`). None when there
-    is neither."""
+    """The latest judgment of the run's solution defects, with the tree it
+    is of (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*, *Where it runs, and what it starts from*): the latest
+    re-decision (`conformance._shipped`, `_redecide_final_defects`) when it
+    did not crash, whatever tree it read — the outcome words one of another
+    tree as of its own — else the pass's own (`conformance._final`, stamped
+    `tree_sha`). The outcome, the delivery re-drive's open defects and the
+    next re-decision's standing defects all read it. None when there is
+    neither."""
     conf = st.data.get("conformance") or {}
     shipped = conf.get("_shipped")
-    if (isinstance(shipped, dict) and "error" not in shipped
-            and _of_shipping(shipped.get("tree"), _shipping_tree(st))):
+    if isinstance(shipped, dict) and "error" not in shipped:
         return shipped, str(shipped.get("tree") or "")
     fin = conf.get("_final")
     if isinstance(fin, dict):
@@ -85595,10 +85633,9 @@ def _residual_defects_reason(st: "State") -> str | None:
                 f"found by the final conformance decided again there{after}: "
                 f"{shown}{more}")
     rd = st.data.get("delivery_redrive")
-    driven = set((rd or {}).get("defects_driven") or []
+    handed = set((rd or {}).get("defects_handed") or []
                  if isinstance(rd, dict) else [])
-    n_driven = sum(1 for j in range(len(rows))
-                   if _solution_defect_key(j) in driven)
+    n_driven = sum(1 for d in rows if _solution_defect_key(d) in handed)
     return (f"{len(rows)} solution defect(s) the final conformance left "
             f"unfixed after its last round ({n_driven} of them driven by the "
             f"delivery re-drive, none re-verified): {shown}{more}")
@@ -85704,14 +85741,19 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                   ) -> dict | None:
     """The final conformance's verdict decided again on the tree that ships
     (DESIGN §9 *The final conformance's verdict is of the tree that
-    ships*), after the last step that commits. It first makes the review of
-    the tree that ships (`_run_shipping_pr_review`, idempotent; a raise is
-    logged), so that review's findings are in before the decision. It runs
-    when `_final` (stamped `tree_sha`) left residual solution defects and
-    either that stamp is not the tree that ships or the delivery re-drive was
-    handed one of them (`delivery_redrive.defects_driven`), whatever that
-    round committed; or when the review of the tree that ships has a verified
-    finding the first review did not make (`_shipped_review_new_findings`).
+    ships*): the delivery re-drive's judgment of solution defects, made at
+    its start and after each of its passes (`_run_delivery_redrive`), and
+    once more after the last step that commits (DESIGN §9 *Where it runs,
+    and what it starts from*). It first makes the review of the tree that
+    ships (`_run_shipping_pr_review`, idempotent; a raise is logged), so
+    that review's findings are in before the decision. Its standing defects
+    are the latest judgment's (`_final_defects_record`: the latest
+    `_shipped` that did not crash, else `_final`). It runs when they are
+    not empty and either that judgment's tree is not the tree that ships or
+    a kept re-drive group was handed one of them since it was made (still in
+    `delivery_redrive.defects_driven`), whatever that round committed; or
+    when the review of the tree that ships has a verified finding the first
+    review did not make (`_shipped_review_new_findings`).
 
     One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)
@@ -85735,10 +85777,11 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     error?}` and returns it; `_final_defects_record` reads it for the outcome.
 
     None, with nothing run, when none of the three holds, `_final` has no
-    stamp, the run branch cannot be read, or the base or staging is absent. A
-    resume returns the record while it is of that tree. A crash is the
-    record's `error`: the outcome then reads `_final`, worded as of its own
-    tree."""
+    stamp, the run branch cannot be read, or the base or staging is absent.
+    The `_shipped` record of that tree is returned as it is while it crashed
+    or no standing defect was handed since it was made (a resume, or a call
+    on a tree nothing moved). A crash is the record's `error`: the outcome
+    then reads `_final`, worded as of its own tree."""
     conf = st.data.get("conformance") or {}
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
@@ -85751,20 +85794,25 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     except Exception as e:
         log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
             "— the re-decision judges without it")
-    standing = [d for d in fin.get("residual_defects") or []
+    # The standing defects are the latest judgment's (DESIGN §9 *Where it
+    # runs, and what it starts from*): this runs inside the delivery re-drive
+    # and again after it, so an earlier re-decision may have judged them.
+    # Never None here: `_final` is a dict.
+    latest, latest_tree = _final_defects_record(st)  # type: ignore[misc]
+    standing = [d for d in latest.get("residual_defects") or []
                 if isinstance(d, dict)]
     rd = st.data.get("delivery_redrive")
     driven = set((rd or {}).get("defects_driven") or []
                  if isinstance(rd, dict) else [])
-    handed = any(_solution_defect_key(j) in driven
-                 for j in range(len(standing)))
-    moved = fin["tree_sha"] != tree
+    handed = any(_solution_defect_key(d) in driven for d in standing)
+    prev = conf.get("_shipped")
+    if (isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree)
+            and ("error" in prev or not handed)):
+        return prev
+    moved = latest_tree != tree
     new_findings = _shipped_review_new_findings(st)
     if not ((standing and (moved or handed)) or new_findings):
         return None
-    prev = conf.get("_shipped")
-    if isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree):
-        return prev
     working_branch = _diff_base(st)
     staging = (_staging_path(leerie_dir)).resolve()
     if not working_branch or not staging.is_dir():
@@ -85773,7 +85821,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                "the re-drive was handed its defects" if standing and handed
                else "the review of that tree has new findings")
     log(f"phase 5: final conformance decided again on the tree that ships — "
-        f"its verdict is of tree {str(fin['tree_sha'])[:12]}, {why_now} "
+        f"its verdict is of tree {str(latest_tree)[:12]}, {why_now} "
         "(DESIGN §9)")
     st.data["current_phase"] = "phase 5: final conformance on the shipping tree"
     st.save()
@@ -85905,7 +85953,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         for j, d in enumerate(standing):
             if _defect_identity(d) in again:
                 continue
-            gone = _standing_defect_cleared(st, j, d, res, fin["tree_sha"],
+            gone = _standing_defect_cleared(st, j, d, res, latest_tree,
                                             commit)
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
@@ -85918,6 +85966,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 f"[{d.get('kind')}] {d.get('where')} stays — not reported "
                 "again, and nothing shows it does not hold on this tree")
         record["residual_defects"] = rows
+        # `defects_driven` is what a kept group was handed since the latest
+        # judgment: one this judgment reports again is open again (DESIGN §8
+        # *Delivery re-drive* rule 1).
+        if isinstance(rd, dict):
+            again_keys = {_solution_defect_key(d) for d in rows}
+            rd["defects_driven"] = [k for k in rd.get("defects_driven") or []
+                                    if k not in again_keys]
     finally:
         _remove_acceptance_checkout(st, wt)
     st.data.setdefault("conformance", {})["_shipped"] = record
@@ -85932,8 +85987,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     return record
 
 
-def _solution_defect_key(j: int) -> str:
-    return f"solution-defect-{j}"
+def _solution_defect_key(d: dict) -> str:
+    """A solution defect's re-drive key: of its identity (`_defect_identity`:
+    kind, where, case), so the same defect in the pass's record and in a
+    re-decision's is one key (DESIGN §8 *Delivery re-drive* rule 1)."""
+    ident = json.dumps(list(_defect_identity(d)), ensure_ascii=False)
+    return ("solution-defect-"
+            + hashlib.sha256(ident.encode("utf-8")).hexdigest()[:16])
 
 
 def _solution_defect_file(where: str, files: Iterable[str]) -> str | None:
@@ -94834,10 +94894,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # No intent question is left open when the PR is written (DESIGN §11).
     _stop_for_intent_questions(st)
     # The final conformance's residual defects are of the tree that ships
-    # (DESIGN §9): decided again there when a step after the pass moved the
-    # run branch, when the re-drive was handed one, or when the review of
-    # that tree, which it makes first, has new findings. Nothing after this
-    # commits.
+    # (DESIGN §9): the re-drive judged them on the tree it left, and drove
+    # what that found (`judge_defects`); this reuses that record unless a
+    # step since moved the run branch. Nothing after this commits.
     try:
         await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
     except Exception as e:

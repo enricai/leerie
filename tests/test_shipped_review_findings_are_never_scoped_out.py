@@ -8,7 +8,8 @@ of that very tree, so it is always shown; and the re-decision, which may ask
 no new question, counts a set-aside of it that no settled verdict answers as
 an unresolved defect, never as `done`.
 
-Real path: `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
+Real path: `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`
+(its own judgment of the defects held off, `H._redrive_judged_after`),
 `_stop_for_intent_questions`, `_redecide_final_defects`,
 `_run_shipping_pr_review`, `_decide_outcome` on the real `World` (real git,
 State, run repository); only `claude_p` is stubbed.
@@ -46,7 +47,7 @@ def _met_world(leerie, tmp_path, monkeypatch, shipped: list[dict]):
               "later step")
     H._restamp(w)
     asyncio.run(leerie._run_final_conformance(w.dir, w.st, w.caps, m, e))
-    asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, m, e))
+    H._redrive_judged_after(leerie, monkeypatch, w, m, e)
     H._commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
     H._restamp(w)
     w.st.data["delivery_gate"]["unmet_final"] = []
@@ -166,7 +167,7 @@ def test_scoped_out_findings_take_no_place_from_the_shipped_reviews(
                         + [H.NEW["quote"]]) + "\n", "later step")
     H._restamp(w)
     asyncio.run(leerie._run_final_conformance(w.dir, w.st, w.caps, m, e))
-    asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, m, e))
+    H._redrive_judged_after(leerie, monkeypatch, w, m, e)
     H._commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
     H._restamp(w)
     w.st.data["delivery_gate"]["unmet_final"] = []
