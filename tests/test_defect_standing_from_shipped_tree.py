@@ -63,14 +63,31 @@ def _reported(f: dict) -> dict:
             "fixed": False, "why_ships_a_defect": "reported"}
 
 
+def resolver_reply(answer: str | None, task: str) -> dict:
+    """An `intent_resolver` reply: `answer` settled on a verified quote of
+    the task, or (None) a reading it leaves open."""
+    if answer is None:
+        return {"decision": "the sources pull both ways", "answer": "no",
+                "task_asks": "part", "base_has_it": False,
+                "status": "unsettled", "evidence": []}
+    return {"decision": f"the task answers {answer}", "answer": answer,
+            "task_asks": "all" if answer == "yes" else "none",
+            "base_has_it": False, "status": "settled",
+            "evidence": [{"source": "task", "locator": "task",
+                          "quote": task}]}
+
+
 class Workers:
     """The stubbed workers. `pass_conformer` / `rejudge` take (cwd, prompt);
-    the pass's rounds report every shown finding as a defect, as in #495."""
+    the pass's rounds report every shown finding as a defect, as in #495.
+    The intent resolver answers `resolve` (`yes`/`no`), or leaves the
+    question open while it is None."""
 
     def __init__(self, leerie, monkeypatch):
         self.calls: list[dict] = []
         self.reviews: list[list[dict]] = []
         self.rejudge = None
+        self.resolve: str | None = None
 
         async def fake(**kw):
             sk, sid = kw.get("schema_key"), kw.get("sid") or ""
@@ -85,6 +102,9 @@ class Workers:
                 return _clean_result(solution_defects=[
                     _reported(f) for f in
                     _section(prompt, "ADVISORY WHOLE-PR REVIEW")])
+            if sk == "intent_resolver":
+                task = kw["user_prompt"].split("THE TASK (verbatim):", 1)[1]
+                return resolver_reply(self.resolve, task.strip())
             if sid.startswith("delivery-redrive"):
                 return {"status": "complete",
                         "summary": "both defects are already fixed at HEAD; "
@@ -176,10 +196,16 @@ def _redrive_judged_after(leerie, monkeypatch, w, models, efforts) -> None:
 
 
 def _finalize_tail(leerie, w, wk, models, efforts):
+    """`_run_phases`' order after the last step that commits: the stop, the
+    re-decision, the stop for what its resolver left open, the review the PR
+    shows, the outcome."""
     n0 = len(wk.calls)
     leerie._stop_for_intent_questions(w.st)
+    leerie._apply_shipped_set_aside_answers(w.st)
     asyncio.run(leerie._redecide_final_defects(w.dir, w.st, w.caps, models,
                                                efforts))
+    leerie._stop_for_intent_questions(w.st)
+    leerie._apply_shipped_set_aside_answers(w.st)
     asyncio.run(leerie._run_shipping_pr_review(w.dir, w.st, w.caps, models,
                                                efforts))
     out = leerie._decide_outcome(w.st, any_commits=True)
@@ -386,24 +412,27 @@ def test_a_contract_the_recheck_met_is_not_raised_again(
     assert CONTRACT_UNMET["evidence"] not in call["prompt"]
 
 
-def test_a_contract_still_unmet_is_shown_and_an_unsettled_set_aside_is_not_done(
+def test_a_contract_still_unmet_is_shown_and_a_required_set_aside_is_not_done(
         leerie, tmp_path, monkeypatch):
     """Mode 1: the recheck still calls it unmet. It stays shown with the
-    pass's own text, and a set-aside nothing settles is a defect."""
+    pass's own text; a set-aside nothing settled yet is asked of the
+    resolver (#638), and one it refuses is a defect."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH,
                        move=True, shipped_review=[],
                        contract=(CONTRACT_UNMET, CONTRACT_STILL))
     wk.rejudge = _contract_aside("incorrect")
+    wk.resolve = "yes"
     out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
     [call] = [c for c in new if c["sid"] == "final-conformer-shipped"]
     assert "(finding_id unmet-contract)" in call["prompt"]
     assert CONTRACT_UNMET["evidence"] in call["prompt"]
+    assert [c["schema_key"] for c in new].count("intent_resolver") == 1
     [row] = w.st.data["conformance"]["_shipped"]["residual_defects"]
-    assert row["kind"] == "set_aside_unsettled"
+    assert row["kind"] == "set_aside_refused"
     assert row["where"] == "the defect contract"
     [why] = reasons
     assert out == "unconverged"
-    assert ("[set_aside_unsettled] the defect contract: [unmet-contract] "
+    assert ("[set_aside_refused] the defect contract: [unmet-contract] "
             + CONTRACT_UNMET["evidence"]) in why
 
 

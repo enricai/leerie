@@ -25371,21 +25371,32 @@ the same final conformer runs one round, with the same model, effort and
 tools and the shipped tree's measured axes, and the same inputs the pass's
 rounds get — the confirmed-unmet items and the verified review findings —
 followed by the same set-aside adjudication, so a task-required finding the
-conformer sets aside is a defect here as it is in the pass. The intent
-verdicts that adjudication rests on were settled by the pass and are reused,
-**never asked again** — the re-decision runs after the last point the run
-stops to ask, so it may open no question: a set-aside the pass settled is
-reused, and one it did not is **unresolved** — it cannot be answered here,
-so it is never a `done`. When its finding's item is still unmet on the
-shipping tree, that item is already a veto of `done` in its own right (§8
-*Delivery detection*: "N required item(s) still unmet", over the very same
-`_delivery_latest_verdict` set the scope below reads), and the set-aside adds
-nothing to it. Any other — a finding of the review of the tree that ships on
-an item that verdict calls met, the defect-contract finding (shown only
-while the latest contract verdict still calls it unmet, below), or any finding
-when no item verdict of the shipping tree exists — is an unfixed solution
-defect of its own (`set_aside_unsettled`). Executable defects are thus
-re-measured on the shipped tree and the intent ones re-derived from it.
+conformer sets aside is a defect here as it is in the pass. A set-aside an
+intent verdict the run already settled answers reuses that verdict (below);
+one none answers is **asked of the resolver, exactly as the pass asks it**
+(§11 *Intent conflicts are settled with evidence, else asked*). The resolver
+reads the task and the base with no human, so asking it is not a stop: the
+run's last stop to ask comes after this re-decision, not before it. Treating
+the two alike was #638: a finding only the review of the tree that ships makes
+(`prs-<k>`) is one the pass never set aside, so no settled verdict can answer
+a set-aside of it, and every such set-aside was unresolved by construction,
+with the re-drive's budget unspent. A `yes` refuses the set-aside, as in the
+pass, and the re-drive drives it when the re-decision runs inside the
+re-drive. A `no` lets it stand. Only a set-aside the resolver leaves open is
+**unresolved**, so it is never a `done`. When its finding's item is still
+unmet on the shipping tree, that item is already a veto of `done` in its own
+right (§8 *Delivery detection*: "N required item(s) still unmet", over the
+very same `_delivery_latest_verdict` set the scope below reads), and the
+set-aside adds nothing to it. Any other — a finding of the review of the tree
+that ships on an item that verdict calls met, the defect-contract finding
+(shown only while the latest contract verdict still calls it unmet, below), or
+any finding when no item verdict of the shipping tree exists — is an unfixed
+solution defect of its own (`set_aside_unsettled`). The open question waits
+for the operator at the stop after the re-decision (§11, step 4), and the
+answer is applied to the re-decision's own record: `no` removes its
+`set_aside_unsettled` defect, `yes` replaces that defect with a refused
+set-aside. Executable defects are thus re-measured on the shipped tree and the
+intent ones re-derived from it.
 
 Which findings are shown is itself a fact about the tree. Of the first
 review's findings, made on an earlier tree, the re-decision shows the
@@ -25502,8 +25513,10 @@ text, never its id `pr-<k>`, which each review numbers afresh) and by the
 reason the conformer set it aside, which the question names. A settled
 "the task requires it" answers a set-aside as `larger_change`; it does not
 answer one as `incorrect`, a claim about the tree, not about the task. A
-set-aside no settled verdict answers is unresolved, exactly as a new one is
-(above).
+set-aside no settled verdict answers is a new question for the resolver
+(above). That question is keyed by the same content and reason, never by the
+round's finding id, so a later re-decision, or a resume, reads the same
+question rather than asking again.
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
@@ -27486,9 +27499,15 @@ the evidence, and its answer is applied by code:
    stop comes where the answer is needed and nothing later is wasted:
    before the plan's specs are written for (a), after the final
    conformance pass for (b) (an answer `yes` then becomes a residual
-   defect the re-drive drives), and before finalize for anything still
-   open. `--clarify` does not gate it: a run that would otherwise pick a
-   reading of the task the user never chose stops instead.
+   defect the re-drive drives), before the final re-decision on the tree
+   that ships for anything still open, and once more after it for a
+   set-aside that re-decision's resolver left open (§9 *The final
+   conformance's verdict is of the tree that ships*; its answer is applied
+   to that re-decision's record). A question of an earlier re-decision that
+   the latest one no longer has open (the re-drive fixed that code, or the
+   tree moved) is not asked: nothing the outcome reads rests on it, and the
+   PR lists it as not asked. `--clarify` does not gate it: a run that would
+   otherwise pick a reading of the task the user never chose stops instead.
 
 A `no` ruling is the task's answer to the question asked. It changes the
 required items only as (a)'s derived `not_required` (`task_asks` `none`)
