@@ -4902,6 +4902,39 @@ doc-conformant per `docs/IMPLEMENTATION.md` §3 "Auth/quota backoff" after
 commit `2652319` reverted an over-application of the reroute to the
 transient-backoff case.
 
+## A run on the host's login follows the host's login (#652)
+
+`tests/test_host_login_followed.py` pins DESIGN §6 *The host refreshes; the
+run follows*, each case on the real path:
+
+- **The real launcher** with a stub `nerdctl` (`tests/launcher_stub_run.py`;
+  `LEERIE_LOGIN_RELAY_SEC=1`). It checks the staged `.credentials.json`
+  inside the mounted `$STAGE` against the host's login with
+  `refreshToken` removed. After the host file is renewed while the container
+  runs, the staged file is the renewed login, still without `refreshToken`,
+  at mode 600.
+- **The real `_invoke`**, only `asyncio.create_subprocess_exec` stubbed. The
+  stub records the credentials the CLI would read from its
+  `CLAUDE_CONFIG_DIR` at spawn.
+  - A stale copy with a later relayed login: the CLI reads the relayed one.
+  - A relayed login no later than the worker's own: the worker's own copy is
+    left unchanged.
+  - A relay that changes while the worker runs (`LOGIN_RELAY_SEC` patched
+    small): the running worker's copy becomes the relayed login.
+  - An unwritable configuration: the worker starts on its own copy and the
+    failure is logged.
+
+The fix is reverted one part at a time, and each reversion fails exactly the
+test for that part:
+- the relay is never started;
+- `refreshToken` is kept;
+- no renewal before the spawn;
+- no renewal while the worker runs;
+- the later-expiry comparison is dropped.
+
+On origin/main the launcher case fails on the staged `refreshToken`, and the
+`_invoke` cases fail because `_HOST_LOGIN` does not exist.
+
 ## 2026-07-19 incident: argv E2BIG and coverage-gate freeze
 
 The 2026-07-19 incident (`argv-e2big-and-coverage-freeze`) — combined argv
