@@ -15247,7 +15247,10 @@ itself:
   task asks to address yields one item per row, typed by `table_row`
   (the row's first cell, copied). Each item is typed
   `verifiability: tree | external | execution` and, when its whole
-  content is that some paths must not change, `untouched_paths`. An item
+  content is that some paths must not change, `untouched_paths`; when
+  its whole content is that a command it names succeeds ("`<lint>`
+  passes", "the build succeeds with `<build>`"), `passing_command`, that
+  command copied from the item. An item
   or part decided by whether the repository's existing tests newly fail
   ("no regressions", "existing tests still pass", "don't break the X
   tests") is typed `execution` with `check: test_id_diff` — the whole
@@ -15447,7 +15450,35 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   `git diff --name-only <own start>..HEAD -- <paths>` on the integrated
   tree (`_d1_untouched_verdict`): empty output is met, a listed file is
   unmet with that file as evidence; an unsafe path, an unknown own
-  start or a git error sends the item to the judge.
+  start or a git error sends the item to the judge. An item whose whole
+  content is that a command it names succeeds (`passing_command`) is
+  settled by that command's exit code on the commit judged
+  (`_passing_command_verdict`), never by the judge reading a record of
+  it: whether a command exits 0 is a mechanical fact, and a read-only
+  judge handed a record that does not happen to hold that command calls
+  the item unmet for want of a record. Measured (0.113.76): three items
+  "`<lint-fix>` passes", "`<typecheck>` passes", "`<build>` passes" were
+  unmet 3 of 3 samples on "the record has no … run" while every falsifier
+  sample ran the command, got exit 0 and conceded, and CI parity then ran
+  the same typecheck and build on the same commit green — the run ended
+  unconverged on a correct tree, the items reaching no worker. Leerie's
+  own measurement of the same argv on that commit (a CI-parity gate
+  check, `ci_parity.measured`) is reused; otherwise the command runs once,
+  confined, in a kept checkout of the commit installed from the run's
+  stores (`item-commands`), with the environment, working directory,
+  prerequisites and database of the CI check whose argv it is, when one
+  is — the repository's definition of how that command runs. Exit 0 is
+  met; any other exit is unmet, the command, its exit code and its
+  output's tail the evidence. A run that gives no exit code on the tree —
+  a timeout, a command the task forbids or one that resets a database,
+  a launch error, exit 126 or 127 (the command was not found or could
+  not run, which says nothing about the tree) — is no verdict, never a
+  failure, and the item goes to the judge. The command is taken only
+  when it appears verbatim (whitespace-normalised) in the item's own
+  words — a mechanical string check; otherwise the field is ignored and
+  the item is judged. One run per commit and command
+  (`passing_command_runs`): every pass that reads the item on that commit
+  reads the same exit code.
 - **A test outcome is the failing-test-ID diff's to settle, never prose —
   but the diff settles only "existing tests do not newly fail".** A "no
   regressions" item says more than that: behaviour the base had that no
@@ -16409,8 +16440,8 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
 - **A falsifier tries to prove the item undelivered.** After the
   held-out acceptance gate, on the tree that ships, every item the
   judge is asked about (never an `external` item, never an
-  `untouched_paths` item — code and the PR's "needs human
-  verification" own those) gets up to `falsifier_samples` (3)
+  `untouched_paths` or `passing_command` item — code and the PR's
+  "needs human verification" own those) gets up to `falsifier_samples` (3)
   independent `falsifier` samples. Each runs in a checkout of the
   final commit, kept for the run and moved there (*The falsifier's
   checkouts are kept too*), with dependencies installed (and, on a Prisma
@@ -18317,8 +18348,9 @@ re-drive ends on a commit other than the one it started on, it collects
 every item that meets three conditions (`_redrive_met_unread`):
 
 - its row reads met, or every part of it other than its test outcome does;
-- the falsifier is asked about it (`_falsifier_item`: never `external`
-  or `untouched_paths`, which code settles on the commit; an item typed
+- the falsifier is asked about it (`_falsifier_item`: never `external`,
+  `untouched_paths` or `passing_command`, which code settles on the
+  commit; an item typed
   `test_id_diff` is asked, the diff settling only its existing-tests part,
   *A test outcome is the failing-test-ID diff's to settle*);
 - no re-check read it on that commit.
@@ -27218,18 +27250,22 @@ use. Measured across the replayed-run corpus (`logs/ci-parity.log`, 21 runs on
 `ci-final` 23 in 20, `ci-confirm-base` 9 in 5; all but the first at each path
 in a run, about 35, were reinstalls of the one path. So these four join the
 kept-tree mechanism as consumers, unchanged — the same
-`_reuse_or_rebuild_kept_tree` move. `ci-round`, `ci-round-pre` and `ci-final`
-sit at a commit that moves (each round's, each final pass's), the re-drive's
-case: the install key is the install's inputs, not the commit, so a commit whose
-lockfiles and manifests are unchanged reuses the install and one that changed
-them reinstalls — the same rule that moves a committed view, whose commits are
-the run's too. `ci-confirm-base` has both of the base shapes, each already
-covered. `ci-base` and `ci-browser` stay disposable: each is used once per
-process, so keeping it would only hold its disk. The cost of the others is
-disk: each holds one install until the run's worktrees are reaped (or, for a
-run that stops early, until `prune`), as the other kept trees do. A move
-whose bounded git commands time out is a difference like any other: the tree
-is remade and installed afresh, for these and every other kept tree.
+`_reuse_or_rebuild_kept_tree` move. So does `item-commands`, where a required
+item's `passing_command` runs on the commit judged (*Code settles what code
+can*): each pass that reads the item reads that commit, and a repair round's
+commit whose lockfiles are unchanged keeps its install. `ci-round`,
+`ci-round-pre` and `ci-final` sit at a commit that moves (each round's, each
+final pass's), the re-drive's case: the install key is the install's inputs,
+not the commit, so a commit whose lockfiles and manifests are unchanged reuses
+the install and one that changed them reinstalls — the same rule that moves a
+committed view, whose commits are the run's too. `ci-confirm-base` has both of
+the base shapes, each already covered. `ci-base` and `ci-browser` stay
+disposable: each is used once per process, so keeping it would only hold its
+disk. The cost of the others is disk: each holds one install until the run's
+worktrees are reaped (or, for a run that stops early, until `prune`), as the
+other kept trees do. A move whose bounded git commands time out is a difference
+like any other: the tree is remade and installed afresh, for these and every
+other kept tree.
 
 A merge check is not a test rerun: it builds, writes caches and reports,
 generates code, and its prerequisites run as installs. None of that reaches the
