@@ -6576,7 +6576,10 @@ with the command. Leerie composes the prefix with `_test_db_argv(st, tree,
 key) -> list[str]` — `["bash", SANDBOX_DB_SCRIPT, <tree>/<project dir>,
 leerie_<sha256(f"{run_id}:{key}:{tree}")[:16]>_test, "--"]`, `[]` outside
 a Prisma repo whose datasource is PostgreSQL or when the URL is refused
-(logged) — after checking the URL the script will compose
+(logged) — from `_test_db_target(st, tree, key) -> tuple[Path, str, str] |
+None` (`(<tree>/<project dir>, <name>, <url>)`, None in those two cases),
+the one composition of the name and URL, which `_selfcheck_prepare` reads
+too — after checking the URL the script will compose
 (`_test_db_url(name)`; `_test_db_url_refusal(url, direct_url)`: postgres
 scheme, host and port exactly `TEST_DB_HOST, TEST_DB_PORT = "127.0.0.1",
 5432` and no query, parameters or fragment, the name rule
@@ -6592,7 +6595,18 @@ has shown sets or shown probes (`_redrive_drive(…, db=)`) — is spawned throu
 in front of the `claude` argv, so its `DATABASE_URL` names its own
 cluster, and the re-drive's self-check, which runs inside that worker,
 uses it through its environment (`_selfcheck_prepare(st, caps, staging,
-shown, label)`, `db_url` gone, `config.json`'s `env` empty).
+shown, label)`, `config.json`'s `env` empty, its `database_url` the URL
+`_test_db_target(st, staging, label)` composes — the implementer's sid is
+the self-check's label). Every such worker is spawned on a tree
+`_ensure_worktree_deps` has installed, since the wrapper's push runs the
+tree's installed `prisma` once, before the worker: the writer, the
+surrogate fixer and the falsifier lanes install their checkouts first,
+and `_redrive_drive(…, db=True)` installs staging
+(`_ensure_worktree_deps(str(staging), …)`, logged to
+`<run>/logs/_REDRIVE_LOG` with `label_prefix=<label>` and
+`log_prefix="delivery re-drive"`; a failed install logged, the worker
+still spawned) before `claude_p`
+(DESIGN §6 *No database server leerie starts is ever unconfined*, #686).
 
 A database that is promised is required. `_test_db_argv(st, tree, key, *,
 require: bool = False)` with `require` appends `["bash",
@@ -13671,11 +13685,14 @@ its charge back, once*), and the evidence keys it was charged
   `config.json` (`{tree,
   repo_root, sets[{index, dir, defect_files, control_files,
   support_files}] with `dir` the copy, snap_root
-  (`_selfcheck_copies(st.run_dir, label)`), env (empty), suite,
-  forbidden, timeout, log}`; `suite` is None, or, when a probe has
-  `via_browser_suite`, `{template, files, env}`: `_browser_suite(st)`'s
-  `template`, those probes' files, and `_browser_suite_env(suite)` less
-  `TEST_DB_ENV_NAMES` when `"database"` is in its `requires` — with no
+  (`_selfcheck_copies(st.run_dir, label)`), env (empty), database_url,
+  suite, forbidden, timeout, log}`; `database_url` is the URL of
+  `_test_db_target(st, staging, label)` — the database the implementer's
+  session is given — or None outside a Prisma/PostgreSQL repo; `suite` is
+  None, or, when a probe has `via_browser_suite`, `{template, files, env,
+  database}`: `_browser_suite(st)`'s `template`, those probes' files,
+  `_browser_suite_env(suite)` less `TEST_DB_ENV_NAMES` when `"database"`
+  is in its `requires`, and `database` whether it is — with no
   `_browser_suite(st)` it raises `RuntimeError`, a leerie defect, since
   `_falsifier_shown_probe` shows such a probe only with the channel) and
   `bin/leerie-selfcheck` (a bash wrapper: `exec python3
@@ -13738,12 +13755,19 @@ its charge back, once*), and the evidence keys it was charged
   before its launch — one the task forbids is never launched: `SELF-CHECK
   UNMEASURED: <files> not run — <reason>`, the call record gains
   `unmeasured{<file>: "forbidden_by_task"}` and `forbidden` (kept by
-  `_selfcheck_calls`), and the other channel still runs — and run in the
+  `_selfcheck_calls`), and the other channel still runs; then, with
+  `database_url` set, a channel that needs the database (the test
+  command's always, the suite's when `suite.database`) is never launched
+  unless `DATABASE_URL` and `DIRECT_URL` in the call's environment are both
+  exactly `database_url`: `SELF-CHECK UNMEASURED: <files> not run — no
+  database …`, the record gains `unmeasured{<file>: "no_database"}`, and
+  the other channel still runs (DESIGN §8, #686) — and run in the
   copy under `bash -c` with the config's `env`, the channel's and
   `GIT_CEILING_DIRECTORIES=<snap_root>`, each printed `SELF-CHECK: <cmd>`,
   all inside one budget, the config's timeout (exit 124, which ends the
   call). The call's exit is the first non-zero run's, else 2 when a
-  channel was refused (no verdict, never a pass), else 0. It prints
+  channel was not launched (forbidden or no database: no verdict, never a
+  pass), else 0. It prints
   the runner's output, then `SELF-CHECK PASSED|FAILED (exit N) …`, deletes the copy
   (`_rmtree_owned`) and appends `{ts,
   args, subset, name_filter, files, shared, linked, copied, rc, secs_*}`

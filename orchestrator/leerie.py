@@ -65532,6 +65532,28 @@ REQUIRE_TEST_DB_SCRIPT = ROOT / "scripts" / "require-test-db.sh"
 TEST_DB_ABSENT_EXIT = 3
 
 
+def _test_db_target(st: "State", tree: str | Path, key: str
+                    ) -> tuple[Path, str, str] | None:
+    """`(pkg-dir, name, url)` of the throwaway database a command in `tree`
+    keyed `key` is given — the one composition of the name and the URL, so
+    what a command is handed and what is checked against it never drift.
+    None outside a Prisma repo whose datasource is PostgreSQL, or when the
+    URL is refused (logged)."""
+    project = _prisma_project(st.repo_root)
+    if (project is None
+            or project.get("provider") not in ("postgresql", "postgres")):
+        return None
+    name = _test_db_name(f"{st.run_id}:{key}:{tree}")
+    url = _test_db_url(name)
+    refused = _test_db_url_refusal(url, url)
+    if refused:
+        log(f"  test database: REFUSED {url}: {refused}")
+        return None
+    pkg = Path(str(tree)) / project["dir"] if project["dir"] else Path(
+        str(tree))
+    return pkg, name, url
+
+
 def _test_db_argv(st: "State", tree: str | Path, key: str, *,
                   require: bool = False) -> list[str]:
     """The prefix that gives one command in `tree` a throwaway database of
@@ -65544,18 +65566,10 @@ def _test_db_argv(st: "State", tree: str | Path, key: str, *,
     With `require`, `REQUIRE_TEST_DB_SCRIPT` follows the wrapper: the
     command runs only with that database, else the spawn exits
     `TEST_DB_ABSENT_EXIT`."""
-    project = _prisma_project(st.repo_root)
-    if (project is None
-            or project.get("provider") not in ("postgresql", "postgres")):
+    target = _test_db_target(st, tree, key)
+    if target is None:
         return []
-    name = _test_db_name(f"{st.run_id}:{key}:{tree}")
-    url = _test_db_url(name)
-    refused = _test_db_url_refusal(url, url)
-    if refused:
-        log(f"  test database: REFUSED {url}: {refused}")
-        return []
-    pkg = Path(str(tree)) / project["dir"] if project["dir"] else Path(
-        str(tree))
+    pkg, name, url = target
     argv = ["bash", str(SANDBOX_DB_SCRIPT), str(pkg), name, "--"]
     if require:
         argv += ["bash", str(REQUIRE_TEST_DB_SCRIPT), url, "--"]
@@ -79644,7 +79658,10 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
     `{dir, bin, command, src, run_files, name_flag, probes{item_index:
     path}}`. Nothing is written to `staging`. It runs inside the
     implementer's own process tree, so a database the implementer has
-    (`claude_p(db=True)`) is the self-check's through its environment.
+    (`claude_p(db=True)`) is the self-check's through its environment; the
+    config's `database_url` is that database's URL (the implementer's sid
+    is `label`), against which the self-check tells a call that has it from
+    one that does not (`selfcheck_main`, #686).
 
     A probe confirmed through the run's browser suite (`via_browser_suite`)
     runs through the suite's own command and its CI's environment, never
@@ -79696,16 +79713,19 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
         suite_cfg = {"template": suite["template"],
                      "files": sorted(suite_files),
                      "env": {k: v for k, v in _browser_suite_env(suite).items()
-                             if not (db and k in TEST_DB_ENV_NAMES)}}
+                             if not (db and k in TEST_DB_ENV_NAMES)},
+                     "database": db}
         runners.append(str(suite.get("runner") or ""))
     flags = {_SELFCHECK_NAME_FLAGS.get(r or "") for r in runners}
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     (root / "run").mkdir(mode=0o700, exist_ok=True)
+    target = _test_db_target(st, str(staging), label)
     cfg = {"tree": str(staging), "repo_root": str(st.repo_root),
            "sets": sets, "run_files": run_files,
            "snap_root": str(_selfcheck_copies(st.run_dir, label)),
-           "env": {}, "suite": suite_cfg,
+           "env": {}, "database_url": target[2] if target else None,
+           "suite": suite_cfg,
            "forbidden": _forbidden_specs(getattr(st, "data", None)),
            "timeout": float(caps.get("worker_timeout_sec",
                                      DEFAULT_CAPS["worker_timeout_sec"])),
@@ -79954,7 +79974,9 @@ def selfcheck_main(argv: list[str]) -> int:
     against a copy of the worker's current working tree, outside it (DESIGN
     §8 *A held-out set never enters a tree a worker commits from*). Exit:
     the runner's, 3 for a set path the tree already has, 2 for a usage
-    error, 124 for a timeout."""
+    error or a call that launched no failing channel and left one unrun (a
+    channel the task forbids, or one needing the database its worker was
+    not handed), 124 for a timeout."""
     if len(argv) < 2:
         _selfcheck_say("usage: leerie-selfcheck [set file…] [-t PATTERN] "
                        "[runner args…]")
@@ -80062,7 +80084,14 @@ def selfcheck_main(argv: list[str]) -> int:
         # The call's exit only once its runs end: a signal mid-run leaves
         # it unset (99), never a pass.
         got = 0
-        refused = False
+        unrun = False
+        # The database the evaluation runs these files with: the worker's
+        # own, which the call has only when its environment carries the URL
+        # the wrapper composed for it (DESIGN §8, #686).
+        db_url = cfg.get("database_url")
+        has_db = bool(db_url) and (os.environ.get("DATABASE_URL")
+                                   == db_url
+                                   == os.environ.get("DIRECT_URL"))
         for cmd, genv, files in runs:
             # The one gate every launch of a repository command passes
             # (DESIGN §9 *A command the task forbids*), the suite's own
@@ -80072,12 +80101,27 @@ def selfcheck_main(argv: list[str]) -> int:
             try:
                 run_argv = _blt_shell_argv(cmd, cfg.get("forbidden") or [])
             except ForbiddenByTask as e:
-                refused = True
+                unrun = True
                 rec["forbidden"] = str(e)
                 rec.setdefault("unmeasured", {}).update(
                     {f: "forbidden_by_task" for f in files})
                 _selfcheck_say(f"SELF-CHECK UNMEASURED: {', '.join(files)} "
                                f"not run — {e}")
+                continue
+            # Run without the database it is evaluated with, a file fails
+            # for the missing database, not the defect: no verdict, never a
+            # failed run.
+            if (db_url and not has_db
+                    and (files[0] not in on_suite or sc.get("database"))):
+                unrun = True
+                rec.setdefault("unmeasured", {}).update(
+                    {f: "no_database" for f in files})
+                _selfcheck_say(
+                    f"SELF-CHECK UNMEASURED: {', '.join(files)} not run — no "
+                    "database: the evaluation runs these files against a "
+                    "throwaway database, and this session's DATABASE_URL "
+                    "and DIRECT_URL are not the one leerie prepared for it. "
+                    "This call measured nothing; it is not a failure.")
                 continue
             env = {**_repo_command_env(), **(cfg.get("env") or {}), **genv,
                    "GIT_CEILING_DIRECTORIES": str(root)}
@@ -80103,9 +80147,9 @@ def selfcheck_main(argv: list[str]) -> int:
                 got = one
             if one == 124:
                 break
-        # A refused channel leaves the call without a verdict for its files:
-        # never read as passed (exit 2, which reports neither).
-        rc = 2 if refused and got == 0 else got
+        # A channel not launched leaves the call without a verdict for its
+        # files: never read as passed (exit 2, which reports neither).
+        rc = 2 if unrun and got == 0 else got
         rec["secs_run"] = round(time.monotonic() - t1, 2)
         return rc
     finally:
@@ -84800,8 +84844,20 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     member, with the note; `bin_dir` (the self-check's, DESIGN §8 *A
     held-out set never enters a tree a worker commits from*) goes first on
     its `PATH`; with `db`, its session has a database of its own, which its
-    self-check uses (`claude_p(db=True)`). A failure is recorded, never
-    raised: what the worker committed is measured all the same."""
+    self-check uses (`claude_p(db=True)`), and staging is installed first:
+    the wrapper pushes the schema with the tree's installed CLI once,
+    before the worker, and leerie's measurements of staging install only
+    its committed view (DESIGN §6 *No database server leerie starts is ever
+    unconfined*, #686). A failure is recorded, never raised: what the
+    worker committed is measured all the same."""
+    if db and not await _ensure_worktree_deps(
+            str(staging), st, caps,
+            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+            verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+            label_prefix=label, log_prefix="delivery re-drive"):
+        log(f"  {label}: the dependency install failed in staging — the "
+            "worker's session may have no database, and its self-check "
+            "then measures nothing")
     up = _implementer_base_prompt(
         members[0], leerie_dir, caps, st,
         cwd_line="Your current working directory IS the integrated staging "

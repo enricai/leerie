@@ -7280,6 +7280,23 @@ failing a test: sharing a set file's ignored parent, dropping
 `GIT_CEILING_DIRECTORIES`, snapshotting through a temporary index (`add
 -A`), removing the signal handlers, selecting by file name only (no
 suffix), and killing only the runner instead of its process group.
+
+`tests/test_redrive_db_session_installed.py` (#686; DESIGN §6 *No
+database server leerie starts is ever unconfined*, §8 step 4 of *A
+held-out set never enters a tree a worker commits from*) pins the
+re-drive worker's database to an installed tree and its self-check to
+that database. Three tests: a whole `_run_delivery_redrive` (workers and
+the evaluation stubbed, `_prisma_project` a PostgreSQL project) installs
+staging (`_ensure_worktree_deps`) before the one spawn given a database,
+and the group's self-check `database_url` is the URL
+`_test_db_target(st, staging, sid)` composes; the real `leerie-selfcheck`
+over real pytest with no `DATABASE_URL`, another database's URL, or a
+differing `DIRECT_URL` exits 2 with `SELF-CHECK UNMEASURED`, the runner
+never started and every file `unmeasured: no_database`, while the
+prepared URL runs the sets (the unfixed defect fails, exit 1); and outside
+a database repository `database_url` is None and the self-check runs as
+before. Mutation-checked: dropping the install fails the first; dropping
+the database check fails the second; writing no `database_url` fails both.
 `tests/test_heldout_bytes_never_reach_history.py` keeps the anti-cheat
 history check (spans of the shown sets' source in any commit void a
 group); its staging and unstage tests went with the staging.
