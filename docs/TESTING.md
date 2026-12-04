@@ -10853,3 +10853,25 @@ alone, status is clean, `git diff --stat <base>` and `git show HEAD:<path>`
 answer. `test_worker_confinement.py`'s I6 read test now uses an inspect
 worker, and its tree-reader write test expects the reader's `git grep` to
 fail there (no overlay without isolation).
+
+## An unmet vote rests on a fact code checks
+
+A judge that verified "these paths are left untouched" had no citation form
+code checks, so its correct `met` was rejected as uncited and counted as an
+unmet vote naming no failing part; and a `met: false` whose parts were all
+`met` counted on its boolean (#669). `tests/test_unmet_vote_names_its_failing_part.py`
+runs the real `_delivery_record`, `_delivery_judge_unmet` and
+`_ratchet_judge` over a real git tree with a recorded own start, only
+`claude_p` stubbed. The #669 item with an `UNCHANGED:<path>` cite is met; a
+judge's own `git diff` in `RECORD` still verifies nothing; a change under
+the path refutes the claim (rejected, the item stays unmet).
+`test_the_citation_statuses` pins `_verify_unchanged_cite`'s values: a
+bracketed directory is itself, not a glob class (`routes/[id]/` ok,
+`routes/i/` found); a directory the run added is found; a path naming
+nothing then or since, a `..` path and no own start are
+`unchanged_unmeasured`, which leaves the part `not_inspected`, never an
+unmet vote. A `met: false` over all-met parts is no unmet vote in the
+judge or the ratchet; a part typed `unmet`, a met part the tree refutes
+and a part left `not_inspected` keep their outcomes.
+`test_unchecked_absence_no_verdict`'s exact pin of `_ABSENT_UNCHECKED`
+now includes `unchanged_unmeasured`.
