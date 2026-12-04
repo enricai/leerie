@@ -358,7 +358,7 @@ tests/                      pytest suite
 ## Quick start
 
 For every CLI flag, environment variable, and `leerie.toml` key — model/effort
-selection, runtime backends (local/fly/ec2), gate skip-flags, chain/group
+selection, runtime backends (local/fly/ec2), gate skip-flags, chain
 verbs, seed/transport tuning — see `docs/IMPLEMENTATION.md` §2½
 *Configuration reference*. It is the single source of truth; this section
 covers only the muscle-memory verbs used every session.

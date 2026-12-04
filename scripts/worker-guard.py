@@ -136,7 +136,7 @@ def main(argv: list[str]) -> int:
     # grandparent's parent); never the staging tree, which a worker writes.
     settings = leerie._confined_cli_settings(
         guard["settings"], run_dir=run_dir,
-        repo_root=os.path.dirname(os.path.dirname(os.path.dirname(run_dir))))
+        repo_root=os.path.dirname(os.path.abspath(state_root)))
     # Leerie's values on top of the settings' env, as `_invoke` pins them.
     settings = leerie._pin_cli_settings(
         ["--settings", settings],

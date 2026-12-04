@@ -4851,7 +4851,7 @@ except Exception:
         remote_log "finalize: local run $_fin_run_id has no run branch in $USER_REPO"
         remote_log "  Expected branch: $(_terminal_safe "${_fin_local_branch:-<none recorded in run.json>}")"
         remote_log "  Nothing to push. The per-subtask work (if any) is on the"
-        remote_log "  leerie/subtasks/$_fin_run_id/* branches of $_fin_run_dir/repo."
+        remote_log "  leerie/subtasks/$_fin_run_id/* branches of the run repositories in $_fin_run_dir (repo.<alias>)."
         exit 1
       fi
       remote_log "finalize: local run $_fin_run_id; state and branch already on this host, skipping fetch"

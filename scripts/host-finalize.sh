@@ -948,13 +948,20 @@ _host_finalize_workspace() {
   local run_dir="$1" run_id rc=0 entries alias name base tip
   run_id="$(basename "$run_dir")"
   host_bring_back_run_branch "$run_dir" || rc=$?
-  entries="$(_host_workspace_entries "$run_dir/state.json")" || entries=""
+  if ! entries="$(_host_workspace_entries "$run_dir/state.json")"; then
+    echo "leerie: error: cannot read the repositories of $run_dir/state.json" >&2
+    return 1
+  fi
   while IFS=$'\t' read -r alias name <&3; do
     if [ -z "$name" ] || ! _host_workspace_names_ok "$alias" "$name"; then
       continue
     fi
-    base="$(jq -r --arg a "$alias" '.repos[$a].base_sha // ""' \
-      "$run_dir/state.json" 2>/dev/null || true)"
+    if ! base="$(jq -r --arg a "$alias" '.repos[$a].base_sha // ""' \
+      "$run_dir/state.json" 2>/dev/null)"; then
+      echo "leerie: error: cannot read base_sha of repository $(_terminal_safe "$alias")" >&2
+      rc=1
+      continue
+    fi
     tip="$(git --git-dir="$run_dir/$name" rev-parse --verify -q \
       "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
     if [ -n "$tip" ] && [ "$tip" = "$base" ]; then
@@ -1229,6 +1236,13 @@ result = m.run_rebaser(leerie_root, repo_root, run_id, worktree,
 out_path.write_text(json.dumps(result))
 PY
       local _rebaser_json="" _rebaser_rc=0
+      # The run's one repository, named as the orchestrator's seam requires
+      # (`_repo_aliases`): the single `repos` key of state.json, else the
+      # launcher's own alias.
+      local _rebase_alias=""
+      _rebase_alias="$(jq -r '.repos // {} | keys[0] // ""' \
+        "$run_dir/state.json" 2>/dev/null)" || _rebase_alias=""
+      [ -n "$_rebase_alias" ] || _rebase_alias="${REPO_ALIAS:-}"
       # The worker's log stream goes to the operator's terminal (stderr) and the
       # verdict is read back from its own file — but the invocation stays inside
       # a SUBSHELL. That is load-bearing, not cosmetic: callers source this file
@@ -1241,7 +1255,8 @@ PY
       # tests/test_host_finalize_sh.py, none of them about the rebase. `( … )`
       # restores the containment without restoring the shared channel.
       # shellcheck disable=SC2097,SC2098  # its log label and its argument
-      ( USER_REPO="$USER_REPO" python3 -I "$_rebaser_py" "$LEERIE_STATE_HOST_DIR" \
+      ( USER_REPO="$USER_REPO" LEERIE_REPO_ALIASES="$_rebase_alias" \
+          LEERIE_REPO_ALIAS="$_rebase_alias" python3 -I "$_rebaser_py" "$LEERIE_STATE_HOST_DIR" \
           "$USER_REPO" "$run_id" "$_rebase_worktree" "$run_branch" \
           "$working_branch" "$pr_base_branch" \
           "$_HOST_FINALIZE_CODE/orchestrator/leerie.py" "$_rebaser_out" \
