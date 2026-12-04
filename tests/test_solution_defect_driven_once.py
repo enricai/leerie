@@ -29,7 +29,12 @@ from tests.test_met_items_refalsified_after_kept_rounds import (
 
 DEFECT_NOTE = '"kind": "solution_defect"'
 CASE = "results arrive after the first read"
-KEY = "solution-defect-0"
+
+
+def _key(leerie, st) -> str:
+    """The defect's re-drive key: of its identity (kind, where, case)."""
+    return leerie._solution_defect_key(
+        st.data["conformance"]["_final"]["residual_defects"][0])
 
 
 def _residual(where: str) -> dict:
@@ -84,11 +89,11 @@ def test_a_defect_a_kept_group_drove_is_not_handed_to_the_next_group(
     assert g0["members"] == ["s1"] and g1["members"] == ["s2"]
     assert len(w.calls) == 1
     assert DEFECT_NOTE in w.calls[0]["prompt"] and CASE in w.calls[0]["prompt"]
-    assert not g0.get("rolled_back") and g0["defects_driven"] == [KEY]
-    assert g1["defects_closed"] == [KEY]
+    assert not g0.get("rolled_back") and g0["defects_driven"] == [_key(leerie, w.st)]
+    assert g1["defects_closed"] == [_key(leerie, w.st)]
     assert g1["skipped"] == "nothing_left" and "pre_sha" not in g1
     assert w.st.data["redrive_rounds"] == {"s1": 1}
-    assert rec["defects_driven"] == [KEY]
+    assert rec["defects_driven"] == [_key(leerie, w.st)]
     assert w.L._decide_outcome(w.st, any_commits=True) == "unconverged"
     assert "(1 of them driven by the delivery re-drive" in \
         w.st.data["outcome_reasons"][-1]
@@ -110,7 +115,7 @@ def test_the_next_group_is_driven_on_its_own_work_without_the_defect(
     assert g0["members"] == ["s1"] and g1["members"] == ["s2"]
     assert len(w.calls) == 2
     assert DEFECT_NOTE in w.calls[0]["prompt"]
-    assert g1["defects_closed"] == [KEY]
+    assert g1["defects_closed"] == [_key(leerie, w.st)]
     assert g1["notes"] == ["unmet_item"]
     assert DEFECT_NOTE not in w.calls[1]["prompt"]
     assert CASE not in w.calls[1]["prompt"]
@@ -146,8 +151,8 @@ def test_a_rolled_back_group_leaves_the_defect_open_for_the_next(
     assert DEFECT_NOTE in w.calls[1]["prompt"] and CASE in w.calls[1]["prompt"]
     assert "defects_closed" not in g1
     assert g1["post_sha"] != g1["pre_sha"]
-    assert not g1.get("rolled_back") and g1["defects_driven"] == [KEY]
-    assert rec["defects_driven"] == [KEY]
+    assert not g1.get("rolled_back") and g1["defects_driven"] == [_key(leerie, w.st)]
+    assert rec["defects_driven"] == [_key(leerie, w.st)]
     assert w.st.data["redrive_rounds"] == {"s1": 1, "s2": 1}
 
 
@@ -172,7 +177,7 @@ def test_two_owners_of_the_defect_file_drive_it_once_as_one_group(
     assert g["members"] == ["s1", "s3"]
     assert len(w.calls) == 1
     assert DEFECT_NOTE in w.calls[0]["prompt"]
-    assert g["defects_driven"] == [KEY] and rec["defects_driven"] == [KEY]
+    assert g["defects_driven"] == [_key(leerie, w.st)] and rec["defects_driven"] == [_key(leerie, w.st)]
     assert w.st.data["redrive_rounds"] == {"s1": 1, "s3": 1}
 
 
@@ -192,12 +197,12 @@ def test_a_group_a_flip_rolls_back_leaves_its_defect_open(
     g1 = rec["rounds"][0]["groups"][0]
     g2 = rec["rounds"][1]["groups"][0]
     assert g1["rolled_back"] is True and g1["flip_regressed"]
-    assert g1["defects_driven"] == [KEY]
+    assert g1["defects_driven"] == [_key(leerie, r.st)]
     p1, p2 = _prompts(r)
     assert DEFECT_NOTE in p1 and CASE in p1
     assert DEFECT_NOTE in p2 and CASE in p2
-    assert not g2.get("rolled_back") and g2["defects_driven"] == [KEY]
-    assert rec["defects_driven"] == [KEY]
+    assert not g2.get("rolled_back") and g2["defects_driven"] == [_key(leerie, r.st)]
+    assert rec["defects_driven"] == [_key(leerie, r.st)]
 
 
 def test_unkept_drops_only_keys_no_kept_group_drove(leerie):

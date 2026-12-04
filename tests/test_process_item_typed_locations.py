@@ -135,11 +135,11 @@ def test_apply_recheck_replaces_stale_locations(leerie, tmp_path):
 
 def test_second_hand_of_same_item_and_key_grants_no_swing(leerie):
     a = _notes(leerie, _u(locations=LOCS))[0]
-    assert leerie._redrive_never_handed(a, [])
+    assert leerie._redrive_never_handed(a, [], [])
     handed = [f"0:{k}" for k in a[0]["evidence_keys"]]
     b = _notes(leerie, _u(locations=[{"path": "cmd/main.go",
                                       "start_line": 3}]))[0]
-    assert not leerie._redrive_never_handed(b, handed)
+    assert not leerie._redrive_never_handed(b, handed, [])
 
 
 # --- line-level ownership against real git ---------------------------------

@@ -16820,20 +16820,47 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    unbroken one. An item in
    `delivery_gate.unmet_final`, and a red merge check
    (`ci_parity.final.unmet`), are unmet too. So is a solution defect the
-   final-tree conformance left unfixed after its last round
-   (`conformance._final.residual_defects`, §9 final-tree pass): it goes
-   as a typed `solution_defect` note (kind, `where`, concrete case), is
-   routed like a failing control — to the subtasks whose integrated diff
-   touches the file its `where` names, with none the same fallback a
-   control takes — and is driven once. No step re-verifies it
-   mechanically, so its re-check before each group (rule 3) reads the
-   record: it is closed once a group that was handed it is kept, and no
-   later group, in that round or a later one, is handed it. A group that
-   is rolled back leaves it open, whether at once or after the last round
-   by a flip (*A kept group that turns a met item's confirmed probe from
+   latest judgment of the run's solution defects reports: the final-tree
+   conformance's unfixed residue after its last round
+   (`conformance._final.residual_defects`, §9 final-tree pass), or, once
+   it has run, that pass's verdict decided again on the tree the re-drive
+   works on (`conformance._shipped`, §9 *The final conformance's verdict
+   is of the tree that ships*). It goes as a typed `solution_defect` note
+   (kind, `where`, concrete case), keyed by those three — the same
+   defect in either record is one key — and is routed like a failing
+   control: to the subtasks whose integrated diff touches the file its
+   `where` names, with none the same fallback a control takes. Between
+   two judgments nothing re-verifies it mechanically, so its re-check
+   before each group (rule 3) reads the record: it is closed once a group
+   that was handed it is kept, and no later group, in that round or a
+   later one, is handed it, until the next judgment. A group that is
+   rolled back leaves it open, whether at once or after the last round by
+   a flip (*A kept group that turns a met item's confirmed probe from
    passing to failing is rolled back*): its change is gone from the tree,
    so the next group the defect is routed to, in that round or the next,
-   is handed it. It stays in the outcome's reasons either way.
+   is handed it.
+   The judgment is part of the re-drive, never after it. The re-decision
+   runs at the re-drive's start, on the tree it starts from, and again
+   after each of its passes, on the tree that pass leaves, beside the
+   re-check of the items, sets and checks on that tree (each time only
+   when its own conditions hold, §9). A defect it reports again is open
+   again; one it no longer reports is gone. A defect it reports that no
+   worker was ever handed is a first attempt, and rule 8 gives it its
+   swing: the re-drive does not end while one is open and wall time is
+   left. Before this, the re-decision ran once, after the re-drive was
+   over, and nothing that fixes read it. In all four `unconverged` runs of
+   one audit (a TypeScript repository, leerie 0.113.x, #608) the outcome
+   was "solution defect(s) on the tree that ships, found by the final
+   conformance decided again there after a later step moved the run
+   branch". The pass had left 1, 1, 0 and 0 defects, and the re-decision
+   found 4, 5, 1 and 4. No worker was handed any of them, and three of
+   the runs ended with 1800–2900 s of `redrive_budget_sec` unspent. In
+   one of them, the re-drive's last round had nothing left for any group,
+   so it ended. The re-decision then found the run's one remaining
+   defect, a state value refused at a boundary, and a follow-up session
+   fixed it in one commit. A defect the run finds while budget remains is
+   driven, wherever it is found; it stays in the outcome's reasons while
+   the latest judgment reports it.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -17606,6 +17633,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    base-form opus attempt drew bugfix-001's second round, and round 3's
    unmet items 2 and 5, the same owner's, were skipped for `budget` with
    wall time left.
+   A solution defect is evidence the same way. Its key (kind, `where`,
+   concrete case) is charged handed when a group carrying its note is
+   driven, kept or rolled back (`delivery_redrive.defects_handed`). A
+   defect whose key no worker was ever handed gets the same one swing
+   past its owners' counters and the round count, and the pass's
+   re-entry after its last round re-enters for it, as it does for an
+   item's never-handed key (rule 1: the re-decision on the tree a pass
+   leaves is what finds such a defect). A defect once handed grants no
+   further swing. A rephrased defect reads as a new key, so it can take
+   one more swing, bounded by the same wall clock.
 
 *One routing table.* Every confirmed finding goes to the owners its kind names, each a worker
 handed evidence it can run or read on its own tree, or it becomes one question to the user, or
@@ -17617,7 +17654,7 @@ that reads it. Each kind has three settings:
   `where` or a base-form note touches; the defect notes together.
 - **open** (rule 3): whether the finding is still open at a group's start. A set file is
   re-measured. A red check is read from the start's kept measurement. A solution defect is read
-  from its record. A base-form note is driven once a round. An item is re-checked after its
+  from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item is re-checked after its
   round.
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
@@ -25051,9 +25088,11 @@ readable. Every other stamped input matched the shipped tree in 169 of its
 re-drive had moved the tree in 22 and the repair rounds in 8. Of the five
 finished runs whose residual defects vetoed and whose shipped tree is
 readable, four vetoed on a tree that does not ship (35999e65, 7fc42529,
-2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So, after the last step that commits, the verdict is decided again
-on the tree that ships when any of three holds: `_final` left residual
-defects and its stamp is not the tree that ships; `_final` left residual
+2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So the
+verdict is decided again on the tree that ships — inside the delivery
+re-drive and once more after the last step that commits (*Where it runs,
+and what it starts from*, below) — when any of three holds: `_final` left
+residual defects and its stamp is not the tree that ships; `_final` left residual
 defects and the delivery re-drive was handed one of them, whatever that
 round committed; or the review of the tree that ships (below) has a
 verified finding the first review did not. The second is #495: the
@@ -25127,6 +25166,29 @@ outcome on the pass's own record, worded as of its own tree (§6 *A verdict
 of another tree states no failure of the tree that ships*). A clean pass on
 a moved tree, with no new finding of the shipped tree's review, is not
 decided again: it vetoes nothing and states nothing of the tree that ships.
+
+*Where it runs, and what it starts from* (#608). The re-decision is the
+delivery re-drive's judgment of solution defects, not a step after it
+(§8 *Delivery re-drive* rule 1). It runs at the re-drive's start, on the
+tree the re-drive starts from, and after each re-drive pass, on the tree
+that pass leaves, so every defect it reports is work the re-drive can
+still drive. It runs once more after the last step that commits; when
+nothing has moved since, that call reuses the record it made. "The pass's
+defects" in the three conditions above means the latest judgment that
+did not crash: the latest `conformance._shipped`, else `_final`. Its
+defects are the standing set shown as `defect-<j>`. Its tree is the one
+compared with the tree that ships, and each standing defect is cleared
+against that tree. "Handed one of them" means a standing defect a kept
+re-drive group was handed after that judgment was made (still in
+`delivery_redrive.defects_driven`): each re-decision removes from it every
+defect it reports, so a defect it still finds is open again, whichever
+call made it. A record of the tree that ships is
+reused while no standing defect has been handed since it was made. The
+outcome reads the same latest judgment, worded as of its own tree when
+that is not the tree that ships (§6 *A verdict of another tree states no
+failure of the tree that ships*). A clean re-decision on an earlier tree
+therefore vetoes nothing, as a clean pass does. A re-decision that
+crashes still leaves the outcome on the pass's own record.
 
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing
@@ -25291,17 +25353,20 @@ final-tree pass, *Every test outcome the PR states was measured on the
 tree that ships*), and code enforces it in two steps:
 
 - *The review is made again on the tree that ships when that tree moved.*
-  After the last step that commits and before finalize, when the run
-  branch's tree is not the tree of the commit the review read, the same
-  `pr_reviewer` — same prompt, model, effort, tools and quote check —
-  reviews the run branch's head, in its own checkout. Its record
-  (`pr_review_shipped`) is for the PR and for the final conformance's
-  re-decision on the tree that ships, which makes it first and judges its
-  new findings (*The final conformance's verdict is of the tree that
-  ships*); nothing that fixes or gates reads it, and no step after it
-  commits — the re-decision's round commits only in a throwaway checkout —
-  so a finding it makes is never handed to a fixer; the first review still
-  feeds the final conformer's own rounds exactly as before. A resume does not make it again while its
+  When the run branch's tree is not the tree of the commit the review
+  read, the same `pr_reviewer` — same prompt, model, effort, tools and
+  quote check — reviews the run branch's head, in its own checkout. The
+  final conformance's re-decision makes it first, wherever the
+  re-decision runs: at the delivery re-drive's start, after each re-drive
+  pass, and once more after the last step that commits, before finalize
+  (*The final conformance's verdict is of the tree that ships*, *Where it
+  runs, and what it starts from*). Its record (`pr_review_shipped`) is for
+  the PR and for that re-decision, which judges its new findings. No
+  fixer reads the record itself. A new finding reaches one only as a
+  solution defect the re-decision's own round reports, which the re-drive
+  then drives (§8 *Delivery re-drive* rule 1, #608), as the first
+  review's findings reach the final conformer's rounds. The re-decision's
+  round commits only in a throwaway checkout. A resume does not make it again while its
   record is of the tree the run branch holds, and it is never made when
   the first review read that tree.
 - *Every finding the PR lists is checked against the tree that ships when
