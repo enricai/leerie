@@ -71316,7 +71316,9 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
     those alone are measured on `sha`
     and added; otherwise (another commit, or no verdict) every set is
     measured there. `tree` is any git directory holding `sha`. True when
-    anything was measured."""
+    anything was measured. The one way the sets are measured again on a
+    commit: a resume, the delivery re-drive's end and an item flip's
+    rollback all come through here."""
     acc = st.data.get("acceptance") or {}
     sets = [s_ for s_ in acc.get("sets") or [] if isinstance(s_, dict)]
     gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
@@ -85674,13 +85676,12 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
                                     if n.get("key") not in have)]
         st.data["delivery_redrive"] = rd
         save_gate(gate)
-        # Every verdict below described a tree that no longer ships.
-        sets = [s_ for s_ in (st.data.get("acceptance") or {}).get("sets")
-                or [] if isinstance(s_, dict)]
-        if sets:
-            await _acceptance_remeasure_final(st, caps, str(staging), sets,
-                                              pending["rollback_to"],
-                                              "gate-item-flip")
+        # Every verdict below described a tree that no longer ships: the
+        # sets are measured on the restored commit, unless the gate already
+        # holds a verdict of it.
+        await _acceptance_final_cover(st, caps, str(staging),
+                                      pending["rollback_to"],
+                                      "gate-item-flip")
         await _refresh_shipping_test_id_diff(
             leerie_dir, st, caps, label="test-id-diff-item-flip")
         await _run_delivery_detection(leerie_dir, st, caps, models, efforts)
@@ -87670,10 +87671,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # After a flip's rollback the verdicts describe a tree that no
         # longer ships, whatever commit staging is back on.
         if final and (final != rec["start_sha"] or reread):
-            if all_sets:
-                await _acceptance_remeasure_final(st, caps, str(staging),
-                                                  all_sets, final,
-                                                  "redrive-final")
+            # A verdict the gate already recorded for `final` is reused, and
+            # only the sets it lacks are measured (DESIGN §8 *A finished
+            # verdict is reused only on the commit it was measured on*): a
+            # re-drive that drove nothing ends on the commit the gate measured.
+            await _acceptance_final_cover(st, caps, str(staging), final,
+                                          "redrive-final")
             await _run_ci_parity_final(leerie_dir, st, caps)
             await _redrive_refresh_test_id_diff(leerie_dir, st, caps, staging)
             final_tree = await _committed_tree_sha(str(staging))
