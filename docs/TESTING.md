@@ -10907,3 +10907,48 @@ judge or the ratchet; a part typed `unmet`, a met part the tree refutes
 and a part left `not_inspected` keep their outcomes.
 `test_unchecked_absence_no_verdict`'s exact pin of `_ABSENT_UNCHECKED`
 now includes `unchanged_unmeasured`.
+
+## An axis command runs in the environment its merge check declares (#678)
+
+`tests/test_axis_ci_env.py` (DESIGN §9 *An axis command runs in the
+environment its merge check declares*) drives the real phase-4 steps over a
+fixture repository whose workflow gives `python3 build.py` and the pytest
+command the variable `APP_MODE`; the build "fails at config load" without it.
+Only `claude_p` (the `ci_checks` worker), the broker and `resolve_blt` are
+stubbed.
+
+- `test_the_base_build_axis_runs_in_its_checks_environment`: discovery, the
+  base-health baseline and the CI parity baseline in `phase_execute`'s order
+  measure the base build and test axes green (`summary == "built"`, no
+  failing IDs, no red axis), `axis_env` holds both axes' variables, CI parity's
+  build gate is `plain`, and the worker ran once.
+- `test_once_ci_parity_ran_the_base_build_axis_is_green`: the same through
+  `_capture_ci_parity_baseline` and `_capture_conformance_baseline` alone,
+  the only test that runs on origin/main without a new name: there it fails on
+  the value, `(False, 'config: APP_MODE is missing')`, #678's shape.
+- `test_a_later_measurement_and_a_failing_id_run_use_it_too`: a later commit's
+  `_measure_axes` and a `_capture_failing_test_ids` run (the B* reruns' path)
+  pass in the same environment.
+- `test_without_a_matching_check_the_axis_runs_as_before`: the anti-vacuity
+  partner — a CI that runs the build another way gives no environment, and
+  the base build is red as before.
+- `test_discovery_precedes_the_base_health_baseline`: the call order in
+  `phase_execute` (structure, paired with the first test).
+- `test_the_match_is_the_command_at_the_root_of_a_gating_check` (6 cases),
+  `test_the_run_keeps_what_it_set_itself`,
+  `test_the_environment_is_part_of_the_memo_key`: `_ci_command_env_map`,
+  `_with_ci_env` and `_blt_memo_key` on values.
+- `test_a_report_run_keeps_the_ci_value_of_a_variable_it_adds_to`: a CI that
+  sets `PYTEST_ADDOPTS` (`-o python_functions=check_*`) for the test command
+  keeps it under the report request's `--junitxml`, so the failing-ID run
+  collects the `check_*` case; `test_the_report_request_composes_onto_the_base_environment`
+  pins `_acceptance_report_spec(base_env=)` on values (review round 2: the
+  request rebuilt the variable from the process's own and dropped the CI's).
+- `test_a_failure_the_base_shares_is_shown_as_the_bases` and
+  `test_a_failure_the_base_does_not_share_is_the_final_trees` (4 cases): the
+  judge's record line from `_orchestrator_results_digest`.
+
+Mutations: dropping the environment from `_measure_blt` fails 3 tests, from
+`_capture_failing_test_ids` 1, the digest's base note 2, and running
+discovery after the baseline 1; building the report request from the
+process's environment instead of `base_env` 2.

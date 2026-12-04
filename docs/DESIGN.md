@@ -16194,7 +16194,11 @@ the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
 newly failing, and each held-out acceptance set's final verdict
 (`_orchestrator_results_digest`), so an execution-shaped item is not
-called unmet merely because the run that settled it was leerie's own.
+called unmet merely because the run that settled it was leerie's own. A
+final axis that failed is shown with whether the base failed the same command
+and, if it did, whether with the same output, so a failure the base shares is
+read as pre-existing rather than as the final tree's (issue #678; the judge
+reads the two outputs, Python only compares the strings).
 Only those lines can verify a `met`: a worker's runs happened in a
 worker's working tree — the final conformer's and a re-drive
 implementer's in staging, beside files that may not ship — so a cite of
@@ -27506,6 +27510,37 @@ on the final tree:
    database, each distinct prerequisite once, and each gating check
    recorded up to the last red one once (*A merge check's rerun sees what
    its measurement saw*, below).
+
+**An axis command runs in the environment its merge check declares.**
+*Decided 2026-12-04, from issue #678.* The build axis ran the repository's
+build command with no environment of its own: it failed at config load for
+want of variables, identically on the base and on the final tree. CI parity
+had already read those variables from the repository's workflow for that same
+command, and with them the build passed on both trees. The axis result still
+reached the delivery judge's record as the final tree's failure and sent the
+final conformer into a 14-minute round re-running the build. **Root cause:**
+the axes ran before CI parity discovered anything (the base-health baseline
+preceded discovery), and no run of an axis command took an environment from
+it, so one command ran under two environments, CI parity's and the axis's.
+**Invariant: an axis whose command a merge-gating check runs takes that
+check's literal environment, on every run of the axis, on every tree.**
+Mechanical and language-agnostic: the axis command split into words is the
+check's argv exactly, at the repository root, the check has a pull-request or
+blocking-hook trigger, and its provenance holds (step 1, so a CI placeholder,
+and with it any secret, never matches). A test-kind check, left to the test
+axis, gives its environment to the test axis this way. The environment is the
+axis's (`ci_parity.axis_env`), not one command string's, because the axis
+runs in many forms — the whole command, a subtask's scoped command, a carried
+or near selection, the scoped base — and base and final must be measured
+alike whichever form runs: so every measurement of the axis, from the
+base-health baseline on, and every other run of the test runner leerie makes
+(the failing-ID report runs, the B\* base and final reruns, a held-out file's
+run and its parse probe) is in it, with what a run sets itself composed onto
+it: a report request that adds to a variable the CI sets (pytest's
+`PYTEST_ADDOPTS`) adds to the CI's value, never to the process's own, or the
+report run would collect what the verdict run does not. So discovery runs first, before the base-health baseline. The
+environment is part of a measurement's identity, so a remembered result is
+keyed by it too. An axis no check runs keeps running as before.
 
 **A merge check that needs the network runs.** *Decided 2026-11-22, with
 *A measurement reaches its inputs too* (§6), from reading the rule; no run
