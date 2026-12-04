@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import run_git_out
 from tests.test_reader_shell_grant import ALLOW, _decide, _guard_hook
 
 _PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -40,11 +41,21 @@ def test_the_base_tree_readers_prompts_prescribe_the_form():
 
 
 @pytest.fixture()
-def tree(tmp_path):
+def tree(tmp_path, monkeypatch):
+    """A checkout at its second commit, with a branch `other` holding a
+    commit HEAD does not."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     t = tmp_path / "tree"
     (t / "sub").mkdir(parents=True)
     (t / "a.txt").write_text("one\n")
     (t / "sub" / "b.txt").write_text("two\n")
+    ident = ("user.email=t@t", "user.name=t")
+    run_git_out(t, "init", "-q", "-b", "main")
+    run_git_out(t, "add", "-A")
+    run_git_out(t, "commit", "-qm", "one", config=ident)
+    run_git_out(t, "branch", "other")
+    run_git_out(t, "commit", "-q", "--allow-empty", "-m", "two",
+                config=ident)
     return t
 
 
@@ -72,15 +83,19 @@ def test_the_prescribed_form_is_granted(leerie, tree, prompt, tools):
 
 @pytest.mark.parametrize("tools", ["SATISFIED_PROBE_TOOLS",
                                    "TREE_READER_TOOLS"])
-def test_another_ref_is_not_granted(leerie, tree, tools):
-    """The grant reads HEAD's tree only: another commit, and the space form
-    the prefix rule let through, are left to the CLI, which refuses them."""
+def test_another_ref_is_denied(leerie, tree, tools):
+    """The grant reads HEAD's tree only: another commit, the space form the
+    prefix rule let through, and the second argument the wildcard matches
+    are denied (DESIGN §8 *A base-tree reader's git names only the commits
+    it is given*), not left to the CLI, which approves read-only git."""
     hook = _guard_hook(leerie, tree, getattr(leerie, tools))
-    for command in ("r=main; git show $r:a.txt",
-                    "for r in HEAD~1 main; do git show $r:a.txt; done",
-                    "r=main; git show HEAD $r",
-                    "f=a.txt; git show main:$f"):
-        assert _decide(hook, tree, command) is None, command
+    for command in ("r=other; git show $r:a.txt",
+                    "for r in HEAD~1 other; do git show $r:a.txt; done",
+                    "r=other; git show HEAD $r",
+                    "f=a.txt; git show other:$f",
+                    "git show HEAD:a.txt other:a.txt"):
+        assert _decide(hook, tree, command)["permissionDecision"] == (
+            "deny"), command
 
 
 def test_the_grant_is_the_clis_wildcard_rule(leerie):

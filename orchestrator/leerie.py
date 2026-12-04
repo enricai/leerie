@@ -1470,8 +1470,11 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # silently dropping real work. Calibration measured 12/12 false-positives
 # with full INSPECT_TOOLS latitude and 0 when scoped to the base tree.
 # Only `git show HEAD:<path>`, `git diff`, and `git status` on the current
-# checkout are allowed; the prompt reinforces the same rule (§12: the code
-# constraint is the guarantee, the prompt is documentation).
+# checkout are granted. A grant only pre-approves — the CLI approves read-only
+# git with no grant at all — so the reader hook every such worker carries
+# denies any git naming more than HEAD and the commits its input names
+# (`_base_tree_git_denial`, DESIGN §8 *A base-tree reader's git names only the
+# commits it is given*); the prompt states the same rule as documentation.
 #
 # Every verb but `git show HEAD:**` (below) carries the `:*` trailing-wildcard
 # suffix. A bare `Bash(verb)` is an EXACT-STRING match per the Claude Code
@@ -1503,9 +1506,10 @@ SATISFIED_PROBE_TOOLS = (
 # measured: the satisfied probe and the delivery judge (DESIGN §8 *A
 # base-tree reader has the verbs a reader reaches for*). Never without the
 # PreToolUse hook `_worker_guard` gives this exact list
-# (`_tree_reader_hook_settings`): it holds `git grep` to the working tree,
-# the index or HEAD — discipline (1) above — and drops a leading `cd` into
-# the worker's own cwd, which the CLI otherwise refuses as a compound.
+# (`_tree_reader_hook_settings`): it drops a leading `cd` into the worker's
+# own cwd, which the CLI otherwise refuses as a compound. Its `git grep` keeps
+# discipline (1) above as every base-tree reader's git does
+# (`_base_tree_git_denial`).
 # Measured (bench LB re-run 3, this list and hook against the list above):
 # the judge's unread item-samples 69 -> 17 of 276, its refusals 53 -> 30,
 # the hook denied no call. The verbs write nothing these workers could not
@@ -1517,6 +1521,10 @@ TREE_READER_TOOLS = (
     "Bash(git grep:*),Bash(sed -n:*),Bash(awk:*),Bash(sort:*),Bash(cut:*),"
     "Bash(git ls-files:*)"
 )
+# The base-tree lists: a worker on one reads HEAD's tree, and its git may name
+# no revision but HEAD and the commits its input names (discipline (1);
+# `_base_tree_git_denial`).
+BASE_TREE_TOOLS = (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
 
 # DISALLOWED_TOOLS is the hard-deny list passed via --disallowedTools to
 # every worker.  Unlike --allowedTools (permission-tier only, bypassed by
@@ -35065,11 +35073,15 @@ def _reader_builtin_assigns_only_its_own(words: list[str],
     return True
 
 
-def _reader_hook_payload(allowed_tools: str) -> dict | None:
+def _reader_hook_payload(allowed_tools: str,
+                         revisions: list[str] | None = None) -> dict | None:
     """The reader grant the hook decides by, for a worker whose shell grant
     is a list of Bash rules: `{"allow": [rule bodies as the CLI's glob],
-    "tree": allowed_tools == TREE_READER_TOOLS}`. None for bare `Bash` (an
-    acting worker's shell is not decided by rules) or no `Bash(...)` rule."""
+    "revisions": ...}`. `revisions` is, for a base-tree list
+    (`BASE_TREE_TOOLS`), the commits besides HEAD its git may name — those
+    its input names (`_base_tree_git_denial`) — and None for any other list.
+    None for bare `Bash` (an acting worker's shell is not decided by rules)
+    or no `Bash(...)` rule."""
     tools = [t.strip() for t in (allowed_tools or "").split(",")]
     if "Bash" in tools:
         return None
@@ -35086,7 +35098,9 @@ def _reader_hook_payload(allowed_tools: str) -> dict | None:
             allow.append(body)
     if not allow:
         return None
-    return {"allow": allow, "tree": allowed_tools == TREE_READER_TOOLS}
+    return {"allow": allow,
+            "revisions": ([str(r) for r in revisions or []]
+                          if allowed_tools in BASE_TREE_TOOLS else None)}
 
 
 def _reader_command_granted(command: object, reader: Mapping, *,
@@ -35105,7 +35119,6 @@ def _reader_command_granted(command: object, reader: Mapping, *,
         if not isinstance(command, str) or not command.strip():
             return False
         allow = [p for p in reader.get("allow") or [] if isinstance(p, str)]
-        tree = reader.get("tree") is True
         root_r = os.path.realpath(root)
         cur = cwd
         segs = _shell_subcommands(command)
@@ -35158,10 +35171,6 @@ def _reader_command_granted(command: object, reader: Mapping, *,
                 continue
             text = " ".join(words)
             if not any(_rule_matches(text, p) for p in allow):
-                return False
-            if (tree and words[:2] == ["git", "grep"]
-                    and any("$" in w or "`" in w for w in words)):
-                # Its ref check reads literal arguments only.
                 return False
         return True
     except Exception:
@@ -35346,6 +35355,264 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
     return False
 
 
+# --- A base-tree reader's git names only the commits it is given (DESIGN §8)
+#
+# A grant only pre-approves: the CLI approves read-only git with no grant
+# (measured, CLI 2.1.333: `git log -1` and `git show HEAD~1:<path>` ran on a
+# `Read`-only grant), and `git show HEAD:**`'s wildcard matches
+# `git show HEAD:<path> <ref>:<path>`. So discipline (1) is held here, as a
+# deny in the hook every reader carries.
+
+# Global options that select neither a repository nor a program.
+BASE_TREE_GIT_GLOBAL_OPTS = frozenset({"--no-pager", "-P"})
+# The revision-walk options that select commits by something other than a
+# literal argument: every ref, a ref pattern, the reflog, the merge in
+# progress, the commits read from input. `git show` and `git diff` take
+# them (git's `setup_revisions`).
+GIT_REF_SELECTING_OPTS = frozenset({
+    "--all", "--branches", "--tags", "--remotes", "--glob", "--exclude",
+    "--exclude-hidden", "--not", "--reflog", "--alternate-refs", "--bisect",
+    "--stdin", "--walk-reflogs", "-g", "--indexed-objects", "--merge"})
+# `git grep`'s options whose value is the next word.
+GIT_GREP_VALUE_OPTS = frozenset({
+    "-e", "-f", "-A", "-B", "-C", "-m", "--max-count", "--max-depth",
+    "--threads", "--after-context", "--before-context", "--context", "-O",
+    "--open-files-in-pager"})
+
+
+def _git_revision_words(verb: str, args: list[str]) -> list[str]:
+    """The words of `git <verb> <args>` that may name a revision: those
+    before `--`, less `git grep`'s pattern (its first positional unless
+    `-e`/`-f` gives one) and its options' values."""
+    if verb != "grep":
+        return args[:args.index("--")] if "--" in args else list(args)
+    out: list[str] = []
+    seen_pattern = any(a in ("-e", "-f") or a.startswith(
+        ("-e", "--regexp", "--file")) for a in args)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a.startswith("-"):
+            out.append(a)
+            i += 2 if a in GIT_GREP_VALUE_OPTS else 1
+            continue
+        if seen_pattern:
+            out.append(a)
+        seen_pattern = True
+        i += 1
+    return out
+
+
+def _git_object_ids(cwd: str, args: list[str]) -> set[str] | None:
+    """The object IDs git's own revision parser reads the revision
+    expressions `args` (no option words: `git rev-parse` reads some as its
+    own) as naming in `cwd` (`git rev-parse --revs-only`; an exclusion's `^`
+    dropped), or None when it fails."""
+    if not args:
+        return set()
+    r = subprocess.run(["git", "rev-parse", "--revs-only", *args], cwd=cwd,
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    return {ln.strip().lstrip("^") for ln in r.stdout.splitlines()
+            if ln.strip()}
+
+
+# A shell expansion in a word: `$name`, `${name}` (group 1 or 2 the name), or
+# any other (`${…}` with an operator, a positional or special parameter, the
+# `$_` a substitution is read as).
+_READER_EXPANSION = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*)"
+    r"|\{|\(|[0-9@*#?$!-])")
+# A value the shell cannot split into more words or expand into others.
+_READER_PLAIN_VALUE = re.compile(r"[^\s$`*?\[\]{}~'\"\\]*")
+# Most products of a git's variables' values the check expands.
+BASE_TREE_GIT_EXPANSIONS_MAX = 64
+
+
+def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
+    """Per variable `command` assigns, the values it gives it, when every
+    assignment is a literal one this reads — `name=<value>` at the head of a
+    command, or `for name in <values>` — and the name appears nowhere else
+    but in expansions; None for a name assigned any other way (`read`,
+    `export`, an expansion, a glob, a value the shell would split). `{}`
+    (every name unstated) when the command mentions `IFS` or holds
+    arithmetic (`((`, `[[`, `let`)."""
+    out: dict[str, set[str] | None] = {}
+    sites: dict[str, int] = {}
+    if re.search(r"(?<!\w)IFS(?!\w)", command):
+        # Another field separator splits a stated value where this cannot.
+        return {}
+    for seg in _shell_subcommands(command):
+        words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+        while words and words[0] in READER_CONTROL_WORDS:
+            words = words[1:]
+        if words[:1] == ["for"] and len(words) >= 2:
+            name, vals = words[1], words[3:] if words[2:3] == ["in"] else None
+            sites[name] = sites.get(name, 0) + 1
+            ok = vals is not None and all(
+                _READER_PLAIN_VALUE.fullmatch(v) for v in vals)
+            if out.get(name, set()) is not None and ok:
+                out[name] = out.get(name, set()) | set(vals or [])
+            else:
+                out[name] = None
+            continue
+        while words and _READER_ASSIGN.match(words[0]):
+            name = _READER_ASSIGN.match(words[0]).group(1)
+            val = words[0][len(name) + 1:]
+            sites[name] = sites.get(name, 0) + 1
+            if (out.get(name, set()) is not None
+                    and _READER_PLAIN_VALUE.fullmatch(val)):
+                out[name] = out.get(name, set()) | {val}
+            else:
+                out[name] = None
+            words = words[1:]
+    if re.search(r"\(\(|\[\[|(?<![\w-])let(?![\w-])", command):
+        # Arithmetic assigns any name it mentions.
+        return {}
+    # A name set any other way (`read f`, `export f=…`, `f+=…`, `${f:=…}`)
+    # is a word of its own, or the head of one, beyond those counted above.
+    words = [w.replace(_QUOTED_SPACE, " ") for seg in
+             _shell_subcommands(command) for w in seg.split()]
+    for name in list(out):
+        own = re.compile(re.escape(name) + r"(?:\+?=|\[|$)")
+        if (sum(1 for w in words if own.match(w)) != sites[name]
+                or re.search(r"\$\{" + re.escape(name) + r":?=", command)):
+            out[name] = None
+    return out
+
+
+def _reader_expand(words: list[str], values: Mapping[str, set[str] | None]
+                   ) -> list[list[str]] | None:
+    """`words` with each expansion replaced by each value `values` states
+    for it, one list per combination; None when a word holds an expansion
+    whose values are not all stated (an unknown value can be anything, and
+    split into more words), or a backtick, or the combinations exceed
+    `BASE_TREE_GIT_EXPANSIONS_MAX`."""
+    names: list[str] = []
+    for w in words:
+        if "`" in w:
+            return None
+        for m in _READER_EXPANSION.finditer(w):
+            name = m.group(1) or m.group(2)
+            if name is None or name == "_" or values.get(name) is None:
+                return None
+            if name not in names:
+                names.append(name)
+    combos: list[dict[str, str]] = [{}]
+    for name in names:
+        combos = [{**c, name: v} for c in combos
+                  for v in sorted(values[name] or ())]
+        if len(combos) > BASE_TREE_GIT_EXPANSIONS_MAX:
+            return None
+    return [[_READER_EXPANSION.sub(
+        lambda m, c=c: c[m.group(1) or m.group(2)], w) for w in words]
+        for c in combos]
+
+
+def _base_tree_git_denial(command: object, reader: Mapping, *,
+                          root: str, cwd: str) -> str | None:
+    """Why a base-tree reader's `command` is denied, or None (DESIGN §8 *A
+    base-tree reader's git names only the commits it is given*): a git it
+    runs, in any spelling the forbidden-command matcher reads, that the
+    grant does not name, that reaches another repository or takes its
+    arguments from input or from an expansion whose value the command does
+    not state, or that names a revision other than HEAD's commit or tree or
+    a commit in `reader["revisions"]`. Its revisions are resolved in `cwd`,
+    so a command that runs git and leaves `root` (a `cd`/`pushd` to anywhere
+    outside it, or to anything but one literal word; a `popd`) is denied:
+    its git would read another repository's refs."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    verbs = {p.split()[1] for p in reader.get("allow") or []
+             if isinstance(p, str) and len(p.split()) > 1
+             and p.split()[0] == "git"}
+    revisions = [r for r in reader.get("revisions") or []
+                 if isinstance(r, str) and r]
+    values: dict[str, set[str] | None] | None = None
+    allowed: set[str] | None = None
+    argvs = _forbidden_argvs_env(command, keep_xargs=True)
+    root_r = os.path.realpath(root)
+    runs_git = any(os.path.basename((a[1:] if a[:1] == ["xargs"] else a)[0])
+                   == "git" for a, _e in argvs
+                   if (a[1:] if a[:1] == ["xargs"] else a))
+    for argv, _env in argvs if runs_git else ():
+        if argv[:1] == ["popd"] or (argv[:1] in (["cd"], ["pushd"]) and (
+                len(argv) != 2 or any(c in argv[1] for c in "$`~*?[")
+                or argv[1] == "-"
+                or not (os.path.realpath(os.path.join(cwd, argv[1]))
+                        + os.sep).startswith(root_r + os.sep))):
+            return (f"`{' '.join(argv)}`: this session's git reads only its "
+                    "own working directory's repository")
+    for argv, env in argvs:
+        under_xargs = bool(argv) and argv[0] == "xargs"
+        words = argv[1:] if under_xargs else argv
+        if not words or os.path.basename(words[0]) != "git":
+            continue
+        text = " ".join(argv)
+        if under_xargs:
+            return (f"`{text}`: git under xargs takes its arguments from "
+                    "input; this session's git names its revisions literally")
+        # A lower-case name is the reader's own variable (git reads none);
+        # any other token (`GIT_DIR=`, `IFS=`, `env -C <dir>`, an env file)
+        # changes the repository git reads or how its words split.
+        if any(not re.fullmatch(r"[a-z_][a-z0-9_]*=.*", t, re.S)
+               for t in env):
+            return (f"`{text}`: git with an environment assignment can reach "
+                    "another repository in this session")
+        # Words after a literal `--` are paths, whatever they expand to.
+        cut = words.index("--") if "--" in words else len(words)
+        if values is None:
+            values = _reader_literal_values(command)
+        concrete = _reader_expand(words[:cut], values)
+        if concrete is None:
+            return (f"`{text}`: an expansion in git's arguments whose value "
+                    "this command does not state; this session's git names "
+                    "its revisions literally")
+        for head in concrete:
+            rest = head[1:]
+            while rest and rest[0] in BASE_TREE_GIT_GLOBAL_OPTS:
+                rest = rest[1:]
+            if not rest or rest[0].startswith("-"):
+                return (f"`{text}`: git's global options can reach another "
+                        "repository in this session")
+            verb = rest[0]
+            if verb not in verbs:
+                return (f"`{text}`: this session's git is "
+                        + ", ".join(f"git {v}" for v in sorted(verbs))
+                        + " on HEAD's tree only")
+            plain: list[str] = []
+            for w in _git_revision_words(verb, rest[1:] + words[cut:]):
+                if w.startswith(":/"):
+                    return (f"`{text}`: `{w}` searches every ref's commits; "
+                            "this session reads HEAD's tree only")
+                if w.startswith("-"):
+                    if w.split("=", 1)[0] in GIT_REF_SELECTING_OPTS:
+                        return (f"`{text}`: `{w}` selects commits beyond the "
+                                "ones named; this session reads HEAD's tree "
+                                "only")
+                    if w.startswith("--") and "=" in w:
+                        plain.append(w.split("=", 1)[1])
+                    continue
+                if w.startswith(":"):
+                    continue
+                plain.append(w.split(":", 1)[0] if ":" in w else w)
+            named = _git_object_ids(cwd, [w for w in plain if w])
+            if allowed is None:
+                allowed = set()
+                for rev in ("HEAD", *revisions):
+                    allowed |= _git_object_ids(
+                        cwd, [f"{rev}^{{commit}}", f"{rev}^{{tree}}"]
+                    ) or set()
+            if named is None or not named <= allowed:
+                return (f"`{text}`: this session reads HEAD's tree only"
+                        + "".join(f" and {r}'s" for r in revisions)
+                        + "; this names another commit or tree")
+    return None
+
+
 def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                                  stdout: TextIO) -> int:
     """The hook process: deny a Bash call that runs a forbidden command or
@@ -35366,7 +35633,15 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
         kill = (_process_kill_hit(command)
                 if deny_kills and not hit else None)
         cwd = str(event.get("cwd") or os.getcwd())
+        foreign = (_base_tree_git_denial(
+                       command, reader,
+                       root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
+                       cwd=cwd)
+                   if reader is not None and isinstance(
+                       reader.get("revisions"), list)
+                   and not hit and not kill else None)
         granted = (reader is not None and not hit and not kill
+                   and not foreign
                    and _reader_command_granted(
                        command, reader,
                        root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
@@ -35384,6 +35659,7 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
               f"process kill by name or pattern ({kill}) — other workers "
               "share this process table; stop your own background task "
               "with TaskStop, or `kill` a PID you saved" if kill else
+              foreign if foreign else
               _falsifier_shell_notice(shell) if refused else None)
     if reason:
         stdout.write(json.dumps({"hookSpecificOutput": {
@@ -35552,14 +35828,16 @@ def _strip_canonical_suite_commands(plans: list[dict],
 
 
 def _worker_guard(allowed_tools: str, repo_root: str | Path,
-                  state_data: dict, *, worker: str | None = None) -> dict:
+                  state_data: dict, *, worker: str | None = None,
+                  read_revisions: list[str] | None = None) -> dict:
     """The per-worker guard layers for a worker with `allowed_tools` on
     `repo_root`: `{deny, notices, settings, env}` (IMPLEMENTATION, its row).
     One owner for `claude_p` and the Fly remote integrator
     (`scripts/worker-guard.py`), which builds its own `claude` argv in bash
     and so lacked every layer added after it was written. `worker` is the
     schema key: a worker in `NOTICE_FREE_WORKERS` gets every deny rule, the
-    hook and the env, but no notice."""
+    hook and the env, but no notice. `read_revisions`: the commits besides
+    HEAD a base-tree reader's input names (`_reader_hook_payload`)."""
     prescribed = state_data.get("prescribed_procedure")
     # The whole-suite deny and its notice (DESIGN §9 *The whole suite is
     # orchestrator-owned*); the notice only for a worker whose tools reach
@@ -35613,8 +35891,8 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # A reader's grant decided in every shape the shell composes it (DESIGN
     # §8 *A reader's grant holds in every shape the shell composes it*).
     settings = _forbidden_command_hook_settings(
-        forbidden, deny_kills, _reader_hook_payload(allowed_tools),
-        probe_shell)
+        forbidden, deny_kills,
+        _reader_hook_payload(allowed_tools, read_revisions), probe_shell)
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
@@ -35722,9 +36000,14 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                    selfcheck_dir: str | None = None,
                    db: bool = False,
                    db_required: bool = False,
+                   read_revisions: list[str] | None = None,
                    _suppress_capture: bool = False) -> dict:
     """Run one headless Claude Code worker and return its validated
     structured output.
+
+    `read_revisions`: for a base-tree reader, the commits besides HEAD its
+    input names, which its git may read (DESIGN §8 *A base-tree reader's git
+    names only the commits it is given*).
 
     `db`: in a Prisma repo whose datasource is PostgreSQL, the worker is
     started as `scripts/sandbox-db.sh <pkg> <name> -- claude …` inside its
@@ -35851,7 +36134,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # `blocked`) and no call site can drift from another.
     _suite_root = getattr(st, "repo_root", os.getcwd())
     guard = _worker_guard(allowed_tools, _suite_root, st.data,
-                          worker=schema_key)
+                          worker=schema_key, read_revisions=read_revisions)
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
@@ -62851,6 +63134,7 @@ async def _delivery_judge_unmet(
                 system_prompt=_load_prompt("delivery_enumerator"),
                 schema_key="delivery_enumerator", cwd=str(judge_cwd[0]),
                 allowed_tools=TREE_READER_TOOLS,
+                read_revisions=[run_base] if run_base else None,
                 max_turns=min(30 + 6 * len(declared), 90),
                 autonomous=False, caps=caps, st=st,
                 model=models.get("delivery_enumerator", MODEL_DEFAULT),
@@ -63089,6 +63373,7 @@ async def _delivery_judge_unmet(
                     system_prompt=_load_prompt("delivery_judge"),
                     schema_key="delivery_judge", cwd=str(judge_cwd[0]),
                     allowed_tools=TREE_READER_TOOLS,
+                    read_revisions=[run_base] if run_base else None,
                     max_turns=turns,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("delivery_judge", MODEL_DEFAULT),
@@ -79261,6 +79546,8 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                 user_prompt=user_prompt, system_prompt=system_prompt,
                 schema_key="delivery_ratchet", cwd=str(cwd),
                 allowed_tools=SATISFIED_PROBE_TOOLS,
+                # Its input names `pre_sha` (`git diff <pre_sha> HEAD`).
+                read_revisions=[pre_sha],
                 max_turns=min(30 + 6 * len(pack), 90), autonomous=False,
                 caps=caps, st=st,
                 model=models.get("delivery_ratchet", MODEL_DEFAULT),

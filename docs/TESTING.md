@@ -10680,3 +10680,30 @@ changed file, for the enumerator and the judge alike, with
 `base_sha` names none, and `_run_base_section` states the three
 `git diff` forms against the base. Against origin/main's `leerie.py` 2 of
 the 3 tests are red; dropping the section from `_pack_prompt` turns 1 red.
+
+## A base-tree reader's git names only the commits it is given
+
+Discipline (1) was held only by the base-tree readers' grant, which
+pre-approves and denies nothing: the CLI approves read-only git with no
+grant, and `git show HEAD:**`'s wildcard matches a second `<ref>:<path>`
+that leerie's reader hook then allowed in a loop or variable form (#656).
+`tests/test_base_tree_git_refs.py` drives the real hook script with the
+settings `_worker_guard` builds for `SATISFIED_PROBE_TOOLS` and
+`TREE_READER_TOOLS`, a real PreToolUse event, in a real repository whose
+branch `other` carries what HEAD does not: the issue's forms (`git log -1`,
+`git show HEAD~1:<path>`, the wildcard's second argument, its loop and
+variable forms), ranges, `--all`, `:/<text>`, `sh -c`, `$(…)`, `xargs`,
+`GIT_DIR=` and `-C` are denied on both lists, a tree reader's `git grep`
+and `git ls-files --with-tree` of another commit too; HEAD, the index, the
+working tree and the prompts' loop forms stay readable, and git after a
+`cd` out of the worker's tree is denied. A commit the call
+names (`read_revisions`) is readable and opens no other. The call sites are
+driven for real (`_delivery_judge_unmet`, `_ratchet_judge`, only
+`claude_p` stubbed): the guard built from each call's own arguments lets
+the delivery readers diff the run base and the ratchet its `pre_sha`, and
+denies a branch the run never had. Against origin/main's `leerie.py` all
+70 then written were red (`_worker_guard` takes no `read_revisions`), and
+`test_git_show_head_grant.py::test_another_ref_is_denied` 2 of 2; with the
+hook's deny disabled 45 of the 71 are red, with 2 in
+`test_git_show_head_grant.py` and 7 in `test_reader_shell_grant.py`; with
+only the leave-the-tree rule removed, its own test is red.

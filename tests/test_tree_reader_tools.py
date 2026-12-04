@@ -1,9 +1,11 @@
 """A base-tree reader has the verbs a reader reaches for (DESIGN §8): the
 satisfied probe and the delivery judge run on `TREE_READER_TOOLS`, always with
 the tree reader's PreToolUse hook (`scripts/tree-reader-hook.py`), which
-drops a leading `cd` into the worker's own cwd and holds `git grep` to the
-working tree, the index or HEAD. The hook is driven as the CLI runs it: the
-real script, a real event on stdin, a real repository."""
+drops a leading `cd` into the worker's own cwd. Its `git grep` is held to the
+working tree, the index or HEAD as every base-tree reader's git is, by the
+forbidden-command hook (`tests/test_base_tree_git_refs.py`). The hook is
+driven as the CLI runs it: the real script, a real event on stdin, a real
+repository."""
 from __future__ import annotations
 
 import asyncio
@@ -87,20 +89,6 @@ def test_any_other_command_is_left_alone(repo, tmp_path, command):
     assert _hook(repo, tmp_path, command.format(r=repo)) is None
 
 
-@pytest.mark.parametrize("command, ref", [
-    ("git grep -n foo HEAD~1 -- f.txt", "HEAD~1"),
-    ("git grep foo other", "other"),
-    ("git grep -e foo other:f.txt", "other:f.txt"),
-    ("cd {r} && git grep -c foo main~1", "main~1"),
-])
-def test_git_grep_of_another_commit_is_denied(repo, tmp_path, command, ref):
-    out = _hook(repo, tmp_path, command.format(r=repo))
-    assert out["permissionDecision"] == "deny"
-    assert out["permissionDecisionReason"] == (
-        "git grep may search only the working tree or HEAD in this session "
-        f"(not {ref})")
-
-
 @pytest.mark.parametrize("command", [
     "git grep foo", "git grep -n foo HEAD -- f.txt", "git grep foo HEAD:sub",
     "git grep --cached foo", "git grep foo -- other",
@@ -116,13 +104,12 @@ def test_a_tool_other_than_bash_is_left_alone(repo, tmp_path):
 def test_each_decision_is_logged_in_the_workers_own_directory(
         repo, tmp_path):
     _hook(repo, tmp_path, f"cd {repo} && ls")
-    _hook(repo, tmp_path, "git grep foo HEAD~1")
+    _hook(repo, tmp_path, "git grep foo HEAD")
     log = [json.loads(ln) for ln in (
         tmp_path / "config" / "tree-reader-hook.ndjson").read_text()
         .splitlines()]
-    assert log == [{"cmd": f"cd {repo} && ls", "new": "ls", "deny": []},
-                   {"cmd": "git grep foo HEAD~1", "new": None,
-                    "deny": ["HEAD~1"]}]
+    assert log == [{"cmd": f"cd {repo} && ls", "new": "ls"},
+                   {"cmd": "git grep foo HEAD", "new": None}]
 
 
 # --- the worker shell runs it in leerie's root ----------------------------------
@@ -236,8 +223,8 @@ def test_a_worker_on_the_base_list_gets_neither(leerie, monkeypatch,
                                schema_key="no_work_judge")
     assert not set(MEASURED_VERBS) & set(allowed)
     # Neither the measured verbs nor the tree reader's hook; only the hook
-    # every reader carries, its grant not marked a tree reader's.
+    # every reader carries, its git held to HEAD (no commit named besides).
     (command,) = _hook_commands(settings)
     assert str(leerie.FORBIDDEN_COMMAND_HOOK) in command
     assert json.loads(base64.b64decode(command.split()[-1]))["reader"][
-        "tree"] is False
+        "revisions"] == []
