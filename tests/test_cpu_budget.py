@@ -918,7 +918,9 @@ def test_every_confined_spawn_names_its_cpus(leerie):
              if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
              for n in ast.walk(f) if isinstance(n, ast.Call)
              and getattr(n.func, "id", None) == "_confined_argv"]
-    assert len(calls) >= 9
+    # Six callers build a confined spawn (the four mise queries share
+    # `_run_confined_capture`), so the walk is never vacuous.
+    assert len(calls) >= 6
     for fn, c in calls:
         kw = {k.arg: k.value for k in c.keywords}
         assert "cpus" in kw, f"line {c.lineno}: _confined_argv without cpus="

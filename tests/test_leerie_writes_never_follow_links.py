@@ -445,7 +445,7 @@ _LEERIE_ONLY = {
     "_replay_and_judge_sample", "_replay_capture", "_heal_apply_patch",
     "_heal_baseline", "_heal_replay_patched", "_write_heal_report",
     "_install_run_log_tee", "_run_streaming", "_register_worker_transcript",
-    "_capture_call", "_record_verdict_transitions",
+    "_append_ndjson", "_record_verdict_transitions",
     "_write_memory_sample", "_invoke", "claude_p",
     "_append_system_prompt_file_supported", "_write_system_prompt_file",
     "_ci_run", "_tsc_lists_paths", "_run_setup_hook", "_run_mise_install",

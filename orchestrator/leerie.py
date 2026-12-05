@@ -13693,7 +13693,7 @@ def _command_purpose(purpose: str | None = None, *,
 def _append_ndjson(path: Path, record: dict) -> None:
     """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
     a whole last line rather than a partial one that breaks NDJSON readers.
-    Every telemetry stream in the run directory is written through it."""
+    `calls.ndjson` and `commands.ndjson` are written through it."""
     line = json.dumps(record, separators=(",", ":")) + "\n"
     with path.open("a") as f:
         f.write(line)
