@@ -200,9 +200,9 @@ def test_a_leaf_change_reruns_its_tests_and_carries_the_rest(run):
     assert res["whole_command"] == CMD
     assert res["carried"] == {"files": 3, "ran": 1, "from_trees": {tree0: 3}}
     led = run.ledger()
-    assert led["tests/test_leaf.py"] == {"tree": tree1, "passed": True}
-    assert led["tests/test_hub_a.py"] == {"tree": tree0, "passed": True}
-    assert led["tests/test_other.py"] == {"tree": tree0, "passed": True}
+    assert led == {tree0: dict.fromkeys(ALL, True),
+                   tree1: {"tests/test_leaf.py": True}}
+    assert list(led) == [tree0, tree1]
 
 
 def test_a_regression_in_the_leaf_is_caught_by_the_narrowed_run(run):
@@ -250,13 +250,17 @@ def test_a_changed_test_file_runs_itself_and_a_new_one_too(run):
 ])
 def test_a_change_nobody_can_scope_invalidates_everything(run, name, text):
     run.measure()
+    before = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
     run.commit(**{name: text})
     res = run.measure()
     assert run.ran_whole(), run.runs[-1]
     assert "carried" not in res
-    # And the whole measurement replaces the ledger: every file on this tree.
+    # The whole measurement enters every file on this tree, last, and leaves
+    # the earlier tree's results standing for a return to it (#705).
     tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
-    assert {e["tree"] for e in run.ledger().values()} == {tree}
+    assert list(run.ledger()) == [before, tree]
+    assert run.ledger()[tree] == dict.fromkeys(ALL, True)
+    assert run.ledger()[before] == dict.fromkeys(ALL, True)
 
 
 def test_a_deleted_source_file_invalidates_everything(run):
@@ -280,7 +284,9 @@ def test_a_carried_failure_is_rerun_and_still_red(leerie, tmp_path,
     assert run.ran_files() == {"tests/test_leaf.py", "tests/test_other.py"}
     assert res["passed"] is False
     assert any("test_other" in i for i in res["failing_ids"])
-    assert run.ledger()["tests/test_other.py"]["passed"] is False
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+    assert run.ledger()[tree] == {"tests/test_leaf.py": True,
+                                  "tests/test_other.py": False}
 
 
 def test_a_failure_the_round_fixed_stops_being_rerun(leerie, tmp_path,
@@ -295,16 +301,26 @@ def test_a_failure_the_round_fixed_stops_being_rerun(leerie, tmp_path,
 
 
 def test_staleness_is_the_tree_diff_not_the_order_of_rounds(run):
-    """A file carried from tree B is stale on any tree that differs from B
+    """A file's result on tree B is stale on any tree that differs from B
     where it reaches, however recently it passed: here the leaf's edit is
-    reverted. A round counter or a "last measured" flag reads it as fresh."""
+    reverted. A round counter or a "last measured" flag reads it as fresh.
+    The revert gives back the start tree's leaf, whose result stands for it
+    (#705); a leaf neither tree measured runs."""
     run.measure()
+    a = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
     run.commit(leaf_DOT_py="L = 1\n# edit\n")   # B: test_leaf measured here
     run.measure()
     run.commit(hub_DOT_py="H = 2\n")            # C: leaves test_leaf at B
+    c = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
     run.measure()
     assert run.ran_files() == {"tests/test_hub_a.py", "tests/test_hub_b.py"}
     run.commit(leaf_DOT_py="L = 1\n")           # D: differs from B at leaf.py
+    n = len(run.runs)
+    res = run.measure()
+    assert run.runs[n:] == []
+    assert res["carried"] == {"files": 4, "ran": 0,
+                              "from_trees": {a: 2, c: 2}}
+    run.commit(leaf_DOT_py="L = 1\n# other\n")  # E: no tree measured it
     run.measure()
     assert run.ran_files() == {"tests/test_leaf.py"}
 
@@ -318,10 +334,108 @@ def test_a_rollback_to_a_measured_tree_reuses_it(run):
     run_git_cwd_first_stdout(run.staging, "reset", "-q", "--hard", good)
     assert run.measure()["passed"] is True
     assert len(run.runs) == n
-    # The ledger still holds the red: a move on from here re-runs it.
+    # Moving on from the good tree, the leaf is the one that passed: its
+    # red answers only for the leaf it was measured on (#705).
     run.commit(hub_DOT_py="H = 2\n")
     assert run.measure()["passed"] is True
-    assert "tests/test_leaf.py" in run.ran_files()
+    assert run.ran_files() == {"tests/test_hub_a.py", "tests/test_hub_b.py"}
+    # The ledger still holds the red: the broken leaf back re-runs it.
+    run.commit(leaf_DOT_py="L = 2\n")
+    assert run.measure()["passed"] is False
+    assert run.ran_files() == {"tests/test_leaf.py"}
+
+
+# --- #705: a result stands for its tree whatever was measured since ---------
+
+ALL = ("tests/test_hub_a.py", "tests/test_hub_b.py", "tests/test_leaf.py",
+       "tests/test_other.py")
+# The same suite under another whole command: what a resume's grown scoped
+# selection is to the memo, a miss, so only the ledger can carry.
+CMD_AGAIN = "python3 -m pytest -q -p no:cacheprovider -p no:doctest tests"
+
+
+def _rolled_back_after_a_whole_round(run) -> str:
+    """Measure the start tree, then a round no graph can scope (measured
+    whole), then roll back to the start: the issue's re-drive."""
+    run.measure()
+    start = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD")
+    run.commit(data_DOT_json='{"a": 1}\n')
+    run.measure()
+    assert run.ran_whole()
+    run_git_cwd_first_stdout(run.staging, "reset", "-q", "--hard", start)
+    return run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+
+
+def _measure_cmd(run, cmd: str) -> dict:
+    return asyncio.run(run.leerie._measure_axes(
+        str(run.staging), {"tests": cmd}, run.st, run.caps,
+        log_path=run.run_dir / "logs" / "m.log", verbosity="quiet",
+        label_prefix="m", log_prefix="m", failing_ids_axes={"tests"},
+        carry=True))["tests"]
+
+
+def test_a_return_to_a_measured_tree_runs_nothing_it_measured(run):
+    start = _rolled_back_after_a_whole_round(run)
+    n = len(run.runs)
+    res = _measure_cmd(run, CMD_AGAIN)
+    assert run.runs[n:] == []
+    assert res["passed"] is True
+    assert res["carried"] == {"files": 4, "from_trees": {start: 4}, "ran": 0}
+
+
+def test_files_new_since_the_measured_tree_run_alone(run):
+    start = _rolled_back_after_a_whole_round(run)
+    run.commit(tests__test_new_DOT_py=_test_file("other", "new"))
+    n = len(run.runs)
+    res = _measure_cmd(run, CMD_AGAIN)
+    assert len(run.runs) == n + 1
+    assert run.ran_files() == {"tests/test_new.py"}
+    assert res["passed"] is True
+    assert res["carried"] == {"files": 4, "from_trees": {start: 4}, "ran": 1}
+
+
+def test_the_newest_standing_result_answers_for_a_file(leerie, tmp_path,
+                                                       monkeypatch):
+    """test_other fails on the start tree and passes once fixed; a later tree
+    whose diff from the fix reaches nothing of it carries the pass, and a
+    return to the start, reached from the fix but not from the start itself,
+    takes the start's own failure and runs it."""
+    run = Run(leerie, tmp_path, monkeypatch, test_other_ok="False")
+    run.measure()
+    start = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD")
+    run.commit(tests__test_other_DOT_py=_test_file("other", "other", "True"))
+    assert run.measure()["passed"] is True
+    run_git_cwd_first_stdout(run.staging, "reset", "-q", "--hard", start)
+    n = len(run.runs)
+    res = _measure_cmd(run, CMD_AGAIN)
+    assert run.runs[n:] and run.ran_files() == {"tests/test_other.py"}
+    assert res["passed"] is False
+
+
+def test_a_narrowed_run_no_case_accounts_for_takes_only_what_it_ran(run):
+    leerie = run.leerie
+    run.measure()
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+    leerie._ledger_record(run.st, "f" * 40, {"passed": True, "failing_ids": []},
+                          [{"id": "tests/test_leaf.py :: t",
+                            "file": "tests/test_leaf.py",
+                            "status": "passed"}], None)
+    leerie._ledger_record(run.st, tree, {"passed": False, "failing_ids": []},
+                          [], {"files": ["tests/test_leaf.py"]})
+    assert run.ledger() == {
+        "f" * 40: {"tests/test_leaf.py": True},
+        tree: {f: True for f in ALL if f != "tests/test_leaf.py"}}
+
+
+def test_a_ledger_of_one_tree_per_file_is_read_by_tree(leerie):
+    class St:
+        data = {"test_ledger": {
+            "tests/a.py": {"tree": "t1", "passed": True},
+            "tests/b.py": {"tree": "t2", "passed": False},
+            "tests/c.py": {"tree": "t1", "passed": False}}}
+    assert leerie._test_ledger(St()) == {
+        "t1": {"tests/a.py": True, "tests/c.py": False},
+        "t2": {"tests/b.py": False}}
 
 
 def test_a_red_run_no_case_accounts_for_is_no_ledger(run):
@@ -335,8 +449,7 @@ def test_a_red_run_no_case_accounts_for_is_no_ledger(run):
               "status": "passed"}]
     leerie._ledger_record(run.st, tree, {"passed": True, "failing_ids": []},
                           cases, None)
-    assert run.ledger() == {"tests/test_leaf.py": {"tree": tree,
-                                                   "passed": True}}
+    assert run.ledger() == {tree: {"tests/test_leaf.py": True}}
     leerie._ledger_record(run.st, tree, {"passed": False, "failing_ids": []},
                           cases, None)
     assert run.ledger() == {}
@@ -347,8 +460,8 @@ def test_a_red_run_no_case_accounts_for_is_no_ledger(run):
 
 def test_an_unreadable_measured_tree_measures_whole(run):
     run.measure()
-    for e in run.ledger().values():
-        e["tree"] = "0" * 40
+    run.st.data["test_ledger"] = {"0" * 40: v
+                                  for v in run.ledger().values()}
     run.commit(leaf_DOT_py="L = 1\n# touched\n")
     assert "carried" not in run.measure()
     assert run.ran_whole()

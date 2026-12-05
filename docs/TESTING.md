@@ -9346,6 +9346,11 @@ confined as a measurement is, only the worker stubbed. It counts what really
 ran through a spy on `_run_streaming` that calls through. `CMD` is a prefix of
 every narrowed command, so a whole run is asserted with `Run.ran_whole`, never a
 substring: the first draft of these tests passed `CMD in c` on a narrowed run.
+The ledger holds results per measured tree (#705): a rollback after a round
+measured whole, then a measurement under another whole command (the memo misses,
+as after a resume whose scoped selection grew), runs nothing, and a test file
+added on top runs alone; both ran the whole command while the ledger kept one
+tree per file.
 
 `tests/test_near_tests_first.py` extends its `Run` (DESIGN §8 *A round's near
 tests are measured first*, §9 *Discovery on a tree that may not ship*). A broken
