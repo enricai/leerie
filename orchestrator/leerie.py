@@ -59907,8 +59907,10 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     one tree, since a check may read what an earlier one built (barnacle's
     `smoke-load-dist` loads the `dist/` its `build` wrote). Per check id the
     raw result, read against nothing: a gate's `{rc, passed, dirty,
-    timed_out, duration_sec, log}`, a diagnostic ratchet's `strict_rc` and
-    its `diagnostics` keys, a coverage ratchet's `rc` and `coverage`
+    timed_out, duration_sec, log}` (with `gate_diagnostics`, the
+    diagnostic keys its log prints, when it did not pass: where the check
+    says the fault is), a diagnostic ratchet's `strict_rc` and its
+    `diagnostics` keys, a coverage ratchet's `rc` and `coverage`
     percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
     out: dict[str, dict] = {}
     for r in recs:
@@ -59922,6 +59924,9 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                         "timed_out": bool(run.get("timed_out")),
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
+            if not run["passed"]:
+                res["gate_diagnostics"] = _ci_diagnostic_keys(
+                    _ci_log_text(run), wt, r.get("cwd") or ".")
         if r.get("ratchet") == "diagnostic":
             srun = await _ci_run(r["strict_argv"], tree=wt, rec=r, st=st,
                                  caps=caps, label=f"{label}-{r['id']}-strict")
@@ -60110,10 +60115,16 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         by_id = {x["id"]: x for x in recs}
         for cid in verdict.get("new") or []:
             rr = by_id[cid]
+            # Where the check's own run says the fault is (DESIGN §9 *The
+            # repository's own merge checks run too*, step 5): the note
+            # routes by it and the run-added test rule reads it (#700).
             final["unmet"].append({
                 "id": cid, "kind": rr.get("kind"), "why": "red",
                 "argv": _ci_gate_argv(rr), "cwd": rr.get("cwd"),
-                "rc": final["results"][cid].get("rc")})
+                "rc": final["results"][cid].get("rc"),
+                "diagnostics": sorted(
+                    ((raw or {}).get(cid) or {}).get("gate_diagnostics")
+                    or {})[:_CI_DIAG_LIMIT]})
     ci["final"] = final
     st.save()
     _ci_sized = list(final.get("sized_out") or [])
@@ -82681,6 +82692,88 @@ def _comment_only_change(path: str, before: bytes | None,
     return True
 
 
+# DESIGN §8 *No re-drive round changes a test the run added* (#700): the
+# separators and quote marks a formatter adds, drops or swaps. An anonymous
+# leaf made of them alone is layout, and so is a leaf of quote marks alone
+# that opens or closes its node (a grammar may name a string's delimiters);
+# every other byte of the file is the test.
+_LAYOUT_SEPARATOR_BYTES = frozenset(b",;'\"`")
+_LAYOUT_QUOTE_BYTES = frozenset(b"'\"`")
+
+
+def _layout_form(path: str, source: bytes) -> tuple | None:
+    """One blob's parse tree with its layout set aside: each node
+    `("node", type, children)` with its children sorted, so their order is
+    not compared; each leaf `("tok", type, bytes)`, comments included, but
+    an anonymous leaf made only of `_LAYOUT_SEPARATOR_BYTES`, or a leaf made
+    only of `_LAYOUT_QUOTE_BYTES` that is the first or last of two or more
+    children (a string's delimiters), which is dropped.
+    Whitespace is no token. None when no grammar knows the path or the blob
+    does not parse cleanly. Built without recursion: a test file's tree can
+    nest deeper than Python's stack."""
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+        lang = tslp.detect_language(path)
+        if not lang:
+            return None
+        root = Parser(tslp.get_language(lang)).parse(source).root_node
+    except Exception:
+        return None
+    if root.has_error:
+        return None
+    done: dict[int, list[tuple]] = {}
+    stack: list[tuple[object, int, int | None, bool]] = [
+        (root, 0, None, False)]
+    out: tuple | None = None
+    nid = 0
+    while stack:
+        n, me, parent, edge = stack.pop()
+        if me < 0:
+            form: tuple | None = ("node", n.type,
+                                  tuple(sorted(done.pop(-me))))
+        elif n.child_count == 0:
+            text = source[n.start_byte:n.end_byte]
+            layout = (
+                (not n.is_named
+                 and all(b in _LAYOUT_SEPARATOR_BYTES for b in text))
+                or (edge and bool(text)
+                    and all(b in _LAYOUT_QUOTE_BYTES for b in text)))
+            form = None if layout else ("tok", n.type, text)
+        else:
+            nid += 1
+            done[nid] = []
+            stack.append((n, -nid, parent, edge))
+            kids = n.children
+            last = len(kids) - 1
+            stack.extend((c, 0, nid, last > 0 and i in (0, last))
+                         for i, c in reversed(list(enumerate(kids))))
+            continue
+        if form is None:
+            continue
+        if parent is None:
+            out = form
+        else:
+            done[parent].append(form)
+    return out
+
+
+def _layout_only_change(path: str, before: bytes | None,
+                        after: bytes | None) -> bool:
+    """Whether `after` differs from `before` in layout alone (DESIGN §8 *No
+    re-drive round changes a test the run added*, #700): the same
+    `_layout_form` — the same nodes holding the same names, literals,
+    operators, keywords and comments, in any order, with any whitespace,
+    separators and quote marks. False when either is missing or does not
+    parse."""
+    if before is None or after is None:
+        return False
+    if before == after:
+        return True
+    a = _layout_form(path, before)
+    return a is not None and a == _layout_form(path, after)
+
+
 def _comment_only_files(repo: str | Path, pre_sha: str, post_sha: str,
                         globs: list[str] | None = None) -> list[str]:
     """The test-case files (`_base_form_case`, a suffix outside
@@ -82710,14 +82803,36 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     True when both report at least one case and the same case IDs with the
     same outcomes, False when they differ, None when unmeasured (no report,
     no scoped test command, a path not written through, or staging not at
-    `post_sha`). `only`: just those of the files."""
-    repo = _run_repo(st)
-    globs = resolve_test_file_globs(st.repo_root)
-    files = await asyncio.to_thread(_comment_only_files, repo, pre_sha,
-                                    post_sha, globs)
+    `post_sha`). `only`: just those of the files. Measured by
+    `_same_cases_verdicts`."""
+    files = await asyncio.to_thread(
+        _comment_only_files, _run_repo(st), pre_sha, post_sha,
+        resolve_test_file_globs(st.repo_root))
     if only is not None:
         keep = set(only)
         files = [f for f in files if f in keep]
+    return await _same_cases_verdicts(st, caps, staging, pre_sha, post_sha,
+                                      files, label=label, log_path=log_path)
+
+
+async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
+                               pre_sha: str, post_sha: str,
+                               files: list[str], *, label: str,
+                               log_path: Path) -> dict[str, bool | None]:
+    """Per test-case file of `files`, changed between `pre_sha` and
+    `post_sha`, whether the repository's runner reports the same cases for
+    both forms on the round's commit — the measurement the comment rule and
+    the layout licence both rest on (DESIGN §8 *A change to a test's
+    comments alone is no change to the test, when its runner agrees*, *No
+    re-drive round changes a test the run added*): its `pre_sha` form run
+    in place of its own (`_base_form_place(base=pre_sha)`, held-out
+    sandbox), then its own form, each once
+    (`_capture_failing_test_ids(serial=True)`). True when both report at
+    least one case and the same case IDs with the same outcomes, False when
+    they differ, None when unmeasured (no report, no scoped test command, a
+    path not written through, or staging not at `post_sha`)."""
+    repo = _run_repo(st)
+    files = list(files)
     out: dict[str, bool | None] = {f: None for f in files}
     if not files:
         return out
@@ -83266,6 +83381,42 @@ def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                 for a, k in hunks):
             out.append(path)
     return out
+
+
+def _redrive_ci_test_licence(repo: str | Path, pre_sha: str, post_sha: str,
+                             notes: Iterable[dict],
+                             globs: list[str] | None = None) -> list[str]:
+    """The test files a red merge check's diagnostics, in a `ci_check` note
+    handed to the group, name and that `pre_sha`..`post_sha` changed in
+    layout alone, sorted (DESIGN §8 *No re-drive round changes a test the
+    run added*, #700): the check's own output located its fault in the
+    file, so no change to the code can turn it green. A named path (a
+    diagnostic key's file, under the note's `cwd`, as `_redrive_ci_files`
+    reads it) counts when the round modified it, it is a test-case file its
+    runner reports on (`_base_form_case`, a suffix outside
+    `_BASE_FORM_NO_REPORT_EXT`), and `_layout_only_change` holds for its
+    two blobs. Its caller licenses only those the runner agrees on
+    (`_same_cases_verdicts`). Paths and blobs only, every language."""
+    named: set[str] = set()
+    for n in notes:
+        if not isinstance(n, dict) or n.get("kind") != "ci_check":
+            continue
+        cwd = str(n.get("cwd") or ".").strip().rstrip("/")
+        pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+        named |= {os.path.normpath(pre + k.split("\t", 1)[0])
+                  for k in n.get("diagnostics") or ()
+                  if isinstance(k, str) and k.split("\t", 1)[0]}
+    if not named:
+        return []
+    rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
+                        pre_sha, post_sha).split("\0")
+    return sorted(
+        f for status, f in zip(rows[0::2], rows[1::2])
+        if f in named and status.startswith("M")
+        and _base_form_case(f, globs)
+        and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT
+        and _layout_only_change(f, _git_blob_bytes(repo, pre_sha, f),
+                                _git_blob_bytes(repo, post_sha, f)))
 
 
 def _redrive_added_tests(repo: str | Path, base: str, pre_sha: str,
@@ -86762,6 +86913,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             argv = u.get("argv")
             out.append({"kind": "ci_check", "key": f"ci-{u.get('id')}",
                         "id": u.get("id"), "why": u.get("why"),
+                        "cwd": u.get("cwd"),
                         "command": (shlex.join(str(a) for a in argv)
                                     if isinstance(argv, list) else None),
                         "diagnostics": list(u.get("diagnostics") or []),
@@ -87573,9 +87725,30 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     comment_v = {**comment_v, **kept_v}
                     if restored:
                         ge["comments_restored"] = restored
+                    # The run's tests a red merge check handed to this group
+                    # locates its fault in (#700): no code change can turn
+                    # it green, so a change to their layout alone that their
+                    # runner agrees with stays.
+                    laid_out = await asyncio.to_thread(
+                        _redrive_ci_test_licence, _run_repo(st), pre_sha,
+                        post_sha, gnotes,
+                        resolve_test_file_globs(st.repo_root))
+                    layout_ok = sorted(
+                        f for f, ok in (await _same_cases_verdicts(
+                            st, caps, staging, pre_sha, post_sha, laid_out,
+                            label=f"redrive-r{rnd}g{gi}-layout",
+                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                        ).items() if ok is True) if laid_out else []
+                    if layout_ok:
+                        ge["ci_layout_licensed"] = layout_ok
+                        log(f"  delivery re-drive r{rnd} g{gi}: "
+                            f"{len(layout_ok)} test file(s) the run added "
+                            "changed in layout alone, where a red merge "
+                            "check located its fault — kept")
                     licensed_files = sorted(set(await asyncio.to_thread(
                         _redrive_licensed_test_files, _run_repo(st), pre_sha,
-                        post_sha, ge.get("run_test_change"))) | located)
+                        post_sha, ge.get("run_test_change")))
+                        | located | set(layout_ok))
                     ge["added_test_breach"] = await asyncio.to_thread(
                         _redrive_added_test_breach, _run_repo(st),
                         _diff_base(st) or "", pre_sha, post_sha,

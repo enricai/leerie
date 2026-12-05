@@ -10539,6 +10539,21 @@ agreement stubbed, the restore real) is not put back. Unit cases pin
 beside the cited range is licensed; a change outside it, a deletion, a
 non-process note or a line-less cite is not.
 
+`tests/test_redrive_ci_located_test_layout.py` (#700) drives the real
+`_run_ci_parity_final` (a real lint gate over the run's own test, red while
+its imports are unsorted) and the real `_run_delivery_redrive` with a real
+pytest, through `tests/test_comment_only_test_change.py`'s re-drive world: the
+red gate's `unmet` entry carries the diagnostic its run printed; a round that
+sorts the test's imports and lays it out again is kept
+(`ci_layout_licensed`, no `added_test_breach`) and the check is green on the
+final tree; the same round that also weakens an assertion, or swaps two
+statements so a case's outcome changes (the runner's disagreement), is
+rolled back as an added-test breach. Value cases pin `_layout_only_change`
+on TypeScript and Python (order, whitespace, separators and a string's
+quotes are layout; a literal, an operator, a comment, a skip, a tuple's comma
+and a quote inside a string are not), and `_redrive_ci_test_licence` on real
+git (a file a handed `ci_check` note names under its `cwd`, and no other).
+
 ## A run-written case counts as evidence only if it fails on the base
 
 `tests/test_run_written_case_base_status.py` drives the real

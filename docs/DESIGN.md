@@ -21523,7 +21523,32 @@ that the round leaves in place is not counted
 (`_redrive_located_test_licence`); a change outside the cited lines, or a
 deletion, still is. That keeps the reason above: a round can rewrite only
 what the verdict cited as wrong, never an assertion the verdict did not
-name, and the item is judged again on the tree it leaves (#685). Found on
+name, and the item is judged again on the tree it leaves (#685). A third
+change is not counted: the layout of a run-added test file that a red
+merge check's diagnostics, handed to the group in its note, name. The
+check's own located output says the fault is in the run's test (import
+order, formatting), so no change to the code can turn it green, and a round
+that may not touch the file is handed a note it can never close — every
+round, until the budget ends (#700). The licence is layout and nothing
+else, read from the file's parse tree, every language: before and after
+parse cleanly and are the same tree, each node holding the same children in
+any order, every token the same bytes, comments included, but a
+separator (`,`, `;`) and the quote marks that open or close a string (a
+quote inside one is its text) — so the order of imports and
+statements, whitespace, separators and quote style may change, and no
+name, literal, operator, keyword, comment or case may
+(`_layout_only_change`). And its runner must agree, measured as the comment
+rule measures it: the file's round-start form and its own, each run on the
+round's commit, report the same cases with the same outcomes
+(`_same_cases_verdicts`). A file named by a handed check's diagnostics
+whose change is both is not counted (`_redrive_ci_test_licence`); any
+other change to it still is. That keeps the reason above: a change that
+alters no case, no assertion and no outcome cannot weaken the test, so it
+cannot be what makes the round's measurements hold. Found on
+the real path in a TypeScript run: its lint check was red on two
+diagnostics in the run's own test (`organizeImports`, `format`); the rounds
+that fixed them were rolled back, the rounds that did not were kept with the
+check still red, and the run ended `unconverged` after four rounds. Found on
 the real path (#551,
 while reworking #481): the run's test carried a comment a merge check reads
 as an assertion about the code, and the run's own commit broke what it
@@ -27649,7 +27674,12 @@ on the final tree:
    only a confirmed one counts — anything else is typed as B\* types it
    (`resource_affected`, `pre_existing`, `no_verdict`, or
    `budget_short_unsettled` when the budget left it unsettled, which is
-   listed under "Needs human verification"), reported, never red. Every check run is spawn-held in a capped broker
+   listed under "Needs human verification"), reported, never red. A
+   confirmed red gate carries the diagnostics its own run printed, read
+   from its output as the ratchet reads them (a file that exists, plus
+   message): where the check says the fault is, which the re-drive routes
+   by and the run-added test rule reads (§8 *No re-drive round changes a
+   test the run added*). Every check run is spawn-held in a capped broker
    cgroup at the worker caps and holds a host build slot (§6 *Enrollment
    holds the spawn*, *A host-wide build semaphore*). The reruns are bounded
    like every other B\* rerun (§9 *Which failures are new*, steps 2 and 4):
