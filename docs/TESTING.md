@@ -11088,6 +11088,37 @@ Mutations: dropping the environment from `_measure_blt` fails 3 tests, from
 discovery after the baseline 1; building the report request from the
 process's environment instead of `base_env` 2.
 
+## A command runs in the environment its merge check declares, whoever runs it (#708)
+
+`tests/test_settle_exec_ci_env.py` (DESIGN §9 *A command runs in the
+environment its merge check declares, whoever runs it*) reuses the #678
+harness above (`tests/test_axis_ci_env.py`'s `env` fixture and `_phase4`):
+the real discovery, base-health baseline and CI parity baseline, then the
+real `_settle_by_execution` on the staging tree. Only `claude_p`, the broker
+and `resolve_blt` are stubbed.
+
+- `test_a_verify_argv_a_merge_check_runs_takes_its_environment`: the #708
+  shape. CI parity runs `python3 build.py` green, and a `verify` argv that is
+  the same words settles `pass`, rc 0, on its first run, its output `built`.
+  On origin/main it is `fail`, rc 1, `config: APP_MODE is missing`.
+- `test_between_discovery_and_the_baseline_it_reads_the_discovery`: with only
+  discovery done (`ci_parity` has no `checks` yet) the same argv passes, read
+  from `discovery.checks`.
+- `test_a_scoped_form_of_an_axis_command_takes_the_axis_environment`: the
+  pytest command plus a file operand, which no check runs, takes the tests
+  axis's environment; the test it runs asserts the variable's value.
+- `test_a_command_no_check_runs_keeps_the_process_environment`: the converse.
+  In the same settle a script no check runs prints `APP_MODE=<unset>` beside
+  a build that gets the variable.
+- `test_the_lookup_is_exact_then_the_longest_axis_prefix` (4 cases) and
+  `test_without_recorded_checks_nothing_is_looked_up`: `_ci_argv_env` on
+  values: an exact check, an axis prefix, the longest of two axis prefixes,
+  neither; provenance is read on the staging tree.
+
+The first four fail on origin/main (the converse through its build half).
+Mutation: dropping `env=` from the settle's `_run_contained` call
+fails those four; the five lookup tests drive `_ci_argv_env` directly.
+
 ## A persisted accounting value is never read in a unit it was not charged in
 
 `redrive_spent_sec` changed from each re-drive window's wall time to its

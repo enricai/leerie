@@ -11356,7 +11356,10 @@ about to run; read by nothing yet):
 - Deps via `_ensure_worktree_deps`, then each argv through `_run_contained`
   (exec'd directly, never `bash -c`; capped at `worker_memory_max_bytes` /
   `worker_pids_max`; log `logs/settle-exec-<sid>.log`; cgroup name
-  `exec-<sid>-<n>`, the sid passed through `_CGROUP_NAME_UNSAFE_RE`). An
+  `exec-<sid>-<n>`, the sid passed through `_CGROUP_NAME_UNSAFE_RE`;
+  `env=_with_ci_env(None, _ci_argv_env(st, argv, blt))`, the environment the
+  repository's CI declares for that argv, DESIGN §9 *A command runs in the
+  environment its merge check declares, whoever runs it*). An
   argv `_is_blt_build_test_argv` matches (its tokens begin with the
   `shlex.split` of the configured build or test command) holds a
   `_build_class_slot`.
@@ -12710,7 +12713,15 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   (<names>)` per axis. Idempotent: a recorded `discovery`, or
   `baseline_done`, is kept (DESIGN §9 *An axis command runs in the
   environment its merge check declares*). `_ci_axis_env(st, axis)` returns
-  `ci_parity.axis_env[axis]` (`{}` without one); `_with_ci_env(env, ci_env)`
+  `ci_parity.axis_env[axis]` (`{}` without one). `_ci_argv_env(st, argv,
+  blt) -> dict[str, str]` is the environment for any one argv a runner that
+  is not an axis execs (DESIGN §9 *A command runs in the environment its
+  merge check declares, whoever runs it*): `_ci_command_env_map` over the
+  recorded checks (`ci_parity.checks`, else `ci_parity.discovery.checks`)
+  for `shlex.join(argv)`, provenance read on `_staging_path(st.run_dir)`;
+  failing that, `_ci_axis_env` of the axis whose resolved command (`blt`'s
+  build/lint/test, `shlex.split`) is the longest word prefix of `argv`;
+  else `{}`. Taken by `_settle_by_execution`. `_with_ci_env(env, ci_env)`
   lays it over a run's environment (`env` None = the process's own) beneath
   every variable the run itself changed from the process's own (a report
   flag, a PATH entry). Taken by `_measure_axes` for each axis it measures
