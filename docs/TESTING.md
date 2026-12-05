@@ -6974,6 +6974,17 @@ base or budget runs again; a result that failed an ID or that the budget
 cut is never kept; a partial result is not reused off the tree that ships;
 a dirty tree is neither served nor stored. 4 of its 8 fail on the pre-fix
 code (the other 4 pin where nothing may be reused).
+`tests/test_acceptance_discovery_kept.py` (DESIGN §8 *A rerun already paid
+for on a tree is not paid for again*, #738) drives the real
+`_evaluate_acceptance_sets` over a real git repository, the run's own
+evaluation worktree and real pytest, with only the clock discovery reads
+driven so a measurement fits exactly 6 reruns: a second measurement of the
+same commit is credited the first's 6 clean reruns, runs only
+`discover7`–`discover10` and finishes, and a third reruns nothing; a new
+commit and a changed set file are credited nothing; a rerun that found the
+held case failing is not kept. All 4 fail on the pre-fix code. Mutation:
+crediting nothing fails the first (1 of 4); dropping the tree and the placed
+files from the key fails the two changed-input tests.
 `tests/test_discovery_needs_evidence.py` (DESIGN §9 *Discovery reruns what
 the run saw fail*, #606) drives the real `_confirm_final_test_failures` and
 `_ratchet_exec_in` over a fake runner and 301 coupled files: a clean tree
