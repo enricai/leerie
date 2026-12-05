@@ -2434,8 +2434,9 @@ Telemetry is **always on and not configurable** — there is no enable flag. Per
 DESIGN §14, the orchestrator unconditionally writes a per-run append-only
 `calls.ndjson` (one JSON record per `claude -p` call) at the run root
 `<state-root>/runs/<run-id>/calls.ndjson`, plus a `memory.ndjson` resource-usage
-sampler and a `telemetry` aggregate block in `state.json`
-(`{calls, cost_usd, input_tokens, output_tokens}`). All three live under
+sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*) and a
+`telemetry` aggregate block in `state.json`
+(`{calls, cost_usd, input_tokens, output_tokens}`). All four live under
 `<state-root>/` (outside the repo), so no `.gitignore` entry is needed. The
 per-record schema is specified in §10; consumers are the `judge`/`heal` phases
 (§14) and the `--report` verb (below).
@@ -17522,6 +17523,7 @@ Two concurrent runs in the same repository share no coordination state.
         ├── answers.json             written by the plugin skill when relaying clarification answers; passed back via --answers
         ├── calls.ndjson             per-run NDJSON telemetry, one line per claude_p call (DESIGN §14)
         ├── memory.ndjson            orchestrator memory telemetry, one line per ~30s while _orchestrate() is alive (written by `_memory_sampler`)
+        ├── verdicts.ndjson          verdict ledger, one line per verdict a `State.save()` persists (`_record_verdict_transitions`; §10 *Verdict ledger*)
         └── <heal_subdir>/           heal-loop on-disk state (default: "heal-out/")
             └── <call_type>/         one directory per call_type being healed
                 ├── state.json       heal orchestrator state (history, best, baseline)
@@ -18213,6 +18215,38 @@ analysis.
 
 One file per run. Written by the orchestrator; the judge and heal skills
 read it as a post-run harvest.
+
+### Verdict ledger — `verdicts.ndjson`
+
+DESIGN §14 *The verdict ledger*. `<state-root>/runs/<run-id>/verdicts.ndjson`
+(`VERDICT_LEDGER`), append-only, one line per verdict event, written only by
+`_record_verdict_transitions(st)`, which `State.save()` calls after its atomic
+replace — never by a verdict's writer.
+
+| Function | Contract |
+|---|---|
+| `_verdict_projection(data) -> dict[str, dict]` | Pure. The state's verdicts, keyed `item:<n>` (each `delivery_gate.items` row), `subtask:<id>` (`subtask_status` ∪ `dropped_subtasks`; a dropped subtask with no status has verdict `dropped`; its evidence and reason read from `dropped_subtasks`, `blocked`, `unconverged_subtasks`, `accepted_blocked` and `integration_gate`) and `task:<decider>` for the run-level no-work decision: `task:classifier` (`likely_already_satisfied`), `task:no_work_judge` (`no_work_dispute`, else `no_work_confirmation`), `task:no_work_falsifier` (`no_work_falsifier`), `task:no_work_acceptance` (`no_work_acceptance.verdict`), `task:no_work` (`no_work_required`), each when its record is present. An entry whose verdict is null is left out (no verdict yet). Each value is the event body without `ts`/`seq`/`prev`/`calls` (see below). |
+| `_verdict_checks(row) -> list[str]` | Pure. The checks recorded on an item row: `redrive_recheck` (supersedes the detection judge), else `judge.settled_by` or `judge`; then `falsifier`; then `test_id_diff` for a `test_outcome_part`. |
+| `_fold_verdict_ledger(run_dir) -> dict[str, dict]` | The last event body per key, null-verdict keys removed; read through `_iter_ndjson_records`. Equal to `_verdict_projection` of the state the last save wrote. |
+| `_record_verdict_transitions(st)` | Seeds `st._verdicts_seen` from `_fold_verdict_ledger` on a process's first save; appends one event per key whose body differs (a key gone → `verdict: null`); drains `_CALLS_SINCE_VERDICT[run_dir]` into the events' `calls`; fsyncs; an out-of-space errno raises `DiskLowSpace`, as `save()` does. |
+| `_CALLS_SINCE_VERDICT` | `{run_dir: [call_id]}`, appended by `_capture_call` (the one `calls.ndjson` writer). |
+
+Event fields:
+
+| Field | Notes |
+|---|---|
+| `ts`, `run_id`, `seq` | `seq` counts events in the file, from 1 |
+| `key`, `kind`, `id` | `kind` ∈ `item` / `subtask` / `task`; `id` is the item index, the subtask id, or the decider |
+| `verdict`, `prev` | item: `met` / `unmet` / `unknown` / `external`; subtask: its status, or `dropped`; task: `classifier` `already_satisfied` / `not_satisfied`, `no_work_judge` `confirmed` / `disputed`, `no_work_falsifier` `falsified` / `not_falsified` / `skipped`, `no_work_acceptance` its record's verdict, `no_work` `no_work` / `work_required`; `null` when the entry is gone |
+| `by` | item: the row's `by` (the checks that decided an unmet) |
+| `checks` | item: `_verdict_checks(row)`; subtask: the drop's `reason` (e.g. `already_satisfied`, `settled_by_execution`), and `operator` when `accepted_blocked[id]` or an accepted `integration_gate[id]` exists; task: its decider |
+| `commit`, `tree` | item: `redrive_recheck.sha`, else `delivery_gate.final_sha`; `tree` is `final_tree` only when `commit == final_sha`; `task:no_work_falsifier`: its `sha` |
+| `evidence` | ids and short excerpts only: `judge_samples`, `not_inspected`, `probe_paths`, `falsifier_confirmed`, `new_tests`, `locations`; a subtask's drop `evidence`/`checked`, `blocked` reason, `unconverged_kind`, `accepted` record (`at`, `previous_status`, `blocker`, `forced`), `integration` (`outcome`, `accepted`, `accepted_at`, number of `defects`); a task decider's evidence text and `checked`, the falsifier's `probe_paths` / `items` / `skipped`, the acceptance record's `cases` / `advisory`, `no_work_reasons` (each text ≤ 600 chars) |
+| `reason` | item: the row's `reason`; subtask: its `blocked` reason, its `unconverged_subtasks` reason, or the operator's acceptance (`accept-blocked` / `accept-integration`); `verdict_dropped` / `removed` for a null verdict |
+| `round` | item: `{round, group}` of `delivery_redrive.in_flight`, else the last `delivery_redrive.rounds[].round`; subtask: `redrive_rounds[id]`; else `null` |
+| `calls` | `call_id`s captured since the previous verdict event |
+
+Pinned by `tests/test_verdict_ledger.py`.
 
 ### Reporting — the `--report` verb
 

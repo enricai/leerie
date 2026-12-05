@@ -2646,6 +2646,26 @@ in-flight resolution; no `unverified` clear). Resume rolling back an
 in-flight round before any judge is pinned through the real `_run_phases` in
 `tests/test_resume_interrupted_redrive.py`.
 
+### Every verdict is an event in the verdict ledger (#713)
+
+`tests/test_verdict_ledger.py` (11 tests) pins DESIGN §14 *The verdict
+ledger*: every verdict a `State.save()` persists is one `verdicts.ndjson`
+event, and the ledger's fold (`_fold_verdict_ledger`) equals the projection
+of what `state.json` holds. It drives the real `_redrive_apply_item_verdicts`,
+`_ratchet_mark_unverified`, `_settle_already_satisfied`, `_finish_no_work_run`
+and `_capture_call` on a real `State`, and asserts each event's values. Paths
+covered: the first save's events with their checks, commit, tree and
+evidence; a save changing no verdict appends nothing; a re-drive re-read
+linked to the calls captured since the previous event and to its round; the
+same verdict on another tree; a dropped final verdict as a null event; a
+satisfied subtask and a plan-time drop with their evidence; each decider of a
+run-level no work, through `_finish_no_work_run`, and a later dispute; a row
+with no verdict yet is never an event; a resume that continues the ledger and
+records the launcher's `accept-blocked` and `accept-integration`, applied to
+`state.json` outside any `State`. On origin/main all 11 fail (no ledger). With the save hook removed
+all 11 fail; with the call link removed 1 fails; seeded from `state.json`
+instead of the ledger 9 fail; without the null-verdict skip 1 fails.
+
 ### AWS credentials, EC2 preflight, and the release workflow
 
 The standalone AWS credential/profile/region resolver
