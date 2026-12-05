@@ -11990,7 +11990,7 @@ else
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
     LEERIE_REPO_IMAGE LEERIE_REPO_ALIAS LEERIE_REPO_DIR \
-    LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_SELF_CMD LEERIE_VERSION \
+    LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_IMAGE_ID LEERIE_SELF_CMD LEERIE_VERSION \
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
     LEERIE_RUN_END_GRACE_S \
@@ -12019,6 +12019,17 @@ else
     [ -n "${!_name-}" ] || continue
     _leerie_env_args+=("-e" "$_name")
   done
+
+  # The image the container runs, by content: the repository image's
+  # reference is content-addressed (name@sha256:…); the base image is named
+  # by its id. Part of the toolchain a kept tree's persisted install record
+  # is read back under (DESIGN §8 *A kept tree's install survives a
+  # resume*); empty when it cannot be read, and then nothing is persisted.
+  if [ -n "${REPO_IMAGE_REF:-}" ]; then
+    _run_image_id="$REPO_IMAGE_REF"
+  else
+    _run_image_id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _run_image_id=""
+  fi
 
   # Assemble the run argv once; the two call forms below differ only in whether
   # stdout/stderr go to the decouple run-log file (redirections can't be built
@@ -12066,6 +12077,9 @@ else
     # host-user dir as its own; rootful's entry guard chowns it to leerie.
     -v "$_leerie_host_dir:/leerie-host"
     -e LEERIE_HOST_DIR=/leerie-host
+    # Launcher-computed (above), after the forward and deny-listed there, so
+    # a host variable of that name cannot stand in for the image.
+    -e "LEERIE_IMAGE_ID=$_run_image_id"
     ${CGROUP_MOUNT_ARG[@]+"${CGROUP_MOUNT_ARG[@]}"}
     --cgroupns=host
     ${SECOPT[@]+"${SECOPT[@]}"}

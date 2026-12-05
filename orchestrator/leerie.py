@@ -7111,10 +7111,14 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     never in the user's repository (DESIGN §6 *The run's own repository*).
     The run is gone; `resume` can't recover it.
 
-    If `full_purge` is False (SIGTERM/SIGHUP/exception): state.json and
-    the run branch are left intact so `resume <id>` can
-    continue the run. This is the conservative default for "external
-    process killed me, user probably wants to recover.\""""
+    If `full_purge` is False (SIGTERM/SIGHUP/exception, a rate-limit
+    pause): state.json and the run branch are left intact so `resume <id>`
+    can continue the run, and so is each kept tree whose install leerie
+    persisted (`_kept_install_record_path`), with the run's stores its
+    install's output outside the tree lives in: the resume moves it with
+    its install kept (DESIGN §8 *A kept tree's install survives a resume*).
+    This is the conservative default for "external process killed me, user
+    probably wants to recover.\""""
     if st is None or st.run_id is None:
         return
     worktrees_dir = _run_worktrees(st.run_dir)
@@ -7155,9 +7159,20 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
         own_repo = _run_repo_of(st.run_dir)
     except (OSError, subprocess.TimeoutExpired):
         own_repo = None
+    # A kept tree whose install leerie recorded stays for the resume, and
+    # with it the run's stores that install reads; a purge keeps nothing.
+    kept = set() if full_purge or not worktrees_dir.is_dir() else {
+        e.name for e in worktrees_dir.iterdir()
+        if e.is_dir() and not e.is_symlink()
+        and (rec := _kept_install_record_path(e)) is not None
+        and rec.is_file()}
+    if kept:
+        kept.add(STORES_HOME_NAME)
+        log(f"  cleanup: keeping {len(kept) - 1} kept tree(s) with a "
+            "recorded install, and the run's stores, for the resume")
     if worktrees_dir.is_dir():
         for entry in worktrees_dir.iterdir():
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.name in kept:
                 continue
             # A committing tree of its own repository: its branch taken,
             # then the tree and its repository removed; kept when the take
@@ -8052,14 +8067,127 @@ def _drop_view(leerie_dir: Path, tree: Path) -> None:
 
 
 def _forget_installs(tree: Path) -> None:
-    """Every record this process keeps of an install in `tree`: a tree made
-    again at its path installs afresh."""
+    """Every record leerie keeps of an install in `tree`, this process's and
+    the persisted one of a kept tree (`_drop_kept_install_record`): a tree
+    made again at its path installs afresh."""
     real = os.path.realpath(tree)
     for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
                  _DEPS_KEPT, _INSTALL_OUTPUTS):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
+    _drop_kept_install_record(real)
+
+
+# Each kept tree's install record, persisted where no grant reaches
+# (`<run-dir>/kept-installs.<alias>/<tree>.json`), so a resumed process can
+# move the tree with its install kept (DESIGN §8 *A kept tree's install
+# survives a resume*).
+KEPT_INSTALLS_NAME = "kept-installs"
+# The image the run's container runs, by content (the launcher's: its id, or
+# the repository image's content-addressed reference). Part of the toolchain
+# a persisted install record is read back under; unset, nothing is persisted.
+IMAGE_ID_ENV = "LEERIE_IMAGE_ID"
+
+
+def _kept_install_record_path(tree: str | Path) -> Path | None:
+    """Where the install record of the kept tree `tree` (a directory of
+    `<run-dir>/worktrees.<alias>/`) is persisted; None for a tree elsewhere."""
+    t = Path(os.path.realpath(tree))
+    alias = _alias_suffix(t.parent.name, TREES_DIRNAME)
+    if alias is None:
+        return None
+    return t.parent.parent / f"{KEPT_INSTALLS_NAME}.{alias}" / f"{t.name}.json"
+
+
+def _install_toolchain_identity(st: "State") -> str | None:
+    """The toolchain an install is made with, as a resumed process compares
+    it (DESIGN §8 *A kept tree's install survives a resume*): leerie's
+    version and commit, the image the container runs (`IMAGE_ID_ENV`) and
+    the tool versions the run resolved. None when the image is not named:
+    then no install record is persisted or read."""
+    image = os.environ.get(IMAGE_ID_ENV, "")
+    if not image:
+        return None
+    versions = (st.data.get("provision") or {}).get("mise_versions") or {}
+    return hashlib.sha256(json.dumps(
+        [_read_version(), os.environ.get("LEERIE_COMMIT", ""), image,
+         versions], sort_keys=True).encode()).hexdigest()
+
+
+def _persist_kept_install(st: "State", tree_key: str) -> None:
+    """Persist what this process records of the install in the kept tree
+    `tree_key` (a realpath): its `_KEPT_INSTALLS` entry, a writer checkout's
+    cache set (`_CLONE_CACHES`, relative to the run's stores home) and file
+    times (`_CLONE_TIMES`), and the recipe its key was read with
+    (`_KEYED_INPUTS`), under the toolchain identity. With no entry or no
+    identity, the persisted record is dropped."""
+    path = _kept_install_record_path(tree_key)
+    if path is None:
+        return
+    made = _KEPT_INSTALLS.get(tree_key)
+    ident = _install_toolchain_identity(st)
+    if made is None or ident is None:
+        _drop_kept_install_record(tree_key)
+        return
+    (outs, listing, digest), (files, opened) = made[1], made[2]
+    cache = _CLONE_CACHES.get(tree_key)
+    keyed = _KEYED_INPUTS.get(made[0])
+    record = {
+        "toolchain": ident,
+        "install": [made[0],
+                    [list(outs), base64.b64encode(listing).decode(), digest],
+                    [sorted(files), sorted(opened)], *made[3:]],
+        "clone_cache": (None if cache is None else
+                        os.path.relpath(cache, _stores_home(st.run_dir))),
+        "clone_times": _CLONE_TIMES.get(tree_key),
+        "recipe": None if keyed is None else keyed[0],
+    }
+    run_dir = path.parent.parent
+    _mkdir_private(path.parent, run_dir)
+    _write_beneath(run_dir, path, json.dumps(record).encode(), mode=0o600)
+
+
+def _drop_kept_install_record(tree: str | Path) -> None:
+    """Remove the persisted install record of the kept tree `tree`, if any."""
+    path = _kept_install_record_path(tree)
+    if path is not None:
+        _unlink_beneath(path.parent.parent, path)
+
+
+def _load_kept_install(st: "State", tree_key: str) -> None:
+    """Restore, into this process, the persisted install record of the kept
+    tree `tree_key` (a realpath) when it was made with this process's
+    toolchain (`_install_toolchain_identity`); one made with another is
+    dropped. What it restores is only a claim: the install key at the next
+    tip and the move's re-verification of the outputs (`_move_view`,
+    `_install_intact`) still decide whether the install is kept (DESIGN §8
+    *A kept tree's install survives a resume*)."""
+    path = _kept_install_record_path(tree_key)
+    ident = _install_toolchain_identity(st)
+    if path is None or ident is None or not path.is_file():
+        return
+    try:
+        record = json.loads(_read_text_beneath(
+            path.parent.parent, path, limit=READ_LIMIT_LARGE,
+            errors="strict"))
+    except (OSError, ValueError):
+        return
+    if record.get("toolchain") != ident:
+        _drop_kept_install_record(tree_key)
+        return
+    key, (outs, listing, digest), (files, opened), *rest = record["install"]
+    reads = (frozenset(files), frozenset(opened))
+    _KEPT_INSTALLS[tree_key] = (
+        key, (tuple(outs), base64.b64decode(listing), digest), reads, *rest)
+    _TREE_INSTALL_KEYS[tree_key] = key
+    if record.get("recipe") is not None:
+        _KEYED_INPUTS[key] = (record["recipe"], reads)
+    if record.get("clone_cache") is not None:
+        _CLONE_CACHES[tree_key] = (_stores_home(st.run_dir)
+                                   / record["clone_cache"])
+    if record.get("clone_times") is not None:
+        _CLONE_TIMES[tree_key] = record["clone_times"]
 
 
 async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> None:
@@ -53516,8 +53644,10 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         # recipe too, and re-recorded only on a successful install
         # (`_record_view_install`), so a failed install leaves no stale
         # reuse entry for the next evaluation or confirm (parity with
-        # `_VIEW_INSTALLS`).
+        # `_VIEW_INSTALLS`) — nor a persisted one for a resume, which an
+        # install a stop interrupted would otherwise leave.
         _KEPT_INSTALLS.pop(key, None)
+        _drop_kept_install_record(key)
     snap_due = False
 
     async def _snap() -> None:
@@ -55909,6 +56039,9 @@ async def _record_view_install(st: "State", view_key: str,
             _KEYED_INPUTS[ikey] = (list(recipe), reads)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
+            # Persisted for a resumed process (DESIGN §8 *A kept tree's
+            # install survives a resume*).
+            await asyncio.to_thread(_persist_kept_install, st, view_key)
         return
     for tree_key, (tip, path) in list(_VIEWS.items()):
         if os.path.realpath(path) != view_key:
@@ -68971,6 +69104,7 @@ def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
     _CLONE_CACHES.pop(os.path.realpath(wt), None)
     _CLONE_TIMES.pop(os.path.realpath(wt), None)
+    _drop_kept_install_record(wt)
 
 
 async def phase_acceptance_write(task: str, st: "State", caps: dict,
@@ -69255,6 +69389,11 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     builds run (`_kept_install_moved`, `_DEPS_REUSED`); at another, a kept
     install finds its own output in place and does only what `tip` needs."""
     key = os.path.realpath(wt)
+    if key not in _KEPT_INSTALLS and wt.is_dir():
+        # A tree kept across a resume: this process has no record of its
+        # install yet, the one an earlier process persisted stands in
+        # (DESIGN §8 *A kept tree's install survives a resume*).
+        await asyncio.to_thread(_load_kept_install, st, key)
     made = _KEPT_INSTALLS.get(key)
     # A writer's checkout installed on one side's cache set is not the
     # checkout another writer (or leerie alone) would get fresh: what the
@@ -69276,6 +69415,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
                 await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
             _kept_install_moved(key, made, now)
             _KEPT_TREES[key] = (repo, tip)
+            # A clone's move records its new file times
+            # (`_keep_unchanged_times`).
+            await asyncio.to_thread(_persist_kept_install, st, key)
             return None
     if writer_checkout:
         await asyncio.to_thread(_remove_acceptance_checkout, st, wt)

@@ -84,6 +84,7 @@ APPARMOR_OPT=()
 REWRITTEN_ARGS=()
 _leerie_env_args=()
 _leerie_host_dir="$HOME/.leerie/.host"
+_run_image_id=""
 nerdctl() {
   local _prev="" _a _src=""
   for _a in "$@"; do

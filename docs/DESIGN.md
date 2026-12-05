@@ -10292,7 +10292,9 @@ an unhandled exception fires, or the Claude Code subscription rate-limit /
 session-limit is hit mid-worker. In each case the orchestrator runs a
 cleanup pass before exiting, and the cleanup *scope* is uniformly
 conservative — **state and branches are always preserved**; only worktrees
-are torn down. The run is always resumable via `resume <id>` after any
+are torn down, and not the kept trees that hold an install leerie recorded,
+which stay with the run's stores for the resume to move (§8 *A kept tree's
+install survives a resume*). The run is always resumable via `resume <id>` after any
 abnormal exit.
 
 **Auth failures split into transient and terminal, and only one benefits
@@ -19043,11 +19045,11 @@ it:
   state file), so gating the skip on its absence would never let one
   happen. So within one orchestrator process there is one install per
   install inputs per tree path: a tree keeps the install leerie made and
-  verified until its inputs change (#701). Across a resume it does not yet:
-  the records are the process's, and an interrupted run's cleanup removes
-  its trees (#714). Before this, the recipe ran again in full on every
-  move. It re-resolved an unchanged lockfile in place: pnpm's "Already up
-  to date", 77 of the 305 root installs in four measured runs. Whatever
+  verified until its inputs change (#701). A kept helper tree keeps it
+  across a resume too, when the toolchain is the one it was made with (§8
+  *A kept tree's install survives a resume*, #714). Before this, the
+  recipe ran again in full on every move. It re-resolved an unchanged
+  lockfile in place: pnpm's "Already up to date", 77 of the 305 root installs in four measured runs. Whatever
   such a re-run does again lands in one of two places. It can land in the
   install's outputs, which the move has just verified are as the install
   left them, from the same inputs. Or it can land in scratch, which is
@@ -22376,6 +22378,49 @@ another tree's install also links from (pnpm, bun, uv on Linux): each such
 link moves the change time of every copy, which `_install_intact` reads as
 a change, so the checkout reinstalls, as before. Reuse is never wrong
 there, only rarer.
+
+*A kept tree's install survives a resume.* Every kept tree above — the
+evaluation tree, the base confirm worktrees, the merge checks' trees, the
+item-commands tree and the falsifier's checkouts — is kept for the run, but
+a run is many orchestrator processes: a long one pauses on the rate limit
+and resumes many times, re-execs itself to wait out a reset, and is stopped
+and resumed by its operator. Measured on four runs of one repository (a
+workspace with three `install` entries), the full installs were dominated
+by kept trees rebuilt once per process: every falsifier lane and the
+confirm checkout ran one full install in each of a run's five resumed
+sessions, and the merge checks' and confirm trees showed the same
+once-per-session shape. Two things made every resume start from nothing.
+The cleanup of a non-purging exit (*Cleanup on abnormal exit*) removed
+every tree of the run, the stores with them; and what leerie knew of each
+install — its key, its tracked-listing key, its snapshot, what it read, a
+writer's checkout's cache set and file times — was the process's memory,
+so even a tree that survived (a SIGKILL runs no cleanup) could not be moved.
+
+So the install of a kept tree, made and verified by leerie, survives a
+resume when its inputs are unchanged. Leerie writes each kept tree's install
+record to the run directory, beside the trees, never in them
+(`<run-dir>/kept-installs.<alias>/<tree>.json`, which no worker's or
+command's grant names: nothing a worker can write is trusted), when it
+records the install and each time it moves the tree; it removes it wherever
+it forgets the install (the tree torn down, or the recipe started again
+there, so an install a stop interrupted leaves no record). A non-purging
+exit keeps each tree that has a record, and the run's stores with them,
+since the install's output outside the tree lives there (*An install's
+output outside the tree is a store keyed by the install inputs*); every
+other tree goes as before. A resumed process that has no record of a kept
+tree reads the persisted one, and only then decides as it does within a
+process: the install key at the new commit, then the move, which re-verifies
+the install's outputs (`_install_intact`) and, for a writer's checkout, undoes
+what its worker left.
+
+The record names the toolchain it was made with, and is read only by a
+process with the same one, since the image may change between sessions:
+leerie's version and commit, the image the container runs (its id, or the
+repository image's content-addressed reference, which the launcher passes
+in) and the tool versions the run resolved. A different toolchain is a
+different install, so the tree is made afresh. Where the image cannot be
+named (a runtime whose launcher passes none) nothing is persisted, and a
+resume rebuilds, as before.
 
 Judging a fix, the verdict is the exit code: a command the shell could
 not run, one the container's limits killed (read from the kill counters of
