@@ -9378,7 +9378,7 @@ DESIGN §8 *The settings are leerie's* and *One ignore rule*.
   through `_git_at(repo)`.
 - `_run_settings_of(tree) -> (common, settings) | None` — `git -C <tree>
   rev-parse --path-format=absolute --git-common-dir`; a run repository
-  when its name is `RUN_REPO_NAME` or `repo.<alias>` and `_run_repo_of(common.parent)` is it
+  when its name is `repo.<alias>` (`RUN_REPO_NAME` is only the prefix) and `_run_repo_of(common.parent)` is it
   (named with `--git-dir`, never through `core.bare`; the shell's
   `leerie_run_settings` makes the same test).
 - `_tree_git_args(tree) -> list[str]` — THE arguments after `git` of

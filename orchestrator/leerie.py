@@ -6221,7 +6221,10 @@ def _repo_path_issues(schema_key: str, result: dict,
         root = roots.get(repo) if isinstance(repo, str) else None
         full = raw if root is None or os.path.isabs(raw) \
             else os.path.join(root, raw)
-        if root is not None and (
+        # `alias:rel/path` is the display form, never a path: it would
+        # otherwise resolve as a file name inside the named repository.
+        aliased = raw.startswith(tuple(f"{a}:" for a in roots))
+        if root is not None and not aliased and (
                 _resolves_under(raw, Path(root))
                 or any(_resolves_under(full, Path(d)) for d in inspect_dirs)):
             return
@@ -18048,7 +18051,8 @@ def _subfile_split(subtask: dict, repo_root: Path,
                 [n for (n, s, e) in ranges if lo <= s and e <= hi])
 
     if issues:
-        log(f"_recursive_decompose: intra-file partition of {file!r} failed its "
+        log(f"_recursive_decompose: intra-file partition of "
+            f"{_shown_path(file, _subtask_repo(subtask))!r} failed its "
             f"coverage backstop ({issues}); accepting as leaf")
         return []
     # Site-limited tiling (DESIGN §5½ (P1) *Sub-file*): a region holding none
@@ -18060,7 +18064,8 @@ def _subfile_split(subtask: dict, repo_root: Path,
             if any(lo <= n <= hi for n in sites)]
     if len(keep) < len(regions):
         log(f"_recursive_decompose: {base_id}: {len(keep)} of {len(regions)} "
-            f"region(s) of {file!r} hold a typed sweep site — tiling only "
+            f"region(s) of "
+            f"{_shown_path(file, _subtask_repo(subtask))!r} hold a typed sweep site — tiling only "
             "those")
     regions = [regions[i] for i in keep]
     symbols_per = [symbols_per[i] for i in keep]
@@ -54603,8 +54608,9 @@ def _not_as_found(tree: str | Path, before: dict[str, str | None] | None,
 
 
 def _log_undone(log_prefix: str, did: str, what: str,
-                paths: list[str]) -> None:
+                paths: list[str], repo: str | None = None) -> None:
     if paths:
+        paths = _shown_paths(paths, repo)
         log(f"  {log_prefix}: {did} {len(paths)} {what}: "
             + ", ".join(paths[:5])
             + (f" (+{len(paths) - 5} more)" if len(paths) > 5 else ""))
@@ -54665,11 +54671,14 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
         except Exception:
             settings = []
         _log_undone(log_prefix, "put back",
-                    f"git setting(s) its own {what} changed", settings)
+                    f"git setting(s) its own {what} changed", settings,
+                    _tree_alias(tree))
         _log_undone(log_prefix, "put back",
-                    f"tracked file(s) its own {what} rewrote", put_back)
+                    f"tracked file(s) its own {what} rewrote", put_back,
+                    _tree_alias(tree))
         _log_undone(log_prefix, "removed",
-                    f"untracked file(s) its own {what} created", removed)
+                    f"untracked file(s) its own {what} created", removed,
+                    _tree_alias(tree))
         left = await asyncio.to_thread(_not_as_found, tree, before,
                                        untracked_before)
         if left:
@@ -93226,12 +93235,14 @@ async def _try_json_key_merge(staging: Path, sid: str) -> list[str] | None:
             return None
         value, conflicts = _json_key_merge3(base, ours, theirs)
         if conflicts:
-            log(f"  {sid}: JSON key merge of {f} refused — key conflict(s) "
+            log(f"  {sid}: JSON key merge of "
+            f"{_shown_path(f, _tree_alias(staging))} refused — key conflict(s) "
                 f"{', '.join(conflicts[:5])}")
             return None
         render = _json_faithful_renderer(ours_t)
         if render is None:
-            log(f"  {sid}: JSON key merge of {f} refused — its formatting "
+            log(f"  {sid}: JSON key merge of "
+            f"{_shown_path(f, _tree_alias(staging))} refused — its formatting "
                 "cannot be reproduced, so a merge would rewrite the whole "
                 "file")
             return None

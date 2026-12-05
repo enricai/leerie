@@ -582,19 +582,27 @@ if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
     chain) _workspace_die "leerie chain over more than one repository is not delivered until stage 5, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
     re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not delivered until stage 5, and $_ws_what" ;;
   esac
-  # The flag, else the environment.
+  # The flag, else the environment. A remote runtime named by ANY --runtime
+  # occurrence is refused, so conflicting flags cannot slip past by order.
   _ws_runtime="${LEERIE_RUNTIME:-}"
   _ws_prev=""
+  _ws_flag=""
   for _ws_arg in "$@"; do
     [ "$_ws_arg" = "--" ] && break   # the rest is positional
-    if [ "$_ws_prev" = "--runtime" ]; then _ws_runtime="$_ws_arg"; fi
-    case "$_ws_arg" in --runtime=*) _ws_runtime="${_ws_arg#--runtime=}" ;; esac
+    _ws_val=""
+    if [ "$_ws_prev" = "--runtime" ]; then _ws_val="$_ws_arg"; fi
+    case "$_ws_arg" in --runtime=*) _ws_val="${_ws_arg#--runtime=}" ;; esac
+    if [ -n "$_ws_val" ]; then
+      _ws_flag="$_ws_val"
+      case "$_ws_val" in fly|ec2) _ws_runtime="$_ws_val" ;; esac
+    fi
     _ws_prev="$_ws_arg"
   done
+  [ -z "$_ws_flag" ] || case "$_ws_runtime" in fly|ec2) ;; *) _ws_runtime="$_ws_flag" ;; esac
   case "$_ws_runtime" in
     fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not delivered until stage 5, and $_ws_what; run it locally (--runtime local)" ;;
   esac
-  unset _ws_what _ws_runtime _ws_prev _ws_arg
+  unset _ws_what _ws_runtime _ws_prev _ws_arg _ws_flag _ws_val
 fi
 
 # --- the checkout's leerie configuration is never a link ------------------
