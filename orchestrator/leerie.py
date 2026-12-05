@@ -89955,8 +89955,9 @@ async def _redrive_blocked_subtasks(
     is worker time, not wall time*). `failed` subtasks are not re-driven:
     `failed_retries` already spent their retries, and the two-tier policy does not re-run a
     broken worker. Each round is written ahead
-    (`_mark_redrive_in_flight`), so a crash mid-round is undone on resume.
-    Mutates `results` in place."""
+    (`_mark_redrive_in_flight`), so a crash mid-round is undone on resume;
+    each subtask's marker clears as its own settle returns, so a crash
+    undoes only the rounds with no verdict. Mutates `results` in place."""
     while True:
         due = [s for s, r in results.items()
                if r.get("status") == "blocked" and _redrive_allowed(st, caps, s)]
@@ -89978,13 +89979,19 @@ async def _redrive_blocked_subtasks(
                     str(_subtask_worktree_path(leerie_dir, s))), n,
                 (st.data.get("subtask_status") or {}).get(s) or "blocked")
         st.save()
-        with _worker_clock() as clock:
-            pairs = await _gather_or_cancel(*(settle(s, notes[s])
-                                              for s in due))
-        _charge_redrive_time(st, clock.seconds())
-        for s, r in zip(due, pairs):
-            results[s] = r
+
+        async def decide(s: str) -> None:
+            # This round's verdict is on disk once its settle returns: its
+            # marker ends now, not when the slowest sibling does, or a stop
+            # meanwhile undoes a settled round (DESIGN §6 *A re-drive
+            # interrupted mid-round is undone, never integrated*).
+            results[s] = await settle(s, notes[s])
             _clear_redrive_in_flight(st, s)
+            st.save()
+
+        with _worker_clock() as clock:
+            await _gather_or_cancel(*(decide(s) for s in due))
+        _charge_redrive_time(st, clock.seconds())
         st.save()
 
 
@@ -90972,7 +90979,8 @@ async def _redrive_uncovered_subtasks(
     is open. A re-drive
     that does not end `complete` is rolled back to the pre-re-drive commit
     and its earlier result restored; one a crash interrupts is rolled back
-    on resume (`_mark_redrive_in_flight`). Persists `coverage_redrive[sid]`
+    on resume (`_mark_redrive_in_flight`), each subtask's marker clearing
+    as its own round is decided. Persists `coverage_redrive[sid]`
     `{rounds[], drawn, final}`; `final` is `covered` (nothing fires),
     `untested` (still firing when the budget is spent — listed in the PR,
     never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
@@ -91055,12 +91063,18 @@ async def _redrive_uncovered_subtasks(
                 "executable lines unexecuted, "
                 f"{records[s]['rounds'][-1]['gaps_open']} typed gap(s) open")
         st.save()
-        with _worker_clock() as clock:
-            outs = await _gather_or_cancel(*(settle(s, notes[s])
-                                             for s in due))
-        _charge_redrive_time(st, clock.seconds())
-        nxt: list[str] = []
-        for s, r in zip(due, outs):
+
+        def finish(s: str, keep: bool) -> bool:
+            # This round's verdict is recorded: its marker ends now, not
+            # when the slowest sibling does, or a stop meanwhile undoes a
+            # decided round (DESIGN §6 *A re-drive interrupted mid-round is
+            # undone, never integrated*).
+            _clear_redrive_in_flight(st, s)
+            st.save()
+            return keep
+
+        async def decide(s: str) -> bool:
+            r = await settle(s, notes[s])
             previous[s] = recs[s]
             if r.get("status") == "complete":
                 results[s] = r
@@ -91071,8 +91085,7 @@ async def _redrive_uncovered_subtasks(
                          f"{_compute_subtask_branch(st.run_id, s)}"])
                     redrive_changed.setdefault(s, set()).update(
                         diff.stdout.split())
-                nxt.append(s)
-                continue
+                return finish(s, True)
             # Adding tests must never cost finished work: back to the
             # commit the subtask completed at, and its earlier result.
             tree = _subtask_worktree_path(leerie_dir, s)
@@ -91100,10 +91113,13 @@ async def _redrive_uncovered_subtasks(
             log(f"  {s}: coverage re-drive ended {r.get('status')} — "
                 f"rolled back to {pre[s][:12] or '?'}; the subtask stays "
                 "complete")
-        for s in due:
-            _clear_redrive_in_flight(st, s)
+            return finish(s, False)
+
+        with _worker_clock() as clock:
+            keeps = await _gather_or_cancel(*(decide(s) for s in due))
+        _charge_redrive_time(st, clock.seconds())
         st.save()
-        pending = nxt
+        pending = [s for s, keep in zip(due, keeps) if keep]
 
 
 # --- E4: settle by execution (DESIGN §8 *Settled by execution*) ----------

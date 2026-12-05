@@ -7839,13 +7839,19 @@ resume merged commits no confidence gate, completeness check or coverage
 verdict had seen (review round 2 M2). So every re-drive that works while
 the status it started from still stands is written ahead: its starting
 commit is saved before the round, and cleared only once the round is
-decided. A resume that finds one rolls the work back to that commit,
-restores the status the round started from, and treats the round as not
-done — a coverage record is evaluated again — and the "complete but not
-yet integrated" path refuses any subtask still carrying the marker. The
-round reached no verdict, so its charge is handed back, once (§13 *A round
-a crash interrupted hands its charge back, once*). The re-drives that work
-under a status they did not earn, and how each is covered:
+decided. Each subtask's round is its own, even when a wave-end re-drive
+runs several side by side: its marker is cleared, and its charge closed,
+the moment that round's verdict is recorded, not when the slowest sibling
+ends. A marker that outlived its verdict would make a stop while a sibling
+still runs undo a settled round — its status restored, its charge handed
+back, the round paid for again (#707). A resume that finds one rolls the
+work back to that commit, restores the status the round started from, and
+treats the round as not done — a coverage record is evaluated again — and
+the "complete but not yet integrated" path refuses any subtask still
+carrying the marker. The round reached no verdict, so its charge is handed
+back, once (§13 *A round a crash interrupted hands its charge back,
+once*). The re-drives that work under a status they did not earn, and how
+each is covered:
 
 - the *coverage re-drive* (§9) — `complete` throughout; marker on the
   subtask, rollback of its branch;
