@@ -18997,18 +18997,30 @@ of the integrated tree, and each change that really reaches most of the suite.
 **How a result is carried.** Every measurement of the tree that ships
 (`_measure_axes` with `carry`: the final conformer, the acceptance gate's
 pre/post check, the delivery ratchet and re-drive, phase 5's refresh) enters
-per-file results in a ledger: test file → the tree it was measured on, and
-whether it passed. A later tree re-runs:
+per-file results in a ledger, by the tree they were measured on: tree → each
+test file measured there and whether it passed. A measurement adds to its own
+tree's results and never takes away another tree's: a result recorded for a
+tree stands for that tree and for any tree the diff cannot reach, whatever trees
+were measured since. A file's answer on a later tree is the result of the most
+recently measured tree that holds one for it and that the diff from it to this
+tree cannot reach. A later tree re-runs:
 
-- a file that failed there — a carried failure is always re-run, so it is never
-  a stale red, and a flake stays B\*'s to judge;
-- a file the diff from *that file's own measured tree* to this one can reach;
-- a file with no entry (a new test, one a crashed run did not report).
+- a file whose answer is a failure — a carried failure is always re-run, so it
+  is never a stale red, and a flake stays B\*'s to judge;
+- a file the diff to this one from every tree holding a result for it can
+  reach, or whose reach from it nobody can say;
+- a file with no result (a new test, one a crashed run did not report).
 
 The key is content: the diff is read from git between the two trees at every
 use, so a rollback, a re-integration or a revert cannot leave a stale entry
-standing, and no round counter is involved. A tree the ledger's trees differ
-from by nothing is a memo hit. The whole command is what the memo and the result
+standing, and no round counter is involved. Returning to a measured tree, by
+rollback or by resume, runs only the files that have no standing result for it,
+even when the command differs from the one the memo holds (a resume under a
+scoped selection that grew): the files added run alone, never the whole set
+again. *Learned 2026-12-05 (#705): the ledger kept one tree per file, so a
+whole run on a rolled-back round replaced the start tree's results, and two
+resumes re-ran every file of a tree measured that day — 46 and 81 minutes.*
+A tree the ledger's trees differ from by nothing is a memo hit. The whole command is what the memo and the result
 answer for (`whole_command`); `command` says what ran and `carried` what did
 not. A forbidden command stays forbidden: the whole command there is its scoped
 replacement, the narrowed form passes the same gate, and a narrowing the task
@@ -19029,7 +19041,8 @@ language leerie has no graph for, so a Go or Rust repository keeps running
 whole on every tree that differs — or a runner's configuration, or a file that reaches no test at
 all, since a `conftest.py` or `setupFiles` entry is reached through the runner,
 never an import. A run whose report does not account for its verdict (a red exit
-with no failing case, a failing case with no file) empties the ledger. A test
+with no failing case, a failing case with no file) takes from the ledger what
+it ran on its own tree, and nothing another tree measured. A test
 that finds source files by a directory walk or a tree listing, without importing
 any production file, has a reach nobody can say, whatever files its text names.
 It is reached by every change, as it is coupled to every change under a

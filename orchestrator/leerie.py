@@ -842,8 +842,9 @@ STATE_FIELDS = (
     "skip_budget_check",
     "strict_conformer",
     "subtask_tests",
-    # File -> the tree its result was last measured on (`_test_ledger`, DESIGN
-    # §8 *What ships is what was measured, once per change that can affect it*).
+    # Measured tree -> {test file -> passed}, oldest first (`_test_ledger`,
+    # DESIGN §8 *What ships is what was measured, once per change that can
+    # affect it*).
     "test_ledger",
     "skip_base_baseline",
     "skip_repo_map",
@@ -55593,48 +55594,63 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     return cases
 
 
-def _test_ledger(st: "State") -> dict[str, dict]:
-    """test file -> `{tree, passed}`: the tree each file's result was last
-    measured on (DESIGN §8 *A test's result is measured once per change that
-    can affect it*). Keyed by content, never by a round: whether a result
-    still stands is `_carried_selection`'s reading of the diff from that
-    tree to the one being measured, every time."""
+def _test_ledger(st: "State") -> dict[str, dict[str, bool]]:
+    """measured tree -> {test file -> passed}, oldest measurement first
+    (DESIGN §8 *A test's result is measured once per change that can affect
+    it*). Keyed by content, never by a round: whether a result still stands
+    is `_carried_selection`'s reading of the diff from its tree to the one
+    being measured, every time. A state written when the ledger held one
+    `{tree, passed}` per file is read as those same results."""
     led = st.data.get("test_ledger")
-    return led if isinstance(led, dict) else {}
+    if not isinstance(led, dict):
+        return {}
+    if not any(isinstance(v, dict) and isinstance(v.get("tree"), str)
+               for v in led.values()):
+        return led
+    by_tree: dict[str, dict[str, bool]] = {}
+    for f, e in led.items():
+        if isinstance(e, dict) and isinstance(e.get("tree"), str):
+            by_tree.setdefault(e["tree"], {})[f] = bool(e.get("passed"))
+    return by_tree
 
 
 def _ledger_record(st: "State", tree_sha: str, res: dict,
                    cases: list[dict] | None, selection: dict | None) -> None:
     """Enter what a measured `tests` run says, per file, for the tree it ran
-    on. Only a run whose report accounts for its verdict counts: a red exit
-    with no failing case (an unhandled error, a crashed pool) and a failing
-    case with no file say nothing a file can carry, and the next measurement
-    then runs the whole command. Files of the selection the report does not
-    list ran and said nothing, so they lose their entry and run again."""
+    on, and nothing about any other tree: a result recorded for a tree stands
+    for every tree the diff from it cannot reach, whatever was measured since
+    (#705). Only a run whose report accounts for its verdict counts: a red
+    exit with no failing case (an unhandled error, a crashed pool) and a
+    failing case with no file say nothing a file can carry, so what ran
+    loses its result on this tree. Files of the selection the report does
+    not list ran and said nothing, so they lose theirs too. The tree's
+    results move last: the most recently measured."""
+    led = dict(_test_ledger(st))
+    here = dict(led.pop(tree_sha, {}))
+    ran = set(selection["files"]) if selection is not None else None
+    files: dict[str, bool] | None = {}
     if (cases is None or not isinstance(res.get("failing_ids"), list)
             or (not res.get("passed") and not res["failing_ids"])):
-        st.data["test_ledger"] = {}
-        return
-    files: dict[str, bool] = {}
-    for c in cases:
-        f = c.get("file")
-        failed = c.get("status") in ("failed", "load_error")
-        if not f:
-            if failed:
-                st.data["test_ledger"] = {}
-                return
-            continue
-        files[f] = files.get(f, True) and not failed
-    led = dict(selection["kept"]) if selection is not None else {}
-    led.update({f: {"tree": tree_sha, "passed": ok}
-                for f, ok in files.items()})
+        files = None
+    else:
+        for c in cases:
+            f = c.get("file")
+            failed = c.get("status") in ("failed", "load_error")
+            if not f:
+                if failed:
+                    files = None
+                    break
+                continue
+            files[f] = files.get(f, True) and not failed
+    if ran is None:
+        here = {}
+    else:
+        for f in ran:
+            here.pop(f, None)
+    here.update(files or {})
+    if here:
+        led[tree_sha] = here
     st.data["test_ledger"] = led
-
-
-def _ledger_keep_carried(st: "State", selection: dict) -> None:
-    """A measurement with nothing to run leaves every carried file's entry
-    as it was: each still names the tree it was measured on."""
-    st.data["test_ledger"] = dict(selection["kept"])
 
 
 def _all_carried_result(cmd: str, selection: dict) -> dict:
@@ -55658,14 +55674,17 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     result is measured once per change that can affect it*): `{command,
     files, kept, carried}`, or None to run the whole command.
 
-    A file's entry in the ledger (`_test_ledger`) stands only when it passed
-    and the diff from the tree it was measured on to this one, read from git
-    now, cannot reach it (`_change_reach`). Anything with no standing entry
-    runs: a failure, a file no earlier run reported, a new test file. None
-    when there is no ledger, a diff cannot be read, the reach of a changed
-    path is unknown (it could reach anything), there is no scoped runner, or
-    the scoped command is forbidden: the whole command is the answer that
-    guesses nothing."""
+    A file's answer is its result on the most recently measured tree in the
+    ledger (`_test_ledger`) that holds one for it and that the diff from it
+    to this tree, read from git now, cannot reach (`_change_reach`); the
+    file is carried only when that answer passed. A result stands whatever
+    trees were measured since (#705): a rollback or a resume back to a
+    measured tree runs only what has no standing result there. A tree whose
+    diff cannot be read, or reaches a path nobody can scope, answers for no
+    file. Anything with no passed answer runs: a failure, a file no earlier
+    run reported, a new test file. None when there is no ledger, nothing is
+    carried, there is no scoped runner, or the scoped command is forbidden:
+    the whole command is the answer that guesses nothing."""
     ledger = _test_ledger(st)
     if not ledger:
         return None
@@ -55673,45 +55692,63 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     if not head:
         return None
     globs = resolve_test_file_globs(st.repo_root)
-    # Per measured tree: each file answers only to the diff from its own.
-    reach_from: dict[str, set[str]] = {}
-    changed_cases: set[str] = set()
-    sources: dict[str, int] = {}
-    for measured in {e.get("tree") for e in ledger.values()}:
-        if not measured:
-            return None
-        reach_from[measured] = set()
+    newest_first = list(reversed(ledger))
+    new_cases: set[str] = set()
+
+    async def reach(measured: str) -> set[str] | None:
+        """The test files the diff from `measured` reaches, or None when it
+        answers for nothing."""
         if measured == tree_sha:
-            continue
+            return set()
         got = await _run_proc(["git", *_tree_git_args(tree), "diff",
                               "--name-only", "--no-renames", "-z", measured,
                               tree_sha], cwd=tree)
         if got.returncode != 0:
-            log(f"  {log_prefix}: tests measured whole — the tree "
-                f"{measured[:12]} last measured cannot be read")
+            log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
+                "nothing — its diff to this tree cannot be read")
             return None
         changed = [p for p in got.stdout.split("\0") if p]
+        if measured == newest_first[0]:
+            new_cases.update(c for c in changed
+                             if _is_test_case_file(c, globs)
+                             and (Path(tree) / c).is_file())
         reached, unknown = _change_reach(tree, head, changed, globs)
         if unknown:
-            log(f"  {log_prefix}: tests measured whole — nothing says what "
-                f"{len(unknown)} changed path(s) can reach: "
-                f"{', '.join(unknown[:5])}")
+            log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
+                f"nothing — nothing says what {len(unknown)} changed "
+                f"path(s) can reach: {', '.join(unknown[:5])}")
             return None
-        reach_from[measured] = reached
-        changed_cases |= {c for c in changed if _is_test_case_file(c, globs)}
-    # A command with no list of its own runs what its last whole run reported,
-    # and a new test file, which that run could not.
+        return reached
+
+    # A command with no list of its own runs the files the ledger holds and
+    # any test case new since the newest measured tree, which no run could
+    # have reported.
+    reaches: dict[str, set[str] | None] = {
+        newest_first[0]: await reach(newest_first[0])}
     whole = (set((replacement or {}).get("files") or ())
-             or set(ledger) | {t for t in changed_cases
-                               if (Path(tree) / t).is_file()})
-    kept = {f: e for f, e in ledger.items()
-            if f in whole and e.get("passed")
-            and f not in reach_from[e["tree"]]}
+             or {f for results in ledger.values() for f in results
+                 if (Path(tree) / f).is_file()} | new_cases)
+    answer: dict[str, tuple[str, bool]] = {}
+    for measured in newest_first:
+        undecided = [f for f in ledger[measured]
+                     if f in whole and f not in answer]
+        if not undecided:
+            continue
+        if measured not in reaches:
+            reaches[measured] = await reach(measured)
+        reached = reaches[measured]
+        if reached is None:
+            continue
+        for f in undecided:
+            if f not in reached:
+                answer[f] = (measured, ledger[measured][f])
+    kept = {f: t for f, (t, ok) in answer.items() if ok}
     files = sorted(whole - set(kept))
     if files and not kept:
         return None
-    for e in kept.values():
-        sources[e["tree"]] = sources.get(e["tree"], 0) + 1
+    sources: dict[str, int] = {}
+    for t in kept.values():
+        sources[t] = sources.get(t, 0) + 1
     carried = {"files": len(kept), "from_trees": sources, "ran": len(files)}
     if not files:
         log(f"  {log_prefix}: tests carried — the change since the last "
@@ -55733,18 +55770,19 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
                           forbidden: list[str | dict], named: Iterable[str],
                           *, log_prefix: str) -> dict | None:
     """The first stage of a round's measurement (DESIGN §8 *A round's near
-    tests are measured first*): `{command, files, kept, carried, whole}` over
+    tests are measured first*): `{command, files, carried, whole}` over
     the tests nearest the round's diff from `pre_sha` (`_near_test_files`),
-    the files the ledger holds failed and the tests the round was `named`,
+    the files whose most recent result failed and the tests the round was
+    `named`,
     or None to measure the closure at once: no ledger to keep the rest in, a
     head or diff git cannot read, a changed path whose reach is unknown (a
     lockfile or config reaches everything, so nothing is nearer than the
     rest), no scoped runner, a scoped command the task forbids, or nothing
     the closure would not run anyway.
 
-    `kept` is the whole ledger but these files: the rest keep the trees they
-    were measured on, and `_carried_selection` reads the diff from each of
-    those when the closure comes. So a near stage can never stand in for
+    The ledger keeps every other result on the tree it was measured on, and
+    `_carried_selection` reads the diff from each of those when the closure
+    comes. So a near stage can never stand in for
     the closure: its result goes in no memo (`near_stage`), and a file it did
     not run is re-run by whichever tree is measured next."""
     ledger = _test_ledger(st)
@@ -55760,16 +55798,18 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
     _, unknown = _change_reach(tree, head, changed, globs)
     if unknown:
         return None
+    latest: dict[str, bool] = {}
+    for results in ledger.values():
+        latest.update(results)
     whole = (set((replacement or {}).get("files") or ())
-             or set(ledger) | {c for c in changed
-                               if _is_test_case_file(c, globs)})
+             or {f for f in latest if (Path(tree) / f).is_file()}
+             | {c for c in changed if _is_test_case_file(c, globs)})
     near = (_near_test_files(tree, head, changed, globs)
-            | {f for f, e in ledger.items() if not e.get("passed")}
+            | {f for f, ok in latest.items() if not ok}
             | set(named)) & whole
+    here = ledger.get(tree_sha, {})
     files = sorted(f for f in near
-                   if (Path(tree) / f).is_file()
-                   and not (ledger.get(f, {}).get("tree") == tree_sha
-                            and ledger[f].get("passed")))
+                   if (Path(tree) / f).is_file() and not here.get(f))
     if not files or set(files) >= whole:
         return None
     scoped = _acceptance_cmd(st, files, tree)
@@ -55778,9 +55818,7 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
     log(f"  {log_prefix}: tests near first — running {len(files)} of "
         f"{len(whole)} test file(s): the round's own, those importing what it "
         "changed, and those failing; the rest only if these hold")
-    kept = {f: e for f, e in ledger.items() if f not in set(files)}
-    return {"command": scoped, "files": files, "kept": kept,
-            "whole": len(whole),
+    return {"command": scoped, "files": files, "whole": len(whole),
             "carried": {"files": 0, "from_trees": {}, "ran": len(files)}}
 
 
@@ -55957,7 +55995,6 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             if replacement is not None:
                 res["scoped_replacement"] = replacement
             results[axis] = res
-            _ledger_keep_carried(st, selection)
             store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
             st.save()
             continue

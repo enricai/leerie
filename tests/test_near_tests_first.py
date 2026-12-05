@@ -132,9 +132,12 @@ def test_the_ledger_keeps_a_file_the_stage_did_not_run_on_its_own_tree(run):
     pre = _head(run)
     run.commit(hub_DOT_py="H = 2\n")
     _near(run, pre)
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
     led = run.ledger()
-    assert led[FAR]["tree"] == pre_tree
-    assert led[HUB_A]["tree"] != pre_tree
+    assert list(led) == [pre_tree, tree]
+    assert led[pre_tree][FAR] is True
+    assert FAR not in led[tree]
+    assert led[tree] == {HUB_A: True, HUB_B: True}
 
 
 def test_a_regression_in_a_far_test_is_still_caught_on_a_keeper(run, monkeypatch):
@@ -202,7 +205,8 @@ def test_a_flaky_near_test_does_not_reject_and_the_closure_runs(run, monkeypatch
     assert calls == [], "a near stage is no tree to repeat"
     # It failed in the stage, or this proved nothing.
     assert not marker.exists()
-    assert not run.ledger()[HUB_B]["passed"]
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+    assert run.ledger()[tree][HUB_B] is False
     run.runs.clear()
     res = run.measure("closure")
     assert res["passed"] is True
@@ -481,7 +485,7 @@ def test_the_tree_a_near_stage_rejected_still_gets_its_closure_before_it_ships(
     assert tid["near_stage"] is True
     assert [i.split(" :: ")[0] for i in tid["new"]] == [HUB_A]
     tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
-    assert run.ledger()[FAR]["tree"] != tree
+    assert FAR not in run.ledger().get(tree, {})
     run.runs.clear()
     asyncio.run(leerie._refresh_shipping_test_id_diff(
         run.run_dir, run.st, run.caps, label="test-id-diff-acceptance"))
