@@ -9866,9 +9866,14 @@ deletes a test the run added breaches, and its group is rolled back. A case
 file the run flipped a base case in and appended its own cases to (barnacle
 run c1b5b35a, issue #839) passes when the round puts the base's case back
 and keeps, moves or removes the run's cases; it breaches when the round edits,
-loosens or reorders the base's lines, removes a base line, changes a run case
-or writes a case of its own, and a helper only added to still breaches
-(`_base_form_case_file_kept`).
+loosens or reorders the base's lines, removes a base line the round's start
+still had, changes a run case or writes a case of its own, and a helper only
+added to still breaches (`_base_form_case_file_kept`). The rule reads the
+round from its start (issue #751): a file of three base cases, two of which
+the task changes, all three rewritten by the run, passes when the round puts
+the one open case's base lines back or changes nothing; it breaches when the
+round removes a base line its start had, writes a line of its own, moves the
+case above its imports, or writes a line only the base had into another case.
 `tests/test_comment_only_test_change.py` holds issue #481's rule (DESIGN §8
 *A change to a test's comments alone is no change to the test, when its
 runner agrees*). Each of these is a breach through the real
