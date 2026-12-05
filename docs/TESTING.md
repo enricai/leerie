@@ -10003,6 +10003,21 @@ session starts; and the two helpers (`_redrive_charge_handed`,
 `_redrive_refund_handed`) refund once per draw and never un-hand a key
 handed before the charge. All six fail on the pre-fix code, where the kill
 loop runs five sessions, one per resume (#544).
+`tests/test_redrive_ceiling_counts_verdicts.py` drives the real
+`_run_delivery_redrive` and its resume path the same way, with one owner
+(`max_rounds` 3) and two rounds (DESIGN §13 *A round handed back spends no
+budget of any kind*): a kill, then a verdict and a kill, leave three rounds
+on record, one of them spent (`_redrive_rounds_spent` 1, the owner at 1 of
+2), and the next process drives the owner's second round, never stopping
+on the round ceiling; a draw cut off twice is marked `interrupted:
+{refunded: true}` then `{refunded: false}` and counts once, as the owner's
+counter does; a base-form opus attempt driven past its owner's one round
+(an escalation, drawing none) leaves the count at the owner's 1; and
+`_redrive_rounds_spent` counts rounds, not groups, and no round that drew
+nothing. The first fails with the ceiling back on `len(rounds)` (the
+re-drive stops after round 3 with a round left, #704's shape); the first
+two fail with the mark removed; the last two fail with a round counted by
+its driven groups (`pre_sha`) instead of its draws.
 `tests/test_round_charge_refund.py` drives every round-charged repair loop
 for real (DESIGN §13 *A round a crash interrupted hands its charge back,
 once*) — the wave-end blocked and coverage re-drives (each read on the
