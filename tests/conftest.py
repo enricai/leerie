@@ -1299,6 +1299,10 @@ def _no_real_heldout_sandbox(request, monkeypatch):
         # where a later test's spawn publishes.
         if hasattr(mod, "_GRANTS_RECORD_RUN"):
             monkeypatch.setattr(mod, "_GRANTS_RECORD_RUN", None)
+        # Likewise the run whose commands it records (`_COMMANDS_RECORD_RUN`,
+        # set by `_require_confinement`).
+        if hasattr(mod, "_COMMANDS_RECORD_RUN"):
+            monkeypatch.setattr(mod, "_COMMANDS_RECORD_RUN", None)
     if not request.node.get_closest_marker("real_heldout_sandbox"):
         for mod in {id(m): m for m in mods}.values():
             if hasattr(mod, "_require_heldout_sandbox"):

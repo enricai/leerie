@@ -14,6 +14,7 @@ from pathlib import Path as _P0
 _sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
 import leerie  # noqa: E402
 import asyncio
+import json
 import os
 import sys
 import time
@@ -84,7 +85,8 @@ def env(leerie, tmp_path, monkeypatch):
     caps["worker_timeout_sec"] = 60
     yield st, staging, caps, _count
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._DEPS_KEPT,
-              leerie._INSTALL_OUTPUTS, leerie._DEPS_REUSED):
+              leerie._INSTALL_OUTPUTS, leerie._DEPS_REUSED,
+              leerie._INSTALL_REUSED):
         d.clear()
 
 
@@ -166,6 +168,43 @@ def test_a_new_tip_with_the_same_inputs_keeps_the_install(
     assert leerie._measure_dir(st, v2) != measured  # and its measurement dir
     assert not (leerie._measure_dir(st, v2) / "reports" / "old").exists()
     assert _git(v2, "status", "--porcelain") == ""
+
+
+def test_a_command_records_the_install_its_view_holds(leerie, env,
+                                                      monkeypatch):
+    """A command's record names the install its view holds (DESIGN §14
+    *Every repository command leaves one record*): the key the install
+    recorded, and whether it ran over what the move kept — false at the
+    first tip, true once the view moved with its install."""
+    st, staging, caps, _count = env
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", st.run_dir)
+
+    def measured_once(view: Path) -> dict:
+        async def go() -> None:
+            with leerie._command_purpose("measure"):
+                await leerie._run_streaming(
+                    [sys.executable, "-c", "pass"],
+                    grants=leerie._measurement_grants(st, view),
+                    cwd=str(view), verbosity="quiet")
+        asyncio.run(go())
+        lines = (st.run_dir / "commands.ndjson").read_text().splitlines()
+        return json.loads(lines[-1])
+
+    _commit(leerie, staging, {"src/a.txt": "2"})
+    v1 = _measure(leerie, st, staging, caps)
+    first = measured_once(v1)
+    _commit(leerie, staging, {"src/a.txt": "3"})
+    v2 = _measure(leerie, st, staging, caps)
+    assert v2 == v1
+    moved = measured_once(v2)
+
+    key = os.path.realpath(v2)
+    assert first["install_key"] is not None
+    assert first["install_reused"] is False
+    assert moved["install_key"] == leerie._VIEW_INSTALLS[key][0]
+    assert moved["install_reused"] is True
+    assert moved["tree"] == _git(v2, "rev-parse", "HEAD^{tree}")
+    assert moved["tree"] != first["tree"]
 
 
 def test_a_changed_install_input_makes_a_fresh_view(leerie, env, hold):

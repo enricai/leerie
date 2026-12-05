@@ -8076,7 +8076,7 @@ def _forget_installs(tree: Path) -> None:
     made again at its path installs afresh."""
     real = os.path.realpath(tree)
     for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
-                 _DEPS_KEPT, _INSTALL_OUTPUTS):
+                 _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
@@ -13634,6 +13634,138 @@ async def _held_out_section(st: object) -> AsyncIterator[None]:
         yield
 
 
+# DESIGN §14 *Every repository command leaves one record*: one line per
+# confined repository command in `<run-dir>/commands.ndjson`, written by the
+# spawners only (`_run_streaming`, `_run_confined_capture`, `_ts_script_run`).
+COMMANDS_RECORD_NAME = "commands.ndjson"
+# The run the records go to: set by the entry's confinement check
+# (`_require_confinement`), so a fresh run, `resume` and `--phase` append to
+# one file; None (a test, a host helper) records nothing.
+_COMMANDS_RECORD_RUN: Path | None = None
+
+
+class CommandPurpose(NamedTuple):
+    """Why the commands started in this context run: `purpose`, what the
+    run started them for, and `reasons`, outermost first, every reason the
+    run is repeating a command on purpose (`_command_purpose`)."""
+    purpose: str | None = None
+    reasons: tuple[str, ...] = ()
+
+
+_COMMAND_PURPOSE: contextvars.ContextVar[CommandPurpose] = (
+    contextvars.ContextVar("leerie_command_purpose",
+                           default=CommandPurpose()))
+
+
+@contextlib.contextmanager
+def _command_purpose(purpose: str | None = None, *,
+                     reason: str | None = None) -> Iterator[None]:
+    """Declare, for every repository command started inside, what the run
+    starts it for (`purpose`, replacing an outer one) and, for a deliberate
+    re-run, why (`reason`, appended to the outer ones). Read by
+    `_record_command`; a task or thread started inside inherits it."""
+    cur = _COMMAND_PURPOSE.get()
+    token = _COMMAND_PURPOSE.set(CommandPurpose(
+        purpose if purpose is not None else cur.purpose,
+        cur.reasons + ((reason,) if reason is not None else ())))
+    try:
+        yield
+    finally:
+        _COMMAND_PURPOSE.reset(token)
+
+
+def _append_ndjson(path: Path, record: dict) -> None:
+    """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
+    a whole last line rather than a partial one that breaks NDJSON readers.
+    Every telemetry stream in the run directory is written through it."""
+    line = json.dumps(record, separators=(",", ":")) + "\n"
+    with path.open("a") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _file_sha256(path: str) -> str | None:
+    """SHA-256 of the regular file at `path`, never through a link at its
+    end; None when it is no regular file or cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        h = hashlib.sha256()
+        while chunk := os.read(fd, 1 << 20):
+            h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+async def _command_facts(cwd: str | None,
+                         sandbox: HeldOutSandbox | None) -> dict:
+    """What a command's record says about what it ran on, read before it
+    runs: the tree (`HEAD^{tree}` of `cwd`, the identity a measurement's
+    memo uses) and whether it was dirty by I1's reading without the
+    fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
+    say; the install `cwd` holds — its key and whether
+    it ran over what a moved view kept; and for a held-out sandbox the
+    SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
+    repository command leaves one record*)."""
+    facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
+                   "install_key": None, "install_reused": None}
+    if cwd is not None:
+        tree = os.path.abspath(cwd)
+        facts["tree"] = await _committed_tree_sha(tree)
+        if facts["tree"] is not None:
+            # I1's reading but the fresh-index rehash, whose cost is the
+            # tree's size (`_tree_dirt(rehash=False)`).
+            dirt = await _tree_dirt(tree, rehash=False)
+            facts["dirty"] = None if dirt is None else dirt != []
+        key = os.path.realpath(tree)
+        made = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+        if made is not None:
+            facts["install_key"] = made[0]
+            facts["install_reused"] = _INSTALL_REUSED.get(key, False)
+    if sandbox is not None:
+        facts["placed"] = {rel: _file_sha256(src)
+                           for src, rel in sandbox.place}
+        facts["replaced"] = {rel: _file_sha256(src)
+                             for src, rel in sandbox.replace}
+        facts["removed"] = list(sandbox.remove)
+    return facts
+
+
+def _command_facts_sync(cwd: str | None,
+                        sandbox: HeldOutSandbox | None) -> dict:
+    """`_command_facts` for a synchronous spawner, which may run on the
+    event loop's own thread: on a private loop in a helper thread."""
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        return ex.submit(asyncio.run, _command_facts(cwd, sandbox)).result()
+
+
+def _record_command(argv: list[str], *, label: str | None, facts: dict,
+                    start: str, t0: float, outcome: str,
+                    rc: int | None) -> None:
+    """Append one command's record to the run's `commands.ndjson` (DESIGN
+    §14 *Every repository command leaves one record*). Called by the
+    spawners only, once the command has ended; nothing when no run is
+    recording (`_COMMANDS_RECORD_RUN`). Never an environment value."""
+    run_dir = _COMMANDS_RECORD_RUN
+    if run_dir is None:
+        return
+    why = _COMMAND_PURPOSE.get()
+    _append_ndjson(run_dir / COMMANDS_RECORD_NAME, {
+        "ts": now(), "run_id": run_dir.name, "purpose": why.purpose,
+        "rerun_reasons": list(why.reasons), "label": label,
+        "argv": list(argv), **facts, "start": start, "end": now(),
+        "duration_sec": round(time.monotonic() - t0, 3),
+        "outcome": outcome, "rc": rc})
+
+
 async def _run_streaming(
     cmd: list[str],
     *,
@@ -13653,6 +13785,8 @@ async def _run_streaming(
     kill_lines: list[str] | None = None,
     enroll_failure: list[str] | None = None,
     written_into: list[str] | None = None,
+    reads_of: str | None = None,
+    reads_into: dict | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -13724,6 +13858,15 @@ async def _run_streaming(
     *A held-out evaluation runs alone*; read by the falsifier's coupling
     check, DESIGN §8 *Delivery detection*).
 
+    `reads_of` / `reads_into` (an install whose key is read from what it
+    opens, DESIGN §8 *A view moves to the next tip when the install's
+    inputs are unchanged*): the directories tracked at `reads_of` are
+    watched for opens from just before the spawn until the command has
+    exited — after leerie's own reads for its record, which are never the
+    command's (DESIGN §14 *Every repository command leaves one record*) —
+    and `reads_into` gets `whole` (every open was seen, and at least one),
+    `files` and `opened` (`_ReadWatch`'s).
+
     `enroll_failure`: with `cgroup_sid`, gets `_cgroup_enroll`'s reason when
     the broker refused to enroll the process. The command still runs, but
     outside its cgroup, so that cgroup's counters are not its own (DESIGN §9
@@ -13770,6 +13913,10 @@ async def _run_streaming(
             "sandbox, where no overlay records them — leerie's own "
             "invariant is broken (DESIGN §6 *A held-out evaluation runs "
             "alone*). Report this.")
+    facts: dict | None = None
+    rec: dict = {"start": None, "t0": 0.0, "outcome": "error", "rc": None}
+    watch: _ReadWatch | None = None
+    watch_lost: list[bool] = []
     # The report comes back through an unlinked file in the run's own temp
     # directory, never through the sandbox's paths.
     report_fh = (tempfile.TemporaryFile()
@@ -13810,6 +13957,17 @@ async def _run_streaming(
             if cpus:
                 # `os.cpu_count()` reads the host, not the affinity.
                 env = {**env, "PYTHON_CPU_COUNT": str(len(cpus))}
+            # Its record (DESIGN §14 *Every repository command leaves one
+            # record*): the tree as it is when it starts, read before an
+            # install's opens are watched, so leerie's reads are not its.
+            if _COMMANDS_RECORD_RUN is not None:
+                facts = await _command_facts(cwd, sandbox)
+            if reads_of is not None:
+                watch = await asyncio.to_thread(_watch_reads, reads_of)
+                if watch is not None:
+                    asyncio.get_running_loop().add_reader(
+                        watch.fd, lambda w=watch: _drain_reads(w)
+                        or watch_lost.append(True))
             gate_r: int | None = None
             gate_w: int | None = None
             if cgroup_sid is not None or cpus:
@@ -13836,6 +13994,7 @@ async def _run_streaming(
                 _close_fd(gate_r)
                 _close_fd(gate_w)
                 raise
+            rec["start"], rec["t0"] = now(), time.monotonic()
             _close_fd(gate_r)
             if cgroup_sid is not None:
                 try:
@@ -13890,6 +14049,7 @@ async def _run_streaming(
                         timeout=timeout,
                     )
             except asyncio.TimeoutError:
+                rec["outcome"] = "timeout"
                 if log_fh is not None:
                     try:
                         log_fh.write(f"=== TIMEOUT after {timeout}s ===\n")
@@ -13924,6 +14084,7 @@ async def _run_streaming(
                     pass
 
             rc = proc.returncode if proc.returncode is not None else 0
+            rec["outcome"], rec["rc"] = "exited", rc
             if report_fh is not None and report_into is not None:
                 report_fh.seek(0)
                 report_into += report_fh.read()
@@ -13935,18 +14096,75 @@ async def _run_streaming(
             return rc, "\n".join(tail)
     finally:
         _cpu_release(cpu_claim)
+        if watch is not None:
+            asyncio.get_running_loop().remove_reader(watch.fd)
+            # A command opens at least its own manifest: one seen opening
+            # nothing was not seen at all (a tree reached by another name),
+            # never "read nothing".
+            whole = (_drain_reads(watch) and not watch_lost
+                     and bool(watch.files or watch.opened))
+            os.close(watch.fd)
+            if reads_into is not None:
+                reads_into.update(whole=whole, files=set(watch.files),
+                                  opened=set(watch.opened))
         if report_fh is not None:
             report_fh.close()
         if written_fh is not None:
             written_fh.close()
         try:
-            refusals.check()
-        except ConfinementRefused:
+            if facts is not None and rec["start"] is not None:
+                _record_command(list(cmd), label=label, facts=facts,
+                                start=rec["start"], t0=rec["t0"],
+                                outcome=rec["outcome"], rc=rec["rc"])
+        finally:
+            # A refusal replaces whatever came before it, a record that
+            # could not be written included.
+            try:
+                refusals.check()
+            except ConfinementRefused:
+                if taken is not None:
+                    taken.close()
+                raise
             if taken is not None:
-                taken.close()
-            raise
-        if taken is not None:
-            taken.check()
+                taken.check()
+
+
+async def _run_confined_capture(cmd: list[str], *, grants: WorkerGrants,
+                                cwd: str, env: Mapping[str, str],
+                                timeout: float, label: str
+                                ) -> subprocess.CompletedProcess:
+    """A short confined repository command whose output the caller reads
+    whole (`_run_proc`'s shape): under the execution lock shared, as
+    `_run_streaming`, with a claim of one CPU and its shim's refusals
+    checked, in `_repo_command_env(env)` with `grants`' variables laid
+    over it. Its record is written here, as `_run_streaming` writes its own
+    (DESIGN §14 *Every repository command leaves one record*). Raises
+    `subprocess.TimeoutExpired` on a timeout, as `_run_proc` does."""
+    async with _exec_lock().shared(), _cpu_claimed_async(label, 1) as cpu:
+        # The tree as it is when the command starts.
+        facts = (await _command_facts(cwd, None)
+                 if _COMMANDS_RECORD_RUN is not None else None)
+        # Recorded inside the refusals' check, which replaces whatever the
+        # body raised, a record that could not be written included.
+        with _shim_refusals(label) as refusal_fd:
+            start, t0 = now(), time.monotonic()
+            outcome, rc = "error", None
+            try:
+                r = await _run_proc(
+                    _confined_argv(grants, list(cmd), refusal_fd=refusal_fd,
+                                   cpus=_cpus_arg(cpu)),
+                    cwd=cwd, env=_grant_env(_repo_command_env(env), grants),
+                    timeout=timeout, pass_fds=(refusal_fd,))
+                outcome, rc = "exited", r.returncode
+            except subprocess.TimeoutExpired:
+                outcome = "timeout"
+                raise
+            finally:
+                if facts is not None:
+                    _record_command(list(cmd), label=label, facts=facts,
+                                    start=start, t0=t0, outcome=outcome,
+                                    rc=rc)
+    return r
 
 
 async def _gather_or_cancel(*aws):
@@ -16309,7 +16527,7 @@ WORKTREE_REAP_IDLE_DAYS = 7
 # Files whose mtime says a run is still being worked (besides its directory,
 # `logs/` and `worktrees/` entries).
 _RUN_ACTIVITY_FILES = ("state.json", "run.json", "orchestrator.log",
-                       "calls.ndjson", "memory.ndjson",
+                       "calls.ndjson", "memory.ndjson", COMMANDS_RECORD_NAME,
                        "orchestrator.exit_code")
 _REAP_TRASH_PREFIX = ".worktrees.reap-"
 
@@ -27849,6 +28067,10 @@ def _require_confinement(run_dir: Path, state_root: Path,
     _require_state_root_apart(state_root, checkout)
     _require_heldout_sandbox(run_dir)
     _require_worker_view()
+    # Every repository command from here on leaves its record in this run
+    # (DESIGN §14 *Every repository command leaves one record*).
+    global _COMMANDS_RECORD_RUN
+    _COMMANDS_RECORD_RUN = Path(run_dir)
 
 
 # A file only the worker root has (the image's worker stage writes it), so a
@@ -31841,12 +32063,7 @@ def _capture_call(run_dir: Path, record: dict) -> None:
 
     fsync ensures a hard-killed run leaves a clean, fully-written last line
     rather than a partial line that would break NDJSON parsers."""
-    capture_path = run_dir / "calls.ndjson"
-    line = json.dumps(record, separators=(",", ":")) + "\n"
-    with capture_path.open("a") as f:
-        f.write(line)
-        f.flush()
-        os.fsync(f.fileno())
+    _append_ndjson(run_dir / "calls.ndjson", record)
     # The one place a call is recorded is the one place its id reaches the
     # check that made it (DESIGN §14 *The verdict ledger*), so the runtime
     # never reads calls.ndjson back.
@@ -38804,15 +39021,16 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
             die(f"leerie could not remove {run_dir / name}, left by an "
                 "earlier attempt at .leerie-setup.sh: remove it and resume")
     try:
-        rc, tail = await _run_streaming(
-            ["bash", str(hook)],
-            grants=_measurement_grants(st, repo_root, SETUP_HOOK_KIND),
-            cwd=str(repo_root),
-            timeout=600,  # 10 minutes
-            log_path=log_path,
-            label=".leerie-setup.sh",
-            verbosity=verbosity,
-        )
+        with _command_purpose("setup_hook"):
+            rc, tail = await _run_streaming(
+                ["bash", str(hook)],
+                grants=_measurement_grants(st, repo_root, SETUP_HOOK_KIND),
+                cwd=str(repo_root),
+                timeout=600,  # 10 minutes
+                log_path=log_path,
+                label=".leerie-setup.sh",
+                verbosity=verbosity,
+            )
     except subprocess.TimeoutExpired as exc:
         die(f".leerie-setup.sh did not complete within 10 minutes\n"
             f"(see {log_path})\n{exc.output or ''}")
@@ -38847,18 +39065,12 @@ async def _mise_registry_names(st: "State") -> frozenset[str]:
         tree = _judgment_cwd(st)
         out = ""
         try:
-            grants = _measurement_grants(st, tree)
-            async with _exec_lock().shared(), \
-                    _cpu_claimed_async("mise registry", 1) as cpu:
-                with _shim_refusals("mise registry") as refusal_fd:
-                    r = await _run_proc(
-                        _confined_argv(grants, ["mise", "registry"],
-                                       refusal_fd=refusal_fd,
-                                       cpus=_cpus_arg(cpu)),
-                        cwd=tree,
-                        env=_grant_env(_repo_command_env(os.environ), grants),
-                        timeout=_MISE_REGISTRY_TIMEOUT,
-                        pass_fds=(refusal_fd,))
+            with _command_purpose("toolchain_query"):
+                r = await _run_confined_capture(
+                    ["mise", "registry"],
+                    grants=_measurement_grants(st, tree), cwd=tree,
+                    env=os.environ, timeout=_MISE_REGISTRY_TIMEOUT,
+                    label="mise registry")
             out = r.stdout if r.returncode == 0 else ""
         except (OSError, subprocess.TimeoutExpired):
             out = ""
@@ -38918,20 +39130,12 @@ async def _mise_latest(st: "State", tool: str, version: str
     cannot resolve (measured) — or cannot be run."""
     tree = _judgment_cwd(st)
     try:
-        grants = _measurement_grants(st, tree, TOOLCHAIN_KIND)
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise latest", 1) as cpu:
-            with _shim_refusals(f"mise latest {tool}@{version}"
-                                ) as refusal_fd:
-                r = await _run_proc(
-                    _confined_argv(grants,
-                                   ["mise", "latest", f"{tool}@{version}"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=tree,
-                    env=_grant_env(_repo_command_env(os.environ), grants),
-                    timeout=_MISE_LATEST_TIMEOUT,
-                    pass_fds=(refusal_fd,))
+        with _command_purpose("toolchain_query"):
+            r = await _run_confined_capture(
+                ["mise", "latest", f"{tool}@{version}"],
+                grants=_measurement_grants(st, tree, TOOLCHAIN_KIND),
+                cwd=tree, env=os.environ, timeout=_MISE_LATEST_TIMEOUT,
+                label=f"mise latest {tool}@{version}")
     except (OSError, subprocess.TimeoutExpired) as e:
         return "", str(e)
     out = (r.stdout or "").strip() if r.returncode == 0 else ""
@@ -39448,11 +39652,12 @@ async def _enable_corepack_shims(grants: WorkerGrants, env: dict[str, str],
         # whichever node comes first on PATH (the baked LTS, or none in an
         # image build). Its own version's node runs it.
         try:
-            rc, tail = await _run_streaming(
-                [str(bin_dir / "node"), str(bin_dir / "corepack"), "enable",
-                 "--install-directory", str(bin_dir)],
-                grants=grants, cwd=cwd, env=env, log_path=log_path,
-                label=label, verbosity=verbosity)
+            with _command_purpose("corepack_enable"):
+                rc, tail = await _run_streaming(
+                    [str(bin_dir / "node"), str(bin_dir / "corepack"), "enable",
+                     "--install-directory", str(bin_dir)],
+                    grants=grants, cwd=cwd, env=env, log_path=log_path,
+                    label=label, verbosity=verbosity)
         except subprocess.TimeoutExpired as exc:
             die(f"{label} timed out\n(see {log_path})\n{exc.output or ''}")
         if rc != 0:
@@ -39548,15 +39753,16 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # time on a host*).
     async with _mise_install_lock(st):
         try:
-            rc, tail = await _run_streaming(
-                ["mise", "install", *(tools or [])],
-                grants=grants,
-                cwd=str(repo_root),
-                env=env,
-                log_path=log_path,
-                label="mise install",
-                verbosity=verbosity,
-            )
+            with _command_purpose("toolchain_install"):
+                rc, tail = await _run_streaming(
+                    ["mise", "install", *(tools or [])],
+                    grants=grants,
+                    cwd=str(repo_root),
+                    env=env,
+                    log_path=log_path,
+                    label="mise install",
+                    verbosity=verbosity,
+                )
         except subprocess.TimeoutExpired as exc:
             die(f"mise install timed out\n(see {log_path})\n"
                 f"{exc.output or ''}")
@@ -39574,20 +39780,11 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # if the mise-managed shim ever blocked (the same unguarded-
     # communicate() shape fixed for `mise install` above).
     try:
-        # A confined command: under the execution lock, as `_run_streaming`.
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise ls", 1) as cpu:
-            with _shim_refusals("mise ls --current --json") as refusal_fd:
-                result = await _run_proc(
-                    _confined_argv(grants,
-                                   ["mise", "ls", "--current", "--json"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=str(repo_root),
-                    env=_grant_env(_repo_command_env(env), grants),
-                    timeout=MISE_LS_TIMEOUT,
-                    pass_fds=(refusal_fd,),
-                )
+        with _command_purpose("toolchain_query"):
+            result = await _run_confined_capture(
+                ["mise", "ls", "--current", "--json"], grants=grants,
+                cwd=str(repo_root), env=env, timeout=MISE_LS_TIMEOUT,
+                label="mise ls --current --json")
     except subprocess.TimeoutExpired:
         # Not fatal — workers run their own install commands via prompt
         # injection (DESIGN §6½ "Worker-driven install"); they don't
@@ -39613,18 +39810,10 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # check that a recipe's program is one the run can run
     # (`_recipe_program_issues`). Not fatal, as the capture above.
     try:
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise bin-paths", 1) as cpu:
-            with _shim_refusals("mise bin-paths") as refusal_fd:
-                result = await _run_proc(
-                    _confined_argv(grants, ["mise", "bin-paths"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=str(repo_root),
-                    env=_grant_env(_repo_command_env(env), grants),
-                    timeout=MISE_LS_TIMEOUT,
-                    pass_fds=(refusal_fd,),
-                )
+        with _command_purpose("toolchain_query"):
+            result = await _run_confined_capture(
+                ["mise", "bin-paths"], grants=grants, cwd=str(repo_root),
+                env=env, timeout=MISE_LS_TIMEOUT, label="mise bin-paths")
     except subprocess.TimeoutExpired:
         log("mise bin-paths timed out; skipping its capture")
         return
@@ -51795,7 +51984,8 @@ def _fresh_only(real: list[str], fresh: list[str]) -> list[str]:
 
 
 async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
-                     base: str | None = None) -> list[str] | None:
+                     base: str | None = None,
+                     rehash: bool = True) -> list[str] | None:
     """I1's checker (DESIGN §8 *A worker leaves its tree clean*): what
     stands between the working tree and HEAD's tree plus what the ignore
     rules ignore, read through the run's settings (`_git_view`, DESIGN §8
@@ -51815,7 +52005,10 @@ async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
     (nothing was read, so not clean). Leerie's settings are put back over
     the tree's repository first (`_restore_settings`), so a settings line
     means only that they could not be. The shell half is
-    `leerie_tree_dirt`, line for line."""
+    `leerie_tree_dirt`, line for line. Without `rehash` (a command's
+    record, DESIGN §14 *Every repository command leaves one record*) the
+    fresh read is skipped: it hashes every tracked file again, a cost of
+    the tree's size no record may add to every command."""
     try:
         with contextlib.suppress(OSError):
             await asyncio.to_thread(_restore_settings, tree)
@@ -51823,7 +52016,8 @@ async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
         settings = await asyncio.to_thread(_settings_dirt, tree)
         r = await _run_proc(["git", *prefix, "status", "--porcelain",
                             "--untracked-files=no"], env=env)
-        fresh = await _fresh_status(prefix, env)
+        fresh = (await _fresh_status(prefix, env) if rehash
+                 else subprocess.CompletedProcess([], 0, "", ""))
         flags = await _run_proc(["git", *prefix, "ls-files", "-v", "-z"],
                                env=env)
         others_args, others_env = _untracked_cmd(tree)
@@ -53799,9 +53993,14 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # missed.
     files: set[str] | None = None
     opened: set[str] = set()
+    kept: tuple[str, ...] = ()
     if not reused:
         kept = _DEPS_KEPT.pop(key, ())
         made = set(kept) if is_view else None
+    # The install this tree holds is one a move kept — not run again, or
+    # run again over its outputs — for its commands' records.
+    _INSTALL_REUSED[key] = reused or bool(kept)
+    if not reused:
         files = set() if is_view else None
         _INSTALL_OUTPUTS.pop(key, None)
         _VIEW_INSTALLS.pop(key, None)
@@ -53877,39 +54076,28 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                         else MEASURE_KIND)
                 if kind not in entry_grants:
                     entry_grants[kind] = _measurement_grants(st, tree, kind)
-                watch = (await asyncio.to_thread(_watch_reads, tree)
-                         if kind == INSTALL_KIND and files is not None
-                         else None)
-                if watch is None and kind == INSTALL_KIND:
-                    files = None
-                lost: list[bool] = []
-                if watch is not None:
-                    asyncio.get_running_loop().add_reader(
-                        watch.fd, lambda w=watch, lost=lost:
-                        _drain_reads(w) or lost.append(True))
+                # What the install opens, watched by the spawner for the
+                # command's own life only.
+                watched = kind == INSTALL_KIND and files is not None
+                reads: dict = {}
                 try:
-                    rc, _tail = await _run_streaming(
-                        argv, grants=entry_grants[kind], cwd=str(wd),
-                        env=entry_env,
-                        timeout=_recipe_timeout_s(
-                            e, caps.get("worker_timeout_sec")),
-                        log_path=log_path,
-                        label=(f"{label_prefix}-install: "
-                               f"{' '.join(e['command'])}"),
-                        verbosity=verbosity)
+                    with _command_purpose("install"):
+                        rc, _tail = await _run_streaming(
+                            argv, grants=entry_grants[kind], cwd=str(wd),
+                            env=entry_env,
+                            timeout=_recipe_timeout_s(
+                                e, caps.get("worker_timeout_sec")),
+                            log_path=log_path,
+                            label=(f"{label_prefix}-install: "
+                                   f"{' '.join(e['command'])}"),
+                            verbosity=verbosity,
+                            reads_of=str(tree) if watched else None,
+                            reads_into=reads)
                 finally:
-                    if watch is not None:
-                        asyncio.get_running_loop().remove_reader(watch.fd)
-                        # An install opens at least its own manifest: an
-                        # entry seen opening nothing was not seen at all (a
-                        # tree reached by another name), never "read
-                        # nothing".
-                        whole = (_drain_reads(watch) and not lost
-                                 and bool(watch.files or watch.opened))
-                        os.close(watch.fd)
-                        if whole and files is not None:
-                            files |= watch.files
-                            opened |= watch.opened
+                    if watched:
+                        if reads.get("whole") and files is not None:
+                            files |= reads["files"]
+                            opened |= reads["opened"]
                         else:
                             files = None
                 if rc != 0 and e.get("kind") == "install":
@@ -54850,13 +55038,14 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         # (DESIGN §9 *A measurement's budget is its own command's recorded
         # time*).
         started = time.monotonic()
-        ran = await _run_contained(
-            argv, grants=grants, cwd=str(tree),
-            name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
-            run_id=run_id, memory_max_bytes=0, pids_max=0,
-            timeout=timeout, log_path=log_path,
-            label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-            measure=measure_peak, env=env, kill_lines=kill_lines)
+        with _command_purpose("measure"):
+            ran = await _run_contained(
+                argv, grants=grants, cwd=str(tree),
+                name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
+                run_id=run_id, memory_max_bytes=0, pids_max=0,
+                timeout=timeout, log_path=log_path,
+                label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
+                measure=measure_peak, env=env, kill_lines=kill_lines)
         peak = ran["peak"]
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, timeout)
@@ -55446,6 +55635,11 @@ _DEPS_KEPT: dict[str, tuple[str, ...]] = {}
 # §8 *A view moves to the next tip when the install's inputs are unchanged*;
 # #701).
 _DEPS_REUSED: set[str] = set()
+# Whether the install a view holds is one its move kept — not run again
+# (`_DEPS_REUSED`) or run again over its outputs (`_DEPS_KEPT`), both
+# consumed when the install starts: read by its commands' records (DESIGN
+# §14 *Every repository command leaves one record*).
+_INSTALL_REUSED: dict[str, bool] = {}
 # tree realpath -> the snapshot of what its `install` entries made, the last
 # time leerie ran them there and they succeeded (a build's outputs are not
 # among them).
@@ -57524,7 +57718,8 @@ async def _confirm_new_failures(
                     cut = True
                     break
                 try:
-                    r = await runner(left)
+                    with _command_purpose(reason="confirm"):
+                        r = await runner(left)
                 except Exception as e:
                     log(f"  B* {label}: rerun raised {type(e).__name__}: "
                         f"{e} — no verdict for this run")
@@ -58120,25 +58315,27 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                 try:
                     if sandboxed:
                         async with _held_out_section(st):
-                            await _run_streaming(
-                                argv, grants=grants, cwd=str(tree), env=env,
-                                timeout=max(1.0, left), log_path=log_path,
-                                label=f"{label}-ids: {run_cmd}",
-                                verbosity="quiet",
-                                sandbox=HeldOutSandbox(
-                                    view=str(tree), place=tuple(place),
-                                    report=str(report),
-                                    replace=tuple(replace),
-                                    remove=tuple(remove)),
-                                report_into=got, written_into=wrote)
+                            with _command_purpose("failing_ids"):
+                                await _run_streaming(
+                                    argv, grants=grants, cwd=str(tree), env=env,
+                                    timeout=max(1.0, left), log_path=log_path,
+                                    label=f"{label}-ids: {run_cmd}",
+                                    verbosity="quiet",
+                                    sandbox=HeldOutSandbox(
+                                        view=str(tree), place=tuple(place),
+                                        report=str(report),
+                                        replace=tuple(replace),
+                                        remove=tuple(remove)),
+                                    report_into=got, written_into=wrote)
                     else:
                         async with _build_class_slot(st,
                                                      label=f"{label}-ids"):
-                            await _run_streaming(
-                                argv, grants=grants, cwd=str(tree), env=env,
-                                timeout=max(1.0, left), log_path=log_path,
-                                label=f"{label}-ids: {run_cmd}",
-                                verbosity="quiet")
+                            with _command_purpose("failing_ids"):
+                                await _run_streaming(
+                                    argv, grants=grants, cwd=str(tree), env=env,
+                                    timeout=max(1.0, left), log_path=log_path,
+                                    label=f"{label}-ids: {run_cmd}",
+                                    verbosity="quiet")
                 finally:
                     run_wall = time.monotonic() - t_run
                     spent += run_wall
@@ -59260,11 +59457,12 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                 if left <= 0:
                     break
                 chunk = order[i:i + size]
-                got = await _capture_failing_test_ids(
-                    staging, cmd, st, caps,
-                    label=f"{label}-calibrate{calib['runs'] + 1}",
-                    log_path=log_path, timeout=left, serial=True,
-                    files=chunk)
+                with _command_purpose(reason="calibrate"):
+                    got = await _capture_failing_test_ids(
+                        staging, cmd, st, caps,
+                        label=f"{label}-calibrate{calib['runs'] + 1}",
+                        log_path=log_path, timeout=left, serial=True,
+                        files=chunk)
                 calib["runs"] += 1
                 if got is None:
                     break
@@ -59307,10 +59505,11 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                 if left <= 0:
                     out["budget_exhausted"] = True
                     break
-                got = await _capture_failing_test_ids(
-                    staging, cmd, st, caps, label=f"{label}-repeat{n + 1}",
-                    log_path=log_path, timeout=left, serial=True,
-                    files=sel["chosen"])
+                with _command_purpose(reason="discovery_repeat"):
+                    got = await _capture_failing_test_ids(
+                        staging, cmd, st, caps, label=f"{label}-repeat{n + 1}",
+                        log_path=log_path, timeout=left, serial=True,
+                        files=sel["chosen"])
                 if got is None:
                     # No report is not a repeat run: counted, it would
                     # inflate the "x of n final runs" a typed row reports.
@@ -60373,13 +60572,14 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         argv = _test_db_argv(st, tree, f"ci-{label}") + argv
     try:
         async with _build_class_slot(st, label=f"ci {label}"):
-            run = await _run_contained(
-                argv, grants=_measurement_grants(st, tree, kind),
-                cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
-                memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
-                pids_max=int(caps.get("worker_pids_max") or 0),
-                timeout=max(1.0, timeout), log_path=log_path,
-                label=f"ci {label}: {shlex.join(argv)}", env=env)
+            with _command_purpose("ci_parity"):
+                run = await _run_contained(
+                    argv, grants=_measurement_grants(st, tree, kind),
+                    cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
+                    memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
+                    pids_max=int(caps.get("worker_pids_max") or 0),
+                    timeout=max(1.0, timeout), log_path=log_path,
+                    label=f"ci {label}: {shlex.join(argv)}", env=env)
         out["rc"], out["timed_out"] = run["rc"], run["timed_out"]
     except OSError as e:
         out["error"] = f"{type(e).__name__}: {e}"
@@ -66729,10 +66929,11 @@ async def _test_db_present(st: "State", tree: str | Path, key: str, *,
     if not prefix:
         return False
     try:
-        rc, tail = await _run_streaming(
-            prefix + ["true"], grants=_measurement_grants(st, tree),
-            cwd=str(tree), timeout=300, log_path=log_path,
-            label=f"test database check {key}", verbosity="quiet")
+        with _command_purpose("test_db_check"):
+            rc, tail = await _run_streaming(
+                prefix + ["true"], grants=_measurement_grants(st, tree),
+                cwd=str(tree), timeout=300, log_path=log_path,
+                label=f"test database check {key}", verbosity="quiet")
     except (OSError, subprocess.TimeoutExpired) as e:
         log(f"  test database: check in {tree} did not run "
             f"({type(e).__name__}); no database is promised")
@@ -68147,23 +68348,24 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         # In a cgroup of its own, as the file's run (DESIGN §9 *A kill is
         # read from the cgroup's kill counters*).
         async with _held_out_section(st):
-            ran = await _run_contained(
-                argv, grants=grants, cwd=str(tree),
-                name=_CGROUP_NAME_UNSAFE_RE.sub(
-                    "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
-                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
-                timeout=float(caps.get("worker_timeout_sec",
-                                       DEFAULT_CAPS["worker_timeout_sec"])),
-                log_path=log_path, label=f"{label}-parse-probe: {cmd}",
-                verbosity="quiet",
-                sandbox=HeldOutSandbox(view=str(tree),
-                                       place=(*place, (str(src), probe)),
-                                       report=str(marker)),
-                report_into=got, kill_lines=kill_lines,
-                # The test runner in the test command's CI environment
-                # (DESIGN §9 *An axis command runs in the environment its
-                # merge check declares*).
-                env=_with_ci_env(None, _ci_axis_env(st, "tests")))
+            with _command_purpose("held_out_parse_probe"):
+                ran = await _run_contained(
+                    argv, grants=grants, cwd=str(tree),
+                    name=_CGROUP_NAME_UNSAFE_RE.sub(
+                        "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                    run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                    timeout=float(caps.get("worker_timeout_sec",
+                                           DEFAULT_CAPS["worker_timeout_sec"])),
+                    log_path=log_path, label=f"{label}-parse-probe: {cmd}",
+                    verbosity="quiet",
+                    sandbox=HeldOutSandbox(view=str(tree),
+                                           place=(*place, (str(src), probe)),
+                                           report=str(marker)),
+                    report_into=got, kill_lines=kill_lines,
+                    # The test runner in the test command's CI environment
+                    # (DESIGN §9 *An axis command runs in the environment its
+                    # merge check declares*).
+                    env=_with_ci_env(None, _ci_axis_env(st, "tests")))
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, 0)
         rc, out = int(ran["rc"]), ran["tail"]
@@ -68499,16 +68701,17 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     # counters*).
     async with _held_out_section(st):
         try:
-            ran = await _run_contained(
-                argv, grants=grants, cwd=str(tree), env=env,
-                name=_CGROUP_NAME_UNSAFE_RE.sub(
-                    "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
-                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
-                timeout=float(caps.get("worker_timeout_sec",
-                                       DEFAULT_CAPS["worker_timeout_sec"])),
-                log_path=log_path, label=f"{label}-tests: {run_cmd}",
-                verbosity="quiet", sandbox=sandbox, report_into=got_report,
-                kill_lines=kill_lines)
+            with _command_purpose("held_out"):
+                ran = await _run_contained(
+                    argv, grants=grants, cwd=str(tree), env=env,
+                    name=_CGROUP_NAME_UNSAFE_RE.sub(
+                        "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                    run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                    timeout=float(caps.get("worker_timeout_sec",
+                                           DEFAULT_CAPS["worker_timeout_sec"])),
+                    log_path=log_path, label=f"{label}-tests: {run_cmd}",
+                    verbosity="quiet", sandbox=sandbox, report_into=got_report,
+                    kill_lines=kill_lines)
         except Exception:
             return None
     if ran["timed_out"]:
@@ -76712,16 +76915,38 @@ def _ts_script_run(argv: list[str], *, tree: str | Path,
     # One node process: a claim of one CPU, held for the script's life
     # (DESIGN §6 *CPU is one host-wide budget, and a command waits for its
     # share of it*).
+    # Its record, as every spawner of a repository command writes one
+    # (DESIGN §14 *Every repository command leaves one record*).
+    facts = (_command_facts_sync(str(tree), sandbox)
+             if _COMMANDS_RECORD_RUN is not None else None)
     with _shim_refusals(" ".join(argv)) as refusal_fd, \
             _cpu_claimed("AST script", 1) as cpu:
-        return subprocess.run(
-            _confined_argv(grants, argv, refusal_fd=refusal_fd,
-                           sandbox=sandbox, cpus=_cpus_arg(cpu)),
-            cwd=str(tree), stdin=subprocess.DEVNULL, capture_output=True,
-            text=text, timeout=timeout, check=False, pass_fds=(refusal_fd,),
-            # The tree's stores, as every command leerie runs there
-            # (`_tree_store_env`).
-            env=_grant_env(_tree_stores_for(_ts_script_env(), tree), grants))
+        # Recorded inside the refusals' check, which replaces whatever the
+        # body raised, a record that could not be written included.
+        start, t0 = now(), time.monotonic()
+        outcome, rc = "error", None
+        try:
+            r = subprocess.run(
+                _confined_argv(grants, argv, refusal_fd=refusal_fd,
+                               sandbox=sandbox, cpus=_cpus_arg(cpu)),
+                cwd=str(tree), stdin=subprocess.DEVNULL,
+                capture_output=True, text=text, timeout=timeout,
+                check=False, pass_fds=(refusal_fd,),
+                # The tree's stores, as every command leerie runs there
+                # (`_tree_store_env`).
+                env=_grant_env(_tree_stores_for(_ts_script_env(), tree),
+                               grants))
+            outcome, rc = "exited", r.returncode
+            return r
+        except subprocess.TimeoutExpired:
+            outcome = "timeout"
+            raise
+        finally:
+            if facts is not None:
+                with _command_purpose("ast_script"):
+                    _record_command(list(argv), label="AST script",
+                                    facts=facts, start=start, t0=t0,
+                                    outcome=outcome, rc=rc)
 # Coupling policy over those facts (bench n2d coupling.py, frozen). Every
 # pattern reads code tokens, paths or shell commands — mechanical strings
 # (DESIGN §12), never prose.
@@ -76785,16 +77010,17 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
     got = bytearray()
     try:
         async with _held_out_section(st):
-            await _run_streaming(
-                ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
-                 str(report)],
-                grants=_heldout_grants(st, tree), cwd=str(tree),
-                env=_ts_script_env(), timeout=120,
-                log_path=_held_out_logs(st.run_dir) / "falsifier-facts.log",
-                label="falsifier facts", verbosity="quiet",
-                sandbox=HeldOutSandbox(view=str(tree), place=((src, rel),),
-                                       report=str(report)),
-                report_into=got)
+            with _command_purpose("falsifier_facts"):
+                await _run_streaming(
+                    ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
+                     str(report)],
+                    grants=_heldout_grants(st, tree), cwd=str(tree),
+                    env=_ts_script_env(), timeout=120,
+                    log_path=_held_out_logs(st.run_dir) / "falsifier-facts.log",
+                    label="falsifier facts", verbosity="quiet",
+                    sandbox=HeldOutSandbox(view=str(tree), place=((src, rel),),
+                                           report=str(report)),
+                    report_into=got)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"error": f"facts_failed: {type(e).__name__}"}
     try:
@@ -82680,9 +82906,10 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
                      "flip": False}
         unchecked = False
         try:
-            got = await _redrive_probe_flips(st, caps, smp, pre_sha,
-                                             post_sha,
-                                             label=f"{label}-watch-i{i}")
+            with _command_purpose(reason="ratchet_watch"):
+                got = await _redrive_probe_flips(st, caps, smp, pre_sha,
+                                                 post_sha,
+                                                 label=f"{label}-watch-i{i}")
             row.update(pre=got.get("pre"), post=got.get("post"),
                        flip=bool(got.get("flip")))
             for k in ("pre_unmeasured", "post_unmeasured"):
@@ -92191,15 +92418,16 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 cands = sorted(c for c in written if file_of[c] in noload)
                 b2: list = []
                 h2: list = []
-                v2 = await _confirm_against_base(
-                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
-                    candidates=cands, id_files={c: file_of[c] for c in cands},
-                    label=label, log_path=log_path, worktree="cases-base",
-                    deps_label=f"{label}-base", deps_log="cases base",
-                    run_prefix=f"{label}-unloaded",
-                    confirm_label=f"{label} cases the base cannot load",
-                    files_default=noload, say_unavailable=True, reuse=True,
-                    memoize=False, base_reports=b2, final_reports=h2)
+                with _command_purpose(reason="unloaded_rerun"):
+                    v2 = await _confirm_against_base(
+                        st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
+                        candidates=cands, id_files={c: file_of[c] for c in cands},
+                        label=label, log_path=log_path, worktree="cases-base",
+                        deps_label=f"{label}-base", deps_log="cases base",
+                        run_prefix=f"{label}-unloaded",
+                        confirm_label=f"{label} cases the base cannot load",
+                        files_default=noload, say_unavailable=True, reuse=True,
+                        memoize=False, base_reports=b2, final_reports=h2)
                 if not v2.get("base_unavailable"):
                     for f in noload:
                         bruns = [r for r in b2 if r[0] is None or f in r[0]]
@@ -92300,14 +92528,15 @@ async def _cov_contained(argv: list[str], *, tree: Path, st: "State",
         async with _leaves_tree_as_found(root, f"coverage {tag}",
                                          f"coverage {sid}"), \
                 _build_class_slot(st, label=f"coverage {sid} {tag}"):
-            run = await _run_contained(
-                argv, grants=_measurement_grants(st, root, kind),
-                cwd=str(tree),
-                name=name, run_id=st.run_id,
-                memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
-                pids_max=int(caps.get("worker_pids_max") or 0),
-                timeout=max(1.0, timeout), log_path=log_path,
-                label=f"coverage {sid} {tag}", env=env)
+            with _command_purpose("coverage"):
+                run = await _run_contained(
+                    argv, grants=_measurement_grants(st, root, kind),
+                    cwd=str(tree),
+                    name=name, run_id=st.run_id,
+                    memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
+                    pids_max=int(caps.get("worker_pids_max") or 0),
+                    timeout=max(1.0, timeout), log_path=log_path,
+                    label=f"coverage {sid} {tag}", env=env)
         out.update(rc=run["rc"], timed_out=run["timed_out"],
                    tail=run.get("tail") or "")
     except OSError as e:
@@ -93087,12 +93316,13 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
             async with (_build_class_slot(st, label=label)
                         if _is_blt_build_test_argv(argv, blt)
                         else contextlib.nullcontext()):
-                return await _run_contained(
-                    argv, grants=grants, cwd=worktree,
-                    name=f"exec-{name_sid}-{seq}",
-                    run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
-                    timeout=max(1.0, limit), log_path=log_path, label=label,
-                    env=env)
+                with _command_purpose("verify"):
+                    return await _run_contained(
+                        argv, grants=grants, cwd=worktree,
+                        name=f"exec-{name_sid}-{seq}",
+                        run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
+                        timeout=max(1.0, limit), log_path=log_path, label=label,
+                        env=env)
         except OSError as e:
             # Not runnable at all (a missing executable): a real failure.
             return {"rc": None, "tail": f"{type(e).__name__}: {e}",

@@ -30262,6 +30262,64 @@ one save, never lead it.
 It carries verdicts, ids, paths and short reasons only — no prompt, response or
 credential — and nothing in it depends on the repository's language.
 
+### Every repository command leaves one record
+
+`calls.ndjson` records the workers; the repository's own commands leerie
+runs — the setup hook, the toolchain install and its queries, the
+dependency install, every measurement, every held-out file, the CI-parity
+and coverage runs, `verify`, the test-database check, the AST scripts —
+leave one line each in
+
+```
+<state-root>/runs/<run-id>/commands.ndjson
+```
+
+Each fact about a command exists where leerie starts it and nowhere else
+once it has ended: what it ran, on which tree, with which install, for what,
+and with what exit. Kept only as free text (a quiet command keeps not even
+that), "the same command on a tree already measured" — the needless-test
+failure mode — cannot be counted, only guessed from file times. So the
+record is written where every confined repository command is started (the
+spawners `_confined_argv` serves), never by a caller: a caller can only
+forget. A line is appended when the command ends — exit, timeout or error —
+fsynced like every telemetry line, and carries:
+
+- its purpose (what the run started it for) and its argv;
+- start and end time and how it ended (`exited` with its status, `timeout`,
+  or `error`);
+- the tree it ran on as a measurement's memo names it — `HEAD^{tree}` of
+  its working directory — and whether that tree was dirty, both read as
+  it starts. Dirty is I1's reading (*A worker leaves its tree clean*)
+  without the fresh-index read, which hashes every tracked file again: a
+  cost of the tree's size (measured 1.1–2.4 s on a 1,160-file checkout,
+  where the rest of the reading took under 0.3 s) that a record must not
+  add to every command — the needless time it exists to count;
+- the install that tree holds — its key (*An install's output outside the
+  tree is a store keyed by the install inputs*) and whether it is one a
+  moved view kept, not run again or run again over its outputs (*A view
+  moves to the next tip when the install's inputs are unchanged*);
+- for a held-out file, the SHA-256 of every file placed or replaced in its
+  sandbox, so a held-out rerun is told from a new evaluation by content;
+- for a deliberate re-run, every reason it is one, outermost first (a B*
+  confirm, a discovery repeat or calibration, an unloaded file measured
+  again, a ratchet watch). A re-run with none is one nothing asked for.
+
+What leerie reads for a record is leerie's, never the command's: it is read
+before an install's opens are watched (*A view moves to the next tip when
+the install's inputs are unchanged*), so the record's own reads of the tree
+never become the install's inputs, and a record that cannot be written
+never hides a confinement refusal (*A confinement failure stops the run; it
+is never a result*).
+
+The purpose and reasons are declared where the run decides them, carried to
+the spawner by the context the command runs in, and every start of a
+repository command lies inside such a declaration — checked over the source,
+not hoped for. The record holds no environment value. It is written for the
+run whose entry passed the confinement check (*Fail closed, on every
+entry*), so a resumed run appends to the same file, and it outlives the
+process that wrote it: what a run measured is a query over its records,
+never over memory a resume threw away.
+
 ### §12 applied — prompts are advisory, code enforces
 
 §12 governs this subsystem the same way it governs everything else:

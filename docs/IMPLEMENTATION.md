@@ -2442,6 +2442,48 @@ sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*) and a
 per-record schema is specified in §10; consumers are the `judge`/`heal` phases
 (§14) and the `--report` verb (below).
 
+**`commands.ndjson`** (DESIGN §14 *Every repository command leaves one
+record*): one line per confined repository command, at
+`<state-root>/runs/<run-id>/commands.ndjson` (`COMMANDS_RECORD_NAME`).
+
+- Written only by `_record_command`, through `_append_ndjson` (the same
+  fsync-per-line append `_capture_call` uses), and called only from the three
+  spawners of repository commands: `_run_streaming` (every streamed command,
+  `_run_contained` included), `_run_confined_capture` (a captured command —
+  the `mise registry` / `mise latest` / `mise ls --current --json` /
+  `mise bin-paths` queries, which it replaced four copies of) and
+  `_ts_script_run` (the AST scripts). `_confined_argv` is called by nothing
+  else but the worker spawn `_invoke` (recorded in `calls.ndjson`) and the
+  entry's own probes (`_require_worker_view`, `_require_heldout_sandbox`).
+- The run: `_COMMANDS_RECORD_RUN`, set by `_require_confinement` (fresh run,
+  `resume`, `--phase`); None (a test, a host helper) writes nothing.
+- The facts: `_command_facts(cwd, sandbox)` just before the spawn
+  (`_command_facts_sync` for the synchronous `_ts_script_run`: the same
+  coroutine on a private loop in a helper thread) — and before an
+  install's read watch is made (`_run_streaming(reads_of=)`), so the
+  record's own git reads are never the install's inputs.
+- The record is written inside the shim refusals' check: a refusal
+  replaces a record that could not be written.
+- Purpose and reasons: `_command_purpose(purpose=None, reason=None)`, a
+  context manager over the `_COMMAND_PURPOSE` context variable; an inner
+  `purpose` replaces the outer one, a `reason` is appended to the outer
+  ones. `tests/test_command_record.py` checks over the source that every
+  call of `_run_streaming`, `_run_contained` and `_run_confined_capture`
+  outside the spawners lies inside a `with _command_purpose(...)`.
+
+| field | value |
+|---|---|
+| `ts` | ISO-8601 end time |
+| `run_id` | the run directory's name |
+| `purpose` | `setup_hook`, `toolchain_install`, `corepack_enable`, `toolchain_query`, `install`, `measure`, `failing_ids`, `ci_parity`, `held_out`, `held_out_parse_probe`, `coverage`, `verify`, `test_db_check`, `falsifier_facts`, `ast_script` |
+| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat`, `calibrate`, `unloaded_rerun`, `ratchet_watch`; `[]` for a command nothing asked to repeat |
+| `label`, `argv`, `cwd` | as started (argv before the shim's wrapping); no environment value |
+| `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
+| `outcome`, `rc` | `exited` with its status; `timeout` or `error` with `rc` null |
+| `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
+| `install_key`, `install_reused` | the key of the install `cwd` holds (`_VIEW_INSTALLS` / `_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install |
+| `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
+
 ### Judge output directory
 
 The subdirectory name (relative to `<run-dir>`) where LLM judge output files
@@ -9485,7 +9527,9 @@ branch — the second `git worktree add -b` fails with
 DESIGN §8 *A worker leaves its tree clean*. One checker, one re-ask, one
 gate, shared by every site:
 
-- `async _tree_dirt(tree, *, branch=None, base=None) -> list[str] | None`
+- `async _tree_dirt(tree, *, branch=None, base=None, rehash=True) -> list[str] | None`
+  (`rehash=False`, only for a command's record `_command_facts`: the
+  `_fresh_status` lines are skipped)
   — in `tree`, every git call through the run's settings (`_git_view`,
   *The run's settings and the one ignore rule* below), after
   `_restore_settings(tree)`, in this order: `_settings_dirt(tree)`; every non-empty line of `git status --porcelain
@@ -10431,10 +10475,13 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_ignored_paths(tree)` (`_untracked_cmd(which="ignored",
     directory=True)`, None when git fails or the listing times out (120 s))
     lists after it and not before —
-    and, around each `install` entry, what it opened (`_watch_reads`, its
-    descriptor drained by `loop.add_reader` while the entry runs and once
-    after; a watch not made, a lost event, an `_IN_Q_OVERFLOW`, or an
-    entry seen opening nothing makes the reads unknown for the rest of the run of the recipe); and, before the
+    and, around each `install` entry, what it opened (`_run_streaming(
+    reads_of=<tree>, reads_into=<dict>)`: the spawner makes the watch with
+    `_watch_reads` after its record's own reads (`_command_facts`) and just
+    before the spawn, drains its descriptor by `loop.add_reader` while the
+    entry runs and once after, and fills `whole` / `files` / `opened`; a
+    watch not made, a lost event, an `_IN_Q_OVERFLOW`, or an entry seen
+    opening nothing makes the reads unknown for the rest of the run of the recipe); and, before the
     first `build` entry after an install and after the loop, stores `_install_snapshot(tree, outputs) -> InstallSnapshot |
     None` (`(outputs, zlib(NUL-joined listing), digest)`) in
     `_INSTALL_OUTPUTS[<view>]` while every install so far succeeded — first
