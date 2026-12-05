@@ -1168,6 +1168,14 @@ STATE_FIELDS = (
     # The draws handed back once: draw id → when; a second interruption of
     # the same draw leaves it spent.
     "round_refunds",
+    # The rounds open in the round ledger (DESIGN §14 *The round ledger*):
+    # "<worker> <label>" -> {begin, kind, label, group, start_sha, items,
+    # charge, refund, commands, rollback, paused?}; each closed by its `end`.
+    "open_rounds",
+    # The round ledger's last event `seq`, and the events the next save
+    # appends to rounds.ndjson (`_flush_round_events`).
+    "round_seq",
+    "round_events",
     # What the bring-back may publish (DESIGN §6 *Only a settled tip is
     # brought back*): key -> the commit a pending step may still take the run
     # branch back to, written ahead by `_unsettle`.
@@ -6736,10 +6744,11 @@ _OUT_OF_SPACE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
 class DiskLowSpace(BaseException):
     """Raised when leerie cannot write to the state-dir filesystem.
 
-    Three raise sites, and only the first consults a ratio: the periodic
+    Four raise sites, and only the first consults a ratio: the periodic
     mid-run headroom check (N30) when free space falls below
-    `DISK_MIN_FREE_RATIO`, and two reactive conversions — `State.save()` and
-    `_invoke`'s prompt staging — which fire on an out-of-space errno
+    `DISK_MIN_FREE_RATIO`, and three reactive conversions — `State.save()`,
+    `_invoke`'s prompt staging and `_append_ndjson` (every run stream:
+    calls, commands, verdicts, rounds) — which fire on an out-of-space errno
     regardless of how much space the last check saw.
 
     Unlike the preflight check in `preflight()` (which die()s outright —
@@ -14199,12 +14208,22 @@ def _command_purpose(purpose: str | None = None, *,
 def _append_ndjson(path: Path, record: dict) -> None:
     """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
     a whole last line rather than a partial one that breaks NDJSON readers.
-    `calls.ndjson` and `commands.ndjson` are written through it."""
+    Every telemetry stream in the run directory is written through it
+    (`calls.ndjson`, `commands.ndjson`, `verdicts.ndjson`, `rounds.ndjson`);
+    a full disk is `DiskLowSpace`, the resumable pause, as for the state
+    file."""
     line = json.dumps(record, separators=(",", ":")) + "\n"
-    with path.open("a") as f:
-        f.write(line)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with path.open("a") as f:
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno in _OUT_OF_SPACE_ERRNOS:
+            raise DiskLowSpace(
+                f"{path.name} append failed: {os.strerror(e.errno)} "
+                f"writing {path}") from e
+        raise
 
 
 def _file_sha256(path: str) -> str | None:
@@ -14458,6 +14477,7 @@ async def _run_streaming(
              if sandbox is not None and (sandbox.place or sandbox.replace
                                          or sandbox.remove) else None)
     cpu_claim: CpuClaim | None = None
+    started = time.monotonic()
     try:
         async with _exec_lock().shared():
             cpu_claim = await _cpu_claim_async(
@@ -14589,6 +14609,9 @@ async def _run_streaming(
                         log_fh.close()
                     except OSError:
                         pass
+                _round_note({"what": "ran", "label": label or cmd[0],
+                             "rc": None, "timed_out": True,
+                             "seconds": round(time.monotonic() - started, 1)})
                 raise exc
             except BaseException:
                 await _terminate_proc_tree(proc)
@@ -14615,6 +14638,8 @@ async def _run_streaming(
                 written_into.extend(
                     os.fsdecode(p) for p in written_fh.read().split(b"\0")
                     if p)
+            _round_note({"what": "ran", "label": label or cmd[0], "rc": rc,
+                         "seconds": round(time.monotonic() - started, 1)})
             return rc, "\n".join(tail)
     finally:
         _cpu_release(cpu_claim)
@@ -33828,6 +33853,7 @@ def _record_verdict_transitions(st: "State") -> None:
         {f: v.get(f) for f in _VERDICT_BODY_KEYS}))
         for k, v in projection.items()}
     events: list[dict] = []
+    rounds = _rounds_naming(st.data)
     for key in sorted(set(st._verdicts_seen) | set(current)):
         prev, body = st._verdicts_seen.get(key), current.get(key)
         if body == prev:
@@ -33842,26 +33868,15 @@ def _record_verdict_transitions(st: "State") -> None:
                        "round": json.loads(json.dumps(entry.get("round"))),
                        # The calls its own record names: the check's, never
                        # whatever ran since the previous event.
-                       "calls": list(entry.get("calls") or [])})
+                       "calls": list(entry.get("calls") or []),
+                       "rounds": rounds.get(key, [])})
     if not events:
         return
     ts = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
           + "Z")
-    lines = [json.dumps({"ts": ts, "run_id": st.run_id,
-                         "seq": st._verdict_seq + n, **ev},
-                        separators=(",", ":")) + "\n"
-             for n, ev in enumerate(events, start=1)]
-    try:
-        with path.open("a") as f:
-            f.write("".join(lines))
-            f.flush()
-            os.fsync(f.fileno())
-    except OSError as e:
-        if e.errno in _OUT_OF_SPACE_ERRNOS:
-            raise DiskLowSpace(
-                f"verdict ledger append failed: {os.strerror(e.errno)} "
-                f"writing {path}") from e
-        raise
+    for n, ev in enumerate(events, start=1):
+        _append_ndjson(path, {"ts": ts, "run_id": st.run_id,
+                              "seq": st._verdict_seq + n, **ev})
     st._verdict_seq += len(events)
     for ev in events:
         if ev["verdict"] is None:
@@ -39776,6 +39791,9 @@ class State:
     # it on this process's first save (`_record_verdict_transitions`).
     _verdicts_seen: dict[str, dict] | None = None
     _verdict_seq: int = 0
+    # The highest `seq` in `rounds.ndjson`, read once per process
+    # (`_flush_round_events`).
+    _rounds_written: int | None = None
 
     def __init__(
         self,
@@ -39955,8 +39973,11 @@ class State:
                 ) from e
             raise
         # Every verdict this save persists is an event in the ledger, here
-        # and nowhere else (DESIGN §14 *The verdict ledger*).
+        # and nowhere else (DESIGN §14 *The verdict ledger*); then the round
+        # events it carries (DESIGN §14 *The round ledger*), which the
+        # verdict events name.
         _record_verdict_transitions(self)
+        _flush_round_events(self)
 
     def bump_workers(self, caps: dict) -> None:
         self.data["worker_count"] = self.data.get("worker_count", 0) + 1
@@ -53264,6 +53285,16 @@ _UNAVAILABLE_AXIS: dict = {
                "a run of several repositories (stage 3)"}
 
 
+def _axis_verdicts(measured: dict | None) -> dict[str, str]:
+    """`"axis:<name>"` -> `pass` | `fail` | `unmeasured`: a conformer round's
+    measured axes as the round ledger records them (DESIGN §14 *The round
+    ledger*)."""
+    return {f"axis:{a}": ("unmeasured" if r.get("measured") is False
+                          or r.get("passed") is None
+                          else "pass" if r["passed"] else "fail")
+            for a, r in (measured or {}).items() if isinstance(r, dict)}
+
+
 def _deferred_axes(subtask_axes: dict[str, str], blt: dict[str, str],
                    mode: str) -> list[str]:
     """Axes that have a canonical command but were left out of
@@ -55680,7 +55711,22 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                         for axis in ("build", "lint", "tests")}
         return measured
 
+    # The round open in the ledger and its latest measured axes: a round
+    # settles where the next one starts, or where the loop ends, whichever
+    # `break` ended it (DESIGN §14 *The round ledger*).
+    open_label: str | None = None
+    round_axes: dict | None = None
+
+    async def _settle_round() -> None:
+        nonlocal open_label
+        if open_label is not None:
+            _close_round(st, "conformer", open_label,
+                         end_sha=await _branch_head_sha(worktree),
+                         items=_axis_verdicts(round_axes))
+            open_label = None
+
     for c_round in range(caps["conformance_rounds"]):
+        await _settle_round()
         before_sha = await _branch_head_sha(worktree)
         # Measure BEFORE the round, so the conformer reads results instead of
         # spending its own turn budget waiting on a suite; and so the pair
@@ -55698,6 +55744,10 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                 f"{', '.join(_timed_out_axes(pre))} unmeasured (timed out) "
                 "and nothing else needs a round")
             break
+        open_label = f"{sid} round {c_round}"
+        round_axes = pre
+        _open_round(st, "conformer", open_label, start_sha=before_sha,
+                    items=_axis_verdicts(pre), group=sid)
         try:
             last_res = await _run_conformer(
                 sid, leerie_dir, worktree, caps, st, models, efforts,
@@ -55769,6 +55819,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             await _roll_back_round(
                 st, worktree, before_sha, worker="conformer",
                 label=f"{sid} round {c_round}", reason=why,
+                causes=("unclean_tree",),
                 where=f"{sid} conformer rollback", branch=sub_branch)
             warnings.append(f"conformer round {c_round}: {why}")
             _record_unclean_tree(st, "conformer", f"{sid} round {c_round}",
@@ -55805,6 +55856,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                 st, worktree, before_sha, worker="conformer",
                 label=f"{sid} round {c_round}",
                 reason=f"protected-path violation ({scope_err})",
+                causes=("protected_path",),
                 where=f"{sid} conformer rollback", branch=sub_branch)
             warnings.append(f"conformer round {c_round}: protected-path "
                             f"violation reverted ({scope_err})")
@@ -55914,6 +55966,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                     label=f"{sid} round {c_round}",
                     reason=("strict mode: it reverted or deleted the "
                             f"implementer's files {clobbered}"),
+                    causes=("clobbered_work",),
                     where=f"{sid} conformer rollback", branch=sub_branch)
                 warnings.append(
                     f"conformer round {c_round}: strict mode — rolled "
@@ -55947,6 +56000,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # about build/lint/test carries no weight anywhere — only what the
         # orchestrator observed does.
         post = await _measure("post")
+        round_axes = post
         last_res = _apply_measured_axes(last_res, post)
         regressions = _round_axis_regressions(pre, post)
         for r in regressions:
@@ -55961,6 +56015,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # attributable, and unlike inherited debt it is fixable here.
         if _conformance_clean(last_res, baseline) and not regressions:
             break
+    await _settle_round()
 
     if last_res is not None:
         warnings.extend(_summarize_residuals(last_res))
@@ -59125,6 +59180,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 results[axis]["scoped_replacement"] = replacement
             log(f"  {log_prefix}: {axis} unchanged since last measurement "
                 f"— reusing recorded result")
+            _round_note({"what": "reused", "label": f"{label_prefix}-{axis}",
+                         "tree_sha": tree_sha,
+                         "passed": results[axis].get("passed")})
             if (axis in failing_ids_axes
                     and "failing_ids" not in results[axis]
                     and await _attach_failing_ids(
@@ -72817,6 +72875,15 @@ def _acceptance_measured(results: list[dict]) -> list[dict]:
     return [r for r in results if not r.get("unmeasured")]
 
 
+def _acceptance_set_verdicts(results: list[dict]) -> dict[str, str]:
+    """`"set:<index>"` -> `pass` | `fail` | `unmeasured`: the sets' verdicts
+    a round ledger event records (DESIGN §14 *The round ledger*)."""
+    return {f"set:{r.get('index')}": ("unmeasured" if r.get("unmeasured")
+                                      else "pass" if r.get("passed")
+                                      else "fail")
+            for r in results or [] if isinstance(r, dict)}
+
+
 def _acceptance_any_fails(results: list[dict]) -> bool:
     """True when any MEASURED set failed — every failing validated set is
     repaired, not only a majority (DESIGN §8 *Held-out acceptance tests*).
@@ -75045,6 +75112,7 @@ async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
         st, staging, flip["rollback_to"], worker="final conformer",
         label=f"round {flip.get('culprit_round')}",
         reason="broke previously passing held-out case(s)",
+        causes=("broke_heldout_case",),
         where="final conformer held-out rollback",
         branch=_compute_run_branch(st.run_id))
     flip["rolled_back"] = ok
@@ -75308,11 +75376,13 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 entry["broken_cases"] = broken
                 if fixed == []:
                     entry["rollback_reason"] = "fixed no failing case"
+                    entry["rollback_causes"] = ["no_progress"]
                 elif broken:
                     # Worse, counted in cases: a round that fixed one case by
                     # breaking a passing one is not progress (DESIGN §8).
                     entry["rollback_reason"] = (
                         "broke previously passing held-out case(s)")
+                    entry["rollback_causes"] = ["broke_heldout_case"]
             if (moved and pre and entry.get("sha")
                     and not entry.get("rollback_reason")):
                 # The delivery ratchet (DESIGN §8 *A repair that regresses
@@ -75324,9 +75394,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     rat = _ratchet_raised(
                         st, e, label=f"acceptance-r{entry['round']}")
                 entry["ratchet"] = rat
-                reason = _ratchet_rollback_reason(rat)
-                if reason:
-                    entry["rollback_reason"] = reason
+                why = _ratchet_rollback_why(rat)
+                if why:
+                    entry["rollback_causes"] = [why[0]]
+                    entry["rollback_reason"] = why[1]
                 else:
                     if not rat.get("error"):
                         _ratchet_kept(st, rat)
@@ -75339,12 +75410,21 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             if entry.get("rollback_reason"):
                 await _undo_round(entry)
                 final, final_sha = prev, prev_sha
+            # The round's verdict is on disk: its ledger `end`, its sets'
+            # verdicts those measured on its own commit (DESIGN §14 *The
+            # round ledger*).
+            _close_round(st, "acceptance repair", f"round {entry['round']}",
+                         end_sha=await _branch_head_sha(str(staging)),
+                         items=_acceptance_set_verdicts(
+                             entry.get("results") or prev))
+            _save_gate()
 
         async def _undo_round(entry: dict) -> None:
             ok = await _roll_back_round(
                 st, staging, entry["pre_sha"], worker="acceptance repair",
                 label=f"round {entry['round']}",
                 reason=entry["rollback_reason"],
+                causes=entry["rollback_causes"],
                 where="acceptance repair rollback",
                 branch=_compute_run_branch(st.run_id))
             entry["rolled_back"] = ok
@@ -75375,7 +75455,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             await _settle_round(
                 {"round": rnd, "pre_sha": round_pre,
                  "unclean_tree": unclean[:_UNCLEAN_LINES_MAX],
-                 "rollback_reason": "left its tree unclean"},
+                 "rollback_reason": "left its tree unclean",
+                 "rollback_causes": ["unclean_tree"]},
                 prev, prev_sha)
             return True
 
@@ -75488,6 +75569,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                         f"start not measured ({type(e).__name__}: {e})")
             prev, prev_sha = final, final_sha
             done = await _round_resume(flight, rnd, round_pre)
+            # The round in the ledger, settled by `_settle_round` every way
+            # it ends: continued from its record when a resume finishes it,
+            # else begun (DESIGN §14 *The round ledger*).
+            if not (done is not None and _resume_round(
+                    st, f"acceptance repair round {rnd}")):
+                _open_round(st, "acceptance repair", f"round {rnd}",
+                            start_sha=round_pre or "",
+                            items=_acceptance_set_verdicts(final))
             if done is not None:
                 error = done.get("error")
             else:
@@ -75498,6 +75587,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 flight["worker"] = {
                     "sha": await _branch_head_sha(str(staging)),
                     "error": error}
+                # A resume continues the round from this record: the same
+                # attempt (DESIGN §14 *The round ledger*).
+                _round_continues(st, f"acceptance repair round {rnd}")
                 _save_gate()
             if error is not None:
                 entry = {"round": rnd, "error": error, "pre_sha": round_pre}
@@ -75553,6 +75645,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             if entry.get("rollback_failed"):
                 break
         reason = ""
+        # What the gate-wide rule found, typed: a confirmed red test axis
+        # unless the sets were left unmeasurable.
+        causes = ["broke_existing_test"]
         if not gate.get("rolled_back") and before_sha:
             after_sha = await _branch_head_sha(str(staging))
             # An unreadable HEAD counts as moved.
@@ -75628,6 +75723,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                             rev=before_sha)
                         if _acceptance_measured(control):
                             reason = "left the held-out sets unmeasurable"
+                            causes = ["heldout_unmeasurable"]
                         else:
                             log("  acceptance: the pre-repair tree cannot be "
                                 "measured now either — an environment "
@@ -75638,6 +75734,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # reset one.
                 gate["rolled_back"] = True
                 gate["rollback_reason"] = reason
+                gate["rollback_causes"] = causes
                 acc["gate"] = gate
                 st.data["acceptance"] = acc
                 st.save()
@@ -75648,6 +75745,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     st, staging, before_sha, worker="acceptance repair",
                     label="whole gate",
                     reason=gate.get("rollback_reason") or "no reason recorded",
+                    causes=gate["rollback_causes"],
                     where="acceptance gate rollback",
                     branch=_compute_run_branch(st.run_id)):
                 final = initial
@@ -75960,14 +76058,22 @@ ROLLBACK_GAP_SOURCE = "round_rolled_back"
 
 
 def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
-                           *, pre_sha: str, post_sha: str = "",
-                           landed: bool = True) -> None:
+                           *, causes: Iterable[str], pre_sha: str,
+                           post_sha: str = "", landed: bool = True,
+                           within_round: bool = False) -> None:
     """Say why a worker's round was rolled back (DESIGN §8 *A rollback says
     why*): a `round_rollbacks` row, a log line and a `Not verified by this
-    run` entry, all from the one reason. Keyed by worker, label and start
-    commit: a resume that finishes the same reset updates its row and entry
-    rather than listing the round twice, and keeps the head the first pass
-    read, which by then the reset has moved."""
+    run` entry, all from the one reason, and its typed `causes` (each in
+    `ROLLBACK_CAUSES`) in the round ledger (`_ledger_rollback`, DESIGN §14
+    *The round ledger*). Keyed by worker, label and start commit: a resume
+    that finishes the same reset updates its row and entry rather than
+    listing the round twice, and keeps the head the first pass read, which
+    by then the reset has moved."""
+    causes = sorted(set(causes))
+    unknown = [c for c in causes if c not in ROLLBACK_CAUSES]
+    if not causes or unknown:
+        raise ValueError(f"rollback of {worker} {label}: causes {causes} — "
+                         f"each must be one of {sorted(ROLLBACK_CAUSES)}")
     if landed:
         log(f"  {worker} {label}: rolled back to {pre_sha[:12] or '?'} — "
             f"{reason}")
@@ -75985,9 +76091,12 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
         rows.remove(prior)
         post_sha = str(prior.get("post_sha") or "") or post_sha
     rows.append({"site": site, "worker": worker, "label": label,
-                 "reason": reason, "pre_sha": pre_sha, "post_sha": post_sha,
-                 "rolled_back": landed})
+                 "reason": reason, "causes": causes, "pre_sha": pre_sha,
+                 "post_sha": post_sha, "rolled_back": landed})
     data["round_rollbacks"] = rows
+    _ledger_rollback(st, worker, label, reason, causes, pre_sha=pre_sha,
+                     post_sha=post_sha, landed=landed,
+                     within_round=within_round)
     # What the reviewer is to do first: `_PR_ENTRY_MAX` cuts the reason, and
     # must not cut that.
     what = ("check whether this PR still needs what it tried, since its "
@@ -75999,6 +76108,326 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
                     "detail": f"{worker} {label}: {what}. Why: {reason}"}],
                   match=lambda e: e.get("site") == site, save="always")
 
+
+# --- The round ledger (DESIGN §14 *The round ledger*) -----------------------
+# Every round leaves one `begin` and one `end` event in `rounds.ndjson`,
+# made where it opens and where it settles; every rollback leaves a
+# `rollback` event. An open round is `st.data["open_rounds"][<id>]`, its id
+# `"<worker> <label>"`: the pair its rollback names. An event is numbered
+# (`seq`, run-wide) and queued in the state (`round_events`); `State.save`
+# appends the queue after the state is on disk (`_flush_round_events`), and
+# never a `seq` the stream already holds: each event is written once, and
+# the ledger never says more than the state does.
+
+# Why a round's work was taken away, typed (DESIGN §8 *A rollback says why*).
+ROLLBACK_CAUSES = frozenset({
+    "interrupted", "unclean_tree", "protected_path", "clobbered_work",
+    "worker_failed", "no_progress", "unfinished", "broke_heldout_case",
+    "broke_existing_test", "regressed_met_item", "red_merge_check",
+    "unchecked_met_item", "evidence_leak", "test_gate_void",
+    "heldout_unmeasurable"})
+
+# The round the running coroutine works for — its id and its record's
+# `commands` list — what a repository command or a memo hit is attributed to
+# (`_round_note`). Set by `_open_round` in the round's own coroutine, or
+# around a child coroutine by `_in_round`. Never a tree path: a held-out
+# evaluation runs in a helper tree at the round's commit. The third field is
+# the value it replaced (a round opened inside another), what `_close_round`
+# puts back: a round may close in another context than it opened in (a resume
+# settles a round a killed process opened), so its close restores from the
+# value itself, never from a token only its opening context can reset.
+_ROUND: contextvars.ContextVar[tuple[str, list, tuple | None] | None] = (
+    contextvars.ContextVar("leerie_round", default=None))
+
+
+def _round_id(worker: str, label: str) -> str:
+    return f"{worker} {label}"
+
+
+def _ledgered(st: "State") -> bool:
+    """Whether `st` is a run's state (a record-only stand-in for a run has
+    no `data`)."""
+    return isinstance(getattr(st, "data", None), dict)
+
+
+def _round_event(st: "State", event: str, rid: str, **fields: object) -> int:
+    """Queue one round-ledger event under the next run-wide `seq`, for the
+    next save to write (`_flush_round_events`). Returns its `seq`."""
+    seq = int(st.data.get("round_seq") or 0) + 1
+    st.data["round_seq"] = seq
+    st.data.setdefault("round_events", []).append(
+        {"ts": now(), "run_id": str(st.run_id), "seq": seq, "event": event,
+         "round": rid, **fields})
+    return seq
+
+
+def _flush_round_events(st: "State") -> None:
+    """Append the queued round events the stream does not hold yet (DESIGN
+    §14 *The round ledger*). Called only by `State.save()`, after the state
+    is written: a crash before the append leaves them queued in the saved
+    state, and the next save appends them; one after it leaves them in both,
+    and the stream's highest `seq` keeps them from being appended twice."""
+    queued = st.data.get("round_events")
+    if not queued:
+        return
+    path = st.run_dir / ROUNDS_STREAM
+    if st._rounds_written is None:
+        st._rounds_written = max(
+            (int(ev.get("seq") or 0) for ev in _iter_ndjson_records(path)),
+            default=0) if path.is_file() else 0
+    for ev in queued:
+        if int(ev["seq"]) > st._rounds_written:
+            _append_ndjson(path, ev)
+            st._rounds_written = int(ev["seq"])
+    # Off the next save's state: appended, they need no second chance.
+    st.data.pop("round_events", None)
+
+
+def _rounds_naming(data: dict) -> dict[str, list[dict]]:
+    """Verdict-ledger key -> the rounds this save holds that target it: each
+    open round, and each whose `end` this save writes (DESIGN §14 *The round
+    ledger*: a round's items are keyed as the verdict ledger keys them, so a
+    verdict event names the round it changed in)."""
+    out: dict[str, list[dict]] = {}
+
+    def name(rid: str, begin: object, keys: Iterable[str]) -> None:
+        for k in keys:
+            out.setdefault(k, []).append({"round": rid, "begin": begin})
+
+    for rid, rec in (data.get("open_rounds") or {}).items():
+        if isinstance(rec, dict):
+            name(rid, rec.get("begin"), rec.get("items") or {})
+    for ev in data.get("round_events") or []:
+        if isinstance(ev, dict) and ev.get("event") == "end":
+            name(ev["round"], ev.get("begin"), ev.get("items") or {})
+    return out
+
+
+def _tie_charge(st: "State", rid: str, charge: str | None) -> list[str]:
+    """Tie the open charge record `charge` (`_charge_round`) to round `rid`,
+    so its refund is the round's (`_round_refunded`); its draw ids. A charge
+    with no open record (none was drawn, or its verdict closed it) ties
+    nothing."""
+    rec = (st.data.get("round_charges") or {}).get(charge) if charge else None
+    if not isinstance(rec, dict):
+        return []
+    rec["round"] = rid
+    return sorted(_round_draw_id(c["path"], int(c["n"]))
+                  for c in rec.get("cells") or [])
+
+
+def _open_round(st: "State", worker: str, label: str, *, start_sha: str,
+                items: dict[str, str] | None = None, group: object = None,
+                charges: Iterable[str | None] = (),
+                scope: bool = True) -> str:
+    """A round opens: its `begin` event and its `open_rounds` record, saved
+    (DESIGN §14 *The round ledger*). `items` are the round's targeted items
+    with their verdict at its start; `charges` the `_charge_round` records it
+    drew, each tied to the round, so a refund of one is the round's. With
+    `scope`, the round is the running coroutine's (`_ROUND`) until it
+    closes; a round whose work runs in a child coroutine is given to it by
+    `_in_round` instead. Returns the round id."""
+    rid = _round_id(worker, label)
+    if not _ledgered(st):
+        return rid
+    # The same label again while an attempt is still open: that attempt was
+    # cut off (a resume redoing it), and ends before this one begins.
+    _end_interrupted_round(st, rid)
+    draws = sorted({d for ident in charges
+                    for d in _tie_charge(st, rid, ident)})
+    items = {str(k): str(v) for k, v in (items or {}).items()}
+    commands: list = []
+    begin = _round_event(st, "begin", rid, kind=worker, label=label,
+                         group=group, start_sha=start_sha or "", items=items,
+                         charge=draws)
+    st.data.setdefault("open_rounds", {})[rid] = {
+        "begin": begin, "kind": worker, "label": label, "group": group,
+        "start_sha": start_sha or "", "items": items, "charge": draws,
+        "refund": [], "commands": commands, "rollback": None}
+    st.save()
+    if scope:
+        _ROUND.set((rid, commands, _ROUND.get()))
+    return rid
+
+
+def _round_join_charge(st: "State", rid: str, ident: str | None) -> None:
+    """A draw taken inside an open round (a completeness re-drive inside a
+    wave-end round) is that round's: handed back with it, listed in its
+    `end`."""
+    rec = (st.data.get("open_rounds") or {}).get(rid)
+    if isinstance(rec, dict):
+        rec["charge"] = sorted(set(rec["charge"])
+                               | set(_tie_charge(st, rid, ident)))
+
+
+async def _in_round(st: "State", rid: str, coro: Awaitable) -> object:
+    """Run `coro` as the open round `rid`'s work: what it runs is the
+    round's."""
+    rec = (st.data.get("open_rounds") or {}).get(rid) \
+        if _ledgered(st) else None
+    if not isinstance(rec, dict):
+        return await coro
+    token = _ROUND.set((rid, rec["commands"], _ROUND.get()))
+    try:
+        return await coro
+    finally:
+        _ROUND.reset(token)
+
+
+def _round_note(what: dict) -> None:
+    """Attribute a repository command run (`ran`) or a measurement served
+    from the memo (`reused`) to the round the running coroutine works for,
+    when there is one."""
+    cur = _ROUND.get()
+    if cur is not None:
+        cur[1].append(what)
+
+
+def _round_changes(before: dict[str, str],
+                   after: dict[str, str]) -> list[dict]:
+    """Each item whose verdict differs between the round's start and its
+    settle, in item order."""
+    return [{"item": k, "from": before.get(k), "to": after.get(k)}
+            for k in sorted(set(before) | set(after))
+            if before.get(k) != after.get(k)]
+
+
+def _close_round(st: "State", worker: str, label: str, *, end_sha: str,
+                 items: dict[str, str] | None = None) -> None:
+    """The round open as `<worker> <label>` reached its verdict: its `end`
+    event — `rolled_back` when `_record_round_rollback` took its work away
+    while it was open, else `kept` — with its commits, charge, refunds, the
+    commands it ran and the measurements it reused (`discarded` with a
+    rolled-back round, else `kept`), and its items' verdict changes
+    (`items`: their verdicts now). The caller's save writes the close. A
+    round not open (a resume already ended it `interrupted`) has nothing to
+    close."""
+    rid = _round_id(worker, label)
+    if not _ledgered(st):
+        return
+    cur = _ROUND.get()
+    if cur is not None and cur[0] == rid:
+        _ROUND.set(cur[2])
+    reg = st.data.get("open_rounds") or {}
+    rec = reg.pop(rid, None)
+    if not reg:
+        st.data.pop("open_rounds", None)
+    if not isinstance(rec, dict):
+        return
+    rb = rec.get("rollback")
+    after = ({str(k): str(v) for k, v in items.items()} if items is not None
+             else dict(rec["items"]))
+    fate = "discarded" if rb else "kept"
+    _round_event(
+        st, "end", rid, begin=rec.get("begin"), kind=rec["kind"],
+        label=rec["label"], group=rec.get("group"),
+        outcome="rolled_back" if rb else "kept",
+        causes=(rb or {}).get("causes", []), reason=(rb or {}).get("reason"),
+        start_sha=rec["start_sha"], end_sha=end_sha or "",
+        charge=rec["charge"], refund=rec["refund"],
+        commands=[{**c, "fate": fate} for c in rec["commands"]],
+        items=after, changes=_round_changes(rec["items"], after))
+
+
+def _ledger_rollback(st: "State", worker: str, label: str, reason: str,
+                     causes: list[str], *, pre_sha: str, post_sha: str,
+                     landed: bool, within_round: bool = False) -> None:
+    """A rollback's `rollback` event; the round it took away, when open, ends
+    `rolled_back` with its causes (`_close_round`). One back to a commit the
+    open round made (`within_round`) took away only what came after it: the
+    round goes on, and its `end` says how it ended."""
+    if not _ledgered(st):
+        return
+    rid = _round_id(worker, label)
+    rec = (st.data.get("open_rounds") or {}).get(rid)
+    if isinstance(rec, dict) and not within_round:
+        rec["rollback"] = {"causes": causes, "reason": reason,
+                           "landed": landed}
+    _round_event(st, "rollback", rid,
+                 begin=rec.get("begin") if isinstance(rec, dict) else None,
+                 kind=worker, label=label, causes=causes, reason=reason,
+                 pre_sha=pre_sha, post_sha=post_sha, landed=landed,
+                 round_open=isinstance(rec, dict),
+                 within_round=isinstance(rec, dict) and within_round)
+
+
+def _round_refunded(st: "State", charge_rec: dict, draws: list[str]) -> None:
+    """Draws of a charge record tied to a round were handed back: they go on
+    that round's record, for its `end`."""
+    rid = charge_rec.get("round")
+    rec = (st.data.get("open_rounds") or {}).get(rid) if rid else None
+    if isinstance(rec, dict) and draws:
+        rec["refund"] = sorted(set(rec["refund"]) | set(draws))
+
+
+def _round_continues(st: "State", rid: str) -> None:
+    """The open round `rid` reached a point its resume continues from (a
+    delivery group's verdict record, an acceptance round's worker record):
+    a resume leaves it open, the same attempt, instead of ending it
+    `interrupted` (`_close_interrupted_rounds`). The caller's save writes
+    it."""
+    rec = (st.data.get("open_rounds") or {}).get(rid) \
+        if _ledgered(st) else None
+    if isinstance(rec, dict):
+        rec["continues"] = True
+
+
+def _resume_round(st: "State", rid: str) -> bool:
+    """Take over the attempt open as `rid` that a resume continues: what
+    runs from here is its own (`_ROUND`), until `_close_round` ends it.
+    False when no attempt is open."""
+    rec = (st.data.get("open_rounds") or {}).get(rid) \
+        if _ledgered(st) else None
+    if not isinstance(rec, dict):
+        return False
+    _ROUND.set((rid, rec["commands"], _ROUND.get()))
+    return True
+
+
+def _end_interrupted_round(st: "State", rid: str) -> None:
+    """End the attempt open as `rid`, cut off before its verdict: `end`
+    `interrupted` — `paused: <reason>` when leerie's own account pause cut
+    it (`_mark_round_charges_paused`), else `process_ended` — with the draws
+    handed back, its work discarded (DESIGN §14 *The round ledger*). Nothing
+    when no attempt is open. The caller's save writes it."""
+    reg = st.data.get("open_rounds") or {}
+    rec = reg.pop(rid, None)
+    if not reg:
+        st.data.pop("open_rounds", None)
+    if not isinstance(rec, dict):
+        return
+    cur = _ROUND.get()
+    if cur is not None and cur[0] == rid:
+        _ROUND.set(cur[2])
+    paused = rec.get("paused")
+    _round_event(
+        st, "end", rid, begin=rec.get("begin"), kind=rec.get("kind"),
+        label=rec.get("label"), group=rec.get("group"),
+        outcome="interrupted", causes=["interrupted"],
+        reason=f"paused: {paused}" if paused else "process_ended",
+        start_sha=rec.get("start_sha") or "", end_sha="",
+        charge=rec.get("charge") or [], refund=rec.get("refund") or [],
+        commands=[{**c, "fate": "discarded"}
+                  for c in rec.get("commands") or []],
+        items=dict(rec.get("items") or {}), changes=[])
+
+
+def _close_interrupted_rounds(st: "State") -> None:
+    """A resumed run takes over: every round still open that no resume
+    continues (`_round_continues`) was cut off before its verdict, and ends
+    `interrupted` (`_end_interrupted_round`, DESIGN §14 *The round
+    ledger*). A continued round stays open: the code that finishes it from
+    its record closes it, or, when that code redoes or hands it back after
+    all, ends it then. Called once, in `_run_phases`' resume, after its last
+    load and before any round can open again."""
+    if not _ledgered(st):
+        return
+    cut = [rid for rid, rec in (st.data.get("open_rounds") or {}).items()
+           if not (isinstance(rec, dict) and rec.get("continues"))]
+    for rid in cut:
+        _end_interrupted_round(st, rid)
+    if cut:
+        st.save()
 
 # --- What the bring-back may publish (DESIGN §6 *Only a settled tip is
 # brought back*) ---------------------------------------------------------
@@ -76088,28 +76517,47 @@ def _is_run_branch(st: "State", branch: str | None) -> bool:
 
 
 async def _roll_back_round(st: "State", tree: str | Path, rev: str, *,
-                           worker: str, label: str, reason: str, where: str,
+                           worker: str, label: str, reason: str,
+                           causes: Iterable[str], where: str,
                            branch: str | None) -> bool:
     """Roll a worker's round back to `rev` (`_restore_tree`, whose `where`
     names the step) and record why (`_record_round_rollback`). The one way
-    to take a round's work away: the reason is a required argument, so no
-    round is reset without one. Returns the reset's result. On the run
+    to take a round's work away: the reason and its typed `causes` are
+    required arguments, so no round is reset without them. Returns the reset's result. On the run
     branch the target is written ahead (`rewind`, DESIGN §6 *Only a settled
     tip is brought back*) and dropped once the reset has run, landed or
     not: a rollback that did not land leaves commits that ship."""
     head = await _branch_head_sha(str(tree))
+    within = await _rollback_within_round(st, tree, rev, worker, label)
     rewind = _is_run_branch(st, branch)
     if rewind:
         _rewind_ahead(st, rev)
     ok = await _restore_tree(tree, rev, where=where, branch=branch)
     if rewind:
         _settle(st, "rewind")
-    _record_round_rollback(st, worker, label, reason, pre_sha=rev,
+    _record_round_rollback(st, worker, label, reason, causes=causes,
+                           pre_sha=rev,
                            post_sha="" if head == rev else (head or ""),
-                           landed=ok)
+                           landed=ok, within_round=within)
     if rewind:
         _save_if_state(st)
     return ok
+
+
+async def _rollback_within_round(st: "State", tree: str | Path, rev: str,
+                                 worker: str, label: str) -> bool:
+    """Whether a rollback to `rev` keeps the open round it names: `rev` is a
+    commit that round made — past its start, descending from it (DESIGN §14
+    *The round ledger*). A rollback to the round's start, or before it, takes
+    the round away."""
+    rec = (st.data.get("open_rounds") or {}).get(_round_id(worker, label)) \
+        if _ledgered(st) else None
+    start = str(rec.get("start_sha") or "") if isinstance(rec, dict) else ""
+    if not start or not rev or rev == start:
+        return False
+    anc = await _run_proc(["git", *_tree_git_args(Path(tree)), "merge-base",
+                           "--is-ancestor", start, rev])
+    return anc.returncode == 0
 
 
 def _rewind_ahead(st: "State", rev: str) -> None:
@@ -85649,31 +86097,43 @@ def _ratchet_mark_unverified(st: "State", items: list[int], sha: str,
     _set_ratchet_unverified_gap(st)
 
 
-def _ratchet_rollback_reason(rat: dict) -> str | None:
-    """The rollback reason a ratchet verdict gives, or None."""
+def _ratchet_rollback_why(rat: dict) -> tuple[str, str] | None:
+    """The rollback a ratchet verdict gives — its typed cause
+    (`ROLLBACK_CAUSES`) and its words — or None: the one builder of both."""
     if rat.get("merge_checks_broke"):
-        return ("turned the repository's merge check(s) red: "
+        return ("red_merge_check",
+                "turned the repository's merge check(s) red: "
                 + _ci_broke_text(rat["merge_checks_broke"]))
     if rat.get("regressed"):
         flipped = [w for w in rat.get("watch") or []
                    if isinstance(w, dict) and w.get("flip")]
-        return ("regressed a previously met required item"
+        return ("regressed_met_item",
+                "regressed a previously met required item"
                 + ("; its watched confirmed probe turned from passing to "
                    "failing (B*): " + "; ".join(
                        f"item {w['item_index']} ({w['case_id']})"
                        for w in flipped) if flipped else ""))
     if rat.get("watch_unchecked"):
-        return ("could not check the watched confirmed probe of required "
+        return ("unchecked_met_item",
+                "could not check the watched confirmed probe of required "
                 f"item(s) {sorted(rat['watch_unchecked'])}"
                 + (f" (the ratchet raised: {rat['error']})"
                    if rat.get("error") else ""))
     if rat.get("new_failures"):
-        return "broke an existing test"
+        return ("broke_existing_test", "broke an existing test")
     if rat.get("base_form_changed"):
-        return ("changed what an existing test pinned on the base: "
+        return ("broke_existing_test",
+                "changed what an existing test pinned on the base: "
                 + _base_form_reason([{"id": i} for i in
                                      rat["base_form_changed"]]))
     return None
+
+
+def _ratchet_rollback_reason(rat: dict) -> str | None:
+    """The rollback reason a ratchet verdict gives, in words, or None
+    (`_ratchet_rollback_why`)."""
+    why = _ratchet_rollback_why(rat)
+    return why[1] if why else None
 
 
 def _ratchet_kept(st: "State", rat: dict) -> None:
@@ -90150,6 +90610,7 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
         ok = await _roll_back_round(
             st, staging, pending["rollback_to"], worker="acceptance repair",
             label=f"round {pending['round']}", reason=pending["reason"],
+            causes=("regressed_met_item",),
             where="acceptance repair rollback",
             branch=_compute_run_branch(st.run_id))
         gate = dict((st.data.get("acceptance") or {}).get("gate") or {})
@@ -90587,103 +91048,133 @@ def _redrive_merge_check_note(b: dict) -> dict:
                 "was reverted. Keep it passing.")}
 
 
-def _redrive_rollback_reason(ge: dict) -> str:
-    """Every condition of a group's record that rolls it back, in words
-    (DESIGN §8 *A rollback says why*). `_run_delivery_redrive` reaches this
+def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
+    """Every condition of a group's record that rolls it back, each as its
+    typed cause (`ROLLBACK_CAUSES`) and its words (DESIGN §8 *A rollback
+    says why*): the one builder of both, so they never disagree. `_run_delivery_redrive` reaches this
     only when one holds, and a group can meet several: all are named, so a
     reader never has to re-derive which one voided it. A group whose
     verdict was not worse with regressions restored had its breaks paid
     for (DESIGN §8 rule 4): another rule rolled it back, and only that rule
     is named, never a break."""
-    why: list[str] = []
+    why: list[tuple[str, str]] = []
     if (ge.get("run_test_change") or {}).get("void"):
-        why.append(ge["run_test_change"]["void"])
+        why.append(("test_gate_void", ge["run_test_change"]["void"]))
     paid = bool(ge.get("restored")) and not ge.get("worse")
     if ge.get("committed_staged"):
-        why.append("its commits hold the source or path of a shown held-out "
-                   "set or a shown falsifier probe: "
-                   + ", ".join(ge["committed_staged"]))
+        why.append(("evidence_leak",
+                    "its commits hold the source or path of a shown held-out "
+                    "set or a shown falsifier probe: "
+                    + ", ".join(ge["committed_staged"])))
     if ge.get("zero_progress"):
-        why.append("it fixed no failing case it could be measured on"
-                   + (" (a shown falsifier probe counts as one)"
-                      if ge.get("probes_after") else ""))
+        why.append(("no_progress",
+                    "it fixed no failing case it could be measured on"
+                    + (" (a shown falsifier probe counts as one)"
+                       if ge.get("probes_after") else "")))
     if ge.get("restored") and ge.get("whole_file_broke"):
-        why.append(f"it broke {len(ge['whole_file_broke'])} test file(s) "
-                   "as a whole (a file that no longer loads, or failing "
-                   "with no per-case record), which no restored regression "
-                   "pays for")
+        why.append(("broke_existing_test",
+                    f"it broke {len(ge['whole_file_broke'])} test file(s) "
+                    "as a whole (a file that no longer loads, or failing "
+                    "with no per-case record), which no restored regression "
+                    "pays for"))
     elif (ge.get("restored") and ge.get("worse")
             and int(ge.get("broken") or 0) >= int(ge["restored"])):
-        why.append(f"it restored {ge['restored']} regression(s) of existing "
-                   f"tests and broke {ge.get('broken', 0)} case(s), not "
-                   "strictly fewer")
+        why.append(("broke_existing_test",
+                    f"it restored {ge['restored']} regression(s) of existing "
+                    f"tests and broke {ge.get('broken', 0)} case(s), not "
+                    "strictly fewer"))
     pc = ge.get("probe_conflict") or {}
     if pc.get("tests") and not paid:
-        why.append(f"making the falsifier probe(s) of item(s) "
-                   f"{pc.get('items')} pass broke case(s) existing tests "
-                   "pin: " + ", ".join(str(x.get("id"))
-                                       for x in pc["tests"][:5]))
+        why.append(("broke_existing_test",
+                    f"making the falsifier probe(s) of item(s) "
+                    f"{pc.get('items')} pass broke case(s) existing tests "
+                    "pin: " + ", ".join(str(x.get("id"))
+                                        for x in pc["tests"][:5])))
     if (ge.get("broke_cases") or ge.get("held_broke_cases")) and not paid:
-        why.append(f"it broke {len(ge.get('broke_cases') or [])} shown and "
-                   f"{len(ge.get('held_broke_cases') or [])} held-back "
-                   "held-out case(s)")
+        why.append(("broke_heldout_case",
+                    f"it broke {len(ge.get('broke_cases') or [])} shown and "
+                    f"{len(ge.get('held_broke_cases') or [])} held-back "
+                    "held-out case(s)"))
     if ge.get("ctl_new") and not paid:
-        why.append(f"it broke {len(ge['ctl_new'])} held-out control(s)")
+        why.append(("broke_heldout_case",
+                    f"it broke {len(ge['ctl_new'])} held-out control(s)"))
     if ge.get("new_failures") and not paid:
-        why.append(f"{len(ge['new_failures'])} test(s) newly fail: "
-                   + ", ".join(ge["new_failures"]))
+        why.append(("broke_existing_test",
+                    f"{len(ge['new_failures'])} test(s) newly fail: "
+                    + ", ".join(ge["new_failures"])))
     added = [str(x) for x in ge.get("added_test_breach") or []]
     if added:
-        why.append("it changed or deleted a test this run added, which no "
-                   "re-drive round may: " + "; ".join(added[:_BASE_FORM_SHOWN])
-                   + (f" (+{len(added) - _BASE_FORM_SHOWN} more)"
-                      if len(added) > _BASE_FORM_SHOWN else ""))
+        why.append(("broke_existing_test",
+                    "it changed or deleted a test this run added, which no "
+                    "re-drive round may: "
+                    + "; ".join(added[:_BASE_FORM_SHOWN])
+                    + (f" (+{len(added) - _BASE_FORM_SHOWN} more)"
+                       if len(added) > _BASE_FORM_SHOWN else "")))
     closure = [str(x) for x in ge.get("test_closure_breach") or []
                if str(x) not in added]
     if closure:
-        why.append("it changed what a base-form case's test is, which only "
-                   "putting the original back may: "
-                   + "; ".join(closure[:_BASE_FORM_SHOWN]))
+        why.append(("broke_existing_test",
+                    "it changed what a base-form case's test is, which only "
+                    "putting the original back may: "
+                    + "; ".join(closure[:_BASE_FORM_SHOWN])))
     if ge.get("dropped_cases"):
         shown = [str(c) for c in ge["dropped_cases"][:_BASE_FORM_SHOWN]]
-        why.append(
+        why.append((
+            "broke_existing_test",
             "it dropped case(s) of a test it changed that still hold on its "
             "commit, or could not show it kept them: " + "; ".join(shown)
             + (f" (+{len(ge['dropped_cases']) - len(shown)} more)"
-               if len(ge["dropped_cases"]) > len(shown) else ""))
+               if len(ge["dropped_cases"]) > len(shown) else "")))
     if ge.get("base_form_changed") and not paid:
-        why.append("it changed what an existing test pinned on the base: "
-                   + _base_form_reason([{"id": i} for i in
-                                        ge["base_form_changed"]]))
+        why.append(("broke_existing_test",
+                    "it changed what an existing test pinned on the base: "
+                    + _base_form_reason([{"id": i} for i in
+                                         ge["base_form_changed"]])))
     gate = ge.get("gate") or {}
     if gate.get("void"):
         parts = [f"{k} {gate[k]}" for k in ("weakened", "schema", "ast")
                  if gate.get(k)]
-        why.append("the escalation gate voided it"
-                   + (f": {'; '.join(parts)}" if parts else
-                      " (its check could not run)"))
+        why.append(("test_gate_void",
+                    "the escalation gate voided it"
+                    + (f": {'; '.join(parts)}" if parts else
+                       " (its check could not run)")))
     if ge.get("ratchet_regressed"):
-        why.append("it made required item(s) "
-                   f"{ge['ratchet_regressed']}, met before it, unmet")
+        why.append(("regressed_met_item",
+                    "it made required item(s) "
+                    f"{ge['ratchet_regressed']}, met before it, unmet"))
         flipped = [w for w in (ge.get("ratchet") or {}).get("watch") or []
                    if isinstance(w, dict) and w.get("flip")]
         if flipped:
-            why.append("its commit turned the watched confirmed probe of "
-                       "item(s) from passing on its start to failing on its "
-                       "commit (B*): " + "; ".join(
-                           f"item {w['item_index']} ({w['case_id']})"
-                           for w in flipped))
+            why.append(("regressed_met_item",
+                        "its commit turned the watched confirmed probe of "
+                        "item(s) from passing on its start to failing on its "
+                        "commit (B*): " + "; ".join(
+                            f"item {w['item_index']} ({w['case_id']})"
+                            for w in flipped)))
     if ge.get("watch_unchecked"):
         err = (ge.get("ratchet") or {}).get("error")
-        why.append("the watched confirmed probe of item(s) "
-                   f"{ge['watch_unchecked']} could not be checked on it"
-                   + (f" (the ratchet raised: {err})" if err else ""))
+        why.append(("unchecked_met_item",
+                    "the watched confirmed probe of item(s) "
+                    f"{ge['watch_unchecked']} could not be checked on it"
+                    + (f" (the ratchet raised: {err})" if err else "")))
     broke = (ge.get("ratchet") or {}).get("merge_checks_broke") or []
     if broke:
-        why.append("it turned the repository's merge check(s) red: "
-                   + _ci_broke_text(broke))
-    return "; ".join(why) or ("its verdict was worse: a held-back round that "
-                              "fixed no held-back case or broke a control")
+        why.append(("red_merge_check",
+                    "it turned the repository's merge check(s) red: "
+                    + _ci_broke_text(broke)))
+    return why or [("broke_heldout_case",
+                    "its verdict was worse: a held-back round that fixed no "
+                    "held-back case or broke a control")]
+
+
+def _redrive_rollback_reason(ge: dict) -> str:
+    """Why a group was rolled back, in words (`_redrive_rollback_why`)."""
+    return "; ".join(t for _c, t in _redrive_rollback_why(ge))
+
+
+def _redrive_rollback_causes(ge: dict) -> list[str]:
+    """Why a group was rolled back, typed (`_redrive_rollback_why`)."""
+    return sorted({c for c, _t in _redrive_rollback_why(ge)})
 
 
 def _redrive_basis(st: "State") -> dict:
@@ -90823,6 +91314,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         prints = await asyncio.to_thread(_heldout_fingerprints, staging,
                                          staged, pre_sha)
     w0 = _worker_seconds()
+    # The failing held-out cases on the group's commit, once measured: what
+    # its ledger `end` reads its cases from.
+    after_fail: dict | None = None
 
     def result(stop: bool) -> dict:
         return {"F": F, "H": H, "H_known": H_known,
@@ -90874,6 +91368,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     decode=tuple)
                 H1 = (None if unm_h and len(unm_h) == len(held)
                       else _redrive_carry(H, H1, unm_h))
+            after_fail = {**F1, **(H1 or {})}
             if bf_live:
                 # Whether the group made its base-form cases pass, as
                 # the base wrote them, against the run's base, having
@@ -91349,6 +91844,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ok = await _roll_back_round(
                 st, staging, pre_sha, worker="delivery re-drive",
                 label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
+                causes=_redrive_rollback_causes(ge),
                 where="re-drive rollback",
                 branch=_compute_run_branch(st.run_id))
             ge["rolled_back"] = ok
@@ -91390,8 +91886,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 log("  WARNING: delivery re-drive: stopping with the "
                     "group's commits on staging")
                 rec["rollback_failed"] = True
-                _close_round_charge(st, (rec.pop(
-                    "in_flight", None) or {}).get("charge"))
+                await _settle_redrive_group(
+                    st, rec, staging, rnd, gi, _redrive_group_items(
+                        live, after_fail, ge.get("probes_after")))
                 _settle(st, "redrive")
                 _charge_redrive_time(st, _worker_seconds() - w0)
                 _save()
@@ -91544,11 +92041,42 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         rec["defects_driven"] += [
             k for k in handed if k not in rec["defects_driven"]]
     _charge_redrive_time(st, _worker_seconds() - w0)
-    _close_round_charge(
-        st, (rec.pop("in_flight", None) or {}).get("charge"))
+    await _settle_redrive_group(
+        st, rec, staging, rnd, gi, _redrive_group_items(
+            live, after_fail, ge.get("probes_after")))
     _settle(st, "redrive")
     _save()
     return result(stop=False)
+
+
+def _redrive_group_items(live: list[dict], failing: dict | None,
+                         probes: dict | None) -> dict[str, str]:
+    """A delivery re-drive group's targeted items for the round ledger, keyed
+    as the verdict ledger keys them: each handed item (`item:<i>`, `fail`
+    until its probe on the group's commit says otherwise) and each held-out
+    case it was handed (`case:<key>`, `fail` while in the failing map
+    `failing`; with no map, not measured, so not listed)."""
+    out: dict[str, str] = {}
+    for n in live:
+        if n["kind"] == "unmet_item":
+            out[f"item:{n['item_index']}"] = str(
+                (probes or {}).get(str(n["item_index"]), "fail"))
+        elif failing is not None and n.get("set_index") is not None:
+            out[f"case:{n['key']}"] = ("fail" if n["key"] in failing
+                                       else "pass")
+    return out
+
+
+async def _settle_redrive_group(st: "State", rec: dict, staging: Path,
+                                rnd: int, gi: int,
+                                items: dict[str, str]) -> None:
+    """A delivery re-drive group reached its verdict: its in-flight record
+    and charge close, and its ledger round ends on staging's HEAD (DESIGN
+    §14 *The round ledger*). The caller's save writes both."""
+    _close_round_charge(
+        st, (rec.pop("in_flight", None) or {}).get("charge"))
+    _close_round(st, "delivery re-drive", f"r{rnd}g{gi}",
+                 end_sha=await _branch_head_sha(str(staging)), items=items)
 
 
 def _redraw_round_charge(st: "State", cells: list[dict]) -> str | None:
@@ -91606,6 +92134,7 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
                 st, staging, want, worker="delivery re-drive", label=label,
                 reason="a step of its verdict was cut off before it was "
                        "recorded",
+                causes=("interrupted",),
                 where="re-drive resume",
                 branch=_compute_run_branch(st.run_id)):
             return False
@@ -91659,6 +92188,9 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     # drive that used it is over.
     _rmtree_owned(st.run_dir / "selfcheck")
     _rmtree_owned(_run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
+    # A group finished from its record is the attempt it continues.
+    _resume_round(st, _round_id(
+        "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"))
     if await _redrive_finish_in_flight(leerie_dir, st, caps, models, efforts,
                                        staging, rec, flight):
         return True
@@ -91671,6 +92203,7 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
             worker="delivery re-drive",
             label=f"r{flight.get('round')}g{flight.get('group')}",
             reason="interrupted before it reached a verdict",
+            causes=("interrupted",),
             where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
     # No verdict: the group's evidence keys are handed back once per draw
@@ -91678,6 +92211,8 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     # open already did; #505). Each bounds a different budget; both apply.
     _redrive_refund_handed(rec, flight.get("handed"), flight.get("paused"))
     _refund_round_charge(st, flight.get("charge"))
+    _end_interrupted_round(st, _round_id(
+        "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"))
     # The group's entry records whether its draws were handed back, read
     # from the counters they drew (a draw handed back left its counter below
     # it), so the round ceiling counts what the members' counters count
@@ -92153,6 +92688,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         label = f"r{first['round']}g{first['group']}"
         ok = await _roll_back_round(
             st, staging, first["pre_sha"], worker="delivery re-drive",
+            causes=("regressed_met_item",),
             label=label, reason=reason, where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
         by_group: dict[tuple[int, int], list[dict]] = {}
@@ -92411,6 +92947,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 round_bf |= {n["key"] for n in bf_live}
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
                 round_kb |= {n["key"] for n in kb_live}
+                _open_round(st, "delivery re-drive", f"r{rnd}g{gi}",
+                            start_sha=pre_sha, group=list(members),
+                            items=_redrive_group_items(
+                                live, {**F, **(H or {})}, None),
+                            charges=[rec["in_flight"].get("charge")])
                 _save()
                 # The group's charge is its workers' time, never the
                 # measurements around them (DESIGN §13 *The re-drive budget
@@ -92548,6 +93089,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     ok = await _roll_back_round(
                         st, staging, pre_sha, worker="delivery re-drive",
                         label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
+                        causes=("unclean_tree",),
                         where="re-drive rollback",
                         branch=_compute_run_branch(st.run_id))
                     ge["rolled_back"] = ok
@@ -92557,8 +93099,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     prior_members += [m for m in members
                                       if m not in prior_members]
                     _charge_redrive_time(st, _worker_seconds() - w0)
-                    _close_round_charge(
-                        st, (rec.pop("in_flight", None) or {}).get("charge"))
+                    await _settle_redrive_group(
+                        st, rec, staging, rnd, gi, _redrive_group_items(
+                            live, None, ge.get("probes_after")))
                     _settle(st, "redrive")
                     if not ok:
                         ge["rollback_failed"] = True
@@ -92606,6 +93149,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     "trade_pairs": [list(p) for p in sorted(trade_pairs)],
                     "drive_sha": drive_sha, "head": drive_sha, "steps": {}}
                 rec["in_flight"]["verdict"] = vrec
+                # A resume finishes this group from its record: the same
+                # attempt (DESIGN §14 *The round ledger*).
+                _round_continues(st, f"delivery re-drive r{rnd}g{gi}")
                 _save()
                 got = await _redrive_group_verdict(
                     leerie_dir, st, caps, models, efforts, staging, rec, vrec,
@@ -92979,7 +93525,22 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     shown_findings = _set_aside_findings(
         st, unmet_required_items,
         _contract_gate if _contract_gate.get("verdict") == "unmet" else None)
+    # The round open in the ledger and its latest measured axes: a round
+    # settles where the next one starts, or where the loop ends, whichever
+    # `break` ended it (DESIGN §14 *The round ledger*).
+    open_label: str | None = None
+    round_axes: dict | None = None
+
+    async def _settle_round() -> None:
+        nonlocal open_label
+        if open_label is not None:
+            _close_round(st, "final conformer", open_label,
+                         end_sha=await _branch_head_sha(str(staging)),
+                         items=_axis_verdicts(round_axes))
+            open_label = None
+
     for c_round in range(caps["conformance_rounds"]):
+        await _settle_round()
         before_sha = await _branch_head_sha(str(staging))
         round_starts.append(before_sha)
         post_taken = False
@@ -93022,6 +93583,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 f"{', '.join(_timed_out_axes(pre))} unmeasured (timed out) "
                 "and nothing else needs a round")
             break
+        open_label = f"round {c_round}"
+        round_axes = pre
+        _open_round(st, "final conformer", open_label, start_sha=before_sha,
+                    items=_axis_verdicts(pre))
 
         # Delivery-gate routing (DESIGN §8 *The delivery gate*): the
         # confirmed-unmet required items ride the existing fix loop
@@ -93079,6 +93644,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             await _roll_back_round(
                 st, staging, before_sha, worker="final conformer",
                 label=f"round {c_round}", reason=why,
+                causes=("unclean_tree",),
                 where="final conformer rollback",
                 branch=_compute_run_branch(st.run_id))
             warnings.append(f"final conformer round {c_round}: {why}")
@@ -93136,6 +93702,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 st, staging, before_sha, worker="final conformer",
                 label=f"round {c_round}",
                 reason=f"protected-path violation (touched {protected})",
+                causes=("protected_path",),
                 where="final conformer rollback",
                 branch=_compute_run_branch(st.run_id))
             warnings.append(f"final conformer round {c_round}: "
@@ -93162,6 +93729,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                     worker="final conformer", label=f"round {c_round}",
                     reason=("strict mode: it reverted or deleted integrated "
                             f"files {clobbered}"),
+                    causes=("clobbered_work",),
                     where="final conformer rollback",
                     branch=_compute_run_branch(st.run_id))
                 warnings.append(
@@ -93199,6 +93767,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 id_diff = None
                 post = await _measure_final(c_round, "post")
         post_taken = True
+        round_axes = post
         post_stamp = await _view_tree_sha(st, staging)
         res = _apply_measured_axes(res, post)
         last_res = res
@@ -93255,6 +93824,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             break
         defect_feedback = (_format_final_defects_note(open_defects)
                            if open_defects else None)
+    await _settle_round()
 
     if (pre is not None and not post_taken and pre_tree
             and await _view_tree_sha(st, staging) == pre_tree):
@@ -94053,6 +94623,7 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
                          "reached a verdict — its charge is handed back")
     if not refunds:
         st.data.pop("round_refunds", None)
+    _round_refunded(st, rec, back)
     return back
 
 
@@ -94083,6 +94654,11 @@ def _mark_round_charges_paused(st: "State", reason: str) -> None:
     flight = (st.data.get("delivery_redrive") or {}).get("in_flight")
     if isinstance(flight, dict):
         flight["paused"] = reason
+    # Each open round too: the resume ends it `interrupted`, paused
+    # (`_close_interrupted_rounds`, DESIGN §14 *The round ledger*).
+    for rec in (st.data.get("open_rounds") or {}).values():
+        if isinstance(rec, dict):
+            rec["paused"] = reason
 
 
 def _refund_round_charges(st: "State", idents: list[str]) -> list[str]:
@@ -94115,21 +94691,30 @@ def _refund_open_round_charges(st: "State") -> None:
 
 def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
                             rnd: int, status: str | None,
-                            path: list | None = None) -> None:
+                            path: list | None = None, *,
+                            scope: bool = False) -> str:
     """Write-ahead for a re-drive round on `sid`'s branch (DESIGN §6 *A
     re-drive interrupted mid-round is undone, never integrated*): the commit
     and status the round started from, and `charges`, the round's draw
     (`rnd` on `path`, the counter it drew from: the shared counter unless
-    given) plus any a completeness re-drive inside it adds. The caller saves
-    it before any settle runs."""
+    given) plus any a completeness re-drive inside it adds. The round opens
+    in the ledger as `<kind> re-drive` `<sid> round <rnd>` (`_open_round`;
+    `scope` when the round's work runs in the calling coroutine, else its
+    caller runs that work `_in_round`). Saved. Returns the round id."""
+    draw = _round_draw_id(path or ["redrive_rounds", sid], rnd)
     st.data.setdefault("redrive_in_flight", {})[sid] = {
         "kind": kind, "pre_sha": pre_sha or "", "round": rnd,
-        "status": status,
-        "charges": [_round_draw_id(path or ["redrive_rounds", sid], rnd)]}
+        "status": status, "charges": [draw]}
+    return _open_round(
+        st, f"{kind} re-drive", f"{sid} round {rnd}", start_sha=pre_sha or "",
+        items={f"subtask:{sid}": str(status)}, group=sid, charges=[draw],
+        scope=scope)
 
 
 def _clear_redrive_in_flight(st: "State", sid: str) -> None:
-    """The round on `sid` is decided: its marker and its charges close."""
+    """The round on `sid` is decided: its marker and its charges close, and
+    its ledger round ends on the subtask branch's commit, with the subtask's
+    status now (`_close_round`)."""
     reg = st.data.get("redrive_in_flight")
     if isinstance(reg, dict):
         m = reg.pop(sid, None)
@@ -94137,6 +94722,18 @@ def _clear_redrive_in_flight(st: "State", sid: str) -> None:
             _close_round_charge(st, ident)
         if not reg:
             st.data.pop("redrive_in_flight", None)
+        if isinstance(m, dict):
+            _close_redrive_round(st, sid, m)
+
+
+def _close_redrive_round(st: "State", sid: str, m: dict) -> None:
+    """End the ledger round of the subtask re-drive marker `m` on `sid`."""
+    _close_round(
+        st, f"{m.get('kind')} re-drive", f"{sid} round {m.get('round')}",
+        end_sha=_run_repo_rev(
+            st, f"refs/heads/{_compute_subtask_branch(st.run_id, sid)}"),
+        items={f"subtask:{sid}": str((st.data.get("subtask_status") or {})
+                                     .get(sid))})
 
 
 def _open_completeness_flight(st: "State", sid: str, pre_sha: str,
@@ -94152,16 +94749,22 @@ def _open_completeness_flight(st: "State", sid: str, pre_sha: str,
     m = (st.data.get("redrive_in_flight") or {}).get(sid)
     if isinstance(m, dict) and m.get("kind") != "completeness":
         m.setdefault("charges", []).append(ident)
+        _round_join_charge(
+            st, _round_id(f"{m.get('kind')} re-drive",
+                          f"{sid} round {m.get('round')}"), ident)
         return
     if isinstance(m, dict):
         for old in m.get("charges") or []:
             _close_round_charge(st, old)
+        # The previous completeness re-drive of this attempt reached its
+        # verdict: the gate ran again on what it left.
+        _close_redrive_round(st, sid, m)
     rec = (st.data.get("round_charges") or {}).get(ident)
     if isinstance(rec, dict):
         rec["undecided"] = {"path": ["subtask_status", sid],
                             "equals": "in_progress"}
     _mark_redrive_in_flight(st, sid, "completeness", pre_sha, n,
-                            "in_progress")
+                            "in_progress", scope=True)
 
 
 async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
@@ -94234,8 +94837,8 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 _record_round_rollback(
                     st, f"{m.get('kind')} re-drive",
                     f"{sid} round {m.get('round')}",
-                    "interrupted before it reached a verdict", pre_sha=pre,
-                    landed=ok)
+                    "interrupted before it reached a verdict",
+                    causes=("interrupted",), pre_sha=pre, landed=ok)
             log(f"  {sid}: {m.get('kind')} re-drive round {m.get('round')} was "
                 "interrupted — "
                 + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
@@ -94431,6 +95034,7 @@ async def _redrive_blocked_subtasks(
         if not due:
             return
         notes = {}
+        rids: dict[str, str] = {}
         for s in due:
             n = _consume_redrive(st, s)
             blocker = (results[s].get("blocker")
@@ -94441,7 +95045,7 @@ async def _redrive_blocked_subtasks(
             log(f"  {s}: blocked — re-driving (round {n} of "
                 f"{caps.get('subtask_redrive_rounds', DEFAULT_CAPS['subtask_redrive_rounds'])}"
                 f"): {blocker}")
-            _mark_redrive_in_flight(
+            rids[s] = _mark_redrive_in_flight(
                 st, s, "blocked", await _branch_head_sha(
                     str(_subtask_worktree_path(leerie_dir, s))), n,
                 (st.data.get("subtask_status") or {}).get(s) or "blocked")
@@ -94457,7 +95061,8 @@ async def _redrive_blocked_subtasks(
             st.save()
 
         with _worker_clock() as clock:
-            await _gather_or_cancel(*(decide(s) for s in due))
+            await _gather_or_cancel(*(
+                _in_round(st, rids[s], decide(s)) for s in due))
         _charge_redrive_time(st, clock.seconds())
         st.save()
 
@@ -95511,6 +96116,7 @@ async def _redrive_uncovered_subtasks(
         if not due:
             return
         notes: dict[str, str] = {}
+        rids: dict[str, str] = {}
         pre: dict[str, str] = {}
         for s in due:
             n = _consume_coverage_redrive(st, s)
@@ -95527,8 +96133,9 @@ async def _redrive_uncovered_subtasks(
                  "pre_sha": pre[s]})
             # The status stays `complete` through the session: without
             # this, a crash in it merged its commits unverified on resume.
-            _mark_redrive_in_flight(st, s, "coverage", pre[s], n, "complete",
-                                    path=_coverage_draw_path(s))
+            rids[s] = _mark_redrive_in_flight(
+                st, s, "coverage", pre[s], n, "complete",
+                path=_coverage_draw_path(s))
             log(f"  {s}: coverage — re-driving (round {n} of {cap}): share "
                 f"{float(recs[s].get('share') or 0.0):.2f} of changed "
                 "executable lines unexecuted, "
@@ -95564,10 +96171,12 @@ async def _redrive_uncovered_subtasks(
             if pre[s]:
                 with _bound_subtask(leerie_dir, s):
                     await _roll_back_round(
-                        st, tree, pre[s], worker="coverage re-drive", label=s,
+                        st, tree, pre[s], worker="coverage re-drive",
+                        label=f"{s} round {records[s]['rounds'][-1]['round']}",
                         reason=(f"it ended {r.get('status')}: " + (_pr_entry(
                             r.get("blocker") or r.get("summary"))
                             or "no reason recorded")),
+                        causes=("unfinished",),
                         where=f"{s} coverage re-drive rollback",
                         branch=_compute_subtask_branch(st.run_id, s))
             st.data.setdefault("subtask_status", {})[s] = "complete"
@@ -95589,7 +96198,8 @@ async def _redrive_uncovered_subtasks(
             return finish(s, False)
 
         with _worker_clock() as clock:
-            keeps = await _gather_or_cancel(*(decide(s) for s in due))
+            keeps = await _gather_or_cancel(*(
+                _in_round(st, rids[s], decide(s)) for s in due))
         _charge_redrive_time(st, clock.seconds())
         st.save()
         pending = [s for s, keep in zip(due, keeps) if keep]
@@ -99018,6 +99628,7 @@ async def _run_integration_judge_gate(
             st, staging, str(flight["pre"]), worker="integration repair",
             label=f"{sid} round {n}",
             reason="interrupted before it reached a verdict",
+            causes=("interrupted",),
             where=f"integration gate for {sid} (resume)", branch=run_branch)
         if not again:
             rec["refunded_round"] = n
@@ -99209,6 +99820,9 @@ async def _run_integration_judge_gate(
         if _round_draw_refunded(st, counter, done + 1):
             rec["in_round"]["refunded"] = True
         _persist()
+        _open_round(st, "integration repair", f"{sid} round {done + 1}",
+                    start_sha=round_pre, group=sid,
+                    items={f"subtask:{sid}": "defects"}, charges=[charge])
         with _worker_clock() as clock:
             try:
                 outcome = await _integration_repair_round(
@@ -99220,6 +99834,13 @@ async def _run_integration_judge_gate(
                 _charge_redrive_time(st, clock.seconds())
         rec.pop("in_round", None)
         _close_round_charge(st, charge)
+        _close_round(st, "integration repair", f"{sid} round {done + 1}",
+                     end_sha=(await _git_text(staging, "rev-parse", "HEAD")
+                              or "").strip(),
+                     items={f"subtask:{sid}": (
+                         "accepted" if outcome["verdict"] == "pass"
+                         else "defects" if outcome["verdict"] == "checked"
+                         else str(outcome["verdict"]))})
         _persist()
         if outcome["verdict"] in ("design-conflict", "failed"):
             return await _back_out(
@@ -99300,6 +99921,7 @@ async def _integration_repair_round(
         await _roll_back_round(
             st, staging, pre, worker="integration repair",
             label=f"{sid} round {entry.get('round')}", reason=why,
+            causes=("worker_failed",),
             where=f"integration repair round of {sid}",
             branch=_compute_run_branch(st.run_id))
         entry["verdict"] = verdict
@@ -101966,6 +102588,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         if not st.load():
             die(f"nothing to resume — no state.json at {_operator_path(st.path)}")
         _validate_resume_state(st.data)
+        # Every round the last process left open ends `interrupted` before
+        # any can open again (DESIGN §14 *The round ledger*).
+        _close_interrupted_rounds(st)
         task = st.data["task"]
         log(f"resuming: {task!r} (worker count {st.data.get('worker_count', 0)})")
         log(f"per-worker logs: {_operator_path(st.run_dir / 'logs')}/")

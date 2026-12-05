@@ -2772,6 +2772,8 @@ def test_resume_after_the_rollback_decision_finishes_the_reset(
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5), "gate": {
         "before_sha": before, "pre_tests_passed": True,
         "initial": _failing(5), "rolled_back": True,
+        "rollback_reason": "broke the existing test suite",
+        "rollback_causes": ["broke_existing_test"],
         "rounds": [{"round": 1, "results": _passing(5)}]}}
     calls = _run_gate(leerie, monkeypatch, st, lambda _p: None,
                       measured=[])
@@ -2793,6 +2795,8 @@ def test_a_recorded_rollback_runs_no_further_round(leerie, tmp_path,
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5), "gate": {
         "before_sha": before, "pre_tests_passed": True,
         "initial": _failing(5), "rolled_back": True,
+        "rollback_reason": "broke the existing test suite",
+        "rollback_causes": ["broke_existing_test"],
         "rounds": [{"round": 1, "results": _failing(5)},
                    {"round": 2, "error": "budget"}]}}
     calls = []
@@ -3937,7 +3941,8 @@ def test_a_resume_finishes_a_decided_round_rollback(leerie, tmp_path,
         "pre_tests_passed": False,
         "rounds": [{"round": 1, "results": _failing(5), "sha": hedged,
                     "pre_sha": start, "fixed_cases": [],
-                    "rollback_reason": "fixed no failing case"}]}}
+                    "rollback_reason": "fixed no failing case",
+                    "rollback_causes": ["no_progress"]}]}}
     calls = _run_gate(leerie, monkeypatch, st, lambda p: None)
     gate = st.data["acceptance"]["gate"]
     assert gate["rounds"][0]["rolled_back"] is True

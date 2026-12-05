@@ -2662,10 +2662,13 @@ Telemetry is **always on and not configurable** — there is no enable flag. Per
 DESIGN §14, the orchestrator unconditionally writes a per-run append-only
 `calls.ndjson` (one JSON record per `claude -p` call) at the run root
 `<state-root>/runs/<run-id>/calls.ndjson`, plus a `memory.ndjson` resource-usage
-sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*), a
-`run-report.json` derived from them at every exit (§10 *Run report*) and a
-`telemetry` aggregate block in `state.json`
-(`{calls, cost_usd, input_tokens, output_tokens}`). All of them live under
+sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*), the round
+ledger `rounds.ndjson` (§ *The round ledger*), a `run-report.json` derived
+from them at every exit (§10 *Run report*) and a `telemetry` aggregate block
+in `state.json` (`{calls, cost_usd, input_tokens, output_tokens}`). Every
+structured stream is appended through `_append_ndjson(path, record)` — one
+JSON object per line, fsynced, an out-of-space errno raised as
+`DiskLowSpace`. All of them live under
 `<state-root>/` (outside the repo), so no `.gitignore` entry is needed. The
 per-record schema is specified in §10; consumers are the `judge`/`heal` phases
 (§14) and the `--report` verb (below).
@@ -9897,10 +9900,22 @@ value. Python only writes it.
 
 DESIGN §8 *A rollback says why*.
 
-- `async _roll_back_round(st, tree, rev, *, worker, label, reason, where,
-  branch) -> bool`: `_restore_tree(tree, rev, where=where, branch=branch)`,
-  then `_record_round_rollback`, with the head read before the reset as
-  `post_sha` (empty when it was already `rev`). Every worker round's
+- `async _roll_back_round(st, tree, rev, *, worker, label, reason, causes,
+  where, branch) -> bool`: `_restore_tree(tree, rev, where=where,
+  branch=branch)`, then `_record_round_rollback`, with the head read before
+  the reset as `post_sha` (empty when it was already `rev`) and
+  `within_round` from `_rollback_within_round`, also read before the reset. `causes` is
+  required: one or more of `ROLLBACK_CAUSES` (`interrupted`, `unclean_tree`,
+  `protected_path`, `clobbered_work`, `worker_failed`, `no_progress`,
+  `unfinished`, `broke_heldout_case`, `broke_existing_test`,
+  `regressed_met_item`, `red_merge_check`, `unchecked_met_item`,
+  `evidence_leak`, `test_gate_void`, `heldout_unmeasurable`). A delivery
+  group's come from `_redrive_rollback_why(ge)` (`[(cause, words)]`, the one
+  builder of `_redrive_rollback_reason` and `_redrive_rollback_causes`), a
+  ratchet's from `_ratchet_rollback_why(rat)` (`(cause, words) | None`, the
+  builder of `_ratchet_rollback_reason`), an acceptance round's from its
+  entry's `rollback_causes` and the gate's own reset from `gate.rollback_causes`,
+  each written beside its `rollback_reason`. Every worker round's
   rollback goes through it:
 
   | `worker` | `label` | where |
@@ -9909,15 +9924,19 @@ DESIGN §8 *A rollback says why*.
   | `final conformer` | `round <n>` | final pass: the same three |
   | `acceptance repair` | `round <n>`, `whole gate` | `_undo_round`, the gate's own rollback |
   | `delivery re-drive` | `r<round>g<group>` | a group's verdict (`rollback_reason` = `_redrive_rollback_reason(ge)`), its unclean tree, a resume finding it `in_flight` and not finishing it, a resume taking back the commits of a verdict step cut off before it was recorded (`re-drive resume`) |
-  | `coverage re-drive` | `<sid>` | a round that ended short of finished |
+  | `coverage re-drive` | `<sid> round <n>` | a round that ended short of finished |
   | `integration repair` | `<sid> round <n>` | `_reset(verdict, why)`, a resume finding it `in_round` |
 
   The one other caller of the recorder is the take-back of an interrupted
   subtask re-drive round, which may move a ref rather than a tree:
   `_record_round_rollback` directly, `worker` `<kind> re-drive`, `label`
   `<sid> round <n>`, `landed` the take-back's result.
-- `_record_round_rollback(st, worker, label, reason, *, pre_sha, post_sha="",
-  landed=True)`: logs (a `WARNING` when the reset did not land), writes the
+- `_record_round_rollback(st, worker, label, reason, *, causes, pre_sha,
+  post_sha="", landed=True, within_round=False)`: raises `ValueError` for no cause or one not in
+  `ROLLBACK_CAUSES`; logs (a `WARNING` when the reset did not land), writes
+  the round ledger's `rollback` event (`_ledger_rollback`, passing
+  `within_round`, which `_roll_back_round` reads from
+  `_rollback_within_round`), the
   `round_rollbacks` row and one `needs_human_verification` entry `{source:
   "round_rolled_back", site, detail}` (`ROLLBACK_GAP_SOURCE`, group "Work the
   run tried and rolled back"), its `detail` leading with what to do so
@@ -9928,6 +9947,99 @@ DESIGN §8 *A rollback says why*.
   round: the falsifier's checkout, a reaped implementer's debris, an
   integration merge backed out, restarted or put back. Pinned by
   `tests/test_rollback_says_why.py`.
+
+### The round ledger — `rounds.ndjson`
+
+DESIGN §14 *The round ledger*. `ROUNDS_STREAM = "rounds.ndjson"` in the run
+directory. Every event: `{ts, run_id, seq, event, round}`, `round` the id
+`_round_id(worker, label) = "<worker> <label>"` — the pair the round's
+rollback names — and `seq` run-wide (`round_seq`). Nothing is recorded for a
+stand-in with no `data` (`_ledgered`).
+
+- `_round_event(st, event, rid, **fields) -> int`: assigns the next `seq`
+  and queues the event in `round_events`; returns the `seq`.
+- `_flush_round_events(st)`: called only by `State.save()`, after the state
+  write and `_record_verdict_transitions`: appends through
+  `_append_ndjson` every queued event whose `seq` is above the stream's
+  highest (`State._rounds_written`, read once per process from the file),
+  then drops `round_events`. A crash between the two writes leaves them
+  queued in the saved state; the next save appends them once.
+- `_rounds_naming(data) -> {key: [{round, begin}]}`: for each verdict-ledger
+  key, the rounds this save holds that target it — every open round's
+  `items`, and every queued `end`'s `items`. `_record_verdict_transitions`
+  puts it on each verdict event as `rounds`.
+
+- `_open_round(st, worker, label, *, start_sha, items=None, group=None,
+  charges=(), scope=True) -> str`: a `begin` event `{kind, label, group,
+  start_sha, items, charge}` and `open_rounds[id]` with `begin`, its `seq`;
+  saved. `items` maps each
+  targeted item to its verdict at the start; `charges` are `_charge_round`
+  idents, each tied to the round (`round_charges[ident].round`) and listed as
+  draw ids. `scope` sets `_ROUND` (a `ContextVar` of the round id, its
+  record's `commands` list and the value it replaced) in the calling
+  coroutine; `_close_round` puts the replaced value back when the current
+  context holds the round. No `contextvars.Token`: a round may close in
+  another context than it opened in (a resume settles a round a killed
+  process opened).
+- `_in_round(st, rid, coro)`: runs a child coroutine as the open round's
+  work — used where the round opens in a parent loop and its work runs in
+  `_gather_or_cancel` children (blocked and coverage re-drives).
+- `_round_note(what)`: appends to the current round's `commands`; called by
+  `_run_streaming` (`{what: "ran", label, rc, seconds}`, and `rc: null,
+  timed_out: true` on its timeout) and by `_measure_axes` on a memo hit
+  (`{what: "reused", label, tree_sha, passed}`).
+- `_close_round(st, worker, label, *, end_sha, items=None)`: pops the open
+  record and queues `end` `{begin, kind, label, group, outcome: kept |
+  rolled_back, causes, reason, start_sha, end_sha, charge, refund,
+  commands[{..., fate: kept | discarded}], items, changes[{item, from,
+  to}]}` — `begin` the `seq` of the attempt's `begin`; `rolled_back` when
+  `_ledger_rollback` marked it while open; `changes` is `_round_changes(items
+  at open, items)`, the verdicts measured on the round's own commit. A round
+  not open writes nothing.
+- `_ledger_rollback(..., within_round=False)` (from
+  `_record_round_rollback`): a `rollback` event `{begin, kind, label, causes,
+  reason, pre_sha, post_sha, landed, round_open, within_round}` for every
+  rollback (`begin` null when no attempt is open); marks the open round, if
+  any, unless `within_round`.
+- `async _rollback_within_round(st, tree, rev, worker, label) -> bool`
+  (from `_roll_back_round`, before its reset): the round it names is open,
+  `rev` is not its `start_sha`, and `git merge-base --is-ancestor start_sha
+  rev` holds — the rollback keeps a commit the round made, so it does not
+  end the round `rolled_back`.
+- `_refund_round_charge` adds the draws it hands back to the round its
+  record is tied to (`_round_refunded`); `_mark_round_charges_paused` marks
+  each open round `paused`.
+- `_round_continues(st, rid)`: marks the open round `continues` where the
+  record a resume finishes it from is written — a delivery group's
+  `in_flight.verdict`, an acceptance round's `flight.worker`.
+- `_resume_round(st, rid) -> bool`: the code that finishes a marked round
+  takes the open attempt over (`_ROUND` set to its `commands`); False when
+  none is open. Called by `_resolve_in_flight_redrive` before
+  `_redrive_finish_in_flight`, and by the acceptance gate when
+  `_round_resume` returns a result.
+- `_end_interrupted_round(st, rid)`: pops the open attempt and queues its
+  `end` `{begin, outcome: interrupted, causes: ["interrupted"], reason:
+  "paused: <reason>" | "process_ended", refund, commands (discarded),
+  items, changes: []}`; nothing when none is open. Called by `_open_round`
+  on an id already open (a resume redoing a marked round) and by
+  `_resolve_in_flight_redrive`'s undo path after its refund.
+- `_close_interrupted_rounds(st)`, called once in `_run_phases`' resume
+  right after `_validate_resume_state`: `_end_interrupted_round` for every
+  open round not marked `continues`; saves.
+
+Where each round opens and settles:
+
+| round (`worker`) | `label` | opens | settles | `items` |
+|---|---|---|---|---|
+| `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
+| `final conformer` | `round <n>` | same | same | same |
+| `acceptance repair` | `round <n>` | after `gate.round_pre` and `_round_resume` (taken over by `_resume_round` when that returns a result) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit |
+| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit) | `_redrive_group_items`: `item:<i>` (`fail`, then its `probes_after`) and `case:<key>` (held-out failing map) |
+| `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
+| `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
+
+A completeness draw inside a blocked or coverage round joins that round
+(`_round_join_charge`). Pinned by `tests/test_round_ledger.py`.
 
 ### One restore — `_restore_tree` / `leerie_reset_worktree`
 
@@ -17952,6 +18064,7 @@ Two concurrent runs in the same repository share no coordination state.
         ├── verdicts.ndjson          verdict ledger, one line per verdict a `State.save()` persists (`_record_verdict_transitions`; §10 *Verdict ledger*)
         ├── commands.ndjson          one line per confined repository command, written by its spawner (`_record_command`; §2½ *Telemetry*)
         ├── run-report.json          the run's report, derived from the streams above at every exit of an invocation (`_write_run_report`; §10 *Run report*)
+        ├── rounds.ndjson            round ledger, a begin and an end per round and an event per rollback, appended by `State.save()` (`_flush_round_events`; §*The round ledger*)
         └── <heal_subdir>/           heal-loop on-disk state (default: "heal-out/")
             └── <call_type>/         one directory per call_type being healed
                 ├── state.json       heal orchestrator state (history, best, baseline)
@@ -18194,12 +18307,15 @@ command line overrides it.
 | `tracked_test_report` | dict | existing tests the run changed (`_tracked_test_report`, DESIGN §8 *Existing tests the run changed are listed in the PR*): `{files: [{file, deleted?, removed[], cases_removed[], added[], cases_added[], skips_added?, lines_removed?, lines_added?, omitted?}], files_omitted}`, stored once at `phase_finalize` (base to final tree), report-only; rendered by `_pr_tracked_test_lines` under `## Existing tests changed by this run`. Lists are source-ordered and bounded by `_TRACKED_TEST_ITEMS_MAX` / `_TRACKED_TEST_FILES_MAX`; the PR shows at most `_PR_TRACKED_TEST_SHOWN` entries and counts the rest. |
 | `settled_heads` | dict[str, str] | per-sid subtask branch tip at the moment the subtask settled `complete` (`_record_settled_head`, DESIGN §6 *Integrated means the settled commit is on the run branch*); `integrate_wave` requires it to be an ancestor of staging after the merge; reset to the round's `pre_sha` by `_undo_interrupted_redrives`. |
 | `redrive_in_flight` | dict[str, dict] | per-sid write-ahead marker of a re-drive round on the subtask's branch (`_mark_redrive_in_flight`, DESIGN §6 *A re-drive interrupted mid-round is undone, never integrated*): `{kind: "coverage" \| "blocked" \| "completeness", pre_sha, round, status, charges}` (`charges` the round's draw ids), saved before the round's settle and dropped, its charges closed with it, as soon as that subtask's round is decided — each sibling of a wave-end round on its own, right after its own settle returns, never at the end of the round's gather; settled by `_undo_interrupted_redrives` at the top of each execute wave, not by delivery detection; a resume rolls the branch back to `pre_sha`, restores `status` and hands the charges back once (`_undo_interrupted_redrives`). |
-| `round_charges` | dict[str, dict] | the open draw of every round-charged round (`_charge_round`, DESIGN §13 *A round a crash interrupted hands its charge back, once*), by draw ids: `{cells: [{path, n}], undecided?: {path, equals}, paused?: "login" | "out_of_credits" | "rate_limit"}`, one record per group, written in the draw's save and dropped by the round's verdict (`_close_round_charge`) or its refund (`_refund_round_charge`; `State.load()` refunds every record left open). |
+| `round_charges` | dict[str, dict] | the open draw of every round-charged round (`_charge_round`, DESIGN §13 *A round a crash interrupted hands its charge back, once*), by draw ids: `{cells: [{path, n}], undecided?: {path, equals}, paused?: "login" | "out_of_credits" | "rate_limit", round?: <round id the ledger tied it to>}`, one record per group, written in the draw's save and dropped by the round's verdict (`_close_round_charge`) or its refund (`_refund_round_charge`; `State.load()` refunds every record left open). |
 | `round_refunds` | dict[str, str] | draw id → when it was handed back; a draw found here when its round is interrupted again stays spent (`_refund_round_charge`). A draw handed back after an account pause (`paused`) is never recorded here. |
 | `unsettled` | dict[str, str] | the write-ahead registry of what the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*; *What the bring-back may publish* above): key to the commit a pending step may take the run branch back to. Written by `_unsettle` in the save of the step's own marker or decision, dropped by `_settle` in the save of its outcome. `host_bring_back_run_branch` publishes the merge base of the tip and every value, and nothing when it cannot read it. Absent when nothing is pending. |
 | `integration_unjudged` | dict[str, str] | per-sid write-ahead marker of an integrator merge not yet judged (`_mark_integration_unjudged`, DESIGN §6 *A committed resolution is not a judged one*): the merge's first parent, saved before the integrator is spawned and dropped once the integration is decided (`_clear_integration_unjudged`); a resume that finds it with no `integration_gate[sid]` and the sid merged runs the integration gate on the committed merge. |
 | `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}, watch?{item_index: {sample, sha, since}}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`; `watch`: the watched set, `_ratchet_watch_join`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
-| `round_rollbacks` | list[dict] \| absent | every worker round rolled back (`_record_round_rollback`, DESIGN §8 *A rollback says why*): `[{site, worker, label, reason, pre_sha, post_sha, rolled_back}]`; `rolled_back` false when the reset did not land. |
+| `round_rollbacks` | list[dict] \| absent | every worker round rolled back (`_record_round_rollback`, DESIGN §8 *A rollback says why*): `[{site, worker, label, reason, causes, pre_sha, post_sha, rolled_back}]`; `causes` the sorted typed causes (`ROLLBACK_CAUSES`); `rolled_back` false when the reset did not land. |
+| `open_rounds` | dict[str, dict] \| absent | the rounds open in the round ledger (`_open_round`, DESIGN §14 *The round ledger*), by round id `"<worker> <label>"`: `{begin, kind, label, group, start_sha, items{key: verdict}, charge[draw ids], refund[draw ids], commands[{what: ran \| reused, label, ...}], rollback?{causes, reason, landed} \| null, paused?, continues?}`; `begin` the `seq` of its `begin` event, `items` keyed as the verdict ledger keys its entries (`item:<n>`, `subtask:<id>`, `case:<key>`, `set:<n>`, `axis:<name>`); each removed by its `end` (`_close_round`, or `_end_interrupted_round`). |
+| `round_seq` | int \| absent | the last round-ledger event `seq` assigned (`_round_event`), run-wide. |
+| `round_events` | list[dict] \| absent | round-ledger events queued for the next save to append to `rounds.ndjson` (`_flush_round_events`), dropped once appended; a crash between the state write and the append leaves them here for the next save, which skips every `seq` the stream already holds. |
 | `delivery_redrive` | dict \| absent | the delivery re-drive record (`_run_delivery_redrive`, DESIGN §8 *Delivery re-drive*): `{start_sha, rounds[{round, held_mode, groups[{group, members[], notes[kinds], skipped?, extra_swing? (its owners' shared counter was spent, but it held a drivable evidence key never handed to a worker, so DESIGN §8 rule 8 admitted it for one swing — `_redrive_never_handed`, `_redrive_time_left`), rollback_pass?[item indices whose probe passed on the group's commit when it was rolled back — `_redrive_passing_rollback`], escalation_swing? (its live notes are a scheduled base-form or keep-both escalation, driven while `_redrive_time_left` whatever its owners' counters read and drawing no round from them — DESIGN §8 rule 8's second exception bounds it by its own record, `_redrive_escalation_open`), escalated?, pre_sha?, charge_draws?[{path, n}] (the draws of its members' round, recorded with its charge; absent for a group that drew none), interrupted?{refunded} (written by `_resolve_in_flight_redrive` when a crash cut the group off: `refunded` true when no draw stands, `_round_draw_stands`; `_redrive_rounds_spent` counts its round only when it has draws and this is false — DESIGN §13 *A round handed back spends no budget of any kind*), post_sha?, implementer?{status?, summary?, error?}, fixed[], broke[], ctl_new[], new_failures[], restored (how many confirmed regressions of existing tests the group made pass again in their base form, measured failing on its start and passing on its commit — `base_form_fixed`, each once), broken (every case it broke, of any kind, counted once by id; `_redrive_verdict`), whole_file_broke[] (its breaks that name a whole file — a test ID the report recorded `load_error`, or a set or control key failing with no per-case record — which no restore pays for), resource_affected[] (B\* mixed evidence only), pre_existing[], unmeasured[] (a set or the test IDs with no verdict, and B\* `no_verdict` IDs), selfcheck_calls?[{args[], subset[], name_filter, rc, secs_total}] (the group's self-check calls, first 50), unclean_tree?[] (the porcelain lines a group's implementer left past `clean_tree_reasks`; the group is then `rolled_back`), rollback_reason? (why a group was rolled back, in words: `_redrive_rollback_reason`, or the unclean tree), committed_staged[] (shown set paths a commit names — `git log --name-only -m pre..post` — and paths whose committed blob holds a span of a shown set's source — `_history_heldout_hits`), worse?, zero_progress?, trade?, gate?{void, weakened[], schema[], ast[] \| null}, intermittent_regression?[], ratchet?, ratchet_regressed?[], watch_unchecked?[] (watched items whose check raised, or every watched item when its ratchet raised; the group is then `rolled_back`), watch_unmeasured?[] (watched items whose probe gave no verdict on a side; decides nothing), base_form_fixed?[case IDs], added_test_breach?[paths in words] (`_redrive_added_test_breach`, every group with a moved HEAD), test_closure_breach?[paths in words], ci_layout_licensed?[run-added test files a red merge check located its fault in, changed in layout alone with their runner agreeing, #700], dropped_cases?[case IDs], items_driven[item indices a group drove], items_budget_skipped[item indices a group held with no member left a re-drive round], evidence_handed["<item index>:<evidence key>" a driven group's notes carried, `_redrive_evidence_keys`, charged when the group is driven], handed_draws{"<item index>:<evidence key>": n} (the key's draws, `_redrive_charge_handed`), handed_refunds["<item index>:<evidence key>@<n>"] (draws handed back once after an interruption, `_redrive_refund_handed`), unrouted_items?[{item_index, item, reason: no_owner | budget | unreproducible | no_code_target | after_last_round, probed?}] (at the end, `_redrive_unrouted_items(open_items, handed, budget_skipped, stopped_on_budget, seen=None)` over `_redrive_unrouted_entries(notes, records)` — `_redrive_item_notes`' own output, per still-open note or record `{item_index, item, keys, drivable, reason, probed}`: `keys` the note's or record's `keys`, `drivable` a note's `evidence_keys` (none for a record), `reason` and `probed` a record's own, else the note's `undriven` — in item order: an item with every key in `handed` (`evidence_handed`) is not listed; else, when a missing key is `drivable`, `budget` if the item is in `budget_skipped` or `stopped_on_budget`, else `after_last_round` if `seen` is not None and a missing drivable key is not in it, else `no_owner`; else the entry's `reason`, with `probed` when `unreproducible`; read by `_decide_outcome`'s reasons — one line naming every unrouted item and reason, then per item: `unreproducible`, that a confirmed falsifier probe of the item's words `probed` fails under B\* and the probe is held-out content no fixer could see, so no re-drive round was spent on it, or, for an item in `items_driven`, so no re-drive worker was handed it (the item's other evidence was driven); `no_code_target` (a process item with no shown probe whose owners take it and no typed `locations` line `git blame` gives an owner, `_redrive_location_owners`), "item <i> is a constraint over the whole change whose unmet evidence names no code a subtask changed, so no re-drive worker could be handed it"; `after_last_round`, "item <i>'s unmet evidence was confirmed on the tree that ships after the re-drive's last round, so no re-drive worker was handed it"; any other reason for an item in `items_driven`, "item <i> was driven on earlier evidence; its latest confirmed evidence reached no re-drive worker (<reason>)" — and `_prior_delivery_residual`'s `unrouted_items`), kept_unsettled?[], probes_after?{"<item>": pass \| fail \| unmeasured} (`_redrive_probe_verdicts`), probe_conflict?{items[], tests[{id, file, rev?, form?}]} (`_redrive_pinned_breaks`), probe_withdrawn?[item indices whose probe `_redrive_withdraw_probes` withdrew: no keep-both swing, no contest, re-checked after the rollback], pinned_unjudged?{items[], cases} (a rolled-back group whose commit made the probes of `items` pass and broke `cases` pinned cases, more than `_redrive_break_judged` lets the contradiction judge read: no contest, the items driven again — DESIGN §8 *A break too wide to judge contests nothing*), run_test_change?{cases[], files[], items[], sets[] (the held-out set cases that won, `set_case`), from_sha, implementer, post_sha?, no_change?, void?} (`_redrive_run_test_change`: the same-round follow-up that changes the run-written cases the item wins), probe_objections?[] (`_redrive_probe_objections`), flip_regressed?[{item_index, round, group, pre_sha, post_sha, case_id, probe_saved{dir, file}, b_star}] (`_redrive_flip_culprit`: a met item's confirmed probe passed on the group's start and failed on its commit under B\*, read after the last round; the group is then `rolled_back`), defects_closed?[] (`solution_defect` keys an earlier kept group drove, not handed on), defects_driven?[] (the `solution_defect` keys the group was handed, when it was not rolled back), rolled_back?, rollback_failed?}]}], pending_controls[], rollback_passes{"<item index>:<evidence key>": [{round, group, commit, reason}]} (each probe-passing rollback of a key; the first un-hands it, DESIGN §8 rule 8), trade_pairs[[fixed, broken]] (also each same-item pair `["<i>:<handed falsifier key>", "<i>:<watched falsifier key>"]` of `_redrive_own_probe_pairs(rat, live, probes_after, _ratchet_watch(st))`: a rolled-back group's `unmet_item` note whose probe read `pass` while the ratchet's watch saw the same item's watched probe flip; the group records them as `own_probe_trade[]`, and a pair already in `trade_pairs` adds `_redrive_own_probe_contests(...)` — `{item_index, kind: "own_probes", probe_test_file, watched_case, tests: [], round, group}` — to `contested_probes` (no `conflicts` entry: `_decide_outcome` names it once, by its `_redrive_contest_text`), DESIGN §8 *A confirmed probe's reading is the task's to settle*, point 3), contradiction_verdicts[] (every `_contradiction_verdict`, DESIGN §8 *Delivery re-drive* rule 4; a group's `task_required?[{id, item_index, set_case?, form?}]` names the pinned cases it broke that every one settled `exclusive`; a verdict whose independent side is a shown held-out set case — `_redrive_set_sides`, judged against run-written cases only (DESIGN §8 *A held-out set case the run's test contradicts is judged the same way*) — carries `set_case` (`"<set index>:<file>::<case id>"`) and `item_index` null), withdrawn_probes[{item_index, probe_test_file, qid, round, group}] (`_redrive_withdraw_probes`: a probe the intent resolver found the task does not ask for, DESIGN §8 *A probe the task does not ask for is withdrawn*; its row's handed falsifier sample is `confirmed: False` with `withdrawn{qid, round, group}`), contested_probes[{item_index, kind?: own_probes, probe_test_file, watched_case?, tests[{id, file, rev?, form?}], round, group}] (`kind: own_probes`: two of the item's confirmed probes traded twice, its `_redrive_contest_text` "item <i>: two of its confirmed falsifier probes cannot both pass with the approaches tried — making <file> pass turned its watched probe case <case> from passing to failing twice …"; otherwise a measured conflict: a group's commit made the probe pass and broke a case an existing test pins; the item is passed to `_redrive_item_notes(contested=)`, so its probe is never handed on again; `_decide_outcome` adds, per still-unmet item, `_redrive_contest_text` of its first record — "item <i>: its falsifier probe <file> conflicts with existing tests — the re-drive change that made it pass (round <r>, group <g>) broke <n> case(s) they pin: <ids> … [(<k> of them in tests this run itself wrote), when a `tests[]` row has `form: run`]; the change was rolled back and the probe is not driven again — a person decides; the item stays unmet" — and `_collect_unmet_evidence` its `conflicts_with`), probe_objections[{item_index, probe_test_file, kind, reason, round, group}] (every kept objection, unverified; `_decide_outcome` adds, per still-unmet item, `_redrive_objection_text` of each of its first 3 — "item <i>: a re-drive fixer objected to its falsifier probe <file> (<kind>): "<reason>" — its own words, not verified by leerie; it exempts nothing" — and `_collect_unmet_evidence` its `objections`), held_round_done?, flip_rollbacks?[{group, pre_sha, items[], landed}] (each reset a flip caused: staging back to the earliest culprit group's `pre_sha`), conflicts[{pairs[], round, reason}] (each recurring (fixed, broken) trade pair, DESIGN §8 rule 5: the fixed side's set file is no longer handed to any group, every other open note keeps its rounds; a pair whose broken side the contradiction judge settled task-required is never recorded; `_redrive_conflicts(rec)` reads them, with a legacy single `conflict?{pairs[], round, reason}` a state written before this list existed may carry), contradictions[{fixed, tracked_test, file, round}], defects_handed[`_solution_defect_key`s of every `solution_defect` note a driven group carried, kept or rolled back, charged when it is driven and never handed back: a key not in it is a defect no worker was handed, DESIGN §8 rule 8], defects_driven?[`_solution_defect_key`s of the latest judgment's residual defects (`_final_defects_record`) driven by a group that was not rolled back since that judgment — a re-decision that reports a key again removes it (`judge_defects()`), so it is open again: a group not rolled back adds the `solution_defect` keys it was handed, also recorded as its own `defects_driven[]`; a flip's rollback (`roll_back_flips`) then drops, through `_redrive_defects_unkept(rec)`, every key a now rolled-back group's `defects_driven` names and no group still not rolled back does], base_form_open[`_redrive_base_form_notes`], base_form_measured[{sha, files[], failing[], passed[], unknown[]}] (`_redrive_base_form_remember`: the last 4 base-form measurements of a commit, each group's start read from them), base_form_driven{key: {file, cases[], fixed[], reopened?[] (fixed cases a later kept group broke again: not fixed), outcome, attempts[{round, group, cases[], escalation, model, effort, outcome: interrupted | kept | no_change | rolled_back | rollback_failed, fixed[], reason?}]}}, kept_unsettled?[{group, ids[], sized_out[], files{id: file}, unchecked_items[]}] (a kept group's `budget_short_unsettled` candidates and its ratchet's `exec_unchecked` items, listed by `_set_redrive_unsettled_gap`), items_rechecked_sha?, in_flight?{pre_sha, round, group, handed[{key, n}], charge?, paused? (`_mark_round_charges_paused`), verdict? (the group's verdict record, written once its implementer's commit is in and its tree clean: `{…, drive_sha, head, steps, finishes}`, §Delivery re-drive)}, rollback_failed?, final_sha?, done}` (`rollback_failed`: a group's reset did not land; the re-drive stopped with its commits on staging); `done` is the resume sentinel; each conflict's `reason` is one of `_decide_outcome`'s reasons verbatim. |
 | `provision` | dict | output of `phase_provision` (DESIGN §6½), plus `gate` (`skipped` \| `degraded` \| `passed`, `_record_provision_gate`) once `phase_provision_gate` has a result. `_run_phases` runs both after the `plans_after_classify` block, keyed on `recipe` and on `gate` (DESIGN §6 *Resumable planning*). |
 | `external_preconditions` | list[dict] | planner-declared `extent: external` `requires` entries collected during `phase_reconcile` (DESIGN §5 `requires.extent`). Each item is `{tag, reasons: [{sid, reason}, …], originating_subtasks: [sid, …]}`, deduped by tag. |
@@ -18667,7 +18783,7 @@ replace — never by a verdict's writer.
 | `_verdict_checks(row) -> list[str]` | Pure. The checks recorded on an item row: `redrive_recheck` (supersedes the detection judge), else `judge.settled_by` or `judge`; then `falsifier`; then `test_id_diff` for a `test_outcome_part`. |
 | `_verdict_calls(*records)`, `_falsifier_calls(fal)` | Pure. The `call_ids` the records name, in order, each once; a falsifier record's samples' calls in sample order. |
 | `_fold_verdict_ledger(run_dir) -> dict[str, dict]` | The last event body per key, null-verdict keys removed; read through `_iter_ndjson_records`. Equal to `_verdict_projection` of the state the last save wrote. |
-| `_record_verdict_transitions(st)` | Seeds `st._verdicts_seen` from `_fold_verdict_ledger` on a process's first save; appends one event per key whose body differs (a key gone → `verdict: null`), with the projection's `calls` and `round` for that key; fsyncs; an out-of-space errno raises `DiskLowSpace`, as `save()` does. |
+| `_record_verdict_transitions(st)` | Seeds `st._verdicts_seen` from `_fold_verdict_ledger` on a process's first save; appends one event per key whose body differs (a key gone → `verdict: null`), with the projection's `calls` and `round` for that key and the rounds `_rounds_naming` gives it, each through `_append_ndjson` (fsynced; an out-of-space errno raises `DiskLowSpace`, as `save()` does). |
 
 Event fields:
 
@@ -18683,6 +18799,7 @@ Event fields:
 | `reason` | item: the row's `reason`; subtask: its `blocked` reason, its `unconverged_subtasks` reason, or the operator's acceptance (`accept-blocked` / `accept-integration`); `verdict_dropped` / `removed` for a null verdict |
 | `round` | item: `{round, group}` of `delivery_redrive.in_flight`, else the last `delivery_redrive.rounds[].round`; subtask: `redrive_rounds[id]`; else `null` |
 | `calls` | the `call_id`s in `calls.ndjson` of the worker calls the verdict's checks made, read from its record (`_calls_collected`); `[]` for a verdict no worker call produced (a status, a drop, the ratchet's downgrade, the task deciders) |
+| `rounds` | `[{round, begin}]`: the round-ledger rounds this save holds whose items include `key` (`_rounds_naming`; §*The round ledger*) — open, or ending in this save |
 
 Pinned by `tests/test_verdict_ledger.py`.
 

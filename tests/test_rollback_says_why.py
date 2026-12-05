@@ -134,6 +134,7 @@ def test_a_kept_group_records_no_rollback(leerie, tmp_path, monkeypatch):
 class _St:
     def __init__(self) -> None:
         self.data: dict = {}
+        self.run_id = "run-1"
 
     def save(self) -> None:
         pass
@@ -142,15 +143,16 @@ class _St:
 def test_a_resume_finishing_the_same_reset_lists_it_once(leerie):
     st = _St()
     leerie._record_round_rollback(st, "acceptance repair", "round 1", "why",
+                                  causes=["no_progress"],
                                   pre_sha="a" * 40, post_sha="b" * 40)
     leerie._record_round_rollback(st, "acceptance repair", "round 1", "why",
-                                  pre_sha="a" * 40)
+                                  causes=["no_progress"], pre_sha="a" * 40)
     (row,) = st.data["round_rollbacks"]
     assert row["post_sha"] == "b" * 40      # the first read of the head
     assert len(st.data["needs_human_verification"]) == 1
     # A different round is a different row.
     leerie._record_round_rollback(st, "acceptance repair", "round 2", "why",
-                                  pre_sha="c" * 40)
+                                  causes=["no_progress"], pre_sha="c" * 40)
     assert len(st.data["round_rollbacks"]) == 2
     assert len(st.data["needs_human_verification"]) == 2
 
@@ -159,7 +161,8 @@ def test_a_reset_that_failed_says_the_commits_remain(leerie, monkeypatch):
     logged = _logged(leerie, monkeypatch)
     st = _St()
     leerie._record_round_rollback(st, "conformer", "s1 round 0", "why",
-                                  pre_sha="a" * 40, landed=False)
+                                  causes=["unclean_tree"], pre_sha="a" * 40,
+                                  landed=False)
     assert st.data["round_rollbacks"][0]["rolled_back"] is False
     assert "STILL ON THE BRANCH" in \
         st.data["needs_human_verification"][0]["detail"]
@@ -169,7 +172,7 @@ def test_a_reset_that_failed_says_the_commits_remain(leerie, monkeypatch):
 def test_what_to_do_survives_the_pr_entry_cap(leerie):
     st = _St()
     leerie._record_round_rollback(st, "conformer", "s1 round 0", "x" * 2000,
-                                  pre_sha="a" * 40)
+                                  causes=["unclean_tree"], pre_sha="a" * 40)
     body = leerie._format_pr_end_state_section(st.data)
     (line,) = [ln for ln in body.splitlines() if "s1 round 0" in ln]
     assert "its commits are not in the PR" in line

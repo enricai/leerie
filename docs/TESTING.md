@@ -11608,3 +11608,42 @@ moved: the reads became the install's inputs, and the test caught it.
 Without the record call the streamed-command tests fail (6); without the
 reason stacking and one purpose declaration, 4; with the reuse flag set
 false, the view-moves test.
+
+## Every round leaves one begin and one end event (#716)
+
+Re-drive, held-out repair and conformance rounds left their outcome in at
+least four state keys and some log lines, with no record of which
+measurements a round produced or reused, which it discarded, or what it was
+charged and refunded. `tests/test_round_ledger.py` drives the real
+`_run_conformance_phase` (a protected-path rollback and a kept round, alone
+and over several rounds) and reads `rounds.ndjson`: one `begin` and one
+`end` per round, with the outcome, the typed rollback causes, the start and
+end trees, and per-item verdict changes. Also pinned: an account pause
+followed by a real `State` reload and `_close_interrupted_rounds` ends the
+open round `interrupted` with reason `paused: …`; a round opened by
+`_mark_redrive_in_flight` and never cleared ends `process_ended`; the resume
+branch of `_run_phases` closes interrupted rounds right after
+`_validate_resume_state` (AST order); a rollback of an already-kept round is
+its own `rollback` event; `_record_round_rollback` refuses an unknown or
+empty cause; the delivery re-drive's causes come from the same builder as
+its reason words; a `_measure_axes` memo hit is recorded `reused`; and a real
+`_run_streaming` under the Landlock shim is recorded `ran` with its exit
+code, `discarded` when the round rolls back. Each event is written once and
+never ahead of the state: a begin the stream already holds is not appended
+again by the next process's save, and one the append never reached (the
+process killed between the state write and the append) is appended by the
+resumed run's next save; a round run again under its label after a crash is
+a second attempt, each `end` naming its own `begin` `seq`; and a verdict
+event made while a round targets its item names that round and attempt
+(`item:<n>` keys shared with the verdict ledger), an untargeted item none.
+On the real acceptance gate, stopped and resumed by
+`tests/test_acceptance_round_resume.py`'s harness: a round finished on
+resume from its worker's record is one attempt (one `begin`, one `kept`
+`end`); one whose record no longer matches staging is redone, its first
+attempt ending `interrupted` before the second begins. The real
+`_roll_back_round` on a real tree: a rollback to a commit the open round made
+records `within_round` and the round still ends `kept`; one to its start ends
+it `rolled_back` with the rollback's causes.
+With `_ledger_rollback` not marking the open round, the conformer's round not
+opened, the resume sweep a no-op, or `_flush_round_events` not skipping the
+`seq`s the stream holds, the matching tests fail.
