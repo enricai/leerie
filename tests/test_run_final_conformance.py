@@ -904,7 +904,9 @@ def test_run_final_conformance_called_between_execute_and_finalize(leerie):
     src = inspect.getsource(leerie._run_phases)
     exec_idx = src.find("await phase_execute(")
     final_idx = src.find("await _run_final_conformance(")
-    finalize_idx = src.find("await phase_finalize(")
+    # The delivering path's finalize, the last: a run of several
+    # repositories finalizes earlier, on a path that runs no conformance.
+    finalize_idx = src.rfind("await phase_finalize(")
     assert exec_idx != -1, "phase_execute call missing"
     assert final_idx != -1, "_run_final_conformance call missing"
     assert finalize_idx != -1, "phase_finalize call missing"

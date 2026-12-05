@@ -429,6 +429,13 @@ entry instead:
 ]
 ```
 
+In a run over several repositories each `where_paths` item names its
+repository (see *Output*), so the field reads, for example:
+
+```json
+"where_paths": [{"repo": "api", "path": "src/client.py"}]
+```
+
 Kinds: `"unexercised_behavior"` (the new path's runtime behavior was never
 executed here — pairs with `exercised: false` above),
 `"external_contract_assumption"` (behavior depends on an undocumented or
@@ -589,6 +596,16 @@ Return **only** this JSON object as your final message — no prose, no fences:
 }
 ```
 
+- `repo` (only in a run over several repositories, where the schema requires
+  it): every path you report names its repository, which is the `repo` of your
+  subtask's spec. Each `criteria_results` `locations` entry carries `repo`
+  beside `path`, each `probe_objections` entry carries `repo` beside
+  `probe_test_file`, and each `self_reported_risks` `where_paths` item is
+  `{"repo": "<alias>", "path": "<path>"}` instead of a bare string. Paths are
+  relative to that repository. A `repo` other than the subtask's is rejected.
+  `checkpoint_path` and `external_resource_claim` take no `repo`. In a
+  single-repository run the schema has no `repo` field: omit it and keep
+  `where_paths` a list of strings.
 - `complete` means your §8 confidence gate cleared: both `root_cause`
   and `solution` ≥ 9.0 with falsifier evidence. `criteria_results` is
   recorded but not gating — `met: false` entries become warnings, not
@@ -611,8 +628,10 @@ value. The orchestrator routes on it, not on your `blocker` text:
   Say exactly what you checked, and back it with `criteria_results`: one
   entry per criterion, `met` as you found it, `evidence` saying what you
   saw, and `locations` listing each file you read for it as
-  `{"path": "<repo-relative path>", "start_line": N, "end_line": M}`. The
-  orchestrator runs the subtask's verify commands, then has an independent
+  `{"path": "<repo-relative path>", "start_line": N, "end_line": M}` (in
+  a run over several repositories,
+  `{"repo": "<alias>", "path": "<repo-relative path>", "start_line": N, "end_line": M}`).
+  The orchestrator runs the subtask's verify commands, then has an independent
   reader check every location you cite against the criteria. A claim it
   finds a gap in is driven again with that gap as input; a claim neither
   can decide ends the subtask unconverged without another round.

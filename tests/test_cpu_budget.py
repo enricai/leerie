@@ -960,7 +960,7 @@ def test_an_entry_names_the_host_wide_ledger(leerie, tmp_path, monkeypatch):
         tmp_path / "state" / ".host" / "cpu-ledger"
     src = LEERIE_PY.read_text()
     entry = src.index("    _require_confinement(st.run_dir, leerie_root, "
-                      "repo_root)\n")
+                      "config_root)\n")
     conf = src.index("    _configure_cpu_ledger(_host_shared_dir(st) / "
                      "_CPU_LEDGER_DIRNAME)\n")
     assert conf < entry and "def main" in src[:conf]

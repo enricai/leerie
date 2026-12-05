@@ -254,7 +254,7 @@ def test_phase_builds_repo_map_when_not_skipped(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     _run(leerie.phase_artifact_registry("task", st, _CAPS, _MODELS, _EFFORTS))
     assert len(calls) == 1
-    assert calls[0][0] == Path(__import__("os").getcwd())
+    assert calls[0][0] == Path(st.repo_root)
     assert calls[0][1] == st.leerie_root
     assert "ranked-repo-map-text" in captured["user_prompt"]
 

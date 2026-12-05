@@ -24,6 +24,7 @@ implicated domains are mechanically derivable and the re-plan can be scoped.
 """
 from __future__ import annotations
 
+import os
 import pytest
 
 
@@ -230,6 +231,7 @@ def test_first_unresolvable_verdict_replans_rather_than_dies(
 
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             self.data = {}
         def save(self):
             pass
@@ -297,6 +299,7 @@ def test_budget_die_does_not_consume_the_recovery(leerie, monkeypatch):
 
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             # Budget all but exhausted, so the real preflight dies.
             self.data = {"categories": ["feature-implementation",
                                         "bug-fixing"],
@@ -353,6 +356,7 @@ def test_recovery_survives_a_budget_die_and_a_resume(leerie, monkeypatch):
 
     class _St:
         def __init__(self):
+            self.repo_root = os.getcwd()
             self.data = {"categories": ["feature-implementation",
                                         "bug-fixing"],
                          "worker_count": 199}

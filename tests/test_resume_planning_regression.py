@@ -52,7 +52,7 @@ def _subtask(sid: str, *, criteria: str = "criteria met", **kw) -> dict:
         "intent": f"intent for {sid}",
         "success_criteria_seed": criteria,
         "runs_commands": [],
-        "files_likely_touched": [],
+        "repo": "app", "files_likely_touched": [],
         "provides": [],
         "requires": [],
         "depends_on": [],
@@ -85,7 +85,6 @@ def _args(**overrides) -> SimpleNamespace:
         no_push=False,
         pr_template=None,
         pr_base_branch=None,
-        group_id=None,
         inspect_dirs=[],
         no_verify=False,
     )
@@ -199,7 +198,7 @@ def _stub_upstream_phases(leerie, monkeypatch, calls: dict):
     monkeypatch.setattr(
         leerie, "_warn_provider_subset_subtasks", lambda plans: None)
 
-    def _offtree(plans, repo_root, inspect_dirs, st):
+    def _offtree(plans, roots, inspect_dirs, st):
         calls["_filter_offtree_subtasks"] = calls.get(
             "_filter_offtree_subtasks", 0) + 1
     monkeypatch.setattr(leerie, "_filter_offtree_subtasks", _offtree)
@@ -260,6 +259,7 @@ def test_satisfied_sweep_resume_probes_only_uncached_and_reaches_schedule(
             }
         },
     })
+    st.repo_root = repo  # the checkout whose HEAD the cache names
     caps = _caps(leerie, skip_budget_check=True)
     args = _args()
 

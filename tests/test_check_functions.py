@@ -408,7 +408,7 @@ class TestCheckPlannerOutput:
         plan = self._plan([{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": ["src/foo.ts"],
+            "repo": "app", "files_likely_touched": ["src/foo.ts"],
             "depends_on": [], "size": "small",
         }])
         assert leerie.check_planner_output(plan, tmp_path, "testing") == []
@@ -417,6 +417,7 @@ class TestCheckPlannerOutput:
         plan = self._plan([{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
+            "repo": "app",
             "files_likely_touched": ["nonexistent/deep/file.ts"],
             "depends_on": [], "size": "small",
         }])
@@ -428,7 +429,7 @@ class TestCheckPlannerOutput:
         plan = self._plan([{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": ["src/new-file.ts"],
+            "repo": "app", "files_likely_touched": ["src/new-file.ts"],
             "depends_on": [], "size": "small",
         }])
         assert leerie.check_planner_output(plan, tmp_path, "testing") == []
@@ -475,11 +476,11 @@ class TestCheckPlannerOutput:
         plan = self._plan([
             {"id": "test-001", "title": "a",
              "success_criteria_seed": "x",
-             "files_likely_touched": ["src/foo.ts"],
+             "repo": "app", "files_likely_touched": ["src/foo.ts"],
              "depends_on": [], "size": "small"},
             {"id": "test-002", "title": "b",
              "success_criteria_seed": "y",
-             "files_likely_touched": ["src/foo.ts"],
+             "repo": "app", "files_likely_touched": ["src/foo.ts"],
              "depends_on": [], "size": "small"},
         ])
         issues = leerie.check_planner_output(plan, tmp_path, "testing")
@@ -494,12 +495,12 @@ class TestCheckPlannerOutput:
         plan = self._plan([
             {"id": "test-001-r1", "title": "region 1",
              "success_criteria_seed": "x",
-             "files_likely_touched": ["src/big.ts"],
+             "repo": "app", "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "test-001",
              "depends_on": [], "size": "small"},
             {"id": "test-001-r2", "title": "region 2",
              "success_criteria_seed": "y",
-             "files_likely_touched": ["src/big.ts"],
+             "repo": "app", "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "test-001",
              "depends_on": [], "size": "small"},
         ])
@@ -514,12 +515,12 @@ class TestCheckPlannerOutput:
         plan = self._plan([
             {"id": "test-001-r1", "title": "region 1",
              "success_criteria_seed": "x",
-             "files_likely_touched": ["src/big.ts"],
+             "repo": "app", "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "test-001",
              "depends_on": [], "size": "small"},
             {"id": "test-009", "title": "unrelated",
              "success_criteria_seed": "z",
-             "files_likely_touched": ["src/big.ts"],
+             "repo": "app", "files_likely_touched": ["src/big.ts"],
              "depends_on": [], "size": "small"},
         ])
         issues = leerie.check_planner_output(plan, tmp_path, "testing")
@@ -529,7 +530,7 @@ class TestCheckPlannerOutput:
         plan = self._plan([{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": [".leerie/state.json"],
+            "repo": "app", "files_likely_touched": [".leerie/state.json"],
             "depends_on": [], "size": "small",
         }])
         issues = leerie.check_planner_output(plan, tmp_path, "testing")
@@ -568,7 +569,7 @@ class TestCheckPlannerOutput:
         plan = {"subtasks": [{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": ["src/foo.ts"],
+            "repo": "app", "files_likely_touched": ["src/foo.ts"],
             "depends_on": [], "size": "small"}],
             "status": "ready", "domain": "testing",
             # decomposition_quality below the 9.0 gate, task_understanding above
@@ -587,7 +588,7 @@ class TestCheckPlannerOutput:
         plan = {"subtasks": [{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": ["src/foo.ts"],
+            "repo": "app", "files_likely_touched": ["src/foo.ts"],
             "depends_on": [], "size": "small"}],
             "status": "ready", "domain": "testing",
             "confidence": _conf(task_understanding=2.0,
@@ -658,7 +659,7 @@ class TestAdherenceGateAdvisoryVsGating:
         plan = {"subtasks": [{
             "id": "test-001", "title": "t",
             "success_criteria_seed": "check",
-            "files_likely_touched": ["src/foo.ts"],
+            "repo": "app", "files_likely_touched": ["src/foo.ts"],
             "depends_on": [], "size": "small"}],
             "status": "ready", "domain": "testing",
             "confidence": _conf(task_understanding=9.5,
@@ -677,13 +678,13 @@ class TestCheckReconcilerOutput:
         output = {"renames": [], "added_subtasks": [],
                   "confidence": _conf(reconciliation=9.0)}
         plans = self._plans_with_provides(["tag-a"])
-        assert leerie.check_reconciler_output(output, plans) == []
+        assert leerie.check_reconciler_output(output, plans, roots={}) == []
 
     def test_rename_to_nowhere(self, leerie):
         output = {"renames": [{"sid": "x", "from": "a", "to": "ghost"}],
                   "added_subtasks": []}
         plans = self._plans_with_provides(["tag-a"])
-        issues = leerie.check_reconciler_output(output, plans)
+        issues = leerie.check_reconciler_output(output, plans, roots={})
         assert any("RENAME_TO_NOWHERE" in i for i in issues)
 
     def test_rename_to_existing_clean(self, leerie):
@@ -691,19 +692,19 @@ class TestCheckReconcilerOutput:
                   "added_subtasks": [],
                   "confidence": _conf(reconciliation=9.0)}
         plans = self._plans_with_provides(["tag-a"])
-        assert leerie.check_reconciler_output(output, plans) == []
+        assert leerie.check_reconciler_output(output, plans, roots={}) == []
 
     def test_bad_prefix(self, leerie):
         output = {"renames": [],
                   "added_subtasks": [{"id": "zz-001", "depends_on": []}]}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(output, [{"subtasks": []}], roots={})
         assert any("BAD_PREFIX" in i for i in issues)
 
     def test_self_dep(self, leerie):
         output = {"renames": [],
                   "added_subtasks": [{"id": "feat-001",
                                       "depends_on": ["feat-001"]}]}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(output, [{"subtasks": []}], roots={})
         assert any("SELF_DEP" in i for i in issues)
 
 
@@ -751,9 +752,9 @@ class TestCheckOverlapJudgeOutput:
     def _plans(self):
         return [{"subtasks": [
             {"id": "feat-001", "provides": ["tag-a"],
-             "files_likely_touched": ["src/a.ts"]},
+             "repo": "app", "files_likely_touched": ["src/a.ts"]},
             {"id": "refactor-001", "provides": [],
-             "files_likely_touched": ["src/b.ts"]},
+             "repo": "app", "files_likely_touched": ["src/b.ts"]},
         ]}]
 
     def test_clean(self, leerie, tmp_path):
@@ -774,10 +775,10 @@ class TestCheckOverlapJudgeOutput:
     def test_drop_breaks_graph(self, leerie, tmp_path):
         plans = [{"subtasks": [
             {"id": "feat-001", "provides": ["needed-tag"],
-             "files_likely_touched": ["src/a.ts"],
+             "repo": "app", "files_likely_touched": ["src/a.ts"],
              "requires": []},
             {"id": "feat-002", "provides": [],
-             "files_likely_touched": ["src/a.ts"],
+             "repo": "app", "files_likely_touched": ["src/a.ts"],
              "requires": [{"tag": "needed-tag", "extent": "in_plan"}]},
         ]}]
         output = {"collisions": [{
@@ -794,9 +795,11 @@ class TestCheckOverlapJudgeOutput:
         §5½ *Sub-file*) and must be flagged regardless of the judge's
         free-text reasoning."""
         plans = [{"subtasks": [
-            {"id": "feat-002-r1", "files_likely_touched": ["src/big.ts"],
+            {"id": "feat-002-r1", "repo": "app",
+             "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "feat-002"},
-            {"id": "feat-002-r2", "files_likely_touched": ["src/big.ts"],
+            {"id": "feat-002-r2", "repo": "app",
+             "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "feat-002"},
         ]}]
         output = {"collisions": [{
@@ -813,9 +816,11 @@ class TestCheckOverlapJudgeOutput:
         _cofile_cluster groups must still be reported — the check must
         not over-suppress an accidental same-file overlap."""
         plans = [{"subtasks": [
-            {"id": "feat-002-r1", "files_likely_touched": ["src/big.ts"],
+            {"id": "feat-002-r1", "repo": "app",
+             "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "feat-002"},
-            {"id": "refactor-009", "files_likely_touched": ["src/big.ts"]},
+            {"id": "refactor-009", "repo": "app",
+             "files_likely_touched": ["src/big.ts"]},
         ]}]
         output = {"collisions": [{
             "a_sid": "feat-002-r1", "b_sid": "refactor-009",
@@ -831,9 +836,11 @@ class TestCheckOverlapJudgeOutput:
         `drop_b` resolution between cluster siblings is not the failure
         mode this guards against (an unresolvable die() is)."""
         plans = [{"subtasks": [
-            {"id": "feat-002-r1", "files_likely_touched": ["src/big.ts"],
+            {"id": "feat-002-r1", "repo": "app",
+             "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "feat-002"},
-            {"id": "feat-002-r2", "files_likely_touched": ["src/big.ts"],
+            {"id": "feat-002-r2", "repo": "app",
+             "files_likely_touched": ["src/big.ts"],
              "_cofile_cluster": "feat-002"},
         ]}]
         output = {"collisions": [{
@@ -997,7 +1004,8 @@ class TestLowConfidenceGating:
         produce LOW_CONFIDENCE."""
         output = {"renames": [], "added_subtasks": [],
                   "confidence": _conf(reconciliation=2.0)}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(
+            output, [{"subtasks": []}], roots={})
         assert not any("LOW_CONFIDENCE" in i for i in issues)
 
     def test_overlap_judge_self_score_does_not_gate(self, leerie, tmp_path):

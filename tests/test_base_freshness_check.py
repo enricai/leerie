@@ -264,14 +264,14 @@ def test_stale_tracking_ref_refuses_even_offline(repos):
 class TestLauncherWiring:
     def test_launcher_calls_the_check_as_step_5(self):
         text = LAUNCHER.read_text()
-        assert 'host_base_freshness_check "$USER_REPO" || exit 1' in text
+        assert 'host_base_freshness_check "$_checkout" || exit 1' in text
 
     def test_gated_on_fresh_runs_and_the_env_hatch(self):
         """Resume continues its recorded baseline; the env hatch is the
         documented deliberate-stale-base path. Both gates must sit on the
         same `if` as the call."""
         text = LAUNCHER.read_text()
-        i_call = text.index('host_base_freshness_check "$USER_REPO"')
+        i_call = text.index('host_base_freshness_check "$_checkout"')
         block = text[i_call - 800:i_call]
         assert '"$IS_RESUME" = "false"' in block
         assert "LEERIE_SKIP_FRESHNESS_CHECK" in block

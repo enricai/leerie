@@ -172,8 +172,9 @@ def test_new_worktree_takes_run_id_arg():
 def test_new_worktree_uses_per_run_paths():
     src = _script("new-worktree.sh")
     assert 'LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"' in src
-    assert ('WT="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")/'
-            '$(leerie_worktree_name "$RUN_ID" "$ID")"') in src
+    # Assigned on its own, so an unset LEERIE_REPO_ALIAS stops the script.
+    assert ('TREES="$(leerie_run_worktrees "${LEERIE_ROOT}/runs/${RUN_ID}")"\n'
+            'WT="${TREES}/$(leerie_worktree_name "$RUN_ID" "$ID")"') in src
 
 
 def test_new_worktree_branch_uses_subtasks_namespace():

@@ -52,7 +52,7 @@ case "$STAGING_WT" in
   /*) ;;
   *)  STAGING_WT="$(pwd -P)/$STAGING_WT" ;;
 esac
-WORKING_BRANCH_FILE="${RUN_DIR}/working-branch"
+WORKING_BRANCH_FILE="$(leerie_working_branch_file "$RUN_DIR")"
 
 if ! leerie_repo_git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "error: not inside a git repository" >&2

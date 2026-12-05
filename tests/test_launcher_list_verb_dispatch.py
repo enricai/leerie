@@ -32,6 +32,7 @@ and forwards at position 1, rejecting only a genuine non-$1 occurrence.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -53,7 +54,7 @@ _rw_argi=0
 for arg in "$@"; do
   _rw_argi=$((_rw_argi + 1))
   case "$arg" in
-    finalize|stop|kill|re-seed|accept-blocked|attach|chain|group|config|status|version)
+    finalize|stop|kill|re-seed|accept-blocked|accept-integration|accept-heldout|attach|chain|config|prune|status|version|workspace)
       echo "error: '$arg' is a verb and must be the first argument." >&2
       exit 1
       ;;
@@ -158,3 +159,7 @@ def test_block_present_in_launcher():
     assert "list" not in other_verbs, (
         "`list` must not be in the reject-everything arm — it has its own "
         "position-1 pass-through arm")
+    copied = re.search(r"^    ([\w|-]+)\)$", _REWRITTEN_ARGS_LIST_BLOCK, re.MULTILINE)
+    assert copied, "the reproduced block has no verb guard arm"
+    assert set(copied.group(1).split("|")) == other_verbs, (
+        "the reproduced verb guard arm has drifted from the launcher's")

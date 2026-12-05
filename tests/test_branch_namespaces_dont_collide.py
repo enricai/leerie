@@ -124,8 +124,9 @@ def test_preflight_checks_external_leerie_branch():
     m = re.search(r"\n(?:async )?def ", src[start + 1:])
     end = start + 1 + m.start()
     body = src[start:end]
-    assert 'show-ref", "--verify", "--quiet",\n' \
-           '                        "refs/heads/leerie"' in body, (
+    # Whitespace-insensitive: the call's line wrapping is not the contract.
+    assert ('"show-ref", "--verify", "--quiet", "refs/heads/leerie"'
+            in " ".join(body.split())), (
         "_preflight_repo must check for a pre-existing 'leerie' branch — "
         "without it, a user branch named 'leerie' crashes setup-run.sh "
         "with 'cannot lock ref'."

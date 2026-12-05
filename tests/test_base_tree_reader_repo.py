@@ -224,7 +224,7 @@ def test_a_readers_grant(leerie, world):
         run_dir=st.run_dir, state=st.data, schema_key="satisfied_probe",
         cwd=w["tree"], allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
         env={}, state_root=leerie._checked_state_root(st),
-        checkout=w["user"], reader_repo=dest)
+        checkouts=[w["user"]], reader_repo=dest)
     real = {os.path.realpath(p) for p in g.ro}
     user = os.path.realpath(w["user"])
     assert not [p for p in real if p == user or p.startswith(user + "/")]
@@ -257,7 +257,7 @@ def test_leeries_own_repository_is_not_read_by_a_reader(leerie, world):
     stores = leerie._repo_store_dirs(leerie.ROOT)
     assert stores, "leerie's install is a git tree in this checkout"
     kw = dict(run_dir=st.run_dir, state=st.data, cwd=w["tree"], env={},
-              state_root=leerie._checked_state_root(st), checkout=w["user"])
+              state_root=leerie._checked_state_root(st), checkouts=[w["user"]])
     reader = leerie._worker_grants(
         schema_key="satisfied_probe",
         allowed_tools=leerie.SATISFIED_PROBE_TOOLS, **kw)

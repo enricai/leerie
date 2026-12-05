@@ -55,7 +55,9 @@ def _finalize(tmp_path: Path, extra_env: dict[str, str] | None = None
     bin_dir.mkdir()
     _make_stub_bin(bin_dir, "gh", "echo https://github.com/o/r/pull/1")
     _make_stub_bin(bin_dir, "claude",
-                   f'printf "%s\\n" "${{LEERIE_REPO_ALIAS-<unset>}}" >> {bin_dir}/alias.seen\nexit 1')
+                   f'printf "%s\\n" "${{LEERIE_REPO_ALIAS-<unset>}}" >> {bin_dir}/alias.seen\n'
+                   f'printf "%s\\n" "${{LEERIE_REPO_ALIASES-<unset>}}" >> {bin_dir}/aliases.seen\n'
+                   'exit 1')
     env = {k: v for k, v in os.environ.items() if not k.startswith("LEERIE_")}
     env.update({"PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
                 "LEERIE_STATE_DIR": str(state)})
@@ -70,6 +72,12 @@ def _aliases_seen(tmp_path: Path) -> list[str]:
     """The `LEERIE_REPO_ALIAS` each `claude` (the rebaser worker) started
     under, one line per start."""
     f = tmp_path / "bin" / "alias.seen"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def _alias_lists_seen(tmp_path: Path) -> list[str]:
+    """The `LEERIE_REPO_ALIASES` each `claude` started under."""
+    f = tmp_path / "bin" / "aliases.seen"
     return f.read_text().splitlines() if f.exists() else []
 
 
@@ -101,4 +109,20 @@ def test_an_alias_in_the_operators_environment_is_the_launchers(
     out = r.stdout + r.stderr
     assert r.returncode == 0, out[-4000:]
     assert "finalize: rebase not applied (failed)" in out, out[-4000:]
+    assert set(_aliases_seen(tmp_path)) == {"repo"}, out[-4000:]
+
+
+def test_an_alias_list_in_the_operators_environment_is_the_launchers(
+        tmp_path: Path) -> None:
+    """The alias list, which `_repo_aliases()` reads before the alias, is
+    the launcher's too: a stale `LEERIE_REPO_ALIASES` in the operator's
+    environment would make a run of one repository a run of two in every
+    host process. The rebaser runs under the list `repo` and the alias
+    `repo`, and finalize reaches its verdict."""
+    r, _ = _finalize(tmp_path, {"LEERIE_REPO_ALIASES": "zzz,yyy",
+                                "LEERIE_REPO_ALIAS": "zzz"})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-4000:]
+    assert "finalize: rebase not applied (failed)" in out, out[-4000:]
+    assert set(_alias_lists_seen(tmp_path)) == {"repo"}, out[-4000:]
     assert set(_aliases_seen(tmp_path)) == {"repo"}, out[-4000:]

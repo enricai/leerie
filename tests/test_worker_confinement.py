@@ -340,7 +340,7 @@ own tmp|sort -o $TMPDIR/s {wt}/app.py
     g = leerie._worker_grants(
         run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key=schema_key, cwd=wt,
         allowed_tools=leerie.TREE_READER_TOOLS, env=run["env"],
-        checkout=run["user"])
+        checkouts=[run["user"]])
     got = _probe(leerie, g, script, run["env"])
     # Not isolated here, so no reader repository is laid over the tree, and
     # the grant reads no repository of the run: its git finds none (DESIGN

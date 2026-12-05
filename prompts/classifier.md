@@ -236,7 +236,7 @@ diagnosis, fix and test sections to it with `supports`.
   `{"part": <that entry of parts, copied verbatim>, "verifiability":
   "execution", "check": "test_id_diff"}`. Such a part must also be in
   `parts`. Leave it empty otherwise.
-- `untouched_paths` (array of strings): repo-relative paths or globs,
+- `untouched_paths` (array of strings; in a multi-repo workspace an array of `{repo, path}` entries, `repo` one of the listed aliases): repo-relative paths or globs,
   non-empty only when the item's **whole** content is that those paths
   must not change ("leave `data/` untouched"). An item that also asks
   for something else leaves it empty.

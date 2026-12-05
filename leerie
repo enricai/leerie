@@ -13,7 +13,7 @@
 # records the checkout, changes to `/`, and execs the bash PATH names from
 # there, by absolute path. A process keeps its PID across exec, so a marker
 # holding it tells the second pass the work is done; one inherited from
-# another launcher (a group member's) names another PID and is ignored.
+# another launcher (a chain member's) names another PID and is ignored.
 # Everything below addresses the checkout as "$USER_REPO" and never makes
 # it a working directory.
 if [ "${LEERIE_LAUNCHER_PID:-}" != "$$" ]; then
@@ -86,8 +86,11 @@ OPERATOR_DIR="$LEERIE_LAUNCHER_CWD"
 # before any verb runs, so every verb resolves it the same way: `--repo`
 # flags, else a trusted `leerie-workspace.toml` in the operator's directory
 # or an ancestor up to $HOME, else the git repository the operator is in.
-# Stage 1 resolves exactly one repository. The launcher is the only place an
-# alias is derived; the container gets it as LEERIE_REPO_ALIAS.
+# The resolved set is three parallel arrays ordered by alias in byte order:
+# WORKSPACE_ALIASES, WORKSPACE_PATHS (each top level) and WORKSPACE_PR_BASES.
+# With one repository USER_REPO and REPO_ALIAS name it; with more than one
+# both are empty, since no repository is the main one. The
+# launcher is the only place an alias is derived.
 _workspace_die() {
   echo "leerie: error: $*" >&2
   exit 1
@@ -95,8 +98,13 @@ _workspace_die() {
 # A directory's alias when the operator wrote none: its basename, lowercased,
 # every character outside [a-z0-9-] made `-`, leading `-` dropped.
 _workspace_alias_of() {
-  local a
-  a="$(basename "$1" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9-]/-/g; s/^-*//')"
+  local a d="$1"
+  # `.` and `..` have no name of their own (`--repo .`): the repository's is
+  # taken.
+  case "$d" in
+    */.|*/..|*/./|*/../) d="$(_workspace_toplevel "$d")" || exit 1 ;;
+  esac
+  a="$(basename "$d" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9-]/-/g; s/^-*//')"
   [ -n "$a" ] || _workspace_die "no repository alias can be made from '$1'; name one: --repo <alias>=$1"
   printf '%s\n' "$a"
 }
@@ -211,25 +219,22 @@ print("@name", name or "", sep="\t")
 PY
 }
 
-# `--repo` is the workspace's flag wherever it appears, for every verb but
-# `group`, whose own `--repo <path> "<prompt>"` pairs stay its own until
-# stage 2 removes it. Taken out of the arguments here: no later step sees it.
+# `--repo` is the workspace's flag wherever it appears, for every verb. Taken
+# out of the arguments here: no later step sees it.
 _ws_named=()
-if [ "${1:-}" != group ]; then
-  _ws_rest=()
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --) _ws_rest+=("$@"); break ;;
-      --repo)
-        [ $# -ge 2 ] || _workspace_die "--repo needs a path: --repo [<alias>=]<path>"
-        _ws_named+=("$2"); shift 2 ;;
-      --repo=*) _ws_named+=("${1#--repo=}"); shift ;;
-      *) _ws_rest+=("$1"); shift ;;
-    esac
-  done
-  set -- ${_ws_rest[@]+"${_ws_rest[@]}"}
-  unset _ws_rest
-fi
+_ws_rest=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) _ws_rest+=("$@"); break ;;
+    --repo)
+      [ $# -ge 2 ] || _workspace_die "--repo needs a path: --repo [<alias>=]<path>"
+      _ws_named+=("$2"); shift 2 ;;
+    --repo=*) _ws_named+=("${1#--repo=}"); shift ;;
+    *) _ws_rest+=("$1"); shift ;;
+  esac
+done
+set -- ${_ws_rest[@]+"${_ws_rest[@]}"}
+unset _ws_rest
 
 USER_REPO=""
 REPO_ALIAS=""
@@ -275,39 +280,98 @@ elif _ws_top="$(git -C "$OPERATOR_DIR" rev-parse --show-toplevel 2>/dev/null)" \
   WORKSPACE_FROM="git"
   _ws_entries+=("$(_workspace_alias_of "$_ws_top")"$'\t'"$_ws_top"$'\t')
 fi
-unset _ws_top _ws_r _ws_a
-if [ ${#_ws_entries[@]} -gt 1 ]; then
-  _workspace_die "this workspace names ${#_ws_entries[@]} repositories ($WORKSPACE_FROM); a run over more than one repository lands in stage 2 of the multi-repo roadmap -- name one (--repo <path>)"
+# Every named repository at its top level, then ordered by alias. One
+# directory named twice, or two repositories under one alias, is a die.
+_ws_resolved=()
+for _ws_e in ${_ws_entries[@]+"${_ws_entries[@]}"}; do
+  _ws_a="${_ws_e%%$'\t'*}"
+  _ws_p="${_ws_e#*$'\t'}"
+  _ws_top="$(_workspace_toplevel "$(_workspace_abs "${_ws_p%%$'\t'*}")")"
+  for _ws_r in ${_ws_resolved[@]+"${_ws_resolved[@]}"}; do
+    _ws_o="${_ws_r#*$'\t'}"; _ws_o="${_ws_o%%$'\t'*}"
+    [ "$_ws_o" != "$_ws_top" ] \
+      || _workspace_die "one repository is named twice ($WORKSPACE_FROM): '${_ws_r%%$'\t'*}' and '$_ws_a' are both $_ws_top"
+    [ "${_ws_r%%$'\t'*}" != "$_ws_a" ] \
+      || _workspace_die "two repositories are both '$_ws_a' ($WORKSPACE_FROM): $_ws_o and $_ws_top; name each apart: --repo <alias>=<path>"
+  done
+  _ws_resolved+=("$_ws_a"$'\t'"$_ws_top"$'\t'"${_ws_p#*$'\t'}")
+done
+WORKSPACE_ALIASES=()
+WORKSPACE_PATHS=()
+WORKSPACE_PR_BASES=()
+if [ ${#_ws_resolved[@]} -gt 0 ]; then
+  _ws_out="$(printf '%s\n' "${_ws_resolved[@]}" | LC_ALL=C sort -t$'\t' -k1,1)"
+  while IFS= read -r _ws_l; do
+    WORKSPACE_ALIASES+=("${_ws_l%%$'\t'*}")
+    _ws_p="${_ws_l#*$'\t'}"
+    WORKSPACE_PATHS+=("${_ws_p%%$'\t'*}")
+    WORKSPACE_PR_BASES+=("${_ws_p#*$'\t'}")
+  done <<<"$_ws_out"
 fi
-if [ ${#_ws_entries[@]} -eq 1 ]; then
-  REPO_ALIAS="$(printf '%s' "${_ws_entries[0]}" | cut -f1)"
-  USER_REPO="$(_workspace_toplevel "$(_workspace_abs "$(printf '%s' "${_ws_entries[0]}" | cut -f2)")")"
-  _ws_pr_base="$(printf '%s' "${_ws_entries[0]}" | cut -f3)"
+if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+  REPO_ALIAS="${WORKSPACE_ALIASES[0]}"
+  USER_REPO="${WORKSPACE_PATHS[0]}"
   # A manifest's pr_base is the operator's choice of PR base, at the
   # environment's precedence: a --pr-base-branch flag still wins.
-  if [ -n "$_ws_pr_base" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
-    LEERIE_PR_BASE_BRANCH="$_ws_pr_base"
+  if [ -n "${WORKSPACE_PR_BASES[0]}" ] && [ -z "${LEERIE_PR_BASE_BRANCH:-}" ]; then
+    LEERIE_PR_BASE_BRANCH="${WORKSPACE_PR_BASES[0]}"
     export LEERIE_PR_BASE_BRANCH
   fi
-  unset _ws_pr_base
-  # Exported here, where it is derived, so every process this launch starts
-  # has it: each host-side seam that loads the orchestrator (finalize's
-  # rebaser, the capture's apply, `config --recapture`, the resume pick)
-  # inherits it rather than being handed it one by one, which is how the
-  # rebaser came to start without it (#734; DESIGN §6 *The workspace*).
-  # The container and the remote machines inherit nothing and get it set
-  # explicitly.
-  LEERIE_REPO_ALIAS="$REPO_ALIAS"
-  export LEERIE_REPO_ALIAS
-else
+elif [ ${#WORKSPACE_PATHS[@]} -eq 0 ]; then
   # No workspace: the verbs that need none run from the operator's
   # directory; a run stops at its own check below (`_workspace_none_die`).
-  # No alias either: one in the operator's environment names no repository.
   USER_REPO="$OPERATOR_DIR"
-  unset LEERIE_REPO_ALIAS
+fi
+# The state root's name (DESIGN §6 *The workspace*, *State root name*): the
+# manifest's `name`, else the one repository's basename, else the aliases
+# joined with `+`. WORKSPACE_OWNER is what the root's .owner sidecar records:
+# the one top level, else one `<alias>=<path>` line per repository.
+WORKSPACE_OWNER="$USER_REPO"
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  WORKSPACE_OWNER=""
+  for _ws_i in "${!WORKSPACE_PATHS[@]}"; do
+    WORKSPACE_OWNER="$WORKSPACE_OWNER${WORKSPACE_OWNER:+$'\n'}${WORKSPACE_ALIASES[$_ws_i]}=${WORKSPACE_PATHS[$_ws_i]}"
+  done
+  [ -n "$WORKSPACE_NAME" ] \
+    || WORKSPACE_NAME="$(IFS=+; printf '%s' "${WORKSPACE_ALIASES[*]}")"
 fi
 [ -n "$WORKSPACE_NAME" ] || WORKSPACE_NAME="$(basename "$USER_REPO")"
-REPO_MOUNT="/work/$REPO_ALIAS"
+# What the host's own steps are told of the workspace. WORKSPACE_REPOS, one
+# `<alias>=<top level>` line per repository, is how the host library finds
+# the checkout each repository of an N>1 run is brought back into
+# (scripts/host-finalize.sh, `prune` included); not a LEERIE_* name, so it
+# never reaches the container, and an inherited value is replaced.
+# WORKSPACE_ALIASES_CSV is the alias list, exported below as
+# LEERIE_REPO_ALIASES.
+WORKSPACE_REPOS=""
+for _ws_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+  WORKSPACE_REPOS="$WORKSPACE_REPOS${WORKSPACE_REPOS:+$'\n'}${WORKSPACE_ALIASES[$_ws_i]}=${WORKSPACE_PATHS[$_ws_i]}"
+done
+export WORKSPACE_REPOS
+WORKSPACE_ALIASES_CSV="$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]-}")"
+unset _ws_resolved _ws_e _ws_a _ws_p _ws_top _ws_r _ws_o _ws_out _ws_l _ws_i
+# The workspace contract is the launcher's alone: an inherited value names no
+# repository of this invocation. What this launch resolved is exported here,
+# where it is derived, so every process this launch starts has it: each
+# host-side seam that loads the orchestrator (finalize's rebaser, the
+# capture's apply, `config --recapture`, the resume pick, the read-only
+# verbs) inherits it rather than being handed it one by one, which is how the
+# rebaser came to start without it (#734; DESIGN §6 *The workspace*). The
+# alias list always, the one alias only with one repository. The container
+# and the remote machines inherit nothing and get it set explicitly.
+unset LEERIE_REPO_ALIASES LEERIE_REPO_ALIAS LEERIE_REPO_DIR LEERIE_REPO_PR_BASES
+if [ -n "$WORKSPACE_ALIASES_CSV" ]; then
+  LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV"
+  export LEERIE_REPO_ALIASES
+fi
+if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+  LEERIE_REPO_ALIAS="$REPO_ALIAS"
+  export LEERIE_REPO_ALIAS
+fi
+# Every checkout the host-side checks below cover: each workspace repository,
+# or, with no workspace (`version`, `chain`), the operator's directory.
+_CHECKOUTS=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
+[ ${#_CHECKOUTS[@]} -gt 0 ] || _CHECKOUTS=("$USER_REPO")
 # The die of a run with no workspace: names both ways to make one, and the
 # git repositories directly below the operator's directory, as help only.
 _workspace_none_die() {
@@ -321,13 +385,39 @@ _workspace_none_die() {
   exit 1
 }
 unset _ws_entries _ws_named
-# The operator's directory below the top level ("" at the top level, or
-# outside it): a relative path the container reads from the repository's
-# mount is prefixed with it.
+# The index in WORKSPACE_PATHS of the innermost repository that is or holds
+# the physical path $1; fails when none does.
+_workspace_holding() {
+  local i best=""
+  for i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    case "$1" in
+      "${WORKSPACE_PATHS[$i]}"|"${WORKSPACE_PATHS[$i]}"/*)
+        if [ -z "$best" ] \
+           || [ ${#WORKSPACE_PATHS[$i]} -gt ${#WORKSPACE_PATHS[$best]} ]; then
+          best=$i
+        fi ;;
+    esac
+  done
+  [ -n "$best" ] && printf '%s' "$best"
+}
+# The operator's directory relative to where the container reads a relative
+# path from: the one repository's mount (so "" at its top level, or outside
+# it), else /work (so `<alias>[/<subdir>]` inside a repository).
 OPERATOR_SUBDIR=""
-case "$OPERATOR_DIR" in
-  "$USER_REPO"/*) OPERATOR_SUBDIR="${OPERATOR_DIR#"$USER_REPO"/}" ;;
-esac
+if _ws_i="$(_workspace_holding "$OPERATOR_DIR")"; then
+  OPERATOR_SUBDIR="${OPERATOR_DIR#"${WORKSPACE_PATHS[$_ws_i]}"}"
+  OPERATOR_SUBDIR="${OPERATOR_SUBDIR#/}"
+  if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+    OPERATOR_SUBDIR="${WORKSPACE_ALIASES[$_ws_i]}${OPERATOR_SUBDIR:+/$OPERATOR_SUBDIR}"
+  fi
+fi
+unset _ws_i
+# With more than one repository, a relative path the container would read
+# names nothing from a directory inside none of them (it reads from /work).
+_workspace_relative_ok() {
+  [ ${#WORKSPACE_PATHS[@]} -le 1 ] || [ -n "$OPERATOR_SUBDIR" ] \
+    || _workspace_die "relative path '$1': $OPERATOR_DIR is inside none of the workspace's repositories; give a path inside a repository (an absolute /work/<alias>/<path>, or run from inside one)"
+}
 unset LEERIE_LAUNCHER_CWD LEERIE_LAUNCHER_PID _leerie_self _leerie_bash
 
 # A path the operator gave relative to where they started leerie (a flag or an
@@ -435,7 +525,9 @@ if [ "${1:-}" = workspace ]; then
         exit 0
       fi
       echo "workspace $WORKSPACE_NAME (from $WORKSPACE_FROM)"
-      printf '  %s  %s\n' "$REPO_ALIAS" "$USER_REPO"
+      for _ws_i in "${!WORKSPACE_PATHS[@]}"; do
+        printf '  %s  %s\n' "${WORKSPACE_ALIASES[$_ws_i]}" "${WORKSPACE_PATHS[$_ws_i]}"
+      done
       if [ -n "$WORKSPACE_MANIFEST" ]; then
         _ws_tf="$(_workspace_trust_file "$WORKSPACE_MANIFEST")"
         if [ -f "$_ws_tf" ] && [ "$(cat "$_ws_tf")" = "$(_workspace_content_sha "$WORKSPACE_MANIFEST")" ]; then
@@ -490,6 +582,41 @@ case "${1:-}" in
   version|chain) ;;
   *) [ -n "$WORKSPACE_FROM" ] || _workspace_none_die ;;
 esac
+# `config` edits one repository's configuration.
+if [ "${1:-}" = config ] && [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  _workspace_die "leerie config edits one repository's configuration, and this workspace names ${#WORKSPACE_PATHS[@]} ($WORKSPACE_FROM); name one: leerie --repo <path> config"
+fi
+# Chains and the remote runtimes serve one repository until stage 5 (DESIGN
+# §6 *N>1 before stages 3–5*). Refused here, before any container, image,
+# machine or cloud step. `re-seed` is Fly's, with or without the flag.
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
+  _ws_what="this workspace names ${#WORKSPACE_PATHS[@]} repositories ($WORKSPACE_FROM)"
+  case "${1:-}" in
+    chain) _workspace_die "leerie chain over more than one repository is not delivered until stage 5, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
+    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not delivered until stage 5, and $_ws_what" ;;
+  esac
+  # The flag, else the environment. A remote runtime named by ANY --runtime
+  # occurrence is refused, so conflicting flags cannot slip past by order.
+  _ws_runtime="${LEERIE_RUNTIME:-}"
+  _ws_prev=""
+  _ws_flag=""
+  for _ws_arg in "$@"; do
+    [ "$_ws_arg" = "--" ] && break   # the rest is positional
+    _ws_val=""
+    if [ "$_ws_prev" = "--runtime" ]; then _ws_val="$_ws_arg"; fi
+    case "$_ws_arg" in --runtime=*) _ws_val="${_ws_arg#--runtime=}" ;; esac
+    if [ -n "$_ws_val" ]; then
+      _ws_flag="$_ws_val"
+      case "$_ws_val" in fly|ec2) _ws_runtime="$_ws_val" ;; esac
+    fi
+    _ws_prev="$_ws_arg"
+  done
+  [ -z "$_ws_flag" ] || case "$_ws_runtime" in fly|ec2) ;; *) _ws_runtime="$_ws_flag" ;; esac
+  case "$_ws_runtime" in
+    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not delivered until stage 5, and $_ws_what; run it locally (--runtime local)" ;;
+  esac
+  unset _ws_what _ws_runtime _ws_prev _ws_arg _ws_flag _ws_val
+fi
 
 # --- the checkout's leerie configuration is never a link ------------------
 # DESIGN §6 *Leerie never reads through a link a repository holds*. Every
@@ -505,20 +632,22 @@ esac
 # The checkout is not written while leerie runs (the container mounts it
 # read-only), so one check here holds for every read below. `version` reads
 # none of them.
-_checkout_config_links() {
-  local _c _found=""
+_checkout_config_links() {  # [checkout]
+  local _c _found="" _repo="${1:-$USER_REPO}"
   for _c in leerie.toml .leerie .leerie/config.toml .leerie/Dockerfile \
             .claude .claude/settings.json .claude/settings.local.json; do
-    [ -L "$USER_REPO/$_c" ] && _found="$_found $_c"
+    [ -L "$_repo/$_c" ] && _found="$_found $_c"
   done
   printf '%s' "${_found# }"
 }
-if [ "${1:-}" != "version" ] && _ccl="$(_checkout_config_links)" && \
-   [ -n "$_ccl" ]; then
-  remote_log "error: $_ccl in $USER_REPO is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
-  exit 1
+if [ "${1:-}" != "version" ]; then
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    _ccl="$(_checkout_config_links "$_checkout")" && [ -n "$_ccl" ] || continue
+    remote_log "error: $(_terminal_safe "$_ccl") in $_checkout is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
+    exit 1
+  done
 fi
-unset _ccl
+unset _ccl _checkout
 
 # --- the checkout's leerie.toml chooses no operator setting ---------------
 # DESIGN §6 *No host path comes from a repository*, *A repository chooses no
@@ -544,11 +673,11 @@ _REPO_CONFIG_OPERATOR_KEYS="state_dir log_file inspect_dirs judge_dir heal_dir
   skip_adherence_check skip_coverage_check skip_completeness_check
   skip_integration_check skip_classification_check worker_memory_max
   worker_pids_max"
-_checkout_config_operator_keys() {
-  local _k _found=""
-  [ -f "$USER_REPO/leerie.toml" ] || return 0
+_checkout_config_operator_keys() {  # [checkout]
+  local _k _found="" _repo="${1:-$USER_REPO}"
+  [ -f "$_repo/leerie.toml" ] || return 0
   for _k in $_REPO_CONFIG_OPERATOR_KEYS; do
-    if grep -qE "^[[:space:]]*${_k}[[:space:]]*=" "$USER_REPO/leerie.toml" \
+    if grep -qE "^[[:space:]]*${_k}[[:space:]]*=" "$_repo/leerie.toml" \
          2>/dev/null; then
       _found="$_found $_k"
     fi
@@ -578,15 +707,18 @@ _operator_key_replacement() {
       printf '%s' "--$(printf '%s' "$1" | tr '_' '-') or LEERIE_${_u}=1" ;;
   esac
 }
-if [ "${1:-}" != "version" ] && _clk="$(_checkout_config_operator_keys)" && \
-   [ -n "$_clk" ]; then
-  remote_log "error: $USER_REPO/leerie.toml sets $_clk. A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
-  for _k in $_clk; do
-    echo "  $_k  →  $(_operator_key_replacement "$_k")" >&2
+if [ "${1:-}" != "version" ]; then
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    _clk="$(_checkout_config_operator_keys "$_checkout")" && [ -n "$_clk" ] \
+      || continue
+    remote_log "error: $_checkout/leerie.toml sets $(_terminal_safe "$_clk"). A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
+    for _k in $_clk; do
+      echo "  $_k  →  $(_operator_key_replacement "$_k")" >&2
+    done
+    exit 1
   done
-  exit 1
 fi
-unset _clk _k
+unset _clk _k _checkout
 
 
 # Extract the host's Claude OAuth credentials JSON for forwarding to
@@ -989,77 +1121,6 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
         continue
     if matches(data, verb):
         print(run_dir.name)
-PY
-}
-
-# Emit (one per line) run-ids in the set of <state_dir> arguments whose
-# run.json carries group_id=<group_id> AND matches the per-verb filter
-# <verb>. Functionally identical to _chain_runs_filter but accepts a
-# variable-length list of state directories instead of a single
-# $LEERIE_STATE_HOST_DIR — run-groups scatter members across separate
-# per-repo state dirs so a single-dir scan misses them.
-#
-# Signature:
-#   _group_runs_filter <group_id> <verb> <state_dir_1> [<state_dir_2> ...]
-_group_runs_filter() {
-  local group_id="$1" verb="$2"
-  shift 2
-  case "$verb" in
-    stop|kill|finalize|resume|running) ;;
-    *)
-      remote_log "_group_runs_filter: unknown verb '$verb' (expected one of: stop kill finalize resume running)"
-      return 2
-      ;;
-  esac
-  # Pass all state dirs as extra argv; Python reads sys.argv[3:].
-  python3 -I - "$group_id" "$verb" "$@" <<'PY'
-import json, sys
-from pathlib import Path
-group_id = sys.argv[1]
-verb = sys.argv[2]
-state_dirs = [Path(d) for d in sys.argv[3:]]
-
-
-def matches(data: dict, verb: str) -> bool:
-    if verb == "stop":
-        return (
-            not data.get("pushed_at")
-            and not data.get("killed_at")
-            and not data.get("paused_at")
-            and bool(data.get("fly_machine_id"))
-        )
-    if verb == "kill":
-        return data.get("killed_at") is None and bool(data.get("fly_machine_id"))
-    if verb == "finalize":
-        return not data.get("pushed_at") and not data.get("killed_at")
-    if verb == "resume":
-        return bool(data.get("paused_at")) and not data.get("killed_at")
-    if verb == "running":
-        return (
-            bool(data.get("fly_machine_id"))
-            and bool(data.get("group_id"))
-            and not data.get("pushed_at")
-            and not data.get("paused_at")
-            and not data.get("killed_at")
-        )
-    sys.stderr.write(f"_group_runs_filter: unknown verb {verb!r}\n")
-    sys.exit(2)
-
-
-for state_dir in state_dirs:
-    runs_dir = state_dir / "runs"
-    for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
-        rj = run_dir / "run.json"
-        if not rj.is_file():
-            continue
-        try:
-            data = json.loads(rj.read_text())
-        except (OSError, ValueError):
-            continue
-        if data.get("group_id") != group_id:
-            continue
-        if matches(data, verb):
-            print(run_dir.name)
 PY
 }
 
@@ -1663,15 +1724,22 @@ export LEERIE_AWS_REGION LEERIE_AWS_PROFILE
 # further down, mirroring the existing "$_run_log unwritable" fallback.
 # The first use of the state root (every verb but `version` uses it from
 # here on), so the overlap check runs here, right before it.
-if [ "${1:-}" != "version" ] && \
-   [ -n "$(_state_root_overlaps_checkout "$LEERIE_STATE_HOST_DIR" "$USER_REPO")" ]; then
-  remote_log "error: the state root $LEERIE_STATE_HOST_DIR overlaps the checkout $USER_REPO (it is the checkout, inside it or above it). The run's state — held-out tests, notes, copies of your credentials — must never be visible to the workers that read the checkout. Set --state-dir PATH or LEERIE_STATE_DIR=PATH to a directory outside it (default: \$HOME/.leerie/<repo>)."
-  exit 1
+if [ "${1:-}" != "version" ]; then
+  _checkouts=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
+  [ ${#_checkouts[@]} -gt 0 ] || _checkouts=("$USER_REPO")
+  for _checkout in "${_checkouts[@]}"; do
+    [ -n "$(_state_root_overlaps_checkout "$LEERIE_STATE_HOST_DIR" "$_checkout")" ] \
+      || continue
+    remote_log "error: the state root $LEERIE_STATE_HOST_DIR overlaps the checkout $_checkout (it is the checkout, inside it or above it). The run's state — held-out tests, notes, copies of your credentials — must never be visible to the workers that read the checkout. Set --state-dir PATH or LEERIE_STATE_DIR=PATH to a directory outside it (default: \$HOME/.leerie/<repo>)."
+    exit 1
+  done
+  unset _checkouts _checkout
 fi
 [ "${1:-}" = "version" ] || mkdir -p "$(dirname "$LEERIE_LOG_FILE_RESOLVED")" 2>/dev/null || true
 
-# .owner sidecar: claims this state dir for USER_REPO so two different
-# repos sharing a basename cannot silently write into the same tree.
+# .owner sidecar: claims this state dir for the workspace (WORKSPACE_OWNER:
+# every repository's top level) so two different
+# workspaces sharing a name, such as repos sharing a basename, cannot silently write into the same tree.
 # Also catches the case where the resolved path is the leerie install
 # dir itself (a real risk now that the default key is just the basename
 # — e.g. running leerie on /tmp/leerie would resolve to $HOME/.leerie/leerie).
@@ -1685,9 +1753,10 @@ _validate_state_ownership() {
   if [ ! -e "$dir" ]; then
     if ! mkdir -p "$dir"; then
       echo "leerie: could not create state dir $dir" >&2
+      echo "  if its name is too long, set a shorter \`name\` in leerie-workspace.toml or use --state-dir /some/path" >&2
       exit 1
     fi
-    printf '%s\n' "$USER_REPO" > "$dir/.owner"
+    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
     return 0
   fi
   # A file (not a dir) at the target. Happens when the basename-only
@@ -1706,14 +1775,14 @@ _validate_state_ownership() {
   fi
   if [ -f "$dir/.owner" ]; then
     local recorded
-    recorded="$(head -1 "$dir/.owner" 2>/dev/null || true)"
-    if [ "$recorded" = "$USER_REPO" ]; then
+    recorded="$(cat "$dir/.owner" 2>/dev/null || true)"
+    if [ "$recorded" = "$WORKSPACE_OWNER" ]; then
       return 0
     fi
     echo "leerie: state-dir collision at $dir" >&2
     echo "  owner on file: $recorded" >&2
-    echo "  current repo:  $USER_REPO" >&2
-    echo "two repos share a basename. pick a different path with one of:" >&2
+    echo "  current workspace:  $WORKSPACE_OWNER" >&2
+    echo "two workspaces share a state-dir name. pick a different path with one of:" >&2
     echo "  --state-dir /some/path" >&2
     echo "  LEERIE_STATE_DIR=/some/path" >&2
     exit 1
@@ -1723,7 +1792,7 @@ _validate_state_ownership() {
   # installer-dir mistake (.git/ or a leerie executable at top level
   # with no runs/). On the former, backfill .owner; on the latter, die.
   if [ -d "$dir/runs" ] || [ -d "$dir/worktrees" ]; then
-    printf '%s\n' "$USER_REPO" > "$dir/.owner"
+    printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
     return 0
   fi
   if [ -d "$dir/.git" ] || [ -x "$dir/leerie" ]; then
@@ -1757,7 +1826,7 @@ _validate_state_ownership() {
     esac
   fi
   # Empty or unrelated dir; claim it.
-  printf '%s\n' "$USER_REPO" > "$dir/.owner"
+  printf '%s\n' "$WORKSPACE_OWNER" > "$dir/.owner"
   return 0
 }
 
@@ -2090,8 +2159,8 @@ TOML
         # The orchestrator receives the alias from the launcher, never
         # derives one (DESIGN §6 *The workspace*): its run-directory paths
         # (`worktrees.<alias>`, …) are the alias's, here as in the container.
-        # It is the exported LEERIE_REPO_ALIAS, set where the workspace is
-        # resolved.
+        # The aliases are the exported LEERIE_REPO_ALIASES / LEERIE_REPO_ALIAS,
+        # set where the workspace is resolved.
         USER_REPO="$_user_repo" \
           python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
@@ -2237,11 +2306,13 @@ PY
     LEERIE_PRUNE_DAYS="$_prune_days" LEERIE_PRUNE_APPLY="$_prune_apply" \
       LEERIE_PRUNE_HOST_FINALIZE="$LEERIE_REPO/scripts/host-finalize.sh" \
       LEERIE_PRUNE_CONTAINER_NS="$LEERIE_IMAGE_NS default" \
-      python3 -I - "$LEERIE_STATE_HOST_DIR" "$USER_REPO" <<'PY'
+      python3 -I - "$LEERIE_STATE_HOST_DIR" "${WORKSPACE_PATHS[@]}" <<'PY'
 import fcntl, json, os, pathlib, re, shutil, stat, subprocess, sys, time
 
 root = pathlib.Path(sys.argv[1])
-repo = pathlib.Path(sys.argv[2])
+# Every repository of the workspace: run directories are reaped once, the
+# checkout-side steps run in each.
+repos = [pathlib.Path(a) for a in sys.argv[2:]]
 days = int(os.environ.get("LEERIE_PRUNE_DAYS", "14"))
 apply = os.environ.get("LEERIE_PRUNE_APPLY") == "true"
 cutoff = time.time() - days * 86400
@@ -2292,7 +2363,7 @@ def size_of(p: "os.PathLike[str] | str") -> int:
                 pass
     return total
 
-def _git(*args: str) -> subprocess.CompletedProcess:
+def _git(repo, *args: str) -> subprocess.CompletedProcess:
     # LC_ALL=C: `git worktree prune -n -v` and friends emit gettext-translated
     # messages (builtin/worktree.c wraps them in _()), so parsing English
     # prefixes under another locale silently matches nothing.
@@ -2409,7 +2480,7 @@ def _is_live(run_dir, run_id: str) -> bool:
         return False
 
 
-def _deregister_orphaned_worktrees(reaped: set) -> None:
+def _deregister_orphaned_worktrees(repo, reaped: set) -> None:
     """Drop `.git/worktrees/<name>` registrations whose worktree is gone.
 
     rmtree removes the worktree directory but leaves the registration behind,
@@ -2426,7 +2497,7 @@ def _deregister_orphaned_worktrees(reaped: set) -> None:
     registration no later prune would look at, and its branch is then
     unreapable forever.
     """
-    r = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    r = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if r.returncode != 0 or not r.stdout.strip():
         return
     wdir = pathlib.Path(r.stdout.strip()) / "worktrees"
@@ -2471,6 +2542,22 @@ def _run_repo_dir(d):
     return d / name if isinstance(name, str) and name else None
 
 
+def _holds_run_branches(d) -> bool:
+    """Whether run dir `d` may hold commits only the bring-back can save: its
+    recorded repository exists, or it is a run over more than one repository,
+    whose every repository `host_bring_back_run_branch` answers for. An
+    unreadable `state.json` beside several `repo.<alias>` directories names
+    none of them, and counts too."""
+    try:
+        recorded = json.loads((d / "state.json").read_text()).get("repos")
+    except (OSError, ValueError, AttributeError):
+        return len(list(d.glob("repo.*"))) > 1
+    if isinstance(recorded, dict) and len(recorded) > 1:
+        return True
+    rr = _run_repo_dir(d)
+    return rr is not None and (rr / "HEAD").is_file()
+
+
 def _last_activity(d) -> float:
     """Newest mtime among the run dir, the files a live run keeps writing,
     and the entries of `logs/`, `logs/transcripts/` and its worktree
@@ -2499,7 +2586,9 @@ def _last_activity(d) -> float:
 def _bring_back(d) -> bool:
     """`host_bring_back_run_branch` (scripts/host-finalize.sh) for run dir
     `d`: the one implementation of the bring-back and its compare-and-swap.
-    True when it returned 0."""
+    A run of one repository comes back into USER_REPO; one over several, each
+    into its checkout in the inherited WORKSPACE_REPOS. True when it returned
+    0."""
     lib = os.environ.get("LEERIE_PRUNE_HOST_FINALIZE", "")
     if not lib:
         return False
@@ -2507,7 +2596,9 @@ def _bring_back(d) -> bool:
         r = subprocess.run(
             ["bash", "-c", '. "$1" && host_bring_back_run_branch "$2"', "_",
              lib, str(d)],
-            env={**os.environ, "USER_REPO": str(repo)}, check=False,
+            env={**os.environ,
+                 "USER_REPO": str(repos[0]) if len(repos) == 1 else ""},
+            check=False,
             timeout=600)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -2597,9 +2688,7 @@ if runs.is_dir():
             # The run's branch lives in its own repository until it is
             # brought back (DESIGN §6 *The run's own repository*): bring it
             # back before the directory goes, or keep the directory.
-            rr = _run_repo_dir(d)
-            if apply and rr is not None and (rr / "HEAD").is_file() \
-                    and not _bring_back(d):
+            if apply and _holds_run_branches(d) and not _bring_back(d):
                 print(f"  kept run dir {d.name}: its run branch could not be "
                       "brought back into your repository")
                 live.add(d.name)
@@ -2640,7 +2729,8 @@ if runs.is_dir():
 
 # Deregister BEFORE reaping branches, and after the removal loop so the sweep
 # sees the directories it just deleted as gone.
-_deregister_orphaned_worktrees(reaped_dirs)
+for repo in repos:
+    _deregister_orphaned_worktrees(repo, reaped_dirs)
 
 cache = root / "repo-map-cache"
 cache_removed = 0
@@ -2720,42 +2810,43 @@ for _dir in (root / "logs", root):
 branches_removed = []
 branches_kept = 0
 branches_blocked = []
-out = _git("for-each-ref", "--format=%(refname:short)",
-           "refs/heads/leerie/subtasks").stdout
 _reaped = set(runs_removed)
-for ref in out.splitlines():
-    parts = ref.split("/")
-    if len(parts) < 4:
-        continue
-    run_id = parts[2]
-    if run_id in live:
-        continue
-    integrated = _git("merge-base", "--is-ancestor", ref,
-                      "leerie/runs/%s" % run_id).returncode == 0
-    force = run_id in _reaped or integrated
-    if not apply:
-        # Classify in dry run too, so the two modes agree. Reporting every
-        # candidate as removable made the default mode overstate the result and
-        # hid the `kept` line -- the one thing an operator needs before
-        # choosing `--apply`.
-        if force or _git("merge-base", "--is-ancestor", ref,
-                         "HEAD").returncode == 0:
+for repo in repos:
+    out = _git(repo, "for-each-ref", "--format=%(refname:short)",
+               "refs/heads/leerie/subtasks").stdout
+    for ref in out.splitlines():
+        parts = ref.split("/")
+        if len(parts) < 4:
+            continue
+        run_id = parts[2]
+        if run_id in live:
+            continue
+        integrated = _git(repo, "merge-base", "--is-ancestor", ref,
+                          "leerie/runs/%s" % run_id).returncode == 0
+        force = run_id in _reaped or integrated
+        if not apply:
+            # Classify in dry run too, so the two modes agree. Reporting
+            # every candidate as removable made the default mode overstate
+            # the result and hid the `kept` line -- the one thing an operator
+            # needs before choosing `--apply`.
+            if force or _git(repo, "merge-base", "--is-ancestor", ref,
+                             "HEAD").returncode == 0:
+                branches_removed.append(ref)
+            else:
+                branches_kept += 1
+            continue
+        r = _git(repo, "branch", "-D" if force else "-d", ref)
+        if r.returncode == 0:
             branches_removed.append(ref)
-        else:
+        elif "not fully merged" in r.stderr:
+            # The branch holds work nothing else has. Keeping it is the point.
             branches_kept += 1
-        continue
-    r = _git("branch", "-D" if force else "-d", ref)
-    if r.returncode == 0:
-        branches_removed.append(ref)
-    elif "not fully merged" in r.stderr:
-        # The branch holds work nothing else has. Keeping it is the point.
-        branches_kept += 1
-    else:
-        # Anything else is NOT unmergedness -- `-D` never returns that -- and
-        # reporting it as such is how the stale-registration defect stayed
-        # invisible. Name it.
-        branches_blocked.append(
-            (r.stderr or "").strip().splitlines()[0] if r.stderr else ref)
+        else:
+            # Anything else is NOT unmergedness -- `-D` never returns that --
+            # and reporting it as such is how the stale-registration defect
+            # stayed invisible. Name it.
+            branches_blocked.append(
+                (r.stderr or "").strip().splitlines()[0] if r.stderr else ref)
 
 verb = "removed" if apply else "would remove"
 print(f"leerie prune ({'apply' if apply else 'dry-run'}, older than {days}d)")
@@ -2812,12 +2903,8 @@ PY
     # list chains iterates $LEERIE_STATE_HOST_DIR/runs/*/run.json,
     # groups by chain_id, and prints one row per chain. Used by users
     # to see what chains exist in the local state dir.
-    # list --groups iterates all $HOME/.leerie/*/runs/*/run.json across
-    # every per-repo state dir, groups by group_id, and prints one row per
-    # group. Used to see all run-groups across all repos.
     _list_runtime=""
     _list_chains_only=0
-    _list_groups_only=0
     _list_rest=("$@")
     shift
     while [ "$#" -gt 0 ]; do
@@ -2825,7 +2912,6 @@ PY
         --runtime) _list_runtime="${2:-}"; shift 2 ;;
         --runtime=*) _list_runtime="${1#--runtime=}"; shift ;;
         chains) _list_chains_only=1; shift ;;
-        --groups) _list_groups_only=1; shift ;;
         # --runs is the historical default; accept it as a no-op so the
         # documented `leerie list --runs` form keeps working.
         --runs)   shift ;;
@@ -2901,85 +2987,6 @@ for cid, info in chains.items():
     rows.append((cid, status, f"{n_pushed}/{n_runs}", str(n_waves), started))
 
 headers = ("chain_id", "status", "pushed", "waves", "started_at")
-rows = [tuple(text(str(c)) for c in r) for r in rows]
-widths = [max(len(h), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
-fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-print(fmt.format(*headers))
-print(fmt.format(*("-" * w for w in widths)))
-for r in sorted(rows, key=lambda x: x[4], reverse=True):
-    print(fmt.format(*r))
-PY
-      exit 0
-    fi
-
-    # list --groups: iterate all $HOME/.leerie/*/runs/*/run.json across
-    # every per-repo state dir, group by group_id, render one row per group.
-    if [ "$_list_groups_only" = "1" ]; then
-      LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$HOME/.leerie" <<'PY'
-import json, os, sys
-from pathlib import Path
-import importlib.util
-# Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
-# did not write reaches the operator's terminal as a control sequence*):
-# a run.json value can be a hook's output (`push_error`).
-_tt = importlib.util.spec_from_file_location("terminal_text", os.environ["LEERIE_TERMINAL_TEXT"])
-_ttm = importlib.util.module_from_spec(_tt)
-_tt.loader.exec_module(_ttm)
-text = _ttm.text
-
-leerie_home = Path(sys.argv[1])
-if not leerie_home.is_dir():
-    print("(no groups found)")
-    sys.exit(0)
-
-# Scan all per-repo state dirs under $HOME/.leerie/.
-groups = {}  # group_id -> {"runs": [], "repos": set()}
-for state_dir in leerie_home.iterdir():
-    if not state_dir.is_dir():
-        continue
-    runs_dir = state_dir / "runs"
-    if not runs_dir.is_dir():
-        continue
-    for run_dir in runs_dir.iterdir():
-        if not run_dir.is_dir():
-            continue
-        rj = run_dir / "run.json"
-        if not rj.is_file():
-            continue
-        try:
-            data = json.loads(rj.read_text())
-        except (OSError, ValueError):
-            continue
-        gid = data.get("group_id")
-        if not gid:
-            continue
-        bucket = groups.setdefault(gid, {"runs": [], "repos": set()})
-        bucket["runs"].append(data)
-        bucket["repos"].add(state_dir.name)
-
-if not groups:
-    print("(no groups found)")
-    sys.exit(0)
-
-rows = []
-for gid, info in groups.items():
-    n_runs = len(info["runs"])
-    repos_str = ",".join(sorted(info["repos"]))
-    started = min((r.get("started_at", "") for r in info["runs"] if r.get("started_at")), default="")
-    n_pushed = sum(1 for r in info["runs"] if r.get("pushed_at"))
-    n_paused = sum(1 for r in info["runs"] if r.get("paused_at"))
-    n_killed = sum(1 for r in info["runs"] if r.get("killed_at"))
-    if n_killed:
-        status = "killed"
-    elif n_paused:
-        status = "paused"
-    elif n_pushed == n_runs:
-        status = "done"
-    else:
-        status = "in-progress"
-    rows.append((gid, status, f"{n_pushed}/{n_runs}", repos_str, started))
-
-headers = ("group_id", "status", "pushed", "repos", "started_at")
 rows = [tuple(text(str(c)) for c in r) for r in rows]
 widths = [max(len(h), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
 fmt = "  ".join(f"{{:<{w}}}" for w in widths)
@@ -4231,32 +4238,12 @@ for line in out:
     export USER_REPO
     # Peek at the first positional arg for UUID dispatch.
     # Chain-id stop: iterate runs with matching chain_id, stop each.
-    # Group-id stop: if no chain runs found, try group_id across all state dirs.
     if [ "$#" -gt 0 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$1"); then
       _sp_chain="$1"; shift
       _sp_pass_args=("$@")
       _sp_run_ids="$(_chain_runs_filter "$_sp_chain" stop)"
       if [ -z "$_sp_run_ids" ]; then
-        # Try group_id fallback.
-        _sp_group_state_dirs=()
-        if [ -d "$HOME/.leerie" ]; then
-          for _sp_sd in "$HOME/.leerie"/*/; do
-            [ -d "$_sp_sd" ] && _sp_group_state_dirs+=("$_sp_sd")
-          done
-        fi
-        if [ "${#_sp_group_state_dirs[@]}" -gt 0 ]; then
-          _sp_grp_ids="$(_group_runs_filter "$_sp_chain" stop "${_sp_group_state_dirs[@]}")"
-          if [ -n "$_sp_grp_ids" ]; then
-            echo "$_sp_grp_ids" | while read -r _rid; do
-              [ -z "$_rid" ] && continue
-              remote_log "stop: pausing run $_rid (group $_sp_chain)"
-              "${LEERIE_SELF_CMD:-"$0"}" stop "$_rid" "${_sp_pass_args[@]}" || remote_log "stop: $_rid failed (continuing)"
-            done
-            remote_log "stop: group $_sp_chain pause pass complete"
-            exit 0
-          fi
-        fi
-        remote_log "stop: no running runs found for chain/group $_sp_chain"
+        remote_log "stop: no running runs found for chain $_sp_chain"
         exit 0
       fi
       echo "$_sp_run_ids" | while read -r _rid; do
@@ -4399,36 +4386,16 @@ for line in out:
     # run (idempotent — already-killed runs are skipped).
     shift
     export USER_REPO
-    # Peek for UUID-formatted --chain-id / group-id as the first positional arg.
+    # Peek for a UUID-formatted --chain-id as the first positional arg.
     # Chain-id kill: iterate $LEERIE_STATE_HOST_DIR/runs/*/run.json,
     # find runs with matching chain_id, invoke single-run kill on each.
-    # Group-id kill: if no chain runs found, try group_id across all state dirs.
     if [ "$#" -gt 0 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$1"); then
       _kc_chain="$1"; shift
       # Pass through --force / --runtime / etc. flags to per-run kill.
       _kc_pass_args=("$@")
       _kc_run_ids="$(_chain_runs_filter "$_kc_chain" kill)"
       if [ -z "$_kc_run_ids" ]; then
-        # Try group_id fallback.
-        _kc_group_state_dirs=()
-        if [ -d "$HOME/.leerie" ]; then
-          for _kc_sd in "$HOME/.leerie"/*/; do
-            [ -d "$_kc_sd" ] && _kc_group_state_dirs+=("$_kc_sd")
-          done
-        fi
-        if [ "${#_kc_group_state_dirs[@]}" -gt 0 ]; then
-          _kc_grp_ids="$(_group_runs_filter "$_kc_chain" kill "${_kc_group_state_dirs[@]}")"
-          if [ -n "$_kc_grp_ids" ]; then
-            echo "$_kc_grp_ids" | while read -r _rid; do
-              [ -z "$_rid" ] && continue
-              remote_log "kill: destroying run $_rid (group $_kc_chain)"
-              "${LEERIE_SELF_CMD:-"$0"}" kill "$_rid" "${_kc_pass_args[@]}" || remote_log "kill: destroy failed for $_rid (continuing)"
-            done
-            remote_log "kill: group $_kc_chain destroyed"
-            exit 0
-          fi
-        fi
-        remote_log "kill: no live runs found for chain/group $_kc_chain (already destroyed or never ran)"
+        remote_log "kill: no live runs found for chain $_kc_chain (already destroyed or never ran)"
         exit 0
       fi
       echo "$_kc_run_ids" | while read -r _rid; do
@@ -4694,33 +4661,14 @@ for line in out:
     # the post-orchestrator block: fetch_branch + push + gh pr create.
     shift
     export USER_REPO
-    # Chain-id / group-id dispatch: `finalize <uuid>` finalizes every
-    # run-id belonging to a chain/group that hasn't already been pushed.
+    # Chain-id dispatch: `finalize <uuid>` finalizes every run-id belonging
+    # to a chain that hasn't already been pushed.
     if [ "$#" -gt 0 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$1"); then
       _fc_chain="$1"; shift
       _fc_pass_args=("$@")
       _fc_run_ids="$(_chain_runs_filter "$_fc_chain" finalize)"
       if [ -z "$_fc_run_ids" ]; then
-        # Try group_id fallback.
-        _fc_group_state_dirs=()
-        if [ -d "$HOME/.leerie" ]; then
-          for _fc_sd in "$HOME/.leerie"/*/; do
-            [ -d "$_fc_sd" ] && _fc_group_state_dirs+=("$_fc_sd")
-          done
-        fi
-        if [ "${#_fc_group_state_dirs[@]}" -gt 0 ]; then
-          _fc_grp_ids="$(_group_runs_filter "$_fc_chain" finalize "${_fc_group_state_dirs[@]}")"
-          if [ -n "$_fc_grp_ids" ]; then
-            echo "$_fc_grp_ids" | while read -r _rid; do
-              [ -z "$_rid" ] && continue
-              remote_log "finalize: finalizing run $_rid (group $_fc_chain)"
-              "${LEERIE_SELF_CMD:-"$0"}" finalize "$_rid" "${_fc_pass_args[@]}" || remote_log "finalize: $_rid failed (continuing)"
-            done
-            remote_log "finalize: group $_fc_chain finalize pass complete"
-            exit 0
-          fi
-        fi
-        remote_log "finalize: no pending runs found for chain/group $_fc_chain"
+        remote_log "finalize: no pending runs found for chain $_fc_chain"
         exit 0
       fi
       echo "$_fc_run_ids" | while read -r _rid; do
@@ -4822,6 +4770,18 @@ for line in out:
       remote_log "finalize: no run dir at $_fin_run_dir"
       remote_log "  Run \`leerie list\` to see known runs on this host."
       exit 1
+    fi
+    # A run over more than one repository: host_finalize brings every run
+    # branch back, says delivering it lands in stage 4 and reaches no remote.
+    # Nothing below applies to it: it has no one checkout, push record or
+    # run branch to test, and no remote machine ran it.
+    if _host_run_is_workspace "$_fin_run_dir/state.json"; then
+      if [ "$_fin_runtime" != "local" ]; then
+        remote_log "error: finalize: run $_fin_run_id spans more than one repository; remote runtimes for such a run land in stage 5"
+        exit 1
+      fi
+      host_finalize "$_fin_run_dir"
+      exit $?
     fi
     # Short-circuit if already finalized (only possible once run.json
     # exists, i.e. after fetch_branch has run at least once). This is
@@ -4973,7 +4933,7 @@ except Exception:
         remote_log "finalize: local run $_fin_run_id has no run branch in $USER_REPO"
         remote_log "  Expected branch: $(_terminal_safe "${_fin_local_branch:-<none recorded in run.json>}")"
         remote_log "  Nothing to push. The per-subtask work (if any) is on the"
-        remote_log "  leerie/subtasks/$_fin_run_id/* branches of $_fin_run_dir/repo."
+        remote_log "  leerie/subtasks/$_fin_run_id/* branches of the run repositories in $_fin_run_dir (repo.<alias>)."
         exit 1
       fi
       remote_log "finalize: local run $_fin_run_id; state and branch already on this host, skipping fetch"
@@ -5184,18 +5144,15 @@ except Exception:
     ;;
   status)
     # ID-dispatched status verb.
-    # UUID-pattern id (8-4-4-4-12) → try chain_id first (one state dir),
-    # then group_id (across all per-repo state dirs under $HOME/.leerie/).
+    # UUID-pattern id (8-4-4-4-12) → chain_id in this state dir.
     # Other ids fall through to the existing list mechanism (run-level).
     shift
     _st_id="${1:-}"
     if [ -z "$_st_id" ]; then
-      remote_log "status: <id> is required (--chain-id, group-id, or run-id)"; exit 1
+      remote_log "status: <id> is required (--chain-id or run-id)"; exit 1
     fi
     if grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$_st_id"); then
-      # Try chain_id first (runs in current state dir).
-      _st_chain_rc=0
-      LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" "$_st_id" <<'PY' || _st_chain_rc=$?
+      LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" "$_st_id" <<'PY'
 import json, os, sys
 from pathlib import Path
 import importlib.util
@@ -5224,8 +5181,8 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
     matched.append((run_dir.name, data))
 
 if not matched:
-    # Signal "not found as chain" via exit 2 (distinct from error exit 1).
-    sys.exit(2)
+    print(f"chain {chain_id}: no runs found", file=sys.stderr)
+    sys.exit(1)
 
 def status_of(d):
     if d.get("killed_at"): return "killed"
@@ -5250,79 +5207,6 @@ rows.sort(key=lambda r: (str(r[0]), r[1]))
 print(f"chain {chain_id}: {len(rows)} run(s)")
 print()
 headers = ("wave", "run_id", "status", "branch", "notes")
-rows = [tuple(text(str(c)) for c in r) for r in rows]
-widths = [max(len(h), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
-fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-print(fmt.format(*headers))
-print(fmt.format(*("-" * w for w in widths)))
-for r in rows:
-    print(fmt.format(*(str(c) for c in r)))
-PY
-      if [ "$_st_chain_rc" -eq 0 ]; then
-        exit 0
-      fi
-      if [ "$_st_chain_rc" -ne 2 ]; then
-        exit "$_st_chain_rc"
-      fi
-      # chain_id not found (exit 2); try group_id across all state dirs.
-      LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$HOME/.leerie" "$_st_id" <<'PY'
-import json, os, sys
-from pathlib import Path
-import importlib.util
-# Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
-# did not write reaches the operator's terminal as a control sequence*):
-# a run.json value can be a hook's output (`push_error`).
-_tt = importlib.util.spec_from_file_location("terminal_text", os.environ["LEERIE_TERMINAL_TEXT"])
-_ttm = importlib.util.module_from_spec(_tt)
-_tt.loader.exec_module(_ttm)
-text = _ttm.text
-
-leerie_home = Path(sys.argv[1])
-group_id = sys.argv[2]
-matched = []
-if leerie_home.is_dir():
-    for state_dir in leerie_home.iterdir():
-        if not state_dir.is_dir():
-            continue
-        runs_dir = state_dir / "runs"
-        for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
-            rj = run_dir / "run.json"
-            if not rj.is_file():
-                continue
-            try:
-                data = json.loads(rj.read_text())
-            except (OSError, ValueError):
-                continue
-            if data.get("group_id") != group_id:
-                continue
-            matched.append((run_dir.name, data))
-
-if not matched:
-    print(f"group {group_id}: no runs found", file=sys.stderr)
-    sys.exit(1)
-
-def status_of(d):
-    if d.get("killed_at"): return "killed"
-    if d.get("paused_at"): return "paused"
-    if d.get("sync_failed_at"): return "sync-failed"
-    if d.get("pr_url"): return "done-pr"
-    if d.get("pushed_at"): return "done-pushed"
-    if d.get("finished_at"): return "done-local"
-    return "in-progress"
-
-rows = []
-for rid, d in matched:
-    rows.append((
-        rid,
-        status_of(d),
-        d.get("branch", ""),
-        d.get("pr_url", "") or d.get("push_error", "") or d.get("pause_reason", ""),
-    ))
-rows.sort(key=lambda r: r[0])
-
-print(f"group {group_id}: {len(rows)} member(s)")
-print()
-headers = ("run_id", "status", "branch", "notes")
 rows = [tuple(text(str(c)) for c in r) for r in rows]
 widths = [max(len(h), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
 fmt = "  ".join(f"{{:<{w}}}" for w in widths)
@@ -5392,8 +5276,7 @@ PY
   resume)
     # ID-dispatch fast-path: `resume <uuid>` handles chain runs in two
     # tiers: (1) auto-resume paused runs, (2) list running runs for the
-    # user to reattach to. If the UUID is a group_id (no chain runs found),
-    # dispatch group-scoped resume instead. Non-UUID args fall through to
+    # user to reattach to. Non-UUID args fall through to
     # the existing run-id resume path below.
     if [ "$#" -ge 2 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$2"); then
       _rs_chain="$2"
@@ -5402,35 +5285,7 @@ PY
       _rs_paused="$(_chain_runs_filter "$_rs_chain" resume)"
       _rs_running="$(_chain_runs_filter "$_rs_chain" running)"
       if [ -z "$_rs_paused" ] && [ -z "$_rs_running" ]; then
-        # No chain runs found — try group_id across all per-repo state dirs.
-        _rs_group_state_dirs=()
-        if [ -d "$HOME/.leerie" ]; then
-          for _rs_sd in "$HOME/.leerie"/*/; do
-            [ -d "$_rs_sd" ] && _rs_group_state_dirs+=("$_rs_sd")
-          done
-        fi
-        if [ "${#_rs_group_state_dirs[@]}" -gt 0 ]; then
-          _rs_grp_paused="$(_group_runs_filter "$_rs_chain" resume "${_rs_group_state_dirs[@]}")"
-          _rs_grp_running="$(_group_runs_filter "$_rs_chain" running "${_rs_group_state_dirs[@]}")"
-          if [ -n "$_rs_grp_paused" ] || [ -n "$_rs_grp_running" ]; then
-            if [ -n "$_rs_grp_paused" ]; then
-              echo "$_rs_grp_paused" | while read -r _rid; do
-                [ -z "$_rid" ] && continue
-                remote_log "resume: resuming paused run $_rid (group $_rs_chain)"
-                "${LEERIE_SELF_CMD:-"$0"}" resume "$_rid" "${_rs_pass_args[@]}" || remote_log "resume: $_rid failed (continuing with next)"
-              done
-              remote_log "resume: group $_rs_chain resume pass complete"
-            fi
-            if [ -n "$_rs_grp_running" ]; then
-              remote_log "resume: running group members (reattach with leerie resume <run-id>):"
-              echo "$_rs_grp_running" | while read -r _rid; do
-                echo "    $_rid"
-              done
-            fi
-            exit 0
-          fi
-        fi
-        remote_log "resume: no resumable runs found for chain/group $_rs_chain"
+        remote_log "resume: no resumable runs found for chain $_rs_chain"
         exit 0
       fi
       # Tier 1: auto-resume paused runs.
@@ -5882,282 +5737,6 @@ except SynthMergeConflict as exc:
     echo "  Inspect: leerie status $_ch_id  |  leerie list chains"
     exit 0
     ;;
-  group)
-    # Laptop-side run-group fan-out. A group is N ordinary single-repo
-    # leerie runs launched together with a shared group_id. Each member
-    # runs in its own basename-keyed state directory, on its own run
-    # branch, and opens its own PR — nothing is shared except the
-    # group_id and read-only cross-repo visibility via --inspect-dir.
-    #
-    # Usage:
-    #   leerie group \
-    #     --repo <path> "<prompt>" \
-    #     --repo <path> "<prompt>" \
-    #     [--brief <file>] \
-    #     [<per-member-flags>]
-    #
-    # Modeled on the chain arm (leerie:2033) but cd's into each member
-    # repo so each resolves its own USER_REPO and basename-keyed state
-    # directory independently. See DESIGN.md §20 and IMPLEMENTATION.md
-    # "Run-group verbs".
-    shift
-    _grp_repos=()       # parallel: repo paths
-    _grp_prompts=()     # parallel: member prompts
-    _grp_brief_file=""
-    _grp_id_override=""
-    _grp_passthrough=()
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --repo)
-          _grp_repo="${2:-}"
-          _grp_prompt="${3:-}"
-          if [ -z "$_grp_repo" ] || [ -z "$_grp_prompt" ]; then
-            remote_log "group: --repo requires two arguments: <path> \"<prompt>\""; exit 1
-          fi
-          _grp_repos+=("$(_from_checkout "$_grp_repo")")
-          _grp_prompts+=("$_grp_prompt")
-          shift 3
-          ;;
-        --repo=*)
-          remote_log "group: --repo does not support = form; use: --repo <path> \"<prompt>\""; exit 1
-          ;;
-        --brief) _grp_brief_file="${2:-}"; shift 2 ;;
-        --brief=*) _grp_brief_file="${1#--brief=}"; shift ;;
-        --group-id) _grp_id_override="${2:-}"; shift 2 ;;
-        --group-id=*) _grp_id_override="${1#--group-id=}"; shift ;;
-        # State-dir guard (MANDATORY): --state-dir / LEERIE_STATE_DIR
-        # would pin ALL members to one shared directory. Unlike chains
-        # (single repo → shared dir is fine), a group needs each member
-        # in its own basename-keyed state dir. Reject both forms.
-        --state-dir|--state-dir=*)
-          remote_log "group: --state-dir is not supported; each member uses its own \$HOME/.leerie/<basename> directory"
-          echo "  Remove --state-dir or use per-member leerie invocations." >&2
-          exit 1
-          ;;
-        # Per-member flags forwarded to each member's ./leerie invocation.
-        --*=*) _grp_passthrough+=("$1"); shift ;;
-        --*)
-          if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then
-            _grp_passthrough+=("$1" "$2"); shift 2
-          else
-            _grp_passthrough+=("$1"); shift
-          fi
-          ;;
-        *) remote_log "group: unexpected argument: $1"; exit 1 ;;
-      esac
-    done
-
-    # State-dir guard: also reject LEERIE_STATE_DIR from the environment.
-    if [ -n "${LEERIE_STATE_DIR:-}" ]; then
-      remote_log "group: LEERIE_STATE_DIR is set in the environment; this would pin all members to one state directory"
-      echo "  Unset LEERIE_STATE_DIR before running group, or use per-member leerie invocations." >&2
-      exit 1
-    fi
-
-    if [ "${#_grp_repos[@]}" -lt 2 ]; then
-      remote_log "group: at least two --repo arguments are required"
-      echo "  Usage: leerie group --repo <path> \"<prompt>\" --repo <path> \"<prompt>\" [--brief <file>]" >&2
-      exit 1
-    fi
-
-    # Validate each repo is a git repository before fan-out.
-    for _gr in "${_grp_repos[@]}"; do
-      if [ ! -d "$_gr" ]; then
-        remote_log "group: repo path not found: $_gr"; exit 1
-      fi
-      if ! git -C "$_gr" rev-parse --git-dir >/dev/null 2>&1; then
-        remote_log "group: not a git repository: $_gr"; exit 1
-      fi
-    done
-
-    # Validate brief file if supplied.
-    if [ -n "$_grp_brief_file" ]; then
-      _grp_brief_file="$(_from_checkout "$_grp_brief_file")"
-      if [ ! -f "$_grp_brief_file" ]; then
-        remote_log "group: brief file not found: $_grp_brief_file"; exit 1
-      fi
-      if [ ! -s "$_grp_brief_file" ]; then
-        remote_log "group: brief file is empty: $_grp_brief_file"; exit 1
-      fi
-      _grp_brief_content="$(cat "$_grp_brief_file")"
-    else
-      _grp_brief_content=""
-    fi
-
-    # Mint or validate group_id.
-    if [ -n "$_grp_id_override" ]; then
-      _grp_id_stripped="$(echo "$_grp_id_override" | tr -d '[:space:]')"
-      if [ "$_grp_id_stripped" != "$_grp_id_override" ]; then
-        remote_log "group: --group-id value had surrounding whitespace; stripped to '$_grp_id_stripped'"
-        _grp_id_override="$_grp_id_stripped"
-      fi
-      unset _grp_id_stripped
-      if ! grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$_grp_id_override"); then
-        remote_log "group: --group-id value '$_grp_id_override' is not a valid UUID (expected 8-4-4-4-12 hex)"
-        exit 1
-      fi
-      _grp_id="$(echo "$_grp_id_override" | tr '[:upper:]' '[:lower:]')"
-      remote_log "group: reusing group_id $_grp_id"
-    else
-      _grp_id="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
-    fi
-
-    # Source lib.sh for update_run_json (used in tag-back below).
-    _grp_leerie_dir="$(cd "$(dirname "$0")" && pwd)"
-    # shellcheck disable=SC1091
-    . "$_grp_leerie_dir/scripts/remote/lib.sh"
-
-    # Absolute self-command for the fan-out. Each member subshell `cd`s into
-    # its own repo before re-invoking the launcher, so a relative `$0` (e.g.
-    # `./leerie`, the form documented in the quick-start) would no longer
-    # resolve from the member's cwd. Resolve it to an absolute path here,
-    # before any cd. `LEERIE_SELF_CMD` (used by the test harness) still wins.
-    _grp_self_cmd="${LEERIE_SELF_CMD:-$_grp_leerie_dir/$(basename "$0")}"
-
-    # Signal handler: kill in-flight member children on Ctrl-C / SIGTERM.
-    _grp_child_pids=()
-    _grp_cleanup_done=0
-    _grp_kill_children() {
-      [ "$_grp_cleanup_done" -eq 1 ] && return 0
-      _grp_cleanup_done=1
-      for _p in "${_grp_child_pids[@]:-}"; do
-        kill -TERM "$_p" 2>/dev/null || true
-      done
-      _grp_deadline=$(( $(date +%s) + 2 ))
-      while [ "$(date +%s)" -lt "$_grp_deadline" ]; do
-        _grp_remaining=()
-        for _p in "${_grp_child_pids[@]:-}"; do
-          kill -0 "$_p" 2>/dev/null && _grp_remaining+=("$_p")
-        done
-        _grp_child_pids=("${_grp_remaining[@]}")
-        [ "${#_grp_child_pids[@]}" -eq 0 ] && break
-        sleep 0.1
-      done
-      for _p in "${_grp_child_pids[@]:-}"; do
-        kill -KILL "$_p" 2>/dev/null || true
-      done
-      wait 2>/dev/null || true
-    }
-    trap '_grp_kill_children; exit 130' INT
-    trap '_grp_kill_children; exit 143' TERM
-
-    echo ""
-    echo "group submitted:"
-    echo "  group_id: $_grp_id"
-    echo "  members:  ${#_grp_repos[@]}"
-    echo ""
-    echo "  Recovery (if a member pauses on failure):"
-    echo "    leerie resume $_grp_id"
-    echo "    leerie group --group-id $_grp_id --repo ..."
-    echo ""
-
-    # Fan-out: background one ./leerie per member.
-    # Each member cd's into its repo (so USER_REPO + state dir resolve
-    # from basename), carries --group-id, and has all siblings as
-    # --inspect-dir (read-only cross-repo visibility).
-    _grp_n="${#_grp_repos[@]}"
-    for _gi in $(seq 0 $((_grp_n - 1))); do
-      _grp_member_repo="${_grp_repos[$_gi]}"
-      _grp_member_prompt="${_grp_prompts[$_gi]}"
-
-      # Resolve absolute path for inspect-dir (collect_inspect_path
-      # needs absolute paths; the member's cwd will be the member repo,
-      # but siblings are given as absolute paths).
-      _grp_member_repo_abs="$(cd "$_grp_member_repo" && pwd)"
-
-      # Build --inspect-dir flags for every OTHER member (siblings).
-      _grp_inspect_args=()
-      for _gj in $(seq 0 $((_grp_n - 1))); do
-        [ "$_gj" -eq "$_gi" ] && continue
-        _grp_sibling_abs="$(cd "${_grp_repos[$_gj]}" && pwd)"
-        _grp_inspect_args+=(--inspect-dir "$_grp_sibling_abs")
-      done
-
-      # Prepend brief to prompt if provided.
-      if [ -n "$_grp_brief_content" ]; then
-        _grp_full_prompt="${_grp_brief_content}
-
-${_grp_member_prompt}"
-      else
-        _grp_full_prompt="$_grp_member_prompt"
-      fi
-
-      (
-        cd "$_grp_member_repo_abs" || exit 1
-        "$_grp_self_cmd" "$_grp_full_prompt" \
-          "${_grp_inspect_args[@]}" \
-          --group-id "$_grp_id" \
-          "${_grp_passthrough[@]}"
-      ) &
-      _grp_child_pids+=($!)
-    done
-
-    # Wait for ALL members, capture per-child rc.
-    _grp_failed=0
-    for _p in "${_grp_child_pids[@]}"; do
-      if ! wait "$_p"; then
-        _grp_failed=$((_grp_failed + 1))
-      fi
-    done
-
-    # Clear signal trap; fan-out complete.
-    trap - INT TERM
-
-    # No tag-back of local runs: each member's orchestrator wrote group_id
-    # into the run.json of the run it resolved, at run start — the one
-    # source of which run a container ran (DESIGN §6 *Which run the
-    # container ran*). Nothing here scans a state dir for runs: the newest
-    # finished run there can be another group's.
-    #
-    # Fly/EC2: the host-side run.json of the member's own run gets
-    # group_id too, for the time before the machine's copy is synced back.
-    # The run is the one that member launcher's pointer names (its pid is
-    # $!): remote/<pid>.json, else the fly-machine.json with that
-    # launcher_pid. A local member has neither, and nothing is written.
-    for _gi in $(seq 0 $((_grp_n - 1))); do
-      _grp_member_repo="${_grp_repos[$_gi]}"
-      _grp_member_basename="$(python3 -I -c "import os,sys; print(os.path.basename(sys.argv[1].rstrip('/')))" "$_grp_member_repo")"
-      _grp_member_state_dir="$HOME/.leerie/$_grp_member_basename"
-      _grp_cp="${_grp_child_pids[$_gi]}"
-      _grp_remote_ptr="$_grp_member_state_dir/remote/$_grp_cp.json"
-      _grp_mid=""
-      if [ -f "$_grp_remote_ptr" ]; then
-        _grp_mid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("fly_machine_id",""))' "$_grp_remote_ptr" 2>/dev/null)"
-      fi
-      if [ -z "$_grp_mid" ]; then
-        _grp_mid="$(python3 -I -c '
-import json, sys
-from pathlib import Path
-state_dir, pid = Path(sys.argv[1]), int(sys.argv[2])
-for fmj in (state_dir / "runs").glob("*/fly-machine.json"):
-    try:
-        d = json.loads(fmj.read_text())
-    except (OSError, ValueError):
-        continue
-    if d.get("launcher_pid") == pid:
-        print(fmj.parent.name)
-        break
-' "$_grp_member_state_dir" "$_grp_cp" 2>/dev/null)"
-      fi
-      _grp_run_json="$_grp_member_state_dir/runs/$_grp_mid/run.json"
-      if [ -n "$_grp_mid" ] && [ -f "$_grp_run_json" ]; then
-        update_run_json "$_grp_run_json" group_id "$_grp_id" || true
-      fi
-    done
-
-    if [ "$_grp_failed" -gt 0 ]; then
-      remote_log "group $_grp_id: $_grp_failed/${_grp_n} member(s) failed"
-      echo ""
-      echo "Some group members paused on failure. To recover:"
-      echo "  leerie resume $_grp_id"
-      exit 1
-    fi
-
-    echo ""
-    remote_log "group $_grp_id: all ${_grp_n} member(s) complete"
-    echo "  Inspect: leerie status $_grp_id  |  leerie list --groups"
-    exit 0
-    ;;
 esac
 
 # --- platform preflight --------------------------------------------------
@@ -6324,7 +5903,7 @@ LEERIE_RUN_ID=""
 IS_RESUME=false
 # IS_RESUME keys off $1 being exactly the bare `resume` verb, not off
 # scanning every arg for the token — a later positional/flag value that
-# happens to equal "resume" (e.g. `leerie group --repo resume-service ...`)
+# happens to equal "resume" (e.g. `leerie --pr-base-branch resume ...`)
 # must not false-positive.
 if [ "${1:-}" = "resume" ]; then
   IS_RESUME=true
@@ -6374,7 +5953,7 @@ _value_flags=" --run-id --answers --pr-template --pr-base-branch --max-workers \
 --judge-model --heal-model --pr-writer-model --heal-max-rounds \
 --heal-success-threshold --verbosity --judge-dir \
 --heal-dir --phase --status --report --chain-id \
---seed-depth --seed-shallow-threshold-mb --group-id --log-file \
+--seed-depth --seed-shallow-threshold-mb --log-file \
 --subtask-tests "
 _task_argi=0
 _after_dd=false
@@ -6435,6 +6014,9 @@ case "$LEERIE_TASK_ARG" in
     if [ -n "$LEERIE_TASK_ARG" ] && [ ! -f "$_task_file" ]; then
       remote_log "task file not found: $LEERIE_TASK_ARG"
       exit 1
+    fi
+    if [ -n "$LEERIE_TASK_ARG" ] && [ "${LEERIE_TASK_ARG#/}" = "$LEERIE_TASK_ARG" ]; then
+      _workspace_relative_ok "$LEERIE_TASK_ARG"
     fi
     if [ -n "$OPERATOR_SUBDIR" ] && [ "${LEERIE_TASK_ARG#/}" = "$LEERIE_TASK_ARG" ]; then
       LEERIE_TASK_ARG="$OPERATOR_SUBDIR/$LEERIE_TASK_ARG"
@@ -6655,14 +6237,16 @@ fi
 #
 # _resolve_seed_knob <cli-value> <env-var-name> <toml-key> <default> — prints
 # the resolved value. CLI wins; else env if set; else leerie.toml flat key;
-# else default.
+# else default. With more than one repository USER_REPO is empty and no
+# repository's leerie.toml supplies a run-level setting (here and at every
+# other run-level read below).
 #
 # The CLI>env>toml ladder is a nested helper rather than a top-level one,
 # because tests/test_launcher_seed_depth_resolution.py extracts this
 # function's body VERBATIM and sources it standalone (see its docstring).
 _resolve_seed_knob() {
   local _cli="$1" _envname="$2" _tomlkey="$3" _default="$4" _r
-  _resolve_cli_env_toml_knob() { local _cli="$1" _envname="$2" _tomlkey="$3" _envval _tomlval; if [ -n "$_cli" ]; then printf '%s' "$_cli"; return; fi; eval "_envval=\"\${$_envname:-}\""; if [ -n "$_envval" ]; then printf '%s' "$_envval"; return; fi; if [ -f "$USER_REPO/leerie.toml" ]; then _tomlval="$( { grep -E "^[[:space:]]*${_tomlkey}[[:space:]]*=" "$USER_REPO/leerie.toml" 2>/dev/null | sed -n 1p | sed -E "s/^[[:space:]]*${_tomlkey}[[:space:]]*=[[:space:]]*//; s/[[:space:]]*\$//; s/^\"//; s/\"\$//" ; } || true)"; if [ -n "$_tomlval" ]; then printf '%s' "$_tomlval"; return; fi; fi; }
+  _resolve_cli_env_toml_knob() { local _cli="$1" _envname="$2" _tomlkey="$3" _envval _tomlval; if [ -n "$_cli" ]; then printf '%s' "$_cli"; return; fi; eval "_envval=\"\${$_envname:-}\""; if [ -n "$_envval" ]; then printf '%s' "$_envval"; return; fi; if [ -n "$USER_REPO" ] && [ -f "$USER_REPO/leerie.toml" ]; then _tomlval="$( { grep -E "^[[:space:]]*${_tomlkey}[[:space:]]*=" "$USER_REPO/leerie.toml" 2>/dev/null | sed -n 1p | sed -E "s/^[[:space:]]*${_tomlkey}[[:space:]]*=[[:space:]]*//; s/[[:space:]]*\$//; s/^\"//; s/\"\$//" ; } || true)"; if [ -n "$_tomlval" ]; then printf '%s' "$_tomlval"; return; fi; fi; }
   _r="$(_resolve_cli_env_toml_knob "$_cli" "$_envname" "$_tomlkey")"
   if [ -n "$_r" ]; then printf '%s' "$_r"; else printf '%s' "$_default"; fi
 }
@@ -6853,7 +6437,10 @@ case "$OS" in
           ;;
       esac
     }
-    check_under_home "$USER_REPO" || true
+    for _checkout in "${_CHECKOUTS[@]}"; do
+      check_under_home "$_checkout" || true
+    done
+    unset _checkout
     check_under_home "$LEERIE_REPO" || true
     ;;
   Linux)
@@ -6981,12 +6568,12 @@ _warn_if_leerie_stale || true
 # Detection-and-warn only (N5). The correct-default fix — writing the log
 # outside the repo via --log-file — is separate work; this check never
 # blocks the run, only alerts before it proceeds.
-_warn_if_log_in_repo() {
-  local _f
-  for _f in "$USER_REPO"/leerie-*.log; do
+_warn_if_log_in_repo() {  # [checkout]
+  local _f _repo="${1:-$USER_REPO}"
+  for _f in "$_repo"/leerie-*.log; do
     [ -e "$_f" ] || continue
     remote_log "warning: found $(basename "$_f") inside the repo root" \
-               "($USER_REPO)."
+               "($_repo)."
     echo "  This directory is bind-mounted whole into every worker" >&2
     echo "  container. If this file is your \`tee\` target for this" >&2
     echo "  run's output, workers can read their own orchestration log —" >&2
@@ -6995,7 +6582,10 @@ _warn_if_log_in_repo() {
     echo "  /tmp/leerie-task.log\`)." >&2
   done
 }
-_warn_if_log_in_repo || true
+for _checkout in "${_CHECKOUTS[@]}"; do
+  _warn_if_log_in_repo "$_checkout" || true
+done
+unset _checkout
 
 # --- host preflight: git repo + gh + jq + pre-push hook -----------------
 # These checks moved out of the orchestrator (DESIGN §6 *Finalization*).
@@ -7028,7 +6618,8 @@ esac
 # Pattern mirrors orchestrator/leerie.py:2279 `_read_toml_key`
 # (flat `key = value` grep) — keeps the launcher free of a tomllib
 # dependency that would force a host-side Python 3.11+ bump.
-if [ "$NO_PUSH" = "false" ] && [ -f "$USER_REPO/leerie.toml" ]; then
+if [ "$NO_PUSH" = "false" ] && [ -n "$USER_REPO" ] \
+   && [ -f "$USER_REPO/leerie.toml" ]; then
   # `|| true` swallows grep's exit 1 when the key is absent (set -e
   # would otherwise abort the whole launcher). Sed normalizes the
   # value: strip surrounding whitespace and matched double or single
@@ -7125,6 +6716,13 @@ except Exception:
   unset _recorded_no_push
 fi
 unset _NO_PUSH_CLI _resume_run_id
+# A run over more than one repository is never pushed, whatever the command
+# line, the environment or its record says (DESIGN §6 *N>1 before stages
+# 3–5*).
+if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
+  NO_PUSH=true
+  remote_log "delivery of a run over more than one repository is not delivered until stage 4: running with --no-push (no push, no PR); each repository's run branch is brought back into it"
+fi
 
 # Parse --no-verify and export NO_VERIFY_PUSH here, BEFORE
 # provision_machine registers the EXIT trap. The trap's clean-exit
@@ -7153,15 +6751,17 @@ export NO_VERIFY_PUSH
 #     Addressed with `-C`, never `cd`: no host script makes a checkout its
 #     cwd (tests/test_host_python_is_isolated.py). Both paths come from the
 #     same git discovery, so they compare equal unless they truly differ.
-_wt_gitdir="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
-_wt_common="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-if [ "$RUNTIME" = "local" ] && [ -n "$_wt_gitdir" ] && [ -n "$_wt_common" ] && [ "$_wt_gitdir" != "$_wt_common" ]; then
-  remote_log "error: $USER_REPO is a linked git worktree; its gitdir is not mounted in the container"
-  echo "  Run leerie from a standalone clone (\`git clone <repo> <dir>\`) or the" >&2
-  echo "  main checkout instead of a \`git worktree add\` checkout." >&2
-  exit 1
-fi
-unset _wt_gitdir _wt_common
+for _wt_repo in ${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"}; do
+  _wt_gitdir="$(git -C "$_wt_repo" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
+  _wt_common="$(git -C "$_wt_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  if [ "$RUNTIME" = "local" ] && [ -n "$_wt_gitdir" ] && [ -n "$_wt_common" ] && [ "$_wt_gitdir" != "$_wt_common" ]; then
+    remote_log "error: $_wt_repo is a linked git worktree; its gitdir is not mounted in the container"
+    echo "  Run leerie from a standalone clone (\`git clone <repo> <dir>\`) or the" >&2
+    echo "  main checkout instead of a \`git worktree add\` checkout." >&2
+    exit 1
+  fi
+done
+unset _wt_repo _wt_gitdir _wt_common
 
 # 1c. A repository that borrows objects through `objects/info/alternates`
 #     (`git clone --reference`, `--shared`, `submodule update --reference`)
@@ -7239,13 +6839,16 @@ while queue:
 PY
 }
 if [ "$RUNTIME" = "local" ]; then
-  _alt_common="$(git -C "$USER_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-  if [ -n "$_alt_common" ]; then
+  # Each repository of the workspace, at the mount it gets: /work/<alias>.
+  for _alt_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    _alt_repo="${WORKSPACE_PATHS[$_alt_i]}"
+    _alt_common="$(git -C "$_alt_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _alt_common=""
+    [ -n "$_alt_common" ] || continue
     while IFS= read -r -d '' _alt && IFS= read -r -d '' _alt_ctr; do
       ALTERNATE_MOUNTS+=(-v "$_alt:$_alt_ctr:ro")
-    done < <(_alternate_object_mounts "$_alt_common" "$USER_REPO" "$REPO_MOUNT")
-  fi
-  unset _alt_common _alt _alt_ctr
+    done < <(_alternate_object_mounts "$_alt_common" "$_alt_repo" "/work/${WORKSPACE_ALIASES[$_alt_i]}")
+  done
+  unset _alt_i _alt_repo _alt_common _alt _alt_ctr
 fi
 
 # 2. origin remote present (required for `git push`). Skipped under
@@ -7256,12 +6859,15 @@ fi
 #    command). Preflighting gh auth surfaced false-positives without
 #    catching anything the post-push failure path doesn't handle.
 if [ "$NO_PUSH" = "false" ]; then
-  if ! git -C "$USER_REPO" remote get-url origin >/dev/null 2>&1; then
-    remote_log "error: this repository has no \`origin\` remote — finalize cannot"
-    echo "  push without one. Add one with \`git remote add origin <url>\` or pass" >&2
-    echo "  \`--no-push\`." >&2
-    exit 1
-  fi
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    if ! git -C "$_checkout" remote get-url origin >/dev/null 2>&1; then
+      remote_log "error: the repository $_checkout has no \`origin\` remote — finalize cannot"
+      echo "  push without one. Add one with \`git remote add origin <url>\` or pass" >&2
+      echo "  \`--no-push\`." >&2
+      exit 1
+    fi
+  done
+  unset _checkout
 fi
 
 # 3. jq is needed for the host-side finalize to read run.json /
@@ -7330,7 +6936,10 @@ esac
 if [ "$IS_RESUME" = "false" ] && [ "$_skip_freshness_check" = "false" ]; then
   # shellcheck source=scripts/host-finalize.sh
   . "$LEERIE_REPO/scripts/host-finalize.sh"
-  host_base_freshness_check "$USER_REPO" || exit 1
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    host_base_freshness_check "$_checkout" || exit 1
+  done
+  unset _checkout
 fi
 unset _skip_freshness_check
 
@@ -7373,7 +6982,7 @@ if [ -n "${LEERIE_SKIP_REPO_MAP:-}" ]; then
     0|false|no) _SKIP_REPO_MAP=false ;;
     1|true|yes)  _SKIP_REPO_MAP=true ;;
   esac
-elif [ -f "$USER_REPO/leerie.toml" ]; then
+elif [ -n "$USER_REPO" ] && [ -f "$USER_REPO/leerie.toml" ]; then
   _srm_toml="$( { grep -E '^[[:space:]]*skip_repo_map[[:space:]]*=' \
                       "$USER_REPO/leerie.toml" 2>/dev/null \
                   | sed -n 1p \
@@ -7404,7 +7013,7 @@ INSPECT_NAMES=()
 # Parallel to INSPECT_MOUNTS: pairs of "<host-path>\t<remote-target>" used by
 # the remote (Fly) runtime to rsync each inspect dir to /inspect/<basename>
 # on the machine. The local runtime ignores this — it uses INSPECT_MOUNTS
-# directly. Populated only for inspect dirs OUTSIDE $USER_REPO; in-repo
+# directly. Populated only for inspect dirs OUTSIDE the workspace; in-repo
 # inspect dirs (the skip-redundant-mount branch in collect_inspect_path)
 # arrive on the machine via seed_repo at /work/<subpath> and need no
 # separate transport. See docs/IMPLEMENTATION.md §0.5 "Remote runtime
@@ -7412,7 +7021,7 @@ INSPECT_NAMES=()
 INSPECT_HOST_TARGETS=()
 
 collect_inspect_path() {
-  local host_path expanded resolved base mount_target user_repo_resolved
+  local host_path expanded resolved base mount_target
   host_path="$1"
   # Expand leading ~ — `cd` won't on its own.
   # shellcheck disable=SC2088  # literal "~/" prefix match
@@ -7425,21 +7034,22 @@ collect_inspect_path() {
     remote_log "--inspect-dir path not found: $host_path"
     exit 1
   }
-  # If the path is inside $USER_REPO it's already visible at /work/<sub>,
+  # A workspace repository is a writable peer, never a reference directory
+  # (DESIGN §6 *The workspace*).
+  local wi
+  for wi in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    [ "$resolved" != "${WORKSPACE_PATHS[$wi]}" ] \
+      || _workspace_die "inspect dir '$host_path' is the workspace repository '${WORKSPACE_ALIASES[$wi]}'; a repository of the run is not also a reference directory: remove it from --inspect-dir / LEERIE_INSPECT_DIRS"
+  done
+  # A path inside a repository is already visible at /work/<alias>/<sub>,
   # so a second mount under /inspect/ would be redundant. Warn and skip.
-  user_repo_resolved="$(cd -P "$USER_REPO" && pwd)"
-  case "$resolved" in
-    "$user_repo_resolved"|"$user_repo_resolved"/*)
-      # Quote $user_repo_resolved inside ${...#...} so bash strips a literal
-      # prefix instead of treating the value as a glob pattern (shellcheck
-      # SC2295). Paths typically lack glob metachars, but the cost of
-      # defensiveness is one quote-pair.
-      local rel="${resolved#"$user_repo_resolved"}"
-      remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
-      REWRITTEN_ARGS+=(--inspect-dir "${REPO_MOUNT}${rel}")
-      return 0
-      ;;
-  esac
+  if wi="$(_workspace_holding "$resolved")"; then
+    remote_log "--inspect-dir '$host_path' is inside the repo; skipping redundant mount"
+    # Quoted inside ${...#...} so bash strips a literal prefix, never a glob
+    # pattern (shellcheck SC2295).
+    REWRITTEN_ARGS+=(--inspect-dir "/work/${WORKSPACE_ALIASES[$wi]}${resolved#"${WORKSPACE_PATHS[$wi]}"}")
+    return 0
+  fi
   base="$(basename "$resolved")"
   # Disambiguate basename collisions (e.g. two paths both named "src") by
   # appending a numeric suffix. Use [[ ]] for glob-style membership test;
@@ -7520,7 +7130,8 @@ for arg in "$@"; do
     _prev_was_answers=false
     case "$arg" in
       /*|"") ;;
-      *) [ -z "$OPERATOR_SUBDIR" ] || arg="$OPERATOR_SUBDIR/$arg" ;;
+      *) _workspace_relative_ok "$arg"
+         [ -z "$OPERATOR_SUBDIR" ] || arg="$OPERATOR_SUBDIR/$arg" ;;
     esac
     REWRITTEN_ARGS+=("$arg")
     continue
@@ -7598,7 +7209,8 @@ for arg in "$@"; do
       _answers_val="${arg#--answers=}"
       case "$_answers_val" in
         /*|"") ;;
-        *) [ -z "$OPERATOR_SUBDIR" ] || _answers_val="$OPERATOR_SUBDIR/$_answers_val" ;;
+        *) _workspace_relative_ok "$_answers_val"
+           [ -z "$OPERATOR_SUBDIR" ] || _answers_val="$OPERATOR_SUBDIR/$_answers_val" ;;
       esac
       REWRITTEN_ARGS+=("--answers=$_answers_val")
       unset _answers_val
@@ -7695,7 +7307,7 @@ for arg in "$@"; do
       # tail_with_optional_autofinalize. The orchestrator's argparse
       # doesn't know it.
       ;;
-    finalize|stop|kill|re-seed|accept-blocked|accept-integration|accept-heldout|attach|chain|group|config|prune|status|version|workspace)
+    finalize|stop|kill|re-seed|accept-blocked|accept-integration|accept-heldout|attach|chain|config|prune|status|version|workspace)
       # Launcher-only verbs — normally dispatched at the top-level case
       # (line ~945) when they appear as $1. If one appears here it was
       # in a non-$1 position (e.g. `leerie <id> finalize --runtime fly`
@@ -7747,7 +7359,10 @@ unset _SKIP_REPO_MAP
 # remote machine may not see an untracked leerie.toml. A resume adds
 # nothing: the orchestrator continues its record, and only this command
 # line's own --no-push / --push (already in REWRITTEN_ARGS) override it.
-if [ "$IS_RESUME" = "false" ] && [ "$NO_PUSH" = "true" ]; then
+# With more than one repository (no USER_REPO) a resume is given it too, so
+# no record or --push re-enables a delivery that does not exist.
+if [ "$NO_PUSH" = "true" ] \
+   && { [ "$IS_RESUME" = "false" ] || [ -z "$USER_REPO" ]; }; then
   REWRITTEN_ARGS+=("--no-push")
 fi
 
@@ -9226,8 +8841,13 @@ build_repo_image() {
 # container runs: a tag another checkout moved since is never run.
 REPO_IMAGE_TAG=""
 REPO_IMAGE_REF=""
-_leerie_config_toml="$USER_REPO/.leerie/config.toml"
-_leerie_dockerfile="$USER_REPO/.leerie/Dockerfile"
+# With more than one repository (no USER_REPO) neither path names a file: no
+# repository's image inputs are applied, since no repository is the main one.
+_leerie_config_toml="${USER_REPO:+$USER_REPO/.leerie/config.toml}"
+_leerie_dockerfile="${USER_REPO:+$USER_REPO/.leerie/Dockerfile}"
+if [ -z "$USER_REPO" ]; then
+  remote_log "more than one repository: running on the base image; no repository's leerie.toml, .leerie/config.toml, .leerie/Dockerfile or .claude/settings*.json supplies a run-level setting or image input (set run-level knobs with flags or the environment)"
+fi
 
 # Whether the checkout file $1 (a path relative to the checkout) is a
 # repository's content rather than the operator's (DESIGN §6 *A repository
@@ -9536,6 +9156,8 @@ _operator_claude_settings() {
   [ "${_OPERATOR_CLAUDE_SETTINGS_READY:-}" = 1 ] && return 0
   _OPERATOR_CLAUDE_SETTINGS_READY=1
   _OPERATOR_CLAUDE_SETTINGS=("${HOME}/.claude/settings.json")
+  # With more than one repository, no repository's settings file is read.
+  [ -n "$USER_REPO" ] || return 0
   for _cs in settings.json settings.local.json; do
     if ! _checkout_file_tracked ".claude/$_cs"; then
       _OPERATOR_CLAUDE_SETTINGS+=("${USER_REPO}/.claude/$_cs")
@@ -10942,6 +10564,7 @@ child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # the machine seeds /work until stage 5, so its run directory takes the
 # alias from here, never from its working directory.
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
+child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
 child_env["TZ"] = ${_host_tz_json}
 child_env["LEERIE_COMMIT"] = ${_leerie_commit_json}
 # "1" when the machine starts from a repository image: the orchestrator
@@ -11361,6 +10984,7 @@ _identity = dict(child_env)
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*).
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
+child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
 child_env["TZ"] = "${_ec2_host_tz}"
 child_env["LEERIE_COMMIT"] = ${_ec2_leerie_commit_json}
 if ${_ec2_oauth_token_json}:
@@ -11686,7 +11310,7 @@ else
   # OOM SIGKILL, mid-run kill) the master retains the write-end → `tee` never
   # gets EOF → the launcher hangs forever and the --rm cleanup never fires
   # (orphaned Up container, wedged run-dir flock). `ssh -O exit` releases it but
-  # kills concurrent group/chain runs; the mux does NOT retain a plain-FILE fd,
+  # kills concurrent chain runs; the mux does NOT retain a plain-FILE fd,
   # so instead we point nerdctl's stdout at a run-log FILE and stream that file
   # to our own stdout via a `tail -f` WE own and reap. The EOF gate becomes the
   # launcher-controlled tail, never the mux — zero blast radius on other runs.
@@ -11974,9 +11598,10 @@ else
   #     launcher self-location + host paths.
   #   - LEERIE_HOST_DIR: refused on the host (the host-wide dir is always
   #     ~/.leerie/.host); set explicitly below (-e LEERIE_HOST_DIR=/leerie-host).
-  #   - LEERIE_REPO_ALIAS / LEERIE_REPO_DIR: the workspace the launcher
-  #     resolved (DESIGN §6 *The workspace*), set explicitly below; a host
-  #     value of either names no repository of this run.
+  #   - LEERIE_REPO_ALIASES / LEERIE_REPO_ALIAS / LEERIE_REPO_DIR /
+  #     LEERIE_REPO_PR_BASES: the workspace the launcher resolved (DESIGN §6
+  #     *The workspace*), set explicitly below; a host value of any names no
+  #     repository of this run.
   #   - Fly/EC2/remote/chain/wave machinery: consumed launcher-side only.
   #   - LEERIE_NO_PUSH: resolved by the launcher, which hands a fresh run
   #     --no-push; the run's record of the choice is the orchestrator's.
@@ -11990,6 +11615,7 @@ else
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
     LEERIE_REPO_IMAGE LEERIE_REPO_ALIAS LEERIE_REPO_DIR \
+    LEERIE_REPO_ALIASES LEERIE_REPO_PR_BASES \
     LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_IMAGE_ID LEERIE_SELF_CMD LEERIE_VERSION \
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
@@ -12031,6 +11657,36 @@ else
     _run_image_id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _run_image_id=""
   fi
 
+  # The workspace's mounts and contract (DESIGN §6 *The workspace*): every
+  # repository read-only at /work/<alias> (nothing in the container writes the
+  # user's checkout; what the run gives it reaches it through the host after
+  # the container exits, DESIGN §6 *The explicit channel*), the aliases, and
+  # with one repository the alias and mount the orchestrator works from. With
+  # more than one, a manifest's PR bases cross unless the operator named one
+  # for all of them.
+  _repo_run_args=()
+  for _i in "${!WORKSPACE_PATHS[@]}"; do
+    _repo_run_args+=(-v "${WORKSPACE_PATHS[$_i]}:/work/${WORKSPACE_ALIASES[$_i]}:ro")
+  done
+  _repo_run_args+=(-e "LEERIE_REPO_ALIASES=$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]}")")
+  if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+    _repo_run_args+=(-e "LEERIE_REPO_DIR=/work/${WORKSPACE_ALIASES[0]}"
+                     -e "LEERIE_REPO_ALIAS=${WORKSPACE_ALIASES[0]}")
+  else
+    _pr_base_given="${LEERIE_PR_BASE_BRANCH:-}"
+    for _a in ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}; do
+      case "$_a" in --pr-base-branch|--pr-base-branch=*) _pr_base_given="$_a" ;; esac
+    done
+    _pr_bases=""
+    for _i in "${!WORKSPACE_PATHS[@]}"; do
+      [ -z "$_pr_base_given" ] && [ -n "${WORKSPACE_PR_BASES[$_i]}" ] || continue
+      _pr_bases="$_pr_bases${_pr_bases:+$'\n'}${WORKSPACE_ALIASES[$_i]}=${WORKSPACE_PR_BASES[$_i]}"
+    done
+    [ -z "$_pr_bases" ] || _repo_run_args+=(-e "LEERIE_REPO_PR_BASES=$_pr_bases")
+    unset _pr_base_given _pr_bases _a
+  fi
+  unset _i
+
   # Assemble the run argv once; the two call forms below differ only in whether
   # stdout/stderr go to the decouple run-log file (redirections can't be built
   # via variable expansion in bash, so the run is spelled out in each branch).
@@ -12044,11 +11700,12 @@ else
     -e LEERIE_INSPECT_DIRS=
     -e LEERIE_STATE_DIR=/leerie-state
     -e "LEERIE_RUN_ID_FILE=/leerie-state/.runid-$$"
-    # Basename only: the host path doesn't exist in the container (the repo
-    # is at /work), and log() takes Path(USER_REPO).name. Without this the
+    # Basename only (the workspace's name with more than one repository): the
+    # host path doesn't exist in the container, and log() takes
+    # Path(USER_REPO).name. Without this the
     # orchestrator's cwd=/work falls back to basename "work" and every line
     # reads [leerie] [work]. Mirrors the Fly path's child_env["USER_REPO"].
-    -e "USER_REPO=$(basename "$USER_REPO")"
+    -e "USER_REPO=$(basename "${USER_REPO:-$WORKSPACE_NAME}")"
     # Explicit rather than relying on the LEERIE_* auto-forward below: this is
     # launcher-computed, not a user knob, and the forward only carries vars
     # that are exported.
@@ -12084,12 +11741,9 @@ else
     --cgroupns=host
     ${SECOPT[@]+"${SECOPT[@]}"}
     ${APPARMOR_OPT[@]+"${APPARMOR_OPT[@]}"}
-    # Read-only: nothing in the container writes the user's checkout; what
-    # the run gives it reaches it through the host after the container exits
-    # (the bring-back, the captured deps). DESIGN §6 *The explicit channel*.
-    -v "$USER_REPO:$REPO_MOUNT:ro"
-    -e "LEERIE_REPO_DIR=$REPO_MOUNT"
-    -e "LEERIE_REPO_ALIAS=$REPO_ALIAS"
+    # Every workspace repository, read-only, and the workspace contract
+    # (assembled above).
+    "${_repo_run_args[@]}"
     # The launch's own copy of leerie's code, never the install itself
     # (DESIGN §6 *A launch runs only the leerie code it started with*).
     -v "$_code_dir:/opt/leerie-image:ro"
@@ -12259,6 +11913,16 @@ fi
 # the exit; a push below brings it back first itself (`host_finalize`).
 _ran_run_id=""
 [ "$RUNTIME" != "local" ] || _read_ran_run_id
+# A run over more than one repository, whatever this command line says about
+# pushing: host_finalize brings its run branches back, says delivering it
+# lands in stage 4 and reaches no remote.
+if [ "$container_rc" -eq 0 ] && [ -n "$_ran_run_id" ] \
+   && _host_run_is_workspace "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/state.json"; then
+  # shellcheck disable=SC1091
+  . "$_code_dir/scripts/host-finalize.sh"
+  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || exit $?
+  exit 0
+fi
 if [ "$container_rc" -ne 0 ] || [ "$NO_PUSH" = "true" ]; then
   if [ "$container_rc" -ne 0 ]; then
     if [ -n "$_ran_run_id" ]; then

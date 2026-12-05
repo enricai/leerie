@@ -201,7 +201,8 @@ class TestWiring:
         # repo_root would restore the self-blocking bug that
         # TestStateRootInsideTheCheckout covers.
         flat = " ".join(src.split())
-        assert "_repo_write_denials(st.repo_root, st.run_dir)" in flat
+        assert ("_repo_write_denials(root, st.run_dir) "
+                "for root in _user_checkouts(st)") in flat
         assert "deny_extra=" in flat
 
     def test_builder_appends_rather_than_replaces(self, leerie):
@@ -264,7 +265,7 @@ class TestSymlinkedCheckout:
     symlinked checkout uncovered, silently.
 
     Reachable, and for the worker class that matters most: `repo_root` is
-    `Path(os.getcwd())` only for the in-container orchestrator. `run_rebaser`
+    the in-container repository only for the orchestrator. `run_rebaser`
     (scripts/host-finalize.sh) and `run_recapture_deps` (the launcher's
     `config --recapture` arm) take it as a parameter and receive the host's
     $USER_REPO. The rebaser is autonomous with ACT_TOOLS — bypass flag, writer

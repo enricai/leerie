@@ -377,6 +377,7 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
         # A round the pause cut off, still open.
         data = {"round_charges": {'["redrive_rounds","s1"]@1': {
             "cells": [{"path": ["redrive_rounds", "s1"], "n": 1}]}}}
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure(raw_message),
@@ -387,7 +388,6 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
         "_mark_round_charges_paused": leerie._mark_round_charges_paused,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {"c": 1},
         "models": {"m": 1},
         "efforts": {"e": 1},
@@ -472,6 +472,7 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
         run_id = "r-cleanup-raises"
         run_dir = "/state/runs/r-cleanup-raises"
         data: dict = {}
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure("session expired and could not be "
@@ -485,7 +486,6 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
         # The handler names a cleanup failure through `_exc_text` (#319).
         "_exc_text": leerie._exc_text,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {},
         "models": {},
         "efforts": {},
@@ -534,6 +534,7 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
         run_id = "r-capture-reraises"
         run_dir = "/state/runs/r-capture-reraises"
         data: dict = {}
+        repo_root = "/repo"
 
     ns = {
         "e": leerie.TerminalAuthFailure("session expired and could not be "
@@ -545,7 +546,6 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
         "_mark_round_charges_paused": leerie._mark_round_charges_paused,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
-        "repo_root": "/repo",
         "caps": {},
         "models": {},
         "efforts": {},

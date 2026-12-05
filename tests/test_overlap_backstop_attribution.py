@@ -2,6 +2,7 @@
 itself added a cycle edge; a planner-authored cycle is reported as such."""
 from __future__ import annotations
 
+import os
 import asyncio
 
 import pytest
@@ -17,6 +18,7 @@ def _st(i, deps=(), requires=(), provides=(), files=None):
 
 class _Stub:
     def __init__(self):
+        self.repo_root = os.getcwd()
         self.data = {"planning_worktree": "/tmp/leerie-test-wt"}
 
     def save(self):

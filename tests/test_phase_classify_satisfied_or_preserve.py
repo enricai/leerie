@@ -18,6 +18,10 @@ from tests.stub_helpers import _d1_covered
 def _minimal_state(leerie, tmp_path, run_id="test-classify-or-preserve"):
     leerie_root = tmp_path / ".leerie"
     (leerie_root / "runs" / run_id).mkdir(parents=True)
+    # The repository (`st.repo_root`, `tmp_path`) carries the evidence of the
+    # `documentation` category the fake classifier answers, so no
+    # `CATEGORY_NO_DIR` round intervenes.
+    (tmp_path / "docs").mkdir()
     st = leerie.State(leerie_root, run_id)
     st.data = {"task": "test", "worker_count": 0}
     st.save()

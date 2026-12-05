@@ -220,6 +220,36 @@ leerie_run_worktrees()   { leerie_require_alias; printf '%s/worktrees.%s\n' "$1"
 leerie_run_tree_repos()  { leerie_require_alias; printf '%s/tree-repos.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
 leerie_run_clone_gits()  { leerie_require_alias; printf '%s/clone-gits.%s\n' "$1" "$LEERIE_REPO_ALIAS"; }
 
+# leerie_multi_repo
+#
+# True when the launcher listed more than one repository
+# (`LEERIE_REPO_ALIASES` holds a comma). `_multi_repo` in Python.
+leerie_multi_repo() {
+  case "${LEERIE_REPO_ALIASES:-}" in *,*) return 0 ;; *) return 1 ;; esac
+}
+
+# leerie_per_repo_name <name> <alias>
+#
+# The name of a run-directory entry that describes one repository and is
+# plain <name> in a run of one: `<name>.<alias>` in a run of several
+# (DESIGN §6 *The workspace*).
+leerie_per_repo_name() {
+  if leerie_multi_repo; then
+    printf '%s.%s\n' "$1" "$2"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# leerie_working_branch_file <run-dir>
+#
+# Where the repository's working branch is recorded: `working-branch`, or
+# `working-branch.<alias>` in a run of several repositories.
+leerie_working_branch_file() {
+  leerie_require_alias
+  printf '%s/%s\n' "$1" "$(leerie_per_repo_name working-branch "$LEERIE_REPO_ALIAS")"
+}
+
 # leerie_tree_location <worktree>
 #
 # Where a tree in a run's `worktrees/` keeps its repository (DESIGN §6
@@ -309,11 +339,12 @@ leerie_tgit() {
 
 # leerie_run_settings <worktree>
 #
-# Prints `<run-dir>/repo-settings` — leerie's copy of the settings git reads
-# to report a tree of the run (DESIGN §8 *The settings are leerie's*) — when
-# <worktree> belongs to a run's own repository (its common directory is a
-# bare `<run-dir>/repo`); prints nothing otherwise. `_run_settings_of` in
-# Python.
+# Prints `<run-dir>/repo-settings` (`repo-settings.<alias>` in a run of
+# several repositories, the alias being the tree's) — leerie's copy of the
+# settings git reads to report a tree of the run (DESIGN §8 *The settings are
+# leerie's*) — when <worktree> belongs to a run's own repository (its common
+# directory is a bare `<run-dir>/repo.<alias>`) or to one of its tree
+# repositories; prints nothing otherwise. `_run_settings_of` in Python.
 leerie_run_settings() {
   local common run_dir
   common="$(leerie_tree_location "$1" | sed -n 1p)"
@@ -323,7 +354,7 @@ leerie_run_settings() {
   if [ -n "$alias" ]; then
     run_dir="${common%/*}"
   else
-    # A tree of a tree repository, `<run-dir>/tree-repos/<tree>` (DESIGN §6
+    # A tree of a tree repository, `<run-dir>/tree-repos.<alias>/<tree>` (DESIGN §6
     # *A repository per committing tree*): read with the run's settings.
     run_dir="${common%/*}"
     case "${run_dir##*/}" in tree-repos.?*) alias="${run_dir##*/tree-repos.}" ;; *) return 0 ;; esac
@@ -333,7 +364,7 @@ leerie_run_settings() {
   # never through `core.bare`, a setting a worker can change: the same
   # test as `_run_repo_of`.
   git --git-dir="$run_dir/repo.$alias" rev-parse --git-dir >/dev/null 2>&1 || return 0
-  printf '%s\n' "$run_dir/repo-settings"
+  printf '%s/%s\n' "$run_dir" "$(leerie_per_repo_name repo-settings "$alias")"
 }
 
 # leerie_vgit <worktree> <git args...>
@@ -644,15 +675,16 @@ leerie_rm_owned() {
 # branch taken first (work a crash left there survives the remake) and is
 # removed; then the tree repository is made — `init --bare`, the run
 # repository's objects through `objects/info/alternates`, `config` and
-# `info/` from the run's settings copy (`<run-dir>/repo-settings`, the run
-# directory being the tree repository's grandparent, as
-# `leerie_run_settings` reads it), the one branch fetched — and the tree
+# `info/` from the run's settings copy (`<run-dir>/repo-settings`, or
+# `repo-settings.<alias>` in a run of several repositories; the run directory
+# is the tree repository's grandparent and the alias its parent's suffix, as
+# `leerie_run_settings` reads them), the one branch fetched — and the tree
 # added from it. The caller holds `leerie_repo_lock`.
 leerie_tree() {
   local tr="${1:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
   local branch="${2:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
   local wt="${3:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
-  local run_repo settings fmt
+  local run_repo settings fmt parent
   run_repo="$(leerie_repo_git rev-parse --path-format=absolute --git-common-dir)" || return 1
   if [ -f "$tr/HEAD" ] && [ -d "$wt" ] \
       && [ "$(leerie_tree_location "$wt" | sed -n 1p)" = "$tr" ]; then
@@ -677,8 +709,8 @@ leerie_tree() {
   git init --quiet --bare --template= --object-format="$fmt" "$tr" || return 1
   mkdir -p "$tr/objects/info"
   printf '%s\n' "$run_repo/objects" > "$tr/objects/info/alternates"
-  settings="${tr%/*}"
-  settings="${settings%/*}/repo-settings"
+  parent="${tr%/*}"
+  settings="${parent%/*}/$(leerie_per_repo_name repo-settings "${parent##*/tree-repos.}")"
   cp "$settings/config" "$tr/config" 2>/dev/null || {
     # No settings copy (a repository leerie did not make, as in a test):
     # the repository's own config, as a bare repository's.

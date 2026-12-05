@@ -63,7 +63,8 @@ class TestDemotedSelfScoresDoNotGate:
                                  "falsifiers_tested": [],
                                  "contradictions_reconciled": [],
                                  "gap_to_close": {}}}
-        issues = leerie.check_reconciler_output(output, [{"subtasks": []}])
+        issues = leerie.check_reconciler_output(
+            output, [{"subtasks": []}], roots={})
         assert not any("LOW_CONFIDENCE" in i for i in issues)
 
     def test_overlap_judge_low_self_score_does_not_gate(self, leerie, tmp_path):

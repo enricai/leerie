@@ -1532,8 +1532,8 @@ def test_advisory_defect_logs_but_does_not_gate(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
     judge_checkout_in_place(leerie, monkeypatch)
     # _run_integration_judge_gate resolves the citation against
-    # Path(os.getcwd()), not `staging` — match that so the citation clears.
-    monkeypatch.chdir(staging)
+    # `st.repo_root`, not `staging` — match that so the citation clears.
+    st.repo_root = staging
 
     async def _run():
         return await leerie.integrate_wave(

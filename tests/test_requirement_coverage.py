@@ -288,7 +288,7 @@ def _run_classify(leerie, tmp_path, monkeypatch, answers, task=TASK,
         return answers[min(len(calls), len(answers)) - 1]
 
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
-    monkeypatch.chdir(tmp_path)
+    st.repo_root = tmp_path
     caps = dict(leerie.DEFAULT_CAPS)
     asyncio.run(leerie.phase_classify(task, st, caps, False, MODELS, EFFORTS,
                                       review_note=review_note))

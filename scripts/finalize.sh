@@ -15,6 +15,10 @@
 # rather than from the working branch's name, which in the run's own
 # repository is a ref a worker can move (DESIGN §6 *The run's own
 # repository*).
+#
+# One invocation serves one repository, `LEERIE_REPO_ALIAS`. A run of several
+# repositories calls this once per repository that has commits, and pushes
+# none of them (DESIGN §6 *The workspace*, *N>1 before stages 3–5*).
 set -euo pipefail
 
 # shellcheck source=scripts/worktree-lib.sh
@@ -31,7 +35,8 @@ BASE="${2:-}"
 LEERIE_ROOT="${LEERIE_STATE_DIR:-.leerie}"
 RUN_DIR="${LEERIE_ROOT}/runs/${RUN_ID}"
 BRANCH="leerie/runs/${RUN_ID}"
-WORKING_BRANCH_FILE="${RUN_DIR}/working-branch"
+# Where setup-run.sh recorded it, per repository in a run of several.
+WORKING_BRANCH_FILE="$(leerie_working_branch_file "$RUN_DIR")"
 
 if [ ! -f "${WORKING_BRANCH_FILE}" ]; then
   echo "error: ${WORKING_BRANCH_FILE} missing — run setup-run.sh ${RUN_ID} first" >&2

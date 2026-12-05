@@ -31,6 +31,7 @@ def _make_state(leerie) -> MagicMock:
         "skip_repo_map": True,
     }
     st.leerie_root = Path("/tmp/fake-leerie-root")
+    st.repo_root = Path.cwd()
     st.save = MagicMock()
     st.bump_workers = MagicMock()
     return st

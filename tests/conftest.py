@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
+os.environ.setdefault("LEERIE_REPO_ALIASES", os.environ["LEERIE_REPO_ALIAS"])
 from _pytest import outcomes as _pytest_outcomes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1169,10 +1170,22 @@ def _no_real_planning_worktree(request, monkeypatch):
 
     async def _stub(st):
         run_dir = Path(getattr(st, "run_dir", "."))
-        path = str(leerie._run_worktrees(run_dir)
-                   / leerie._worktree_dirname(run_dir.name, "planning"))
+
+        def tree(alias=None):
+            return str(leerie._run_worktrees(run_dir, alias)
+                       / leerie._worktree_dirname(run_dir.name, "planning"))
+
+        # Recorded as the real one records them: one tree at one repository,
+        # one per alias at several, whose judgment cwd is none of them.
+        if leerie._multi_repo():
+            key = "planning_worktrees"
+            value = {a: tree(a) for a in leerie._repo_aliases()}
+            path = str(run_dir / leerie.PLANNING_CWD_NAME)
+        else:
+            key, path = "planning_worktree", tree()
+            value = path
         try:
-            st.data["planning_worktree"] = path
+            st.data[key] = value
             st.save()
         except Exception:
             pass
@@ -1196,8 +1209,8 @@ def _test_tmp_readable_by_measurements(request, monkeypatch):
     tmp = request.getfixturevalue("tmp_path")
     real = leerie._measurement_grants
 
-    def grants(st, tree, kind=leerie.MEASURE_KIND):
-        g = real(st, tree, kind)
+    def grants(st, tree, kind=leerie.MEASURE_KIND, **kw):
+        g = real(st, tree, kind, **kw)
         root = leerie._run_dir_of(st).parent.parent
         extra = tuple(p for p in leerie._apart([str(tmp)], root)
                       if p not in g.rw + g.ro)

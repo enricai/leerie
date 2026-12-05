@@ -1325,13 +1325,7 @@ fails. `tests/test_launcher_seed_depth_resolution.py`'s
 `test_a_committed_value_reaches_the_terminal_escaped` (1 function, 2
 cases; the file has 12 functions, 18 cases) runs the
 launcher's seed-knob block over a committed OSC 52 value; both fail
-against the parent. `tests/test_group_launcher_verbs.py`'s
-`TestStoredTextIsEscaped` (4 functions, 4 cases; the file has 31
-functions, 31 cases; isolation P2) puts a hook's OSC 52
-in `push_error` and `started_at` and runs the real launcher's `status
-<group-id>`, `status <chain-id>`, `list --groups` and `list chains`: no
-control byte reaches stdout or stderr, and the escaped form is in the
-table. All 4 fail with the cell filter taken out.
+against the parent.
 
 `tests/test_state_root_apart.py` (16 tests; part 3 of the same section).
 `_require_state_root_apart` over a planted `/proc/self/mountinfo`: a state
@@ -1352,7 +1346,7 @@ widen every grant to the other runs); `_run_script` hands scripts that root as
 an AST guard forbids deriving a root from `run_dir`/`leerie_dir` by
 `.parent.parent` or `.parents[1]` in `orchestrator/leerie.py`.
 
-## fetch_branch, config, and group verbs
+## fetch_branch and config verbs
 
 The `fetch_branch()` stream-back surface (`scripts/remote/fetch-branch.sh`)
 is tested across two files. `tests/test_fetch_branch_sh.py` covers run
@@ -1378,36 +1372,6 @@ self-contained bash harness with stubbed `nerdctl` and `claude`, plus a
 parity guard that extracts the real launcher `config)` case arm and diffs
 its BLT inference against `_infer_build_lint_test()` across a fixture
 matrix so the two can never silently diverge.
-
-The `group` launcher arm and group-scoped ID-dispatched verbs are tested
-in `tests/test_group_launcher.py` via the same bash-harness pattern
-(stubbed `./leerie`, multi-state-dir fixtures), modeled on
-`tests/test_chain_launcher_id_dispatch.py`. Group-scoped verb dispatch
-across two state dirs (combined paused/unpushed + pushed fixture, plus
-`stop` dispatch) is covered by `tests/test_group_launcher_verbs.py`.
-Fan-out core contract (cwd per member, `--inspect-dir` for siblings, brief
-prepend) is in `tests/test_group_launcher_fanout.py`.
-`TestGroupFanOut::test_only_this_groups_runs_are_tagged` puts another
-group's runs and standalone runs, all finished and newer, beside each
-member's own run, and asserts that only the runs the members started carry
-the group's id and appear in its `status` (DESIGN §6 *Which run the
-container ran*). Its stub writes `group_id` at run start, as a member's
-orchestrator does. With the old newest-finished scan put back, the
-standalone runs get the group's id and the test fails. Python-layer
-`group_id` in `run.json` (`_validate_run_json`, `_write_run_json`,
-`_derive_run_status`) is in `tests/test_group_run_json.py`. State-dir
-isolation (distinct basename-keyed dirs per member, guard rejects
-`LEERIE_STATE_DIR`/`--state-dir`) is in
-`tests/test_group_state_dir_guard.py`. That file's class-A harness
-**extracted** `_state_dir_default` from the launcher rather than
-reproducing it as of the N13 follow-up — it had been a hand-copy whose own
-docstring cited nine launcher line numbers, every one stale (the block had
-moved to `:785-844`), so no change to the launcher could fail it. Those
-citations are now corrected in place rather than deleted — they are what
-makes the extraction's target legible. It now imports
-`_extract_state_dir_block` from `tests/test_resolve_state_dir.py`, the
-single owner of that extraction, which has two importers (this file and
-`tests/test_launcher_state_mount.py`).
 
 ## Dependency capture engine
 
@@ -2107,7 +2071,10 @@ killed a real run after full planner spend), a dep on an unexpanded
 subtask left untouched, dedup when a sibling already names a leaf.
 `tests/test_filter_satisfied_subtasks.py` and
 `tests/test_filter_offtree_subtasks.py` cover the two phase-3 soft-drop
-filters, which vanish ids the same way: dropped-id inbound refs pruned,
+filters, which vanish ids the same way (the off-tree file also pins the
+`OFF_REPO_PATH` check: every escaping form reported by the planner,
+reconciler and splitter checks, the inspect-dir exception, and the die on a
+residual): dropped-id inbound refs pruned,
 `_validate_plan` survives end-to-end, and a no-drop run leaves
 `depends_on` byte-identical.
 
@@ -3609,8 +3576,7 @@ identical warnings. The chain arm probes once per WAVE (after the checkout
 that establishes the tree those jobs will push from) and hands each child
 `LEERIE_SKIP_PREPUSH_PREFLIGHT=1`. Both halves are pinned, and both are
 load-bearing: skipping in the children alone removes the check from the
-most expensive kind of run, the opposite of the point. `group` is
-deliberately exempt — separate repos, separate questions. Two traps in that
+most expensive kind of run, the opposite of the point. Two traps in that
 arm: its `--no-push` skip must read `_ch_passthrough`, since `NO_PUSH` is
 first assigned *after* the chain arm and so does not exist there — the
 single-run gate's opt-out silently has no counterpart otherwise. And the
@@ -7751,14 +7717,19 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   in its own repository (M1); a mid-run branch switch brings no other
   commit in (L1); a crash-left scratch directory is removed (L2). Real git,
   real scripts and helpers.
-- `tests/test_checkout_alternates_mounted.py` (11 tests, DESIGN §6 *A user
+- `tests/test_checkout_alternates_mounted.py` (12 tests, DESIGN §6 *A user
   repository that borrows objects is mounted whole*; #600): the launcher's
-  step 1c, lifted verbatim, mounts by value an absolute `--reference` entry
+  step 1c, lifted verbatim (its `/work` root movable), mounts by value an
+  absolute `--reference` entry
   at its own path, a relative entry where it resolves beside the container's
   checkout, a quoted entry (a tab in the path), and what a borrowed directory
   borrows in turn and a submodule borrows, skipping comment and blank lines;
   nothing for an entry inside the checkout, an unresolvable one, a plain
-  clone or a non-local runtime; `_run_argv` passes `ALTERNATE_MOUNTS`; the
+  clone or a non-local runtime; for a workspace of several repositories,
+  each one's borrowed directories, a relative entry resolved against its own
+  `/work/<alias>` (the step read one repository's variables, so `git -C ''`
+  stopped every launch over several with exit 128); `_run_argv` passes
+  `ALTERNATE_MOUNTS`; the
   real `_ensure_run_repo` builds the run repository (user-head at the user's
   HEAD, nothing borrowed) from a stand-in container view with the mounts in
   place, and fails with git's "unable to normalize alternate object path"
@@ -7766,7 +7737,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   in the real image after the rootless privilege drop.
 - `tests/test_work_read_only.py` (17 tests, DESIGN §6 *The explicit
   channel: the user's checkout is mounted read-only*): the launcher mounts
-  `$USER_REPO:/work:ro` and keeps the state root out of it; a worker-style
+  each repository read-only at `/work/<alias>` and keeps the state root out of it; a worker-style
   write to a read-only bind mount fails while the run's reads work (skipped
   where unprivileged user namespaces are refused) and, with
   `LEERIE_TEST_CONTAINER_IMAGE` set, the same through the real
@@ -7988,6 +7959,13 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   run's and one whose bytes are not its name are refused; an unconfined
   derivation never reads one. With `_beside`'s `except OSError: entries = []`
   restored, 10 of the 16 fail.
+- `tests/test_extra_reads.py` (DESIGN §6 *A worker writes only where it is
+  granted (I5)*): `extra_reads` adds a planning tree, a peer view and their
+  run repository to the read grants of `_worker_grants`,
+  `_measurement_grants` and the grant `claude_p` derives, leaving the write
+  grants as they were; every other path under the state root `die()`s; a
+  child confined by the shim reads a view and cannot write it
+  (`needs_landlock`).
 - `tests/test_worker_confinement.py` (23 test functions, 27 cases, DESIGN
   §6 *A worker writes only where it is granted (I5)*): a real child confined by
   `scripts/landlock_exec.py` with the grants `_worker_grants` derives, on
@@ -8649,7 +8627,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
-- `tests/test_host_finalize_rebaser_alias.py` (2 tests; DESIGN §6 *The
+- `tests/test_host_finalize_rebaser_alias.py` (3 tests; DESIGN §6 *The
   workspace*, #734): the real launcher's `leerie finalize <run-id>`, with
   every `LEERIE_*` variable stripped from its environment so only the
   launcher can supply the alias, drives the real `host_finalize` and the
@@ -8660,7 +8638,10 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   pushed, and the worker ran under the launcher's alias `repo`; an
   operator-environment `LEERIE_REPO_ALIAS=zzz` is replaced by it. Both are
   red on the launcher that handed the alias only to `config --recapture`
-  (`KeyError: 'LEERIE_REPO_ALIAS'` from `State`, and `zzz` seen).
+  (`KeyError: 'LEERIE_REPO_ALIAS'` from `State`, and `zzz` seen). The alias
+  list too: an operator-environment `LEERIE_REPO_ALIASES=zzz,yyy` is
+  replaced by the launcher's `repo`, which the rebaser starts under; red when
+  the launcher only unsets the list and does not export it.
 - `tests/test_run_layout_migration.py` (6 tests; DESIGN §6 *A run
   directory is continued only by a leerie of its layout*, #619): over a
   layout-4 run directory carrying the git records leerie 0.113.43 itself
@@ -8680,21 +8661,165 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   runs; the step run twice after a partial rename gives the same result
   and records no layout itself; a relative record stays relative; and the
   steps cover exactly `OLDEST_MIGRATABLE_LAYOUT` to `RUN_LAYOUT_VERSION`.
-- `tests/test_workspace_resolution.py` (12 functions, 13 cases; DESIGN §6
+- `tests/test_workspace_resolution.py` (DESIGN §6
   *The workspace*, *Workspace manifest is operator authority*), the real
-  launcher over a stub container runtime (`tests/launcher_stub_run.py`): a
-  single git repository is mounted read-only at `/work/<alias>` (alias its
-  basename, the container's working directory `/work`) and the state root is
-  `~/.leerie/<basename>`; a non-git directory dies
-  naming `--repo`; `--repo` names the repository from any directory, with an
-  explicit alias or a derived one; a malformed alias and a path that is not
-  a git work tree stop before any container; more than one repository stops
-  as stage 2; no workspace at all dies naming both ways and the repositories
-  seen; a `leerie-workspace.toml` is used only once trusted and only as
-  trusted (its alias is the mount's, its `name` the state root's, and an edit
-  after trust is refused); a manifest inside a work tree is
-  refused; a manifest line outside its shape stops naming the line; and
-  `workspace init` writes and trusts a manifest.
+  launcher over a stub container runtime (`tests/launcher_stub_run.py`;
+  skipped off Linux). Resolution: a single git repository is mounted
+  read-only at `/work/<alias>` (alias its basename, the container's working
+  directory `/work`) and the state root is `~/.leerie/<basename>`; a non-git
+  directory dies naming `--repo`; `--repo` names the repository from any
+  directory, with an explicit or a derived alias (a `.` path takes the
+  repository's name); a malformed alias, a path that is not a git work tree,
+  colliding aliases and a repository named twice stop; two `--repo` flags,
+  or a two-repository manifest, win over the enclosing git repository; no
+  workspace at all dies naming both ways and the repositories seen. Manifest:
+  `leerie-workspace.toml` is used only once trusted and only as trusted (its
+  alias is the mount's, its `name` the state root's, and an edit after trust
+  is refused); one inside a work tree is refused; a line outside its shape
+  stops naming the line; `workspace init` writes and trusts one. Paths: the
+  state root of several repositories is the sorted aliases joined with `+`
+  (or the manifest `name`), its `.owner` records every top level and refuses
+  a different set, and a state root inside any repository is refused; a
+  workspace repository is no inspect directory, while others still mount;
+  relative task and `--answers` paths are passed as `<alias>/...`, and die
+  from inside no repository. Several repositories are each mounted at
+  `/work/<alias>`, never pushed (a `resume --push` included), with a
+  manifest's PR bases passed unless the operator named one; `config`,
+  `chain`, `re-seed`, the Fly and EC2 runtimes and a linked worktree die;
+  each repository's configuration is checked, and no repository's
+  `leerie.toml` sets a run-level knob or is read for `no_push`. Verbs:
+  `list`, `status <chain-id>`, `resume`, `accept-blocked`, `prune` and
+  `finalize` resolve the state root of several repositories, and `prune` and
+  `finalize` act in every repository (both need `jq`).
+- `tests/test_repo_merge_order.py` (DESIGN §6 *The workspace*), the pure
+  plan functions: the planner schema of several repositories requires
+  `repo_merge_order`, a list of the aliases; a provider-first order passes
+  and one placing a consumer before its provider (over `depends_on` or
+  `requires`/`provides`, directly or through a third repository) is
+  `MERGE_ORDER_INVALID`, as is a list not naming every repository once; the
+  resolved order follows the dependencies over a declared one; a cycle
+  between repositories dies naming its repositories and edges although the
+  subtask graph is acyclic; `depends_on` within a repository orders no
+  repository; a cross-repository dependent is scheduled in a later wave; one
+  repository is asked for no order.
+- `tests/test_multi_repo_planning.py` (DESIGN §6 *The workspace*), the
+  planning contract over two synthetic aliases: `repo` is a required enum of
+  the run's aliases on planner subtasks, reconciler `added_subtasks`,
+  splitter children, the integrator and the conformer's entries, an unknown
+  alias fails schema validation (needs `jsonschema`), and one repository is
+  asked for none; a path that escapes its repository (`../`, another repo,
+  absolute, symlink out, `alias:`-written) is a gating `OFF_REPO_PATH`,
+  `phase_plan` sends it back to the planner and stops the run when it stays,
+  and no subtask is soft-dropped for it; planned-overlap serialisation,
+  intra-domain and cross-planner overlap and the phantom-path check key on
+  `(repo, path)`; a cross-repository merge or drop is refused; paths show as
+  `alias:rel/path` with two repositories and bare with one.
+- `tests/test_single_repo_equivalence.py` (6 tests; DESIGN §6 *The
+  workspace*), a run of one repository, expectations written as literals: the
+  run directory's siblings are `repo.<alias>`, `worktrees.<alias>`,
+  `tree-repos.<alias>` and `clone-gits.<alias>`, with `repo-settings`
+  unsuffixed; run and subtask branches are `leerie/runs/<id>` and
+  `leerie/subtasks/<id>/<sid>`; state seeded by the real `_run_phases`, then
+  `setup-run.sh` and `new-worktree.sh`, yields those trees and branches, one
+  `st.data["repos"]` entry and no new branch in the user's checkout; workers
+  get the unrewritten schemas (no `repo` field, no `repo_merge_order`) and
+  another alias is refused; displayed paths carry no alias prefix; and a
+  merge order of one is neither asked for nor faulted.
+- `tests/test_multi_repo_execution.py` (10 tests; DESIGN §6 *The
+  workspace*, *The run branch is the resume contract*), a run over two real
+  repositories, `api` and `web`, its state seeded by the real `_run_phases`
+  and executed by the real `phase_execute` with the workers scripted:
+  `repos` holds one entry per alias (`root`, `working_branch`,
+  `pr_base_branch`, empty `base_sha` before the cut); each alias has its own
+  `repo.`, `worktrees.`, `tree-repos.` and `clone-gits.` siblings and there
+  is no `repos/` directory; a subtask tree is cut from its own repository's
+  run-branch tip; each repository integrates only its own subtasks and the
+  user repositories' refs are unchanged; a provider's peer view is granted
+  read-only to worker and measurement, and removed on settle; that view adds
+  reads of itself and its run repository alone, no write, and nothing of
+  `state.json`, held-out sets or staging; only the cross-repo dependent's
+  spawn gets it as `--add-dir`, at the provider's current tip; a crash
+  between the two repositories' merges leaves `completed_waves` unadvanced
+  and the resume merges only what is missing; one repository keeps its
+  paths and branch names; and two repositories under one alias die in the
+  launcher before any container (skipped off Linux or without `jq`).
+- `tests/test_bound_repo.py` (9 tests: 8 functions; IMPLEMENTATION §0.5 *Stage 2: the
+  bound repository*): with several repositories an unbound `_repo_alias`,
+  `State.repo_root` or `repo_get` raises `RepoUnbound`; concurrent tasks
+  each keep their own binding; an unknown alias dies; one repository is run
+  layout 5 and two are layout 6; a run of another workspace is refused;
+  `_run_script` serves the named repository; differing PR bases never read
+  as one branch.
+- `tests/test_run_config_root.py` (4 tests; same section): only
+  `_run_config_root` reads the working directory; with one repository its
+  `leerie.toml` sets run knobs, with several a repository's files set only
+  its own commands; a declared Node heap is read from every repository and
+  the largest sizes the worker memory ceiling.
+- `tests/test_subtask_repo_binding.py` (3 tests; DESIGN §6 *The workspace*,
+  *One repo per subtask*): a subtask's tree path, concurrent worktree resets
+  and view removal act in that subtask's own repository.
+- `tests/test_subtask_repo_field.py` (14 tests: 11 functions; same section): planner,
+  reconciler and splitter schemas require the `repo` enum; split children
+  keep the parent's repository; a cross-repository merge or drop is reported
+  and refused; a synthesised subtask takes the one repository or declines; a
+  splitter child in another repository is fed back and then refused, and an
+  off-repo child path stops the run; the declared merge order is checked,
+  resolved and breaks ties, and a repository cycle dies.
+- `tests/test_worker_path_repo_enum.py` (25 tests: 12 functions; DESIGN §6 *The
+  workspace*): every path-like schema property is repo-scoped, exempt or
+  deferred; the rewritten schema is a copy and one repository gets the
+  original; ingest follows `$ref`s, rejects another repository's paths
+  without un-gating a defect, and fails a foreign integration; a re-send
+  never loses an earlier defect; planning paths and overlap artifacts
+  resolve in the repository they name; a deferred schema is not spawned.
+- `tests/test_repo_path_keys.py` (6 tests: 5 functions; same section): plan checks
+  compare `(repo, path)`: equal paths in two repositories are not shared,
+  phantom paths and artifacts are checked in the named repository, a layer
+  gap is not covered by another repository, and the oversized-file peel
+  reads the subtask's repository.
+- `tests/test_repo_path_display.py` (7 tests; same section): paths show as
+  `alias:rel/path` with two repositories (PR section, owned-region prompt,
+  split-child prose, overlap warnings) and bare with one; structured fields
+  stay unlabelled.
+- `tests/test_planning_across_repos.py` (10 tests; IMPLEMENTATION §0.5
+  *Stage 2: planning across repositories*): one planning tree per repository
+  under a neutral cwd, each granted read-only to a planning worker and named
+  in its prompt; task references are labelled and staged per alias; planner
+  paths, satisfied probes and collision artifacts are resolved in their
+  repository; forbidden commands, inspect tools and the ranked repo map
+  cover every repository; one repository keeps its single tree.
+- `tests/test_repoless_workers.py` (9 tests: 7 functions; same section): the neutral
+  directories belong to no repository at several; a payload-only worker
+  spawns unbound with no repository readable; an intent question is settled
+  from the planning trees; a multi-entry `repos` map answers only for a
+  named repository.
+- `tests/test_per_repo_run_lifecycle.py` (6 tests; DESIGN §6 *The
+  workspace*, *Per-repo state*): each repository gets its own run repository
+  and settings; scratch release, the repository-change sentinel, user
+  checkout write denials and unsettled entries cover each repository; one
+  repository keeps the flat keys and names.
+- `tests/test_peer_views.py` (4 tests; IMPLEMENTATION §0.5 *Peer views*): a
+  subtask with cross-repository predecessors reads the provider at its
+  run-branch tip, read-only for worker and measurement; no such predecessor,
+  no view; settling releases it.
+- `tests/test_wave_integration_across_repos.py` (2 tests; IMPLEMENTATION
+  §0.5 *Stage 2: execution across repositories*), real git and
+  `phase_execute` with scripted workers: a wave is grouped by repository in
+  workspace order; after a crash between repositories a resume merges only
+  what is missing, and the integrator, judge and repair are told only their
+  repository.
+- `tests/test_stage2_boundary.py` (10 tests: 7 functions; IMPLEMENTATION §0.5 *Stage 2:
+  the boundary at N>1*): the outcome is never `done`; unverified couplings
+  are recorded; integration tests are unmeasured; an all-fixes-absent run
+  does not end early; only an unacted yes intent answer is listed; preflight
+  names the dirty repository; finalize runs `finalize.sh` only for changed
+  repositories and delivers nothing.
+- `tests/test_workspace_bring_back.py` (8 tests: 7 functions; IMPLEMENTATION *Host side
+  (`scripts/host-finalize.sh`)*), real git and `jq` (skipped without it):
+  every run branch is brought back to its own checkout, a missing or refusing
+  repository fails without stopping the others, unsettled commits are per
+  repository, `host_finalize` and the `finalize` verb deliver nothing, and
+  `prune` keeps the run until every repository has its branch.
 - `tests/test_staging_path_helper.py` (3 tests): `_staging_path(run_dir,
   alias)` is `<run>/worktrees.<alias>/staging` for a `Path` and a `str` run
   directory, and an AST guard finds no hand-built staging path in

@@ -280,6 +280,7 @@ def test_run_dir_holds_per_repo_siblings_never_the_bare_names(
     # The launcher's LEERIE_REPO_ALIAS is what the unsuffixed call resolves
     # to, and nothing else: not the working directory's name.
     monkeypatch.setenv("LEERIE_REPO_ALIAS", "envalias")
+    monkeypatch.delenv("LEERIE_REPO_ALIASES")
     monkeypatch.chdir(tmp_path)
     assert leerie._run_repo_path(run) == run / "repo.envalias"
     monkeypatch.delenv("LEERIE_REPO_ALIAS")
@@ -290,13 +291,13 @@ def test_run_dir_holds_per_repo_siblings_never_the_bare_names(
 def test_main_without_the_launchers_alias_stops_before_any_run_dir(
         leerie, repo, tmp_path, monkeypatch, capsys):
     """Only the launcher derives an alias (DESIGN §6 *The workspace*): an
-    orchestrator started without `LEERIE_REPO_ALIAS` stops naming it, before
+    orchestrator started without `LEERIE_REPO_ALIASES` stops naming it, before
     it makes a state root or a run directory, never guessing one from its
     working directory."""
     state = tmp_path / "state"
     monkeypatch.setenv("LEERIE_STATE_DIR", str(state))
-    monkeypatch.delenv("LEERIE_REPO_ALIAS")
+    monkeypatch.delenv("LEERIE_REPO_ALIASES")
     code, seen = _main(leerie, monkeypatch, ["a task", "--run-id", "r1"])
     assert code == 1 and seen == {}
-    assert "LEERIE_REPO_ALIAS is not set" in capsys.readouterr().err
+    assert "LEERIE_REPO_ALIASES is not set" in capsys.readouterr().err
     assert not state.exists()

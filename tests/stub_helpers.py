@@ -136,7 +136,7 @@ exit "$rc"
 def _stub_self_cmd(tmp_path: Path) -> tuple[Path, Path]:
     """Build a stub binary that records its argv to a log and exits 0.
 
-    Used to intercept ``LEERIE_SELF_CMD`` dispatch in chain/group launcher
+    Used to intercept ``LEERIE_SELF_CMD`` dispatch in chain launcher
     tests so they don't actually shell out to a real launcher recursion.
 
     Returns ``(stub_path, log_path)``.

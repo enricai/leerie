@@ -8,7 +8,7 @@ went: dependency capture (recorded in the run directory, applied by the
 host), phase 1½'s setup hook and `mise` (a throwaway checkout), the status
 reads (no optional locks), the prune and the abnormal-exit clean-up (no
 fallback to the user's registry) and the rootful entry's `chown` (only on a
-writable `/work`).
+writable repository mount).
 
 Real git and real bash throughout. The real-container probe runs only when
 LEERIE_TEST_CONTAINER_IMAGE names a leerie image (`nerdctl` on PATH).
@@ -28,6 +28,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from tests.launcher_argv_extract import extract_run_argv
 from tests.conftest import run_git_at  # noqa: E402
 from tests.conftest import PerRepoFields, per_repo  # noqa: E402
 
@@ -83,13 +84,16 @@ def _run_argv() -> str:
 
 def test_the_checkout_is_mounted_read_only_and_state_lives_outside_it():
     argv = _run_argv()
-    # The one repository at `/work/<alias>` (DESIGN §6 *The workspace*,
-    # *Mounts*), read-only, and nothing else at or below /work.
-    mounts = [ln.strip() for ln in argv.splitlines()
-              if re.search(r':(/work|\$REPO_MOUNT)(:|"|/)', ln)
+    # Every repository at `/work/<alias>` (DESIGN §6 *The workspace*,
+    # *Mounts*), read-only, and nothing else at or below /work: the argv takes
+    # its mounts from the assembly just before it.
+    assembled = extract_run_argv()
+    mounts = [ln.strip() for ln in assembled.splitlines()
+              if re.search(r':/work(:|"|/)', ln) and "-v " in ln
               and not ln.strip().startswith("#")]
-    assert mounts == ['-v "$USER_REPO:$REPO_MOUNT:ro"']
-    assert '\nREPO_MOUNT="/work/$REPO_ALIAS"\n' in LAUNCHER.read_text()
+    assert mounts == ['_repo_run_args+=(-v "${WORKSPACE_PATHS[$_i]}:'
+                      '/work/${WORKSPACE_ALIASES[$_i]}:ro")']
+    assert '"${_repo_run_args[@]}"' in argv
     # The in-checkout state-root fallback is unreachable in the container.
     assert "-e LEERIE_STATE_DIR=/leerie-state" in argv
     assert '-v "$LEERIE_STATE_HOST_DIR:/leerie-state"' in argv
@@ -195,57 +199,100 @@ def test_the_real_container_refuses_a_write_to_work(tmp_path):
 
 # --------------------------------------------------------- the entry's chown
 
-def _work_is_read_only_fn(mounts: Path) -> str:
+def _entry_fn(name: str, mounts: Path | None = None) -> str:
+    """One of the entry's shell functions, verbatim, reading `mounts` as the
+    mount table."""
     src = ENTRY.read_text()
-    start = src.index("_work_is_read_only() {")
+    start = src.index(f"{name}() {{")
     body = src[start:src.index("\n}\n", start) + 3]
+    if mounts is None:
+        return body
     assert "/proc/self/mounts" in body
     return body.replace("/proc/self/mounts", str(mounts))
 
 
-@pytest.mark.parametrize("line,ro", [
-    ("tmpfs /work tmpfs ro,nosuid,nodev 0 0", True),
-    ("/dev/vdb /work ext4 rw,relatime 0 0", False),
-    ("overlay /work overlay rw,rootcontext=x,lowerdir=/a 0 0", False),
-    ("tmpfs /workspace tmpfs ro 0 0", False),
-])
-def test_the_entry_reads_a_read_only_work_from_the_mount_table(
-        tmp_path, line, ro):
-    mounts = tmp_path / "mounts"
-    mounts.write_text("proc /proc proc rw 0 0\n" + line + "\n")
-    # No LEERIE_REPO_DIR: a remote machine's seeded /work.
-    env = {k: v for k, v in os.environ.items() if k != "LEERIE_REPO_DIR"}
-    r = subprocess.run(["sh", "-c", _work_is_read_only_fn(mounts)
-                        + "\n_work_is_read_only"], capture_output=True,
-                       env=env)
-    assert (r.returncode == 0) is ro
-
-
-@pytest.mark.parametrize("line,ro", [
-    ("tmpfs /work/app tmpfs ro,nosuid,nodev 0 0", True),
-    ("/dev/vdb /work/app ext4 rw,relatime 0 0", False),
+@pytest.mark.parametrize("mount,line,ro", [
+    ("/work", "tmpfs /work tmpfs ro,nosuid,nodev 0 0", True),
+    ("/work", "/dev/vdb /work ext4 rw,relatime 0 0", False),
+    ("/work", "overlay /work overlay rw,rootcontext=x,lowerdir=/a 0 0", False),
+    ("/work", "tmpfs /workspace tmpfs ro 0 0", False),
+    ("/work/app", "tmpfs /work/app tmpfs ro,nosuid,nodev 0 0", True),
+    ("/work/app", "/dev/vdb /work/app ext4 rw,relatime 0 0", False),
     # The container's own /work read-only says nothing of the repository.
-    ("tmpfs /work tmpfs ro 0 0", False),
+    ("/work/app", "tmpfs /work tmpfs ro 0 0", False),
 ])
-def test_the_entry_reads_the_repositorys_mount_it_is_named(
-        tmp_path, line, ro):
-    """Locally the repository is mounted at the `LEERIE_REPO_DIR` the
-    launcher names (DESIGN §6 *The workspace*, *Mounts*)."""
+def test_the_entry_reads_a_read_only_mount_from_the_mount_table(
+        tmp_path, mount, line, ro):
     mounts = tmp_path / "mounts"
     mounts.write_text("proc /proc proc rw 0 0\n" + line + "\n")
-    r = subprocess.run(["sh", "-c", _work_is_read_only_fn(mounts)
-                        + "\n_work_is_read_only"], capture_output=True,
-                       env={**os.environ, "LEERIE_REPO_DIR": "/work/app"})
+    r = subprocess.run(["sh", "-c", _entry_fn("_mount_is_read_only", mounts)
+                        + f"\n_mount_is_read_only {mount}"],
+                       capture_output=True)
     assert (r.returncode == 0) is ro
 
 
-def test_the_entry_chowns_work_only_when_it_is_writable():
+def _entry_chowns(tmp_path: Path, table: list[str],
+                  env: dict[str, str]) -> list[str]:
+    """What the entry's rootful repository `chown` loop re-owns, given the
+    mount table and the launcher's environment; `chown` only records."""
+    mounts = tmp_path / "mounts"
+    mounts.write_text("".join(line + "\n" for line in table))
     src = ENTRY.read_text()
-    guard = src.index("if ! _work_is_read_only; then")
-    chown = src.index('chown leerie: "${LEERIE_REPO_DIR:-/work}"')
-    assert guard < chown < src.index("fi", guard)
+    start = src.index("  for _m in $(_repo_mounts); do")
+    loop = src[start:src.index("  done\n", start) + 7]
+    script = ("set -e\nchown() { echo \"$2\"; }\n"
+              + _entry_fn("_repo_mounts")
+              + _entry_fn("_mount_is_read_only", mounts) + loop)
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith("LEERIE_")}
+    r = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                       env={**base, **env})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.split()
+
+
+@pytest.mark.parametrize("env,table,owned", [
+    # A remote run: nothing named, the seeded /work is leerie's to own.
+    ({}, ["/dev/vdb /work ext4 rw 0 0"], ["/work"]),
+    # Locally with one repository: its read-only mount is left alone, and so
+    # is /work above it.
+    ({"LEERIE_REPO_ALIASES": "app", "LEERIE_REPO_DIR": "/work/app"},
+     ["tmpfs /work/app tmpfs ro 0 0"], []),
+    # With several, every mount is probed on its own.
+    ({"LEERIE_REPO_ALIASES": "api,web"},
+     ["tmpfs /work/api tmpfs ro 0 0", "tmpfs /work/web tmpfs ro 0 0"], []),
+    ({"LEERIE_REPO_ALIASES": "api,web"},
+     ["tmpfs /work/api tmpfs ro 0 0", "/dev/vdb /work/web ext4 rw 0 0"],
+     ["/work/web"]),
+])
+def test_the_entry_chowns_only_the_writable_repository_mounts(
+        tmp_path, env, table, owned):
+    assert _entry_chowns(tmp_path, table, env) == owned
+
+
+def test_the_entry_has_no_other_chown_of_work():
+    src = ENTRY.read_text()
     assert src.count("chown leerie: /work") == 0
-    assert src.count('chown leerie: "${LEERIE_REPO_DIR:-/work}"') == 1
+    assert src.count('chown leerie: "$_m"') == 1
+    assert 'chown leerie: "${LEERIE_REPO_DIR' not in src
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_entry_enters_the_one_repository_else_stays_in_work(
+        tmp_path, named):
+    """With one repository the launcher names its mount and the entry works
+    from it; with several (and remotely) it stays in /work."""
+    work = tmp_path / "work"
+    (work / "app").mkdir(parents=True)
+    line = next(ln for ln in ENTRY.read_text().splitlines()
+                if ln.startswith('cd "${LEERIE_REPO_DIR'))
+    env = {k: v for k, v in os.environ.items() if k != "LEERIE_REPO_DIR"}
+    if named:
+        env["LEERIE_REPO_DIR"] = str(work / "app")
+    r = subprocess.run(["sh", "-c", line.replace(":-/work}", f":-{work}}}")
+                        + "\npwd -P"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == str((work / "app" if named else work).resolve())
 
 
 # ------------------------------------------------------ dependency capture

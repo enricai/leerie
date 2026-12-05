@@ -200,7 +200,7 @@ def test_compose_pr_body_no_literal_none(leerie):
         assert "None" not in body, f"literal 'None' leaked for state={state}"
 
 
-# --- deploy-ordering notes (DESIGN §20 run groups) -------------------------
+# --- deploy-ordering notes (DESIGN §5, extent: external) --------------------
 
 def test_compose_pr_body_no_deploy_section_when_absent(leerie):
     """No external_preconditions → no deploy-ordering section rendered."""

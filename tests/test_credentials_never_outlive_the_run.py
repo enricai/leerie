@@ -201,7 +201,7 @@ async def orchestrate(args, caps, run_dir, st, *a, **k):
 m._orchestrate = orchestrate
 
 
-async def capture_on_exit(repo_root, st, *a, **k):
+async def capture_on_exit(st, *a, **k):
     # The arms' dependency capture: its worker makes the template again.
     m._worker_dirs(st.run_dir, "dep-capture", None)
 m._best_effort_capture_deps = capture_on_exit

@@ -315,7 +315,9 @@ def test_phase5_refreshes_after_the_acceptance_gate_and_before_finalize(
     i_det = src.index("await _run_delivery_detection(")
     i_red = src.index("await _run_delivery_redrive(")
     i_r2 = src.index('label="test-id-diff-final"')
-    i_fin = src.index("await phase_finalize(")
+    # The delivering path's finalize, the last: a run of several
+    # repositories finalizes earlier, on its own path.
+    i_fin = src.rindex("await phase_finalize(")
     assert i_acc < i_r1 < i_det < i_red < i_r2 < i_fin
     between = src[i_r2:i_fin]
     # The three steps between them read the tree that ships and never move

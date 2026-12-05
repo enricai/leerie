@@ -789,16 +789,16 @@ reason}` rather than a bare string:
   `reason` always names the owner; the orchestrator filters these out of
   matching and collects them into a `preconditions` section of the
   assembled plan — the human sees the insight as a deploy note, not a
-  hard edge. In a run-group (§20, superseded; until stage 2), a sibling repo in the group is still
-  `external` by design, and `reason` naming it is what finalize turns into
-  a deploy-ordering note.
+  hard edge. A repository of the run's workspace (§6 *The workspace*) is
+  not outside the graph: work in it is a subtask of this plan, so a
+  prerequisite there is `in_plan` and may cross repos. A repository outside
+  the workspace is `external`.
 
 The test separating the two values is **"is it in *this run's* graph?"**
 — not "could any code produce it?": the second `external` kind above is
 producible by code, so that reading forces `in_plan`, which has no
 provider and routes straight to `unresolvable`, aborting a multi-part
-task deck after the full planning spend — the run-group carve-out is the
-same principle one scope wider. A task-declared fence removes a surface
+task deck after the full planning spend. A task-declared fence removes a surface
 from the graph just as surely as another run owning it does: run
 `2d7527f1` (2026-08-17, 55 workers, $12.46, no code written) fenced off a
 directory and then listed a criterion whose only implementation site was
@@ -1504,7 +1504,9 @@ This is enforced mechanically at two levels:
   `provides` tags contain env/bootstrap/secret/credential keywords but
   no subtask touches `.env.example` or env documentation (env-contract
   gap). These are advisory `log()` warnings following the same pattern
-  as `_warn_cross_planner_file_overlap()`.
+  as `_warn_cross_planner_file_overlap()`. Both are judged per
+  repository: a file or template in one repository of a workspace covers
+  nothing in another (§6 *The workspace*).
 
 ### Provider-subset subtasks (advisory)
 
@@ -2253,8 +2255,10 @@ leerie's own enumerated git:
 workspace repo has exactly one run repository (`<run>/repo.<alias>`), and no
 worker's tree belongs to any of the user's repositories. The user-facing
 writes are the same enumerated ones, once per repo: that repo's
-`leerie/runs/<run-id>` ref and its push and PR. With N=1 there is one run
-repository and the statement above is unchanged.
+`leerie/runs/<run-id>` ref and its push and PR (the per-repo push and PR are
+stage 4; until then an N>1 run gets the ref only, *The workspace*, *N>1
+before stages 3–5*). With N=1 there is one run repository and the statement
+above is unchanged.
 
 **The mechanism.**
 
@@ -2521,15 +2525,8 @@ repository and the statement above is unchanged.
   or ownership change is needed on any runtime. Fly and EC2 never set the
   variable: their branch comes back through `fetch_branch`.
 
-  A container runs one run, so the file names one. A run group (§20, superseded) is no
-  exception: the `group` arm starts one launcher per member, and each runs
-  its own container and its own run. The group arm reads no run id at all.
-  Each member's orchestrator writes `group_id` into the `run.json` of the
-  run it resolved, when it starts that run, so it tags exactly that run.
-  The group arm used to tag runs itself, after the members exited. It
-  picked the newest finished run in each member's state directory, which
-  could be another group's run or a standalone run of the same repository,
-  and it missed a member that had not finished.
+  A container runs one run, so the file names one. A workspace of several
+  repositories (§6 *The workspace*) is still one run in one container.
 
   On Fly and EC2, `fetch_branch` bundles from the run's repository instead
   of `/work`, and leaves `repo/` out of the state directory it copies to the
@@ -2648,7 +2645,8 @@ r16 H2's two scenarios):
     Nothing needs it for reading: git's `safe.directory '*'` is baked in,
     and a checkout's modes let `leerie` read it (measured rootful, checkout
     owned by 1234, read-only: every read above works). It now runs only on a
-    writable `/work`, which locally `/work` never is. Rootless never ran it.
+    writable repository mount (each `/work/<alias>` the launcher names, else
+    `/work`), which no local repository mount is. Rootless never ran it.
   - *The setup hook and `mise install`* ran with the checkout as their
     working directory. A hook or `mise` (`mise.lock`, a configured `.venv`)
     could write there. They now run in a throwaway checkout of the planning
@@ -2709,9 +2707,10 @@ r16 H2's two scenarios):
   stopped the run with "not our ref". Every other read of the checkout saw
   the same incomplete repository.
 
-  The rule: the container sees the user's repository as the host does. The
-  launcher mounts, read-only, every object directory a repository in the
-  checkout borrows — the checkout's own and each submodule's under the git
+  The rule: the container sees the user's repository as the host does —
+  each of the workspace's repositories, at its own mount. The launcher
+  mounts, read-only, every object directory a repository in the checkout
+  borrows — the checkout's own and each submodule's under the git
   directory's `modules/`, and transitively what each borrowed directory
   borrows in turn — at the path git inside the container resolves the entry
   to: an absolute entry at its own path, a relative one against the
@@ -2838,7 +2837,7 @@ write or read, the worker can too. Checking after the fact closes one path
 per round; the class is "a worker reaches outside what is its own".
 
 *For N repos.* A committing worker has exactly one tree, hence one repo, and
-writes only that tree. In the N>1 design it may also read the committed view
+writes only that tree. At N>1 it may also read the committed view
 of each predecessor repo its subtask depends on (`depends_on` crossing
 repos): a peer's view lives under the state root, so it is granted as an
 explicit extra read-only grant (`extra_reads`), and the same read-only grant
@@ -2899,7 +2898,7 @@ worker gets the first block, then its kind's.
 | its own home | `$HOME`, an overlay of the toolchain home layer and the pristine home with a private upper, made by the shim when isolated (*Every confined process has its own home*); not isolated (a test, a host harness), `$HOME` read, unless it holds `/tmp` | write | the shim |
 | its side's download caches | one set per side of the run, shared by that side's workers (every store variable, the pnpm store, `XDG_CACHE_HOME`): `<run-dir>/worktrees/.stores/cache-held-out/` for a held-out-side worker (`HELD_OUT_LOG_WORKERS`), `<run-dir>/worktrees/.stores/cache/` for every other; never both (`_worker_cache_dir`) | write | `_worker_cache_env` |
 | its tree's own stores | `<run-dir>/worktrees/.stores/tree-stores/<tree>/`, only for a tree leerie installed for in this process (`_installed_tree_stores`; *A worker started in a tree leerie installed for runs on that tree's stores*); in a tree no worker writes, the worker's per-tree store variables then name it in place of its side's cache, and in a tree a worker writes, they stay at its side's cache, as every process's there do (*A tree's stores are the tree's, whoever writes it*) | write for a worker that writes its tree, else read | `_tree_store_env` |
-| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above); for a base-tree reader, not the user's checkout, its git directory or the object directories it borrows from, nor where leerie's own install keeps its repository (§8 *A base-tree reader's repository holds only the commits it is given*) | read | — |
+| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above); for a base-tree reader, not the user's checkout (each repository's in a workspace), its git directory or the object directories it borrows from, nor where leerie's own install keeps its repository (§8 *A base-tree reader's repository holds only the commits it is given*) | read | — |
 | the run's system prompts | `<run-dir>/sysprompt/` | read | — |
 | the run's tools file | `<run-dir>/mise-tools.toml`, which `MISE_GLOBAL_CONFIG_FILE` names to every process of the run (§6½ *The tools a repository needs are read from it*): without it a worker's `mise` cannot load its configuration | read | `_discover_tools` |
 
@@ -7496,11 +7495,14 @@ falsifier's kept across a run's calls) are already their own repositories.
 
 ### The workspace
 
-*Designed 2026-12. **Stage 1 delivers N=1 only**: the workspace model, the
-`/work/<alias>` mount and the sibling run-dir layout below, with one repo and
-behaviour identical to a run before it. Everything marked "N>1" is the target
-design, landing in stages 2–5 of the roadmap in `docs/IMPLEMENTATION.md`; none
-of it is implemented by stage 1.*
+*Designed 2026-12. **Stages 1 and 2 of the roadmap in
+`docs/IMPLEMENTATION.md` are delivered**: stage 1, the workspace model, the
+`/work/<alias>` mount and the sibling run-dir layout below, with N=1 behaving
+as a run did before it; stage 2, planning and execution for N>1. **Not
+delivered**: per-repo measurement, the link step and the workspace epoch
+(stage 3); per-repo delivery (stage 4); the remote runtimes and chain for N>1
+(stage 5). What an N>1 run does where those stages belong is under *N>1
+before stages 3–5* below.*
 
 **Root cause.** Leerie assumed one repository at every layer: one `/work`
 mount, one repo root in state, one run repository, one run branch, one PR and
@@ -7527,9 +7529,10 @@ git toplevel (the single-repo case, unchanged), else a die that names
 `--repo` and `leerie workspace init` and lists, as help only, the git
 repositories directly below the current directory. Every verb resolves the
 workspace the same way, and the launcher alone resolves it: the orchestrator
-receives the alias as `LEERIE_REPO_ALIAS` and never derives one. The launcher
-exports it where it resolves it, so every process it starts inherits it rather
-than being handed it one at a time: the container and the remote machines (whose
+receives the aliases as `LEERIE_REPO_ALIASES` (and, with one repository, the
+alias as `LEERIE_REPO_ALIAS`) and never derives one. The launcher exports them
+where it resolves them, so every process it starts inherits them rather than
+being handed them one at a time: the container and the remote machines (whose
 environments are not inherited, so it is set there explicitly) and every
 host-side process that loads the orchestrator (finalize's rebaser, the
 capture's apply, `config --recapture`, the resume's pick of a run). A host seam
@@ -7540,20 +7543,19 @@ without an alias (`--repo path`, or the git toplevel) takes its directory's
 basename, lowercased, with every character outside `[a-z0-9-]` made `-` and
 any leading `-` dropped, so every directory name that runs today still runs
 (`My_Repo` is `my-repo`); an alias the operator writes (`--repo alias=path`,
-a manifest's `[repos.<alias>]`) must already match the pattern. Stage 1
-resolves exactly one repo: a second `--repo`, or a manifest naming more than
-one, dies saying N>1 lands in stage 2.
+a manifest's `[repos.<alias>]`) must already match the pattern. A workspace
+may name more than one repo, by repeated `--repo` or by a manifest; two repos
+with the same alias, and one directory named twice, are dies.
 
 *Mounts.* Each repo is mounted read-only at `/work/<alias>`. The
 single-repo case moves to `/work/<alias>` too, so there is one layout, not
-two. The container starts in `/work`; with N=1 the orchestrator then works
-from its one repo's mount (`LEERIE_REPO_DIR`), because each of its reads of
-the working directory means that repo. Those reads become reads of the
-per-repo state below, and the orchestrator's working directory becomes
-`/work`, when stage 2 brings N>1. The remote runtimes seed the repo at
-`/work` until stage 5 (N>1 on Fly/EC2); the alias reaches them the same way,
-by `LEERIE_REPO_ALIAS`, so a remote run directory has the same layout as a
-local one.
+two. The container starts in `/work`. With N=1 the orchestrator then works
+from its one repo's mount (`LEERIE_REPO_DIR`); with N>1 no repo is the
+working directory, it stays in `/work`, and a read that means a repository
+takes that repo's root from the per-repo state below. The remote runtimes
+seed the one repo at `/work` until stage 5, and N>1 on Fly or EC2 is a die;
+the alias reaches them the same way, by `LEERIE_REPO_ALIAS`, so a remote run
+directory has the same layout as a local one.
 
 *The run directory keeps today's depth, one sibling per repo:*
 `<run>/repo.<alias>`, `<run>/worktrees.<alias>/{staging, view-*, <subtask>}`,
@@ -7603,12 +7605,14 @@ and the environment.
 
 *A run laid out by an older leerie* (the flat `repo`, `worktrees`,
 `tree-repos`, `clone-gits`, the flat per-repo keys) is migrated when it is
-resumed: the layout is run layout 5, and the step from layout 4 renames the
-four directories to their `.<alias>` siblings, re-points every record that
-names them and moves the flat keys into `repos` (*A run directory is
-continued only by a leerie of its layout*). The step reads the recorded
-`run_layout`; no check infers the old layout from which directories exist:
-that is the per-change inference the layout record replaced.
+resumed: the layout is run layout 5 (6 for a run of more than one repo), and
+the step from layout 4 renames the four directories to their `.<alias>`
+siblings, re-points every record that names them and moves the flat keys into
+`repos` (*A run directory is continued only by a leerie of its layout*). A
+layout-4 run is a run of one repository: a launch over several does not
+resume it. The step reads the recorded `run_layout`; no check infers the old
+layout from which directories exist: that is the per-change inference the
+layout record replaced.
 
 **Invariants restated for N repos.**
 
@@ -7616,7 +7620,7 @@ that is the per-change inference the layout record replaced.
   workspace repo has exactly one run repository.
 - *I6.* A worker writes only its own tree's repository. Leerie alone moves
   each run repository's refs.
-- *I5.* A committing worker writes only its single tree. In the N>1 design it
+- *I5.* A committing worker writes only its single tree. At N>1 it
   also reads the committed view of each predecessor repo it depends on; a
   peer's view lives under the state root, so this is an explicit extra
   read-only grant on the worker's grants and on the measurement grants, never
@@ -7638,14 +7642,35 @@ are relative to its one repo. `depends_on` may cross repos: it is already a
 pure scheduling edge. The planner also emits a `repo_merge_order`, which code
 checks against the cross-repo graph (a consumer may not precede a provider
 it depends on; a cycle is a die, so the planner splits the work
-expand/contract). PRs are one per repo, titled `[i/n]` in that order,
-linked both ways, provider first; leerie never merges them and does not
-claim atomicity (see *Finalization*).
+expand/contract). Delivery (stage 4, not yet delivered) opens one PR per
+repo, titled `[i/n]` in that order, linked both ways, provider first; leerie
+never merges them and does not claim atomicity (see *Finalization*).
+
+**N>1 before stages 3–5.** Stage 2 plans, implements and integrates across
+repos. It does not measure, deliver or run remotely for more than one repo.
+
+**Invariant: at N>1, a step that is not yet delivered dies or is reported as
+a limitation; it is never run against one of the repos on behalf of the
+workspace, and never recorded as passed.** No repo is main, so a measurement
+or a delivery of one repo would be read as a statement about all of them.
+
+| Step | Stage | An N>1 run until then |
+|---|---|---|
+| Provisioning, setup hook, toolchain install, base and CI baselines, per-subtask and integration measurements, the coverage re-drive | 3 | Not run. Each is recorded as unmeasured. |
+| Per-repo image inputs (`setup_packages`, `.leerie/Dockerfile`) | 3 | No repo's image inputs are applied; the run uses the base image and reports it. |
+| The link step | 3 | Nothing is linked. Cross-repo package coupling is reported as unverified. |
+| Held-out acceptance | 3 | Not run. It is recorded as unavailable. |
+| The steps after the waves that judge or commit across the whole change and need a workspace epoch: delivery gate, final conformance, held-out gate, delivery re-drive, the outcome decision's verdict on the delivered work, PR review | 3 | Not run. The run still reaches a finished state, and its outcome does not claim verified delivery. |
+| Delivery: push, PRs, the finalize rebase, PR refresh | 4 | The run is launched non-pushing and says so. The finished run lists each repo's run branch and run repository and flags unchanged repos; the host brings each repo's `leerie/runs/<run-id>` ref back to that repository. `leerie finalize` pushes nothing and opens no PR. |
+| Fly and EC2 runtimes | 5 | A die before any container, image or machine step. |
+| Chain (§19) | 5 | A die before any container, image or machine step. |
+
+N=1 runs every step as before.
 
 ### Workspace manifest is operator authority
 
-*Designed 2026-12. Applies from stage 1 as the resolution rule; N>1 use of a
-manifest lands in stage 2.*
+*Designed 2026-12. The resolution rule is delivered by stage 1, and N>1 use of
+a manifest by stage 2.*
 
 **Root cause.** A manifest chooses host paths (which directories leerie
 mounts and later pushes from) and, through each repo, push targets. Those are
@@ -7699,7 +7724,7 @@ pr_base = "develop"
 
 ### Workspace epoch
 
-*Target design for N>1, landing in stages 2–5 (measurement and delivery). Stage 1 changes none of the single-SHA fields: with N=1 the epoch is the one SHA.*
+*Target design for N>1, landing in stage 3 (measurement). Not implemented by stages 1 and 2, which change none of the single-SHA fields: with N=1 the epoch is the one SHA, and at N>1 the steps that record it are not run (*The workspace*, *N>1 before stages 3–5*).*
 
 **Root cause.** The steps after the waves that judge or commit across the
 whole change (delivery gate, final conformance, held-out gate, delivery
@@ -7722,7 +7747,7 @@ counts only while the current epoch equals the epoch it recorded.**
 
 ### Link step
 
-*Target design for N>1, landing in stage 3 (measurement). Not implemented by stage 1.*
+*Target design for N>1, landing in stage 3 (measurement). Not implemented by stages 1 and 2: until then nothing is linked, and an N>1 run reports its cross-repo coupling as unverified (*The workspace*, *N>1 before stages 3–5*).*
 
 **Root cause.** Each repo's measurements run in its own committed view. A
 consumer repo that depends on a provider repo's package installs the
@@ -8511,7 +8536,12 @@ The mechanism:
   grants on one mount are one mount*). Layout 5 (2026-12) is the
   workspace's sibling layout (*The workspace*): `repo.<alias>`,
   `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
-  per-repo keys in `repos`.
+  per-repo keys in `repos`. A run of more than
+  one repository records layout 6: it also keeps per repo what one repository
+  keeps once (the run repository's name, its settings copy, its working-branch
+  file), which a layout-5 leerie would misread. A run of one repository stays
+  layout 5, and no step carries a directory to layout 6: a run's layout is
+  fixed by how many repositories it was started over.
 - `resume` and `--phase judge|heal`, the two verbs that spawn workers in an
   existing run directory, read its layout as soon as `State` holds the
   directory's lock and its `state.json` is read — before anything else
@@ -9708,8 +9738,7 @@ creates no ref, so the launcher runs it during host preflight and warns
 (never refuses — a hook can legitimately fail on a tree the run is about to
 fix, and preflight must never become a new way to decline to start). A
 chain probes once per *wave* (its jobs share one checkout, so N probes would
-compute one answer N times concurrently); a group probes per member, since
-its members are separate repositories. Same "fail fast at the cheapest
+compute one answer N times concurrently). Same "fail fast at the cheapest
 moment" reasoning as §13's budget feasibility.
 
 **A fresh run refuses a stale base.** The complementary t=0 hazard is the
@@ -20764,7 +20793,11 @@ repository leerie made for that call (`_reader_repo`):
   repository when that install is a git tree (the local runtime mounts the
   operator's checkout of leerie, and on a run of leerie that repository is
   the run's); the install's files are still read (`_worker_grants`, *A
-  worker writes only where it is granted (I5)*).
+  worker writes only where it is granted (I5)*). In a run of several
+  repositories "the user's checkout" is each of them (`/work/<alias>`), and
+  a reader in the neutral judgment cwd, which is no repository's tree and
+  so has no repository of its own, reads each planning tree's files and
+  none of their repositories (*The workspace*).
 
 Without the overlay (a process not isolated) the tree's `.git` names a
 repository the grant does not read, and every git fails: the rule fails
@@ -26934,7 +26967,7 @@ first place the repo's build/lint/test suite ran at all, so a red base tree
 container/provisioning unable to run the suite — a missing dep, an OOM kill)
 was indistinguishable from a genuine regression: the conformer labels
 pre-existing failures "technical debt" and ships a PR on a baseline nobody
-established was green. In chain/group flows this compounds, since the base
+established was green. In chain flows this compounds, since the base
 is often a prior run's branch.
 
 The fix is a **base-health checkpoint**, code-computed and advisory (never a
@@ -30531,17 +30564,16 @@ what the architecture can guarantee.
   fail-loud rather than the silent-edge-drop the v1 design accepted.
 - **Headless usage is metered.** Subscription-based headless usage draws
   on a finite pool; cost scales with worker count.
-- **Parallelism is single-repo per run.** Multiple concurrent runs in the
+- **No coordination across runs or clones.** Multiple concurrent runs in the
   same git clone are supported via the per-run state and branch design,
   and multiple clones running concurrently are independent by
   construction — but leerie does nothing to coordinate across clones
   within a single run. For workloads spanning *multiple repositories*,
   leerie offers the **workspace** (§6 *The workspace*): one run over N
-  writable peer repos, with cross-repo `depends_on` edges and one PR per
-  repo. Stage 1 delivers N=1 only; until the N>1 stages land, run-groups
-  (§20, superseded) still ship: N isolated single-repo runs with a shared
-  brief and read-only cross-repo visibility. Two PRs never merge
-  atomically, in either model.
+  writable peer repos, with cross-repo `depends_on` edges. Planning and
+  execution across them are delivered; measuring them, delivering them (one
+  PR per repo) and running them remotely or in a chain are not yet (§6 *The
+  workspace*, *N>1 before stages 3–5*). Two PRs never merge atomically.
 - **Push assumes a remote named `origin`.** Finalize pushes to `origin`
   and opens the PR against its GitHub repo. A fork pattern where the
   user's write-access remote has a different name (e.g. `mine` pushing to
@@ -30637,7 +30669,7 @@ is deliberate and is justified in the section named.
 | Gather information from the codebase | §11 | Codebase first, research second, user only for genuine intent. |
 | Compact context at 70% | §10 | Replaced by orchestrator-driven handoff — no channel exists to trigger self-compaction. A lower auto-compaction threshold is an optional backstop only. |
 | (implicit) bounded cost | §13 | A hard cap on total workers; the original bounded every inner loop but not total fan-out. |
-| (extension) multi-repo coordination | §20 | Not in the original specification. Run-groups (superseded by the workspace) extended leerie to N isolated single-repo runs sharing a `group_id`, with read-only cross-repo visibility and deploy-ordering notes. The original spec was scoped to one repository; run-groups are a deliberate extension beyond that scope, not a mapping to any original requirement. |
+| (extension) multi-repo coordination | §6 *The workspace* | Not in the original specification, which was scoped to one repository. The workspace is a deliberate extension beyond that scope: one run over N writable peer repos. It supersedes run groups, whose reasoning §20 keeps. |
 
 ---
 
@@ -30840,10 +30872,10 @@ complementary problems:
 | **Integration** | Synth-merge between waves; one staging branch per wave transition | Per-repo staging and run branch; no merge across repos |
 | **State dirs** | One `$LEERIE_STATE_HOST_DIR` for all wave jobs | One `$HOME/.leerie/<name>/` for the whole workspace |
 | **Verb scope** | Scan one state dir for `chain_id` | Ordinary run verbs; the workspace resolves the same way for each |
-| **Deploy notes** | Not applicable within one repo | PR bodies carry the sibling table, `Depends-On` and merge/revert order |
+| **Deploy notes** | Not applicable within one repo | PR bodies carry the sibling table, `Depends-On` and merge/revert order (stage 4, not yet delivered) |
 
 A "multi-repo chain" — waves that span different repos — is out of scope
-until stage 5. A chain operates on one repository across time; mixing it
+until stage 5, and chain with N>1 is a die. A chain operates on one repository across time; mixing it
 with a workspace would require cross-repo synth-merge, which git does not
 support.
 
@@ -30857,8 +30889,7 @@ machine.
 **Superseded by the workspace (§6 *The workspace*).** A run is no longer
 scoped to one repository: a task that spans repos is one run over a
 workspace of writable peer repos. Run groups, and the `leerie group` verb,
-are removed when the N>1 stages land (stage 2); stage 1 delivers the
-workspace model for N=1 only and leaves groups as they are. This section is
+were removed in stage 2. This section is
 kept for the reasoning it records and why reversing it is safe.
 
 ### What run groups were
@@ -30913,5 +30944,4 @@ workspace has them, as `depends_on` across repos in one wave graph.
 
 ### Removal
 
-The `leerie group` verbs and `--group-id` are removed in stage 2, not in
-stage 1 and not in the run that wrote this section.
+The `leerie group` verbs and `--group-id` were removed in stage 2.

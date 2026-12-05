@@ -19,6 +19,7 @@ when LEERIE_TEST_CONTAINER_IMAGE names one (`nerdctl` on PATH).
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -34,27 +35,46 @@ RUN_ID = "r600alt0001"
 _git = run_git_at
 
 
+_STEP_1C_END = "  unset _alt_i _alt_repo _alt_common _alt _alt_ctr\nfi\n"
+_STEP_1C_MOUNT = '"/work/${WORKSPACE_ALIASES[$_alt_i]}"'
+
+
 def _step_1c() -> str:
     """The launcher's step 1c verbatim: the helper and the loop that fills
     ALTERNATE_MOUNTS."""
     src = LAUNCHER.read_text()
     start = src.index("ALTERNATE_MOUNTS=()\n")
-    end = src.index("  unset _alt_common _alt _alt_ctr\nfi\n", start)
-    return src[start:end + len("  unset _alt_common _alt _alt_ctr\nfi\n")]
+    end = src.index(_STEP_1C_END, start)
+    return src[start:end + len(_STEP_1C_END)]
+
+
+def _launcher_mounts_of(repos: list[tuple[Path, str]],
+                        runtime: str = "local") -> list[str]:
+    """ALTERNATE_MOUNTS as step 1c leaves it for a workspace of `repos`
+    ((checkout, its mount) each; the mounts share one parent, the launcher's
+    `/work`, which a test may move), one argv word per element."""
+    roots = {str(Path(m).parent) for _, m in repos}
+    assert len(roots) == 1, roots
+    step = _step_1c()
+    assert step.count(_STEP_1C_MOUNT) == 1
+    step = step.replace(_STEP_1C_MOUNT,
+                        f'"{roots.pop()}/${{WORKSPACE_ALIASES[$_alt_i]}}"')
+    arrays = ("WORKSPACE_PATHS=(" + " ".join(
+        shlex.quote(str(u)) for u, _ in repos) + ")\nWORKSPACE_ALIASES=("
+        + " ".join(shlex.quote(Path(m).name) for _, m in repos) + ")\n")
+    script = (arrays + step
+              + '\nprintf "%s\\0" "${ALTERNATE_MOUNTS[@]+"${ALTERNATE_MOUNTS[@]}"}"\n')
+    r = subprocess.run(
+        ["bash", "-c", script], env={**os.environ, "RUNTIME": runtime},
+        capture_output=True, timeout=60, cwd="/")
+    assert r.returncode == 0, r.stderr.decode()
+    return [w for w in r.stdout.decode().split("\0") if w]
 
 
 def _launcher_mounts(user: Path, mount: str,
                      runtime: str = "local") -> list[str]:
-    """ALTERNATE_MOUNTS as step 1c leaves it, one argv word per element."""
-    script = (_step_1c()
-              + '\nprintf "%s\\0" "${ALTERNATE_MOUNTS[@]+"${ALTERNATE_MOUNTS[@]}"}"\n')
-    r = subprocess.run(
-        ["bash", "-c", script],
-        env={**os.environ, "RUNTIME": runtime, "USER_REPO": str(user),
-             "REPO_MOUNT": mount},
-        capture_output=True, timeout=60, cwd="/")
-    assert r.returncode == 0, r.stderr.decode()
-    return [w for w in r.stdout.decode().split("\0") if w]
+    """ALTERNATE_MOUNTS for a workspace of the one checkout `user`."""
+    return _launcher_mounts_of([(user, mount)], runtime)
 
 
 def _pairs(words: list[str]) -> list[tuple[str, str]]:
@@ -115,6 +135,30 @@ def test_a_relative_entry_is_mounted_where_it_resolves_in_the_container(
     assert _git(user, "cat-file", "-t", "HEAD") == "commit"
     assert _pairs(_launcher_mounts(user, MOUNT)) == [
         (str((ref / ".git" / "objects").resolve()), "/work/ref/.git/objects")]
+
+
+def test_each_repository_of_a_workspace_is_mounted_whole_at_its_own_mount(
+        tmp_path):
+    """Several repositories: each one's borrowed directories, the relative
+    entries resolved against its own `/work/<alias>`, not another's."""
+    for name in ("ref-a", "ref-b"):
+        _repo(tmp_path / name)
+    # api sits a level deeper on the host than its mount: four levels up
+    # is tmp_path there and `/` in the container.
+    app, api = tmp_path / "app", tmp_path / "nest" / "api"
+    api.parent.mkdir()
+    _borrowing_clone(tmp_path / "ref-a", app)
+    _borrowing_clone(tmp_path / "ref-b", api)
+    _alternates(app / ".git", "../../../ref-a/.git/objects\n")
+    _alternates(api / ".git", "../../../../ref-b/.git/objects\n")
+    for repo in (app, api):
+        assert _git(repo, "cat-file", "-t", "HEAD") == "commit"
+    assert _pairs(_launcher_mounts_of([(app, "/work/app"),
+                                       (api, "/work/api")])) == [
+        (str((tmp_path / "ref-a" / ".git" / "objects").resolve()),
+         "/work/ref-a/.git/objects"),
+        (str((tmp_path / "ref-b" / ".git" / "objects").resolve()),
+         "/ref-b/.git/objects")]
 
 
 def test_comments_blank_lines_and_a_quoted_entry_are_read_as_git_reads_them(

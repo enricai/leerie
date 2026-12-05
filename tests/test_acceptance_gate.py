@@ -3531,7 +3531,9 @@ def test_wiring_order_in_run_phases(leerie):
     assert i_audit < i_write < i_plan
     i_recheck = src.index("await _run_delivery_recheck(")
     i_gate = src.index("await _run_acceptance_gate(")
-    i_final = src.index("await phase_finalize(")
+    # The delivering path's finalize, the last: a run of several
+    # repositories finalizes earlier, on its own path.
+    i_final = src.rindex("await phase_finalize(")
     assert i_recheck < i_gate < i_final
 
 

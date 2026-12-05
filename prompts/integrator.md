@@ -105,6 +105,13 @@ Return **only** this JSON object as your final message — no prose, no fences:
   `{file, line, by_line, reason}` per listed dropped line you did not
   restore; `reason` is `other_side_rewrite`, `duplicate`, `moved` or
   `obsolete_by_merged_intent`.
+- `repo` (only in a run over several repositories, where the schema requires
+  it): the alias of the repository you are merging in, which is the `repo` of
+  the incoming subtask's spec. Give it on the result itself and on every
+  `superseded` entry (`{repo, file, line, by_line, reason}`). Each `file` is
+  relative to that repository. A `repo` other than the subtask's, or a path
+  outside it, is rejected. In a single-repository run the schema has no `repo`
+  field; omit it.
 
 - `resolved` requires the merge committed (no `MERGE_HEAD` left in the
   worktree, no staged-uncommitted changes) — in repair mode, your one new

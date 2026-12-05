@@ -20,6 +20,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLEANUP_SH = REPO_ROOT / "scripts" / "cleanup.sh"
 
@@ -373,3 +375,56 @@ def test_cleanup_state_dir_unset_falls_back_to_repo(tmp_path):
         f"is unset; stderr:\n{r.stderr}"
     )
     assert (run_dir / "state.json").exists()
+
+
+# --- a run of several repositories ----------------------------------------
+
+def test_cleanup_multi_repo_without_run_repository_leaves_cwd_alone(tmp_path):
+    """With several repositories and no `repo.<alias>`, cleanup removes the
+    run's worktrees and runs no git in the repository at the cwd, which could
+    be one of the user's: even `--branches` deletes nothing there."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "--allow-empty", "-m", "init"],
+                   cwd=repo, check=True)
+    run_id = "feat-multi-ccc333"
+    branch = f"leerie/runs/{run_id}"
+    subprocess.run(["git", "branch", branch, "main"], cwd=repo, check=True)
+    state_dir = tmp_path / "leerie-state"
+    run_dir = state_dir / "runs" / run_id
+    (run_dir / WTS / "staging").mkdir(parents=True)
+
+    env = {**os.environ, "LEERIE_STATE_DIR": str(state_dir),
+           "LEERIE_REPO_ALIAS": "app", "LEERIE_REPO_ALIASES": "app,lib",
+           "LEERIE_GIT_DIR": ""}
+    r = subprocess.run(
+        [str(CLEANUP_SH), "--run-id", run_id, "--branches"],
+        cwd=repo, env=env, capture_output=True, text=True, check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "has no repository for app" in r.stdout
+    assert not (run_dir / WTS).exists()
+    refs = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.split()
+    assert branch in refs
+
+
+@pytest.mark.parametrize("aliases, suffix", [("app", ""), ("app,lib", ".app")])
+def test_per_repo_file_names(tmp_path, aliases, suffix):
+    """`working-branch` and `repo-settings` carry the alias exactly when the
+    run has several repositories."""
+    lib = REPO_ROOT / "scripts" / "worktree-lib.sh"
+    r = subprocess.run(
+        ["bash", "-c",
+         '. "$1"; leerie_working_branch_file /run; '
+         'leerie_per_repo_name repo-settings app', "_", str(lib)],
+        env={**os.environ, "LEERIE_REPO_ALIAS": "app",
+             "LEERIE_REPO_ALIASES": aliases},
+        capture_output=True, text=True, check=True,
+    )
+    assert r.stdout.splitlines() == [
+        f"/run/working-branch{suffix}", f"repo-settings{suffix}"]

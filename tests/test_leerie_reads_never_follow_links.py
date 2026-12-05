@@ -495,6 +495,10 @@ _LEERIE_OWN = {
     # The host CPU ledger's records, in the host directory, which no grant
     # names for writing (DESIGN §6 *CPU is one host-wide budget*).
     "_cpu_records",
+    # A subtask's repository, from the run directory's `plan.json` and
+    # `subtasks/<sid>.json`, and the aliases its per-repo siblings are named
+    # for (names only): leerie's own, which no grant names for writing.
+    "_provider_repos", "_sid_repo", "_run_dir_aliases",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.

@@ -38,7 +38,7 @@ def _subtask(sid: str, *, provides=(), requires=(), depends_on=()) -> dict:
         "intent": f"intent for {sid}",
         "success_criteria_seed": "",
         "runs_commands": [],
-        "files_likely_touched": [],
+        "repo": "app", "files_likely_touched": [],
         "provides": list(provides),
         "requires": list(requires),
         "depends_on": list(depends_on),
@@ -69,7 +69,6 @@ def _args(**overrides) -> SimpleNamespace:
         no_push=False,
         pr_template=None,
         pr_base_branch=None,
-        group_id=None,
         inspect_dirs=[],
         no_verify=False,
     )
@@ -206,7 +205,7 @@ def _stub_common(leerie, monkeypatch, calls: dict):
         leerie, "_warn_provider_subset_subtasks", lambda plans: None)
     monkeypatch.setattr(
         leerie, "_filter_offtree_subtasks",
-        lambda plans, repo_root, inspect_dirs, st: calls.__setitem__(
+        lambda plans, roots, inspect_dirs, st: calls.__setitem__(
             "_filter_offtree_subtasks",
             calls.get("_filter_offtree_subtasks", 0) + 1))
 

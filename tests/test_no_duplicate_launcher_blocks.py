@@ -15,7 +15,7 @@ found afterwards outside the original list, and two had already drifted:
 - `tests/test_launcher_runtime_knob.py` reproduced the RUNTIME block with
   `_RUNTIME_EXPLICIT` missing entirely — a flag set at six sites and read
   by the resume auto-detect, with zero coverage anywhere in the suite.
-- `tests/test_group_state_dir_guard.py` reproduced `_state_dir_default`
+- a state-dir guard harness (since removed) reproduced `_state_dir_default`
   with nine stale launcher line citations in its own docstring.
 
 None of those produced a WRONG answer. They were blind — they would have
@@ -168,7 +168,6 @@ def test_converted_files_actually_extract():
     that makes the file coupled rather than merely adjacent."""
     for name in ("test_launcher_state_mount.py",
                  "test_launcher_runtime_knob.py",
-                 "test_group_state_dir_guard.py",
                  "test_resolve_state_dir.py"):
         src = (TESTS_DIR / name).read_text()
         assert ("LAUNCHER.read_text()" in src

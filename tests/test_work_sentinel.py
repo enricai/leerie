@@ -266,7 +266,13 @@ class TestWiring:
         tree. Re-snapshotting would launder a modification made by an earlier
         planning pass into the new baseline."""
         src = inspect.getsource(leerie._run_phases)
-        assert '"repo_state_before_planning" not in st.data' in src
+        # Each repository's own record holds its baseline (one per alias in a
+        # run of several), each guarded on its own absence.
+        loop = src.index("for alias in _repo_aliases():\n"
+                         "            with _bound_repo(alias):\n"
+                         "                record = _repo_record(st.data)\n")
+        assert src.index('if "repo_state_before_planning" not in record:',
+                         loop) - loop < 200
 
 
 # ---------------------------------------------------------------------------

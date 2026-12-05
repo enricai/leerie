@@ -102,8 +102,9 @@ set -euo pipefail
 # Stub every var the array interpolates; USER_REPO is the one under test.
 USER_REPO=/Users/andres/src/enric/sibling-service
 LEERIE_REPO=/opt/leerie
-REPO_ALIAS=sibling-service
-REPO_MOUNT=/work/sibling-service
+WORKSPACE_PATHS=("$USER_REPO")
+WORKSPACE_ALIASES=(sibling-service)
+WORKSPACE_PR_BASES=("")
 _code_dir=/home/test/.cache/leerie/cfg-1-x/leerie-code
 LEERIE_STATE_HOST_DIR=/tmp/state
 HOME=/home/test
@@ -345,6 +346,10 @@ _JUSTIFIED_DENYLISTED = {
     # image the launcher did not start, and a resume could then reuse an
     # install made on another toolchain.
     "LEERIE_IMAGE_ID",
+    # Likewise launcher-computed: the workspace's alias list and a manifest's
+    # per-repository PR bases, each passed with its own `-e`.
+    "LEERIE_REPO_ALIASES",
+    "LEERIE_REPO_PR_BASES",
 }
 
 
