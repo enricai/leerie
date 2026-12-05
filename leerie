@@ -8010,21 +8010,46 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
     leerie_unlock "$_frontend_lock_holder"
     unset _frontend_lock_holder
   fi
+  # The build's result is exported as an image where BuildKit's worker
+  # writes, under an export name of its own, and moved into leerie's
+  # namespace afterwards (DESIGN §6 *A build's result is an image the moment
+  # BuildKit writes it, so its export outlives BuildKit's hour*): so the
+  # launch must know the namespaces BuildKit's workers write.
+  leerie_buildkit_resolve \
+    || { remote_log "error: could not ask BuildKit which containerd namespace its worker writes, where leerie's image is built: $LEERIE_BUILDKIT_RESOLVE_ERROR"; exit 1; }
+  # The archive's directory: a launch's own, as the repository image's
+  # (b.<pid>.<random>, which _sweep_stale_builds removes after a SIGKILL).
+  _base_build_done() {
+    leerie_export_end
+    [ -z "${_base_build_dir:-}" ] || rm -rf "$_base_build_dir"
+    _base_build_dir=""
+  }
+  trap '_base_build_done; _code_snapshot_done; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+  if ! { mkdir -p "$LEERIE_STATE_HOST_DIR/.image-build" \
+         && _base_build_dir="$(mktemp -d "$LEERIE_STATE_HOST_DIR/.image-build/b.$$.XXXXXX")"; }; then
+    remote_log "error: could not make a build directory under $LEERIE_STATE_HOST_DIR"
+    exit 1
+  fi
   _base_ns="$(leerie_cache_mount_ns)" \
     || { remote_log "error: could not draw a cache-mount namespace for the build"; exit 1; }
+  leerie_export_begin "$_leerie_host_dir" \
+    || { remote_log "error: $LEERIE_EXPORT_ERROR"; exit 1; }
   nerdctl --namespace "$LEERIE_IMAGE_NS" build \
-    ${LEERIE_BUILDKIT_HOST:+--buildkit-host "$LEERIE_BUILDKIT_HOST"} --no-cache \
+    --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_base_ns" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
-    -t "$IMAGE_TAG" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     "$LEERIE_REPO" \
     || { leerie_prune_cache_mounts "$_base_ns" \
            || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
          remote_log "error: container image build failed"; exit 1; }
   leerie_prune_cache_mounts "$_base_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
+  leerie_export_take "$_base_build_dir" load "$IMAGE_TAG" \
+    || { remote_log "error: $(_terminal_safe "$LEERIE_EXPORT_ERROR")"; exit 1; }
+  _base_build_done
   unset _base_ns
 fi
 leerie_unlock "${_image_lock_holder:-}"
@@ -8172,37 +8197,8 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 # bytes, written or not, so a reader as slow as `load` lost the tail
 # ("short read: expected 275497 bytes but got 159744"). The host's image
 # lock makes it one such file per host at a time; it is sized against the
-# disk first and removed as soon as the load returns.
-BASE_ARCHIVE_SLACK_BYTES=1048576
-
-# _base_archive_bytes — the bytes `nerdctl save` writes for $IMAGE_TAG, near
-# enough: its manifest's layers and configuration, plus
-# BASE_ARCHIVE_SLACK_BYTES for the archive's headers, index and manifests.
-# Prints nothing and returns 1 when the sizes cannot be read.
-_base_archive_bytes() {
-  local _sizes _n _sum=0
-  _sizes="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect --mode native \
-              -f '{{range .Manifest.Layers}}{{.Size}} {{end}}{{.Manifest.Config.Size}}' \
-              "$IMAGE_TAG" 2>/dev/null)" || return 1
-  [ -n "$_sizes" ] || return 1
-  for _n in $_sizes; do
-    # Digits only: bash arithmetic evaluates what it is given (`1+1`,
-    # `a[$(…)]`), and this is nerdctl's output.
-    case "$_n" in ''|*[!0-9]*) return 1 ;; esac
-    _sum=$((_sum + _n))
-  done
-  echo "$((_sum + BASE_ARCHIVE_SLACK_BYTES))"
-}
-
-# _free_bytes <dir> — the bytes free to the launcher on <dir>'s disk, as
-# `df -Pk` reports them; prints nothing and returns 1 when it cannot say.
-_free_bytes() {
-  local _kb
-  _kb="$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }')" || return 1
-  case "$_kb" in ''|*[!0-9]*) return 1 ;; esac
-  echo "$((_kb * 1024))"
-}
-
+# disk first (leerie_image_archive_bytes, leerie_free_bytes) and removed as
+# soon as the load returns.
 ensure_base_in_worker_ns() {
   local _w _id _wid _err _tar _need _free
   _id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _id=""
@@ -8226,9 +8222,9 @@ ensure_base_in_worker_ns() {
     remote_log "copying base image into $_w, the namespace BuildKit's worker reads (once per base; minutes for its 2.4 GB)..."
     _repo_build_dir
     _tar="$_REPO_BUILD_DIR/base.tar"
-    _need="$(_base_archive_bytes)" \
+    _need="$(leerie_image_archive_bytes "$LEERIE_IMAGE_NS" "$IMAGE_TAG")" \
       || _repo_build_fail "could not read the size of the base image $IMAGE_TAG to copy it into $_w"
-    _free="$(_free_bytes "$_REPO_BUILD_DIR")" \
+    _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
       || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
     [ "$_free" -ge "$_need" ] \
       || _repo_build_fail "copying the base image into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
@@ -8408,6 +8404,9 @@ _repo_build_prepare() {
 }
 _repo_build_done() {
   _build_job_end
+  # A build's export name goes with the build that made it (DESIGN §6 *A
+  # build's result is an image the moment BuildKit writes it…*).
+  leerie_export_end
   if [ -n "$_REPO_BUILD_DIR" ]; then
     rm -rf "$_REPO_BUILD_DIR"
   fi
@@ -9125,9 +9124,8 @@ _repo_image_prepare() {
 # Dockerfile changed, or base changed). The first builds the repository's
 # Dockerfile as _repo_image_prepare copied it, unchanged, from the committed
 # context; BuildKit builds its own default target, the file's final stage,
-# and exports it as an OCI layout into the build directory, never into an
-# image store (so no tag names it, and no containerd namespace need hold
-# it). The second builds leerie's Dockerfile (_repo_image_wrap), whose
+# which is saved as an OCI layout into the build directory. The second
+# builds leerie's Dockerfile (_repo_image_wrap), whose
 # worker stage is that layout's one image, as the named context
 # `leerie-worker`. Both are given `--no-cache`, the pinned frontend and a
 # cache-mount namespace of their own (DESIGN §6 *No build consumes what
@@ -9136,9 +9134,17 @@ _repo_image_prepare() {
 # another (same section), and with DOCKER_CONFIG a 0700 directory of
 # leerie's own holding LEERIE_REGISTRY_AUTH_CONFIG and DOCKER_AUTH_CONFIG
 # empty, so neither pulls with the operator's registry credentials (DESIGN
-# §6 *A repository's build carries no operator credential*).
+# §6 *A repository's build carries no operator credential*). Neither streams
+# its result: each is exported as an image under an export name of its own
+# (leerie_export_begin; `-o type=image,unpack=false`), a record BuildKit
+# makes in the call that writes the manifest, and moved out afterwards
+# (leerie_export_take), the first unpacked as the layout, the second loaded
+# into $LEERIE_IMAGE_NS and tagged <tag>, so no read of the result runs
+# inside BuildKit's one-hour export lease (DESIGN §6 *A build's result is an
+# image the moment BuildKit writes it, so its export outlives BuildKit's
+# hour*).
 build_repo_image() {
-  local repo_image_tag="$1" _layout _q _digest _ns _auth _rc=0
+  local repo_image_tag="$1" _layout _digest _ns _auth _rc=0
   [ -f "$_REPO_BUILD_DIR/repo/Dockerfile" ] \
     || _repo_build_fail "the repository image's Dockerfile was not prepared"
   leerie_buildkit_check || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
@@ -9150,14 +9156,13 @@ build_repo_image() {
     || _repo_build_fail "could not write the build's Docker config"
   remote_log "building per-repo container image ($repo_image_tag)..."
   _layout="$_REPO_BUILD_DIR/worker"
-  # `-o` is CSV: the path quoted, a quote in it doubled.
-  _q="${_layout//\"/\"\"}"
   # The build prints what the repository's Dockerfile steps print, so it
   # reaches the terminal through the relay (_build_job); the build's own
   # status decides. Each build is given a cache-mount namespace of its own
   # (leerie_cache_mount_ns).
   _ns="$(leerie_cache_mount_ns)" \
     || _repo_build_fail "could not draw a cache-mount namespace for the build"
+  leerie_export_begin "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_EXPORT_ERROR"
   DOCKER_CONFIG="$_auth" DOCKER_AUTH_CONFIG='' _build_job nerdctl --namespace "$LEERIE_IMAGE_NS" build \
     --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
@@ -9165,13 +9170,16 @@ build_repo_image() {
     --build-arg BASE_IMAGE="$IMAGE_TAG" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
-    -o "type=oci,\"dest=$_q\",tar=false" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     -f "$_REPO_BUILD_DIR/repo/Dockerfile" \
     "$_REPO_BUILD_CTX" || _rc=$?
   # The cache-mount records it left are dead: no build can name $_ns again.
   leerie_prune_cache_mounts "$_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
+  leerie_export_take "$_REPO_BUILD_DIR" layout "$_layout" \
+    || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+  leerie_export_end
   _digest="$(_repo_layout_digest "$_layout")" \
     || _repo_build_fail "the repository's build did not leave exactly one image"
   remote_log "repository stage built ($_digest); copying it to the worker root..."
@@ -9180,12 +9188,13 @@ build_repo_image() {
   _rc=0
   _ns="$(leerie_cache_mount_ns)" \
     || _repo_build_fail "could not draw a cache-mount namespace for the build"
+  leerie_export_begin "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_EXPORT_ERROR"
   DOCKER_CONFIG="$_auth" DOCKER_AUTH_CONFIG='' _build_job nerdctl --namespace "$LEERIE_IMAGE_NS" build \
     --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_ns" \
     --build-context "leerie-worker=oci-layout://$_layout" \
-    -t "$repo_image_tag" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     -f "$_REPO_BUILD_DIR/wrap/Dockerfile" \
     "$_REPO_BUILD_DIR/wrap" || _rc=$?
   # The cache-mount records it left are dead: no build can name $_ns again.
@@ -9193,6 +9202,9 @@ build_repo_image() {
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
   rm -rf "$_layout"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
+  leerie_export_take "$_REPO_BUILD_DIR" load "$repo_image_tag" \
+    || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+  leerie_export_end
   _check_repo_image "$repo_image_tag" || _repo_build_fail "the repository image is not leerie's layout"
 }
 
@@ -9454,7 +9466,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       leerie_lock "${_leerie_image_lock:-}" "another launch's change of BuildKit's namespace" \
         || _repo_build_fail "could not take the host's image lock (${_leerie_image_lock:-})"
       _image_lock_holder="$LEERIE_LOCK_HOLDER"
-      leerie_sweep_worker_images || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
+      leerie_sweep_worker_images "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
       # Older versions' copies of the base, which ensure_base_in_worker_ns
       # put here, go before this version's is copied, under the same
       # per-version holds as leerie's own namespace (DESIGN §6 *An image no

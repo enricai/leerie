@@ -68,6 +68,8 @@ nerdctl() {{
   local ns=""
   if [ "${{1:-}}" = "--namespace" ]; then ns="${{2:-}}"; shift 2 || true; fi
   local cmd="${{1:-}}"; shift || true
+  # A build export (`_stub_export`, tests/repo_image_block_extract.py).
+  _stub_export "$ns" "$cmd" "$@" && return "$_STUB_RC"
   case "$cmd" in
     image)
       # In the worker's namespace: NERDCTL_WORKER_INSPECT_RC (if set) answers
@@ -291,8 +293,17 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     assert m and m.group(1).startswith(str(state_dir)), first
     d = m.group(1)
     assert "--target" not in first and "--target" not in second
-    assert f'-o type=oci,"dest={d}/worker",tar=false ' in first, first
-    assert " -t " not in first, first
+    # Each build's result is an image under an export name of its own,
+    # never a stream (DESIGN §6 *A build's result is an image the moment
+    # BuildKit writes it, so its export outlives BuildKit's hour*).
+    exports = []
+    for b in (first, second):
+        m_t = re.search(r" -o type=image,unpack=false -t "
+                        r"(docker\.io/leerie-export/[0-9a-f]{32}:build) ", b)
+        assert m_t, b
+        exports.append(m_t.group(1))
+        assert "type=oci" not in b and "type=docker" not in b, b
+    assert exports[0] != exports[1]
 
     # The build context is the committed tree exported there, never the
     # checkout (last positional arg).
@@ -300,10 +311,22 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     assert str(user_repo) not in first + second
 
     # The second is leerie's own file, its worker stage that layout, and
-    # it alone is tagged: the per-repo leerie-repo/<id>:<version> form.
+    # its result alone is tagged, in leerie's namespace: the per-repo
+    # leerie-repo/<id>:<version> form. The first's export was saved from the
+    # worker's namespace and unpacked as the layout; both export names are
+    # removed from there.
     assert f"--build-context leerie-worker=oci-layout://{d}/worker " in second
     assert f"-f {d}/wrap/Dockerfile {d}/wrap" in second, second
-    assert "-t leerie-repo/" in second and ":1.2.3" in second, second
+    calls = log_content.splitlines()
+    assert f"--namespace default save -o {d}/export.tar {exports[0]}" in calls
+    assert f"--namespace default save -o {d}/export.tar {exports[1]}" in calls
+    assert f"--namespace leerie load -i {d}/export.tar" in calls
+    tags = [c for c in calls if c.startswith("--namespace leerie tag ")]
+    assert len(tags) == 1 and tags[0].startswith(
+        f"--namespace leerie tag {exports[1]} leerie-repo/"), tags
+    assert tags[0].endswith(":1.2.3"), tags
+    for e in exports:
+        assert f"--namespace default image rm {e}" in calls, calls
     # Both run on the daemon leerie_buildkit_check vetted (DESIGN §6 *No
     # build consumes what another build left in BuildKit*)...
     for b in (first, second):
@@ -405,7 +428,9 @@ def test_base_not_recopied_when_present_in_the_workers_namespace(tmp_path):
     log_content = (tmp_path / "nerdctl.log").read_text()
     # Base present in the worker's ns → no save|load copy.
     assert not any(l.startswith("--namespace leerie save ") for l in log_content.splitlines()), log_content
-    assert " load " not in log_content, log_content
+    # (The build exports' own save and load, from the worker's namespace
+    # into leerie's, are not the base's copy.)
+    assert not any(l.startswith("--namespace default load ") for l in log_content.splitlines()), log_content
     # But the build still happens.
     assert any(l.startswith("--namespace leerie build ") for l in log_content.splitlines()), log_content
 
@@ -471,7 +496,10 @@ def test_old_repository_images_are_swept_before_a_build(tmp_path, in_use):
         },
     )
     lines = (tmp_path / "nerdctl.log").read_text().splitlines()
-    rms = sorted(l for l in lines if l.startswith("--namespace default image rm "))
+    # The sweep's removals; a build's own export name, removed after its
+    # move (`leerie_export_end`), is not one of them.
+    rms = sorted(l for l in lines if l.startswith("--namespace default image rm ")
+                 and "leerie-export/" not in l)
     assert rms == [f"--namespace default image rm {n}" for n in sorted(old.split())], lines
     builds = [l for l in lines if l.startswith("--namespace leerie build ")]
     if in_use:
@@ -919,8 +947,10 @@ def test_the_base_is_copied_through_a_private_file_and_checked_by_id(tmp_path):
         env=_copy_env(user_repo, state_dir, tmpdir))
     assert result.returncode == 0, result.stderr
     lines = (tmp_path / "nerdctl.log").read_text().splitlines()
-    save = [l for l in lines if " save " in l]
-    load = [l for l in lines if " load " in l]
+    # The base's copy: leerie's namespace into the worker's (the builds'
+    # exports go the other way, `leerie_export_take`).
+    save = [l for l in lines if l.startswith("--namespace leerie save ")]
+    load = [l for l in lines if l.startswith("--namespace default load ")]
     assert len(save) == 1 and len(load) == 1, lines
     f = save[0].split()[4]
     assert save[0] == f"--namespace leerie save -o {f} leerie:1.2.3", save

@@ -9013,6 +9013,23 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `tests/test_build_repo_image.py` was replaced on 2026-11-09 by the
   through-a-file copy's (above, *The local per-repo image surface*):
   `save | load` lost the archive's tail on the operator's 0.55.2 launches.
+- `tests/test_build_export_outlives_lease.py` (6 functions) — a build's
+  result is an image the moment BuildKit writes it, so its export outlives
+  BuildKit's hour (DESIGN §6, same name; #728: a resume's repository build
+  died at "sending tarball" 3,799 s in, on its own manifest). Against a
+  stub BuildKit whose streamed exporters fail with #728's error past 3,600
+  s while the image exporter records at once: a repository image (both
+  builds) and leerie's base whose exports take 3,800 s are built, the
+  result loaded and tagged in `leerie` and every export name removed; the
+  sweep removes a dead launch's `leerie-export/…` and keeps one whose lock
+  a live holder has, and with no host directory removes none;
+  `leerie_export_take` refuses a result larger than the disk, naming both
+  sizes, and a layout that fits once but not twice (archive and layout
+  share the disk). On origin/main 4 of the first 5 fail (the converse
+  no-host-directory case passes). Falsified (2026-12-05), each restored:
+  the builds' `-o type=image,unpack=false` made `type=docker` (both lease
+  cases fail with #728's error); the sweep's `try` lock ignored (the live
+  export is removed).
 - `tests/test_command_line_refused_before_images.py` (6 functions, 7
   cases) — a command line is refused before any image step (DESIGN §6 *A
   command line is refused before any image step*; the live `leerie

@@ -49,25 +49,91 @@ NERDCTL_IMAGE_INSPECT_STUB = r'''
 # launcher runs `nerdctl build` in a pipeline (its output through the
 # terminal filter), so a shell variable the stub set there is gone.
 _STUB_BUILT="${TMPDIR:-/tmp}/.leerie-stub-image-built.$$"
-/usr/bin/rm -f "$_STUB_BUILT"
-trap '/usr/bin/rm -f "$_STUB_BUILT"' EXIT
-# Called with the build's arguments: a build given `-o type=oci,"dest=<d>",…`
-# (the repository's own stage, `build_repo_image`) leaves an OCI layout of
-# one image at <d>, as BuildKit's export does.
+# The build exports BuildKit's image exporter recorded, one `<ns> <name>`
+# per line (DESIGN §6 *A build's result is an image the moment BuildKit
+# writes it, so its export outlives BuildKit's hour*).
+_STUB_EXPORTS="$_STUB_BUILT.exports"
+/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_EXPORTS"
+trap '/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_EXPORTS"' EXIT
+# Called with the build's arguments: a build given
+# `-o type=image,… -t docker.io/leerie-export/<hex>:build` leaves that name
+# as an image in the namespace BuildKit's worker writes (`$STUB_WORKER_NS`,
+# default `default`), as the image exporter does.
 _stub_build_done() {
   : > "$_STUB_BUILT"
-  local _o=""
+  local _o="" _t=""
   while [ $# -gt 0 ]; do
-    case "$1" in -o) _o="${2:-}"; shift 2 || shift ;; *) shift ;; esac
+    case "$1" in
+      -o) _o="${2:-}"; shift 2 || shift ;;
+      -t) _t="${2:-}"; shift 2 || shift ;;
+      *) shift ;;
+    esac
   done
-  case "$_o" in
-    *dest=*)
-      _o="${_o#*dest=}"; _o="${_o%%\",tar=false}"
-      /usr/bin/mkdir -p "$_o"
+  case "$_o:$_t" in
+    type=image*:docker.io/leerie-export/*)
+      echo "${STUB_WORKER_NS:-default} $_t" >> "$_STUB_EXPORTS" ;;
+  esac
+}
+# _stub_export <ns> <subcommand> <args...> — answers a nerdctl call about a
+# build export: `image inspect` (its id, or with --mode native its blob
+# sizes, `$STUB_EXPORT_SIZES`), `image rm`, `save -o <file>` (an OCI layout
+# archive of one image, naming the export in a `stub-export-name` entry),
+# `load -i <file>` of such an archive (`$STUB_EXPORT_LOAD_ERR` fails it) and
+# `tag <export> <tag>`. Returns 0 when it answered, with the call's status
+# in `_STUB_RC`; 1 when the call is not about an export, for the harness's
+# own branch to answer. Call it as
+# `_stub_export "$ns" "$cmd" "$@" && return "$_STUB_RC"`.
+_stub_export() {
+  local _ns="$1" _c="$2" _a _last="" _f _n
+  shift 2
+  for _a in "$@"; do _last="$_a"; done
+  _STUB_RC=0
+  case "$_c" in
+    image)
+      case "$_last" in *leerie-export/*) ;; *) return 1 ;; esac
+      if [ "${1:-}" = rm ]; then
+        /usr/bin/touch "$_STUB_EXPORTS"
+        /usr/bin/grep -vxF "$_ns $_last" "$_STUB_EXPORTS" > "$_STUB_EXPORTS.n" || true
+        /usr/bin/mv -f "$_STUB_EXPORTS.n" "$_STUB_EXPORTS"
+        return 0
+      fi
+      if ! /usr/bin/grep -qxF "$_ns $_last" "$_STUB_EXPORTS" 2>/dev/null; then
+        _STUB_RC=1; return 0
+      fi
+      case "$*" in
+        *--mode*) echo "${STUB_EXPORT_SIZES:-1000 2000 300}" ;;
+        *) echo sha256:export-id ;;
+      esac
+      return 0 ;;
+    save)
+      case "$_last" in *leerie-export/*) ;; *) return 1 ;; esac
+      if ! /usr/bin/grep -qxF "$_ns $_last" "$_STUB_EXPORTS" 2>/dev/null; then
+        echo "no such image: $_last" >&2; _STUB_RC=1; return 0
+      fi
+      _f="$2"
+      /usr/bin/mkdir -p "$_f.d"
       printf '{"manifests":[{"digest":"sha256:%s"}]}' \
         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" \
-        > "$_o/index.json" ;;
+        > "$_f.d/index.json"
+      printf '{"imageLayoutVersion":"1.0.0"}' > "$_f.d/oci-layout"
+      printf '%s' "$_last" > "$_f.d/stub-export-name"
+      /usr/bin/tar -c -f "$_f" -C "$_f.d" index.json oci-layout stub-export-name
+      /usr/bin/rm -rf "$_f.d"
+      return 0 ;;
+    load)
+      [ "${1:-}" = -i ] || return 1
+      _n="$(/usr/bin/tar -xOf "$2" stub-export-name 2>/dev/null)" || return 1
+      if [ -n "${STUB_EXPORT_LOAD_ERR:-}" ]; then
+        echo "$STUB_EXPORT_LOAD_ERR" >&2; _STUB_RC=1; return 0
+      fi
+      echo "$_ns $_n" >> "$_STUB_EXPORTS"
+      return 0 ;;
+    tag)
+      case "${1:-}" in *leerie-export/*) ;; *) return 1 ;; esac
+      /usr/bin/grep -qxF "$_ns $1" "$_STUB_EXPORTS" 2>/dev/null || _STUB_RC=1
+      return 0 ;;
   esac
+  return 1
 }
 _stub_image_inspect() {
   local _fmt="" _tag=""
@@ -85,7 +151,7 @@ _stub_image_inspect() {
       else
         return 1
       fi ;;
-    # The base's blob sizes (`_base_archive_bytes`), before *Config*, which
+    # The base's blob sizes (`leerie_image_archive_bytes`), before *Config*, which
     # its template also names.
     *Manifest.Layers*) echo "${STUB_BASE_BLOB_SIZES:-1000 2000 300}" ;;
     *RootFS.Layers*)

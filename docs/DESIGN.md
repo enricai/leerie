@@ -3470,8 +3470,11 @@ they are confined.
   builds and never edits the repository's Dockerfile (`build_repo_image`).
   The first builds `.leerie/Dockerfile` as the repository wrote it, byte for
   byte, from the build context below; what it produces is BuildKit's own
-  default target, the file's final stage, exported as an OCI image layout
-  into the launcher's build directory. The second builds leerie's own
+  default target, the file's final stage, saved as an OCI image layout
+  into the launcher's build directory (BuildKit records it as an image
+  under a short-lived export name, and the layout is unpacked from that
+  image's `nerdctl save`: *A build's result is an image the moment BuildKit
+  writes it*, below). The second builds leerie's own
   Dockerfile (`_repo_image_wrap`), which holds no repository text: two
   stages that record the base image's environment and the worker stage's
   (`env -0`, at `/.leerie-base-env` and `/.leerie-worker-env`), the worker
@@ -3482,9 +3485,10 @@ they are confined.
   stage, `FROM <leerie's base>` and one
   `COPY --from=<worker stage> / /opt/leerie-worker-root/`, the file's
   default target. The layout is read from the launcher's directory, not
-  from an image store, so no containerd namespace has to hold it (BuildKit
-  reads its worker's, `ensure_base_in_worker_ns`), no tag names it
-  between the two builds, and it is removed with the build directory.
+  from an image store, so between the two builds no containerd namespace
+  holds it (BuildKit reads its worker's, `ensure_base_in_worker_ns`; the
+  export name is removed once the layout is unpacked), no lasting tag names
+  it, and it is removed with the build directory.
   After a local build the image is checked to be the base's layers plus
   exactly one, with the base's configuration (`_check_repo_image`);
   anything else is removed and the launch stops. The image's own root —
@@ -4080,6 +4084,90 @@ they are confined.
   5 ms per 16 KiB got 11,776 bytes short of the base's 1,035,197,952, and
   a short archive in 6 of 10 runs of a 3.3 MB image; to a file, the
   3.3 MB export was whole in 30 of 30 runs.
+- *A build's result is an image the moment BuildKit writes it, so its
+  export outlives BuildKit's hour.* BuildKit holds what a build exports
+  under one containerd lease, opened when the export starts, and that lease
+  expires an hour later. Nothing can change that hour (BuildKit 0.31.2
+  `util/leaseutil`: every lease it makes is `WithExpiration(time.Hour)`).
+  Once the lease has expired, containerd's garbage collection no longer
+  counts it as a root. Every deletion on the daemon can start a collection:
+  another build ending, an `image rm`, a prune. That collection removes what
+  only the lease held. The layers are not among it: each layer's blob is
+  tied to its cache record's own lease, which never expires. The image's
+  manifest and configuration are, since they are written last. The docker
+  and OCI exporters read the manifest again while they stream the image to
+  the client, and that stream runs inside the same hour. So a build whose
+  export ran past an hour died at its very end, on its own manifest:
+  "failed to get reader: content digest sha256:… not found". Leerie's
+  housekeeping removed nothing there: its sweep and reap remove named
+  images only, and its prune removes its own cache-mount records only. It
+  can start a collection, as any build that ends can, so neither
+  serializing it nor any retry gives the guarantee.
+  So no build leerie runs on the host's BuildKit streams its result. Each
+  exports with BuildKit's image exporter (`-o type=image,unpack=false`)
+  under a name of its own, `docker.io/leerie-export/<hex>:build`
+  (`leerie_export_begin`). Its 32 hex digits come from a CSPRNG for each
+  build, never from the build's inputs. The name is given with `-t`, which
+  makes nerdctl add no second, dangling `<none>@sha256:…` record. It is
+  fully qualified because the exporter stores a name exactly as it is
+  given, while `nerdctl save` and `rmi` add `docker.io/` to one that lacks
+  it. In the same call that writes the manifest, the exporter records the
+  result as an image in the namespace BuildKit's worker writes. An image
+  record is a root that never expires, so from that moment the result is
+  protected however long the rest takes. Leerie then moves the result out
+  with no time limit (`leerie_export_take`). It saves it to a file in the
+  launch's build directory (through a file, never a stream: *The base a
+  repository's build reads…*, above), after checking that the disk has room
+  for it (twice over when it is unpacked, since the file and the layout
+  share the disk until the file is removed). A repository image's first build is unpacked from that file as the
+  OCI layout its second build reads (*One image, two roots*). The second
+  build, and leerie's base, are loaded into `leerie` and tagged there. Then
+  the export name is removed. The archive, the load and the unpack all run
+  outside BuildKit's lease. Inside it remains only BuildKit's own work of
+  writing the layers. If that work alone runs past an hour, containerd
+  refuses to write the manifest under a lease its collection has already
+  removed ("lease does not exist"), and the build stops with that error.
+  A build never succeeds and then loses what it made.
+  An export name is held. From before its build starts until its name is
+  removed, the launch holds `<host dir>/image-exports/<hex>.lock`, so a name
+  exists only while its lock is held or after its launch died. The sweep
+  that runs before every repository build (`leerie_sweep_worker_images`)
+  removes a `leerie-export/…` image only when it can take that lock (`try`),
+  which means its launch is gone (SIGKILL, a crash). It never removes one
+  that another launch is still moving out. A launch removes its own export
+  on every exit it can trap (`_repo_build_done`, the base build's EXIT
+  trap, `_base_build_done`). The holder process ends with the launcher, so a SIGKILLed launch's
+  export is removed by the next sweep, which runs in the next launch that
+  builds a repository image (a launch that only builds leerie's base runs
+  none).
+  The name does not reopen *The image store* (*No build consumes what
+  another build left in BuildKit*, above). A repository's Dockerfile can
+  name an image there only by guessing it. This name derives from nothing
+  the repository controls, and it exists only between its build and its
+  removal.
+  *Scope.* This covers every build the launcher runs on the host's BuildKit:
+  leerie's base and both builds of a repository image. Before the base build,
+  the launcher asks which namespaces BuildKit's workers read
+  (`leerie_buildkit_resolve`), so it can find the result. It asks the same
+  daemons, through the same `buildctl`, that `nerdctl build` itself tries
+  (`buildkit-<namespace>`, `buildkit-default`, `buildkit`), so a launch that
+  cannot ask could not have built either; and a daemon with no containerd
+  worker, which it also refuses, has no namespace an image record could be
+  written to. `build-push.sh` pushes to a registry, and Fly's
+  builder is not the host's BuildKit, so they are out of scope.
+  *Designed 2026-12-05 (#728).* A resume's repository build failed with
+  "exporting layers 2838.3s, sending tarball 961.6s", then "failed to get
+  reader: content digest sha256:f7d651a2…: not found". That is 3,799 s, past
+  the 3,600 s lease. The same failure had hit another repository on
+  2026-11-30, after a 583 s tarball. Both times the host's load was 80 to
+  280 on 32 cores, with many launches building on one daemon. Measured on
+  rootless nerdctl 2.3.5 and BuildKit 0.31.2 with
+  `nerdctl --namespace leerie build -o type=image,unpack=false -t
+  docker.io/leerie-export/<hex>:build`: the result lands in the worker's
+  namespace (`default`) as exactly one record, and nothing in `leerie`.
+  `nerdctl save` of that record, unpacked, is an OCI layout whose
+  `index.json` names exactly one manifest, and a second build reads it as
+  `oci-layout://`.
 - *An image no launch can use any more is removed by leerie.* Every image
   leerie makes in its own namespace is named for the version that made it:
   its base `leerie:<version>`, each repository image
