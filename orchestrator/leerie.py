@@ -84342,9 +84342,12 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     test-case file the base had and the tree that ships modified or deleted,
     run in its base form against that tree and confirmed under B* against
     the base (`_base_form_regressions`), recorded as `existing_behaviour`
-    with the tree it measured. Reused on the tree it already describes. The
-    decider reads it; a check that raised is recorded as unmeasured, never
-    as a pass. A failing case whose cause is a change the run made is a
+    with the tree it measured, and saved before any worker reads it (DESIGN
+    §8 *The record is saved before anything consumes it*): reused on the
+    tree it already describes, where a resume continues with the first
+    consumer that has no saved answer (`classify_pending` until the
+    classification and its questions finish). The decider reads it; a
+    check that raised is recorded as unmeasured, never as a pass. A failing case whose cause is a change the run made is a
     question first (`_base_form_classify`, `_base_form_questions`,
     `_apply_base_form_rulings`; DESIGN §8 *A broken base-form case whose
     cause is a change the run made is a question first*), and moved text a
@@ -84357,30 +84360,29 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     if not base:
         return
     tree_sha = await _view_tree_sha(st, staging) or ""
-    prior = st.data.get("existing_behaviour")
-    if (isinstance(prior, dict) and tree_sha
-            and prior.get("tree_sha") == tree_sha and not prior.get("error")):
-        # Reused: an answer given since (a resume with answers) applies now.
-        _apply_base_form_rulings(st, prior)
-        if _existing_behaviour_task_required(st, prior):
-            # A case moved out of `unsettled` leaves "Not verified" too.
-            _set_base_form_gap(st, prior)
-        await _judge_existing_behaviour(st, caps, models, efforts, prior)
-        prior["literal_restored"] = _base_form_literals_restored(st, prior)
+    rec = st.data.get("existing_behaviour")
+    if not (isinstance(rec, dict) and tree_sha
+            and rec.get("tree_sha") == tree_sha and not rec.get("error")):
+        try:
+            rec = await _base_form_regressions(
+                st, caps, staging, base, label="existing-behaviour",
+                log_path=st.run_dir / "logs" / "existing-behaviour.log",
+                also=_unchanged_new_failure_files(st, tree_sha))
+        except Exception as e:
+            rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
+                   "unmeasured": [], "unsupported": []}
+            log(f"phase 5: existing-behaviour check raised {rec['error']} — "
+                "recorded as unmeasured")
+        rec["tree_sha"] = tree_sha
+        if rec.get("changed") and not rec.get("error"):
+            rec["classify_pending"] = True
+        # Saved before any worker reads it: a stop during the classification
+        # or the judges resumes from here on this commit, never measures it
+        # again (DESIGN §8 *The record is saved before anything consumes
+        # it*, #709).
+        st.data["existing_behaviour"] = rec
         st.save()
-        return
-    try:
-        rec = await _base_form_regressions(
-            st, caps, staging, base, label="existing-behaviour",
-            log_path=st.run_dir / "logs" / "existing-behaviour.log",
-            also=_unchanged_new_failure_files(st, tree_sha))
-    except Exception as e:
-        rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
-               "unmeasured": [], "unsupported": []}
-        log(f"phase 5: existing-behaviour check raised {rec['error']} — "
-            "recorded as unmeasured")
-    rec["tree_sha"] = tree_sha
-    if rec.get("changed") and not rec.get("error"):
+    if rec.get("classify_pending"):
         # A case whose cause is a change the run made — text moved into the
         # message files, an export its code now reads that the base test's
         # mock lacks — is asked once per cause whether the task asks for that
@@ -84395,12 +84397,15 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
             log(f"phase 5: base-form cause classification raised "
                 f"{type(e).__name__}: {e} — every failing case stays a "
                 "change")
+        del rec["classify_pending"]
+        st.save()
+    # On a reused record too: an answer given since (a resume with answers)
+    # applies now, and a recorded judge verdict makes no call.
     _apply_base_form_rulings(st, rec)
     _existing_behaviour_task_required(st, rec)
     if not rec.get("error"):
         await _judge_existing_behaviour(st, caps, models, efforts, rec)
         rec["literal_restored"] = _base_form_literals_restored(st, rec)
-    st.data["existing_behaviour"] = rec
     st.save()
     _set_base_form_gap(st, rec)
 

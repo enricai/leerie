@@ -21168,6 +21168,26 @@ Left unsettled, a case the task asked to change would end the run
 `unconverged` though either B\* answer ends it `done` (#532, its judge's
 reproduction: a 300 s budget gave `done`, 1 s gave `unconverged`).
 
+**The record is saved before anything consumes it.** The measurement is the
+expensive half of the check: B\* pairs on a whole tree, tens of minutes on a
+large repository. What reads it — the cause classification, its intent
+questions, the task-contradiction judges, the rulings — runs workers, and a
+run can stop during any of them (a rate-limit pause, a signal). So the record
+is saved, keyed to the commit it measured, as soon as the measurement
+finishes and before any of them runs; the classification and its questions
+mark it pending until they finish. A resume on the same commit reuses the
+record and continues with the first consumer that has no saved answer: the
+classification only if it is still pending, the rulings and the judges from
+state (each judge verdict is saved as it is given and reused for the same
+case, *Every broken pinned case is judged against the task before anything
+restores it*, below). A record is never replaced by another measurement of
+the commit it describes; only one that raised is measured again. Until #709
+the record was written once, after every consumer: a pause during the judges
+left nothing on disk, and the resume measured the same commit again — about
+40 minutes each time — and replaced the earlier record with one that
+disagreed (75 cases against 78), each pass having settled one of three B\*
+pairs before its budget ran out.
+
 **Measured: the replay.** Every recorded run (barnacle and `web`) whose run
 branch modified or deleted a test-case file its base had: 41 runs, 157 files.
 For each, the base and final trees were extracted from the run's own
