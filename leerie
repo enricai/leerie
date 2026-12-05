@@ -290,10 +290,21 @@ if [ ${#_ws_entries[@]} -eq 1 ]; then
     export LEERIE_PR_BASE_BRANCH
   fi
   unset _ws_pr_base
+  # Exported here, where it is derived, so every process this launch starts
+  # has it: each host-side seam that loads the orchestrator (finalize's
+  # rebaser, the capture's apply, `config --recapture`, the resume pick)
+  # inherits it rather than being handed it one by one, which is how the
+  # rebaser came to start without it (#734; DESIGN §6 *The workspace*).
+  # The container and the remote machines inherit nothing and get it set
+  # explicitly.
+  LEERIE_REPO_ALIAS="$REPO_ALIAS"
+  export LEERIE_REPO_ALIAS
 else
   # No workspace: the verbs that need none run from the operator's
   # directory; a run stops at its own check below (`_workspace_none_die`).
+  # No alias either: one in the operator's environment names no repository.
   USER_REPO="$OPERATOR_DIR"
+  unset LEERIE_REPO_ALIAS
 fi
 [ -n "$WORKSPACE_NAME" ] || WORKSPACE_NAME="$(basename "$USER_REPO")"
 REPO_MOUNT="/work/$REPO_ALIAS"
@@ -2079,7 +2090,9 @@ TOML
         # The orchestrator receives the alias from the launcher, never
         # derives one (DESIGN §6 *The workspace*): its run-directory paths
         # (`worktrees.<alias>`, …) are the alias's, here as in the container.
-        LEERIE_REPO_ALIAS="$REPO_ALIAS" USER_REPO="$_user_repo" \
+        # It is the exported LEERIE_REPO_ALIAS, set where the workspace is
+        # resolved.
+        USER_REPO="$_user_repo" \
           python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
 import sys, importlib.util, pathlib

@@ -7527,7 +7527,14 @@ git toplevel (the single-repo case, unchanged), else a die that names
 `--repo` and `leerie workspace init` and lists, as help only, the git
 repositories directly below the current directory. Every verb resolves the
 workspace the same way, and the launcher alone resolves it: the orchestrator
-receives the alias as `LEERIE_REPO_ALIAS` and never derives one. A manifest
+receives the alias as `LEERIE_REPO_ALIAS` and never derives one. The launcher
+exports it where it resolves it, so every process it starts inherits it rather
+than being handed it one at a time: the container and the remote machines (whose
+environments are not inherited, so it is set there explicitly) and every
+host-side process that loads the orchestrator (finalize's rebaser, the
+capture's apply, `config --recapture`, the resume's pick of a run). A host seam
+handed the alias one at a time is how finalize's rebaser came to start without
+it and every run pushed unrebased (#734). A manifest
 is trusted under *Workspace manifest is operator authority*. A repo named
 without an alias (`--repo path`, or the git toplevel) takes its directory's
 basename, lowercased, with every character outside `[a-z0-9-]` made `-` and

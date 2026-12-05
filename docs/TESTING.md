@@ -8579,6 +8579,18 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
+- `tests/test_host_finalize_rebaser_alias.py` (2 tests; DESIGN §6 *The
+  workspace*, #734): the real launcher's `leerie finalize <run-id>`, with
+  every `LEERIE_*` variable stripped from its environment so only the
+  launcher can supply the alias, drives the real `host_finalize` and the
+  real rebaser seam over the real `orchestrator/leerie.py`; only `claude`
+  (which records the `LEERIE_REPO_ALIAS` it started under, then fails) and
+  `gh` are stubbed. The rebaser's verdict is parsed and acted on ("rebase
+  not applied (failed)"), no unusable disposition is recorded, the run is
+  pushed, and the worker ran under the launcher's alias `repo`; an
+  operator-environment `LEERIE_REPO_ALIAS=zzz` is replaced by it. Both are
+  red on the launcher that handed the alias only to `config --recapture`
+  (`KeyError: 'LEERIE_REPO_ALIAS'` from `State`, and `zzz` seen).
 - `tests/test_run_layout_migration.py` (6 tests; DESIGN §6 *A run
   directory is continued only by a leerie of its layout*, #619): over a
   layout-4 run directory carrying the git records leerie 0.113.43 itself
