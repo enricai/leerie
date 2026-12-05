@@ -229,7 +229,8 @@ probe = ("import json, os, shutil, subprocess, sys, time\n"
          ".availableParallelism())'], capture_output=True, text=True).stdout)"
          " if node else None)\n"
          "    seen.append({'aff': sorted(os.sched_getaffinity(0)), "
-         "'cpu_count': os.cpu_count(), 'nproc': n, 'ap': ap})\n"
+         "'cpu_count': (os.cpu_count() if sys.version_info >= (3, 13) "
+         "else int(os.environ['PYTHON_CPU_COUNT'])), 'nproc': n, 'ap': ap})\n"
          "    if time.monotonic() > end and len(seen) >= 3: break\n"
          "print('SEEN ' + json.dumps(seen))\n")
 async def one(i):
@@ -713,7 +714,11 @@ def test_a_measurement_keeps_room_for_its_runs_live_workers(leerie, ledger,
     """A lone run on 8 CPUs with three workers live: its measurement gets
     one unit of four, 2, and each worker's command 2 (a worker's command is
     its session's, not counted again), together the budget."""
-    _fix_budget(ledger, 8)
+    # An 8-CPU host whatever this one is: these claims are in-process and
+    # pin nothing, and a grant is only ever drawn from the CPUs the process
+    # may run on (`_host_cpu_list`), which a 4-CPU runner cannot offer.
+    monkeypatch.setattr(leerie, "_host_cpu_list", lambda: list(range(8)))
+    _fix_budget(ledger, 8, list(range(8)))
     leerie._cpu_register_run()
     leerie._configure_cpu_share(4)
     try:
@@ -850,6 +855,15 @@ def test_a_record_is_linked_in_only_under_the_ledger_lock(leerie, ledger):
 
 # --- what a command sees ------------------------------------------------------
 
+# What a pinned Python command counts as its CPUs: `os.cpu_count()` where the
+# interpreter honours `PYTHON_CPU_COUNT` (3.13+), else that variable itself —
+# an older interpreter counts the host whatever its pin (DESIGN §6 *CPU is one
+# host-wide budget*), so the grant it is told is what can be asserted there.
+_PY_COUNT = ("(os.cpu_count() if sys.version_info >= (3, 13) "
+             "else int(os.environ['PYTHON_CPU_COUNT']))")
+_PY_COUNT_SH = _PY_COUNT.replace("'", '"')
+
+
 def test_the_shim_pins_the_command_and_its_cpu_count(tmp_path):
     """`--cpus`: the command, and what it starts, run on exactly those CPUs,
     and Python's own count agrees."""
@@ -858,8 +872,8 @@ def test_the_shim_pins_the_command_and_its_cpu_count(tmp_path):
         [sys.executable, "-I", "-S", str(SHIM), "--cpus",
          ",".join(map(str, want)), "--ro", "/", "--rw", "/dev/null", "--",
          sys.executable, "-c",
-         "import os, subprocess; print(sorted(os.sched_getaffinity(0)), "
-         "os.cpu_count(), subprocess.run(['nproc'], capture_output=True, "
+         "import os, subprocess, sys; print(sorted(os.sched_getaffinity(0)), "
+         f"{_PY_COUNT}, subprocess.run(['nproc'], capture_output=True, "
          "text=True).stdout.strip())"],
         capture_output=True, text=True, timeout=60, cwd=str(tmp_path))
     assert r.returncode == 0, r.stderr
@@ -887,8 +901,8 @@ def test_a_streamed_command_is_pinned_before_it_runs_and_counts_its_cpus(
     _fix_budget(ledger, 3)
     rc, tail = _run(leerie._run_streaming(
         [sys.executable, "-c",
-         "import os; print('SEEN', len(os.sched_getaffinity(0)), "
-         "os.cpu_count())"],
+         "import os, sys; print('SEEN', len(os.sched_getaffinity(0)), "
+         f"{_PY_COUNT})"],
         grants=leerie.WorkerGrants(("/",), ()), cwd=str(tmp_path),
         label="pinned", verbosity="quiet"))
     assert rc == 0 and "SEEN 3 3" in tail
@@ -944,7 +958,7 @@ def test_an_entry_names_the_host_wide_ledger(leerie, tmp_path, monkeypatch):
         tmp_path / "state" / ".host" / "cpu-ledger"
     src = LEERIE_PY.read_text()
     entry = src.index("    _require_confinement(st.run_dir, leerie_root, "
-                      "repo_root)\n")
+                      "config_root)\n")
     conf = src.index("    _configure_cpu_ledger(_host_shared_dir(st) / "
                      "_CPU_LEDGER_DIRNAME)\n")
     assert conf < entry and "def main" in src[:conf]
@@ -972,8 +986,8 @@ def test_a_workers_command_claims_its_cpus_through_its_shell(
     srv = leerie._cpu_claim_server()
     env = {leerie._CPU_SOCKET_ENV: str(srv.path)}
     p = _worker_shell(
-        "python3 -c 'import os; print(sorted(os.sched_getaffinity(0)), "
-        "os.cpu_count(), os.environ.get(\"LEERIE_CPU_SOCKET\"))'; "
+        "python3 -c 'import os, sys; print(sorted(os.sched_getaffinity(0)), "
+        f"{_PY_COUNT_SH}, os.environ.get(\"LEERIE_CPU_SOCKET\"))'; "
         "(sleep 1.5 >/dev/null 2>&1 &) ; nproc", env, tmp_path)
     out, err = p.communicate(timeout=60)
     assert p.returncode == 0, err

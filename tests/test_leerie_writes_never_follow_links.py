@@ -217,8 +217,9 @@ def test_a_held_out_report_is_parsed_from_its_descriptor_never_from_disk(
     monkeypatch.setattr(leerie, "_acceptance_cmd", _bash_cmd)
     read = {}
 
-    def spec(cmd, report, files):
-        return (cmd, {**os.environ, "LEERIE_REPORT": str(report)}, "probe")
+    def spec(cmd, report, files, base_env=None):
+        return (cmd, {**(base_env or os.environ),
+                      "LEERIE_REPORT": str(report)}, "probe")
 
     def parse(kind, report, tree):
         read["bytes"] = report
@@ -444,7 +445,8 @@ _LEERIE_ONLY = {
     "_replay_and_judge_sample", "_replay_capture", "_heal_apply_patch",
     "_heal_baseline", "_heal_replay_patched", "_write_heal_report",
     "_install_run_log_tee", "_run_streaming", "_register_worker_transcript",
-    "_capture_call", "_write_memory_sample", "_invoke", "claude_p",
+    "_capture_call", "_record_verdict_transitions",
+    "_write_memory_sample", "_invoke", "claude_p",
     "_append_system_prompt_file_supported", "_write_system_prompt_file",
     "_ci_run", "_tsc_lists_paths", "_run_setup_hook", "_run_mise_install",
     "phase_provision", "_ensure_run_repo",
@@ -481,6 +483,9 @@ _LEERIE_ONLY = {
     # `<run-dir>/base-form/` (the base forms a held-out run places) and
     # `<run-dir>/.settled-change-index`, which no grant names for writing.
     "_settled_change_landed", "_base_form_place",
+    # `<run-dir>/reader-repos/` (a base-tree reader's repository), which no
+    # grant names for writing: a reader's grant only reads it.
+    "_make_reader_repo",
     # A grant root itself, whose entry lies in a directory no grant names:
     # making it follows no link a confined process could have planted.
     "_payload_only_cwd", "_acceptance_scope_judge_sets",

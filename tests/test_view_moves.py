@@ -14,6 +14,7 @@ from pathlib import Path as _P0
 _sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
 import leerie  # noqa: E402
 import asyncio
+import json
 import os
 import sys
 import time
@@ -84,7 +85,8 @@ def env(leerie, tmp_path, monkeypatch):
     caps["worker_timeout_sec"] = 60
     yield st, staging, caps, _count
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._DEPS_KEPT,
-              leerie._INSTALL_OUTPUTS):
+              leerie._INSTALL_OUTPUTS, leerie._DEPS_REUSED,
+              leerie._INSTALL_REUSED):
         d.clear()
 
 
@@ -129,7 +131,9 @@ def _is_held(fd: int, p: Path) -> bool:
 def test_a_new_tip_with_the_same_inputs_keeps_the_install(
         leerie, env, hold):
     """The view moves: the install's own output stays (the same file), the
-    install runs again over it, the builds run again, and nothing else of
+    install is not run again — the tip's tracked paths are the ones it was
+    made at, so nothing it could observe differs (#701) — the builds run
+    again, and nothing else of
     the old tip — a measurement's report, a tool's cache under
     `node_modules`, a build's output, its measurement directory — is left;
     its stores (the install's result) are kept."""
@@ -155,7 +159,7 @@ def test_a_new_tip_with_the_same_inputs_keeps_the_install(
     assert v2 == v1
     assert _git(v2, "rev-parse", "HEAD") == b
     assert _is_held(held, dep)           # the install kept
-    assert count(v2) == 2                          # and run again over it
+    assert count(v2) == 1                          # and not run again
     assert (v2 / "dist" / "out.txt").read_text() == "3"
     for gone in ("report.txt", "dist/stale.txt", "node_modules/.cache",
                  "node_modules/.gen"):             # a build's is not kept
@@ -164,6 +168,43 @@ def test_a_new_tip_with_the_same_inputs_keeps_the_install(
     assert leerie._measure_dir(st, v2) != measured  # and its measurement dir
     assert not (leerie._measure_dir(st, v2) / "reports" / "old").exists()
     assert _git(v2, "status", "--porcelain") == ""
+
+
+def test_a_command_records_the_install_its_view_holds(leerie, env,
+                                                      monkeypatch):
+    """A command's record names the install its view holds (DESIGN §14
+    *Every repository command leaves one record*): the key the install
+    recorded, and whether it ran over what the move kept — false at the
+    first tip, true once the view moved with its install."""
+    st, staging, caps, _count = env
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", st.run_dir)
+
+    def measured_once(view: Path) -> dict:
+        async def go() -> None:
+            with leerie._command_purpose("measure"):
+                await leerie._run_streaming(
+                    [sys.executable, "-c", "pass"],
+                    grants=leerie._measurement_grants(st, view),
+                    cwd=str(view), verbosity="quiet")
+        asyncio.run(go())
+        lines = (st.run_dir / "commands.ndjson").read_text().splitlines()
+        return json.loads(lines[-1])
+
+    _commit(leerie, staging, {"src/a.txt": "2"})
+    v1 = _measure(leerie, st, staging, caps)
+    first = measured_once(v1)
+    _commit(leerie, staging, {"src/a.txt": "3"})
+    v2 = _measure(leerie, st, staging, caps)
+    assert v2 == v1
+    moved = measured_once(v2)
+
+    key = os.path.realpath(v2)
+    assert first["install_key"] is not None
+    assert first["install_reused"] is False
+    assert moved["install_key"] == leerie._VIEW_INSTALLS[key][0]
+    assert moved["install_reused"] is True
+    assert moved["tree"] == _git(v2, "rev-parse", "HEAD^{tree}")
+    assert moved["tree"] != first["tree"]
 
 
 def test_a_changed_install_input_makes_a_fresh_view(leerie, env, hold):
@@ -235,7 +276,7 @@ def test_a_sibling_linking_the_same_store_file_keeps_the_install(
     _commit(leerie, staging, {"src/a.txt": "3"})
     v2 = _measure(leerie, st, staging, caps)
     assert _is_held(held, v2 / "node_modules" / "linked" / "dep.js")
-    assert _count(v2) == 2                    # moved, the install kept
+    assert _count(v2) == 1                    # moved, kept, not run again
 
 
 def test_a_write_to_a_linked_store_file_is_not_kept(leerie, env, hold):
@@ -552,3 +593,50 @@ def test_the_install_key_is_what_the_install_read(leerie, env):
                                     "command": ["other"]}])
     assert key(base) != key(base, [{**recipe[0], "env": {"X": "1"}},
                                    recipe[1]])
+
+
+def test_a_new_tip_with_another_tracked_path_runs_the_install_again(
+        leerie, env, hold):
+    """The install key is unchanged (the install read only the root
+    `package.json`), but the tip adds a tracked path: a file the install
+    could have tested for without opening it. The view still moves, its
+    install kept, and the install runs again over it there (DESIGN §8 *A
+    view moves to the next tip when the install's inputs are unchanged*)."""
+    st, staging, caps, count = env
+    _commit(leerie, staging, {"src/a.txt": "2"})
+    v1 = _measure(leerie, st, staging, caps)
+    dep = v1 / "node_modules" / "dep" / "index.js"
+    held = hold(dep)
+    b = _commit(leerie, staging, {"src/new.txt": "x"})
+    v2 = _measure(leerie, st, staging, caps)
+    assert v2 == v1 and _git(v2, "rev-parse", "HEAD") == b
+    assert _is_held(held, dep)                     # moved, the install kept
+    assert count(v2) == 2                          # and run again over it
+    # Once run there, the next tip with the same paths keeps it as it is.
+    c = _commit(leerie, staging, {"src/new.txt": "y"})
+    v3 = _measure(leerie, st, staging, caps)
+    assert v3 == v1 and _git(v3, "rev-parse", "HEAD") == c
+    assert _is_held(held, dep)
+    assert count(v3) == 2                          # not run again
+    assert (v3 / "dist" / "out.txt").read_text() == "2"   # the build ran
+
+
+def test_a_kept_install_not_run_again_still_runs_the_builds_and_records(
+        leerie, env):
+    """A view whose install is kept and not run again still builds from the
+    new tip, keeps its install's record (so the move after it is decided
+    the same way) and leaves no reuse mark behind."""
+    st, staging, caps, count = env
+    _commit(leerie, staging, {"src/a.txt": "2"})
+    v1 = _measure(leerie, st, staging, caps)
+    real = os.path.realpath(v1)
+    rec1 = leerie._VIEW_INSTALLS[real]
+    for text in ("3", "4"):
+        _commit(leerie, staging, {"src/a.txt": text})
+        v = _measure(leerie, st, staging, caps)
+        assert v == v1
+        assert (v / "dist" / "out.txt").read_text() == text
+        assert count(v) == 1
+        assert leerie._VIEW_INSTALLS[real] == rec1
+        assert real not in leerie._DEPS_REUSED
+        assert real in leerie._DEPS_INSTALLED

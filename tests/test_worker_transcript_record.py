@@ -40,14 +40,17 @@ def _events(sid: str, cmd: str, result: str) -> list[str]:
 
 
 def _spawn_worker(leerie, monkeypatch, run_dir: Path, sid: str,
-                  lines: list[str]) -> None:
+                  lines: list[str], result: dict | None = None) -> None:
     """The real `claude_p` → `_invoke_admitted` → `_invoke`; only the
-    process is faked, its stdout being `lines` then a result event."""
+    process is faked, its stdout being `lines` then its session's one
+    result event (`result` merged into it): the worker ends at its result
+    (DESIGN §6 *A worker ends at its result*)."""
     st = _claude_p_state(leerie, run_dir, state_root_of(run_dir))
     out = lines + [json.dumps({
         "type": "result", "subtype": "success", "is_error": False,
         "num_turns": 1, "result": "{}", "structured_output": {},
-        "usage": {"input_tokens": 1, "output_tokens": 1}})]
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+        **(result or {})})]
 
     async def fake_exec(*cmd, **kw):
         return _Proc(list(out))
@@ -227,8 +230,8 @@ def test_the_malformed_envelope_retry_reads_transcripts_only(
 def test_run_health_counts_workers_never_a_commands_output(
         leerie, tmp_path, monkeypatch):
     run_dir = tmp_path / "runs" / "r"
-    _spawn_worker(leerie, monkeypatch, run_dir, "impl-1",
-                  [_result_event(60_000)])
+    _spawn_worker(leerie, monkeypatch, run_dir, "impl-1", [],
+                  result={"duration_ms": 60_000})
     (run_dir / "logs" / "base-baseline.log").write_text(
         _result_event(9_000_000, "max_turns") + "\n")
     with leerie._worker_log_path(run_dir, "impl-1", "implementer").open("a") as f:
@@ -239,8 +242,8 @@ def test_run_health_counts_workers_never_a_commands_output(
                         lambda d, **kw: written.update(kw))
     st = _claude_p_state(leerie, run_dir, state_root_of(run_dir))
     leerie._record_run_health(st)
-    # The worker's own result event is the spawn's (`_spawn_worker` adds one
-    # with no duration) plus the 60 s one; nothing else counts.
+    # The worker's own result event is its session's one (60 s); nothing
+    # else counts.
     assert written["health"]["slowest_worker_sid"] == "impl-1"
     assert written["health"]["slowest_worker_min"] == 1.0
     assert written["health"]["truncated_worker_count"] == 0
@@ -270,7 +273,7 @@ LINE_JSON_READERS = {
     "_read_stream": "`claude -p`'s live stdout, which it writes to the "
                     "transcript",
     "_registered_transcripts": "`transcripts.ndjson`, leerie's registry",
-    "_iter_ndjson_records": "`calls.ndjson`",
+    "_iter_ndjson_records": "`calls.ndjson`, `verdicts.ndjson`",
     "_aggregate_calls": "`calls.ndjson`",
     "_memory_peak": "`memory.ndjson`",
     "_selfcheck_calls": "the held-out self-check's `calls.ndjson`",

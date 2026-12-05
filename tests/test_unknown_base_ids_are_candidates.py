@@ -84,7 +84,7 @@ def _measure(leerie, st, staging):
                       "command": CMD, "summary": ""}}
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(staging), CMD, st, _caps(leerie),
-        log_path=st.run_dir / "logs" / "t.log", label="t"))
+        log_path=st.run_dir / "logs" / "t.log", label="t", timeout=600))
     return post
 
 
@@ -426,7 +426,8 @@ def _base_axes(leerie, tmp_path, cmds):
     st.data.pop("conformance")
     st.data.update(_FORBID)
     axes = asyncio.run(leerie._measure_axes(
-        str(staging), cmds, st, _caps(leerie, worker_timeout_sec=2),
+        str(staging), cmds, st, _caps(leerie, measurement_budget_floor_sec=2,
+                              measurement_budget_max_sec=4),
         log_path=st.run_dir / "logs" / "m.log",
         verbosity=leerie.VERBOSITY_DEFAULT))
     bl = {"axes": axes, "red_axes": []}

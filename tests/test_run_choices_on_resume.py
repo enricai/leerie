@@ -890,7 +890,10 @@ class TestRunJsonNoPushHasOneWriter:
             and any(isinstance(c, ast.Call)
                     and getattr(c.func, "id", None)
                     == "_record_run_push_choice" for c in ast.walk(fn)))
-        assert callers == ["_finish_no_work_run", "main", "phase_finalize"]
+        # `_finalize_workspace_run`: a run of several repositories' finalize,
+        # which never pushes (stage 2).
+        assert callers == ["_finalize_workspace_run", "_finish_no_work_run",
+                           "main", "phase_finalize"]
 
     def test_the_no_work_terminal_state_is_nothing_to_push(self, leerie):
         # `_finish_no_work_run` stamps the prefix the writer reads; a run

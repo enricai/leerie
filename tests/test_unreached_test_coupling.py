@@ -1,5 +1,5 @@
-"""A test whose imports reach no production file is coupled by its text
-(DESIGN §9 *A command the task forbids*).
+"""A test whose imports reach no production file is coupled to every change,
+whatever its text names (DESIGN §9 *A command the task forbids*; #605).
 
 Barnacle #800 (leerie 0.95.0): the task forbade `npm test`, so the scoped
 replacement ran the 666 test files whose import closure reaches a changed
@@ -67,27 +67,33 @@ def test_a_test_naming_no_production_file_is_coupled_to_every_change(
     root, _b, head = _repo(tmp_path, {"src/other.ts": "export const o = 2;\n"})
     leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["src/other.ts"])
+    # The two that name a script are coupled too: a test importing nothing
+    # of the product has no reach its text can bound (#605).
     assert got == {"src/guard.test.ts": ["src/other.ts"],
                    "src/other.test.ts": ["src/other.ts"],
-                   "src/testing/fake.test.ts": ["src/other.ts"]}
+                   "src/scripts/gen-e2e.test.ts": ["src/other.ts"],
+                   "src/testing/fake.test.ts": ["src/other.ts"],
+                   "tests/test_tool_cli.py": ["src/other.ts"]}
 
 
-def test_a_test_naming_a_production_file_is_coupled_to_that_file_only(
+def test_a_test_naming_a_production_file_is_coupled_to_every_change_too(
         leerie, tmp_path):
+    """Naming a file does not bound what a test reads (#605: a guard's
+    allowlist names the files it exempts and reads every other one)."""
     root, _b, head = _repo(tmp_path, {
         "src/scripts/gen.ts": "export const gen = 2;\n",
         "pkg/tool.py": "X = 2\n"})
     leerie._SOURCE_GRAPHS.clear()
     changed = ["src/scripts/gen.ts", "pkg/tool.py"]
     got = leerie._coupled_test_files(root, head, changed)
-    assert got["src/scripts/gen-e2e.test.ts"] == ["src/scripts/gen.ts"]
-    assert got["tests/test_tool_cli.py"] == ["pkg/tool.py"]
+    assert got["src/scripts/gen-e2e.test.ts"] == sorted(changed)
+    assert got["tests/test_tool_cli.py"] == sorted(changed)
     assert got["src/guard.test.ts"] == sorted(changed)
-    # Each names its own target: a change elsewhere does not reach it.
+    # A change to a file neither names reaches them all the same.
     leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["src/lib/rand.ts"])
-    assert "src/scripts/gen-e2e.test.ts" not in got
-    assert "tests/test_tool_cli.py" not in got
+    assert got["src/scripts/gen-e2e.test.ts"] == ["src/lib/rand.ts"]
+    assert got["tests/test_tool_cli.py"] == ["src/lib/rand.ts"]
     # An import-coupled test keeps its import coupling only.
     assert "src/other.test.ts" not in got and "tests/test_core.py" not in got
     assert got["src/lib/rand.test.ts"] == ["src/lib/rand.ts"]
@@ -114,7 +120,9 @@ def test_the_scoped_replacement_runs_the_guard(leerie, tmp_path, monkeypatch):
         verbosity="quiet", memo=False))
     (cmd,) = ran
     assert "src/guard.test.ts" in cmd.split()
-    assert "src/scripts/gen-e2e.test.ts" not in cmd.split()
+    assert "src/scripts/gen-e2e.test.ts" in cmd.split()
+    # A test no change reaches stays out.
+    assert "src/lib/rand.test.ts" not in cmd.split()
     assert "src/guard.test.ts" in res["tests"]["scoped_replacement"]["files"]
 
 
@@ -127,12 +135,14 @@ def test_a_test_naming_no_production_file_is_reached_by_every_change(
     leerie._SOURCE_GRAPHS.clear()
     reached, unknown = leerie._change_reach(root, head, ["src/other.ts"])
     assert reached == {"src/other.test.ts", "src/guard.test.ts",
-                       "src/testing/fake.test.ts"}
+                       "src/testing/fake.test.ts",
+                       "src/scripts/gen-e2e.test.ts", "tests/test_tool_cli.py"}
     assert unknown == []
     reached, unknown = leerie._change_reach(root, head, ["src/scripts/gen.ts"])
     assert "src/scripts/gen-e2e.test.ts" in reached
     assert "src/guard.test.ts" in reached
-    assert "tests/test_tool_cli.py" not in reached
+    assert "tests/test_tool_cli.py" in reached
+    assert "src/lib/rand.test.ts" not in reached
     # A path no graph holds stays unknown, the guard notwithstanding.
     _r, unknown = leerie._change_reach(root, head, ["data.json"])
     assert unknown == ["data.json"]

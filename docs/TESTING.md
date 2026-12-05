@@ -600,7 +600,17 @@ Three traps:
    carries no stale entry, and surfaced by `phase_finalize` for the
    `SYMPTOM_DID_NOT_REPRODUCE` case ONLY — `NO_SYMPTOM_EVIDENCE` is worker
    hygiene and a summary line that fires every run is how a warning stops
-   being read.
+   being read. So is `SYMPTOM_NOT_ATTEMPTED` (#679): `outcome` is a
+   three-value enum because a bool `reproduced` forced an implementer that
+   never ran the base ("confirmed the defect by reading the code") to answer
+   `false`, which reported a confirmed, fixed defect as "may already have
+   been fixed" and counted toward the no-work exit. Not tried is not absent:
+   `test_an_unattempted_base_is_its_own_finding_not_a_stale_one` pins the
+   code, and `tests/test_symptom_absent_ends_no_work.py`'s
+   `test_only_a_base_that_was_run_can_end_the_run_as_no_work` drives the real
+   check's output through the real wave loop with disagreeing inputs —
+   `not_attempted` runs every wave and never asks the falsifier,
+   `did_not_reproduce` on the same plan ends as no work.
 2. **"The new tests fail on base" is NOT this and is worthless** —
    measured on that run all four findings' tests already failed on base (9
    of 13 for one), because a new test against absent code trivially
@@ -702,6 +712,23 @@ which additionally asserted only after `stop_and_reap()` (that path
 SIGKILLs `_seen` wholesale, so it passed without any mid-run reap firing).
 Both traps are fixed and pinned; snapshot `killed` *before*
 `stop_and_reap` in any new test here.
+
+A reaped descendant is the process that was observed (DESIGN §6 *A reaped
+descendant is the process that was observed, and the count is what was
+alive*; #712) is pinned on real processes in `tests/test_signal_cleanup.py`:
+`test_stop_and_reap_counts_only_the_survivor_not_every_command_run` (a worker
+runs three short commands and backgrounds one survivor; the reap returns
+exactly 1 — origin/main's lifetime set returned more than 1, 4 in one run —
+and the survivor dies),
+`test_stop_and_reap_never_signals_a_pid_now_naming_another_process` and
+`test_mid_run_reaper_never_signals_a_pid_now_naming_another_process` (a live
+unrelated process recorded under a start time it does not have — the shape
+of a reissued PID — survives both the exit reap and an armed critical-tier
+mid-run reap; recorded under its real start time it is reaped), and
+`test_proc_start_time_is_the_live_processes_stat_field_22`. Putting
+origin/main's `_DescendantTracker` back fails the first three. The poll-loop
+tests stub `_proc_start_time` and record kills through `_signal_observed`,
+since a fake PID is no process and the identity check would forget it.
 
 Zombie reaping (DESIGN §6 *Zombie reaping* — the container PID 1 is
 `runuser`/idle `sleep`, not a reaping init, so orphaned git/ssh-agent
@@ -2424,13 +2451,36 @@ PATH additions (mise's shims dir) — a source pin, an argv-capture pin,
 and a regression control reproducing the PATH-loss mechanism against
 real subprocesses.
 
+### A red test result reaches the conformer by its cases (#675)
+
+`tests/test_blt_results_no_verdict_cases.py` pins DESIGN §9 *A red test
+result is handed over by its cases, as B\* typed them*. Two tests drive the
+real path — a real git repository, a real pytest test that fails on its
+first run and passes on the next (its reruns disagree), real
+`_measure_axes`, the real B\* confirm, `_run_final_conformance` and
+`_redecide_final_defects`, with only `claude_p` stubbed — and assert the
+exact `BLT_RESULTS:` tests lines each conformer received: round 0 (no
+verdict of the tree yet) names the case and its message as not yet
+confirmed; round 1 and the re-decision on the tree that ships (the
+`test_id_diff` of that tree typed it `resource_affected`) render
+`UNMEASURED` with "its reruns disagreed", never `FAILED` and never the
+output tail. The pure tests cover a mixed result (`new`, pre-existing by
+`pre_existing` and by being no candidate on the verdict's `final_ids`, an ID
+the verdict never saw, and the three no-verdict reasons), a verdict of
+another tree or with `ids_unknown` typing nothing, and a result naming no
+case keeping its tail. Before #675 every one failed: the block read
+`tests: FAILED` over the tail.
+
 ### A defect's standing comes from the tree that ships (#495)
 
 `tests/test_defect_standing_from_shipped_tree.py` pins DESIGN §9 *The final
 conformance's verdict is of the tree that ships* for #495: the real
 `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive` (the
-implementer reports the handed defects already fixed and commits nothing),
-`_stop_for_intent_questions`, `_redecide_final_defects`,
+implementer reports the handed defects already fixed and commits nothing;
+its own judgment of the defects, `judge_defects`, held off by
+`_redrive_judged_after` so the re-decision these tests judge is the one
+after it — `tests/test_redecided_defects_are_redriven.py` covers that
+judgment), `_stop_for_intent_questions`, `_redecide_final_defects`,
 `_run_shipping_pr_review` and `_decide_outcome`, on the
 `tests/test_delivery_redrive.py` `World` (real git, State and run
 repository); only `claude_p` is stubbed. Paths covered: the #495 replay on
@@ -2449,8 +2499,10 @@ reason. The defect-contract finding is scoped by the latest contract verdict
   pass's rounds but not to the re-decision. A correct `incorrect` set-aside
   of it is then no `set_aside_unsettled` veto, and the outcome is `done`, on
   both an unmoved and a moved tree.
-- One the recheck still calls unmet stays shown with the pass's own text,
-  and the same set-aside, with nothing settled for it, is `unconverged`.
+- One the recheck still calls unmet stays shown with the pass's own text.
+  The same set-aside, with nothing settled for it, is asked of the resolver
+  (#638), and the resolver's `yes` makes it a `set_aside_refused` defect, so
+  the run is `unconverged`.
 - The pass's settled `no` for that set-aside is reused there, and the
   outcome is `done`.
 
@@ -2461,13 +2513,76 @@ the shipped tree's review's own (`prs-<k>`). Paths covered: a verified
 shipped-only finding on an item final detection calls met is shown
 (`pr-1`, `prs-0`) while the first review's finding on that same met item
 stays scoped out in the same round, and the outcome is `unconverged` on it
-(judge 535 P1b); the same finding set aside with no settled verdict is a
-`set_aside_unsettled` defect, with no intent question asked, and the outcome
-is `unconverged`; with `_PR_REVIEW_SHOWN` first-review findings on the met
+(judge 535 P1b); with `_PR_REVIEW_SHOWN` first-review findings on the met
 item, the scope drops them before the display bound, so the shipped review's
 finding is still shown and counted; the standing-defects note asks for an answer to every
 `defect-<j>` and says an unanswered one leaves once its code changed, which
 is what a silent re-judge of #495's two fixed defects then does (`done`).
+Its fixture holds off the re-drive's own judgment the same way
+(`_redrive_judged_after`).
+
+The same file pins #638 on that path. The resolver runs through the real
+`_settle_intent_question`, with only `claude_p` stubbed. A set-aside of the
+shipped review's finding (`prs-0`, `deliberate`) has no settled verdict by
+construction, so the re-decision asks the resolver under
+`intent-finding-shipped-<hash>`:
+- The resolver's `no` lets the set-aside stand: no residual defect, and the
+  outcome is `done`. Before #638 it was `unconverged` on
+  `set_aside_unsettled`.
+- Its `yes` is a `set_aside_refused` defect, `driven`, and the outcome is
+  `unconverged`.
+- A question it leaves open stops the run after the re-decision
+  (`EXIT_NEEDS_ANSWERS`, that question pending), with a
+  `set_aside_unsettled` row standing until then.
+  - The operator's `no` is applied to the record and the outcome is `done`,
+    with nothing asked again.
+  - The operator's `yes` replaces the row with the refused set-aside, and
+    the pass's own `_apply_set_aside_answers` is not handed the question.
+- A question a later re-decision no longer has open is stale: it is not
+  asked, the outcome is `done`, and the PR lists it as not asked.
+
+Mutations: with the resolver call removed, the resolver tests fail, and
+`test_final_defects_of_the_shipping_tree.py`'s never-settled set-aside fails
+too, since it is now asked and adds no veto on a still-unmet item. With
+`_apply_shipped_set_aside_answers` a no-op, both operator-answer tests fail.
+
+### A defect the re-decision finds is driven while budget remains (#608)
+
+`tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery
+re-drive* rules 1 and 8 and §9 *Where it runs, and what it starts from*: the
+re-decision is the re-drive's judgment of solution defects, at its start and
+after each pass. Real path: `_run_pr_review`, `_run_final_conformance`,
+`_run_delivery_redrive` with the real `_redecide_final_defects` inside it,
+then the finalize tail (`_redecide_final_defects`, `_run_shipping_pr_review`,
+`_decide_outcome`), on the `tests/test_delivery_redrive.py` `World`; only
+`claude_p` is stubbed (the reviewer returns a queue, the conformer reports
+what it is shown and the checkout still holds, the implementer fixes what its
+note names). Paths covered: the audit's shape — a clean pass, a later step
+moves the tree, only the review of that tree finds a defect — is driven at
+the re-drive's start, not left for the outcome, and the run is `done`; a fix
+of the pass's defect that leaves a new one, found only by the judgment of the
+tree the pass leaves, is driven in another pass (never handed, so rule 8's
+re-entry), and the run is `done`; a handed defect the next judgment reports
+again is open again (`defects_driven`) but grants no further pass, and the
+run is `unconverged` on it after one hand. On origin/main the first two fail
+(0 and 1 re-drive calls) and the third fails on the missing `defects_handed`;
+removing the re-drive's two `judge_defects()` calls fails all three, and
+making `_redrive_never_handed` ignore defect notes fails the second.
+
+### The PR's conformance notes are the judgment the outcome reads (#676)
+
+`tests/test_pr_writer_reads_the_shipped_conformance.py` (5 tests) pins
+DESIGN §9 final-tree pass, *Every test outcome the PR states was measured on
+the tree that ships*: the real `_final_conformance_payload` reads the record
+`_final_defects_record` names, the one the outcome reads. Paths covered: the
+pass's `_final` of an earlier tree and a re-decision `_shipped` of the tree
+that ships give that re-decision's residuals and failed axes, with none of
+the pass's warnings; a crashed `_shipped` falls back to a `_final` of the
+tree that ships, and to nothing when `_final` is of another tree; a
+`_shipped` of an earlier tree is left out; a clean `_shipped` says nothing
+although the pass had residuals. On origin/main 2 of 5 fail (the moved tree
+and the clean re-decision); with the payload reading `_final` directly again,
+the same 2 fail.
 
 ### A resolver quote out of an embedded diff verifies (#596)
 
@@ -2503,9 +2618,11 @@ staging (the `Replay` harness of
 - a plain run whose kept group leaves an item unverified, with the read on
   HEAD failing (the verdict is dropped in its own words) and succeeding
   (the item is no longer listed unverified);
-- a pass that raises mid-group, through `_settle_delivery_verdict`: the
-  round is rolled back to its `pre_sha` and nothing is read on the half-done
-  commit;
+- a pass that raises mid-group, through `_settle_delivery_verdict`: with
+  no record of the group's commit, the round is rolled back to its
+  `pre_sha` and nothing is read on the half-done commit; with its commit on
+  record, the group is finished from the record (#703) and nothing is read
+  while it is still in flight;
 - detection that cannot judge the moved head;
 - `_acceptance_item_flips` returning early on a moved head (re-read and
   re-stamped).
@@ -2514,6 +2631,81 @@ Both `_settle_delivery_verdict` cases fail with their fix removed (no
 in-flight resolution; no `unverified` clear). Resume rolling back an
 in-flight round before any judge is pinned through the real `_run_phases` in
 `tests/test_resume_interrupted_redrive.py`.
+
+### Every verdict is an event in the verdict ledger (#713, #715)
+
+`tests/test_verdict_ledger.py` (19 tests) pins DESIGN §14 *The verdict
+ledger*: every verdict a `State.save()` persists is one `verdicts.ndjson`
+event, and the ledger's fold (`_fold_verdict_ledger`) equals the projection
+of what `state.json` holds. It drives the real `_redrive_apply_item_verdicts`,
+`_ratchet_mark_unverified`, `_settle_already_satisfied`, `_finish_no_work_run`
+and `_capture_call` on a real `State`, and asserts each event's values. Paths
+covered: the first save's events with their checks, commit, tree and
+evidence; a save changing no verdict appends nothing; a re-drive re-read
+linked to its re-judge's calls (and not to an unrelated call before it) and
+to its round, and the ratchet's downgrade credited to `delivery_ratchet` on
+its commit with no calls; the
+same verdict on another tree; a dropped final verdict as a null event; a
+satisfied subtask and a plan-time drop with their evidence; each decider of a
+run-level no work, through `_finish_no_work_run`, and a later dispute; a row
+with no verdict yet is never an event; a resume that continues the ledger and
+records the launcher's `accept-blocked` and `accept-integration`, applied to
+`state.json` outside any `State`. On origin/main all 11 fail (no ledger). With the save hook removed
+all 11 fail; with the call link removed 1 fails; seeded from `state.json`
+instead of the ledger 9 fail; without the null-verdict skip 1 fails.
+
+#715 made each event name the calls that reached it (`_calls_collected`,
+a `ContextVar` scope `_capture_call` appends to) and added the detection
+passes (`item:<n>:before`/`:after`), the satisfied probe (`satisfied:<id>`)
+and the integration judge (`integration:<id>`) as entries. Eight more
+tests: the real `claude_p` (`_invoke` stubbed) fills exactly its scope,
+nested and gathered; the real `_filter_satisfied_subtasks` gives each of two
+concurrent probes its own call and base; the real `_delivery_judge_unmet`
+puts the calls `calls.ndjson` holds on the item's detail and the
+`item:0:after` event; both passes' readings, each on its own commit; a
+re-check's own commit, tree and calls; a final verdict's judge-then-falsifier
+call order; a judge's acceptance is not credited to the operator; and the
+real `_run_integration_judge_gate` (reject, repair, re-judge) names the first
+judge call on the rejection and the re-judge's on the acceptance. On
+origin/main 10 of the 19 fail (the 8 new and the 2 whose contract changed).
+Mutations: without the scope append 4 fail; without the pass entries 2;
+without the satisfied/integration entries 4; without the ratchet branch 1;
+without the integration judge's `call_ids` 1; operator credit on `accepted`
+instead of `accepted_at` 1; without the re-check's tree the producer stamps
+in `tests/test_recheck_keeps_judge_parts.py` (1) and
+`tests/test_crashed_rejudge_reads_nothing.py` (2) fail.
+
+### Every run leaves one report, derived from its records (#717)
+
+`tests/test_run_report.py` (11 tests) pins DESIGN §14 *Every run leaves one
+report, derived from its records*. Three drive the real `main()` (with
+`_orchestrate` stubbed, through `tests/test_main_exception_arms.py`'s
+`_run_main`) to a `die()`, a completion, an unhandled exception and a pause,
+with the streams made by their real writers (`State.save()`,
+`_record_command`, `_capture_call`). Each asserts the report's values:
+status, exit code, outcome, versions, item verdicts, redundant seconds, calls
+and the classifier's no-work verdict. The `die()` case also re-derives the
+report and asserts it equals the file. The other eight cover:
+- `met_read_on_shipped_tree` against a real run repository: an item read only
+  on an older tree, one read on the shipped tree by a detection pass that
+  names only the commit, and a ratchet take-back that reads nothing;
+- the repository the state names, not the process's alias;
+- the round ledger's outcomes (kept, rolled back, interrupted, open, kept and
+  undone later) and rounds per item;
+- rounds per item from the verdict ledger when no round ledger exists;
+- redundant command time: same argv on the same clean tree, asked or not, a
+  dirty or another tree excluded, and held-out runs told apart by placed
+  content;
+- a subtask dropped before it ran (as already satisfied) in `no_work`, with
+  its evidence, and one that only ran or that only the operator accepted
+  left out;
+- absent streams reported as `absent`;
+- the source rule: one writer, called only by `_records_the_run_death`.
+
+On origin/main all 11 fail. Mutations: no writer call in the exit owner →
+4 fail; the redundancy key without the tree → 1; a `met` read on any tree →
+1; no undo of a kept round by a later rollback → 1; subtask drops left out
+of `no_work` → 1.
 
 ### AWS credentials, EC2 preflight, and the release workflow
 
@@ -4019,6 +4211,16 @@ stops auto-resuming and pauses resumably instead (the `out_of_credits`
 disposition: worktree cleanup, resume hint, `EXIT_LOCKED`). Pinned in
 `tests/test_main_exception_arms.py::TestRateLimitedExit`.
 
+A `rate_limit_event` whose window is rejected but whose request is served
+from overage (`isUsingOverage:true`) is not a limit hit (#667): every call on
+an account past its weekly cap with extra usage enabled carries
+`status:"rejected"`, and pausing on it stopped every run until the weekly
+reset though each call succeeded. Pinned in `tests/test_invoke_streaming.py`
+(`test_invoke_seven_day_rejected_served_from_overage_returns_envelope`, the
+refused-without-overage control
+`test_invoke_seven_day_rejected_without_overage_raises_ratelimited`, and
+`test_rate_limit_refuses_request`).
+
 Measured: 17 runs in the 0.28.0 corpus hit a limit and asked to sleep **77
 cumulative hours**, one for **43.7 hours** on a `seven_day` rejection, holding
 the run-directory flock the whole time; users killed 14 by hand. The
@@ -4205,6 +4407,13 @@ throwaway repo AND sets `LEERIE_STATE_DIR`; both halves are load-bearing, and
 `test_no_worktree_leaks_into_this_repo` is the standing proof. Its subtlest
 pin is `test_staging_runs_after_the_reset` — staging before the script means
 `git clean -fd` deletes it, which presence-only assertions cannot see.
+`tests/test_resume_reestablishes_judgment_worktree.py` pins that every entry
+establishes it (#611): the real `_run_phases` resumed over a state that
+already holds `waves`, with the planning worktree's directory deleted as an
+abnormal exit leaves it, and the real script; the first judgment worker
+past the re-entry (contract-literal extraction, stubbed to record its cwd)
+finds that cwd a directory at the working branch's tip. Putting the call
+back inside the `waves` guard fails it.
 All three guards were falsified live — restoring the `autonomous or …` OR
 fails 2 tests, neutering `_diff_repo_state` fails exactly the 4 detection
 tests, and moving the staging call above the script fails 3.
@@ -4808,6 +5017,39 @@ doc-conformant per `docs/IMPLEMENTATION.md` §3 "Auth/quota backoff" after
 commit `2652319` reverted an over-application of the reroute to the
 transient-backoff case.
 
+## A run on the host's login follows the host's login (#652)
+
+`tests/test_host_login_followed.py` pins DESIGN §6 *The host refreshes; the
+run follows*, each case on the real path:
+
+- **The real launcher** with a stub `nerdctl` (`tests/launcher_stub_run.py`;
+  `LEERIE_LOGIN_RELAY_SEC=1`). It checks the staged `.credentials.json`
+  inside the mounted `$STAGE` against the host's login with
+  `refreshToken` removed. After the host file is renewed while the container
+  runs, the staged file is the renewed login, still without `refreshToken`,
+  at mode 600.
+- **The real `_invoke`**, only `asyncio.create_subprocess_exec` stubbed. The
+  stub records the credentials the CLI would read from its
+  `CLAUDE_CONFIG_DIR` at spawn.
+  - A stale copy with a later relayed login: the CLI reads the relayed one.
+  - A relayed login no later than the worker's own: the worker's own copy is
+    left unchanged.
+  - A relay that changes while the worker runs (`LOGIN_RELAY_SEC` patched
+    small): the running worker's copy becomes the relayed login.
+  - An unwritable configuration: the worker starts on its own copy and the
+    failure is logged.
+
+The fix is reverted one part at a time, and each reversion fails exactly the
+test for that part:
+- the relay is never started;
+- `refreshToken` is kept;
+- no renewal before the spawn;
+- no renewal while the worker runs;
+- the later-expiry comparison is dropped.
+
+On origin/main the launcher case fails on the staged `refreshToken`, and the
+`_invoke` cases fail because `_HOST_LOGIN` does not exist.
+
 ## 2026-07-19 incident: argv E2BIG and coverage-gate freeze
 
 The 2026-07-19 incident (`argv-e2big-and-coverage-freeze`) — combined argv
@@ -5173,7 +5415,15 @@ the other references.
 the observable (1 on a clean first pass, 3 when flagged — a gate that
 always or never votes fails the count assertions); majority truth table
 (omitted index = met vote, last duplicate wins, garbage indices);
-executed recheck for both remedied and residual; both resume sentinels;
+executed recheck for both remedied and residual; a recheck never reports
+remedied an item it did not read (DESIGN §8 *Remedied is a verdict the
+recheck reached, never an absence*, #613): a confirmed-unmet item no sample
+inspected even when re-asked, or whose every unmet vote is worker-only, is
+recorded in `unknown_after` with its reason and no "verified remedied" line
+is logged; with two confirmed-unmet items, one read met and one unread, the
+line says "1 of 2"; a contract-only recheck logs nothing remedied; and
+`_judged_unknown_reason`'s table pins the reason per detail. Falsified:
+undoing the recheck's classification fails 3 tests. Both resume sentinels;
 the conformer section text (the routed VALUE); `_run_phases` ordering
 pins. Falsified live: flattening the majority threshold fails 3 tests.
 The finding-level contract verdict (DESIGN §8 *The gate judges the
@@ -5491,7 +5741,15 @@ threshold, both re-drive rounds with round 2's "NOT ADDRESSED" line, the
 spent-budget `untested` listing, the rollback of a re-drive that does not
 complete, the resume skip and the typed-gap settles (`test_missing` by an
 importing test, `typecheck` only for a file in `tsc --listFiles`) run
-unmodified.
+unmodified. The coverage re-drive's own budget (DESIGN §13 *One re-drive
+budget per subtask*, #609): two coverage rounds draw
+`coverage_redrive[sid].drawn` and leave `redrive_rounds[sid]` at 0, so
+`_redrive_allowed` still admits the later delivery re-drive; a shared
+counter already spent does not stop coverage's own two rounds;
+`coverage_redrive_rounds` alone bounds them; and the in-flight marker's
+charge names the coverage counter, whose refund leaves the shared one
+untouched. With the loop put back on the shared counter, 5 of the file's 19
+tests fail.
 
 **The gating robustness kinds**, in `tests/test_solution_defects.py`:
 `external_contract_assumption` / `unrevalidated_precondition` pass the
@@ -5758,9 +6016,17 @@ that coincidence.
 - **Resume mid-repair** (`test_resume_mid_repair_still_rolls_back_a_red_repair`,
   `test_pre_repair_state_is_persisted_before_the_first_round`): `before_sha` and
   `pre_tests_passed` are on disk before round 1, and spent rounds count.
-- **Budget exhaustion mid-repair still rolls back**
-  (`test_budget_exhaustion_mid_repair_still_rolls_back`); in the writer it
-  still propagates (`test_writer_budget_exhaustion_propagates`).
+- **Budget exhaustion mid-repair stops the run, the bad round already
+  rolled back** (`test_budget_exhaustion_mid_repair_still_rolls_back`:
+  `WorkerBudgetExhausted` leaves the gate, round 1 is recorded rolled back
+  and staging is at its start); in the writer it propagates too
+  (`test_writer_budget_exhaustion_propagates`). An exhausted budget stops
+  the run in the final conformance pass
+  (`tests/test_run_final_conformance.py::test_an_exhausted_worker_budget_stops_the_run`:
+  the real `bump_workers` past the cap, no conformer called, no `_final`
+  record — #621, whose final conformer recorded the stop as a crashed round
+  and went on to a held-out evaluation) and in a subtask's conformance
+  (`tests/test_run_conformance_phase.py::test_bump_workers_exhaustion_stops_the_run`).
 - **Cap, concurrency, deps** (`test_repair_rounds_follow_the_cap`,
   `test_writers_respect_max_parallel`, and — since round 4 installs in the
   evaluation worktree — `test_evaluation_installs_deps_before_running`).
@@ -6682,6 +6948,23 @@ moved out of `unsettled` into `task_required` by
 refreshed too. Mutation: no longer moving `unsettled` ids fails the cut and
 reused tests; not refreshing the gap on reuse fails the reused test.
 
+#632 (a required item final delivery detection left unread on the tree that
+ships is never `done`; DESIGN §6 *`done` rests on measurements that ran*):
+`tests/test_unread_items_are_never_done.py` drives the real
+`_run_delivery_detection` with the judge raising on every attempt, then the
+real `_decide_outcome`:
+- the two items nothing read end the run `unconverged` with the reason naming
+  them, everything else holding on the tree that ships (main: `done`);
+- the crashed row alone on an otherwise read gate is the same reason;
+- an `unknown` row a judge read (worker-only, `not_inspected`), an
+  unobservable one, one a later read re-stamped, and the failing-test-ID
+  diff's own row still end `done` (reported, not a veto);
+- a row the delivery ratchet lists unverified is said once, by its own
+  "not re-verified" reason.
+Mutation: dropping the `_items_unread_on_shipping_tree` line from
+`_unmeasured_on_shipping_tree` fails the first two (2 of 8); dropping the
+ratchet exclusion fails the ratchet test.
+
 `tests/test_discovery_memo.py` (DESIGN §9 *A tree already discovered is not
 discovered again*) drives the real `_intermittent_discovery` over
 `test_discovery_budget.py`'s `hub` fixture with only the tree identity
@@ -6691,6 +6974,31 @@ base or budget runs again; a result that failed an ID or that the budget
 cut is never kept; a partial result is not reused off the tree that ships;
 a dirty tree is neither served nor stored. 4 of its 8 fail on the pre-fix
 code (the other 4 pin where nothing may be reused).
+`tests/test_acceptance_discovery_kept.py` (DESIGN §8 *A rerun already paid
+for on a tree is not paid for again*, #738) drives the real
+`_evaluate_acceptance_sets` over a real git repository, the run's own
+evaluation worktree and real pytest, with only the clock discovery reads
+driven so a measurement fits exactly 6 reruns: a second measurement of the
+same commit is credited the first's 6 clean reruns, runs only
+`discover7`–`discover10` and finishes, and a third reruns nothing; a new
+commit and a changed set file are credited nothing; a rerun that found the
+held case failing is not kept. All 4 fail on the pre-fix code. Mutation:
+crediting nothing fails the first (1 of 4); dropping the tree and the placed
+files from the key fails the two changed-input tests.
+`tests/test_discovery_needs_evidence.py` (DESIGN §9 *Discovery reruns what
+the run saw fail*, #606) drives the real `_confirm_final_test_failures` and
+`_ratchet_exec_in` over a fake runner and 301 coupled files: a clean tree
+with no failure seen runs no repeat and no calibration; an ID an earlier
+measurement left unsettled gets exactly its own file rerun 20 times; an ID
+B\* confirmed new is not recorded as seen, and one it left
+`resource_affected` is, and is what a later clean tree reruns; a failure the
+base shares is no suspect; a suspect recorded after a tree's diff (a
+re-drive round elsewhere, then a rollback) makes the real shipping refresh
+discover that tree again, once. All 8 fail on origin/main; with the suspect
+filter removed from `_intermittent_discovery`, 7 of 8 fail (the pure-helper
+test passes); with `_discovery_evidence_changed` dropped from either
+`_refresh_test_id_diff` or `_confirm_final_test_failures`, the rollback test
+fails.
 `tests/test_bstar_one_off_flake_budget.py` is the reviewer's end-to-end
 driver turned regression test: a one-off flake in a file too slow for one
 pair ends `done` with a "could not confirm within the budget" entry in the
@@ -6740,7 +7048,22 @@ counter already consumed stops every re-drive; dependents of an unconverged
 subtask settle without running; and the resume filter skips
 `unconverged`/`accepted_external`. The default auto-accept test in
 `tests/test_phase_execute_wave_flow.py` was rewritten to the unconverged
-settle.
+settle. Its round test charges a settle that measures for 1.5 s and runs a
+0.3 s worker session with the session only (DESIGN §13 *The re-drive budget
+is worker time, not wall time*, #604).
+
+`tests/test_redrive_budget_worker_time.py` pins that rule on the real paths:
+a real `_invoke` (only the process boundary mocked) that waits 1.0 s for the
+execution lock and then streams for 0.4 s puts 0.4 s, not 1.4 s, on its
+scope's clock and on the root clock, and nothing more once its process has
+exited. Two overlapping workers count their union. In `phase_execute`, a
+settle whose in-settle re-drive measures for 1.0 s and runs a 0.2 s worker,
+beside a sibling running a 0.8 s worker, is charged the 0.2 s (each settle
+has its own clock). A delivery re-drive group whose set measurements take
+1.0 s each and whose implementer runs 0.2 s is charged the 0.2 s.
+Mutations: a clock that reads wall time fails every value test, and with
+the `_invoke` hook or the per-settle scope removed the `_invoke` and
+in-settle tests fail.
 
 `tests/test_decide_outcome.py` covers `_decide_outcome` (each unfinished-work
 signal unconverges a run with or without commits — the ordering the P7
@@ -6763,7 +7086,11 @@ not measured (also on a row the re-drive re-judged) or no item met or
 unmet, a ratchet-unverified row (through the real
 `_ratchet_mark_unverified`, over an earlier re-check's stamp), a stamp written before `not_inspected`
 existed, an unreadable tree that ships, a worker-only or unobservable row
-on an item with a test-outcome part the diff left unsettled; an unobservable
+on an item with a test-outcome part the diff left unsettled, a mixed item no
+re-check sample inspected (its row stays `unknown`: `_settle_test_outcome_part`
+returns an `unknown` row unchanged and the met diff of the tree that ships
+does not raise it, issue #702), against a judged-met re-check settled and
+restored to met; an unobservable
 or worker-only item counted as read, an external one ignored; another veto
 still deciding — and the PR end-state section it leads to: its
 `_PR_UNCONVERGED_NOT_IN_PR` line ordered before each subtask and, on a
@@ -7028,6 +7355,23 @@ failing a test: sharing a set file's ignored parent, dropping
 `GIT_CEILING_DIRECTORIES`, snapshotting through a temporary index (`add
 -A`), removing the signal handlers, selecting by file name only (no
 suffix), and killing only the runner instead of its process group.
+
+`tests/test_redrive_db_session_installed.py` (#686; DESIGN §6 *No
+database server leerie starts is ever unconfined*, §8 step 4 of *A
+held-out set never enters a tree a worker commits from*) pins the
+re-drive worker's database to an installed tree and its self-check to
+that database. Three tests: a whole `_run_delivery_redrive` (workers and
+the evaluation stubbed, `_prisma_project` a PostgreSQL project) installs
+staging (`_ensure_worktree_deps`) before the one spawn given a database,
+and the group's self-check `database_url` is the URL
+`_test_db_target(st, staging, sid)` composes; the real `leerie-selfcheck`
+over real pytest with no `DATABASE_URL`, another database's URL, or a
+differing `DIRECT_URL` exits 2 with `SELF-CHECK UNMEASURED`, the runner
+never started and every file `unmeasured: no_database`, while the
+prepared URL runs the sets (the unfixed defect fails, exit 1); and outside
+a database repository `database_url` is None and the self-check runs as
+before. Mutation-checked: dropping the install fails the first; dropping
+the database check fails the second; writing no `database_url` fails both.
 `tests/test_heldout_bytes_never_reach_history.py` keeps the anti-cheat
 history check (spans of the shown sets' source in any commit void a
 group); its staging and unstage tests went with the staging.
@@ -7280,6 +7624,43 @@ log, and `claude_p` adding the resume flag. Through the real
 `test_a_previous_samples_probe_is_not_the_next_samples` shows a previous
 sample's probe never counts for the next.
 
+`tests/test_falsifier_concession_reask.py` (6 tests; DESIGN §8 *One
+re-ask*, #660), through the real `_run_delivery_detection`: a sample that
+wrote and ran a probe but answered `could_not_demonstrate` with a non-blank
+`observed_deviation`, or a non-blank `untested_scope` span, is resumed in
+the same session with `FALSIFIER_CONCESSION_NOTE` and its own concession
+quoted back as JSON, and its demonstration then puts the item in
+`unmet_final`; blank fields are no concession; a sample re-asked for its
+missing probe whose next answer concedes gets `-reask2`; each reason
+re-asks at most once; `_falsifier_conceded` reads the fields, never
+`reason`. All 6 fail on the commit before the rule; with
+`_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
+control passes).
+
+`tests/test_falsifier_reading_settled.py` (11 tests; DESIGN §8 *A
+confirmed probe's reading is the task's to settle*, #699), through the real
+`_run_delivery_detection` and `_falsify_items`: the falsifier's payload
+lists every other required item and not its own, and a single-item payload
+is unchanged; a sample whose probe fails under B\* but whose
+`reading_settled` is false is an intent question (source `reading`) naming
+the probe and every item, and the resolver's settled `no` leaves it
+unconfirmed and the item out of `unmet_final`; a verified `conflicts_with`
+quote of another item asks too, and `yes` keeps it confirmed; a settled
+reading whose conflicts do not check (a fabricated quote, its own item, an
+index out of range) asks nothing; an open question exits
+`EXIT_NEEDS_ANSWERS` with it pending, and a resume with the user's `yes`
+reads the same sample confirmed with no new falsifier call;
+`_falsifier_reading_conflicts` keeps only quotes of another named item; the
+same-item trade helpers and their contest's words. With the reading gate
+disabled, 3 of 11 fail (the asking, conflict and open-question cases).
+`tests/test_ratchet_watches_probe_made_pass.py::test_an_items_two_probes_traded_twice_contest_its_probe`
+drives the real re-drive: round 1 fixes `mul` and item 1's probe is
+watched, the re-check confirms a second probe of item 1 that reads it the
+other way, rounds 2 and 3 each make it pass by flipping the watched one —
+round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
+(`own_probes`) and no later group is handed it. With
+`_redrive_own_probe_pairs` returning nothing it fails.
+
 ## The rev 9 redesign's other new and rewritten test files
 
 - `tests/test_resume_staging_is_reset.py` (7 tests, DESIGN §8 *The final
@@ -7336,6 +7717,24 @@ sample's probe never counts for the next.
   in its own repository (M1); a mid-run branch switch brings no other
   commit in (L1); a crash-left scratch directory is removed (L2). Real git,
   real scripts and helpers.
+- `tests/test_checkout_alternates_mounted.py` (12 tests, DESIGN §6 *A user
+  repository that borrows objects is mounted whole*; #600): the launcher's
+  step 1c, lifted verbatim (its `/work` root movable), mounts by value an
+  absolute `--reference` entry
+  at its own path, a relative entry where it resolves beside the container's
+  checkout, a quoted entry (a tab in the path), and what a borrowed directory
+  borrows in turn and a submodule borrows, skipping comment and blank lines;
+  nothing for an entry inside the checkout, an unresolvable one, a plain
+  clone or a non-local runtime; for a workspace of several repositories,
+  each one's borrowed directories, a relative entry resolved against its own
+  `/work/<alias>` (the step read one repository's variables, so `git -C ''`
+  stopped every launch over several with exit 128); `_run_argv` passes
+  `ALTERNATE_MOUNTS`; the
+  real `_ensure_run_repo` builds the run repository (user-head at the user's
+  HEAD, nothing borrowed) from a stand-in container view with the mounts in
+  place, and fails with git's "unable to normalize alternate object path"
+  without them; with `LEERIE_TEST_CONTAINER_IMAGE` set, the creation fetch
+  in the real image after the rootless privilege drop.
 - `tests/test_work_read_only.py` (17 tests, DESIGN §6 *The explicit
   channel: the user's checkout is mounted read-only*): the launcher mounts
   each repository read-only at `/work/<alias>` and keeps the state root out of it; a worker-style
@@ -7352,7 +7751,7 @@ sample's probe never counts for the next.
   throwaway checkout; the checkout snapshot never rewrites the user's index;
   with no run repository the prune and the abnormal-exit clean-up write
   nothing in the cwd's `.git`.
-- `tests/test_credentials_never_outlive_the_run.py` (10 test functions, 25
+- `tests/test_credentials_never_outlive_the_run.py` (11 test functions, 26
   cases; DESIGN §6 *No copy of the credentials outlives its run's process*,
   *Every deleter of a run's directories deletes them*; review round 18 M1,
   round 19 claims H1, exec M1 and L2): the owner-aware removal takes
@@ -7371,7 +7770,12 @@ sample's probe never counts for the next.
   inverted — the real launcher `prune --apply` removes a run that died
   mid-run, its read-only template with it; prune counts a run removed only
   when it is gone; the shell removal; no run-directory deleter ignores its
-  errors. With it, `tests/test_collect_subtrees_sh.py`'s
+  errors; and an owner SIGKILLed after making its template, a worker's copy
+  and `measure/` (an exit that runs no handler) leaves them only until the
+  next process takes the run's lock: the real `State` removes them, so the
+  template the resume makes carries the login the operator has now, not the
+  dead owner's (#634; on main the old login was reused). With it,
+  `tests/test_collect_subtrees_sh.py`'s
   `test_the_integrator_gets_the_shared_kill_deny_notice_and_hook`: the
   collection's integrator had its own configuration while it ran, and the
   payload removed it and the template when it exited, keeping the shared
@@ -7435,14 +7839,16 @@ sample's probe never counts for the next.
   named (two runs: the older one, which it ran, is finalized), and its own
   traps bring the branch back under SIGINT (round 17 M2). Real git, real
   bash, `jq`.
-- `tests/test_bring_back_after_rewind.py` (3 tests, `HAS_JQ`, #574): a
+- `tests/test_bring_back_after_rewind.py` (4 tests, `HAS_JQ`, #574): a
   rewind leerie makes after a mid-run bring-back never strands the run's
   result. The real `_run_phases` delivery stage (real `_run_delivery_redrive`,
   `_resolve_in_flight_redrive`, `host_bring_back_run_branch`) is killed at a
   save picked by what it recorded, not by its index: with a re-drive round in
-  flight (the resume rolls it back, so the branch is rewritten below the tip
-  the container left), and after the rollback with the delivery stage still
-  open. Brought back, resumed to its end and brought back again, the final
+  flight whose commit is not yet on record (killed just before the save that
+  records it; the resume rolls it back, so the branch is rewritten below the
+  tip the container left), with the round's commit on record (the resume
+  finishes it rather than rewinding, #703), and after the rollback with the
+  delivery stage still open. Brought back, resumed to its end and brought back again, the final
   bring-back delivers the final tip (rc 0, `brought_back_sha`, no "does not
   descend"), because the mid-run one published the round's start; plus an
   uninterrupted control. With `_host_settled_tip` returning the raw tip (the
@@ -7691,7 +8097,7 @@ sample's probe never counts for the next.
   20 claims L3: under umask 0 a plain `mkdir` left them 0777); each manager's no-code fetch
   runs its argv on data files only (6 cases); a bun install copies; a
   replaced view takes its tree stores with it.
-- `tests/test_tree_git_is_addressed.py` (9 tests, review round 19
+- `tests/test_tree_git_is_addressed.py` (10 tests, review round 19
   isolation H1, DESIGN §6 *Leerie's git never takes a tree's repository
   from the tree*):
   - A view and a subtask tree have their `.git` rewritten, as a file
@@ -7702,6 +8108,12 @@ sample's probe never counts for the next.
     programs runs.
   - A tree repository whose worktree's `commondir` names another
     repository is refused.
+  - A repository whose git records relative worktree paths (#625,
+    `worktree.useRelativePaths=true`, git >= 2.48, skipped below): a view
+    and a subtask tree are each located as exactly (repository,
+    administrative directory, run directory) from a cwd outside the run,
+    and git through `_tree_git_args` reads their edit and HEAD. Falsified:
+    `_admin_dir_of` resolving the record against the cwd returns False.
   - The round's measurement proof, inverted: the confined command's
     planted fsmonitor never runs, and the held-back set, the run branch
     and `state.json` stay as they were.
@@ -7792,12 +8204,20 @@ sample's probe never counts for the next.
     end with it.
   - Leerie's own temp directory is in the run directory, and `_run_phases`
     moves it first.
-- `tests/test_exec_lock.py` (19 test functions, 21 cases; DESIGN §6 *A
+- `tests/test_exec_lock.py` (23 test functions, 25 cases; DESIGN §6 *A
   held-out evaluation runs alone, in a world that dies with it (I3)*, the
   time half; *The run's execution lock, then a host build slot,
-  everywhere*): an evaluation runs with no measurement beside it and waits
-  for running ones without starving; it waits for a running real `_invoke`
-  worker, and a worker asked for meanwhile starts after it; a worker
+  everywhere*; *A worker ends at its result*): an evaluation runs with no
+  measurement beside it and waits for running ones without starving; it
+  waits for a running real `_invoke` worker, and a worker asked for
+  meanwhile starts after it; a real worker that stays alive for its
+  background commands after emitting its result (one in its process group,
+  one detached into its own session) is ended at its result — the
+  evaluation asked for meanwhile starts in seconds rather than after the
+  30 s tail, the envelope carries the worker's own payload, both background
+  processes are gone and the lock is free — and a result delivered before
+  a tail longer than the worker's timeout is returned, not lost to the
+  timeout (#607; both fail with the teardown at the result removed); a worker
   spawned inside an evaluation stops the run before spawning; a cancelled
   worker and a cancelled waiter release the lock; sections nest, a shared
   holder's own commands pass through a waiting evaluation, and an
@@ -7827,7 +8247,20 @@ sample's probe never counts for the next.
   order tests, and the first one's slot-held case (its slot-free case
   passes either way; the slot-held case waited forever on a starter that
   died, and now bounds that wait). Both cases of the pass-through test
-  hang against that order.
+  hang against that order. A worker's hold ends with its teardown however
+  the teardown ends (#621; DESIGN §6 *A worker's hold ends with its
+  teardown, however the teardown ends*): a real `_invoke` cancelled while
+  its cgroup destroy is blocked keeps its hold until the destroy returns,
+  then releases it (`(readers, workers)` `(1, 1)` during, `(0, 0)` after,
+  the next `exclusive()` taken), and a `_gather_or_cancel` whose other
+  branch raises `WorkerBudgetExhausted` while the worker is in that
+  teardown leaves no hold behind. The first fails on the pre-fix code,
+  whose release followed the destroy's await (`(1, 1)` forever,
+  `exclusive()` never taken); the second fails there for want of
+  `WorkerBudgetExhausted`, and its sequence with the budget's former
+  `WorkerError` left the same `(1, 1)`. Both fail against either half of
+  the fix undone (the destroy not awaited to its end, or the release out
+  of the `finally`).
   `tests/test_build_peak_sizing.py::test_slots_are_shared_through_the_host_dir`
   is unchanged but for its comment: its two holders now each hold the
   run's lock shared, then a slot.
@@ -7845,6 +8278,21 @@ sample's probe never counts for the next.
   one-hold-inside-a-confirm-lock shape each turn all five red. Measured
   with the same harness (5 seeds): 1.52x at 4 lanes / 16 items and 1.79x
   at 8 / 32, against 2.86x and 4.88x for the pre-fix shape.
+- `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
+  4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
+  `_falsifier_save_probe`, `_redrive_keep_both_schedule`,
+  `_redrive_keep_both_open`, `_redrive_probe_sets` and
+  `_selfcheck_prepare`, nothing stubbed. A keep-both swing scheduled on
+  item 1's saved probe, then a second probe of item 1 saved — at another
+  path, and at the same path with other bytes — hands the swing's
+  self-check the first probe byte for byte, each record still reads its own
+  bytes, and the two stores differ. The same probe saved twice is the same
+  store, the only one under the root, named `i<k>-<_probe_digest>`; the
+  store's digest is the one `_redrive_probe_key` keys evidence by. On
+  origin/main all four fail (the other-path case with the issue's
+  `FileNotFoundError` from the self-check copy, the same-path case handing
+  the swing the second probe), and with the fix undone (every save into
+  the per-item store, emptied first) all four fail.
 - `tests/test_confinement_entry.py` (9 tests; DESIGN §6 *Fail closed, on
   every entry*, review round 21 execution H1): by rule, no statement of
   `main()` before `_require_confinement` reaches `_confined_argv` through
@@ -8164,19 +8612,55 @@ sample's probe never counts for the next.
   layout's run over a later old one; `--phase` on an old layout is refused
   before its workers; a fresh run records `run_layout` and a resume never
   rewrites it; `leerie list` shows an old run with work left as
-  `other-leerie`, and the overlay leaves orphans and finished runs alone.
+  `other-leerie`, and the overlay leaves orphans and finished runs alone
+  (a migratable layout 4 is not overlaid).
   Replaces `tests/test_run_repo.py`'s pins of the old refusal, which keyed
   on `run_repo`-absent-and-`branch`-present and refused only after the run
   directory was loaded. Three pin the workspace's sibling layout (DESIGN §6
-  *The workspace*, layout 5): a layout-4 run directory (flat `repo`,
-  `worktrees/`) is refused on `resume`, naming layout 4 and the leerie that
-  made it, and left untouched; `_run_repo_path`, `_run_worktrees`,
+  *The workspace*, layout 5): a layout-3 run directory, older than every
+  step, is refused on `resume`, naming layout 3 and the leerie that made it,
+  and left untouched (a layout-4 one is carried forward:
+  `tests/test_run_layout_migration.py`); `_run_repo_path`, `_run_worktrees`,
   `_run_tree_repos` and `_run_clone_gits` are `repo.<alias>`,
   `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>` beside
   `state.json`, two aliases never share one, and the unsuffixed call is
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
+- `tests/test_host_finalize_rebaser_alias.py` (3 tests; DESIGN §6 *The
+  workspace*, #734): the real launcher's `leerie finalize <run-id>`, with
+  every `LEERIE_*` variable stripped from its environment so only the
+  launcher can supply the alias, drives the real `host_finalize` and the
+  real rebaser seam over the real `orchestrator/leerie.py`; only `claude`
+  (which records the `LEERIE_REPO_ALIAS` it started under, then fails) and
+  `gh` are stubbed. The rebaser's verdict is parsed and acted on ("rebase
+  not applied (failed)"), no unusable disposition is recorded, the run is
+  pushed, and the worker ran under the launcher's alias `repo`; an
+  operator-environment `LEERIE_REPO_ALIAS=zzz` is replaced by it. Both are
+  red on the launcher that handed the alias only to `config --recapture`
+  (`KeyError: 'LEERIE_REPO_ALIAS'` from `State`, and `zzz` seen). The alias
+  list too: an operator-environment `LEERIE_REPO_ALIASES=zzz,yyy` is
+  replaced by the launcher's `repo`, which the rebaser starts under; red when
+  the launcher only unsets the list and does not export it.
+- `tests/test_run_layout_migration.py` (6 tests; DESIGN §6 *A run
+  directory is continued only by a leerie of its layout*, #619): over a
+  layout-4 run directory carrying the git records leerie 0.113.43 itself
+  wrote (flat `repo`, tree repositories with absolute `alternates`, each
+  tree's `.git` and each `gitdir` naming the other, a ref-less clone's
+  `clone-gits/` `core.worktree`, the stores beside the trees) and the flat
+  per-repo keys and path values of a real layout-4 `state.json`, the real
+  `main()`'s `resume` carries it to layout 5 and drives it: the four
+  directories are renamed to `.<alias>`, no file outside the reflogs names
+  an old path, `_run_tree_location` finds each tree in its new repository,
+  the subtask's commit and uncommitted edit come through while its ignored
+  install output and the old stores go, `repos[<alias>]` holds the moved
+  keys, `planning_worktree` and the provision path are re-rooted while prose
+  and an unmoved path keep their exact spelling, and the run repository
+  passes `_run_repo_unusable`. A bare `resume` picks such a run and
+  carries it forward; `--phase judge` carries it forward before the judge
+  runs; the step run twice after a partial rename gives the same result
+  and records no layout itself; a relative record stays relative; and the
+  steps cover exactly `OLDEST_MIGRATABLE_LAYOUT` to `RUN_LAYOUT_VERSION`.
 - `tests/test_workspace_resolution.py` (DESIGN §6
   *The workspace*, *Workspace manifest is operator authority*), the real
   launcher over a stub container runtime (`tests/launcher_stub_run.py`;
@@ -8736,6 +9220,23 @@ sample's probe never counts for the next.
   `tests/test_build_repo_image.py` was replaced on 2026-11-09 by the
   through-a-file copy's (above, *The local per-repo image surface*):
   `save | load` lost the archive's tail on the operator's 0.55.2 launches.
+- `tests/test_build_export_outlives_lease.py` (6 functions) — a build's
+  result is an image the moment BuildKit writes it, so its export outlives
+  BuildKit's hour (DESIGN §6, same name; #728: a resume's repository build
+  died at "sending tarball" 3,799 s in, on its own manifest). Against a
+  stub BuildKit whose streamed exporters fail with #728's error past 3,600
+  s while the image exporter records at once: a repository image (both
+  builds) and leerie's base whose exports take 3,800 s are built, the
+  result loaded and tagged in `leerie` and every export name removed; the
+  sweep removes a dead launch's `leerie-export/…` and keeps one whose lock
+  a live holder has, and with no host directory removes none;
+  `leerie_export_take` refuses a result larger than the disk, naming both
+  sizes, and a layout that fits once but not twice (archive and layout
+  share the disk). On origin/main 4 of the first 5 fail (the converse
+  no-host-directory case passes). Falsified (2026-12-05), each restored:
+  the builds' `-o type=image,unpack=false` made `type=docker` (both lease
+  cases fail with #728's error); the sweep's `try` lock ignored (the live
+  export is removed).
 - `tests/test_command_line_refused_before_images.py` (6 functions, 7
   cases) — a command line is refused before any image step (DESIGN §6 *A
   command line is refused before any image step*; the live `leerie
@@ -9110,6 +9611,11 @@ confined as a measurement is, only the worker stubbed. It counts what really
 ran through a spy on `_run_streaming` that calls through. `CMD` is a prefix of
 every narrowed command, so a whole run is asserted with `Run.ran_whole`, never a
 substring: the first draft of these tests passed `CMD in c` on a narrowed run.
+The ledger holds results per measured tree (#705): a rollback after a round
+measured whole, then a measurement under another whole command (the memo misses,
+as after a resume whose scoped selection grew), runs nothing, and a test file
+added on top runs alone; both ran the whole command while the ledger kept one
+tree per file.
 
 `tests/test_near_tests_first.py` extends its `Run` (DESIGN §8 *A round's near
 tests are measured first*, §9 *Discovery on a tree that may not ship*). A broken
@@ -9138,6 +9644,18 @@ pins the converse: a red run behind the script has no report, so the group's
 ID diff is unmeasured, never empty. Falsified by putting back the 0.45 report-run
 read (every case but the premise goes red, the red one because nothing ran) and by making a red run with no
 report read as zero IDs (the red case goes red).
+
+`tests/test_redrive_final_reuses_verdict.py` (#674; DESIGN §8 *A finished
+verdict is reused only on the commit it was measured on*) drives the real
+`_run_delivery_redrive` (`RD.World`, only the set evaluation, the workers,
+the test-ID diff and the merge checks stubbed) with its budget spent and
+detection of an older commit, so its end reads the commit that ships again
+having driven nothing. A gate verdict already of that commit is kept as it
+is, with no `redrive-final` measurement; one of another commit has every set
+measured once there; one of that commit lacking a set (`final_lacks`) has
+that set alone measured and added. Falsified by putting back the end's
+direct `_acceptance_remeasure_final` over every set: the first and third go
+red, the second (which measures everything either way) is the control.
 
 ## An existing test's base form runs in place
 
@@ -9423,6 +9941,129 @@ follow-up changed, the group's own commit left alone and the round keeps,
 and nothing for a void follow-up or one with no commit; and
 `_base_form_closure_breach` honours the same licence in its run-added clause.
 
+## "Both can hold" does not keep a run-written case against an item
+
+`tests/test_redrive_run_written_contradiction.py` (DESIGN §8 *"Both can hold"
+does not keep a run-written case against an item*, issue #659), over its
+`RunWritten` world (the real `_run_delivery_redrive`, real git, a real pytest;
+`claude_p` stubbed as implementer, judge and intent resolver).
+`test_both_can_hold_by_a_special_case_goes_to_the_resolver`: a `both_can_hold`
+on the same entry point and observable (`SPECIAL_CASE`, a joint implementation
+keyed on a fixture value) is asked of the resolver, whose question carries the
+judge's explanation; on `yes` the run's test is changed in the same round, the
+group kept, the item met, no swing scheduled. On origin/main the resolver is
+never asked, a keep-both swing is scheduled for the run's own test, and the
+rollback note reads "… this existing test … Keep it passing."
+`test_a_special_case_the_resolver_rejects_gets_the_keep_both_swing`: on `no`
+the swing is scheduled as before, the resolver asked once, and the rollback's
+note calls the case the run's own test, with neither "existing test" nor "Keep
+it passing". `test_a_reconcilable_run_test_gets_the_keep_both_swing` now uses
+`UNRELATED` (every fact false): no question, the swing as before.
+`test_a_run_written_both_can_hold_asks_only_on_a_special_case` pins
+`_contradiction_asks` / `_contradiction_rule` values (one of the two facts
+alone asks nothing; a base case never does; a failed judge never does);
+`test_a_task_required_case_is_not_kept_by_the_swing` pins `keep_pinned`;
+`test_a_task_required_both_can_hold_keeps_the_rest_judged` pins that judging
+continues past a task-required `both_can_hold`; and
+`test_a_run_written_break_note_is_never_an_existing_test` pins
+`_redrive_break_note`'s wording, both `kept` values. Mutations: the
+`both_can_hold` clause of `_contradiction_asks` off fails five tests; the
+rollback note site ignoring `run_written` fails the resolver-rejects test.
+
+Issue #665 (the judge's fifth fact, `needs_new_distinction`):
+`test_both_can_hold_by_a_new_distinction_goes_to_the_resolver` drives the same
+`RunWritten` world with `NEW_DISTINCTION` — every other fact false, as an
+unrelated pair, but a joint implementation that needs a new keying option — and
+asserts the verdict records the fact, the resolver is asked once with the
+judge's explanation, and on `yes` the run's test is changed in the same round
+with no swing scheduled. On origin/main the verdict drops the field, the
+resolver is never asked, and the group rolls back. Two more rows of
+`test_a_run_written_both_can_hold_asks_only_on_a_special_case` pin that the
+fact alone asks for a run-written case and never for a base case.
+`tests/test_contradiction_judge.py::test_the_prompt_is_the_benched_one` pins
+the prompt the fact was benched with (DESIGN §8 *"Both can hold" does not keep
+a run-written case against an item* has the counts), and
+`tests/test_contradiction_judge_cross_invocation_state.py::test_fact_five_states_its_true_and_false_cases`
+pins fact 5's load-bearing clauses inside fact 5 (what makes it true, the three
+ways it is false, no mention of the task); that file's fact-4 slice now ends
+where fact 5 begins.
+
+## A trade against the run's own test is judged, and a conflict stops only its pair
+
+`tests/test_redrive_trade_scope.py` (DESIGN §8 *Delivery re-drive* rules 5 and
+6, *A held-out set case the run's test contradicts is judged the same way*,
+issue #684). Every test drives the real `_run_delivery_redrive`.
+`test_a_conflict_on_the_shown_sets_still_runs_the_held_back_round`
+(`tests/test_delivery_redrive.py`'s `World`, four sets, two held back, the set
+evaluation stubbed): two attempts each fix both shown defect files by breaking
+their controls, so the recurring pairs are one conflict (round 2, four pairs),
+and a third drive is the held-back round — `held_defect` notes only, naming the
+held-back cases, kept, both held-back files fixed — with the outcome
+`unconverged` on the conflict's reason. On origin/main the conflict ended the
+re-drive after two drives. `test_a_legacy_single_conflict_is_still_an_outcome_reason`
+pins `_redrive_conflicts` / `_redrive_conflicted` over a state carrying the
+old single `conflict` beside the list. The other three use
+`tests/test_redrive_run_written_contradiction.py`'s `RunWritten` world (real
+git, a real pytest; the item met, the shown set's case asserting the opposite
+of the run's own test; `claude_p` stubbed as implementer, judge and intent
+resolver): `test_a_set_case_the_task_requires_changes_the_run_test_in_the_same_round`
+— the run's case is judged against the set case (the set file in the payload's
+`independent/`, the verdict's `set_case`, `item_index` null), the resolver is
+asked about "the behaviour that held-out case asserts", the same-round
+follow-up names the held-out set's case, and the round is kept with no trade
+pair and every test green; `test_a_set_case_the_task_does_not_require_leaves_the_trade_rule`
+— on `no` the group rolls back as a trade, the note calls the case the run's
+own test (neither "existing test" nor "Keep it passing"), the verdict is
+reused, and the recurring pair is a conflict;
+`test_a_settled_case_left_red_is_never_half_of_a_trade` — the set case wins
+but each follow-up changes nothing: both rounds roll back, no trade pair and no
+conflict is recorded, and the note says to change the run's test to what that
+case asserts. On origin/main the two set-case tests before it fail (with the
+held-back and legacy tests): no judge is asked, the note reads "this existing
+test … Keep it passing", and the second attempt is a conflict that stops the
+re-drive. Mutations: the per-pair filter off
+(`F_open = F`) fails the held-back test; no set sides (`set_sides = []`) fails
+the three set-case tests; the settled pairs kept in `trade_pairs` fails the
+settled-case test. `tests/test_delivery_redrive.py`'s recurring-trade test
+reads `conflicts[0]`.
+
+## A probe the task does not ask for is withdrawn
+
+`tests/test_redrive_withdrawn_probe.py` (DESIGN §8 *A probe the task does not
+ask for is withdrawn*, §11 source (c), issue #682), over `RunWritten`
+(`tests/test_redrive_run_written_contradiction.py`: the real
+`_run_delivery_redrive`, real git, a real pytest; `claude_p` stubbed as
+implementer, judge and intent resolver) with the item re-judge's workers
+stubbed too (`_delivery_judge_unmet`, `_falsify_items`, as
+`tests/test_redrive_recheck_vote.py` does).
+`test_an_exclusive_probe_the_task_does_not_ask_for_is_withdrawn`: an
+`exclusive` verdict and a resolver `no` with `task_asks` `none` — the group
+rolls back, `probe_withdrawn == [0]`, nothing contested, no swing, no
+`rollback_pass`, `withdrawn_probes` names the verdict's question, the judge
+re-reads item 0 and a fresh falsifier runs, the item leaves `unmet_final`,
+and the outcome's only reason is the world's own missing failing-test-ID diff
+(on origin/main the probe is contested and the run ends `unconverged` on it).
+`test_a_withdrawn_probe_leaves_the_judges_unmet_standing`: the judge still
+finds it unmet — unmet by `judge` alone, the sample `confirmed: False` with
+`withdrawn`, and the next swing is not handed the withdrawn probe.
+`test_a_special_case_for_a_probe_the_task_does_not_ask_for_gets_no_swing`: a
+`both_can_hold` (`SPECIAL_CASE`) withdrawn the same way schedules no swing.
+`test_a_no_that_requires_both_keeps_the_keep_both_swing`, the converse:
+`task_asks` `all` withdraws nothing and the swing and contest stand (passes on
+origin/main by design). `test_only_a_resolver_no_on_none_withdraws` pins
+`_contradiction_probe_not_required` (`part`/`all`, a user's `no` over a
+resolver `none`, and a base case withdraw nothing);
+`test_the_run_written_question_names_the_probe_as_its_statement` the
+question's last sentence; `test_a_later_recheck_reads_a_withdrawn_item_without_its_probe`
+`_redrive_recheck_items`' routing (judged, the probe never re-run); and
+`test_a_pass_reads_a_withdrawn_item_an_interruption_left_unread` the
+pass-start re-judge. The existing `_intent("no")` tests of the run-written
+file state no `task_asks`, so they keep the conflict rule unchanged. On
+origin/main 10 of the first 11 tests fail (the converse passes); with
+`_redrive_withdraw_probes` returning nothing, the three withdrawal re-drive
+tests fail; with the pass-start re-judge placed after the pass's early exit,
+the interruption test fails.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
@@ -9494,6 +10135,15 @@ a second case `exclusive`/`unsettled` gets no swing; a first case that is
 neither stops the judging (no added judge calls); the task-required route
 stays all-or-nothing. The first two fail on the pre-fix code (barnacle
 #795 round 5: second case never judged, swing unreachable).
+`tests/test_redrive_unjudged_break_not_contested.py` drives the real
+`_run_delivery_redrive` over `tests/test_shown_probe_contest.py`'s world with
+a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
+breaks (DESIGN §8 *A break too wide to judge contests nothing*, #602): the
+round is rolled back with `pinned_unjudged`, nothing contested, no judge
+called; the next round is driven with every broken case and the rolled-back
+commit in its prompt, its fix that keeps both is kept, and the outcome is
+`done`. A break of exactly the bound still contests. The first fails on the
+pre-fix code (one implementer call, the probe contested).
 `tests/test_escalation_own_budget.py` drives the real
 `_run_delivery_redrive` with `subtask_redrive_rounds = 1`, so the round that
 schedules an escalation is its owners' last (DESIGN §8 *Delivery re-drive*
@@ -9504,7 +10154,19 @@ kept; with the re-drive's wall time spent the swing is not driven; and
 `_redrive_escalation_open` reads the `escalation` mark. The first three and
 the unit test fail on the pre-fix code (barnacle batch 2 #795: the swing
 scheduled in round 1 was skipped for `budget`). The existing keep-both and
-base-form tests run with rounds to spare, which is why they never saw it. Each escalation also leaves the owner's counter at the
+base-form tests run with rounds to spare, which is why they never saw it.
+`tests/test_keep_both_redrive.py::test_a_sibling_group_never_contests_an_item_before_its_swing`
+drives the real `_run_delivery_redrive` with two subtasks claiming item 0 in
+different files, so each round has two groups (DESIGN §8 *A keep-both swing
+before a reconcilable probe is contested*, #683): round 1's group 0 schedules
+the swing and group 1 is not handed the item (`nothing_left`, nothing
+contested); round 2's swing runs on opus/high and keeps both, and the group
+after it is not handed the item either. With
+`test_an_item_is_not_open_while_its_swing_is_pending_or_driving` (the
+`unswung` open rule) it fails on the pre-fix code (group 1 contested the item
+before its swing ran); with the rule made always-open both fail, and with only
+the this-round half (`round_kb`) dropped both fail (round 2's group 1
+contested the item the swing had just met). Each escalation also leaves the owner's counter at the
 rounds before it (it draws none), and the #748 shape — one owner holding a
 base-form note and an unmet item, two rounds — drives the item in round 3
 after the opus attempt alone in round 2, instead of skipping it for `budget`;
@@ -9536,9 +10198,57 @@ session starts; and the two helpers (`_redrive_charge_handed`,
 `_redrive_refund_handed`) refund once per draw and never un-hand a key
 handed before the charge. All six fail on the pre-fix code, where the kill
 loop runs five sessions, one per resume (#544).
+`tests/test_redrive_ceiling_counts_verdicts.py` drives the real
+`_run_delivery_redrive` and its resume path the same way, with one owner
+(`max_rounds` 3) and two rounds (DESIGN §13 *A round handed back spends no
+budget of any kind*): a kill, then a verdict and a kill, leave three rounds
+on record, one of them spent (`_redrive_rounds_spent` 1, the owner at 1 of
+2), and the next process drives the owner's second round, never stopping
+on the round ceiling; a draw cut off twice is marked `interrupted:
+{refunded: true}` then `{refunded: false}` and counts once, as the owner's
+counter does; a base-form opus attempt driven past its owner's one round
+(an escalation, drawing none) leaves the count at the owner's 1; and
+`_redrive_rounds_spent` counts rounds, not groups, and no round that drew
+nothing. The first fails with the ceiling back on `len(rounds)` (the
+re-drive stops after round 3 with a round left, #704's shape); the first
+two fail with the mark removed; the last two fail with a round counted by
+its driven groups (`pre_sha`) instead of its draws.
+`tests/test_redrive_round_finished_from_record.py` (9 tests, #703) pins
+DESIGN §6 *A delivery re-drive group whose commit is on record is finished,
+never redone* and §13 *A round finished from its record draws its count
+again*, on the real `_run_delivery_redrive` and `_resolve_in_flight_redrive`
+over a real staging tree (the `World` of `tests/test_delivery_redrive.py`),
+killed by a real SIGKILL in a forked child: a group killed after its commit
+is finished on resume with one implementer session, its commit shipped and
+its count drawn once; a measurement recorded for the commit is not taken
+again; the first resolution (as `_run_phases` makes it) finishes the group;
+commits past the record are taken back and only that step redone; staging
+that does not descend from the record, or is not clean on it, is rolled
+back and redriven; a finish
+cut off again is rolled back with its count spent; and a finish cut off by
+leerie's own pause, however often, is still finished. Six fail on the
+pre-fix code and with the finish disabled (the implementer is driven twice);
+the other two pin the rollback branches both keep. The group killed after
+its commit and the finish cut off again also read the round ceiling's count (`_redrive_rounds_spent`, DESIGN §13 *A round
+handed back spends no budget of any kind*): a group finished from its record
+carries no `interrupted` mark and counts as one spent round, and a finish cut
+off again is marked `{refunded: false}` and counts with its redo, as the
+owner's counter does; the first fails with a finished group marked handed
+back.
+Its ninth drives the real re-drive over the #699 own-probe trade
+(`tests/test_ratchet_watches_probe_made_pass.py`'s replay) and ends the
+process between round 2's rollback write-ahead (`_rewind_ahead`) and its
+reset: the resume finishes the group from its record, rolls it back for the
+trade and records the pair once, and contests nothing, because the verdict
+reads earlier groups' trades from `in_flight.verdict.trade_pairs`. Read from
+the running record instead, the replay meets the group's own pair as an
+earlier group's and contests item 1's probe on a single trade. It fails on
+origin/main too, where nothing is finished from a record.
 `tests/test_round_charge_refund.py` drives every round-charged repair loop
 for real (DESIGN §13 *A round a crash interrupted hands its charge back,
-once*) — the wave-end blocked and coverage re-drives, the completeness
+once*) — the wave-end blocked and coverage re-drives (each read on the
+counter it draws: `redrive_rounds[sid]`, and `coverage_redrive[sid].drawn`
+for a coverage round, #609), the completeness
 re-drive (alone and nested in a blocked round), the delivery re-drive, the integration repair round and the held-out rewrite —
 each interrupted by a real SIGKILL in a forked child and resumed from a
 fresh `State` loaded from disk: one kill hands the round back and reruns it,
@@ -9552,6 +10262,41 @@ group's charges, its round (`in_flight.charge`) and its evidence keys
 (`in_flight.handed`, #544), each once: dropping either call fails it
 (`redrive_rounds` reads `{'s1': 2}`, or `evidence_handed` keeps `0:judge`),
 and it fails on the code before #505, which has no `_charge_round`.
+`tests/test_redrive_marker_clears_per_round.py` (DESIGN §6 *A re-drive
+interrupted mid-round is undone, never integrated*; #707) pins that a
+wave-end round's in-flight marker ends with that subtask's own verdict, not
+its slowest sibling's: the real `phase_execute`, both wave-end re-drives and
+the real resume (`State.load`, `_undo_interrupted_redrives`) over a real
+repo, with only `_settle_subtask` and the coverage measurement scripted.
+Two subtasks are re-driven in one round; `a`'s round settles (blocked:
+`unconverged`; coverage: `complete`), then `b`'s session dies. Reloaded from
+disk, only `b` is still marked, `a`'s count stays spent (`redrive_rounds`,
+`coverage_redrive[a].drawn` read 1), and the resume re-drives `b` alone —
+`a` keeps its status, its coverage round is not marked interrupted and its
+re-drive commit is merged. Both tests fail on the pre-fix code (both
+subtasks marked; `a`'s count handed back to 0), and each fails alone with
+only its own loop's fix undone.
+`tests/test_round_charge_pause.py` (DESIGN §13 *An account pause is not
+charged*, *Each hand-back is announced once*; #639) drives the real `main()`
+with only `_orchestrate` stubbed — it draws a round on the run's `State`,
+has the load's refund use the round's once (a crash), redraws the same
+count and raises `TerminalAuthFailure`, a rate-limit `RateLimitedExit` or an
+out-of-credits one — and reloads from disk: the saved record carries
+`paused` (`login`, `rate_limit`, `out_of_credits`) and the load hands the
+round back to 0 with `round_refunds` still naming only the crash's draw. The
+same history unmarked (a crash) keeps the round spent. The real delivery
+re-drive cut off by a rate-limit pause three times in a row reads
+`redrive_rounds {'s1': 0}` after each resume, records no `round_refunds`,
+then reaches its verdict on the fourth with one round charged; a group's
+evidence key (#544) whose once a crash used is handed back by
+`_resolve_in_flight_redrive` on each of two login pauses; and one `State`
+loading an open charge four times logs its hand-back once. Six of the seven
+fail on the code before #639 (the crash case passes there, as it must);
+undoing the paused branches and the once-per-owner log fails the same six,
+and removing only `main()`'s `_mark_round_charges_paused` calls fails the
+three `main()` cases. `tests/test_terminal_auth_routing.py`'s executed
+auth-handler body also asserts the open charge it is given comes out marked
+`login`.
 
 ## Every confined process has its own home
 
@@ -9644,7 +10389,7 @@ file's hunk cited by its own import. Before the fix it was confirmed unmet
 verified code is met. With the rule reverted to `_ABSENT_UNCHECKED` alone, two
 of the five fail: the screen test and the #587 pass.
 
-## A test whose imports reach no production file is coupled by its text
+## A test whose imports reach no production file is coupled to every change
 
 `tests/test_unreached_test_coupling.py` (DESIGN §9 *A command the task
 forbids*) runs the real `_coupled_test_files` and `_measure_axes` (only the
@@ -9660,9 +10405,9 @@ tree-reading guard: `tests/test_data_change_keeps_tree_guard.py` keeps a test
 that imports nothing and names nothing coupled to a data-only change, a data
 plus source change and a document change (barnacle #800). A test that names a
 production file (an end-to-end test spawning a script, in JS/TS or Python) is
-coupled to that file only. An import-coupled test keeps its import coupling,
+coupled to every change too, not to that file only (#605). An import-coupled test keeps its import coupling,
 `direct=True` stays imports-only, and a forbidden suite's scoped replacement
-runs the guard. `_change_reach` reaches the import-less, name-less test from
+runs the guard. `_change_reach` reaches every import-less test from
 every change, so the narrowing never carries its pass, and a path no graph
 holds stays unknown. Four of the five fail on the pre-fix code; the `direct`
 one passes on both. Barnacle #800 (0.95.0): the shipped tree's scoped set was the
@@ -9674,6 +10419,42 @@ unchanged `pkg/other.py`, and `tests/test_one_measurement_per_change.py`'s
 `Run` and `js` fixtures give `tests/test_other.py`, `src/other.test.ts` and
 `src/helped.test.ts` a production import, since a test importing nothing is
 now coupled to, and reached by, every change.
+
+`tests/test_tree_scanning_guard_coupling.py` (#605, barnacle #920 run
+b13-891) builds a real git tree shaped like that run's: a guard that walks
+`src/`, imports nothing of the product, allowlists `src/lib/http.ts`, and
+holds `out.push`, beside a production `push`. The change adds a bare request
+to a file the allowlist does not name. `_coupled_test_files`, `_change_reach`
+and the forbidden suite's replacement (`_measure_axes`, only the command run
+stubbed) each select the guard, and still leave out the test no change
+reaches. A fourth test (tree-sitter only) has the allowlist name the changed
+file and pins that `_name_coupled_tests` keeps the guard although its `push`
+matches a product definition. On the pre-fix code all four fail: the first
+three because naming files bounded the guard's reach, the fourth because a
+shared word narrowed it. Undoing either half of the fix alone fails its own
+tests.
+
+## A test that names a directory whole lists it
+
+`tests/test_tree_listing_test_coupling.py` (DESIGN §9 *A test that names a
+directory whole lists it*, #670, funeralworks on 0.113.76) builds a real git
+tree shaped like that run's: a typography guard that imports a style helper of
+the product and walks `src/app` and `src/components`, a guard that imports the
+same helper and globs `src/components/**/*.tsx`, a test naming
+`src/components` only on the way to `card.tsx`, and one computing a name there.
+The forbidden suite's replacement (`_measure_axes`, only the command run and
+the install stubbed) runs both guards when the run adds
+`src/components/hero.tsx`, and neither of the other two; `_coupled_test_files`
+and `_change_reach` hold both guards for a change to `card.tsx` beside its own
+test, with the path's reach still known; an added file reaches its listers and
+stays unknown; a change outside every listed directory couples no lister; and
+`_listed_paths`' values are pinned (a path to a file, a computed tail, a bare
+wildcard name nothing; a list of paths, a glob, a path relative to the test
+do). All five fail on origin/main 4491feed (0.113.77): the replacement ran
+nothing, since no test was coupled. With `_tree_listers` returning nothing,
+four fail (the `_listed_paths` values test does not call it), and so does
+`tests/test_scoped_replacement_by_name.py`'s reader test, which now expects
+the test listing `scripts` to run.
 
 ## A forbidden suite's replacement runs the tests of what changed
 
@@ -9693,7 +10474,9 @@ names its function, a method body its class, a nested function its top-level
 function, an import nothing, a continuation line its statement's binding; a word
 in a string or a comment is no reference; a changed file is read by its path, or
 by a file name that is no word of code, never by a word (`bin/area`, named like
-a function) or its directory (`scripts`); a file no parser reads has unknown
+a function) or by its directory named on the way to another file
+(`scripts/other.sh`), while a test listing the directory whole
+(`os.listdir('scripts')`) reads it (#670); a file no parser reads has unknown
 names. Needs tree-sitter (skipped without it). Seven of the twelve fail on
 origin/main 543eb1ec (0.113.40, #592's rule). Mutations, each failing tests of
 the file: naming every enclosing definition (2), `_data_readers`' needles in
@@ -9803,7 +10586,9 @@ budget counting each run up to its share now, never hold a CPU twice within
 one run, never admit a claim before an older claim of its own run, never
 change a held claim's CPUs, and every command's affinity, `nproc`,
 `os.cpu_count()` and Node's `availableParallelism()` equal its grant at every
-sample of its life; two runs' simultaneous uncapped measurements (real
+sample of its life (`os.cpu_count()` from Python 3.13; on an older
+interpreter, which ignores it, the `PYTHON_CPU_COUNT` the command is told —
+CI runs 3.10–3.12, `_PY_COUNT`); two runs' simultaneous uncapped measurements (real
 `_run_contained`) hold disjoint halves of the CPUs, where before the budget
 each saw every CPU (this one fails on the code before the budget); another
 run's holder of 3 of 4 CPUs, admitted while it was alone, keeps its tree's 3
@@ -9826,7 +10611,9 @@ all four fail on the code before, never granted); three other runs and this
 one divide 9 CPUs (2 here), and a
 SIGKILLed run's record is reaped (3 here); a measurement beside three live
 workers keeps one unit each for their commands, which are their sessions' and
-not counted again; a run with no worker live gives its capped command its
+not counted again (on 8 CPUs whatever the host's: `_host_cpu_list` stubbed,
+since a grant is drawn only from the CPUs the process may run on and these
+in-process claims pin nothing); a run with no worker live gives its capped command its
 whole share, half once one worker is live, and that worker's next command the
 whole share once it is alone; a SIGKILLed holder's waiter is admitted; three
 processes churning 60 claims each never lose a live record to a reader's reap;
@@ -10003,6 +10790,26 @@ With the long form disabled, 9 of the 10 far-leak, large-selection,
 long-command and 2,700-file tests fail; the one that passes is the forbidden
 check, which runs before any launch.
 
+## The delivery judge cannot spend the fixing rounds' budget
+
+`tests/test_delivery_judge_budget_share.py` pins DESIGN §13 *Judging cannot
+spend the budget the fixing rounds need* (#631) through the real
+`_delivery_judge_unmet` over a real git tree whose diff adds 12 separate
+hunks; only `claude_p` is scripted, as a judge that answers one hunk per
+round (so every round asks every pending hunk again):
+- with `max_total_workers` 50 and a 0.40 share, exactly 20 calls are
+  charged (`worker_count` and `delivery_judge_worker_count` both 20), the
+  gate ends in `DeliveryJudgeBudgetExceeded`, and the next fixing
+  `bump_workers` is the run's 21st call;
+- at the default cap the same gate pays its full 95 calls and returns no
+  unmet item: the share is a backstop;
+- a share already spent refuses the gate's first call: nothing is spawned
+  and neither counter moves;
+- `_bump_delivery_judge_workers` refuses at exactly `share * cap`
+  (parametrized over two shares).
+Mutation: the three spawn points put back to a bare `st.bump_workers`
+fail 3 of its 8 tests (the counter runs to 50; a spent share still spawns).
+
 ## A decision the fix adds is decided by code, and a break is checked twice
 
 `tests/test_delivery_decisions.py` pins DESIGN §8 *A set over the code the
@@ -10048,8 +10855,11 @@ on real git repos (no mocked blame):
   `test_real_git_unlisted_language_whole_file_fallback`: `.c` / `.sh` files,
   which no language table lists, route by blame for a line cite and
   whole-file (subtask files, then a kept re-drive group's diff) otherwise.
-- `test_real_git_vendored_and_test_paths_never_route`: `node_modules/`,
-  `.venv/` and `tests/` paths route to no one, cited or whole-file.
+- `test_real_git_vendored_paths_never_route_test_paths_by_line`:
+  `node_modules/` and `.venv/` paths route to no one, cited or whole-file; a
+  `tests/` path routes by the cited line's writer, never whole-file (#685).
+- `test_real_git_test_file_citation_routes_by_line_only`: a run-written test
+  line routes to its writer; a pre-run line and a line-less location do not.
 - `test_real_git_outside_subtask_commit_routes_to_no_one`: a line written by
   a commit in no subtask's set (a conformer's) routes to no one, though `s1`
   touched the file; `s1`'s own line in the same file still routes to `s1`.
@@ -10070,6 +10880,33 @@ within one file); a line blamed to a pre-run or conformer commit is shown to
 no group; and a note routed only by a probe's owners carries no location,
 the case the 2026-11-29 measurement of #480 found handed to a subtask that
 never wrote it.
+
+`tests/test_redrive_located_test_lines.py` (#685) drives the real
+`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
+a process item judged unmet at a line of a test file a subtask's integrate
+merge added: the item reaches that subtask (not `no_code_target`), its prompt
+names the cited-lines carve-out, and a round changing only the cited line is
+kept, while one also rewriting an uncited assertion is rolled back as an
+added-test breach; a comment-only fix at the cited line (the runner's
+agreement stubbed, the restore real) is not put back. Unit cases pin
+`_redrive_located_test_licence` on real git: a change or insertion inside or
+beside the cited range is licensed; a change outside it, a deletion, a
+non-process note or a line-less cite is not.
+
+`tests/test_redrive_ci_located_test_layout.py` (#700) drives the real
+`_run_ci_parity_final` (a real lint gate over the run's own test, red while
+its imports are unsorted) and the real `_run_delivery_redrive` with a real
+pytest, through `tests/test_comment_only_test_change.py`'s re-drive world: the
+red gate's `unmet` entry carries the diagnostic its run printed; a round that
+sorts the test's imports and lays it out again is kept
+(`ci_layout_licensed`, no `added_test_breach`) and the check is green on the
+final tree; the same round that also weakens an assertion, or swaps two
+statements so a case's outcome changes (the runner's disagreement), is
+rolled back as an added-test breach. Value cases pin `_layout_only_change`
+on TypeScript and Python (order, whitespace, separators and a string's
+quotes are layout; a literal, an operator, a comment, a skip, a tuple's comma
+and a quote inside a string are not), and `_redrive_ci_test_licence` on real
+git (a file a handed `ci_check` note names under its `cwd`, and no other).
 
 ## A run-written case counts as evidence only if it fails on the base
 
@@ -10139,6 +10976,27 @@ measurement's base reruns are all real: B\*'s kept rerun history
 (`_base_rerun_served`, `_record_base_rerun`) is neither read nor written under
 `memoize=False`, since a kept rerun has no report to read a case's status or a
 load error from; with that gate dropped the test fails.
+Only what can change a verdict is measured, and every rerun that finished
+keeps its say (#610), on the same real git and pytest:
+`test_a_case_the_run_left_as_it_was_is_never_rerun_on_the_base` and
+`test_a_run_that_changed_no_case_reruns_nothing_on_the_base` read from the
+commands that really ran that a file whose only change is a comment outside
+every case is never on a base rerun's command line (and a run with no other
+test file runs only the tree's own run), its case in `unchanged` with no base
+status; `test_a_base_rerun_with_no_report_takes_nothing_from_the_ones_that_finished`
+withholds the second base rerun's report (as a budget cut does) and the first
+still gives every case its status;
+`test_a_head_rerun_with_no_report_leaves_the_finished_ones_their_say` does the
+same to the last head rerun of the pass over a file the base cannot load, and
+the case still reads `new_on_head`; and
+`test_a_case_no_finished_base_rerun_measured_has_no_status` pins that a rerun
+with no report is still no verdict. Against `origin/main` the first four fail
+and the last passes, as it should. Restoring `todo = sorted(seen)` fails 7 of
+9 tests (the 5 added and the 4 existing ones changed because an unchanged case
+no longer carries a base status); restoring the `pairs_required` floor
+fails 2 (the two missing-report tests). The #589 command test now compares
+the base command's file set, since the files' order is B\*'s shortest-first
+sizing by recorded duration.
 `test_a_decision_in_a_run_written_test_file_is_located_not_gated` pins that
 the rule governs a citation as evidence only (#561's decisions over the run's
 hunks met it on rebase): over the same real measurement, a decision whose `at`
@@ -10148,6 +11006,33 @@ gives `_delivery_breaks` the `defensive` break on those lines, and
 `_verify_delivery_cite` still reads the two cites `test_outside_case` /
 `test_passes_on_base`. With `_delivery_breaks` reading `_verify_delivery_cite`
 instead of `_delivery_cite_located` it fails (`None` for the breaks).
+`test_a_whole_diff_item_is_answered_by_its_hunks_own_lines` (parametrized
+over `run_additions` and `run_decisions`) pins #612 on the real
+`_delivery_judge_unmet` over the same real measurement, only `claude_p`
+stubbed: an item over the run's whole diff, its judge answering every hunk
+`met` by the first line the hunk adds — for the two whole run-written test
+files an import above every case (`test_outside_case` as evidence), on
+`run_decisions` one of them as a decision's `at` — is answered by its first
+call: one judge call showing all six entries, one sample, the item met, no
+`not_inspected`. Before the fix (and with `_delivery_entry_cite_status`'s
+own-hunk branch disabled) both cases fail: each sample asks the two hunks
+again over `d1_pack_items` rounds and the item ends unknown.
+`test_the_base_status_rule_still_holds_off_the_entrys_own_hunk` pins the
+rule's scope: the header import and a base-passing case inside the entry's
+hunk read `ok` for that entry, but the import answering a declared entry
+reads `test_outside_case` and the base-passing case cited for another
+file's hunk `test_passes_on_base`; a fabricated quote inside the hunk stays
+`absent` (a mechanical unmet); `_delivery_answered_entries` and
+`_delivery_screen_sample` answer only the own-hunk part; a decided part
+whose decision is on the header answers its hunk. With the own-hunk branch
+disabled it fails.
+`test_a_hunk_answered_by_its_own_lines_leaves_a_worker_only_met_to_a_person`
+pins that `_mark_worker_only` reads a part's citations as the screen does
+(`_uncited_worker_commands` through `_delivery_entry_cite_status`): a met
+whose hunk part is answered by its own lines and whose other part rests
+only on a worker's `RECORD` entry is `record_worker_only` with that
+command, not `part_uncited`. With `_mark_worker_only` not passing the
+checklists it fails.
 `test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
 normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
 on the lines it returns the window's start (0) instead of line 4.
@@ -10179,6 +11064,33 @@ On origin/main the real-path test fails by value (`[] == [0]`). Mutation-
 checked: dropping the `surface` break turns 5 tests red; skipping the
 witness check turns 7 red.
 
+## A falsifier's shell runs its probe and reads
+
+`tests/test_falsifier_probe_shell.py` (DESIGN §8 *A falsifier's shell runs
+its probe and reads*, issue #622) runs the real `_falsify_items` on the
+synthetic pytest repository of `tests/test_regression_item_falsified.py`,
+only `claude_p` and the TS AST facts stubbed. Inside the sample, after it
+writes its probe and a lead, the settings are built as `claude_p` builds
+them (`_worker_guard` for the call's own tools and worker) and the real
+`scripts/forbidden-command-hook.py` decides real PreToolUse events in the
+sample's own checkout.
+
+- Denied, each with the reason naming the repository's scoped form: the
+  tracked test file alone or beside the probe, the whole suite, the root,
+  a file list in a shell variable (the #622 shape), a loop over test
+  files, a background batch, a substitution, `sh -c`, `xargs`, and an
+  ad-hoc interpreter call.
+- Let through: the probe (with options and a `::case`), the probe after a
+  `cd` into its directory, a lead, `git diff`, and reads.
+- The deny reason is one of the notices `_worker_guard` sends the same
+  worker (#292); no other acting worker gets the payload or the notice;
+  the real `claude_p` argv of a falsifier carries the grant built from
+  the repository's `test_scoped`.
+
+Against origin/main's code 3 of the 5 are red (the let-through test and the
+other-workers test hold there too). Mutation-checked: turning the hook's
+deny off turns 2 red; `_names_tracked_test` always False turns 1 red.
+
 ## A "no regressions" item is always a falsifier item, confirmed base against head
 
 `tests/test_regression_item_falsified.py` (DESIGN §8 *A test outcome is the
@@ -10209,14 +11121,43 @@ given flip result or a raise (named in its docstring).
     is recorded with a typed reason and never the raised text.
   - Real detection lists the item under "Needs human verification".
 - The probe stores:
-  - A sample the base check rejects never touches the item's store, which
-    an earlier confirmed sample and the ratchet's watch read.
-  - A confirmed sample is the store's only entry.
+  - A sample the base check rejects never touches a store an earlier
+    confirmed sample saved, which a re-check and the ratchet's watch read,
+    and leaves nothing behind.
+  - A confirmed sample's content-named store (`<name>-<_probe_digest>`) is
+    the only one left: the per-sample scratch store is removed.
 - The ratchet's watch reads a case its commit never ran as no verdict: the
   row is unmeasured and not accepted.
 - `_regression_hunks` diffs a renamed file as its old and new path, so only
   the edited lines are shown. A file name git cannot decode still reaches
   the hunks.
+- Every item carrying a test outcome, the whole item or a part its
+  `part_checks` type `test_id_diff`, gets `_test_outcome_note` in its
+  falsifier payload (#614): existing tests' outcome is leerie's, the
+  worker runs none of them, only its probe, and the held-out leads stay
+  runnable. A mixed item's note names its test-outcome part, and the item
+  gets no regression leads. A whole item gets
+  the note with no hunks and no findings. A plain item's payload is byte
+  for byte unchanged, the base-tree falsifier gets no note, and a
+  `part_checks` entry naming no declared part types nothing.
+  Mutation-checked: against origin/main's `leerie.py` 6 of the 7 new tests
+  are red (the base-tree one holds there too); narrowing
+  `_test_outcome_claim` to the whole item turns 2 red; dropping the note
+  from `_falsifier_user_prompt` turns 2 red.
+- The base check is the probe's, not the item's shape (#698): a mixed
+  item's sample whose `item_span_quote` lies in its `test_id_diff` part
+  (`_regression_probe`) is base-checked. One failing on the run's start
+  too is not confirmed and keeps no saved probe; one passing there stays
+  confirmed. A probe quoting the other part keeps no base check and stays
+  confirmed. Real detection lists a mixed item whose regression probe's
+  base check is unmeasured under "Needs human verification".
+  `_regression_probe` is pinned on 10 cases (whitespace normalised, a
+  sentence span the part does not contain is not the part's), and the
+  mixed note asks a regression probe to quote its part's words.
+  Against origin/main's `leerie.py` 13 of the 14 new tests are red (the
+  other-part one holds there), and so is the edited #614 mixed test.
+  Mutation-checked: deciding the base check by `_test_id_diff_item` again
+  turns 3 red; the old `_set_regression_base_gap` filter turns 1 red.
 
 ## A restored regression is the one progress that pays for a break
 
@@ -10287,3 +11228,360 @@ controls and the confirmation passing. Mutants: the retype in
 measured red fails 1; `_round_axis_regressions` back to launch failures only
 fails 1; the reason text removed fails 2; `_axis_no_test_ran` reading a run
 after a failed install fails 1.
+
+## A heal replay is a run of its own state root, and only a worker's failure is a failed sample
+
+`_replay_capture` builds a `_ReplayState` whose run directory is
+`<tmp>/runs/replay` under its own `state_root` (the replay's temporary
+directory), so `claude_p`'s `_checked_state_root` holds for it. Since #599
+every replay raised `AttributeError` there, and `_replay_and_judge_sample`'s
+`except Exception` turned each into an empty envelope: every baseline and
+patched heal sample was judged failed, and no test saw it, since the heal
+tests stub `_replay_capture`. The catch is now `(WorkerError,
+subprocess.TimeoutExpired)`. `tests/test_replay_capture.py`:
+`test_a_heal_sample_judges_the_replay_it_ran` drives the real
+`_replay_and_judge_sample` and `_replay_capture` with only `_invoke` and the
+judge stubbed, and asserts the judge was handed the replay's result as a
+success; `test_a_failed_worker_is_a_failed_sample_a_defect_is_raised` asserts
+a `WorkerError` is a failed sample with the captured response kept, and an
+`AttributeError` propagates. `tests/test_phase_single_state.py`'s heal test
+passed only because the replay crashed: its capture record now carries the
+`user_content` `_capture_call` writes, and its stub fails a `_ReplayState`
+spawn as a worker fails, asserting the replay ran first on its own state and
+the judge then got the run's `State`. On origin/main fb736ef3
+`test_replay_capture.py` gives 5 failed, 1 passed (#617). Mutants: the old
+`<tmp>/replay-run` layout fails 6 of its 8 and 1 of
+`test_payload_only_workers.py`; the broad catch restored fails 1.
+
+## A falsifier's read of what the exercised code wrote is behaviour (#637)
+
+`tests/test_delivery_detection.py::TestAReadOfWhatTheRunWrote` (4 tests) runs
+the real `_falsifier_gates`: real git, and real pytest B\* runs through the
+held-out sandbox emulator. Only the TS AST facts are stubbed, with a
+`readFileSync("out/schema.ts")` read and a probe file that writes and execs
+nothing itself. The repository's program writes `out/schema.ts` when called,
+and the probe asserts on its content. The sample confirms with
+`coupling == {"coupled": False, "reasons": []}`, and the pristine checkout
+keeps neither the probe nor `out/`. Three controls on the same runs stay
+coupled with their reason:
+- a read of the tracked `gen.py`, which the runs did not write;
+- the written read after a non-fresh copy;
+- the written read when the probe file itself writes `out/schema.ts`.
+
+`TestWrittenPolicy` (18 cases) pins which literals name the runs' output.
+- Behaviour:
+  - a whole-segment suffix;
+  - a template's tail;
+  - a rewritten tracked file;
+  - a probe that only writes an input elsewhere and execs the program.
+- Still counted:
+  - a partial segment;
+  - a basename that also names an unwritten tracked file (`index.ts` with
+    `src/index.ts`);
+  - a tail-less `${}.ts`;
+  - a second literal that is not written;
+  - an empty `written`;
+  - a probe file that writes the read path (directly, or as a copy's
+    destination);
+  - a write whose target no literal names;
+  - a shell text or copying tool anywhere in the file;
+  - facts without `file_writes`/`file_execs`.
+
+`TestCouplingPolicy::test_another_cases_copy_is_in_the_whole_files_facts`
+(2 cases) runs the real facts script on a two-case TS probe. The `reads` case
+reaches no copy, but the `copies` case puts `src/lib.ts` at the path `reads`
+reads. The facts' `file_writes` carries it, and the read counts. Without
+that case it is the run's output.
+
+`tests/test_sandbox_written_files.py` (4 tests, runs on any host) pins the
+shim's `_written_files` over two plain directories standing in for the
+overlay's layers:
+- a new file and a rewritten one are listed;
+- a copy-up with the lower's modification time, a link and a placed file
+  are not;
+- a regular file over a lower link is listed;
+- the `WRITTEN_MAX` bound holds;
+- `--written-fd` needs `--sandbox`.
+
+`tests/test_landlock_isolation.py::test_the_files_the_run_wrote_come_out`
+runs the real `--sandbox` (skipped where the host cannot build one). It
+passed in the leerie image under the `leerie-container` profile, run by hand
+without pytest. A `chmod`, a `touch -a`, an open for appending, a deletion,
+a link and the placed probe leave only the created `gen/schema.ts` and the
+rewritten `tree.txt` on the list, and the view on disk is unchanged.
+
+Mutants:
+- the R1 exemption disabled fails 8 of the 24 tests in the three classes
+  above;
+- `_coupling_probe_writes_none_of` always true fails 8;
+- `_falsifier_gates` passing `written_into=None` fails the confirm test;
+- the shim's modification-time comparison removed fails 1 of
+  `test_sandbox_written_files.py`.
+
+## A reader of the run's change is told where the run started
+
+The delivery judge and its enumerator read the commit the run ships and
+judge the run's change, but their payload named no commit to compare
+against, so they looked for one with `git log`, which discipline (1)
+refuses them (#645). `tests/test_run_base_named_to_judges.py` drives the
+real `_delivery_judge_unmet` over a real git tree (the run branch cut at one
+commit, one more file committed on it) with only `claude_p` stubbed. Inside
+the stub, in each reader's real working directory, it diffs the commit the
+prompt's `RUN BASE` section names with the command the grant already holds
+(`git diff --name-only <base>`) and asserts the result is exactly the run's
+changed file, for the enumerator and the judge alike, with
+`TREE_READER_TOOLS` unchanged and no `git log` in it. A run with no
+`base_sha` names none, and `_run_base_section` states the three
+`git diff` forms against the base. Against origin/main's `leerie.py` 2 of
+the 3 tests are red; dropping the section from `_pack_prompt` turns 1 red.
+
+## A base-tree reader's git names only the commits it is given
+
+Discipline (1) was held only by the base-tree readers' grant, which
+pre-approves and denies nothing: the CLI approves read-only git with no
+grant, and `git show HEAD:**`'s wildcard matches a second `<ref>:<path>`
+that leerie's reader hook then allowed in a loop or variable form (#656).
+`tests/test_base_tree_git_refs.py` drives the real hook script with the
+settings `_worker_guard` builds for `SATISFIED_PROBE_TOOLS` and
+`TREE_READER_TOOLS`, a real PreToolUse event, in a real repository whose
+branch `other` carries what HEAD does not: the issue's forms (`git log -1`,
+`git show HEAD~1:<path>`, the wildcard's second argument, its loop and
+variable forms), ranges, `--all`, `:/<text>`, `sh -c`, `$(…)`, `xargs`,
+`GIT_DIR=` and `-C` are denied on both lists, a tree reader's `git grep`
+and `git ls-files --with-tree` of another commit too; HEAD, the index, the
+working tree and the prompts' loop forms stay readable, and git after a
+`cd` out of the worker's tree is denied. A commit the call
+names (`read_revisions`) is readable and opens no other. The call sites are
+driven for real (`_delivery_judge_unmet`, `_ratchet_judge`, only
+`claude_p` stubbed): the guard built from each call's own arguments lets
+the delivery readers diff the run base and the ratchet its `pre_sha`, and
+denies a branch the run never had. Against origin/main's `leerie.py` all
+70 then written were red (`_worker_guard` takes no `read_revisions`), and
+`test_git_show_head_grant.py::test_another_ref_is_denied` 2 of 2; with the
+hook's deny disabled 45 of the 71 are red, with 2 in
+`test_git_show_head_grant.py` and 7 in `test_reader_shell_grant.py`; with
+only the leave-the-tree rule removed, its own test is red.
+
+## A base-tree reader's repository holds only the commits it is given
+
+A git that a base-tree reader's granted program starts (`awk`'s `system()`
+or a pipe in its program, GNU `sed`'s `e`) was read by no rule, and the
+reader's tree and grant reached every branch of the run (#662).
+`tests/test_base_tree_reader_repo.py` drives the real `claude_p` ->
+`_invoke` -> Landlock shim with a stub `claude` that runs each command as
+the CLI runs a Bash-tool command (through `CLAUDE_CODE_SHELL_PREFIX`), in a
+worktree of a real run repository whose branch `other` holds a file HEAD
+lacks. Not isolated (a developer host, CI), every git the reader starts
+fails closed and no output names `other`'s commit or file; the converse
+(`INSPECT_TOOLS`) reaches `other`, so the world is not empty. Direct tests
+pin `_make_reader_repo` (no ref, `rev-list --all` is HEAD, `other`'s blob
+absent, status of the tree clean), `_reader_commits` (a non-commit raises
+`WorkerError`) and the grant (no read of the run repository or the user's
+checkout, the overlay `(tree, view)`, `git_dir`, `ValueError` without a
+checkout). `test_leeries_own_repository_is_not_read_by_a_reader` holds
+leerie's install's repository (`_repo_store_dirs(ROOT)`) out of a reader's
+reads and in an inspect worker's; a race test pins that a call arriving
+while a cancelled holder's build still runs shares that build and finds its
+repository in place. The isolated half (`real_heldout_sandbox`, skipped where the
+host cannot isolate) asserts `awk`/`sed`/the CLI's own git print HEAD
+alone, status is clean, `git diff --stat <base>` and `git show HEAD:<path>`
+answer. `test_worker_confinement.py`'s I6 read test now uses an inspect
+worker, and its tree-reader write test expects the reader's `git grep` to
+fail there (no overlay without isolation).
+
+## An unmet vote rests on a fact code checks
+
+A judge that verified "these paths are left untouched" had no citation form
+code checks, so its correct `met` was rejected as uncited and counted as an
+unmet vote naming no failing part; and a `met: false` whose parts were all
+`met` counted on its boolean (#669). `tests/test_unmet_vote_names_its_failing_part.py`
+runs the real `_delivery_record`, `_delivery_judge_unmet` and
+`_ratchet_judge` over a real git tree with a recorded own start, only
+`claude_p` stubbed. The #669 item with an `UNCHANGED:<path>` cite is met; a
+judge's own `git diff` in `RECORD` still verifies nothing; a change under
+the path refutes the claim (rejected, the item stays unmet).
+`test_the_citation_statuses` pins `_verify_unchanged_cite`'s values: a
+bracketed directory is itself, not a glob class (`routes/[id]/` ok,
+`routes/i/` found); a directory the run added is found; a path naming
+nothing then or since, a `..` path and no own start are
+`unchanged_unmeasured`, which leaves the part `not_inspected`, never an
+unmet vote. A `met: false` over all-met parts is no unmet vote in the
+judge or the ratchet; a part typed `unmet`, a met part the tree refutes
+and a part left `not_inspected` keep their outcomes.
+`test_unchecked_absence_no_verdict`'s exact pin of `_ABSENT_UNCHECKED`
+now includes `unchanged_unmeasured`.
+
+## An axis command runs in the environment its merge check declares (#678)
+
+`tests/test_axis_ci_env.py` (DESIGN §9 *An axis command runs in the
+environment its merge check declares*) drives the real phase-4 steps over a
+fixture repository whose workflow gives `python3 build.py` and the pytest
+command the variable `APP_MODE`; the build "fails at config load" without it.
+Only `claude_p` (the `ci_checks` worker), the broker and `resolve_blt` are
+stubbed.
+
+- `test_the_base_build_axis_runs_in_its_checks_environment`: discovery, the
+  base-health baseline and the CI parity baseline in `phase_execute`'s order
+  measure the base build and test axes green (`summary == "built"`, no
+  failing IDs, no red axis), `axis_env` holds both axes' variables, CI parity's
+  build gate is `plain`, and the worker ran once.
+- `test_once_ci_parity_ran_the_base_build_axis_is_green`: the same through
+  `_capture_ci_parity_baseline` and `_capture_conformance_baseline` alone,
+  the only test that runs on origin/main without a new name: there it fails on
+  the value, `(False, 'config: APP_MODE is missing')`, #678's shape.
+- `test_a_later_measurement_and_a_failing_id_run_use_it_too`: a later commit's
+  `_measure_axes` and a `_capture_failing_test_ids` run (the B* reruns' path)
+  pass in the same environment.
+- `test_without_a_matching_check_the_axis_runs_as_before`: the anti-vacuity
+  partner — a CI that runs the build another way gives no environment, and
+  the base build is red as before.
+- `test_discovery_precedes_the_base_health_baseline`: the call order in
+  `phase_execute` (structure, paired with the first test).
+- `test_the_match_is_the_command_at_the_root_of_a_gating_check` (6 cases),
+  `test_the_run_keeps_what_it_set_itself`,
+  `test_the_environment_is_part_of_the_memo_key`: `_ci_command_env_map`,
+  `_with_ci_env` and `_blt_memo_key` on values.
+- `test_a_report_run_keeps_the_ci_value_of_a_variable_it_adds_to`: a CI that
+  sets `PYTEST_ADDOPTS` (`-o python_functions=check_*`) for the test command
+  keeps it under the report request's `--junitxml`, so the failing-ID run
+  collects the `check_*` case; `test_the_report_request_composes_onto_the_base_environment`
+  pins `_acceptance_report_spec(base_env=)` on values (review round 2: the
+  request rebuilt the variable from the process's own and dropped the CI's).
+- `test_a_failure_the_base_shares_is_shown_as_the_bases` and
+  `test_a_failure_the_base_does_not_share_is_the_final_trees` (4 cases): the
+  judge's record line from `_orchestrator_results_digest`.
+
+Mutations: dropping the environment from `_measure_blt` fails 3 tests, from
+`_capture_failing_test_ids` 1, the digest's base note 2, and running
+discovery after the baseline 1; building the report request from the
+process's environment instead of `base_env` 2.
+
+## A command runs in the environment its merge check declares, whoever runs it (#708)
+
+`tests/test_settle_exec_ci_env.py` (DESIGN §9 *A command runs in the
+environment its merge check declares, whoever runs it*) reuses the #678
+harness above (`tests/test_axis_ci_env.py`'s `env` fixture and `_phase4`):
+the real discovery, base-health baseline and CI parity baseline, then the
+real `_settle_by_execution` on the staging tree. Only `claude_p`, the broker
+and `resolve_blt` are stubbed.
+
+- `test_a_verify_argv_a_merge_check_runs_takes_its_environment`: the #708
+  shape. CI parity runs `python3 build.py` green, and a `verify` argv that is
+  the same words settles `pass`, rc 0, on its first run, its output `built`.
+  On origin/main it is `fail`, rc 1, `config: APP_MODE is missing`.
+- `test_between_discovery_and_the_baseline_it_reads_the_discovery`: with only
+  discovery done (`ci_parity` has no `checks` yet) the same argv passes, read
+  from `discovery.checks`.
+- `test_a_scoped_form_of_an_axis_command_takes_the_axis_environment`: the
+  pytest command plus a file operand, which no check runs, takes the tests
+  axis's environment; the test it runs asserts the variable's value.
+- `test_a_command_no_check_runs_keeps_the_process_environment`: the converse.
+  In the same settle a script no check runs prints `APP_MODE=<unset>` beside
+  a build that gets the variable.
+- `test_the_lookup_is_exact_then_the_longest_axis_prefix` (4 cases) and
+  `test_without_recorded_checks_nothing_is_looked_up`: `_ci_argv_env` on
+  values: an exact check, an axis prefix, the longest of two axis prefixes,
+  neither; provenance is read on the staging tree.
+
+The first four fail on origin/main (the converse through its build half).
+Mutation: dropping `env=` from the settle's `_run_contained` call
+fails those four; the five lookup tests drive `_ci_argv_env` directly.
+
+## A persisted accounting value is never read in a unit it was not charged in
+
+`redrive_spent_sec` changed from each re-drive window's wall time to its
+worker time in 0.113.48, and nothing recorded which rule a stored value was
+charged under: a run started on 0.113.43 was resumed four times with
+20,432 s of wall time read as worker time against the 14,400 s budget, and
+its delivery re-drive stopped at once with unmet items open (#673).
+`tests/test_accounting_rule_reconciled.py` drives the real `main()` on a
+fresh run, rewrites its `state.json` to the shape an older release left, and
+drives a real `resume` through `_run_phases`' resume branch, stopped at the
+containment gate after the branch's state is saved. Pinned: a value from a
+run any pre-0.113.48 release ran is dropped and the budget reads as left; an
+unrecorded value from a run only 0.113.48+ releases ran is kept (and still
+reads as spent); a recorded rule is read over the versions (the two disagree
+in the test); a value recorded under another rule is dropped; a fresh run
+records the rule. `_accounting_rule_charged` is pinned directly over
+version histories (one pre-0.113.48 entry or one unparseable entry makes it
+None) and over a record that does not name the key (the version history
+decides). With the resume branch recording the rules without reconciling,
+the wall-time and other-rule cases fail.
+
+## The existing-behaviour record is saved before anything consumes it
+
+`_check_existing_behaviour` wrote its record once, after the cause
+classification, its questions and the task-contradiction judges had all run
+on it: a rate-limit pause during the judges left nothing on disk, and the
+resume measured the same commit again, about 40 minutes each time, replacing
+the earlier record with one that disagreed (#709).
+`tests/test_existing_behaviour_saved_before_consumers.py` drives the real
+`_check_existing_behaviour`, `_base_form_regressions` (real git, a real
+confined pytest, B*) and `_task_contradiction_verdict` on
+`tests/test_task_contradiction_judge.py`'s World, a tree breaking one pinned
+case in each of two test files, with only `claude_p` stubbed; the stop is the
+real `RateLimitedExit`, and the resume reads `state.json` back from disk.
+`test_a_pause_during_the_judges_keeps_the_measurement`: stopped at the second
+judge call, the record on disk is of the measured tree with both cases
+`changed` and the first verdict; the resume makes no second measurement and
+one judge call, for the case with no verdict, and keeps the measured commit.
+`test_a_pause_during_the_classification_resumes_it_on_the_saved_record`:
+stopped inside `_base_form_classify`, the record on disk carries
+`classify_pending: True`; the resume classifies it once, clears the flag (on
+disk too), judges both cases, and never measures again, and a later call on
+the same commit classifies nothing. On origin/main both fail (no
+`existing_behaviour` on disk after the stop); with the store moved back after
+the consumers, both fail the same way.
+
+## A repair round's progress is recorded step by step, and a resume continues it (#706)
+
+An acceptance repair round reached `state.json` only when it was settled, so
+every stop after its worker finished (a rate-limit pause, a restart, a login
+expiry) re-ran the worker on top of its own commit and re-measured
+everything. `tests/test_acceptance_round_resume.py` drives the real
+`_run_acceptance_gate` (real git, the real held-out evaluation, the real
+delivery ratchet; only `claude_p` stubbed), stops the process with a
+`BaseException` at one step, reloads `state.json` and runs the gate again.
+Pinned: a stop in the round's evaluation does not re-run its worker, and the
+round settles on the commit that worker left
+(`test_a_stop_in_the_rounds_evaluation_does_not_rerun_its_worker`); a stop
+after the merge checks calls neither the worker, the `gate-r1` evaluation,
+`_near_rejection`, `_ratchet_exec` nor `_ci_round_regressions` again
+(`test_a_stop_after_the_merge_checks_reuses_every_recorded_step`); a worker
+that committed and then raised is not re-run and its error is recorded
+(`test_a_worker_that_committed_then_failed_is_not_rerun`); a record HEAD no
+longer matches runs the worker again
+(`test_a_record_that_does_not_match_staging_redoes_the_round`). On
+origin/main's `leerie.py` all four fail; with `_round_resume`'s match
+disabled the first three fail, each on the worker being run again, and the
+fourth passes.
+
+## Every repository command leaves one record
+
+DESIGN §14 *Every repository command leaves one record* (#717): the facts of
+each command leerie ran — on which tree, with which install, for what, how it
+ended — existed only where it was started, so a re-run on a tree already
+measured could not be counted. `tests/test_command_record.py` (12 tests)
+drives the real spawners (`_run_streaming`, `_run_confined_capture`,
+`_ts_script_run`) on real git trees and reads `commands.ndjson` back: the
+tree against `git rev-parse HEAD^{tree}`, the dirty flag read before the
+command ran (an untracked file reads dirty, and the record never calls
+`_fresh_status`, the rehash whose cost is the tree's size), the exit, a timeout, held-out placed files by SHA-256 (a link
+is never read), reasons stacked outermost first through a task started
+inside, `_forget_installs` leaving nothing stale, and the entry
+(`_require_confinement`) naming the run so a second entry appends. The
+needless-rerun question is pinned as a query over the records: one unasked
+rerun found, a `confirm` rerun and a new commit not. Two rules over the
+source: every call of `_run_streaming` / `_run_contained` /
+`_run_confined_capture` outside the spawners lies inside a
+`_command_purpose(...)` declaring a purpose, and `_confined_argv` is called
+only by the recording spawners, the worker spawn and the entry's probes.
+`tests/test_view_moves.py::test_a_command_records_the_install_its_view_holds`
+drives the real `_measured_tree` twice: the record names the key the real
+install recorded and `install_reused` false at the first tip, true once the
+view moved with its install — and with the record's own git reads inside
+the install's read watch (the first form of this change) the view never
+moved: the reads became the install's inputs, and the test caught it.
+Without the record call the streamed-command tests fail (6); without the
+reason stacking and one purpose declaration, 4; with the reuse flag set
+false, the view-moves test.

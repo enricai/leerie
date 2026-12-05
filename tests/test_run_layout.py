@@ -1,9 +1,11 @@
 """A run directory is continued only by a leerie of its layout (DESIGN §6).
 
 A fresh run records `run_layout`; `resume` and `--phase` refuse a run
-directory whose layout differs (absent = made before the field) before
-anything writes in it; `leerie list` shows such a run with work left as
-`other-leerie`, and a bare `resume` does not pick it.
+directory whose layout differs and has no steps to this one (absent = made
+before the field) before anything writes in it; `leerie list` shows such a
+run with work left as `other-leerie`, and a bare `resume` does not pick it.
+A layout with steps is carried forward instead
+(tests/test_run_layout_migration.py).
 
 The old-layout fixture is shaped like a run directory main's code made after
 it cut its run branch: `run.json` has `branch`, `state.json` has neither
@@ -111,24 +113,21 @@ def test_resume_of_an_old_layout_is_refused_and_leaves_it_untouched(
     assert not launcher_file.exists()
 
 
-def test_resume_of_a_layout_4_run_the_workspace_moved_is_refused(
+def test_resume_of_a_layout_older_than_every_step_is_refused(
         leerie, repo, monkeypatch, capsys):
-    """A run directory of layout 4 — its repository at the flat `repo`, its
-    trees in `worktrees/` — is the layout the workspace's sibling layout
-    replaced (DESIGN §6 *The workspace*): the resume is refused by the one
-    layout record, naming layout 4 and the leerie that made it, and the
-    directory is left exactly as it was."""
-    d = _make_run(repo, "flat-run", "2026-01-01T00:00:00+00:00",
-                  run_layout=4, run_repo="repo", leerie_version="0.113.43")
-    subprocess.run(["git", "init", "-q", "--bare", str(d / "repo")],
-                   check=True)
+    """Layout 3 predates the steps (`OLDEST_MIGRATABLE_LAYOUT`): refused,
+    naming it and the leerie that made it, and left exactly as it was. A
+    layout-4 directory is carried forward instead
+    (tests/test_run_layout_migration.py)."""
+    d = _make_run(repo, "l3-run", "2026-01-01T00:00:00+00:00",
+                  run_layout=3, leerie_version="0.48.0")
     (d / "worktrees" / "staging").mkdir(parents=True)
     before = _snapshot(d)
-    code, seen = _main(leerie, monkeypatch, ["resume", "flat-run"])
+    code, seen = _main(leerie, monkeypatch, ["resume", "l3-run"])
     assert (code, seen) == (1, {})
     err = capsys.readouterr().err
-    assert ("run flat-run was made by an older leerie (recorded as "
-            "0.113.43): its run directory has run layout 4,") in err
+    assert ("run l3-run was made by an older leerie (recorded as "
+            "0.48.0): its run directory has run layout 3,") in err
     assert "reads only layout 5" in err
     assert _snapshot(d) == before
 
@@ -250,6 +249,8 @@ def test_layout_overlay_leaves_orphans_and_finished_runs_alone(leerie):
     assert w("paused", {"task": "t"}) == "other-leerie"
     assert w("incomplete", {"task": "t"}) == "other-leerie"
     assert w("in-progress", {"task": "t", "run_layout": 1}) == "other-leerie"
+    # A layout a resume carries forward is no other leerie's run.
+    assert w("in-progress", {"task": "t", "run_layout": 4}) == "in-progress"
     assert w("in-progress", {"task": "t",
                              "run_layout": leerie.RUN_LAYOUT_VERSION}) \
         == "in-progress"

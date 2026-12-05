@@ -1,12 +1,15 @@
 """A base-tree reader has the verbs a reader reaches for (DESIGN §8): the
 satisfied probe and the delivery judge run on `TREE_READER_TOOLS`, always with
 the tree reader's PreToolUse hook (`scripts/tree-reader-hook.py`), which
-drops a leading `cd` into the worker's own cwd and holds `git grep` to the
-working tree, the index or HEAD. The hook is driven as the CLI runs it: the
-real script, a real event on stdin, a real repository."""
+drops a leading `cd` into the worker's own cwd. Its `git grep` is held to the
+working tree, the index or HEAD as every base-tree reader's git is, by the
+forbidden-command hook (`tests/test_base_tree_git_refs.py`). The hook is
+driven as the CLI runs it: the real script, a real event on stdin, a real
+repository."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib.util
 import json
 import os
@@ -86,20 +89,6 @@ def test_any_other_command_is_left_alone(repo, tmp_path, command):
     assert _hook(repo, tmp_path, command.format(r=repo)) is None
 
 
-@pytest.mark.parametrize("command, ref", [
-    ("git grep -n foo HEAD~1 -- f.txt", "HEAD~1"),
-    ("git grep foo other", "other"),
-    ("git grep -e foo other:f.txt", "other:f.txt"),
-    ("cd {r} && git grep -c foo main~1", "main~1"),
-])
-def test_git_grep_of_another_commit_is_denied(repo, tmp_path, command, ref):
-    out = _hook(repo, tmp_path, command.format(r=repo))
-    assert out["permissionDecision"] == "deny"
-    assert out["permissionDecisionReason"] == (
-        "git grep may search only the working tree or HEAD in this session "
-        f"(not {ref})")
-
-
 @pytest.mark.parametrize("command", [
     "git grep foo", "git grep -n foo HEAD -- f.txt", "git grep foo HEAD:sub",
     "git grep --cached foo", "git grep foo -- other",
@@ -115,13 +104,12 @@ def test_a_tool_other_than_bash_is_left_alone(repo, tmp_path):
 def test_each_decision_is_logged_in_the_workers_own_directory(
         repo, tmp_path):
     _hook(repo, tmp_path, f"cd {repo} && ls")
-    _hook(repo, tmp_path, "git grep foo HEAD~1")
+    _hook(repo, tmp_path, "git grep foo HEAD")
     log = [json.loads(ln) for ln in (
         tmp_path / "config" / "tree-reader-hook.ndjson").read_text()
         .splitlines()]
-    assert log == [{"cmd": f"cd {repo} && ls", "new": "ls", "deny": []},
-                   {"cmd": "git grep foo HEAD~1", "new": None,
-                    "deny": ["HEAD~1"]}]
+    assert log == [{"cmd": f"cd {repo} && ls", "new": "ls"},
+                   {"cmd": "git grep foo HEAD", "new": None}]
 
 
 # --- the worker shell runs it in leerie's root ----------------------------------
@@ -206,8 +194,13 @@ def test_a_tree_reader_gets_the_verbs_and_the_hook(
                                allowed_tools=leerie.TREE_READER_TOOLS,
                                schema_key=worker)
     assert allowed[-len(MEASURED_VERBS):] == list(MEASURED_VERBS)
-    assert _hook_commands(settings) == [
-        f"{sys.executable} -I {leerie.TREE_READER_HOOK}"]
+    # The reader's grant hook (`forbidden-command-hook.py`, DESIGN §8 *A
+    # reader's grant holds in every shape the shell composes it*), then the
+    # tree reader's own.
+    commands = _hook_commands(settings)
+    assert len(commands) == 2
+    assert str(leerie.FORBIDDEN_COMMAND_HOOK) in commands[0]
+    assert commands[1] == f"{sys.executable} -I {leerie.TREE_READER_HOOK}"
     assert settings["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
 
 
@@ -229,4 +222,9 @@ def test_a_worker_on_the_base_list_gets_neither(leerie, monkeypatch,
                                allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
                                schema_key="no_work_judge")
     assert not set(MEASURED_VERBS) & set(allowed)
-    assert _hook_commands(settings) == []
+    # Neither the measured verbs nor the tree reader's hook; only the hook
+    # every reader carries, its git held to HEAD (no commit named besides).
+    (command,) = _hook_commands(settings)
+    assert str(leerie.FORBIDDEN_COMMAND_HOOK) in command
+    assert json.loads(base64.b64decode(command.split()[-1]))["reader"][
+        "revisions"] == []

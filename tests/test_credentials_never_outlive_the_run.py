@@ -382,3 +382,56 @@ def test_no_run_directory_deleter_ignores_its_errors():
     launcher = (REPO_ROOT / "leerie").read_text()
     assert "shutil.rmtree(d, ignore_errors=True)" not in launcher
     assert "shutil.rmtree(trash, ignore_errors=True)" not in launcher
+
+
+# An owner that ends without its exit handler — a SIGKILL, an OOM kill, a
+# container torn down — leaves its template and its workers' copies (#634).
+DIES_UNHANDLED = r"""
+import importlib.util, os, signal, sys
+from pathlib import Path
+root, state_root = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location(
+    "leerie", root / "orchestrator" / "leerie.py")
+m = importlib.util.module_from_spec(spec)
+sys.modules["leerie"] = m
+spec.loader.exec_module(m)
+st = m.State(state_root, "r634", repo_root=state_root)
+m._worker_dirs(st.run_dir, "impl-s1", None)
+(st.run_dir / m.MEASURE_DIRNAME / "x").mkdir(parents=True)
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+def test_the_next_owner_never_reuses_a_dead_owners_credentials(
+        leerie, tmp_path, home):
+    """The template is the snapshot of the process that owns the run now:
+    one an earlier owner left, by an exit that ran no handler, is never
+    used as this process's, so a resume carries the login the operator has
+    now, not the one the dead owner copied hours ago (DESIGN §6 *No copy
+    of the credentials outlives its run's process*)."""
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    r = subprocess.run([sys.executable, "-c", DIES_UNHANDLED,
+                        str(REPO_ROOT), str(state_root)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == -9, r.stderr[-2000:]
+    run = state_root / "runs" / "r634"
+    left = run / leerie.CLAUDE_CONFIG_TEMPLATE / ".credentials.json"
+    assert SECRET in left.read_text(), "the dead owner left its snapshot"
+    assert (run / "workers" / "impl-s1" / "config").is_dir()
+    # The operator logs in again while the run is down.
+    fresh = "OPERATOR-FRESH-LOGIN"
+    (home / ".claude" / ".credentials.json").write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": fresh}}))
+
+    leerie.State(state_root, "r634", repo_root=state_root)  # the resume
+    tpl = leerie._claude_config_template(run)
+    assert json.loads((tpl / ".credentials.json").read_text()) == \
+        {"claudeAiOauth": {"accessToken": fresh}}
+    # The dead owner's other copies and scratch went with its template.
+    assert not (run / "workers" / "impl-s1").exists()
+    assert not (run / leerie.MEASURE_DIRNAME).exists()
+    config, _tmp = leerie._worker_dirs(run, "impl-s1", None)
+    assert json.loads((config / ".credentials.json").read_text()) == \
+        {"claudeAiOauth": {"accessToken": fresh}}
+    assert _no_secret_under(run)

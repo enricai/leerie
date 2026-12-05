@@ -384,3 +384,67 @@ def test_held_out_shows_no_work_on_head(leerie, tmp_path, monkeypatch,
     monkeypatch.setattr(leerie, "_acceptance_passes_on_head", fake)
     assert asyncio.run(leerie._held_out_shows_no_work_on_head(
         st, dict(leerie.DEFAULT_CAPS))) is want
+
+
+def _settle_reporting(leerie, rec, outcome: str):
+    """The real settle's `complete` path for a fix subtask: the implementer's
+    `symptom_evidence` goes through the REAL `check_symptom_evidence`, and its
+    findings are persisted the way `_settle_subtask` persists them (non-empty
+    findings stored under the sid, otherwise the sid's entry cleared)."""
+    async def settle(sid, _ld, _caps, st, *a, **k):
+        rec["settled"].append(sid)
+        st.data["subtask_status"][sid] = "complete"
+        subtask = st.data["plan_snapshot"]["subtasks"][sid]
+        res = {"status": "complete", "intent": "x", "criteria_results": [],
+               "symptom_evidence": {
+                   "outcome": outcome,
+                   "how": "read the handler", "observed": "x",
+                   "not_reproduced_reason": "y",
+                   "not_attempted_reason": "confirmed by reading the code"}}
+        findings = leerie.check_symptom_evidence(
+            res, sid, bool(subtask.get("fixes_reported_symptom")))
+        if findings:
+            st.data.setdefault("symptom_findings", {})[sid] = findings
+        else:
+            st.data.get("symptom_findings", {}).pop(sid, None)
+        st.save()
+        return res
+    return settle
+
+
+@pytest.mark.parametrize("outcome, ends_as_no_work", [
+    # #679: the implementer never ran the base — it confirmed the defect by
+    # reading the code. Nothing is known about the symptom's absence, so the
+    # run must go on through every wave, and the falsifier is never asked.
+    ("not_attempted", False),
+    # The control, on the same plan: it ran the base and the symptom did
+    # not happen — the no-work exit's own evidence.
+    ("did_not_reproduce", True),
+])
+def test_only_a_base_that_was_run_can_end_the_run_as_no_work(
+        leerie, tmp_path, monkeypatch, harness, outcome, ends_as_no_work):
+    st = _st(leerie, tmp_path, [["bugfix-001", "bugfix-002"], ["test-003"]],
+             {"bugfix-001", "bugfix-002"})
+    monkeypatch.setattr(leerie, "_settle_subtask",
+                        _settle_reporting(leerie, harness, outcome))
+
+    assert _run(leerie, tmp_path, st) is ends_as_no_work
+    fix_ids, absent = leerie._symptom_absent_fix_ids(st)
+    assert fix_ids == {"bugfix-001", "bugfix-002"}
+    if ends_as_no_work:
+        assert absent == fix_ids
+        assert st.data["outcome"] == "no_work"
+        assert sorted(harness["settled"]) == ["bugfix-001", "bugfix-002"]
+        assert len(harness["falsified"]) == 1
+    else:
+        assert absent == set()
+        assert "outcome" not in st.data and "no_work_required" not in st.data
+        assert sorted(harness["settled"]) == ["bugfix-001", "bugfix-002",
+                                              "test-003"]
+        assert st.data["completed_waves"] == 2
+        assert harness["falsified"] == []
+        # Recorded as its own finding, not as a stale one.
+        for sid in ("bugfix-001", "bugfix-002"):
+            [finding] = st.data["symptom_findings"][sid]
+            assert finding.startswith("SYMPTOM_NOT_ATTEMPTED:")
+            assert finding.endswith(": confirmed by reading the code")

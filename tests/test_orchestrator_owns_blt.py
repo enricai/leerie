@@ -231,7 +231,10 @@ def test_the_final_pass_uses_canonical_commands_only(leerie):
     assert "_final_conformer_prompt(" in src
     prompt_src = _strip_comments(
         inspect.getsource(leerie._final_conformer_prompt))
-    assert '_append_conformer_context_sections(up, pre or {}, "full", st)' in prompt_src
+    # With the tree `pre` measured, whose failing-test-ID diff types its red
+    # tests' cases (DESIGN §9, #675).
+    assert ('_append_conformer_context_sections(up, pre or {}, "full", st, '
+            'tree_sha=tree_sha)') in prompt_src
 
 
 # --------------------------------------------------------------------------

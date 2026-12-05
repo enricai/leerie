@@ -68,6 +68,8 @@ def counters(leerie, env, monkeypatch):
         return _clean_result()
     leerie.claude_p = stub
     env["caps"]["worker_timeout_sec"] = 1
+    env["caps"]["measurement_budget_floor_sec"] = 1
+    env["caps"]["measurement_budget_max_sec"] = 1
     return types_ns(declare, runs, spawns, prompts)
 
 

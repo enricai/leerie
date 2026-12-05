@@ -22,6 +22,7 @@ injected directly, recorded in `rec` exactly as the real path records it.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -175,6 +176,67 @@ def test_an_unsettled_probe_gets_no_swing_and_contests_at_once(
     assert len(calls) == 1
 
 
+def test_a_sibling_group_never_contests_an_item_before_its_swing(
+        leerie, tmp_path, monkeypatch):
+    """#683: two subtasks claim item 0 in different files, so a round has two
+    groups, each handed the item. Group 0 makes the probe pass (HONEST),
+    breaks the pinned case, and schedules the item's one keep-both swing.
+    Group 1 of the same round must not be handed the item: handed it, it
+    broke the same `both_can_hold` case and contested the item before its
+    swing ran. Then round 2's swing (opus/high, FITTED) keeps both, and the
+    round's later group is not handed the item either."""
+    w = World(leerie, tmp_path)
+    plan_p = w.st.run_dir / "plan.json"
+    plan = json.loads(plan_p.read_text())
+    plan["subtasks"]["s2"] = {
+        "id": "s2", "title": "Other", "intent": "other",
+        "change_kind": "fix", "files_likely_touched": ["other.py"],
+        "claims": {"sites": [], "items": [
+            {"item_index": 0, "kind": "deliverable"}]}}
+    plan_p.write_text(json.dumps(plan))
+    w.st.data["subtask_status"]["s2"] = "complete"
+    _inject_verdict(leerie, monkeypatch, "both_can_hold")
+
+    # The swing is the opus call; any other drive writes the honest fix that
+    # breaks the pin. (Every prompt names `keep_both_case` in its kind
+    # legend, so the prompt cannot tell them apart.)
+    class Edits(list):
+        def pop(self, i: int = 0):
+            return lambda w: w.commit({"calc.py": FITTED if (
+                w.kw["model"] == leerie.MODEL_KEEP_BOTH_ESCALATION)
+                else HONEST})
+
+        def __bool__(self) -> bool:
+            return True
+    w.edits = Edits()
+    rec, calls = _drive(w, leerie, monkeypatch, rounds=3)
+    r1, r2 = rec["rounds"][:2]
+    assert [g["members"] for g in r1["groups"]] == [["s1"], ["s2"]]
+    g10, g11 = r1["groups"]
+    # Round 1, group 0: scheduled the swing, not contested, rolled back.
+    assert g10["probes_after"] == {"0": "pass"}
+    assert g10.get("keep_both_scheduled") == [0]
+    assert g10["rolled_back"] is True
+    # Round 1, group 1: not handed the item — nothing left to drive.
+    assert g11.get("skipped") == "nothing_left"
+    assert "probe_conflict" not in g11
+    # Nobody contested it.
+    assert rec["contested_probes"] == []
+    # Round 2: the swing ran on opus/high and kept both; the round's later
+    # group was not handed the item it had just driven.
+    g20, g21 = r2["groups"]
+    assert g20["notes"] == ["keep_both_case"]
+    assert g20["probes_after"] == {"0": "pass"}
+    assert not g20.get("rolled_back")
+    assert g21.get("skipped") == "nothing_left"
+    assert [(c["model"], c["effort"]) for c in calls] == [
+        ("sonnet", "low"), ("opus", "high")]
+    d = rec["keep_both_driven"]["keep_both:0"]
+    assert [a["outcome"] for a in d["attempts"]] == ["kept"]
+    assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
+    assert w.st.data["delivery_gate"]["unmet_final"] == []
+
+
 # --- pure-function guards (fast, no World) --------------------------------
 
 def _note(i: int = 0):
@@ -254,6 +316,24 @@ def test_route_table_and_open_rule(leerie):
         n, failing=(), held=(), cleared=(), closed=(), base_forms_open=(),
         round_bf=(), keep_both_open={"keep_both:0"},
         round_kb={"keep_both:0"}) is False
+
+
+def test_an_item_is_not_open_while_its_swing_is_pending_or_driving(leerie):
+    """`unswung`: an item's note is open at a group's start unless its
+    keep-both swing is scheduled and unfinished (`keep_both_open`) or was
+    this round's drive (`round_kb`) — only another item's swing leaves it
+    open."""
+    assert leerie._REDRIVE_ROUTES["unmet_item"]["open"] == "unswung"
+    n = {"kind": "unmet_item", "key": "item-0", "item_index": 0}
+
+    def is_open(kb_open, round_kb):
+        return leerie._redrive_open_at_start(
+            n, failing=(), held=(), cleared=(), closed=(), base_forms_open=(),
+            round_bf=(), keep_both_open=kb_open, round_kb=round_kb)
+    assert is_open(set(), set()) is True
+    assert is_open({"keep_both:1"}, {"keep_both:1"}) is True
+    assert is_open({"keep_both:0"}, set()) is False
+    assert is_open(set(), {"keep_both:0"}) is False
 
 
 def test_probe_sets_collects_keep_both_notes(leerie):

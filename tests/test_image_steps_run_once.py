@@ -63,6 +63,17 @@ nerdctl() {
       esac ;;
     image:default)
       case "$*" in
+        # A build's export (DESIGN §6 *A build's result is an image the
+        # moment BuildKit writes it…*): present while listed in `exports`.
+        *leerie-export/*)
+          for _a in "$@"; do :; done
+          case "$*" in
+            "rm "*) /usr/bin/touch "$STUB_DIR/exports"
+                    /usr/bin/grep -vxF "$_a" "$STUB_DIR/exports" > "$STUB_DIR/exports.$$" || true
+                    /usr/bin/mv -f "$STUB_DIR/exports.$$" "$STUB_DIR/exports"; return 0 ;;
+          esac
+          /usr/bin/grep -qxF "$_a" "$STUB_DIR/exports" 2>/dev/null || return 1
+          case "$*" in *--mode*) echo 1000 2000 300 ;; *) echo sha256:export-id ;; esac ;;
         *.Id*) [ -e "$STUB_DIR/worker-base" ] || return 1; echo sha256:base-id ;;
         *dockerfile*) [ -e "$STUB_DIR/frontend" ] || return 1 ;;
         *) return 1 ;;
@@ -72,28 +83,43 @@ nerdctl() {
       echo pull >> "$STUB_DIR/steps"; /usr/bin/sleep 0.5
       : > "$STUB_DIR/frontend" ;;
     save:leerie) [ "${1:-}" = -o ] || return 1; echo image-bytes > "$2" ;;
+    # A build's export, saved from the worker's namespace: an OCI layout of
+    # one image, which names the export.
+    save:default)
+      [ "${1:-}" = -o ] || return 1
+      /usr/bin/grep -qxF "$3" "$STUB_DIR/exports" 2>/dev/null || return 1
+      /usr/bin/mkdir -p "$2.d"
+      printf '{"manifests":[{"digest":"sha256:%s"}]}' \
+        cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
+        > "$2.d/index.json"
+      printf '%s' "$3" > "$2.d/stub-export-name"
+      /usr/bin/tar -c -f "$2" -C "$2.d" index.json stub-export-name
+      /usr/bin/rm -rf "$2.d" ;;
     load:default)
       [ "${1:-}" = -i ] && [ -f "$2" ] || return 1
       echo load >> "$STUB_DIR/steps"; /usr/bin/sleep 0.5
       : > "$STUB_DIR/worker-base" ;;
+    load:leerie)
+      [ "${1:-}" = -i ] && [ -f "$2" ] || return 1
+      /usr/bin/tar -xOf "$2" stub-export-name >/dev/null 2>&1 || return 1 ;;
+    # The export tagged in leerie's namespace is the built image.
+    tag:leerie)
+      /usr/bin/sleep 0.5
+      if [ "${2:-}" = "$IMAGE_TAG" ]; then
+        echo base-build >> "$STUB_DIR/steps"; : > "$STUB_DIR/base"
+      else
+        echo repo-build >> "$STUB_DIR/steps"; : > "$STUB_DIR/repo"
+      fi ;;
     build:leerie)
       for _a in "$@"; do
-        [ "$_prev" = -o ] && _o="$_a"
         [ "$_prev" = -t ] && _t="$_a"
         _prev="$_a"
       done
       /usr/bin/sleep 0.5
-      if [ "$_t" = "$IMAGE_TAG" ]; then
-        echo base-build >> "$STUB_DIR/steps"; : > "$STUB_DIR/base"
-      elif [ -n "$_t" ]; then
-        echo repo-build >> "$STUB_DIR/steps"; : > "$STUB_DIR/repo"
-      else
-        _o="${_o#*dest=}"; _o="${_o%%\",tar=false}"
-        /usr/bin/mkdir -p "$_o"
-        printf '{"manifests":[{"digest":"sha256:%s"}]}' \
-          cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
-          > "$_o/index.json"
-      fi ;;
+      case "$_t" in
+        docker.io/leerie-export/*) echo "$_t" >> "$STUB_DIR/exports" ;;
+        *) return 1 ;;
+      esac ;;
     *) return 0 ;;
   esac
 }
@@ -137,9 +163,10 @@ def test_concurrent_launches_build_leeries_base_once(tmp_path):
     Falsified live (2026-11-03): the lock dropped from the base block (5
     base builds)."""
     _setup(tmp_path)
-    body = ("_repo_build_done() { :; }\n"
+    body = ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
+            f'_leerie_host_dir="{tmp_path}/host"\n'
             + extract_block(_launcher(), *BASE_BLOCK))
     procs = [_launch(tmp_path, body, {"LEERIE_REPO": str(tmp_path),
                                       "LEERIE_STATE_HOST_DIR": str(tmp_path)})
@@ -342,14 +369,15 @@ def test_a_launch_with_its_base_present_does_not_wait_for_another_tags_build(
     for f in ("base", "worker-base", "frontend"):
         (tmp_path / "storeB" / f).touch()
     slow = _STORE_NERDCTL.replace(
-        '      /usr/bin/sleep 0.5\n      if [ "$_t"',
+        '      /usr/bin/sleep 0.5\n      case "$_t"',
         '      : > "$STUB_DIR/building"\n'
         '      while [ ! -e "$STUB_DIR/release" ]; do /usr/bin/sleep 0.1; done\n'
-        '      if [ "$_t"')
+        '      case "$_t"')
     assert slow != _STORE_NERDCTL
-    a_body = ("_repo_build_done() { :; }\n"
+    a_body = ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
               f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
               f'_leerie_image_build_lock="{tmp_path}/host/image-build.A.lock"\n'
+              f'_leerie_host_dir="{tmp_path}/host"\n'
               + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
     script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
               + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n'
@@ -432,9 +460,10 @@ def test_no_launch_sees_a_half_copied_base_and_the_rest_wait_not_rebuild(
 
 
 def _base_body(tmp_path: Path) -> str:
-    return ("_repo_build_done() { :; }\n"
+    return ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
+            f'_leerie_host_dir="{tmp_path}/host"\n'
             + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
 
 

@@ -1170,10 +1170,22 @@ def _no_real_planning_worktree(request, monkeypatch):
 
     async def _stub(st):
         run_dir = Path(getattr(st, "run_dir", "."))
-        path = str(leerie._run_worktrees(run_dir)
-                   / leerie._worktree_dirname(run_dir.name, "planning"))
+
+        def tree(alias=None):
+            return str(leerie._run_worktrees(run_dir, alias)
+                       / leerie._worktree_dirname(run_dir.name, "planning"))
+
+        # Recorded as the real one records them: one tree at one repository,
+        # one per alias at several, whose judgment cwd is none of them.
+        if leerie._multi_repo():
+            key = "planning_worktrees"
+            value = {a: tree(a) for a in leerie._repo_aliases()}
+            path = str(run_dir / leerie.PLANNING_CWD_NAME)
+        else:
+            key, path = "planning_worktree", tree()
+            value = path
         try:
-            st.data["planning_worktree"] = path
+            st.data[key] = value
             st.save()
         except Exception:
             pass
@@ -1197,8 +1209,8 @@ def _test_tmp_readable_by_measurements(request, monkeypatch):
     tmp = request.getfixturevalue("tmp_path")
     real = leerie._measurement_grants
 
-    def grants(st, tree, kind=leerie.MEASURE_KIND):
-        g = real(st, tree, kind)
+    def grants(st, tree, kind=leerie.MEASURE_KIND, **kw):
+        g = real(st, tree, kind, **kw)
         root = leerie._run_dir_of(st).parent.parent
         extra = tuple(p for p in leerie._apart([str(tmp)], root)
                       if p not in g.rw + g.ro)
@@ -1244,7 +1256,7 @@ def _emulated_heldout_sandbox(request, monkeypatch):
     real = leerie._confined_argv
 
     def _argv(grants, cmd, *, sandbox=None, report_fd=None, taken_fd=None,
-              **kw):
+              written_fd=None, **kw):
         if sandbox is None:
             return real(grants, cmd, **kw)
         out = [sys.executable, "-I", str(HELDOUT_SANDBOX_EMULATOR),
@@ -1260,6 +1272,8 @@ def _emulated_heldout_sandbox(request, monkeypatch):
         if sandbox.report is not None and report_fd is not None:
             out += ["--report", sandbox.report, "--report-fd",
                     str(report_fd)]
+        if written_fd is not None:
+            out += ["--written-fd", str(written_fd)]
         return out + ["--", *real(grants, cmd)]
     monkeypatch.setattr(leerie, "_confined_argv", _argv)
 
@@ -1298,6 +1312,10 @@ def _no_real_heldout_sandbox(request, monkeypatch):
         # where a later test's spawn publishes.
         if hasattr(mod, "_GRANTS_RECORD_RUN"):
             monkeypatch.setattr(mod, "_GRANTS_RECORD_RUN", None)
+        # Likewise the run whose commands it records (`_COMMANDS_RECORD_RUN`,
+        # set by `_require_confinement`).
+        if hasattr(mod, "_COMMANDS_RECORD_RUN"):
+            monkeypatch.setattr(mod, "_COMMANDS_RECORD_RUN", None)
     if not request.node.get_closest_marker("real_heldout_sandbox"):
         for mod in {id(m): m for m in mods}.values():
             if hasattr(mod, "_require_heldout_sandbox"):

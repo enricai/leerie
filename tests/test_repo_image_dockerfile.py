@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,7 +33,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
-from tests.repo_image_block_extract import repo_build_functions
+from tests.repo_image_block_extract import (NERDCTL_IMAGE_INSPECT_STUB,
+                                            repo_build_functions)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -49,7 +51,10 @@ PLANT_LOCK = ('{"name":"victim","version":"1.0.0","lockfileVersion":3,'
 
 
 def _fns() -> str:
-    return repo_build_functions(LAUNCHER.read_text())
+    # The launcher sources scripts/dockerfile-frontend.sh before these
+    # functions, which call its helpers (`_repo_build_done` ends a build's
+    # export, `leerie_export_end`).
+    return FRONTEND_SH_SOURCE + repo_build_functions(LAUNCHER.read_text())
 
 
 def _launcher_fn(name: str) -> str:
@@ -197,8 +202,11 @@ ROUND_SHAPES = {
 
 _BUILD_STUB = r'''
 nerdctl() {
-  local _f="" _o="" _ctx="" _bc="" _t="" _n=0
-  [ "${1:-}" = "--namespace" ] && shift 2
+  local _f="" _o="" _ctx="" _bc="" _t="" _n=0 _sns=""
+  printf '%s\n' "$*" >> "$LOG.calls"
+  if [ "${1:-}" = "--namespace" ]; then _sns="$2"; shift 2; fi
+  # A build export (`_stub_export`, tests/repo_image_block_extract.py).
+  _stub_export "$_sns" "$@" && return "$_STUB_RC"
   case "$1" in
     build) shift ;;
     image)
@@ -225,15 +233,9 @@ nerdctl() {
   printf '%s\n' "$_n" > "$LOG.n"
   /usr/bin/cp "$_f" "$LOG.df$_n"
   printf 'BUILD %s f=%s o=%s ctx=%s bc=%s t=%s\n' "$_n" "$_f" "$_o" "$_ctx" "$_bc" "$_t" >> "$LOG"
-  if [ -n "$_o" ]; then
-    _o="${_o#*dest=}"; _o="${_o%%\",tar=false}"
-    /usr/bin/mkdir -p "$_o"
-    printf '{"manifests":[{"digest":"sha256:%s"}]}' \
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
-      > "$_o/index.json"
-  fi
+  _stub_build_done -o "$_o" -t "$_t"
 }
-'''
+''' + NERDCTL_IMAGE_INSPECT_STUB
 
 
 def _build(tmp_path: Path, dockerfile: bytes) -> tuple[subprocess.CompletedProcess, Path]:
@@ -253,7 +255,8 @@ def _build(tmp_path: Path, dockerfile: bytes) -> tuple[subprocess.CompletedProce
               + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n'
               + _BUILD_STUB + _fns()
               + "\n" + _launcher_fn("build_repo_image")
-              + f"IMAGE_TAG={BASE}\n_repo_image_prepare\n"
+              + f"IMAGE_TAG={BASE}\n_leerie_host_dir={tmp_path / 'host'}\n"
+              "_repo_image_prepare\n"
               'echo "BUILDDIR $_REPO_BUILD_DIR"\n'
               "build_repo_image leerie-repo/x-1:9.9.9\n")
     r = subprocess.run(["bash", "-c", script], capture_output=True,
@@ -274,17 +277,28 @@ def test_the_first_build_is_given_the_repositorys_bytes_unchanged(
     assert len(builds) == 2 and not any(l.startswith("TARGET") for l in builds)
     build_dir = r.stdout.split("BUILDDIR ", 1)[1].split()[0]
     # The first build: the repository's file, as committed, from the
-    # committed context, its own default target, out to an OCI layout.
+    # committed context, its own default target, exported as an image under
+    # an export name of its own (DESIGN §6 *A build's result is an image the
+    # moment BuildKit writes it…*), then saved and unpacked as a layout.
     assert Path(f"{log}.df1").read_bytes() == dockerfile
     first = builds[0]
     assert f"f={build_dir}/repo/Dockerfile " in first
-    assert f'o=type=oci,"dest={build_dir}/worker",tar=false ' in first
+    assert "o=type=image,unpack=false " in first
     assert f"ctx={build_dir}/context " in first and "bc= " in first
-    # The second: leerie's file alone, its worker stage the layout.
+    t1 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", first)
+    assert t1, first
+    # The second: leerie's file alone, its worker stage the layout, exported
+    # under a second name, loaded into leerie's namespace and tagged there.
     second = builds[1]
     assert f"f={build_dir}/wrap/Dockerfile " in second
     assert f"bc=leerie-worker=oci-layout://{build_dir}/worker " in second
-    assert second.endswith("t=leerie-repo/x-1:9.9.9")
+    t2 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", second)
+    assert t2 and t2.group(1) != t1.group(1), second
+    calls = Path(f"{log}.calls").read_text().splitlines()
+    assert f"--namespace leerie tag {t2.group(1)} leerie-repo/x-1:9.9.9" in calls
+    # Both export names are gone from the worker's namespace.
+    for t in (t1.group(1), t2.group(1)):
+        assert f"--namespace default image rm {t}" in calls, calls
     wrap = Path(f"{log}.df2").read_text()
     assert "FROM leerie-worker AS leerie-stage\n" in wrap
     assert dockerfile.decode("utf-8", "replace") not in wrap

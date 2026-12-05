@@ -65,7 +65,7 @@ def _world(leerie, tmp_path, monkeypatch, base_suite: str,
     log = st.run_dir / "logs" / "t.log"
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(staging), CMD, st, caps, log_path=log,
-        label="m"))
+        label="m", timeout=600))
     return st, caps, staging, post, log
 
 

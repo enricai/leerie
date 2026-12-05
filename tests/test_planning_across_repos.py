@@ -4,20 +4,22 @@ IMPLEMENTATION §0.5 *Stage 2: planning across repositories*).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import run_git_out
+
+# The planning trees are the subject: each test makes real ones, under its
+# own `tmp_path` state root.
+pytestmark = pytest.mark.real_planning_worktree
+
 ALIASES = ("svc-a", "svc-b")
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(cwd), "-c", "user.email=t@example.com",
-         "-c", "user.name=t", *args],
-        check=True, capture_output=True, text=True).stdout.strip()
+_git = functools.partial(run_git_out, config=("user.email=t@example.com", "user.name=t"))
 
 
 @pytest.fixture

@@ -44,6 +44,7 @@ def planned(leerie, run, monkeypatch):
     (rd / "subtasks" / "feat-002.json").write_text('{"repo": "web"}')
     monkeypatch.setattr(leerie, "_PEER_VIEWS", {})
     st = _St(rd)
+    st.data["repos"] = run["recorded"]
     view = leerie._peer_view_path(rd, "api", "feat-002")
     return {**run, "st": st, "view": view}
 

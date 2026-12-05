@@ -838,9 +838,17 @@ def test_run_phases_asks_where_the_answer_is_needed(leerie):
     assert order == sorted(order)
     stops = [i for i in range(len(tail))
              if tail.startswith("_stop_for_intent_questions(st)", i)]
-    assert len(stops) == 2
+    # The stop before finalize, then — after the final re-decision on the
+    # tree that ships — the stop for a set-aside its resolver left open
+    # (#638), each followed by applying its answers to that record.
+    assert len(stops) == 3
+    final_redecide = tail.rindex("await _redecide_final_defects(")
     assert (tail.index("await _run_delivery_redrive(") < stops[1]
-            < tail.index("await phase_finalize("))
+            < final_redecide < stops[2] < tail.index("await phase_finalize("))
+    applies = [i for i in range(len(tail))
+               if tail.startswith("_apply_shipped_set_aside_answers(st)", i)]
+    assert len(applies) == 2
+    assert stops[1] < applies[0] < final_redecide < stops[2] < applies[1]
 
 
 def test_schemas_and_tiers(leerie):

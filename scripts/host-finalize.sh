@@ -807,18 +807,18 @@ host_publish_fetched_run_branch() {
   raw="$(git -C "$USER_REPO" rev-parse --verify -q "$incoming^{commit}" 2>/dev/null)" \
     || return 1
   if ! tip="$(_host_settled_tip "$git_dir" "$state" "$raw")" || [ -z "$tip" ]; then
-    echo "[leerie] fetch: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — $(_terminal_safe "$branch") left as it is; the run's tip is at $raw under $incoming" >&2
+    echo "[leerie] fetch: could not tell which commit of $(_terminal_safe "$branch") is settled (the run's state.json, or a commit it names, could not be read) — $(_terminal_safe "$branch") left as it is; the run's tip is at $raw under $(_terminal_safe "$incoming")" >&2
     return 1
   fi
   if ! git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref \
       -m "leerie: fetch $branch" "refs/heads/$branch" "$tip"; then
-    echo "[leerie] fetch: could not set $(_terminal_safe "$branch") to $tip; the run's tip is under $incoming" >&2
+    echo "[leerie] fetch: could not set $(_terminal_safe "$branch") to $tip; the run's tip is under $(_terminal_safe "$incoming")" >&2
     return 1
   fi
   if [ "$tip" = "$raw" ]; then
     git -C "$USER_REPO" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
   else
-    echo "[leerie] fetch: $(_terminal_safe "$branch") is at $raw on the machine, but a step of the run has no verdict yet — $(_terminal_safe "$branch") is at the settled $tip; the rest is under $incoming" >&2
+    echo "[leerie] fetch: $(_terminal_safe "$branch") is at $raw on the machine, but a step of the run has no verdict yet — $(_terminal_safe "$branch") is at the settled $tip; the rest is under $(_terminal_safe "$incoming")" >&2
   fi
   return 0
 }
@@ -1236,13 +1236,6 @@ result = m.run_rebaser(leerie_root, repo_root, run_id, worktree,
 out_path.write_text(json.dumps(result))
 PY
       local _rebaser_json="" _rebaser_rc=0
-      # The run's one repository, named as the orchestrator's seam requires
-      # (`_repo_aliases`): the single `repos` key of state.json, else the
-      # launcher's own alias.
-      local _rebase_alias=""
-      _rebase_alias="$(jq -r '.repos // {} | keys[0] // ""' \
-        "$run_dir/state.json" 2>/dev/null)" || _rebase_alias=""
-      [ -n "$_rebase_alias" ] || _rebase_alias="${REPO_ALIAS:-}"
       # The worker's log stream goes to the operator's terminal (stderr) and the
       # verdict is read back from its own file — but the invocation stays inside
       # a SUBSHELL. That is load-bearing, not cosmetic: callers source this file
@@ -1255,8 +1248,7 @@ PY
       # tests/test_host_finalize_sh.py, none of them about the rebase. `( … )`
       # restores the containment without restoring the shared channel.
       # shellcheck disable=SC2097,SC2098  # its log label and its argument
-      ( USER_REPO="$USER_REPO" LEERIE_REPO_ALIASES="$_rebase_alias" \
-          LEERIE_REPO_ALIAS="$_rebase_alias" python3 -I "$_rebaser_py" "$LEERIE_STATE_HOST_DIR" \
+      ( USER_REPO="$USER_REPO" python3 -I "$_rebaser_py" "$LEERIE_STATE_HOST_DIR" \
           "$USER_REPO" "$run_id" "$_rebase_worktree" "$run_branch" \
           "$working_branch" "$pr_base_branch" \
           "$_HOST_FINALIZE_CODE/orchestrator/leerie.py" "$_rebaser_out" \

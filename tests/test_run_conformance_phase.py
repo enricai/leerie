@@ -514,13 +514,13 @@ def test_prefixed_conformer_commits_do_not_warn(env):
 
 # --- worker budget exhaustion is advisory, not fatal ----------------------
 
-def test_bump_workers_exhaustion_surfaces_as_warning(env, monkeypatch):
+def test_bump_workers_exhaustion_stops_the_run(env, monkeypatch):
     """When `max_total_workers` is exhausted at conformer-spawn time,
-    `bump_workers` raises WorkerError. The conformance phase must catch
-    that and surface it as a `conformance_warnings` entry — it must NOT
-    propagate up and crash the subtask. This pins the fix for the
-    third-pass audit bug: bump_workers placement inside _run_conformer's
-    try block."""
+    `bump_workers` raises `WorkerBudgetExhausted`, the operator's ceiling,
+    and it stops the run: neither `_run_conformer` nor the phase loop reads
+    it as a crashed conformer (DESIGN §13 *An exhausted budget stops the
+    run*; #621, where the final conformer's same reading let the run go on
+    to a held-out evaluation)."""
     c = env["leerie"]
     # Force the cap to a value already exceeded by st.data["worker_count"].
     env["st"].data["worker_count"] = 100
@@ -533,24 +533,24 @@ def test_bump_workers_exhaustion_surfaces_as_warning(env, monkeypatch):
         raise AssertionError("claude_p was called despite budget exhaustion")
     monkeypatch.setattr(c, "claude_p", _should_not_be_called)
 
-    # Call _run_conformer directly. It should catch the budget WorkerError
-    # raised by bump_workers and return None.
-    result = asyncio.run(c._run_conformer(
-        env["sid"], env["run_dir"], str(env["worktree"]), env["caps"],
-        env["st"], env["models"], env["efforts"],
-        rules_files=[], blt_results={}, blt_scope="off",
-        diff_base="dummy"))
-    assert result is None, "budget-exhausted conformer must return None"
+    with pytest.raises(c.WorkerBudgetExhausted,
+                       match=r"^worker budget exhausted \(1\)\. State saved"):
+        asyncio.run(c._run_conformer(
+            env["sid"], env["run_dir"], str(env["worktree"]), env["caps"],
+            env["st"], env["models"], env["efforts"],
+            rules_files=[], blt_results={}, blt_scope="off",
+            diff_base="dummy"))
+    assert env["st"].data["worker_count"] == 101
 
-    # Now exercise the full phase loop to confirm the warning surfaces.
+    # The full phase loop lets it through as well, no warning in its place.
     env["st"].data["worker_count"] = 100
     env["st"].save()
-    res, warnings, _blocked = asyncio.run(c._run_conformance_phase(
-        env["sid"], env["run_dir"], str(env["worktree"]), env["subtask"],
-        env["caps"], env["st"], env["models"], env["efforts"]))
-    assert res is None
-    assert any("crashed" in w for w in warnings), \
-        "budget exhaustion should surface as a 'crashed' advisory warning"
+    with pytest.raises(c.WorkerBudgetExhausted,
+                       match=r"^worker budget exhausted \(1\)\. State saved"):
+        asyncio.run(c._run_conformance_phase(
+            env["sid"], env["run_dir"], str(env["worktree"]), env["subtask"],
+            env["caps"], env["st"], env["models"], env["efforts"]))
+    assert env["st"].data["worker_count"] == 101
 
 
 # --- _run_conformer directly: success path, timeout, optional sections ----

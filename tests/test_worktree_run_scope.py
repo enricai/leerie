@@ -17,6 +17,11 @@ from pathlib import Path
 
 from tests.conftest import run_git_cwd_kw as _git
 
+# The repository alias every run directory's per-repo entries carry
+# (`repo.<alias>`, `worktrees.<alias>`, `tree-repos.<alias>`; DESIGN §6
+# *The workspace*); conftest sets it before this module loads.
+ALIAS = os.environ["LEERIE_REPO_ALIAS"]
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
 
@@ -37,7 +42,8 @@ def _repo(tmp_path: Path) -> Path:
 def _script(name: str, repo: Path, state: Path, *args: str,
             path_prefix: str | None = None) -> subprocess.CompletedProcess:
     env = {"PATH": "/usr/bin:/bin", "HOME": str(repo),
-           "LEERIE_STATE_DIR": str(state)}
+           "LEERIE_STATE_DIR": str(state),
+           "LEERIE_REPO_ALIAS": ALIAS}
     if path_prefix:
         env["PATH"] = f"{path_prefix}:{env['PATH']}"
     return subprocess.run(["bash", str(SCRIPTS / name), *args],
@@ -50,7 +56,8 @@ def _admin_names(repo: Path) -> set[str]:
     checkouts) and of every tree repository beside it (a committing tree's
     own repository, DESIGN §6 *A repository per committing tree (I6)*)."""
     dirs = [repo / ".git" / "worktrees",
-            *(repo.parent / "state" / "runs").glob("*/tree-repos/*/worktrees")]
+            *(repo.parent / "state" / "runs").glob(
+                f"*/tree-repos.{ALIAS}/*/worktrees")]
     return {p.name for d in dirs if d.is_dir() for p in d.iterdir()}
 
 
@@ -75,7 +82,8 @@ def test_subtask_and_planning_worktrees_carry_the_run_prefix(tmp_path,
                                                "bugfix-001").resolve()
     r = _script("planning-worktree.sh", repo, state, rid)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip().endswith("/worktrees/0123456789ab-planning")
+    assert r.stdout.strip().endswith(
+        f"/worktrees.{ALIAS}/0123456789ab-planning")
     # The admin entries are named after the directories, so two runs'
     # `bugfix-001` no longer compete for one name.
     assert {"0123456789ab-bugfix-001", "0123456789ab-planning"} <= \
@@ -97,7 +105,7 @@ def test_a_prune_never_reaches_another_runs_registration(tmp_path):
     repo, state = _repo(tmp_path), tmp_path / "state"
     for rid in ("runa", "runb"):
         _git("branch", f"leerie/runs/{rid}", "main", cwd=repo)
-    wt_b = state / "runs" / "runb" / "worktrees" / "runb-x-001"
+    wt_b = state / "runs" / "runb" / f"worktrees.{ALIAS}" / "runb-x-001"
     _register(repo, wt_b, "helper-b")
     shutil.rmtree(wt_b)          # B's registration is now stale (prunable)
     assert "runb-x-001" in _admin_names(repo)
@@ -211,10 +219,11 @@ def test_the_shell_prune_rechecks_before_deleting(tmp_path):
 
 
 def _run_repository(repo: Path, state: Path, rid: str) -> Path:
-    """The run's own bare repository, `<run-dir>/repo` (DESIGN §6 *The run's
-    own repository*), with its run branch: the registry the Python prune
-    reads. Without one it prunes nothing (§6 *The explicit channel*)."""
-    run_repo = state / "runs" / rid / "repo"
+    """The run's own bare repository, `<run-dir>/repo.<alias>` (DESIGN §6
+    *The run's own repository*), with its run branch: the registry the
+    Python prune reads. Without one it prunes nothing (§6 *The explicit
+    channel*)."""
+    run_repo = state / "runs" / rid / f"repo.{ALIAS}"
     run_repo.parent.mkdir(parents=True)
     _git("clone", "-q", "--bare", str(repo), str(run_repo), cwd=repo)
     _git("branch", f"leerie/runs/{rid}", "main", cwd=run_repo)

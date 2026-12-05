@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """PreToolUse hook: deny a Bash call that runs a command the task forbids, or
-that kills processes by name or pattern.
+that kills processes by name or pattern; and, for a worker whose shell grant
+is a list of Bash rules, allow a call whose every command the grant names or
+runs no program (DESIGN §8 *A reader's grant holds in every shape the shell
+composes it*).
 
 Wired by `claude_p` through `--settings` (`_forbidden_command_hook_settings`
 in orchestrator/leerie.py; DESIGN §9 *A command the task forbids is denied in
 every spelling* and *A worker never kills a process by name*). argv[1] is the
-payload, base64-encoded JSON: {"forbidden": [...], "kills": bool} (a bare list
-is the forbidden-commands-only shape). The matcher is leerie's own, imported
+payload, base64-encoded JSON: {"forbidden": [...], "kills": bool}, plus
+"reader": {"allow": [...], "revisions": [...] | null} for a reader, and
+"probe_shell" for a falsifier, whose shell runs its probe and reads: a call
+its grant does not hold is denied. `revisions` is a list for a base-tree
+reader, whose git the hook holds to HEAD and those commits
+(`_base_tree_git_denial`). A bare list is the forbidden-commands-only
+shape. The matcher is leerie's own, imported
 from the sibling `orchestrator/` directory, so the hook and the orchestrator
 can never disagree about what matches.
 
@@ -135,7 +143,8 @@ def _needs_matcher(payload: object, command: object) -> bool:
         return bool(payload)
     if not isinstance(payload, dict):
         return False
-    if payload.get("forbidden"):
+    if (payload.get("forbidden") or isinstance(payload.get("reader"), dict)
+            or isinstance(payload.get("probe_shell"), dict)):
         return True
     return payload.get("kills") is True and any(
         s in command for s in _KILL_SUBSTRINGS)

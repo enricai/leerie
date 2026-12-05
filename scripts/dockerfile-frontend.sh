@@ -284,8 +284,10 @@ leerie_buildkit_check() {
   return 0
 }
 
-# leerie_sweep_worker_images — removes, from every namespace in
-# LEERIE_BUILDKIT_WORKER_NS, each image named leerie-repo/… (leerie's name
+# leerie_sweep_worker_images [<host dir>] — with <host dir>, first removes
+# from every namespace in LEERIE_BUILDKIT_WORKER_NS each build export a dead
+# launch left (_leerie_sweep_exports; never one whose lock a live launch
+# holds). Then removes, from every such namespace, each image named leerie-repo/… (leerie's name
 # for a repository image, and nothing else; an earlier leerie tagged them
 # in nerdctl's namespace) that no container uses: `nerdctl image rm`, never
 # forced. Returns 1, with the reason in LEERIE_BUILDKIT_REFUSAL, when one is
@@ -299,6 +301,7 @@ leerie_sweep_worker_images() {
   local _w _n _out _left="" _ps _id _img _st _holders _c
   LEERIE_BUILDKIT_REFUSAL=""
   for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    _leerie_sweep_exports "${1:-}" "$_w"
     _out="$(nerdctl --namespace "$_w" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null)" \
       || { LEERIE_BUILDKIT_REFUSAL="could not list the images in $_w, the containerd namespace BuildKit's worker reads"; return 1; }
     while IFS= read -r _n; do
@@ -528,4 +531,202 @@ leerie_cache_mount_ns() {
   esac
   [ "${#_r}" -eq 32 ] || return 1
   printf 'leerie-%s\n' "$_r"
+}
+
+# A build's result is an image the moment BuildKit writes it (DESIGN §6 *A
+# build's result is an image the moment BuildKit writes it, so its export
+# outlives BuildKit's hour*). BuildKit holds an export's manifest only under
+# a lease that expires an hour after the export starts; an exporter that
+# streams the image (docker, oci) reads that manifest again during the
+# stream, so an export past the hour lost it to containerd's garbage
+# collection ("failed to get reader: content digest …: not found", #728).
+# The image exporter records the result as an image — a root that never
+# expires — in the call that writes the manifest, and leerie moves it out
+# afterwards, with no time limit.
+#
+# One build's export: LEERIE_EXPORT_NAME, docker.io/leerie-export/<32 hex
+# from a CSPRNG>:build (fully qualified: BuildKit's exporter stores a name as
+# given, nerdctl's save and rmi add docker.io/), and LEERIE_EXPORT_HOLDER,
+# the holder of its lock, <host dir>/image-exports/<hex>.lock, held from
+# before the build until the name is removed (leerie_export_end), so the
+# sweep (leerie_sweep_worker_images) removes a name only when its launch is
+# gone. LEERIE_EXPORT_LOCK is that file.
+LEERIE_EXPORT_NAME=""
+LEERIE_EXPORT_HOLDER=""
+LEERIE_EXPORT_LOCK=""
+LEERIE_EXPORT_ERROR=""
+# The bytes an archive holds besides its blobs: its headers, index and
+# manifests.
+IMAGE_ARCHIVE_SLACK_BYTES=1048576
+
+# leerie_export_begin [<host dir>] — draws the export name and, given a host
+# directory, takes its lock. Returns 1, with the reason in
+# LEERIE_EXPORT_ERROR, when either fails. Ends any export this shell still
+# holds first. With no host directory it takes no lock, as the per-repo block
+# takes no build lock and keeps no record then: a caller that defines none
+# runs no export sweep either.
+leerie_export_begin() {
+  local _r
+  leerie_export_end
+  LEERIE_EXPORT_ERROR=""
+  _r="$(leerie_cache_mount_ns)" \
+    || { LEERIE_EXPORT_ERROR="could not draw a name for the build's export"; return 1; }
+  _r="${_r#leerie-}"
+  if [ -z "${1:-}" ]; then
+    LEERIE_EXPORT_NAME="docker.io/leerie-export/$_r:build"
+    return 0
+  fi
+  leerie_lock "$1/image-exports/$_r.lock" "" \
+    || { LEERIE_EXPORT_ERROR="could not take the build's export lock ($1/image-exports/$_r.lock)"; return 1; }
+  LEERIE_EXPORT_HOLDER="$LEERIE_LOCK_HOLDER"
+  LEERIE_EXPORT_LOCK="$1/image-exports/$_r.lock"
+  LEERIE_EXPORT_NAME="docker.io/leerie-export/$_r:build"
+}
+
+# _leerie_export_ns <name> — the namespace in LEERIE_BUILDKIT_WORKER_NS that
+# holds the image <name>; returns 1 when none does.
+_leerie_export_ns() {
+  local _w
+  for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    if nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$1" >/dev/null 2>&1; then
+      printf '%s\n' "$_w"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# leerie_image_archive_bytes <ns> <ref> — the bytes `nerdctl save` writes for
+# <ref> in <ns>, near enough: its manifest's layers and configuration, plus
+# IMAGE_ARCHIVE_SLACK_BYTES. Prints nothing and returns 1 when the sizes
+# cannot be read.
+leerie_image_archive_bytes() {
+  local _ns="$1" _sizes _n _sum=0
+  _sizes="$(nerdctl --namespace "$_ns" image inspect --mode native \
+              -f '{{range .Manifest.Layers}}{{.Size}} {{end}}{{.Manifest.Config.Size}}' \
+              "$2" 2>/dev/null)" || return 1
+  [ -n "$_sizes" ] || return 1
+  for _n in $_sizes; do
+    # Digits only: bash arithmetic evaluates what it is given (`1+1`,
+    # `a[$(…)]`), and this is nerdctl's output.
+    case "$_n" in ''|*[!0-9]*) return 1 ;; esac
+    _sum=$((_sum + _n))
+  done
+  echo "$((_sum + IMAGE_ARCHIVE_SLACK_BYTES))"
+}
+
+# leerie_free_bytes <dir> — the bytes free to the launcher on <dir>'s disk, as
+# `df -Pk` reports them; prints nothing and returns 1 when it cannot say.
+leerie_free_bytes() {
+  local _kb
+  _kb="$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }')" || return 1
+  case "$_kb" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$((_kb * 1024))"
+}
+
+# leerie_export_take <dir> layout <layout dir>
+# leerie_export_take <dir> load <tag>
+# Moves the build's result (LEERIE_EXPORT_NAME, in whichever worker
+# namespace holds it) out through a file in <dir>, never a stream (`save`
+# exits before a slow reader has the tail: DESIGN §6 *The base a
+# repository's build reads is where BuildKit reads it…*), after checking the
+# disk has room for it (twice over for `layout`): `layout` unpacks the archive as the OCI layout
+# <layout dir> (made anew); `load` loads it into $LEERIE_IMAGE_NS and tags
+# it <tag> there, the export name then removed from it. The file is removed
+# whatever happens. Returns 1, with the reason in LEERIE_EXPORT_ERROR, when
+# any step fails. The export name itself stays where BuildKit wrote it until
+# leerie_export_end.
+leerie_export_take() {
+  local _dir="$1" _mode="$2" _w _tar _need _free _err
+  LEERIE_EXPORT_ERROR=""
+  [ -n "$LEERIE_EXPORT_NAME" ] || { LEERIE_EXPORT_ERROR="no build export to take"; return 1; }
+  _w="$(_leerie_export_ns "$LEERIE_EXPORT_NAME")" \
+    || { LEERIE_EXPORT_ERROR="the build's result ($LEERIE_EXPORT_NAME) is in none of the namespaces BuildKit's workers write ($LEERIE_BUILDKIT_WORKER_NS)"; return 1; }
+  _tar="$_dir/export.tar"
+  _need="$(leerie_image_archive_bytes "$_w" "$LEERIE_EXPORT_NAME")" \
+    || { LEERIE_EXPORT_ERROR="could not read the size of the build's result ($LEERIE_EXPORT_NAME in $_w)"; return 1; }
+  # A layout is unpacked beside its archive, on the same disk: both are
+  # there until the archive is removed.
+  [ "$_mode" != layout ] || _need=$((_need * 2))
+  _free="$(leerie_free_bytes "$_dir")" \
+    || { LEERIE_EXPORT_ERROR="could not read the free disk space of $_dir"; return 1; }
+  [ "$_free" -ge "$_need" ] \
+    || { LEERIE_EXPORT_ERROR="moving the build's result out needs $_need bytes in $_dir; its disk has $_free free"; return 1; }
+  rm -f "$_tar"
+  if ! _err="$(nerdctl --namespace "$_w" save -o "$_tar" "$LEERIE_EXPORT_NAME" 2>&1 >/dev/null)"; then
+    rm -f "$_tar"
+    LEERIE_EXPORT_ERROR="could not save the build's result ($LEERIE_EXPORT_NAME in $_w): $_err"
+    return 1
+  fi
+  case "$_mode" in
+    layout)
+      rm -rf "$3"
+      if ! { mkdir -p "$3" && _err="$(tar -x -C "$3" -f "$_tar" 2>&1)"; }; then
+        rm -f "$_tar"
+        LEERIE_EXPORT_ERROR="could not unpack the build's result into $3: $_err"
+        return 1
+      fi ;;
+    load)
+      if ! _err="$(nerdctl --namespace "$LEERIE_IMAGE_NS" load -i "$_tar" 2>&1 >/dev/null)"; then
+        rm -f "$_tar"
+        LEERIE_EXPORT_ERROR="could not load the build's result into $LEERIE_IMAGE_NS: $_err"
+        return 1
+      fi
+      if ! _err="$(nerdctl --namespace "$LEERIE_IMAGE_NS" tag "$LEERIE_EXPORT_NAME" "$3" 2>&1 >/dev/null)"; then
+        rm -f "$_tar"
+        nerdctl --namespace "$LEERIE_IMAGE_NS" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true
+        LEERIE_EXPORT_ERROR="could not tag the build's result $3 in $LEERIE_IMAGE_NS: $_err"
+        return 1
+      fi
+      nerdctl --namespace "$LEERIE_IMAGE_NS" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true ;;
+    *)
+      rm -f "$_tar"
+      LEERIE_EXPORT_ERROR="leerie_export_take: no mode $_mode"
+      return 1 ;;
+  esac
+  rm -f "$_tar"
+  return 0
+}
+
+# leerie_export_end — removes this shell's export name from every worker
+# namespace (`nerdctl image rm`, an absent one passed over), then lets its
+# lock go and removes the lock's file. Idempotent; called after the move and
+# on every exit the launcher traps.
+leerie_export_end() {
+  local _w
+  if [ -n "$LEERIE_EXPORT_NAME" ]; then
+    for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+      nerdctl --namespace "$_w" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true
+    done
+  fi
+  leerie_unlock "$LEERIE_EXPORT_HOLDER"
+  [ -z "$LEERIE_EXPORT_LOCK" ] || rm -f "$LEERIE_EXPORT_LOCK"
+  LEERIE_EXPORT_NAME="" LEERIE_EXPORT_HOLDER="" LEERIE_EXPORT_LOCK=""
+}
+
+# _leerie_sweep_exports <host dir> <ns> — removes from <ns> each
+# leerie-export/<hex> image whose lock (<host dir>/image-exports/<hex>.lock)
+# this launch can take without waiting: its launch is gone, since a live one
+# holds it from before its build until the name is removed. One whose lock is
+# held is another launch's export in flight and is left alone.
+_leerie_sweep_exports() {
+  local _w="$2" _n _h _out
+  [ -n "${1:-}" ] || return 0
+  _out="$(nerdctl --namespace "$_w" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null)" || return 0
+  while IFS= read -r _n; do
+    case "$_n" in
+      leerie-export/*|docker.io/leerie-export/*) ;;
+      *) continue ;;
+    esac
+    _h="${_n#*leerie-export/}"
+    _h="${_h%%:*}"
+    [[ "$_h" =~ ^[0-9a-f]{32}$ ]] || continue
+    leerie_lock "$1/image-exports/$_h.lock" "" try || continue
+    nerdctl --namespace "$_w" image rm "$_n" >/dev/null 2>&1 || true
+    rm -f "$1/image-exports/$_h.lock"
+    leerie_unlock "$LEERIE_LOCK_HOLDER"
+  done <<EOF_EXPORTS
+$_out
+EOF_EXPORTS
+  return 0
 }

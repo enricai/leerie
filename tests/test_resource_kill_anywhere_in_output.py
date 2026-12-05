@@ -57,7 +57,7 @@ def _baseline(leerie, tmp_path, monkeypatch, cmd):
     monkeypatch.setattr(leerie, "_write_run_json", lambda *a, **k: None)
     st = _state(tmp_path, repo_root)
     asyncio.run(leerie._capture_conformance_baseline(
-        leerie_dir, st, {"worker_timeout_sec": 60}))
+        leerie_dir, st, {"measurement_budget_floor_sec": 60, "measurement_budget_max_sec": 60}))
     return st.data["conformance"]["_baseline"]
 
 
@@ -109,7 +109,7 @@ def test_a_later_measurement_reads_the_kill_anywhere(leerie, tmp_path, cmd,
     tree.mkdir(parents=True)
     st = _state(tmp_path, tmp_path / "repo")
     axes = asyncio.run(leerie._measure_axes(
-        str(tree), {"tests": cmd}, st, {"worker_timeout_sec": 60},
+        str(tree), {"tests": cmd}, st, {"measurement_budget_floor_sec": 60, "measurement_budget_max_sec": 60},
         log_path=st.run_dir / "logs" / "m.log", verbosity="quiet",
         memo=False, measure_peak=False))
     assert _unmeasured_kill(axes["tests"]) == want

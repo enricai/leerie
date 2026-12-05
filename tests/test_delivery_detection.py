@@ -38,8 +38,8 @@ from unittest import mock
 import pytest
 
 from tests.stub_helpers import (DELIVERY_CITED_FILE, DELIVERY_CITED_LINE,
-                                _delivery_tree, _judge_verdict,
-                                _prompt_checklists)
+                                _delivery_tree, _falsifier_checked_item,
+                                _judge_verdict, _prompt_checklists)
 from tests.conftest import (fake_run_dir, fake_state_root, per_repo,
                             register_worker_transcript, transcript_path)
 from tests.conftest import run_git_out  # noqa: E402
@@ -1102,6 +1102,47 @@ class TestCouplingPolicy:
         assert r["coupled"] is coupled, r
         assert all(x.startswith("R1 ") for x in r["reasons"]), r
 
+    TWO_CASE_PROBE = (
+        "import { copyFileSync, readFileSync } from 'fs';\n"
+        "import { expect, it } from 'vitest';\n"
+        "it('reads', () => {\n"
+        "  expect(readFileSync('out/schema.ts', 'utf8')).toContain('note?');\n"
+        "});\n"
+        "it('copies', () => {\n"
+        "  copyFileSync('src/lib.ts', 'out/schema.ts');\n"
+        "});\n")
+
+    @pytest.mark.parametrize("with_copier", [True, False])
+    def test_another_cases_copy_is_in_the_whole_files_facts(
+            self, leerie, tmp_path, with_copier):
+        """The real facts script: the `reads` case reaches no copy, but the
+        confirm runs run the `copies` case too, which puts `src/lib.ts` at
+        the path `reads` reads. The whole file's writes carry it, and the
+        read counts; without that case it is the run's output (#637)."""
+        tree = tmp_path / "tree"
+        (tree / "node_modules").mkdir(parents=True)
+        os.symlink(_ts_dir(), tree / "node_modules" / "typescript")
+        src = self.TWO_CASE_PROBE
+        if not with_copier:
+            src = src[:src.index("it('copies'")]
+        probe = tmp_path / "probe-src.test.ts"
+        probe.write_text(src)
+        facts = _placed_facts(leerie, tmp_path, tree, probe,
+                              "probe/x.test.ts", "reads")
+        assert facts.get("title") == "reads", facts
+        assert facts["copies"] == []
+        assert facts["file_writes"] == ([{"fn": "copyFileSync",
+                                          "lits": ["out/schema.ts"]}]
+                                        if with_copier else [])
+        crepo, sha = self._repo(tmp_path / "c")
+        r = _held(leerie, leerie._falsifier_coupling, facts,
+                  "probe/x.test.ts", crepo, sha, "", tree=crepo,
+                  grants=_all_grants(leerie),
+                  written=frozenset({"out/schema.ts"}))
+        assert r == ({"coupled": True,
+                      "reasons": ["R1 readFileSync(out/schema.ts)"]}
+                     if with_copier else {"coupled": False, "reasons": []})
+
     def test_fresh_reads_policy(self, leerie, tmp_path):
         """The policy over facts alone: a fresh read is skipped, unless a
         copy or a shell copy may have put the tree's text in its place;
@@ -1675,7 +1716,7 @@ class TestFalsifierGates:
         seen = {}
 
         def coupling(facts, rel, repo, sha, item, *, tree, grants,
-                     sandbox=None):
+                     sandbox=None, written=frozenset()):
             seen["tree"], seen["grants"] = tree, grants
             seen["sandbox"] = sandbox
             return {"coupled": None, "reasons": [],
@@ -1716,6 +1757,218 @@ class TestFalsifierGates:
         out = _gates(leerie, gate_env,
                      _claim(verdict="could_not_demonstrate"))
         assert out == {"gates": {}, "confirmed": False}
+
+
+# === a read of what the exercised code wrote (#637) ========================
+# DESIGN §8 *Delivery detection*: a file the probe's confirm runs wrote into
+# the tree is the program's output, so a probe asserting on it observes
+# behaviour. Syntax cannot tell it from the tree's own file; the sandbox's
+# list of what each run wrote can.
+
+GEN_SRC = ("import os\n\n\n"
+           "def emit():\n"
+           "    os.makedirs('out', exist_ok=True)\n"
+           "    with open('out/schema.ts', 'w') as f:\n"
+           "        f.write('export interface Row { note: string }\\n')\n")
+GEN_ITEM = ("the generated schema marks the note field optional "
+            "(note?: string)")
+GEN_PROBE_REL = "falsify_probe/test_schema_probe.py"
+GEN_PROBE_SRC = ("from gen import emit\n\n\n"
+                 "def test_schema_marks_note_optional():\n"
+                 "    emit()\n"
+                 "    text = open('out/schema.ts').read()\n"
+                 "    assert 'note?: string' in text\n")
+GEN_READ = {"fn": "readFileSync", "lits": ["out/schema.ts"]}
+# The whole probe file writes nothing and execs nothing itself.
+GEN_FILE = {"file_writes": [], "file_execs": []}
+
+
+@pytest.fixture
+def gen_env(leerie, tmp_path):
+    """A repository whose program writes `out/schema.ts` (an untracked,
+    source-like file) when called, and a falsifier lane holding a probe
+    that calls it and asserts on what it wrote."""
+    repo, _ = _repo(tmp_path)
+    (repo / "gen.py").write_text(GEN_SRC)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "generator")
+    head = _git(repo, "rev-parse", "HEAD")
+    st = _st(leerie, tmp_path, repo, head)
+    lane = leerie._falsifier_checkout(st, "falsifier-lane0", head,
+                                      writer="falsifier")
+    confirm = leerie._falsifier_checkout(st, "falsifier-confirm", head,
+                                         writer=None)
+    p = lane / GEN_PROBE_REL
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(GEN_PROBE_SRC)
+    return types.SimpleNamespace(st=st, lane=lane, confirm=confirm,
+                                 head=head)
+
+
+def _gen_gates(leerie, env, monkeypatch, **facts):
+    monkeypatch.setattr(
+        leerie, "_probe_case_facts_placed",
+        _placed(lambda tree, probe, case, **_kw: {
+            **_facts_for(Path(probe).read_text()), **facts}))
+    return asyncio.run(leerie._falsifier_gates(
+        env.st, dict(leerie.DEFAULT_CAPS),
+        res=_claim(probe_path=GEN_PROBE_REL,
+                   case_name="test_schema_marks_note_optional",
+                   assertion_quote="assert 'note?: string' in text",
+                   item_span_quote="marks the note field optional"),
+        lane=env.lane, confirm_tree=env.confirm, sha=env.head,
+        item_text=GEN_ITEM, acc_paths=set(), label="t"))
+
+
+class TestAReadOfWhatTheRunWrote:
+    def test_a_probe_asserting_on_the_programs_output_is_confirmed(
+            self, leerie, gen_env, monkeypatch):
+        """#637: the probe ran the generator, read the file it wrote and
+        failed at its assertion, confirmed under B*. That read is the
+        program's behaviour, not the tree's text: the sample confirms."""
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[GEN_READ],
+                         **GEN_FILE)
+        assert out["coupling"] == {"coupled": False, "reasons": []}
+        assert out["gates"] == {
+            "new_file": True, "not_a_lead": True, "runnable": True,
+            "item_quote": True, "case_fails": True, "fails_under_bstar": True,
+            "facts_read": True, "assertion_in_case": True,
+            "not_coupled": True, "at_assertion": True}
+        assert out["confirmed"] is True
+        # Neither the probe nor what the program wrote is left in the
+        # pristine checkout.
+        assert not (gen_env.confirm / "out").exists()
+        assert not (gen_env.confirm / GEN_PROBE_REL).exists()
+
+    def test_a_read_of_a_file_the_run_did_not_write_still_counts(
+            self, leerie, gen_env, monkeypatch):
+        """The same runs wrote `out/schema.ts`, but this read names the
+        tracked `gen.py`, which they did not write: the tree's text."""
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[
+            {"fn": "readFileSync", "lits": ["gen.py"]}], **GEN_FILE)
+        assert out["coupling"] == {"coupled": True,
+                                   "reasons": ["R1 readFileSync(gen.py)"]}
+        assert out["gates"]["not_coupled"] is False
+        assert out["confirmed"] is False
+
+    def test_a_copy_in_the_probe_makes_the_written_read_count(
+            self, leerie, gen_env, monkeypatch):
+        """A copy whose source is not fresh may have put the tree's text at
+        the written path: the read counts again."""
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[GEN_READ],
+                         copies=[{"fn": "copyFileSync", "fresh_src": False}],
+                         **GEN_FILE)
+        assert out["coupling"]["reasons"] == [
+            "R1 readFileSync(out/schema.ts)"]
+        assert out["confirmed"] is False
+
+    def test_another_case_writing_the_read_path_makes_it_count(
+            self, leerie, gen_env, monkeypatch):
+        """The runs run every case of the probe file: when the file itself
+        writes the path this case reads, what is there may be the probe's,
+        not the program's."""
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[GEN_READ],
+                         file_writes=[{"fn": "writeFileSync",
+                                       "lits": ["out/schema.ts"]}],
+                         file_execs=[])
+        assert out["coupling"]["reasons"] == [
+            "R1 readFileSync(out/schema.ts)"]
+        assert out["confirmed"] is False
+
+
+class TestWrittenPolicy:
+    """`_falsifier_coupling(…, written=)` over facts alone: which literals
+    name only what the runs wrote."""
+
+    def _cp(self, leerie, repo, sha, written, **facts):
+        base = {"reach_src": [], "reads": [], "execs": [], "evals": [],
+                "imports": [], "vm_import": False, **GEN_FILE}
+        return _held(leerie, leerie._falsifier_coupling, {**base, **facts},
+                     "probe/x.test.ts", repo, sha, "", tree=repo,
+                     grants=_all_grants(leerie), written=frozenset(written))
+
+    def _repo(self, tmp_path):
+        repo = tmp_path / "w"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "index.ts").write_text("export const a = 1;\n")
+        (repo / "gen").mkdir()
+        (repo / "gen" / "types.ts").write_text("export type T = 1;\n")
+        _git(tmp_path, "init", "-q", str(repo))
+        _git(repo, "add", "-A")
+        _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit",
+             "-qm", "b")
+        return repo, _git(repo, "rev-parse", "HEAD")
+
+    @pytest.mark.parametrize("lits,written,coupled", [
+        # A suffix of a written path, by whole segments.
+        (["../out/schema.ts"], {"out/schema.ts"}, False),
+        (["out", "schema.ts"], {"out/schema.ts"}, False),
+        # A template: its substitution ends the prefix.
+        (["${}/out/schema.ts"], {"out/schema.ts"}, False),
+        # A tracked file the run rewrote is its output too.
+        (["gen/types.ts"], {"gen/types.ts"}, False),
+        # A segment is matched whole: `chema.ts` names no written file.
+        (["chema.ts"], {"out/schema.ts"}, True),
+        # Ambiguous: `index.ts` may be the commit's `src/index.ts`.
+        (["index.ts"], {"gen/index.ts"}, True),
+        # ... but not once the literal says which.
+        (["gen/index.ts"], {"gen/index.ts"}, False),
+        # No tail to match.
+        (["${}.ts"], {"out/a.ts"}, True),
+        # Every pathy literal must name a written file.
+        (["out/schema.ts", "src/index.ts"], {"out/schema.ts"}, True),
+        # Nothing written: every read counts, as before.
+        (["out/schema.ts"], set(), True),
+    ])
+    def test_which_literals_name_the_runs_output(self, leerie, tmp_path,
+                                                 lits, written, coupled):
+        repo, sha = self._repo(tmp_path)
+        cp = self._cp(leerie, repo, sha, written,
+                      reads=[{"fn": "readFileSync", "lits": lits}])
+        assert cp["coupled"] is coupled, cp
+        assert cp["reasons"] == ([f"R1 readFileSync({','.join(lits)})"]
+                                 if coupled else [])
+
+    @pytest.mark.parametrize("file_facts,coupled", [
+        # The probe writes an input elsewhere and runs the program: fine.
+        ({"file_writes": [{"fn": "writeFileSync", "lits": ["input.json"]}],
+          "file_execs": [{"fn": "execSync", "lits": ["node bin/gen.js"]}]},
+         False),
+        # The probe file writes the read path itself.
+        ({"file_writes": [{"fn": "writeFileSync",
+                           "lits": ["${}/schema.ts"]}], "file_execs": []},
+         True),
+        # A copy's destination is the read path.
+        ({"file_writes": [{"fn": "copyFileSync",
+                           "lits": ["out", "schema.ts"]}], "file_execs": []},
+         True),
+        # A write whose target no literal names may be anywhere.
+        ({"file_writes": [{"fn": "writeFileSync", "lits": []}],
+          "file_execs": []}, True),
+        # A shell text or copying tool anywhere in the file.
+        ({"file_writes": [],
+          "file_execs": [{"fn": "execSync",
+                          "lits": ["cat src/index.ts > out/schema.ts"]}]},
+         True),
+        ({"file_writes": [],
+          "file_execs": [{"fn": "execSync", "lits": ["mv a b"]}]}, True),
+        # Facts from an older script, without the whole file's: no
+        # exemption.
+        ({"file_writes": None, "file_execs": None}, True),
+    ])
+    def test_the_probe_file_itself_put_nothing_there(
+            self, leerie, tmp_path, file_facts, coupled):
+        repo, sha = self._repo(tmp_path)
+        cp = self._cp(leerie, repo, sha, {"out/schema.ts"},
+                      reads=[GEN_READ], **file_facts)
+        assert cp["coupled"] is coupled, cp
+
+    def test_a_shell_copy_voids_it(self, leerie, tmp_path):
+        repo, sha = self._repo(tmp_path)
+        cp = self._cp(leerie, repo, sha, {"out/schema.ts"},
+                      reads=[GEN_READ],
+                      execs=[{"fn": "execSync", "lits": ["cp src/a out/b"]}])
+        assert cp["reasons"] == ["R1 readFileSync(out/schema.ts)"]
 
 
 # === _run_delivery_detection end to end ====================================
@@ -1826,7 +2079,7 @@ class TestRunDeliveryDetection:
                                                                    os.W_OK),
                 "status": _git(cwd, "status", "--porcelain"),
                 "head": _git(cwd, "rev-parse", "HEAD")})
-            if "add(2, 3)" in kw["user_prompt"]:
+            if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
                 return _demonstrate(kw, n)
             return _claim(verdict="could_not_demonstrate", probe_path="")
         calls = _falsifier_stub(leerie, monkeypatch, st, behave)
@@ -1855,7 +2108,8 @@ class TestRunDeliveryDetection:
         # The confirmed probe is kept for the delivery re-drive's re-check;
         # an unconfirmed sample's is not.
         saved = gate["items"][0]["falsifier"]["samples"][0]["probe_saved"]
-        assert Path(saved["dir"]) == st.run_dir / "acceptance/probes/i0"
+        assert Path(saved["dir"]) == st.run_dir / "acceptance/probes" / (
+            "i0-" + leerie._probe_digest(PROBE_REL, PROBE_SRC.encode()))
         assert Path(saved["dir"], saved["file"]).read_text() == PROBE_SRC
         assert not any(s_.get("probe_saved") for r in gate["items"][1:]
                        for s_ in ((r.get("falsifier") or {}).get("samples")
@@ -2164,7 +2418,7 @@ def test_falsifier_samples_and_confirm_runs_get_a_fresh_test_database(
     monkeypatch.setattr(leerie, "_test_db_argv", fake_argv)
 
     def behave(kw, n):
-        if "add(2, 3)" in kw["user_prompt"]:
+        if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
             return _demonstrate(kw, n, src=DB_PROBE_SRC)
         return _claim(verdict="could_not_demonstrate", probe_path="")
     calls = _falsifier_stub(leerie, monkeypatch, st, behave)
@@ -2730,7 +2984,7 @@ def test_a_probe_sentinel_never_reaches_a_fixer_and_its_rerun_is_placed(
     src = PROBE_SRC + f"\n# {sentinel}\n"
 
     def behave(kw, n):
-        if "add(2, 3)" in kw["user_prompt"]:
+        if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
             _demonstrate(kw, n, src=src)
             return _claim(reason=f"because {sentinel}",
                           entry_point=f"add {sentinel}")

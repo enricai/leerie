@@ -307,9 +307,10 @@ def test_run_phases_resume_resolves_the_in_flight_round_before_any_judge(
     log: list[tuple] = []
     real_resolve = leerie._resolve_in_flight_redrive
 
-    async def resolve(s, staging):
+    async def resolve(leerie_dir, s, caps, models, efforts, staging):
         log.append(("resolve", git(staging, "rev-parse", "HEAD")))
-        out = await real_resolve(s, staging)
+        out = await real_resolve(leerie_dir, s, caps, models, efforts,
+                                 staging)
         log.append(("resolved", git(staging, "rev-parse", "HEAD"), out))
         return out
 

@@ -86,6 +86,7 @@ def env(leerie, tmp_path, monkeypatch):
     yield st, staging, base, caps
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
+              leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS):
         d.clear()
 
@@ -150,7 +151,7 @@ def test_reuse_keeps_the_base_install_across_redrive_confirms(
         pin, leerie, env, observed):
     """Two re-drive confirms against the same start commit keep one worktree
     with one install: the dep is the same file, the costly reinstall never
-    runs again (mtime unchanged, count incremental, not reset), and the
+    runs again (mtime unchanged, count unchanged: not run again, #701), and the
     verdict is identical — outcome-identity on the reused tree."""
     st, staging, base, caps = env
     wt = leerie._helper_worktree_path(st, "redrive-base")
@@ -167,7 +168,7 @@ def test_reuse_keeps_the_base_install_across_redrive_confirms(
     assert wt.is_dir()                         # still kept
     assert same()                              # same install, reused in place
     assert os.stat(_dep(wt)).st_mtime_ns == mtime1   # the reinstall didn't run
-    assert _count(wt) == count1 + 1            # incremental, never a cold reset
+    assert _count(wt) == count1                # not run again (#701)
 
     assert observed and all(o["install_ok"] for o in observed)
     assert all(o["head"] == base for o in observed)
@@ -198,7 +199,7 @@ def test_a_moved_pre_sha_with_unchanged_inputs_reuses(
     v2 = _redrive(leerie, st, caps, base2, staging)
     assert v2["new"] == ["t_new"]              # outcome-identity on moved base
     assert same()                              # same install, reused in place
-    assert _count(wt) == count1 + 1            # incremental, not a cold reset
+    assert _count(wt) == count1                # not run again (#701)
     # The base side ran on the new commit's checkout with a correct install.
     assert observed and all(o["install_ok"] for o in observed)
     assert all(o["head"] == base2 for o in observed)

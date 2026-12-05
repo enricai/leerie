@@ -374,6 +374,9 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
     class _FakeSt:
         run_id = "r-terminal-auth"
         run_dir = "/state/runs/r-terminal-auth"
+        # A round the pause cut off, still open.
+        data = {"round_charges": {'["redrive_rounds","s1"]@1': {
+            "cells": [{"path": ["redrive_rounds", "s1"], "n": 1}]}}}
         repo_root = "/repo"
 
     ns = {
@@ -381,6 +384,8 @@ def _run_terminal_auth_handler(leerie, raw_message="OAuth session expired "
         "st": _FakeSt(),
         "log": logs.append,
         "_save_state_best_effort": fake_save,
+        # The handler marks the rounds it cut off as not charged (#639).
+        "_mark_round_charges_paused": leerie._mark_round_charges_paused,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
         "caps": {"c": 1},
@@ -424,6 +429,11 @@ def test_handler_execution_sets_locals_and_calls_cleanup_and_capture(leerie):
     assert ns["exit_code"] == leerie.EXIT_LOCKED
 
     assert save_calls == ["TerminalAuthFailure exit"]
+    # The round the pause cut off is marked as not charged (DESIGN §13 *An
+    # account pause is not charged*); that the mark reaches `state.json` is
+    # tests/test_round_charge_pause.py's, through the real `main()`.
+    assert ns["st"].data["round_charges"]['["redrive_rounds","s1"]@1'][
+        "paused"] == "login"
     assert cleanup_calls == [False], (
         "the worktree-only cleanup (full_purge=False) must actually run — "
         "state and the run branch must survive so resume can pick it up")
@@ -461,6 +471,7 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
     class _FakeSt:
         run_id = "r-cleanup-raises"
         run_dir = "/state/runs/r-cleanup-raises"
+        data: dict = {}
         repo_root = "/repo"
 
     ns = {
@@ -469,6 +480,8 @@ def test_handler_execution_survives_a_cleanup_that_raises(leerie):
         "st": _FakeSt(),
         "log": logs.append,
         "_save_state_best_effort": fake_save,
+        # The handler marks the rounds it cut off as not charged (#639).
+        "_mark_round_charges_paused": leerie._mark_round_charges_paused,
         "_cleanup_on_abnormal_exit": raising_cleanup,
         # The handler names a cleanup failure through `_exc_text` (#319).
         "_exc_text": leerie._exc_text,
@@ -520,6 +533,7 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
     class _FakeSt:
         run_id = "r-capture-reraises"
         run_dir = "/state/runs/r-capture-reraises"
+        data: dict = {}
         repo_root = "/repo"
 
     ns = {
@@ -528,6 +542,8 @@ def test_handler_execution_survives_a_capture_repo_deps_that_raises(leerie):
         "st": _FakeSt(),
         "log": logs.append,
         "_save_state_best_effort": fake_save,
+        # The handler marks the rounds it cut off as not charged (#639).
+        "_mark_round_charges_paused": leerie._mark_round_charges_paused,
         "_cleanup_on_abnormal_exit": fake_cleanup,
         "asyncio": asyncio,
         "caps": {},

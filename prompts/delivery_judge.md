@@ -25,10 +25,16 @@ You run **read-only**. Inspect **only the current working tree** (its
 - Read files on disk (`Read`, `ls`, `cat`, `grep`).
 - For git, use **only** `git show HEAD:<path>`, `git diff`, and
   `git status` — against the **current** checkout.
-- Do **not** use `git log --all`, `git log <branch>`, or any ref other
-  than the current `HEAD`. A worktree shares the repo's full object
-  database, so history-spanning commands will show you code that is
-  *not on this tree*.
+- Do **not** use `git log` (it is not available to you), or any ref other
+  than the current `HEAD` and the run's base. A worktree shares the repo's
+  full object database, so history-spanning commands will show you code
+  that is *not on this tree*.
+- To see what this run changed, diff against the commit your payload's
+  `RUN BASE` section names — never a guessed `HEAD~N`:
+  `git diff --stat <base>` (every file the run changed),
+  `git diff <base> -- <path>` (one path), and
+  `git diff -S'<text>' --stat <base>` (files where the run added or
+  removed `<text>`).
 
 ## How to verify
 
@@ -147,7 +153,11 @@ judged.
 
 `met: true` **only** with cited on-tree evidence. When an item is
 violated, partially met, or unverifiable read-only, return `met: false`
-and say exactly what you found (or could not verify) and where. The
+and say exactly what you found (or could not verify) and where — in the
+parts, not only the evidence: the orchestrator reads a verdict from its
+parts, so type the part that fails `"unmet"` with the line that shows it,
+and a part you could not verify `"not_inspected"`; a `met: false` whose
+parts are all `"met"` counts as a `met` claim. The
 asymmetry: a false `false` costs one bounded fix round inside this run;
 a false `true` ships the violation and costs the operator an entire
 extra run. The orchestrator applies a majority vote across independent
@@ -199,7 +209,16 @@ Per item:
     tree (e.g. "no X in `src/`"), scope the search with
     `path: "ABSENT:<pathspec>"` (a git pathspec such as `ABSENT:src/` or
     `ABSENT:*.ts`); the orchestrator then runs
-    `git grep -E <quote> HEAD -- <pathspec>`.
+    `git grep -E <quote> HEAD -- <pathspec>`. For a part whose requirement
+    is that some paths are **left as they were** ("leave X untouched",
+    "change only Y", "no edits under Z"), use
+    `path: "UNCHANGED:<path>"` (one repo-relative file or directory per
+    cite, taken literally — no globs), `line_start: 0`, `line_end: 0`, and
+    the path again in `quote`; the orchestrator runs `git diff --name-only`
+    from the commit this run started on to `HEAD` over that path, and the
+    citation verifies only when the path named files at that commit and
+    none under it changed (a file added under it refutes the claim). A diff
+    you ran yourself verifies nothing: cite the paths this way instead.
 - `met: true` **only** when every checklist entry is answered, every
   part is `"met"` and every met part carries at least one citation of
   its own. A `"behavioral"` met part cites the

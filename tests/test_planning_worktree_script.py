@@ -224,10 +224,13 @@ class TestRepair:
         script = pathlib.Path(__file__).resolve().parents[1] / SCRIPT
         d = tmp_path / "nope"
         d.mkdir()
+        # With the alias the launcher always sets: an unset one dies first
+        # (`test_unset_alias_dies_before_making_a_tree`).
         r = subprocess.run(["bash", str(script), "r1"], cwd=str(d),
                            capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin", "HOME": str(d),
-                                "LEERIE_STATE_DIR": str(tmp_path / "s")})
+                                "LEERIE_STATE_DIR": str(tmp_path / "s"),
+                                "LEERIE_REPO_ALIAS": "app"})
         assert r.returncode != 0
         assert "not inside a git repository" in r.stderr
 

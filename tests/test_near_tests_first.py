@@ -132,9 +132,12 @@ def test_the_ledger_keeps_a_file_the_stage_did_not_run_on_its_own_tree(run):
     pre = _head(run)
     run.commit(hub_DOT_py="H = 2\n")
     _near(run, pre)
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
     led = run.ledger()
-    assert led[FAR]["tree"] == pre_tree
-    assert led[HUB_A]["tree"] != pre_tree
+    assert list(led) == [pre_tree, tree]
+    assert led[pre_tree][FAR] is True
+    assert FAR not in led[tree]
+    assert led[tree] == {HUB_A: True, HUB_B: True}
 
 
 def test_a_regression_in_a_far_test_is_still_caught_on_a_keeper(run, monkeypatch):
@@ -202,7 +205,8 @@ def test_a_flaky_near_test_does_not_reject_and_the_closure_runs(run, monkeypatch
     assert calls == [], "a near stage is no tree to repeat"
     # It failed in the stage, or this proved nothing.
     assert not marker.exists()
-    assert not run.ledger()[HUB_B]["passed"]
+    tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+    assert run.ledger()[tree][HUB_B] is False
     run.runs.clear()
     res = run.measure("closure")
     assert res["passed"] is True
@@ -481,7 +485,7 @@ def test_the_tree_a_near_stage_rejected_still_gets_its_closure_before_it_ships(
     assert tid["near_stage"] is True
     assert [i.split(" :: ")[0] for i in tid["new"]] == [HUB_A]
     tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
-    assert run.ledger()[FAR]["tree"] != tree
+    assert FAR not in run.ledger().get(tree, {})
     run.runs.clear()
     asyncio.run(leerie._refresh_shipping_test_id_diff(
         run.run_dir, run.st, run.caps, label="test-id-diff-acceptance"))
@@ -493,10 +497,20 @@ def test_the_tree_a_near_stage_rejected_still_gets_its_closure_before_it_ships(
 
 # --- Discovery ---------------------------------------------------------------
 
+def _seen_failing_in_both_hubs(run: Run) -> None:
+    """An earlier measurement failed an ID in each hub file and no verdict
+    settled it (DESIGN §9 *Discovery reruns what the run saw fail*): what is
+    rerun is the budget's call."""
+    run.st.data["observed_failures"] = {f"{HUB_A} :: seen": HUB_A,
+                                        f"{HUB_B} :: seen": HUB_B}
+
+
 def _discovery(run: Run, *, partial_ok: bool) -> dict:
     return asyncio.run(run.leerie._intermittent_discovery(
         run.st, {**run.caps, "confirm_intermittent_repeats": 2,
                  "confirm_budget_sec": 60}, str(run.staging), CMD, run.base,
+        # A failure seen in both hub files: what decides here is the budget.
+        suspects={f"{HUB_A} :: seen": HUB_A, f"{HUB_B} :: seen": HUB_B},
         log_path=run.run_dir / "logs" / "m.log", label="d",
         partial_ok=partial_ok))
 
@@ -585,6 +599,7 @@ def test_a_round_tree_that_holds_is_repeated_only_if_all_of_it_fits(
     run.commit(hub_DOT_py="H = 2\n")
     post = _final_post(run)
     run.st.data["test_file_durations"] = {HUB_A: 500.0, HUB_B: 1.0}
+    _seen_failing_in_both_hubs(run)
     calls = _spy_discovery(run, monkeypatch)
     verdict = _final_confirm(run, post)
     assert [k["partial_ok"] for k in calls] == [False]
@@ -608,6 +623,7 @@ def test_the_shipping_tree_is_repeated_without_confirming_again(run, monkeypatch
     run.caps["confirm_intermittent_repeats"] = 2
     run.st.data["baseline_failing_ids"] = []
     run.commit(hub_DOT_py="H = 9\n")
+    _seen_failing_in_both_hubs(run)
     first = _final_confirm(run, _final_post(run))
     assert first["discovery_deferred"] is True
     pairs = first["pairs_run"]
@@ -656,6 +672,7 @@ def test_the_ratchet_repeats_nothing_it_cannot_cover(run, monkeypatch):
         run.st, run.caps, str(run.staging), label="c",
         log_path=run.run_dir / "logs" / "m.log"))
     run.st.data["test_file_durations"] = {HUB_A: 500.0, HUB_B: 1.0}
+    _seen_failing_in_both_hubs(run)
     run.caps["confirm_intermittent_repeats"] = 2
     run.caps["confirm_budget_sec"] = 60
     run.runs.clear()

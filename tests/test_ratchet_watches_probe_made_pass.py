@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
+from tests.stub_helpers import _falsifier_checked_item
 from tests.test_delivery_detection import _claim
 from tests.test_met_items_refalsified_after_kept_rounds import (
     BUGGY_ADD, BUGGY_MUL, EFFORTS, FIXED_ADD, FIXED_MUL, ITEM0, ITEM1, MODELS,
@@ -62,7 +63,8 @@ def _replay(leerie, tmp_path, monkeypatch, edits, *, ratchet_met=True):
     inner = leerie.claude_p
 
     async def workers(**kw):
-        if kw["schema_key"] == "falsifier" and ITEM1 in kw["user_prompt"]:
+        if (kw["schema_key"] == "falsifier"
+                and ITEM1 in _falsifier_checked_item(kw["user_prompt"])):
             # The probe of item 1's words: it fails whenever `mul` does.
             p = Path(kw["cwd"]) / PROBE1_REL
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -639,3 +641,72 @@ def test_an_acceptance_round_whose_ratchet_raises_is_kept_only_unwatched(
     assert r2["ratchet"]["watch"][0]["accepted"] is True
     assert _git(staging, "rev-parse", "HEAD") == r2["sha"]
     json.dumps(st.data)
+
+
+# An item's second confirmed probe that reads the item the other way (DESIGN
+# §8 *A confirmed probe's reading is the task's to settle*, point 3, #699):
+# it fails on `mul` as fixed, and passes only on a `mul` that breaks PROBE1.
+PROBE_B = ("from calc import mul\n\n\n"
+           "def test_mul_of_zeros():\n"
+           "    assert mul(0, 0) == 1\n")
+PROBE_B_REL = "falsify_probe/test_mul_zeros_probe.py"
+TRADED_MUL = "def mul(a, b):\n    return a * b + 1\n"
+TRADE = _edit(FIXED_ADD, TRADED_MUL, "fix add, trade mul")
+
+
+def test_an_items_two_probes_traded_twice_contest_its_probe(
+        leerie, tmp_path, monkeypatch):
+    """Round 1 fixes `mul`, so item 1's first probe is watched; the re-check
+    confirms a second probe of item 1 that fails there. Rounds 2 and 3 each
+    make the second probe pass by breaking the watched one: round 2 records
+    the pair as a trade, round 3 meets it again and contests item 1's probe,
+    and no later group is handed item 1's probe."""
+    r = _replay(leerie, tmp_path, monkeypatch,
+                [FIX_MUL, TRADE, TRADE, FIX_ADD_KEEP_MUL])
+    r.caps["subtask_redrive_rounds"] = 4
+    inner = leerie.claude_p
+
+    async def second_probe(**kw):
+        if (kw["schema_key"] == "falsifier"
+                and ITEM1 in _falsifier_checked_item(kw["user_prompt"])):
+            p = Path(kw["cwd"]) / PROBE_B_REL
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(PROBE_B)
+            r.calls.append(kw)
+            return _claim(probe_path=PROBE_B_REL,
+                          case_name="test_mul_of_zeros",
+                          assertion_quote="assert mul(0, 0) == 1",
+                          item_span_quote="mul(2, 3) returns 6",
+                          entry_point="mul", reason="mul(0, 0) is 0")
+        return await inner(**kw)
+    monkeypatch.setattr(leerie, "claude_p", second_probe)
+    watched_key = "1:" + leerie._redrive_probe_key(
+        {"falsifier": {"samples": [r.sample]}})
+    r.run()
+    rec = r.st.data["delivery_redrive"]
+    g1, g2, g3 = _groups(r)[:3]
+    assert not g1.get("rolled_back")
+    # Round 2: the second probe passes, the watched one flips; rolled back,
+    # and the pair is a trade.
+    assert g2["rolled_back"] is True and g2["probes_after"] == {"1": "pass"}
+    assert g2["ratchet"]["watch_flipped"] == [1]
+    ((handed, watched),) = g2["own_probe_trade"]
+    assert watched == watched_key
+    assert handed.startswith("1:falsifier:") and handed != watched
+    assert [handed, watched] in rec["trade_pairs"]
+    # Round 3: the same pair again contests item 1's probe.
+    assert g3["rolled_back"] is True
+    assert g3["own_probe_trade"] == [[handed, watched]]
+    (c,) = [c for c in rec["contested_probes"] if c["item_index"] == 1]
+    assert (c["kind"], c["probe_test_file"], c["watched_case"],
+            c["round"]) == ("own_probes", PROBE_B_REL,
+                            r.sample["case_id"], 3)
+    # No conflict entry repeats the contest's words.
+    assert not [x for x in rec.get("conflicts") or []
+                if "1:falsifier:" in json.dumps(x)]
+    # Item 1's probe reaches no later group.
+    later = [kw.get("user_prompt", "") for kw in r.calls
+             if kw.get("schema_key") == "implementer"][3:]
+    assert all(PROBE_B_REL not in p_ for p_ in later)
+    gate = r.st.data["delivery_gate"]
+    assert 1 in [u["item_index"] for u in gate["unmet_final"]]

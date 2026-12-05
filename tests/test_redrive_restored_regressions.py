@@ -979,7 +979,7 @@ def _pin_verdicts(leerie, monkeypatch, status: str) -> list[list[dict]]:
     seen: list[list[dict]] = []
 
     async def judge(st, caps, models, efforts, staging, rec, pinned, probes,
-                    *, rnd, gi, run_probes=None):
+                    *, rnd, gi, run_probes=None, set_sides=()):
         seen.append(list(pinned))
         rows = [{"item_index": 0, "case": str(p["id"]), "status": status}
                 for p in pinned]

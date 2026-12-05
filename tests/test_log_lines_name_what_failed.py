@@ -10,7 +10,8 @@ from __future__ import annotations
 def test_a_failing_test_axis_names_its_outcome_and_failing_files(leerie):
     cmd = "npx vitest run " + " ".join(f"src/t{i}.test.ts" for i in range(1037))
     ids = [f"src/t{i}.test.ts :: case {i}" for i in (7, 3, 900)]
-    res = {"tests": {"ran": True, "passed": False, "command": cmd,
+    res = {"tests": {"ran": True, "measured": True, "passed": False,
+                     "command": cmd,
                      "summary": "Test Files  3 failed | 1034 passed (1037)",
                      "failing_ids": ids}}
     (line,) = leerie._summarize_residuals(res)
@@ -24,7 +25,8 @@ def test_a_failing_test_axis_names_its_outcome_and_failing_files(leerie):
 
 def test_the_failing_files_come_from_the_report_and_are_bounded(leerie):
     files = {f"id{i}": f"src/f{i:02d}.test.ts" for i in range(13)}
-    res = {"tests": {"ran": True, "passed": False, "command": "npx vitest run",
+    res = {"tests": {"ran": True, "measured": True, "passed": False,
+                     "command": "npx vitest run",
                      "summary": "13 failed", "failing_id_files": files}}
     (line,) = leerie._summarize_residuals(res)
     assert "src/f00.test.ts" in line and "src/f09.test.ts" in line
@@ -33,7 +35,7 @@ def test_the_failing_files_come_from_the_report_and_are_bounded(leerie):
 
 
 def test_a_short_command_and_no_report_are_kept_as_they_were(leerie):
-    res = {"build": {"ran": True, "passed": False,
+    res = {"build": {"ran": True, "measured": True, "passed": False,
                      "command": "pnpm run build", "summary": "exit 1"}}
     assert leerie._summarize_residuals(res) == [
         "build-failed: exit 1 — 'pnpm run build'"]

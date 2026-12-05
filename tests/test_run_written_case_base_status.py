@@ -34,6 +34,7 @@ import leerie  # noqa: E402
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -172,9 +173,12 @@ def test_each_run_written_case_gets_its_status_on_the_base(leerie, tmp_path):
         "tests/test_newmod.py::test_doubles": "not_run",
         # A changed existing file: the run's version ran on the base, so
         # its added case is measured too, not only the base's own copy.
-        "tests/test_old.py::test_identity": "passes",
         "tests/test_old.py::test_adds_negative": "fails",
     }
+    # Its old case the run left as it was counts as an existing test does,
+    # so it is not measured on the base at all (#610).
+    assert rec["files"]["tests/test_old.py"]["unchanged"] == [
+        "tests/test_old.py :: tests.test_old.test_identity"]
     # The commit measured is the base's tree with the run's test files laid
     # over it — the base's code, the run's tests — in the run's repository.
     repo = leerie._run_repo_path(w.st.run_dir)
@@ -243,7 +247,14 @@ def test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial(
     base = [r.split(": ", 1)[1] for r in ran
             if r.startswith("t-cases-base")]
     assert tree == [written]
-    assert base == [f"{written} -p no:xdist"] * w.caps["confirm_pairs"]
+    # Each base rerun is that command over the same files, serial; the
+    # files' order is B*'s shortest-first sizing, by recorded duration.
+    head, _, _ = written.partition(" tests/")
+    assert len(base) == w.caps["confirm_pairs"]
+    for b in base:
+        assert b.startswith(head + " ") and b.endswith(" -p no:xdist")
+        assert sorted(b[len(head) + 1:-len(" -p no:xdist")].split()) == [
+            "tests/test_old.py", "tests/test_run.py"]
     # The statuses are the base reruns', as before.
     assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] == "fails"
     assert _by_name(rec)["tests/test_run.py::test_zero_is_zero"] == "passes"
@@ -411,6 +422,209 @@ def test_a_decision_in_a_run_written_test_file_is_located_not_gated(
                   checks={key: False}) == "met"
 
 
+# --- a part's citation of its own entry's hunk (#612) ------------------------
+
+def _first_added_cite(w: World, entry_part: str) -> dict:
+    """A cite of the first non-blank line a checklist entry's hunk adds,
+    read from the entry's `<path>:<line> — lines A–B this run added`."""
+    m = re.match(r"(\S+?):(\d+)", entry_part)
+    rel, ln = m.group(1), int(m.group(2))
+    lines = (w.staging / rel).read_text().split("\n")
+    while not lines[ln - 1].strip():
+        ln += 1
+    return {"path": rel, "line_start": ln, "line_end": ln,
+            "quote": lines[ln - 1]}
+
+
+@pytest.mark.parametrize("over", ["run_additions", "run_decisions"])
+def test_a_whole_diff_item_is_answered_by_its_hunks_own_lines(
+        leerie, tmp_path, monkeypatch, over):
+    """#612, real path (real git, the real base measurement, the real
+    `_delivery_judge_unmet`; only `claude_p` stubbed). An item over the
+    run's whole diff is judged hunk by hunk, and the judge answers each
+    hunk `met` citing the first line it adds — as its prompt asks. Two
+    hunks are whole run-written test files whose first line is an import
+    above every case: as evidence that cite verifies nothing
+    (`test_outside_case`), but it is the hunk's own line, the very thing
+    the entry asks about (DESIGN §8 *A part's citation of the hunk its own
+    entry lists locates code too*). Every hunk is answered by the first
+    call, the item is judged met in one sample — not re-asked over
+    `d1_pack_items` rounds and left unknown in every sample."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    item = {"item": "Never name the word zeta anywhere in the change."}
+    shown: list[list[int]] = []
+    header = {"tests/test_run.py": "from calc import add",
+              "tests/test_newmod.py": "from newmod import double"}
+
+    async def fake(**kw):
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": [{"item_index": 0, "checklist_index": 0,
+                              "over": over, "set": "the run's code",
+                              "members": [], "searches": []}]}
+        assert kw["schema_key"] == "delivery_judge", kw["schema_key"]
+        ents = re.findall(r'"checklist_index": (\d+),\s*"part": "([^"]*)"',
+                          kw["user_prompt"])
+        shown.append([int(a) for a, _ in ents])
+        parts = []
+        for a, text in ents:
+            a = int(a)
+            if a == 0:
+                parts.append({"requirement": "item", "kind": "static",
+                              "status": "met", "checklist_index": 0,
+                              "cites": [_cite(w, "calc.py", "return a + b")]})
+                continue
+            c = _first_added_cite(w, text)
+            # The header import verifies nothing as evidence: the scenario.
+            if c["path"] in header:
+                assert c["quote"] == header[c["path"]]
+                assert leerie._verify_delivery_cite(
+                    c, w.staging, record, {}) == "test_outside_case"
+            # On an item over the run's decisions, one hunk is answered by a
+            # decision on its header line: code decides it, and its `at` is
+            # what shows the hunk answered.
+            decisions = ([{"at": c, "handles": "an import",
+                           "excluded_by": [], "failure": "none",
+                           "asked_by": []}]
+                         if over == "run_decisions"
+                         and c["path"] == "tests/test_run.py" else [])
+            parts.append({"requirement": "hunk", "kind": "static",
+                          "status": "met", "checklist_index": a,
+                          "cites": [c] if not decisions else [],
+                          "decisions": decisions})
+        return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                              "parts": parts}]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    details: dict = {}
+    routing: dict = {}
+    unmet, samples, _ = asyncio.run(leerie._delivery_judge_unmet(
+        "t", [item], w.staging, w.st, dict(w.caps),
+        {"delivery_judge": "sonnet", "delivery_enumerator": "sonnet",
+         "delivery_break_check": "sonnet"},
+        dict.fromkeys(("delivery_judge", "delivery_enumerator",
+                       "delivery_break_check"), "medium"),
+        "pre", exec_digest=record, item_details=details, routing=routing))
+    # The declared part, then one entry per hunk: calc.py, newmod.py and
+    # the three test files.
+    assert shown == [[0, 1, 2, 3, 4, 5]]
+    assert unmet == []
+    assert samples == 1
+    assert routing.get("not_inspected") is None
+    assert details[0]["unmet_votes"] == 0
+    assert details[0].get("not_inspected") is None
+    assert details[0].get("uninspected") is None
+
+
+def test_the_base_status_rule_still_holds_off_the_entrys_own_hunk(
+        leerie, tmp_path):
+    """The hunk's own lines locate code only for the part answering that
+    hunk's entry: the same header import answering a declared entry, and a
+    base-passing case cited for another file's hunk, still verify nothing;
+    a fabricated quote inside the hunk still refutes it; and a decided
+    part whose decision sits on a run-written test file's header answers
+    its hunk."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    record = leerie._delivery_record(w.leerie_dir, w.st, None)
+    rel = "tests/test_run.py"
+    n = len(RUN_TEST.rstrip("\n").split("\n"))
+    declared = {"checklist_index": 0, "part": "never name zeta"}
+    calc = {"checklist_index": 1, "member_of": 0, "path": "calc.py",
+            "line": 2, "end": 2, "addition": True, "part": "calc.py:2"}
+    run = {"checklist_index": 2, "member_of": 0, "path": rel, "line": 1,
+           "end": n, "addition": True, "part": f"{rel}:1"}
+    entries = [declared, calc, run]
+    header = _cite(w, rel, "from calc import add")
+    header["line_end"] = header["line_start"]
+    passing = _cite(w, rel, "def test_zero_is_zero")
+    passing["line_end"] = passing["line_start"]
+    status = leerie._delivery_entry_cite_status
+    assert status(header, run, w.staging, record, {}) == "ok"
+    assert status(passing, run, w.staging, record, {}) == "ok"
+    assert status(header, declared, w.staging, record,
+                  {}) == "test_outside_case"
+    assert status(header, None, w.staging, record, {}) == "test_outside_case"
+    assert status(passing, calc, w.staging, record,
+                  {}) == "test_passes_on_base"
+    fake = {**header, "quote": "from calc import subtract_everything"}
+    assert status(fake, run, w.staging, record, {}) == "absent"
+
+    def part(ci: int, *cites: dict) -> dict:
+        return {"requirement": "p", "kind": "static", "status": "met",
+                "checklist_index": ci, "cites": list(cites)}
+    v = {"item_index": 0, "met": True,
+         "parts": [part(0, header), part(1, passing), part(2, header)]}
+    assert leerie._delivery_answered_entries(v, w.staging, record, {},
+                                             entries) == {2}
+    screened = leerie._delivery_screen_sample(
+        {"verdicts": [v]}, w.staging, record, {}, {0: entries})["verdicts"][0]
+    assert [p["status"] for p in screened["parts"]] == [
+        "not_inspected", "not_inspected", "met"]
+    assert leerie._part_is_mechanical_unmet(part(2, fake), w.staging, record,
+                                            {}, run) is True
+
+    decided = {**run, "decisions": True}
+    v = {"item_index": 0, "met": True, "parts": [
+        {"requirement": "h", "kind": "static", "status": "met",
+         "checklist_index": 2, "cites": [],
+         "decisions": [{"at": header, "handles": "an import",
+                        "excluded_by": [], "failure": "none",
+                        "asked_by": []}]}]}
+    got = leerie._delivery_decide_verdict(v, [declared, calc, decided], [2],
+                                          w.staging, record, {}, "", {})
+    assert [p["status"] for p in got["parts"]] == ["met"]
+    assert leerie._delivery_answered_entries(
+        got, w.staging, record, {}, [declared, calc, decided]) == {2}
+
+
+def test_a_hunk_answered_by_its_own_lines_leaves_a_worker_only_met_to_a_person(
+        leerie, tmp_path):
+    """A met whose one part is answered by its hunk's own lines and whose
+    other rests only on a command a worker ran is a worker-only met — to
+    human verification, never an unmet vote to re-drive: the screen and
+    `_mark_worker_only` read the hunk's own lines alike."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    asyncio.run(leerie._refresh_delivery_case_status(w.leerie_dir, w.st,
+                                                     w.caps))
+    measured = leerie._delivery_record(w.leerie_dir, w.st, None)
+    cmd = "python3 -m pytest -q tests/test_run.py"
+    entry = f"[worker t1] {cmd}\n  2 passed in 0.01s"
+    record = leerie._ExecutedRecord(entry, "", [(entry, cmd)],
+                                    measured.base_status)
+    rel = "tests/test_run.py"
+    n = len(RUN_TEST.rstrip("\n").split("\n"))
+    entries = [{"checklist_index": 0, "part": "the suite passes"},
+               {"checklist_index": 1, "member_of": 0, "path": rel,
+                "line": 1, "end": n, "addition": True, "part": f"{rel}:1"}]
+    header = _cite(w, rel, "from calc import add")
+    header["line_end"] = header["line_start"]
+    ran = {"path": "RECORD", "line_start": 0, "line_end": 0,
+           "quote": "2 passed in 0.01s"}
+    raw = {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                         "parts": [
+                             {"requirement": "suite", "kind": "static",
+                              "status": "met", "checklist_index": 0,
+                              "cites": [ran]},
+                             {"requirement": "hunk", "kind": "static",
+                              "status": "met", "checklist_index": 1,
+                              "cites": [header]}]}]}
+    assert leerie._verify_delivery_cite(ran, w.staging, record,
+                                        {}) == "record_worker"
+    screened = leerie._delivery_screen_sample(raw, w.staging, record, {},
+                                              {0: entries})
+    assert screened["verdicts"][0]["rejected"] == "part_uncited"
+    got = leerie._mark_worker_only(screened, raw, w.staging, record, {},
+                                   {0: entries})["verdicts"][0]
+    assert got["rejected"] == "record_worker_only"
+    assert got["commands"] == [cmd]
+
+
 def test_a_quote_with_a_backslash_finds_the_line_it_matched(leerie):
     """`_quote_line` normalises each line as the quote is
     (`_delivery_cite_norm`, backslashes removed), so a quote whose text
@@ -488,8 +702,9 @@ def test_a_case_whose_file_the_base_cannot_load_counts_when_the_head_passes_it(
         # was (amendment 2): no case is admitted by the head.
         ent = rec["files"][rel]
         assert leerie._case_evidence_view(ent) == {
-            c: ("unchanged" if c in ent["unchanged"] else v)
-            for c, v in ent["cases"].items()}
+            **ent["cases"], **{c: "unchanged" for c in ent["unchanged"]}}
+        # A case the run left as it was has no base status: never rerun.
+        assert not set(ent["cases"]) & set(ent["unchanged"])
     assert rec["files"]["tests/test_run.py"]["unchanged"] == []
     assert rec["files"]["tests/test_old.py"]["unchanged"] == [
         "tests/test_old.py :: tests.test_old.test_identity"]
@@ -894,10 +1109,9 @@ def test_a_reindent_executed_by_the_files_own_cases_spends_no_round(
     assert last["share"] == 0.0
     assert last["own_uncounted"] == {}
     ent = last["base_status"]["files"]["src/a.test.ts"]
-    # Both cases pass on the base; only the one the run left as it was
-    # counts — the one it added is no evidence.
-    assert ent["cases"] == {"src/a.test.ts :: keeps_f": "passes",
-                            "src/a.test.ts :: also_f": "passes"}
+    # The case the run added passes on the base and is no evidence; the
+    # one it left as it was counts, and is never rerun there (#610).
+    assert ent["cases"] == {"src/a.test.ts :: also_f": "passes"}
     assert ent["unchanged"] == ["src/a.test.ts :: keeps_f"]
     assert leerie._case_evidence_view(ent) == {
         "src/a.test.ts :: keeps_f": "unchanged",
@@ -928,8 +1142,11 @@ def test_the_measurement_lists_the_cases_the_run_left_as_they_were(
     w.the_run()
     rec = w.measure()
     old = rec["files"]["tests/test_old.py"]
-    (identity,) = [c for c in old["cases"] if c.endswith("test_identity")]
+    identity = "tests/test_old.py :: tests.test_old.test_identity"
     assert old["unchanged"] == [identity]
+    # Only the case the run added is measured on the base (#610).
+    assert old["cases"] == {
+        "tests/test_old.py :: tests.test_old.test_adds_negative": "fails"}
     # A file the run added has no case it left as it was.
     assert rec["files"]["tests/test_run.py"]["unchanged"] == []
     assert rec["files"]["tests/test_newmod.py"]["unchanged"] == []
@@ -1167,3 +1384,126 @@ def test_a_real_vitest_runs_exactly_the_base_failing_case_by_name(
     loose = {cid.partition(" :: ")[2]: v for cid, v in loose.items()}
     assert loose == {"parse handles empty input": "passed",
                      "reparse handles empty input": "passed"}
+
+
+# --- only what can change a verdict, and every rerun that finished (#610) ----
+
+def _commands(leerie, monkeypatch) -> list[str]:
+    """The labels of the commands that really ran (`<label>: <command>`),
+    as the #589 test reads them."""
+    ran: list[str] = []
+    real = leerie._run_streaming
+
+    async def spy(argv, *a, **kw):
+        ran.append(str(kw.get("label")))
+        return await real(argv, *a, **kw)
+    monkeypatch.setattr(leerie, "_run_streaming", spy)
+    return ran
+
+
+def _withhold(leerie, monkeypatch,
+              suffix: str | tuple[str, ...]) -> list[str]:
+    """Every run whose label ends with `suffix` gives no report, as a rerun
+    the budget cut does; the rest run for real. Returns the labels run."""
+    labels: list[str] = []
+    real = leerie._capture_failing_test_ids
+
+    async def cut(tree, cmd, st, caps, **kw):
+        labels.append(str(kw.get("label")))
+        if str(kw.get("label")).endswith(suffix):
+            return None
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", cut)
+    return labels
+
+
+def test_a_case_the_run_left_as_it_was_is_never_rerun_on_the_base(
+        leerie, tmp_path, monkeypatch):
+    """#610: a test file whose only change is a comment outside every case
+    has no case the run wrote; nothing the base does changes how its cases
+    count, so its file is never rerun there — only the file with cases the
+    run wrote is. Read from the commands that really ran."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST,
+              "tests/test_old.py": OLD_TEST + "\n# a note on the cases\n"})
+    ran = _commands(leerie, monkeypatch)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    base = [r.split(": ", 1)[1] for r in ran if r.startswith("t-cases-base")]
+    assert base == ["python3 -m pytest -q -p no:cacheprovider "
+                    "tests/test_run.py -p no:xdist"] * w.caps["confirm_pairs"]
+    identity = "tests/test_old.py :: tests.test_old.test_identity"
+    old = rec["files"]["tests/test_old.py"]
+    assert old["cases"] == {}
+    assert old["unchanged"] == [identity]
+    assert leerie._case_evidence_view(old) == {identity: "unchanged"}
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes"}
+
+
+def test_a_run_that_changed_no_case_reruns_nothing_on_the_base(
+        leerie, tmp_path, monkeypatch):
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED,
+              "tests/test_old.py": OLD_TEST + "\n# a note on the cases\n"})
+    ran = _commands(leerie, monkeypatch)
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    # The tree's own run names the cases; the base runs nothing.
+    assert [r.split(": ", 1)[0] for r in ran] == ["t-cases-ids"]
+    assert rec["files"]["tests/test_old.py"]["cases"] == {}
+    assert rec["files"]["tests/test_old.py"]["unchanged"] == [
+        "tests/test_old.py :: tests.test_old.test_identity"]
+
+
+def test_a_base_rerun_with_no_report_takes_nothing_from_the_ones_that_finished(
+        leerie, tmp_path, monkeypatch):
+    """#610: one base rerun ended with no report (the budget cut it); the
+    rerun that finished still reads every case. Requiring the full pair
+    count voided every status: 32 minutes for no verdict."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    labels = _withhold(leerie, monkeypatch, "-cases-base2")
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    assert [x for x in labels if "-cases-base" in x] == [
+        "t-cases-base1", "t-cases-base2"]
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes",
+        "tests/test_old.py::test_adds_negative": "fails"}
+
+
+def test_a_case_no_finished_base_rerun_measured_has_no_status(
+        leerie, tmp_path, monkeypatch):
+    """A rerun with no report is still no verdict: with none finished, no
+    case has a status, and none is evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    _withhold(leerie, monkeypatch, tuple(
+        f"-cases-base{i}" for i in range(1, 10)))
+    rec = w.measure()
+    assert rec["measured"] is True, rec
+    assert _by_name(rec) == {}
+    run = rec["files"]["tests/test_run.py"]
+    assert not any(v in leerie._CASE_EVIDENCE
+                   for v in leerie._case_evidence_view(run).values())
+
+
+def test_a_head_rerun_with_no_report_leaves_the_finished_ones_their_say(
+        leerie, tmp_path, monkeypatch):
+    """The pass over a file the base cannot load: its last head rerun ended
+    with no report; the head rerun that finished passed the case, and every
+    base rerun failed to load the file, so the case is evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    k = w.caps["confirm_pairs"]
+    labels = _withhold(leerie, monkeypatch, f"-unloaded-final{2 * k}")
+    rec = w.measure()
+    assert f"t-unloaded-final{2 * k}" in labels
+    new = rec["files"]["tests/test_newmod.py"]
+    cid = "tests/test_newmod.py :: tests.test_newmod.test_doubles"
+    assert new["base_load_error"] is True
+    assert new["head"] == {cid: "passes"}
+    assert leerie._case_evidence_view(new) == {cid: "new_on_head"}

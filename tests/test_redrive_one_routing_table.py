@@ -29,8 +29,10 @@ def test_the_group_filter_reads_open_from_the_table(
         leerie, tmp_path, monkeypatch):
     # 39c4c5ad's shape: group 0 turns lint green, and its kept measurement
     # clears the check for group 1. With the check's `open` set to
-    # `always`, group 1 is handed it after all: the filter reads the table.
-    _set(monkeypatch, leerie, "ci_check", open="always")
+    # `undriven` (a rule that reads no `cleared`: a check's key is never a
+    # closed solution defect), group 1 is handed it after all: the filter
+    # reads the table.
+    _set(monkeypatch, leerie, "ci_check", open="undriven")
     w = _lint_world(leerie, tmp_path, monkeypatch, s2_item=True)
     w.edits = [_fix_a_and_lint,
                lambda w: _write_b(w, "export const b = 2; // FIXED\n")]
@@ -128,7 +130,7 @@ def test_every_kind_a_note_is_built_as_has_a_route(leerie):
     for kind, r in leerie._REDRIVE_ROUTES.items():
         assert r["owner"] in ("defects", "touching", "claimers"), kind
         assert r["runnable"] in ("set_file", "item", None), kind
-        n = {"kind": kind, "key": "k", "file": "f"}
+        n = {"kind": kind, "key": "k", "file": "f", "item_index": 0}
         assert isinstance(leerie._redrive_open_at_start(
             n, failing={"k"}, held={"k"}, cleared=set(), closed=set(),
             base_forms_open={"k"}, round_bf=set(),
@@ -138,8 +140,9 @@ def test_every_kind_a_note_is_built_as_has_a_route(leerie):
             n, failing={"k"}, held={"k"}, cleared=set(), closed=set(),
             base_forms_open={"k"}, round_bf=set(),
             keep_both_open={"k"}, round_kb=set()), kind
+        # An item closes on its keep-both swing pending (DESIGN §8 *A
+        # keep-both swing before a reconcilable probe is contested*).
         assert leerie._redrive_open_at_start(
             n, failing=set(), held=set(), cleared={"k"}, closed={"k"},
             base_forms_open=set(), round_bf={"k"},
-            keep_both_open=set(), round_kb={"k"}) is (
-                r["open"] == "always"), kind
+            keep_both_open={"keep_both:0"}, round_kb={"k"}) is False, kind

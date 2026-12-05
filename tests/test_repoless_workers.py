@@ -4,11 +4,13 @@ multi-entry `repos` map, run with no repository bound (IMPLEMENTATION §0.5
 from __future__ import annotations
 
 import asyncio
-import subprocess
+import functools
 import types
 from pathlib import Path
 
 import pytest
+
+from tests.conftest import run_git_out
 
 
 @pytest.fixture
@@ -113,13 +115,10 @@ def test_a_payload_only_worker_spawns_with_no_repository_bound(
     assert "## Workspace repositories" not in seen["prompt"]
 
 
-def _git(cwd, *args):
-    return subprocess.run(
-        ["git", "-C", str(cwd), "-c", "user.email=t@example.com",
-         "-c", "user.name=t", *args],
-        check=True, capture_output=True, text=True).stdout.strip()
+_git = functools.partial(run_git_out, config=("user.email=t@example.com", "user.name=t"))
 
 
+@pytest.mark.real_planning_worktree
 def test_an_intent_question_is_settled_from_the_planning_trees(
         leerie, state, monkeypatch):
     for alias, entry in state.data["repos"].items():
@@ -131,14 +130,21 @@ def test_an_intent_question_is_settled_from_the_planning_trees(
     asyncio.run(leerie._ensure_planning_worktree(state))
     state.data["intent_questions"] = {"q": {"question": "is it asked?"}}
 
+    spawned: list = []
+
+    # Recorded, not asserted in place: `_run_checked_loop` takes a raise
+    # from the worker as a crashed round, so an assertion here is never seen.
     async def spawn(cmd, cwd, *_a, **kw):
-        assert Path(cwd) == state.run_dir / leerie.PLANNING_CWD_NAME
-        assert "## Workspace repositories" in kw["stdin_data"]
+        spawned.append((Path(cwd), kw["stdin_data"]))
         raise leerie.WorkerError("stubbed")
 
     monkeypatch.setattr(leerie, "_invoke_admitted", spawn)
     q = asyncio.run(leerie._settle_intent_question(
         state, "q", dict(leerie.DEFAULT_CAPS), {}, {}))
+    assert spawned
+    for cwd, prompt in spawned:
+        assert cwd == state.run_dir / leerie.PLANNING_CWD_NAME
+        assert "## Workspace repositories" in prompt
     assert "stubbed" in q["verdict"]["error"]
 
     async def answer(**_kw):
@@ -150,3 +156,50 @@ def test_an_intent_question_is_settled_from_the_planning_trees(
     q = asyncio.run(leerie._settle_intent_question(
         state, "q", dict(leerie.DEFAULT_CAPS), {}, {}))
     assert q["verdict"]["trusted"] is True
+
+
+@pytest.mark.real_planning_worktree
+def test_a_base_tree_reader_in_the_neutral_cwd_reads_no_repository(
+        leerie, state, monkeypatch):
+    """A base-tree reader of a run of several repositories, started in the
+    neutral judgment cwd as classification starts `forbidden_command_extractor`
+    (DESIGN §8 *A base-tree reader's repository holds only the commits it is
+    given*): it spawns with no repository bound, reads each planning tree's
+    files, and reads no run repository and no repository's checkout."""
+    for alias, entry in state.data["repos"].items():
+        root = entry["root"]
+        _git(root, "init", "-q", "-b", "main")
+        (Path(root) / "Makefile").write_text(f"{alias}:\n\ttrue\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "init")
+    asyncio.run(leerie._ensure_planning_worktree(state))
+    trees = state.data["planning_worktrees"]
+    assert sorted(trees) == ["alpha", "beta"]
+    seen: dict = {}
+
+    async def spawn(cmd, *_a, **kw):
+        seen["grants"] = kw["grants"]
+        raise _Spawned
+
+    monkeypatch.setattr(leerie, "_invoke_admitted", spawn)
+    with pytest.raises(_Spawned):
+        asyncio.run(leerie.claude_p(
+            "PROMPT", "SYS", schema_key="forbidden_command_extractor",
+            cwd=leerie._judgment_cwd(state),
+            allowed_tools=leerie.SATISFIED_PROBE_TOOLS, max_turns=3,
+            autonomous=False, caps=dict(leerie.DEFAULT_CAPS), st=state,
+            model="sonnet", sid="forbidden_command_extractor"))
+    grants = seen["grants"]
+    granted = [Path(p) for p in (*grants.ro, *grants.rw)]
+
+    def reads(target) -> bool:
+        target = Path(target).resolve()
+        return any(target == p or target.is_relative_to(p) for p in granted)
+
+    for alias in ("alpha", "beta"):
+        assert reads(Path(trees[alias]) / "Makefile"), alias
+        run_repo = leerie._run_repo_path(state.run_dir, alias)
+        assert run_repo.is_dir() and not reads(run_repo), alias
+        checkout = state.data["repos"][alias]["root"]
+        assert not reads(Path(checkout) / "Makefile"), alias
+        assert not reads(Path(checkout) / ".git"), alias

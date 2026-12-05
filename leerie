@@ -341,8 +341,8 @@ fi
 # the checkout each repository of an N>1 run is brought back into
 # (scripts/host-finalize.sh, `prune` included); not a LEERIE_* name, so it
 # never reaches the container, and an inherited value is replaced.
-# WORKSPACE_ALIASES_CSV is LEERIE_REPO_ALIASES for each host-side load of
-# the orchestrator.
+# WORKSPACE_ALIASES_CSV is the alias list, exported below as
+# LEERIE_REPO_ALIASES.
 WORKSPACE_REPOS=""
 for _ws_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
   WORKSPACE_REPOS="$WORKSPACE_REPOS${WORKSPACE_REPOS:+$'\n'}${WORKSPACE_ALIASES[$_ws_i]}=${WORKSPACE_PATHS[$_ws_i]}"
@@ -351,9 +351,23 @@ export WORKSPACE_REPOS
 WORKSPACE_ALIASES_CSV="$(IFS=,; printf '%s' "${WORKSPACE_ALIASES[*]-}")"
 unset _ws_resolved _ws_e _ws_a _ws_p _ws_top _ws_r _ws_o _ws_out _ws_l _ws_i
 # The workspace contract is the launcher's alone: an inherited value names no
-# repository of this invocation. Each host-side load and the run's own `-e`
-# lines set what they need.
+# repository of this invocation. What this launch resolved is exported here,
+# where it is derived, so every process this launch starts has it: each
+# host-side seam that loads the orchestrator (finalize's rebaser, the
+# capture's apply, `config --recapture`, the resume pick, the read-only
+# verbs) inherits it rather than being handed it one by one, which is how the
+# rebaser came to start without it (#734; DESIGN §6 *The workspace*). The
+# alias list always, the one alias only with one repository. The container
+# and the remote machines inherit nothing and get it set explicitly.
 unset LEERIE_REPO_ALIASES LEERIE_REPO_ALIAS LEERIE_REPO_DIR LEERIE_REPO_PR_BASES
+if [ -n "$WORKSPACE_ALIASES_CSV" ]; then
+  LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV"
+  export LEERIE_REPO_ALIASES
+fi
+if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
+  LEERIE_REPO_ALIAS="$REPO_ALIAS"
+  export LEERIE_REPO_ALIAS
+fi
 # Every checkout the host-side checks below cover: each workspace repository,
 # or, with no workspace (`version`, `chain`), the operator's directory.
 _CHECKOUTS=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
@@ -492,8 +506,7 @@ else
           echo "leerie: python3 not found on PATH (needed to render --help)" >&2
           exit 1
         fi
-        LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV" LEERIE_REPO_ALIAS="$REPO_ALIAS" \
-          USER_REPO="$USER_REPO" exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
+        USER_REPO="$USER_REPO" exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
         ;;
     esac
   done
@@ -630,7 +643,7 @@ _checkout_config_links() {  # [checkout]
 if [ "${1:-}" != "version" ]; then
   for _checkout in "${_CHECKOUTS[@]}"; do
     _ccl="$(_checkout_config_links "$_checkout")" && [ -n "$_ccl" ] || continue
-    remote_log "error: $_ccl in $_checkout is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
+    remote_log "error: $(_terminal_safe "$_ccl") in $_checkout is a symbolic link; leerie reads its configuration only from regular files in the checkout. Replace it with the file itself (or remove it) and run again."
     exit 1
   done
 fi
@@ -698,7 +711,7 @@ if [ "${1:-}" != "version" ]; then
   for _checkout in "${_CHECKOUTS[@]}"; do
     _clk="$(_checkout_config_operator_keys "$_checkout")" && [ -n "$_clk" ] \
       || continue
-    remote_log "error: $_checkout/leerie.toml sets $_clk. A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
+    remote_log "error: $_checkout/leerie.toml sets $(_terminal_safe "$_clk"). A setting that names a location, chooses credentials or where workers run, spends on a cloud account, waives a guarantee or sizes a worker's containment comes only from you, never from the repository's own files, which a cloned repository or a merged run branch chooses. Remove the line from leerie.toml and set it on your side instead:"
     for _k in $_clk; do
       echo "  $_k  →  $(_operator_key_replacement "$_k")" >&2
     done
@@ -819,6 +832,66 @@ _extract_claude_credentials_json() {
   printf '%s' "$creds"
 }
 
+# A resolved credentials blob as the container gets it: without
+# claudeAiOauth.refreshToken. The host is the only refresher of its login
+# (DESIGN §6 *Credential strategy*, *The host refreshes; the run follows*):
+# Anthropic rotates the refresh token on every use, so a worker that
+# refreshed with the host's would take the login from under the host. The
+# CLI runs on the access token alone and the server decides; a later one
+# reaches the run through _login_relay below. Any other shape (the
+# synthesized CLAUDE_CODE_OAUTH_TOKEN blob carries no refresh token) is
+# printed as it is.
+_claude_creds_for_container() {
+  printf '%s' "$1" | python3 -I -c \
+    'import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stdout.write(raw)
+    sys.exit(0)
+o = d.get("claudeAiOauth") if isinstance(d, dict) else None
+if isinstance(o, dict) and "refreshToken" in o:
+    del o["refreshToken"]
+    raw = json.dumps(d)
+sys.stdout.write(raw)'
+}
+
+# The run's subscription login is the host's current one (DESIGN §6 *The
+# host refreshes; the run follows*). The launch stages the host's login
+# once; the host goes on renewing it, so while the container runs this
+# re-resolves it every LOGIN_RELAY_SEC (LEERIE_LOGIN_RELAY_SEC overrides)
+# the way the launch did and, when it differs, atomically replaces the
+# staged copy. $STAGE is mounted read-only into the container, so the
+# orchestrator sees each replacement and hands it to its workers
+# (_renew_worker_login). A host credential that does not resolve leaves the
+# staged one as it is. Same lifecycle as _stage_keepalive: no stdio, its
+# `sleep` a background child its TERM trap kills, and it ends once the
+# launcher's PID is gone.
+LOGIN_RELAY_SEC=60
+_login_relay() {
+  local _launcher=$1 _sleep="" _every _creds _dst _next
+  _every="${LEERIE_LOGIN_RELAY_SEC:-$LOGIN_RELAY_SEC}"
+  case "$_every" in ''|*[!0-9]*|0) _every=$LOGIN_RELAY_SEC ;; esac
+  _dst="$STAGE_CLI/.claude/.credentials.json"
+  _next="$_dst.next"
+  trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; rm -f "$_next"; exit 0' TERM
+  while kill -0 "$_launcher" 2>/dev/null; do
+    sleep "$_every" &
+    _sleep=$!
+    wait "$_sleep" || true
+    _sleep=""
+    kill -0 "$_launcher" 2>/dev/null || break
+    _creds="$(_extract_claude_credentials_json)" || _creds=""
+    rm -f "$_CLAUDE_CREDS_REJECT_REASON_FILE"
+    [ -n "$_creds" ] || continue
+    _creds="$(_claude_creds_for_container "$_creds")" || continue
+    [ "$_creds" = "$(cat "$_dst" 2>/dev/null)" ] && continue
+    ( umask 077 && printf '%s' "$_creds" >"$_next" ) && mv -f "$_next" "$_dst"
+  done
+  exit 0
+}
+
 # Preflight the TTL of a resolved Claude credentials JSON blob (as
 # returned by _extract_claude_credentials_json) before staging it into
 # a container that cannot refresh it. Only the subscription OAuth
@@ -884,9 +957,11 @@ PY
         "import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]) / 1000.0, datetime.timezone.utc).isoformat())" \
         "$expires_at_ms" 2>/dev/null || echo "$expires_at_ms")"
       echo "leerie: warning: the resolved Claude credential expires soon ($expiry_human)." >&2
-      echo "  A container cannot refresh a host subscription OAuth token. For" >&2
-      echo "  long headless runs, generate a durable one-year token with" >&2
-      echo "  'claude setup-token' and export it as CLAUDE_CODE_OAUTH_TOKEN." >&2
+      echo "  A container cannot refresh a host subscription OAuth token. A local" >&2
+      echo "  run takes the host's login each time the host renews it, which the" >&2
+      echo "  host's own Claude Code does while it is in use; a remote run keeps" >&2
+      echo "  this one. For long headless runs, generate a durable one-year token" >&2
+      echo "  with 'claude setup-token' and export it as CLAUDE_CODE_OAUTH_TOKEN." >&2
       return 0
       ;;
     *)
@@ -1808,8 +1883,6 @@ _exec_readonly_on_host() {
   done
   [ "$_ro_has_verb" = "true" ] || return 1
   LEERIE_STATE_DIR="$LEERIE_STATE_HOST_DIR" USER_REPO="$USER_REPO" \
-    LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" \
-    LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
     exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" "${_ro_argv[@]}"
 }
 
@@ -2086,8 +2159,9 @@ TOML
         # The orchestrator receives the alias from the launcher, never
         # derives one (DESIGN §6 *The workspace*): its run-directory paths
         # (`worktrees.<alias>`, …) are the alias's, here as in the container.
-        LEERIE_REPO_ALIASES="$WORKSPACE_ALIASES_CSV" \
-        LEERIE_REPO_ALIAS="$REPO_ALIAS" USER_REPO="$_user_repo" \
+        # The aliases are the exported LEERIE_REPO_ALIASES / LEERIE_REPO_ALIAS,
+        # set where the workspace is resolved.
+        USER_REPO="$_user_repo" \
           python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
 import sys, importlib.util, pathlib
@@ -6601,8 +6675,6 @@ if [ -z "$_NO_PUSH_CLI" ] && [ "$IS_RESUME" = "true" ] \
   # log stream, never a return value
   # (tests/test_orchestrator_seams_dont_capture_stdout.py).
   _resume_pick_out="$(mktemp)"
-  LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" \
-  LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
   USER_REPO="$USER_REPO" python3 -I -B - "$LEERIE_REPO/orchestrator/leerie.py" \
       "$LEERIE_STATE_HOST_DIR" "$_resume_pick_out" <<'PY' || true
 import contextlib, importlib.util, io, pathlib, sys
@@ -6690,6 +6762,94 @@ for _wt_repo in ${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"}; do
   fi
 done
 unset _wt_repo _wt_gitdir _wt_common
+
+# 1c. A repository that borrows objects through `objects/info/alternates`
+#     (`git clone --reference`, `--shared`, `submodule update --reference`)
+#     is complete on the host only with the directories it borrows from, and
+#     only the checkout is mounted. Each is mounted read-only at the path git
+#     inside the container resolves the entry to, so git's own reading of
+#     the unchanged file finds it (DESIGN §6 *A user repository that borrows
+#     objects is mounted whole*). Local runtime only: fly/ec2 seed from a
+#     bundle or clone made on the host, which reads them here.
+ALTERNATE_MOUNTS=()
+# Prints `<host path>\0<container path>\0` per borrowed object directory
+# (NUL, the one byte no path holds). $1 the checkout's absolute git
+# common dir, $2 the checkout, $3 where the container mounts it.
+_alternate_object_mounts() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import codecs
+import os
+import sys
+
+common, checkout, mount = sys.argv[1:4]
+checkout = os.path.realpath(checkout)
+
+
+def entries(objects: str) -> list[str]:
+    """The entries of `objects/info/alternates`, as git reads them."""
+    try:
+        with open(os.path.join(objects, "info", "alternates"), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    out = []
+    for line in raw.split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        if line.startswith(b'"') and line.endswith(b'"') and len(line) > 1:
+            # git's C-style quoting (quote.c unquote_c_style).
+            line = codecs.escape_decode(line[1:-1])[0]
+        out.append(line.decode("utf-8", "surrogateescape"))
+    return out
+
+
+def inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+# Every repository in the checkout: its own, and each one under `modules/`.
+starts = [os.path.join(common, "objects")]
+for top, dirs, _files in os.walk(os.path.join(common, "modules")):
+    if "objects" in dirs and os.path.isfile(os.path.join(top, "HEAD")):
+        starts.append(os.path.join(top, "objects"))
+    dirs[:] = [d for d in dirs if d not in ("objects", "refs", "logs")]
+
+seen = set()
+queue = []
+for host in starts:
+    real = os.path.realpath(host)
+    if not inside(real, checkout):
+        continue  # not in the mount: git in the container cannot reach it
+    queue.append((real, os.path.join(mount, os.path.relpath(real, checkout))))
+while queue:
+    host_base, ctr_base = queue.pop(0)
+    for entry in entries(host_base):
+        if os.path.isabs(entry):
+            host, ctr = os.path.realpath(entry), os.path.normpath(entry)
+        else:
+            host = os.path.realpath(os.path.join(host_base, entry))
+            ctr = os.path.normpath(os.path.join(ctr_base, entry))
+        if not os.path.isdir(host) or ctr in seen:
+            continue
+        seen.add(ctr)
+        if not inside(ctr, mount):
+            sys.stdout.buffer.write(
+                os.fsencode(host) + b"\0" + os.fsencode(ctr) + b"\0")
+        queue.append((host, ctr))
+PY
+}
+if [ "$RUNTIME" = "local" ]; then
+  # Each repository of the workspace, at the mount it gets: /work/<alias>.
+  for _alt_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    _alt_repo="${WORKSPACE_PATHS[$_alt_i]}"
+    _alt_common="$(git -C "$_alt_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _alt_common=""
+    [ -n "$_alt_common" ] || continue
+    while IFS= read -r -d '' _alt && IFS= read -r -d '' _alt_ctr; do
+      ALTERNATE_MOUNTS+=(-v "$_alt:$_alt_ctr:ro")
+    done < <(_alternate_object_mounts "$_alt_common" "$_alt_repo" "/work/${WORKSPACE_ALIASES[$_alt_i]}")
+  done
+  unset _alt_i _alt_repo _alt_common _alt _alt_ctr
+fi
 
 # 2. origin remote present (required for `git push`). Skipped under
 #    --no-push. We do NOT preflight `gh auth status` or even check `gh`
@@ -7379,7 +7539,6 @@ _snapshot_leerie_code "$LEERIE_REPO" "$_code_snapshot" || {
 # is a different entry, and only the four most recently used are kept.
 # Measured (2026-11-04, this host): compiling the 3.5 MB leerie.py took 3.1 s
 # of every launch; loading the kept code object takes 0.3 s.
-LEERIE_REPO_ALIASES="${WORKSPACE_ALIASES_CSV:-}" LEERIE_REPO_ALIAS="${REPO_ALIAS:-}" \
 python3 -I -S -B -c '
 import hashlib, importlib.util, marshal, os, sys, types
 try:
@@ -7479,21 +7638,46 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
     leerie_unlock "$_frontend_lock_holder"
     unset _frontend_lock_holder
   fi
+  # The build's result is exported as an image where BuildKit's worker
+  # writes, under an export name of its own, and moved into leerie's
+  # namespace afterwards (DESIGN §6 *A build's result is an image the moment
+  # BuildKit writes it, so its export outlives BuildKit's hour*): so the
+  # launch must know the namespaces BuildKit's workers write.
+  leerie_buildkit_resolve \
+    || { remote_log "error: could not ask BuildKit which containerd namespace its worker writes, where leerie's image is built: $LEERIE_BUILDKIT_RESOLVE_ERROR"; exit 1; }
+  # The archive's directory: a launch's own, as the repository image's
+  # (b.<pid>.<random>, which _sweep_stale_builds removes after a SIGKILL).
+  _base_build_done() {
+    leerie_export_end
+    [ -z "${_base_build_dir:-}" ] || rm -rf "$_base_build_dir"
+    _base_build_dir=""
+  }
+  trap '_base_build_done; _code_snapshot_done; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+  if ! { mkdir -p "$LEERIE_STATE_HOST_DIR/.image-build" \
+         && _base_build_dir="$(mktemp -d "$LEERIE_STATE_HOST_DIR/.image-build/b.$$.XXXXXX")"; }; then
+    remote_log "error: could not make a build directory under $LEERIE_STATE_HOST_DIR"
+    exit 1
+  fi
   _base_ns="$(leerie_cache_mount_ns)" \
     || { remote_log "error: could not draw a cache-mount namespace for the build"; exit 1; }
+  leerie_export_begin "$_leerie_host_dir" \
+    || { remote_log "error: $LEERIE_EXPORT_ERROR"; exit 1; }
   nerdctl --namespace "$LEERIE_IMAGE_NS" build \
-    ${LEERIE_BUILDKIT_HOST:+--buildkit-host "$LEERIE_BUILDKIT_HOST"} --no-cache \
+    --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_base_ns" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
-    -t "$IMAGE_TAG" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     "$LEERIE_REPO" \
     || { leerie_prune_cache_mounts "$_base_ns" \
            || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
          remote_log "error: container image build failed"; exit 1; }
   leerie_prune_cache_mounts "$_base_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
+  leerie_export_take "$_base_build_dir" load "$IMAGE_TAG" \
+    || { remote_log "error: $(_terminal_safe "$LEERIE_EXPORT_ERROR")"; exit 1; }
+  _base_build_done
   unset _base_ns
 fi
 leerie_unlock "${_image_lock_holder:-}"
@@ -7641,37 +7825,8 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 # bytes, written or not, so a reader as slow as `load` lost the tail
 # ("short read: expected 275497 bytes but got 159744"). The host's image
 # lock makes it one such file per host at a time; it is sized against the
-# disk first and removed as soon as the load returns.
-BASE_ARCHIVE_SLACK_BYTES=1048576
-
-# _base_archive_bytes — the bytes `nerdctl save` writes for $IMAGE_TAG, near
-# enough: its manifest's layers and configuration, plus
-# BASE_ARCHIVE_SLACK_BYTES for the archive's headers, index and manifests.
-# Prints nothing and returns 1 when the sizes cannot be read.
-_base_archive_bytes() {
-  local _sizes _n _sum=0
-  _sizes="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect --mode native \
-              -f '{{range .Manifest.Layers}}{{.Size}} {{end}}{{.Manifest.Config.Size}}' \
-              "$IMAGE_TAG" 2>/dev/null)" || return 1
-  [ -n "$_sizes" ] || return 1
-  for _n in $_sizes; do
-    # Digits only: bash arithmetic evaluates what it is given (`1+1`,
-    # `a[$(…)]`), and this is nerdctl's output.
-    case "$_n" in ''|*[!0-9]*) return 1 ;; esac
-    _sum=$((_sum + _n))
-  done
-  echo "$((_sum + BASE_ARCHIVE_SLACK_BYTES))"
-}
-
-# _free_bytes <dir> — the bytes free to the launcher on <dir>'s disk, as
-# `df -Pk` reports them; prints nothing and returns 1 when it cannot say.
-_free_bytes() {
-  local _kb
-  _kb="$(df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }')" || return 1
-  case "$_kb" in ''|*[!0-9]*) return 1 ;; esac
-  echo "$((_kb * 1024))"
-}
-
+# disk first (leerie_image_archive_bytes, leerie_free_bytes) and removed as
+# soon as the load returns.
 ensure_base_in_worker_ns() {
   local _w _id _wid _err _tar _need _free
   _id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _id=""
@@ -7695,9 +7850,9 @@ ensure_base_in_worker_ns() {
     remote_log "copying base image into $_w, the namespace BuildKit's worker reads (once per base; minutes for its 2.4 GB)..."
     _repo_build_dir
     _tar="$_REPO_BUILD_DIR/base.tar"
-    _need="$(_base_archive_bytes)" \
+    _need="$(leerie_image_archive_bytes "$LEERIE_IMAGE_NS" "$IMAGE_TAG")" \
       || _repo_build_fail "could not read the size of the base image $IMAGE_TAG to copy it into $_w"
-    _free="$(_free_bytes "$_REPO_BUILD_DIR")" \
+    _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
       || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
     [ "$_free" -ge "$_need" ] \
       || _repo_build_fail "copying the base image into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
@@ -7877,6 +8032,9 @@ _repo_build_prepare() {
 }
 _repo_build_done() {
   _build_job_end
+  # A build's export name goes with the build that made it (DESIGN §6 *A
+  # build's result is an image the moment BuildKit writes it…*).
+  leerie_export_end
   if [ -n "$_REPO_BUILD_DIR" ]; then
     rm -rf "$_REPO_BUILD_DIR"
   fi
@@ -8594,9 +8752,8 @@ _repo_image_prepare() {
 # Dockerfile changed, or base changed). The first builds the repository's
 # Dockerfile as _repo_image_prepare copied it, unchanged, from the committed
 # context; BuildKit builds its own default target, the file's final stage,
-# and exports it as an OCI layout into the build directory, never into an
-# image store (so no tag names it, and no containerd namespace need hold
-# it). The second builds leerie's Dockerfile (_repo_image_wrap), whose
+# which is saved as an OCI layout into the build directory. The second
+# builds leerie's Dockerfile (_repo_image_wrap), whose
 # worker stage is that layout's one image, as the named context
 # `leerie-worker`. Both are given `--no-cache`, the pinned frontend and a
 # cache-mount namespace of their own (DESIGN §6 *No build consumes what
@@ -8605,9 +8762,17 @@ _repo_image_prepare() {
 # another (same section), and with DOCKER_CONFIG a 0700 directory of
 # leerie's own holding LEERIE_REGISTRY_AUTH_CONFIG and DOCKER_AUTH_CONFIG
 # empty, so neither pulls with the operator's registry credentials (DESIGN
-# §6 *A repository's build carries no operator credential*).
+# §6 *A repository's build carries no operator credential*). Neither streams
+# its result: each is exported as an image under an export name of its own
+# (leerie_export_begin; `-o type=image,unpack=false`), a record BuildKit
+# makes in the call that writes the manifest, and moved out afterwards
+# (leerie_export_take), the first unpacked as the layout, the second loaded
+# into $LEERIE_IMAGE_NS and tagged <tag>, so no read of the result runs
+# inside BuildKit's one-hour export lease (DESIGN §6 *A build's result is an
+# image the moment BuildKit writes it, so its export outlives BuildKit's
+# hour*).
 build_repo_image() {
-  local repo_image_tag="$1" _layout _q _digest _ns _auth _rc=0
+  local repo_image_tag="$1" _layout _digest _ns _auth _rc=0
   [ -f "$_REPO_BUILD_DIR/repo/Dockerfile" ] \
     || _repo_build_fail "the repository image's Dockerfile was not prepared"
   leerie_buildkit_check || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
@@ -8619,14 +8784,13 @@ build_repo_image() {
     || _repo_build_fail "could not write the build's Docker config"
   remote_log "building per-repo container image ($repo_image_tag)..."
   _layout="$_REPO_BUILD_DIR/worker"
-  # `-o` is CSV: the path quoted, a quote in it doubled.
-  _q="${_layout//\"/\"\"}"
   # The build prints what the repository's Dockerfile steps print, so it
   # reaches the terminal through the relay (_build_job); the build's own
   # status decides. Each build is given a cache-mount namespace of its own
   # (leerie_cache_mount_ns).
   _ns="$(leerie_cache_mount_ns)" \
     || _repo_build_fail "could not draw a cache-mount namespace for the build"
+  leerie_export_begin "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_EXPORT_ERROR"
   DOCKER_CONFIG="$_auth" DOCKER_AUTH_CONFIG='' _build_job nerdctl --namespace "$LEERIE_IMAGE_NS" build \
     --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
@@ -8634,13 +8798,16 @@ build_repo_image() {
     --build-arg BASE_IMAGE="$IMAGE_TAG" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
-    -o "type=oci,\"dest=$_q\",tar=false" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     -f "$_REPO_BUILD_DIR/repo/Dockerfile" \
     "$_REPO_BUILD_CTX" || _rc=$?
   # The cache-mount records it left are dead: no build can name $_ns again.
   leerie_prune_cache_mounts "$_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
+  leerie_export_take "$_REPO_BUILD_DIR" layout "$_layout" \
+    || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+  leerie_export_end
   _digest="$(_repo_layout_digest "$_layout")" \
     || _repo_build_fail "the repository's build did not leave exactly one image"
   remote_log "repository stage built ($_digest); copying it to the worker root..."
@@ -8649,12 +8816,13 @@ build_repo_image() {
   _rc=0
   _ns="$(leerie_cache_mount_ns)" \
     || _repo_build_fail "could not draw a cache-mount namespace for the build"
+  leerie_export_begin "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_EXPORT_ERROR"
   DOCKER_CONFIG="$_auth" DOCKER_AUTH_CONFIG='' _build_job nerdctl --namespace "$LEERIE_IMAGE_NS" build \
     --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_ns" \
     --build-context "leerie-worker=oci-layout://$_layout" \
-    -t "$repo_image_tag" \
+    -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     -f "$_REPO_BUILD_DIR/wrap/Dockerfile" \
     "$_REPO_BUILD_DIR/wrap" || _rc=$?
   # The cache-mount records it left are dead: no build can name $_ns again.
@@ -8662,6 +8830,9 @@ build_repo_image() {
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
   rm -rf "$_layout"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
+  leerie_export_take "$_REPO_BUILD_DIR" load "$repo_image_tag" \
+    || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+  leerie_export_end
   _check_repo_image "$repo_image_tag" || _repo_build_fail "the repository image is not leerie's layout"
 }
 
@@ -8928,7 +9099,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       leerie_lock "${_leerie_image_lock:-}" "another launch's change of BuildKit's namespace" \
         || _repo_build_fail "could not take the host's image lock (${_leerie_image_lock:-})"
       _image_lock_holder="$LEERIE_LOCK_HOLDER"
-      leerie_sweep_worker_images || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
+      leerie_sweep_worker_images "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
       # Older versions' copies of the base, which ensure_base_in_worker_ns
       # put here, go before this version's is copied, under the same
       # per-version holds as leerie's own namespace (DESIGN §6 *An image no
@@ -9173,7 +9344,7 @@ _stage_keepalive_pid=$!
 # container-arm EXIT trap is set. Bash keeps only the last EXIT trap per scope;
 # the container arm re-sets it (adding container-kill) and still removes $STAGE
 # + kills the keepalive, so this early trap only matters for exits before that.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true; rm -rf "$STAGE" 2>/dev/null' EXIT
+trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true; rm -rf "$STAGE" 2>/dev/null' EXIT
 # `|| true`: under set -e a failed kill (keepalive already gone) would end
 # the trap before $STAGE — staged credentials — is removed.
 # Each file is staged by its purpose (DESIGN §6 *A repository command gets
@@ -9335,9 +9506,16 @@ if _CLAUDE_CREDS_JSON="$(_extract_claude_credentials_json)" \
    && [ -n "$_CLAUDE_CREDS_JSON" ]; then
   rm -f "$_CLAUDE_CREDS_REJECT_REASON_FILE"
   _check_claude_credential_ttl "$_CLAUDE_CREDS_JSON" || exit 1
-  printf '%s' "$_CLAUDE_CREDS_JSON" >"$STAGE_CLI/.claude/.credentials.json"
+  _claude_creds_for_container "$_CLAUDE_CREDS_JSON" >"$STAGE_CLI/.claude/.credentials.json"
   chmod 600 "$STAGE_CLI/.claude/.credentials.json"
   unset _CLAUDE_CREDS_JSON
+  # The host's subscription login, which the host goes on renewing: keep
+  # the staged copy equal to it while the container runs. A long-lived
+  # token never changes, and a remote runtime has no live view of $STAGE.
+  if [ "$RUNTIME" = "local" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    ( _login_relay "$$" ) </dev/null >/dev/null 2>&1 &
+    _login_relay_pid=$!
+  fi
 else
   rm -f "$STAGE_CLI/.claude/.credentials.json"
   # Read the rejection reason back from the file _extract_claude_credentials_json
@@ -9581,7 +9759,7 @@ AUTH_MOUNTS+=(-v "$STAGE:/opt/leerie-home-src:ro")
 
 # Best-effort host cleanup. Container is --rm; its writes inside the
 # mounts vanish with the container. This removes the host scratch.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; rm -rf "$STAGE"; rm -f "${_cidfile:-}" 2>/dev/null; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; rm -rf "$STAGE"; rm -f "${_cidfile:-}" 2>/dev/null; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
 
 # --- finalize-phase auth is host-side now -------------------------------
 # Previous versions of leerie bind-mounted ~/.config/gh, ~/.git-credentials,
@@ -11393,7 +11571,7 @@ else
       _kill_container_from_cidfile || true
     fi
   }
-  trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; _repo_build_done 2>/dev/null || true; _reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; rm -rf "$STAGE" || true; rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+  trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; _reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; rm -rf "$STAGE" || true; rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 130' INT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 143' TERM
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 129' HUP
@@ -11431,15 +11609,18 @@ else
   #     before the container starts; nothing inside reads it.
   #   - LEERIE_RUN_END_GRACE_S: how long the launcher waits on the runtime
   #     once the run has ended (`_wait_run`); nothing inside reads it.
+  #   - LEERIE_LOGIN_RELAY_SEC: how often `_login_relay` re-reads the
+  #     host's login; nothing inside reads it.
   _leerie_env_denylist=" \
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
     LEERIE_REPO_IMAGE LEERIE_REPO_ALIAS LEERIE_REPO_DIR \
     LEERIE_REPO_ALIASES LEERIE_REPO_PR_BASES \
-    LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_SELF_CMD LEERIE_VERSION \
+    LEERIE_STATE_HOST_DIR LEERIE_HOST_DIR LEERIE_IMAGE_ID LEERIE_SELF_CMD LEERIE_VERSION \
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
     LEERIE_RUN_END_GRACE_S \
+    LEERIE_LOGIN_RELAY_SEC \
     LEERIE_NO_AUTO_PUBLISH LEERIE_LOCAL_BUILD LEERIE_FORCE_KILL \
     LEERIE_NO_RUNTIME_INSTALL LEERIE_INSPECT_HOST_TARGETS \
     LEERIE_FLY_APP LEERIE_FLY_IMAGE LEERIE_RUNTIME LEERIE_MACHINE_ID \
@@ -11464,6 +11645,17 @@ else
     [ -n "${!_name-}" ] || continue
     _leerie_env_args+=("-e" "$_name")
   done
+
+  # The image the container runs, by content: the repository image's
+  # reference is content-addressed (name@sha256:…); the base image is named
+  # by its id. Part of the toolchain a kept tree's persisted install record
+  # is read back under (DESIGN §8 *A kept tree's install survives a
+  # resume*); empty when it cannot be read, and then nothing is persisted.
+  if [ -n "${REPO_IMAGE_REF:-}" ]; then
+    _run_image_id="$REPO_IMAGE_REF"
+  else
+    _run_image_id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _run_image_id=""
+  fi
 
   # The workspace's mounts and contract (DESIGN §6 *The workspace*): every
   # repository read-only at /work/<alias> (nothing in the container writes the
@@ -11542,6 +11734,9 @@ else
     # host-user dir as its own; rootful's entry guard chowns it to leerie.
     -v "$_leerie_host_dir:/leerie-host"
     -e LEERIE_HOST_DIR=/leerie-host
+    # Launcher-computed (above), after the forward and deny-listed there, so
+    # a host variable of that name cannot stand in for the image.
+    -e "LEERIE_IMAGE_ID=$_run_image_id"
     ${CGROUP_MOUNT_ARG[@]+"${CGROUP_MOUNT_ARG[@]}"}
     --cgroupns=host
     ${SECOPT[@]+"${SECOPT[@]}"}
@@ -11556,6 +11751,8 @@ else
     ${AUTH_MOUNTS[@]+"${AUTH_MOUNTS[@]}"}
     ${CACHE_MOUNTS[@]+"${CACHE_MOUNTS[@]}"}
     ${INSPECT_MOUNTS[@]+"${INSPECT_MOUNTS[@]}"}
+    # The object directories the checkout borrows (step 1c above).
+    ${ALTERNATE_MOUNTS[@]+"${ALTERNATE_MOUNTS[@]}"}
     -w /work
     "${REPO_IMAGE_REF:-$IMAGE_TAG}" ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"}
     ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"}

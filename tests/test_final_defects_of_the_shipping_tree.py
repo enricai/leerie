@@ -109,7 +109,7 @@ def test_a_defect_the_redrive_fixed_does_not_veto_the_tree_that_ships(
     assert not Path(call["cwd"]).exists()
     assert call["user_prompt"].startswith(
         "Run the post-integration whole-tree conformance phase")
-    assert f"DIFF_BASE: {st.data['base_sha']}" in call["user_prompt"]
+    assert f"DIFF_BASE: {st.repo_get('base_sha')}" in call["user_prompt"]
     assert call["sid"] == "final-conformer-shipped"
     assert rec == {"sha": shipping, "tree": tree, "result": rec["result"],
                    "residual_defects": []}
@@ -186,19 +186,28 @@ def test_a_resume_reuses_the_record_of_the_tree_that_ships(env, monkeypatch):  #
     leerie, st = env["leerie"], env["st"]
     _final_pass(env, monkeypatch)
     _redrive_fixes(env)
-    calls = _stub(leerie, monkeypatch, [_clean_result()])
+    calls = _stub(leerie, monkeypatch,
+                  [_clean_result(solution_defects=[DEFECT])])
     rec = _redecide(env)
     assert _redecide(env) is rec and len(calls) == 1
-    # A record of another tree is not reused, and not read by the outcome.
+    assert len(rec["residual_defects"]) == 1
+    # A record of another tree is not reused. Until the next re-decision
+    # replaces it, it is still the latest judgment, so the outcome reads it,
+    # as of its own tree — not the pass's older one (DESIGN §9 *Where it
+    # runs, and what it starts from*).
     _commit(env["staging"], "src.py", "def f():\n    return None\n",
             "later: f returns None")
-    assert leerie._final_defects_record(st)[0] is st.data[
-        "conformance"]["_final"]
+    got, tree = leerie._final_defects_record(st)
+    assert got is rec and tree == rec["tree"]
+    assert tree != leerie._shipping_tree(st)
+    # Its standing defect is judged again on the moved tree: the round
+    # reports it again, so it stays, now of the tree that ships.
     _stub(leerie, monkeypatch, [_clean_result(solution_defects=[DEFECT])])
     again = _redecide(env)
     assert again is not rec
     assert again["tree"] == leerie._shipping_tree(st)
-    assert len(again["residual_defects"]) == 1
+    assert [d["concrete_case"] for d in again["residual_defects"]] == [
+        DEFECT["concrete_case"]]
 
 
 # --- The faithful re-derivation: the re-decision runs the pass's own
@@ -299,13 +308,15 @@ def test_a_set_aside_the_redrive_met_is_scoped_out_and_does_not_veto(
     assert out == "done", reasons
 
 
-def test_a_new_set_aside_the_pass_never_settled_is_not_asked_and_not_a_defect(
+def test_a_new_set_aside_the_pass_never_settled_is_asked_and_adds_no_veto(
         env, monkeypatch):  # noqa: F811
-    """Reuse-only: the shipping-tree conformer sets aside a finding the pass
-    never set aside (no settled intent verdict). The re-decision runs AFTER
-    the last intent stop, so it must NOT register/ask a new question — it
-    skips the set-aside. Not a silent false-done: the finding's item is in
-    `unmet_final`, which `_decide_outcome` vetoes on in its own right."""
+    """The shipping-tree conformer sets aside a finding the pass never set
+    aside (no settled intent verdict). The re-decision asks the resolver,
+    as the pass does (#638), under an id of the finding's content and
+    reason, not of `pr-0`. One it leaves open, on an item still unmet on
+    the shipped tree, adds no defect: that item is already a veto
+    `_decide_outcome` makes in its own right. It is returned open, with no
+    row, for the operator's stop."""
     leerie, st = env["leerie"], env["st"]
     _set_aside_env(env, still_unmet=True)
     # The pass settled nothing about pr-0: no intent question for it.
@@ -315,16 +326,21 @@ def test_a_new_set_aside_the_pass_never_settled_is_not_asked_and_not_a_defect(
 
     async def fake(**kw):
         schemas.append(kw["schema_key"])
-        # A resolver call here is the bug: the re-decision asks a new
-        # question at outcome time. Fail loudly if it happens.
-        assert kw["schema_key"] == "conformer", (
-            f"re-decision opened a new question: {kw['schema_key']}")
+        if kw["schema_key"] == "intent_resolver":
+            return {"decision": "the sources pull both ways", "answer": "no",
+                    "task_asks": "part", "base_has_it": False,
+                    "status": "unsettled", "evidence": []}
         return _set_aside_reply(Path(kw["cwd"]))
     monkeypatch.setattr(leerie, "claude_p", fake)
     rec = _redecide(env)
-    assert schemas == ["conformer"], schemas
+    assert schemas == ["conformer", "intent_resolver"], schemas
     assert rec["residual_defects"] == [], rec["residual_defects"]
-    # No new intent question was left open after the last stop.
-    assert "intent-finding-pr-0" not in (st.data.get("intent_questions") or {})
+    [(qid, q)] = list(st.data["intent_questions"].items())
+    assert qid.startswith("intent-finding-shipped-") and qid != \
+        "intent-finding-pr-0"
+    assert q["context"]["shipping_tree"] is True
+    assert leerie._intent_decision(st, qid) is None
+    assert [(o["qid"], o["row"]) for o in rec["open_set_asides"]] == [
+        (qid, None)]
     out, reasons = _outcome(env)
     assert _defect_reasons(reasons) == [], reasons

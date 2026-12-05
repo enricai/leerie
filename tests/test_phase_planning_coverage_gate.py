@@ -367,13 +367,13 @@ class TestBudgetIsCharged:
 
     def test_budget_exhaustion_aborts_rather_than_degrading(
             self, leerie, st, monkeypatch):
-        """The bump sits OUTSIDE the try on purpose: a budget-exhaustion
-        WorkerError is the RUN being over budget, not this judge failing, so
-        it must abort instead of being swallowed as an advisory degrade."""
+        """An exhausted budget (`WorkerBudgetExhausted`) is the RUN being
+        over budget, not this judge failing, so it must abort instead of
+        being swallowed as an advisory degrade."""
         def boom(_caps):
-            raise leerie.WorkerError("worker budget exhausted")
+            raise leerie.WorkerBudgetExhausted("worker budget exhausted")
         st.bump_workers = boom
-        with pytest.raises(leerie.WorkerError, match="budget"):
+        with pytest.raises(leerie.WorkerBudgetExhausted, match="budget"):
             _run(leerie, [_plan("d", _subtask("feat-001"))], st)
 
     def test_skip_flag_charges_nothing(self, leerie, st):

@@ -2104,13 +2104,22 @@ dep-capture makes again after finalize removed it, and the rebaser's on
 the host (review round 19 claims H1, exec M1). The same exit removes the
 run's other per-process scratch: the measurement directories
 (`measure/`), every store the trees install from (`worktrees/.stores/`:
-the trees' own, the run's and the workers' caches) and the ref-less clones'
+the trees' own, the run's and the workers' caches), the ref-less clones'
 git directories
-(`clone-gits/`), which nothing reads once the process is gone (review
+(`clone-gits/`) and the base-tree readers' repositories (`reader-repos/`,
+§8 *A base-tree reader's repository holds only the commits it is given*),
+which nothing reads once the process is gone (review
 round 19 exec L2). The auto-resume after a rate limit
 replaces the process image (`os.execv`), which runs no exit handlers, so
-`_sleep_then_reexec` releases first. A SIGKILL runs no exit; the preflight
-reap and `leerie prune` remove what such a run left. A resume makes the
+`_sleep_then_reexec` releases first. A SIGKILL, an OOM kill or a
+container torn down runs no exit, so the owner's start releases too: a
+process that takes the run's lock first releases whatever an earlier owner
+left there for its own use, before it makes anything, so everything under
+those names is the current owner's however the last one ended. A template
+an earlier owner left is never this process's snapshot: reused, it carried
+a login hours old into every resume, each of which failed auth (#634). The
+preflight reap and `leerie prune` remove what a run nobody opens again
+left. A resume makes the
 template again at its first worker; a worker session the process recorded
 is then not resumable across processes (its transcript was in
 `workers/`), and the re-ask that would resume it takes its no-session
@@ -2687,6 +2696,40 @@ r16 H2's two scenarios):
   clones from the `.gitmodules` URL into that worktree's own admin
   directory. Measured: today's layout did not reuse the user's
   `.git/modules`, so nothing changes.
+- *A user repository that borrows objects (`objects/info/alternates`) is
+  mounted whole* (#600). `git clone --reference`, `--shared` and
+  `git submodule update --reference` make a repository whose objects partly
+  live in another repository's object directory, named in
+  `objects/info/alternates`. On the host that repository is complete. In
+  the local container only the checkout was mounted, so git could not
+  resolve the entry ("unable to normalize alternate object path"), every
+  borrowed object was missing, and the run repository's creation fetch
+  stopped the run with "not our ref". Every other read of the checkout saw
+  the same incomplete repository.
+
+  The rule: the container sees the user's repository as the host does —
+  each of the workspace's repositories, at its own mount. The launcher
+  mounts, read-only, every object directory a repository in the checkout
+  borrows — the checkout's own and each submodule's under the git
+  directory's `modules/`, and transitively what each borrowed directory
+  borrows in turn — at the path git inside the container resolves the entry
+  to: an absolute entry at its own path, a relative one against the
+  borrowing object directory's path in the container. The alternates files
+  are read as git reads them (blank and `#` lines skipped, a `"`-quoted line
+  unquoted). So git's own resolution of the unchanged file works for every
+  git process in the container, leerie's and the workers', with nothing set
+  per command. An entry that resolves inside the checkout's mount needs no
+  mount, and one git cannot resolve on the host adds nothing (git skips it
+  there too). The run's repository stays self-contained: the creation fetch
+  copies the borrowed objects into it.
+
+  Measured on the real image, rootless: with the checkout alone the
+  creation fetch fails with "not our ref"; with the borrowed directory
+  mounted at its own path it succeeds, after both of the entry's privilege
+  drops (`unshare --map-user`, and `runuser`, which on rootful is the host
+  uid). Fly and EC2 need nothing: they seed from a bundle or clone made on
+  the host, which reads the borrowed objects there (measured: a bundle of a
+  `--reference` checkout is complete).
 - *A shallow user repository* (Fly's shallow seed) yields a shallow run
   repository. Measured with a `--no-local` clone of a depth-3 copy.
 - *Partial clones (promisor remotes) and Git LFS* are not measured. None of
@@ -2855,7 +2898,7 @@ worker gets the first block, then its kind's.
 | its own home | `$HOME`, an overlay of the toolchain home layer and the pristine home with a private upper, made by the shim when isolated (*Every confined process has its own home*); not isolated (a test, a host harness), `$HOME` read, unless it holds `/tmp` | write | the shim |
 | its side's download caches | one set per side of the run, shared by that side's workers (every store variable, the pnpm store, `XDG_CACHE_HOME`): `<run-dir>/worktrees/.stores/cache-held-out/` for a held-out-side worker (`HELD_OUT_LOG_WORKERS`), `<run-dir>/worktrees/.stores/cache/` for every other; never both (`_worker_cache_dir`) | write | `_worker_cache_env` |
 | its tree's own stores | `<run-dir>/worktrees/.stores/tree-stores/<tree>/`, only for a tree leerie installed for in this process (`_installed_tree_stores`; *A worker started in a tree leerie installed for runs on that tree's stores*); in a tree no worker writes, the worker's per-tree store variables then name it in place of its side's cache, and in a tree a worker writes, they stay at its side's cache, as every process's there do (*A tree's stores are the tree's, whoever writes it*) | write for a worker that writes its tree, else read | `_tree_store_env` |
-| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above) | read | — |
+| outside the state root | everything but `/tmp` (above) and `/dev` (the devices above); for a base-tree reader, not the user's checkout (each repository's in a workspace), its git directory or the object directories it borrows from, nor where leerie's own install keeps its repository (§8 *A base-tree reader's repository holds only the commits it is given*) | read | — |
 | the run's system prompts | `<run-dir>/sysprompt/` | read | — |
 | the run's tools file | `<run-dir>/mise-tools.toml`, which `MISE_GLOBAL_CONFIG_FILE` names to every process of the run (§6½ *The tools a repository needs are read from it*): without it a worker's `mise` cannot load its configuration | read | `_discover_tools` |
 
@@ -3426,8 +3469,11 @@ they are confined.
   builds and never edits the repository's Dockerfile (`build_repo_image`).
   The first builds `.leerie/Dockerfile` as the repository wrote it, byte for
   byte, from the build context below; what it produces is BuildKit's own
-  default target, the file's final stage, exported as an OCI image layout
-  into the launcher's build directory. The second builds leerie's own
+  default target, the file's final stage, saved as an OCI image layout
+  into the launcher's build directory (BuildKit records it as an image
+  under a short-lived export name, and the layout is unpacked from that
+  image's `nerdctl save`: *A build's result is an image the moment BuildKit
+  writes it*, below). The second builds leerie's own
   Dockerfile (`_repo_image_wrap`), which holds no repository text: two
   stages that record the base image's environment and the worker stage's
   (`env -0`, at `/.leerie-base-env` and `/.leerie-worker-env`), the worker
@@ -3438,9 +3484,10 @@ they are confined.
   stage, `FROM <leerie's base>` and one
   `COPY --from=<worker stage> / /opt/leerie-worker-root/`, the file's
   default target. The layout is read from the launcher's directory, not
-  from an image store, so no containerd namespace has to hold it (BuildKit
-  reads its worker's, `ensure_base_in_worker_ns`), no tag names it
-  between the two builds, and it is removed with the build directory.
+  from an image store, so between the two builds no containerd namespace
+  holds it (BuildKit reads its worker's, `ensure_base_in_worker_ns`; the
+  export name is removed once the layout is unpacked), no lasting tag names
+  it, and it is removed with the build directory.
   After a local build the image is checked to be the base's layers plus
   exactly one, with the base's configuration (`_check_repo_image`);
   anything else is removed and the launch stops. The image's own root —
@@ -4036,6 +4083,90 @@ they are confined.
   5 ms per 16 KiB got 11,776 bytes short of the base's 1,035,197,952, and
   a short archive in 6 of 10 runs of a 3.3 MB image; to a file, the
   3.3 MB export was whole in 30 of 30 runs.
+- *A build's result is an image the moment BuildKit writes it, so its
+  export outlives BuildKit's hour.* BuildKit holds what a build exports
+  under one containerd lease, opened when the export starts, and that lease
+  expires an hour later. Nothing can change that hour (BuildKit 0.31.2
+  `util/leaseutil`: every lease it makes is `WithExpiration(time.Hour)`).
+  Once the lease has expired, containerd's garbage collection no longer
+  counts it as a root. Every deletion on the daemon can start a collection:
+  another build ending, an `image rm`, a prune. That collection removes what
+  only the lease held. The layers are not among it: each layer's blob is
+  tied to its cache record's own lease, which never expires. The image's
+  manifest and configuration are, since they are written last. The docker
+  and OCI exporters read the manifest again while they stream the image to
+  the client, and that stream runs inside the same hour. So a build whose
+  export ran past an hour died at its very end, on its own manifest:
+  "failed to get reader: content digest sha256:… not found". Leerie's
+  housekeeping removed nothing there: its sweep and reap remove named
+  images only, and its prune removes its own cache-mount records only. It
+  can start a collection, as any build that ends can, so neither
+  serializing it nor any retry gives the guarantee.
+  So no build leerie runs on the host's BuildKit streams its result. Each
+  exports with BuildKit's image exporter (`-o type=image,unpack=false`)
+  under a name of its own, `docker.io/leerie-export/<hex>:build`
+  (`leerie_export_begin`). Its 32 hex digits come from a CSPRNG for each
+  build, never from the build's inputs. The name is given with `-t`, which
+  makes nerdctl add no second, dangling `<none>@sha256:…` record. It is
+  fully qualified because the exporter stores a name exactly as it is
+  given, while `nerdctl save` and `rmi` add `docker.io/` to one that lacks
+  it. In the same call that writes the manifest, the exporter records the
+  result as an image in the namespace BuildKit's worker writes. An image
+  record is a root that never expires, so from that moment the result is
+  protected however long the rest takes. Leerie then moves the result out
+  with no time limit (`leerie_export_take`). It saves it to a file in the
+  launch's build directory (through a file, never a stream: *The base a
+  repository's build reads…*, above), after checking that the disk has room
+  for it (twice over when it is unpacked, since the file and the layout
+  share the disk until the file is removed). A repository image's first build is unpacked from that file as the
+  OCI layout its second build reads (*One image, two roots*). The second
+  build, and leerie's base, are loaded into `leerie` and tagged there. Then
+  the export name is removed. The archive, the load and the unpack all run
+  outside BuildKit's lease. Inside it remains only BuildKit's own work of
+  writing the layers. If that work alone runs past an hour, containerd
+  refuses to write the manifest under a lease its collection has already
+  removed ("lease does not exist"), and the build stops with that error.
+  A build never succeeds and then loses what it made.
+  An export name is held. From before its build starts until its name is
+  removed, the launch holds `<host dir>/image-exports/<hex>.lock`, so a name
+  exists only while its lock is held or after its launch died. The sweep
+  that runs before every repository build (`leerie_sweep_worker_images`)
+  removes a `leerie-export/…` image only when it can take that lock (`try`),
+  which means its launch is gone (SIGKILL, a crash). It never removes one
+  that another launch is still moving out. A launch removes its own export
+  on every exit it can trap (`_repo_build_done`, the base build's EXIT
+  trap, `_base_build_done`). The holder process ends with the launcher, so a SIGKILLed launch's
+  export is removed by the next sweep, which runs in the next launch that
+  builds a repository image (a launch that only builds leerie's base runs
+  none).
+  The name does not reopen *The image store* (*No build consumes what
+  another build left in BuildKit*, above). A repository's Dockerfile can
+  name an image there only by guessing it. This name derives from nothing
+  the repository controls, and it exists only between its build and its
+  removal.
+  *Scope.* This covers every build the launcher runs on the host's BuildKit:
+  leerie's base and both builds of a repository image. Before the base build,
+  the launcher asks which namespaces BuildKit's workers read
+  (`leerie_buildkit_resolve`), so it can find the result. It asks the same
+  daemons, through the same `buildctl`, that `nerdctl build` itself tries
+  (`buildkit-<namespace>`, `buildkit-default`, `buildkit`), so a launch that
+  cannot ask could not have built either; and a daemon with no containerd
+  worker, which it also refuses, has no namespace an image record could be
+  written to. `build-push.sh` pushes to a registry, and Fly's
+  builder is not the host's BuildKit, so they are out of scope.
+  *Designed 2026-12-05 (#728).* A resume's repository build failed with
+  "exporting layers 2838.3s, sending tarball 961.6s", then "failed to get
+  reader: content digest sha256:f7d651a2…: not found". That is 3,799 s, past
+  the 3,600 s lease. The same failure had hit another repository on
+  2026-11-30, after a 583 s tarball. Both times the host's load was 80 to
+  280 on 32 cores, with many launches building on one daemon. Measured on
+  rootless nerdctl 2.3.5 and BuildKit 0.31.2 with
+  `nerdctl --namespace leerie build -o type=image,unpack=false -t
+  docker.io/leerie-export/<hex>:build`: the result lands in the worker's
+  namespace (`default`) as exactly one record, and nothing in `leerie`.
+  `nerdctl save` of that record, unpacked, is an OCI layout whose
+  `index.json` names exactly one manifest, and a second build reads it as
+  `oci-layout://`.
 - *An image no launch can use any more is removed by leerie.* Every image
   leerie makes in its own namespace is named for the version that made it:
   its base `leerie:<version>`, each repository image
@@ -6136,8 +6267,10 @@ the entry's probe fails closed naming the fix.
 *Claude's credentials.* Unchanged by this: each worker's CLI configuration
 is already its own copy (`_worker_dirs`, from the run's template), and
 `CLAUDE_CONFIG_DIR` names it, outside the home. A container cannot refresh
-a subscription token (*Credential strategy*), so there is no refreshed token
-for a later worker to need; the long-lived token is the answer, as before.
+a subscription token, but the host does, and the launcher relays the host's
+current login into the staged directory; each worker's copy takes it when it
+is later than its own (`_renew_worker_login`, *Credential strategy* *The host
+refreshes; the run follows*).
 
 ### The setup hook writes the run layer, never the host's toolchains
 
@@ -6532,7 +6665,11 @@ its runner report, through descriptors leerie holds — the report parsed
 from the descriptor's bytes, never written to a path (*Leerie never writes
 through a path confined code shaped*) — and leerie reduces
 the report to identifiers it holds itself (set indices, the writer's
-declared case names, file paths from the set's declaration). I3's older
+declared case names, file paths from the set's declaration). A delivery
+falsifier's confirm runs also hand back, on a descriptor of their own,
+the paths of the tree's files the run wrote (§8 *Delivery detection*):
+paths only, read by the coupling check as a set it matches against and
+shown to no worker. I3's older
 half (§8 *A held-out set never enters a tree a worker commits from*) keeps
 the set out of every tree a worker commits from; this keeps it out of
 everything else.
@@ -6561,7 +6698,15 @@ It is constructed, not checked, in two halves.
    never a result*); loopback as its only network. The shim is the
    namespace's PID 1: when the command exits it sends every process in the
    namespace SIGTERM, then SIGKILL, copies the runner's report to a
-   descriptor leerie holds, and exits as the command did; the kernel frees
+   descriptor leerie holds, and exits as the command did. When leerie
+   asks, the shim then lists the tree's files the run wrote, from the
+   overlay's upper layer, to another descriptor. A file counts as written
+   when it is a regular file the tree did not have or one whose
+   modification time differs from the tree's own. The upper layer alone
+   is not that list: a `chmod`, a `touch -a` or an open for writing that
+   writes nothing copies a file up with its modification time unchanged
+   (measured). The held-out files leerie placed are not on it. Then the
+   kernel frees
    the namespaces and everything in them — IPC objects, sockets, keyrings,
    the tmpfs and the overlay's writes. A database the set needs is started
    inside the sandbox, on its `/tmp` and loopback, and dies with it (*No
@@ -6570,10 +6715,26 @@ It is constructed, not checked, in two halves.
    command leerie runs on the repository's code exists in its run. Every
    worker holds the run's execution lock shared for its process's
    lifetime, as every confined command does, and an evaluation holds it
-   exclusive. What a namespace cannot hide — the evaluation's
+   exclusive. A worker's lifetime ends at its result (*A worker ends at
+   its result*): nothing it would do after its verdict holds the lock.
+   What a namespace cannot hide — the evaluation's
    `/proc/<pid>/cmdline`, its cgroup's counters, CPU, memory, page-cache
    and disk contention, a socket a worker holds open — has no observer in
    the run while it exists.
+
+   *A worker's hold ends with its teardown, however the teardown ends.* The
+   release is not a step of the teardown that a step before it can skip: it
+   is the `finally` around the whole teardown, so no exception and no
+   cancellation leaves the run with a reader that no process stands
+   behind. And the teardown runs to its end when the worker's task is
+   cancelled during it — its last step, the cgroup's destroy, is bounded,
+   and is waited for before the cancellation is passed on — so the hold
+   still ends only once the worker's tree is gone. Observed (#621): a run
+   whose later evaluation waited, forever, for "1 shared holder (1
+   worker)" with no worker process left. Reproduced on the real `_invoke`:
+   a sibling's failure cancels the workers of its gather, and one
+   cancelled while its cgroup was being destroyed skipped a release that
+   came after that wait.
 
 *The world that dies is the overlay, not the tree on disk.* The "world
 that dies with it" an evaluation runs in is the per-command sandbox the
@@ -6980,7 +7141,15 @@ that one process, and execs the command with `DATABASE_URL` and
 grant; the shim ends the server with the command. A worker that needs a
 database for its session (the acceptance writer, the re-drive implementer
 for its self-check) is started the same way: its cluster lives in its own
-`/tmp`, inside its own Landlock domain, for its process's lifetime. The
+`/tmp`, inside its own Landlock domain, for its process's lifetime. It is
+started on a tree leerie has already installed: the wrapper pushes the
+schema with the tree's own installed CLI, and it runs once, before the
+worker, so a session started on a tree nothing has installed into has no
+database for its whole life, whatever the worker installs afterwards. The
+re-drive implementer was spawned on staging, which leerie never installs
+(its measurements run in the committed view), so its self-check ran the
+test command with no database and failed before any test ran, in the
+re-drive workers of three runs (#686). The
 URL check (`_test_db_url_refusal`) is kept: leerie runs it on the URL the
 wrapper will compose for the name it is handed (`_test_db_url`), before
 the command starts, and the wrapper refuses any name outside
@@ -7309,7 +7478,9 @@ satisfied probe, a judge) is granted its tree repository read, never
 written, beside the run repository every non-committing worker reads: its
 `git status` in the tree it was started in read the tree's `.git` file,
 which names `tree-repos/<tree>/worktrees/<tree>`, and failed with "not a
-git repository" (review round 30, execution).
+git repository" (review round 30, execution). A base-tree reader reads
+neither: its git reads the repository leerie made for its call (§8 *A
+base-tree reader's repository holds only the commits it is given*).
 
 **Runtimes.** Local rootless and rootful: everything is under the state
 root, made and used by the same identity. Fly and EC2: the same layout under
@@ -7358,7 +7529,15 @@ git toplevel (the single-repo case, unchanged), else a die that names
 `--repo` and `leerie workspace init` and lists, as help only, the git
 repositories directly below the current directory. Every verb resolves the
 workspace the same way, and the launcher alone resolves it: the orchestrator
-receives the alias as `LEERIE_REPO_ALIAS` and never derives one. A manifest
+receives the aliases as `LEERIE_REPO_ALIASES` (and, with one repository, the
+alias as `LEERIE_REPO_ALIAS`) and never derives one. The launcher exports them
+where it resolves them, so every process it starts inherits them rather than
+being handed them one at a time: the container and the remote machines (whose
+environments are not inherited, so it is set there explicitly) and every
+host-side process that loads the orchestrator (finalize's rebaser, the
+capture's apply, `config --recapture`, the resume's pick of a run). A host seam
+handed the alias one at a time is how finalize's rebaser came to start without
+it and every run pushed unrebased (#734). A manifest
 is trusted under *Workspace manifest is operator authority*. A repo named
 without an alias (`--repo path`, or the git toplevel) takes its directory's
 basename, lowercased, with every character outside `[a-z0-9-]` made `-` and
@@ -7413,25 +7592,27 @@ owner per run dir*) still applies.
 
 *Per-repo state.* `st.data["repos"] = {alias: {root, working_branch,
 pr_base_branch, base_sha, …}}` holds the keys that are inherently per repo,
-and they live only there: no flat copy is kept beside them, since no run of
-the older layout is ever resumed (below). A reader of *another* run's
-`state.json` (the prior-runs backfill) reads it by that run's recorded
-`run_layout`, the one record that says which shape it has. A run's own
-repository is found by the name its state records (`run_repo`), never by
+and they live only there: no flat copy is kept beside them, since a run of
+the older layout is carried forward before it is resumed (below). A reader of
+*another* run's `state.json` (the prior-runs backfill) reads it by that run's
+recorded `run_layout`, the one record that says which shape it has. A run's
+own repository is found by the name its state records (`run_repo`), never by
 rebuilding the path, so the host's `finalize` and `prune` find it in a run
-directory of any layout.
-A subtask belongs to one repo, so per-subtask keys need no change; run-level
-keys stay where they are. A repo's `leerie.toml` applies only to that repo's
-own measurements; run-level knobs come from flags and the environment.
+directory of any layout. A subtask belongs to one repo, so per-subtask keys
+need no change; run-level keys stay where they are. A repo's `leerie.toml`
+applies only to that repo's own measurements; run-level knobs come from flags
+and the environment.
 
 *A run laid out by an older leerie* (the flat `repo`, `worktrees`,
-`tree-repos`, `clone-gits`) is not migrated: the layout is run layout 5 (6
-for a run of more than one repo), and
-resuming a run of layout 4 or earlier dies under *A run directory is
-continued only by a leerie of its layout* — finish it, or prune it, with the
-leerie that made it. No second check infers the old layout from which
-directories exist: that is the per-change inference the layout record
-replaced.
+`tree-repos`, `clone-gits`, the flat per-repo keys) is migrated when it is
+resumed: the layout is run layout 5 (6 for a run of more than one repo), and
+the step from layout 4 renames the four directories to their `.<alias>`
+siblings, re-points every record that names them and moves the flat keys into
+`repos` (*A run directory is continued only by a leerie of its layout*). A
+layout-4 run is a run of one repository: a launch over several does not
+resume it. The step reads the recorded `run_layout`; no check infers the old
+layout from which directories exist: that is the per-change inference the
+layout record replaced.
 
 **Invariants restated for N repos.**
 
@@ -7778,13 +7959,19 @@ resume merged commits no confidence gate, completeness check or coverage
 verdict had seen (review round 2 M2). So every re-drive that works while
 the status it started from still stands is written ahead: its starting
 commit is saved before the round, and cleared only once the round is
-decided. A resume that finds one rolls the work back to that commit,
-restores the status the round started from, and treats the round as not
-done — a coverage record is evaluated again — and the "complete but not
-yet integrated" path refuses any subtask still carrying the marker. The
-round reached no verdict, so its charge is handed back, once (§13 *A round
-a crash interrupted hands its charge back, once*). The re-drives that work
-under a status they did not earn, and how each is covered:
+decided. Each subtask's round is its own, even when a wave-end re-drive
+runs several side by side: its marker is cleared, and its charge closed,
+the moment that round's verdict is recorded, not when the slowest sibling
+ends. A marker that outlived its verdict would make a stop while a sibling
+still runs undo a settled round — its status restored, its charge handed
+back, the round paid for again (#707). A resume that finds one rolls the
+work back to that commit, restores the status the round started from, and
+treats the round as not done — a coverage record is evaluated again — and
+the "complete but not yet integrated" path refuses any subtask still
+carrying the marker. The round reached no verdict, so its charge is handed
+back, once (§13 *A round a crash interrupted hands its charge back,
+once*). The re-drives that work under a status they did not earn, and how
+each is covered:
 
 - the *coverage re-drive* (§9) — `complete` throughout; marker on the
   subtask, rollback of its branch;
@@ -7793,13 +7980,48 @@ under a status they did not earn, and how each is covered:
   unverified; marker on the subtask, rollback of its branch;
 - the *delivery re-drive* (§8) — members stay `complete` while it
   changes the run branch; its own in-flight group marker, rollback of the
-  run branch;
+  run branch — unless the group's commit is on record (below);
 - the *integration repair* (§6 *When integration cannot succeed*) — the
   subtask stays `complete` while the merge is repaired; its in-round
   marker, the round redone from its start;
 - the *held-out acceptance repair* (§8) — on the run branch, after every
   subtask settled; its saved round start, the round measured and rolled
   back by verdict before it is kept.
+
+**A delivery re-drive group whose commit is on record is finished, never
+redone.** The rollback is for work whose state is unknown, and a group's is
+not always unknown. Once its implementer has finished and its tree is clean,
+everything the verdict needs is fixed: the commit, the group's notes and
+members, the trades earlier groups recorded, and the measurements of its
+start. That is written ahead too, in
+the group's in-flight marker, and so is every verdict step that measures,
+judges or commits, under the commit it was taken on, as soon as it finishes.
+The verdict reads earlier groups' trades from that marker, never from the
+run's running record: a rollback writes its target ahead in a save that
+already carries the group's own trade, so a finish that read the running
+record would meet its own pair as an earlier group's, and a single trade
+would contest the item's probe (§8 *A confirmed probe's reading is the
+task's to settle*, point 3).
+A resume that finds such a record and staging clean on its commit
+finishes the
+group's verdict from it: each recorded step is read, never run again, and
+the first unfinished step runs on the commit the record names. Commits past
+that one are an unfinished step's partial output: staging goes back to the
+recorded commit and only that step runs again. Only a group with no such
+record, whose staging does not descend from its record, or whose tree is
+not clean on it, is rolled back to its start. Rolling back every interrupted group measurably redid the same
+fix: in one run, seven of nine rounds of one group were rolled back on
+resume, six of them after the implementer had committed and, for several,
+after every measurement but the last had passed. Each resume drove a new
+implementer from the same start (about 2–3 h of implementer and measurement
+time each), and the round that replaced the first discarded commit took a
+different approach, broke three pinned tests and started an escalation that
+ran to round nine (#703). The group is finished where every in-flight round
+is settled: before anything judges the tree (§8 *A delivery verdict counts
+only on the tree it was measured on*). Finishing is bounded like any
+interrupted round (§13 *A round a crash interrupted hands its charge back,
+once*): a finish cut off by anything but leerie's own account pause is not
+finished again, the group is rolled back, and its charge stays spent.
 
 The completeness re-drive inside a subtask's own attempt sets the status
 back to `in_progress` before it loops, so a resume re-runs the attempt and
@@ -7862,9 +8084,11 @@ only the runs that are actually resumable — those whose derived status is
 `in-progress`, `paused`, or `incomplete` — and picks the most recent. A
 run that has finished (`done`, `done-pushed-pr`) has nothing to resume, and
 one that needs operator attention first (`seed-failed`, `sync-failed`,
-`failed`) is never auto-picked: both are listed, not chosen. Nor is a run another
-leerie's layout made (`other-leerie`, *A run directory is continued only by
-a leerie of its layout*): this leerie refuses to resume it. When no run is resumable,
+`failed`) is never auto-picked: both are listed, not chosen. Nor is a run
+whose layout this leerie can neither resume nor carry forward
+(`other-leerie`, *A run directory is continued only by a leerie of its
+layout*): it refuses to resume it. A run of an older layout it carries
+forward is picked like any other. When no run is resumable,
 or the newest cannot be identified, `resume` lists the candidates and
 requires an explicit id.
 
@@ -8280,53 +8504,105 @@ check and resumed with its transcripts unread.
 The root cause is that nothing recorded which layout a directory has, so
 each layout change was guarded, if at all, by a check inferring "old" from
 the absence of its own new record — one check per change, each blind to
-the others. The invariant: **only a leerie whose layout made a run
-directory spawns workers in it or writes its records.** No migration: a
-migration is one more code path per layout change, run only for directories
-in flight at an upgrade, and a missed record is exactly the L1 failure.
+the others. The invariant: **only a leerie whose layout a run directory has
+spawns workers in it or writes its records.**
+
+That invariant was first kept by refusal alone, with no migration: "a
+migration is one more code path per layout change, run only for
+directories in flight at an upgrade". **Refusal alone throws runs away
+(#619).** Layout 5 (0.113.44) refused every run 0.113.42 and 0.113.43 had
+in flight: eight runs, interrupted 9 to 40 hours into their work by an
+expired login, each resumable only by checking out the release that made
+it and rebuilding its image by hand. Interruptions (rate limits, login
+expiry, host reboots) are routine and a long run spans releases, so every
+layout bump stranded live work, or kept the operator on old releases.
+**So a directory of an older layout is carried forward, not refused:**
+`resume` and `--phase` migrate it to this leerie's layout before anything
+reads it, and the invariant then holds because the directory has this
+leerie's layout. The cost the refusal avoided is bounded and paid where
+the change is made: one step per layout bump, written with it by the
+author who knows what moved, and tested against a directory of the layout
+it reads.
 
 The mechanism:
 
-- A fresh run records `run_layout` in `state.json`, set once from
-  `RUN_LAYOUT_VERSION` and never rewritten by a resume. A directory with no
-  `run_layout` is an older layout: every directory made before the field
-  existed. Any change to what a run directory holds that a later process of
-  the run reads back bumps `RUN_LAYOUT_VERSION`. Layout 4 (2026-11-08)
-  moved every store a tree installs from into `worktrees/.stores/` (*The
-  write grants on one mount are one mount*): a layout-3 run directory is
-  finished by the leerie that made it, 0.48.0 or earlier. Layout 5
-  (2026-12) is the workspace's sibling layout (*The workspace*):
-  `repo.<alias>`, `worktrees.<alias>`, `tree-repos.<alias>`,
-  `clone-gits.<alias>`, and the per-repo keys in `repos`. A run of more than
+- A fresh run records `run_layout` in `state.json`, set from
+  `RUN_LAYOUT_VERSION`. A directory with no `run_layout` is an older
+  layout: every directory made before the field existed. Any change to
+  what a run directory holds that a later process of the run reads back
+  bumps `RUN_LAYOUT_VERSION`, **and ships the step that carries a
+  directory of the previous layout to it.** Layout 4 (2026-11-08) moved
+  every store a tree installs from into `worktrees/.stores/` (*The write
+  grants on one mount are one mount*). Layout 5 (2026-12) is the
+  workspace's sibling layout (*The workspace*): `repo.<alias>`,
+  `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
+  per-repo keys in `repos`. A run of more than
   one repository records layout 6: it also keeps per repo what one repository
   keeps once (the run repository's name, its settings copy, its working-branch
   file), which a layout-5 leerie would misread. A run of one repository stays
-  layout 5.
+  layout 5, and no step carries a directory to layout 6: a run's layout is
+  fixed by how many repositories it was started over.
 - `resume` and `--phase judge|heal`, the two verbs that spawn workers in an
-  existing run directory, compare it as soon as `State` holds the
+  existing run directory, read its layout as soon as `State` holds the
   directory's lock and its `state.json` is read — before anything else
-  writes there — and stop with a message naming the run's layout, the
-  leerie version that made it, and the fix: finish it with that leerie, or
-  start the task again as a fresh run. The refusal happens before the
-  orchestrator's exit arms are armed, so it stamps nothing and cleans up
-  nothing: the directory stays exactly as the other leerie left it, for
-  that leerie to resume. A run that never reached its first phase is
-  refused too; its recorded task is the whole of it, and a fresh run with
-  the same task is the restart.
-- `leerie list` shows a run of another layout that still has work left
-  (`in-progress`, `paused`, `incomplete`) as `other-leerie`, and a bare
-  `resume` does not auto-pick it. Finished runs keep their status.
-- The other verbs need no particular layout, because they read or write
-  only records every layout has: `list` and `--report` read `state.json`,
-  `run.json`, `calls.ndjson` and `memory.ndjson`; `accept-blocked` and `accept-integration`
-  edit `state.json` fields that layout never moved (so the leerie that made
-  the run then resumes past them); the host's `finalize` and `prune`
-  already handle both the run's own repository and its absence, finding
-  it by the name the run's `state.json` records as `run_repo` (`repo`
-  before layout 5, `repo.<alias>` from it) — `host_bring_back_run_branch`
-  is a no-op without one — and `prune` reaps a run's worktrees in every
-  layout's directory (`worktrees`, `worktrees.<alias>`) and deregisters an
-  old run's worktrees from the user's repository.
+  reads or writes there, and before the orchestrator's exit arms are armed.
+  An older layout with a step is migrated there, one layout at a time, each
+  step from layout *n* to *n + 1*, and `run_layout` is rewritten to *n + 1*
+  only once that step has finished and the state saved, so the record never
+  claims a layout the directory does not have. A step is idempotent: a
+  migration interrupted mid-step leaves `run_layout` at *n*, and the next
+  `resume` runs the step again and finishes it. A test pins that the steps
+  cover every layout from the oldest migratable one to
+  `RUN_LAYOUT_VERSION`, so a bump without its step is red.
+- Refused, as before, with a message naming the run's layout, the leerie
+  version that made it, and the fix (finish it with that leerie, or start
+  the task again as a fresh run), stamping and cleaning up nothing: a
+  **newer** layout (this leerie cannot know what it holds), and a layout
+  older than the oldest step. The oldest step is 4 → 5: the steps begin
+  with the first bump made after this rule, and layouts 1 to 3 (runs of
+  0.48.0 or earlier, whose worktrees may even live in the user's repository)
+  have no step.
+- **A step moves what the layout moved and re-points every record that
+  names it.** A path is a mechanical string, so the step rewrites it
+  exactly: each record naming a moved directory, by its absolute path or
+  one relative to the record's own location, is resolved against where it
+  stood, moved with the directory, and written back in the form it had.
+  What an install made for the old path is no record but the install's
+  output, made for a path that no longer exists (a Python environment's
+  scripts, a gem binstub carry it); the step discards it, and the resume's
+  install, which runs again in every tree a new process uses, makes it for
+  the new path. Committed work and a tree's uncommitted edits move intact.
+- **4 → 5.** For the run's one repository (layout 4 had one; its alias is
+  the resuming invocation's `LEERIE_REPO_ALIAS`): `repo`, `worktrees`,
+  `tree-repos` and `clone-gits` are renamed to their `.<alias>`
+  siblings; each repository's `objects/info/alternates` and
+  `worktrees/*/gitdir`, each tree's `.git` file and each clone git
+  directory's `core.worktree` are re-pointed; the stores and self-check
+  copies beside the trees (`.stores`, `.selfcheck`) and every tree's
+  ignored files go (an install's output, made for the old path — measured
+  on a layout-4 directory made by 0.113.43's own code: renaming alone left
+  every tree's git unreadable, re-pointing those records alone made each
+  readable with its commits and uncommitted edits); and in `state.json`
+  the flat `working_branch`, `pr_base_branch` and `base_sha` move into
+  `repos[<alias>]`, `run_repo` becomes `repo.<alias>`, and every value
+  that is a path beneath a renamed directory (`planning_worktree`, the
+  provision's version-file paths) names its new place.
+- `leerie list` shows a run whose layout cannot be carried forward that
+  still has work left (`in-progress`, `paused`, `incomplete`) as
+  `other-leerie`, and a bare `resume` does not auto-pick it. A run of a
+  migratable older layout keeps its own status and is picked like any
+  other. Finished runs keep their status.
+- The other verbs need no particular layout and migrate nothing, because
+  they read or write only records every layout has: `list` and `--report`
+  read `state.json`, `run.json`, `calls.ndjson` and `memory.ndjson`;
+  `accept-blocked` and `accept-integration` edit `state.json` fields that
+  no layout moved; the host's `finalize` and `prune` already handle both
+  the run's own repository and its absence, finding it by the name the
+  run's `state.json` records as `run_repo` (`repo` before layout 5,
+  `repo.<alias>` from it) — `host_bring_back_run_branch` is a no-op
+  without one — and `prune` reaps a run's worktrees in every layout's
+  directory (`worktrees`, `worktrees.<alias>`) and deregisters an old
+  run's worktrees from the user's repository.
 
 ### A resumed run continues under the choices it was started with
 
@@ -8756,7 +9032,7 @@ the corpus at a mean of 24 completed subtasks discarded each — 73 subtasks,
 $79 and 16 hours of work — on findings an integrator could fix once told what
 was wrong. Now the gate is a repair loop on the committed merge, at most
 `integration_repair_rounds` (2) rounds per subtask, counted on the subtask's
-gate record and charged to the run's re-drive wall time
+gate record and charged to the run's re-drive worker time
 (`redrive_budget_sec`, §13), but **not** drawn from the subtask's shared
 re-drive counter. Integration repair is a different failure class: the
 subtask's own work is finished — the other re-drives exist because it is
@@ -9008,7 +9284,10 @@ an invocation that has nothing to continue owns no part of it. Armed
 anyway, a no-op resume that died in a resolver (`--worker-memory-max
 bogus`) relabelled a finished run `failed`, and the next no-op resume
 relabelled it `done` (review round 24, L1). So **a run that completed
-stays listed as it completed**, whatever later invocations of it do.
+stays listed as it completed**, whatever later invocations of it do. The
+same owner writes the run's report as the invocation ends, after the death
+record, so the report's status is the one the listing shows (§14 *Every run
+leaves one report, derived from its records*).
 Each armed invocation clears the previous one's `failed_at` as it is
 armed, so a run resumed to completion is not listed `failed`. `leerie list` shows such a
 run `failed`, or `incomplete` when it died mid-wave (the more specific
@@ -9766,6 +10045,18 @@ the PR's "Needs human verification" listing it as before:
   that raised, a file it gave no verdict for, or a case its B\* budget left
   unsettled, unless the task requires changing what that case pins (§8
   *What an existing test pins on the base holds on the tree that ships*).
+- *The required items:* an item final delivery detection's verdict of the
+  tree that ships leaves `unknown` with no record that anything read it —
+  its judge crashed on every attempt, and no falsifier, untouched-paths
+  diff or later re-read settled it (§8 *Delivery detection*). Its verdict
+  is the absence of a read, the same as an item the ratchet lists
+  unverified (§8 *A re-judge that crashed read nothing*). Before #632 the
+  decider read only the items shown unmet, so a judge that crashed on every
+  item left "nothing unmet", and only a subtask that did not converge could
+  stop `done`. An item a judge did read but could not settle — a met
+  resting only on a worker's run, a part the run cannot observe, a clause
+  the tree cannot show (`not_inspected`) — and an item whose test outcome
+  is the failing-test-ID diff's are not this: they are reported, as before.
 
 The rule is in the decider, read from what the measurements recorded, so
 any future cause of an unmeasured tree ends the same way, whatever it is.
@@ -9795,6 +10086,56 @@ Copied subscription credentials are documented upstream as not refreshing
 at all once removed from their original context
 (anthropics/claude-code#21765). Container-side token refresh is therefore
 **architecturally impossible**, not merely unimplemented.
+
+**The host refreshes; the run follows.** *(Designed 2026-12-04, issue #652.)*
+A copy that is never renewed is not a safe consequence of that: the host
+renews its login while the run keeps the one it launched with, so the run's
+copy dies at its own `expiresAt` while the source it came from is still
+valid. Measured on 2026-12-04: eight concurrent runs stopped within five
+minutes, each worker at its first turn with "OAuth session expired and could
+not be refreshed", while the host's credential had about six hours left —
+each copy's refresh token had been rotated by the host's own refresh, and a
+resume (which re-stages from the host) was all any of them needed. The
+relationship is therefore: **a run's subscription login is the host's
+current one, and the host is its only refresher.**
+
+- *The launcher keeps the staged login current* (`_login_relay`, local
+  runtime, subscription login only). While its container runs, it
+  re-resolves the host's credential every `LOGIN_RELAY_SEC` the same way the
+  launch did (Keychain, else `~/.claude/.credentials.json`) and, when it
+  differs, atomically replaces the staged `.claude/.credentials.json`. The
+  staged directory is already mounted read-only, so the container sees each
+  replacement without a new mount, and nothing inside the container writes
+  to the host. A remote runtime has no live channel to the host and keeps
+  the launch copy.
+- *Each worker holds the later of its own login and the staged one*
+  (`_renew_worker_login`): before a worker starts, and every
+  `LOGIN_RELAY_SEC` while it runs, the staged login replaces the worker's
+  copy when its `expiresAt` is later. A new worker starts on the host's
+  current login; a running one finds it on disk when its old token is
+  refused (the CLI re-reads its stored credential on a 401 before giving
+  up — measured: a session holding a refused token adopted a valid one
+  written to its configuration while it ran, and failed without it). The
+  host renews hours before a copy dies (in the incident the host's login had about six
+  hours left when the copies died; with the roughly eight-hour lifetime above,
+  the copies outlived the host's refresh by about two hours — inferred, not
+  measured), so a minute's cadence leaves
+  wide slack.
+- *No container copy carries a refresh token.* The launcher stages and
+  relays the subscription credential without `claudeAiOauth.refreshToken`.
+  Relaying the host's live refresh token would let a worker that starts
+  inside the CLI's pre-expiry window refresh first, rotating the token out
+  from under the host — breaking the operator's login and, since every other
+  worker still holds the old one, the run with it. Without it the CLI uses
+  the access token it is given and the server decides (measured: a copy with
+  no refresh token and an `expiresAt` an hour past ran normally). So the
+  rule above holds by construction, not by the CLI's choice.
+
+A run now stops on a terminal auth failure (`TerminalAuthFailure`, below)
+only when the host had no later login to give it either — the case where a
+`claude /login` (or a long-lived token) really is the remedy. No retry or
+resume loop is added: the copy is kept current instead of recovered after it
+fails.
 
 The credential Anthropic's own docs prescribe here is the **long-lived
 OAuth token** minted by `claude setup-token` — lasting roughly a year,
@@ -9845,7 +10186,11 @@ for AWS SSO token freshness in `scripts/remote/aws-credentials.sh`:
 - **Inside a near-expiry threshold** (proposed 90 minutes — long enough to
   cover realistic run durations without false-alarming on every launch) →
   warn with the credential's exact expiry time and point at
-  `claude setup-token` as the durable fix, but still launch.
+  `claude setup-token` as the durable fix, but still launch. On the local
+  runtime the run takes the host's login each time the host renews it
+  (*The host refreshes; the run follows*), which the host's own Claude Code
+  does only while it is in use; a remote runtime keeps the launch copy. The
+  warning says both.
 - **`expiresAt` absent or malformed** → proceed silently. The 1-year token
   has no `expiresAt` field at all, and a best-effort freshness check must
   never harden into a hard requirement for a field that legitimately may
@@ -10014,7 +10359,9 @@ an unhandled exception fires, or the Claude Code subscription rate-limit /
 session-limit is hit mid-worker. In each case the orchestrator runs a
 cleanup pass before exiting, and the cleanup *scope* is uniformly
 conservative — **state and branches are always preserved**; only worktrees
-are torn down. The run is always resumable via `resume <id>` after any
+are torn down, and not the kept trees that hold an install leerie recorded,
+which stay with the run's stores for the resume to move (§8 *A kept tree's
+install survives a resume*). The run is always resumable via `resume <id>` after any
 abnormal exit.
 
 **Auth failures split into transient and terminal, and only one benefits
@@ -11100,6 +11447,38 @@ worker runs uncapped (the run-level gate below is the fail-closed one);
 an orchestrator that is cancelled before the release closes the pipe
 instead, and the gate exits without running anything.
 
+**A worker ends at its result.** *Designed 2026-12-03 (issue #607).*
+The worker's verdict is its session's genuine `result` event — the first
+one not tagged `origin.kind: "task-notification"`, which carries its
+`structured_output`. Nothing leerie reads comes after it: a later `result`
+the CLI emits when a background command of the session finishes is
+discarded by rule, and its re-submitted payload with it. Yet `claude -p`
+does not exit at its result while a `run_in_background` command of the
+session is still running: it waits for the command, then opens a new turn
+to acknowledge it. So a worker whose process outlives its result keeps,
+for no consumer, everything a live worker holds — the run's execution lock
+(every held-out evaluation queues behind it, and a waiting evaluation stops
+new workers), its place in the run's CPU share, its cgroup, its tree (a
+post-verdict turn can still edit it after the handoff was read) — and a
+hard kill at its ceiling turns a delivered verdict into a timeout.
+Measured on one run: a delivery falsifier submitted its verdict, then its
+session waited 1,841 s on a 196-file background test run, silent but for
+background-task events, and answered again (discarded); the two held-out
+evaluations queued behind it waited 2,586 s and 2,579 s. Across 325 worker
+sessions of three runs that delivered a result, 4 outlived it, by 577 to
+1,841 s, every one a falsifier waiting on its own background command.
+
+**Invariant.** A worker's lifetime ends at its result. When `_invoke`
+reads the genuine `result` event it ends the worker's process tree then —
+the teardown the timeout and abort paths use — and the worker's ordinary
+end follows: its backgrounded descendants reaped, its cgroup destroyed, its
+execution-lock hold released. The CLI appends each message to its session
+file as it produces it, so ending its process at the result leaves every
+message up to the verdict in place, and a later `--resume` of the session
+(a re-ask) continues from the verdict.
+What this does not bound is a worker's work *before* its result: that is
+its own, under the lock by I3 (*A held-out evaluation runs alone*).
+
 **Reap the worker's own subprocesses before destroying its cgroup.** The
 `finally` that tears a worker down calls
 `descendant_tracker.stop_and_reap()` *before* `_cgroup_destroy()`.
@@ -11109,10 +11488,40 @@ populated cgroup and its `rmdir` fails `EBUSY`. The timeout and abort
 paths always reaped first; the success path did not, and that asymmetry
 was the dominant source of leaked `leerie-w-*` directories. Measured over
 1801 workers: conformers are 8% of all workers but 88% of destroy
-failures, with a median backgrounded-subprocess count of 984 against 12
-for everything else. The broker's drain (below) remains the backstop for
+failures, with a median of 984 descendants observed over a worker's life
+against 12 for everything else — the count then logged as "backgrounded
+subprocesses that survived", which it was not (*A reaped descendant is the
+process that was observed, and the count is what was alive*, below). The
+broker's drain (below) remains the backstop for
 the residual race; the ordering fix is pinned by a source-coupled test,
 since an ordering is invisible to a behavioural one.
+
+**A reaped descendant is the process that was observed, and the count is
+what was alive.** A PID is a number the kernel hands out again once its
+process has exited, and every worker, every confined command and leerie
+itself share one PID namespace. A tracker that remembered bare PIDs — every
+PID it ever saw under the worker, none removed when its process exited —
+SIGKILLed that whole lifetime set at the worker's end and logged its size as
+processes "that survived `claude -p` exit". The number was every short-lived
+`bash`, `grep` and test runner the worker had ever started (a repair worker
+"reaped 742"; a worker that failed authentication on its first turn
+"reaped 8"), read in an audit as a leak that did not happen; and a PID freed
+hours earlier could by then name another worker's process or one of leerie's
+own measurements, which the kill reached. The mid-run reducer below had the
+same hole: after `_become_subreaper` every worker's orphans have the
+orchestrator as parent, so a recycled PID passes its orphan filter too.
+
+**Invariant: leerie signals a worker's descendant only if it is the very
+process it observed, and reports as survivors only the processes that were
+alive at the worker's end.** A descendant is recorded by its identity — its
+PID *and* the kernel's start time for it (`/proc/<pid>/stat`, field 22),
+which no later process with the same PID shares. Leerie signals a recorded
+descendant only through a pidfd opened on the PID, after confirming, with
+that pidfd held, that the process behind it still has the recorded start
+time and is not a zombie: the pidfd pins one process, so the signal reaches
+the observed process or nothing. The tracker forgets a descendant once it
+is no longer that process, so what it holds is what is still alive, and a
+worker that left nothing behind reaps — and logs — nothing.
 
 **Prevention is not reclamation, so the broker also sweeps.** Worker
 cgroups live on the *host* hierarchy (`--cgroupns=host`), so they outlive
@@ -11228,8 +11637,8 @@ timeout (#506). So:
    was free after 5 s: a late claim got 2 CPUs, sized its pool to 2 and
    finished last). So nothing ever resizes a held claim, and a waiter is
    never admitted with less than its entitlement: the set, `nproc`,
-   `os.cpu_count()` and `availableParallelism()` are the grant for the
-   command's whole life.
+   `os.cpu_count()` (from Python 3.13, 7.) and `availableParallelism()` are
+   the grant for the command's whole life.
 3. **The entitlement is fixed against what is live when the claim is
    admitted: the host's runs, and the run's own live demand.** A claim
    cannot be resized, so dividing the budget among the claims open at one
@@ -11339,11 +11748,14 @@ timeout (#506). So:
    command by its shell. Every descendant inherits the set. The affinity is
    what `nproc`, `os.sched_getaffinity`, Node's `availableParallelism()`,
    Go's runtime and the JVM read; Python's `os.cpu_count()` reads the host
-   instead, so the command's environment also carries `PYTHON_CPU_COUNT`.
-   No runner has a flag of its own. A pin the kernel refuses is logged and
-   the command runs on every CPU, as before the budget; its claim still
-   holds its CPUs, so the ledger never grants more than the budget (each
-   run counted up to its share, 4.).
+   instead, so the command's environment also carries `PYTHON_CPU_COUNT`,
+   which an interpreter honours from Python 3.13 (the image's). An older
+   one, a repository's own toolchain, still counts the host there: it is
+   told its grant, and no flag or variable of an interpreter before 3.13
+   makes `os.cpu_count()` say it. No runner has a flag of its own. A pin
+   the kernel refuses is logged and the command runs on every CPU, as
+   before the budget; its claim still holds its CPUs, so the ledger never
+   grants more than the budget (each run counted up to its share, 4.).
 8. **The ledger is the build slots' mechanism.** Each claim and each run is
    a record file in `cpu-ledger/` of the host directory, created, locked
    and filled under a temp name and then linked in, all under the ledger's
@@ -11981,13 +12393,16 @@ as their authoritative source.
 `_PID_REAP_HIGH_WATER` (0.90) — a timer would fire under zero pressure
 (pure downside, could kill a live background test, zero upside).
 
-*Target — the safest killable set.* From `_seen` (every PID the tracker
-has observed), the reaper selects those that are simultaneously alive,
+*Target — the safest killable set.* From `_seen` (every descendant the
+tracker has observed that is still the process it observed, by PID and
+start time — *A reaped descendant is the process that was observed*), the
+reaper selects those that are simultaneously alive,
 reparented to init (`ppid == 1`), and older than `_PID_REAP_MIN_AGE_SEC`
 (60 s). PIDs are killed oldest-first, stopping once
 `pids.current / pids.max` drops below `_PID_REAP_LOW_WATER` (0.75) —
-hysteresis so one pass does not over-kill. Killed PIDs are pruned from
-`_seen`; exit-time `stop_and_reap` is unchanged. The age floor matters
+hysteresis so one pass does not over-kill. Each kill goes through the
+same identity-checked pidfd signal as the exit-time reap, and killed PIDs
+are pruned from `_seen`. The age floor matters
 because a background test the worker just launched has also reparented
 to init (`ppid == 1` alone cannot distinguish it from a leaked orphan),
 but it is young, so the floor protects it while a forgotten orphan (old)
@@ -12142,9 +12557,21 @@ about the entrypoint/cgroup setup or the PID-1 teardown contract above.
 **Rate-limited (RateLimitedExit) → auto-resume after the reset window.**
 When `claude -p` reports the subscription session-limit hit (assistant
 text in the verbatim format `"You've hit your session limit · resets
-<time> (<tz>)"`, or a `rate_limit_event` whose `status` is outside
-`{"allowed", "allowed_warning"}`), leerie raises
-`RateLimitedExit(reset_at, raw)`.
+<time> (<tz>)"`, or a `rate_limit_event` that refuses the request),
+leerie raises `RateLimitedExit(reset_at, raw)`.
+
+A `rate_limit_event` refuses the request when its `status` is outside
+`{"allowed", "allowed_warning"}` **and** its `isUsingOverage` is not
+`true`. `status` is the verdict of one subscription window (its
+`rateLimitType`), not of the request: an account past its weekly cap with
+extra usage enabled gets `status:"rejected"` on every call while each call
+is served, and billed, from overage. The CLI says so in the same payload —
+it sets `isUsingOverage` exactly when the window is rejected and
+`overageStatus` is allowed — so leerie reads that flag rather than
+re-deriving it. Pausing on `status` alone stopped every run on such an
+account until the weekly reset, days away, though every call succeeded.
+A window rejected with overage rejected or exhausted carries
+`isUsingOverage:false` and still pauses.
 
 A second, subtler trigger: an **out-of-credits mid-stream kill**. When
 credits run out, a `rate_limit_event` arrives carrying
@@ -12171,7 +12598,7 @@ worker's full subprocess subtree, sibling wave-tasks cancel through the
 same path — so no orphans remain.
 
 A **rate-limit** resets on a clock, so the session-limit and
-terminal-`status` cases auto-resume via `_sleep_then_reexec(st,
+refusing-`rate_limit_event` cases auto-resume via `_sleep_then_reexec(st,
 wait_seconds, reason)`: worktree-only cleanup, sleep, then `os.execv` the
 orchestrator into a fresh process. **Out-of-credits does not reset on a
 clock** — it clears only when a human tops up or the billing period rolls
@@ -14968,9 +15395,11 @@ written, or none measurable, is no evidence: the plan proceeds.
 
 The probe is not the only place a fix subtask learns its symptom is gone.
 Its implementer reproduces the symptom on the base before fixing it (§9 *A
-stale finding is not a bug*), and one that settles reporting it did not
-reproduce has found the same fact the probe finds, later. It counts the
-same: a fix subtask is already on HEAD when the probe dropped it **or** its
+stale finding is not a bug*), and one that settles reporting it ran the
+base and the symptom did not happen has found the same fact the probe
+finds, later — one that never ran the base has found nothing, and does not
+count. One that did counts
+the same: a fix subtask is already on HEAD when the probe dropped it **or** its
 implementer reported the symptom absent, and its claim goes through the
 same base-tree falsifier as the probe's (*A subtask is dropped as already
 satisfied only when the falsifier cannot show its criterion unmet on the
@@ -15021,7 +15450,10 @@ itself:
   task asks to address yields one item per row, typed by `table_row`
   (the row's first cell, copied). Each item is typed
   `verifiability: tree | external | execution` and, when its whole
-  content is that some paths must not change, `untouched_paths`. An item
+  content is that some paths must not change, `untouched_paths`; when
+  its whole content is that a command it names succeeds ("`<lint>`
+  passes", "the build succeeds with `<build>`"), `passing_command`, that
+  command copied from the item. An item
   or part decided by whether the repository's existing tests newly fail
   ("no regressions", "existing tests still pass", "don't break the X
   tests") is typed `execution` with `check: test_id_diff` — the whole
@@ -15098,6 +15530,18 @@ matching (Language-to-JSON). Two reliability rules shape the consumer:
   that pass, the judge runs again (same vote rules): the fixer's
   self-report is never trusted, same discipline as
   `check_rebaser_worktree_state`.
+- **Remedied is a verdict the recheck reached, never an absence.** The
+  recheck's word on each confirmed-unmet item is one of three: still
+  unmet (its vote confirmed it), unknown (no sample inspected it even
+  when re-asked, or its met rests only on a command a worker ran —
+  *Every item is judged before its vote counts*), or remedied (it read
+  the item and did not confirm it unmet). Absence from the unmet list
+  is not the third: measured on one run, the recheck logged two items
+  uninspected and, on the next line, "all previously-unmet required
+  items verified remedied" — one of those two had been confirmed unmet
+  before the pass. An unknown item is recorded as unknown and named so;
+  only an item the recheck read is reported remedied, and a recheck
+  that ran for the contract alone reports nothing remedied.
 
 A residual after the recheck ships anyway — fail-open toward shipping,
 recorded loudly in `state.data["delivery_gate"].unmet_after` — because
@@ -15209,7 +15653,35 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   `git diff --name-only <own start>..HEAD -- <paths>` on the integrated
   tree (`_d1_untouched_verdict`): empty output is met, a listed file is
   unmet with that file as evidence; an unsafe path, an unknown own
-  start or a git error sends the item to the judge.
+  start or a git error sends the item to the judge. An item whose whole
+  content is that a command it names succeeds (`passing_command`) is
+  settled by that command's exit code on the commit judged
+  (`_passing_command_verdict`), never by the judge reading a record of
+  it: whether a command exits 0 is a mechanical fact, and a read-only
+  judge handed a record that does not happen to hold that command calls
+  the item unmet for want of a record. Measured (0.113.76): three items
+  "`<lint-fix>` passes", "`<typecheck>` passes", "`<build>` passes" were
+  unmet 3 of 3 samples on "the record has no … run" while every falsifier
+  sample ran the command, got exit 0 and conceded, and CI parity then ran
+  the same typecheck and build on the same commit green — the run ended
+  unconverged on a correct tree, the items reaching no worker. Leerie's
+  own measurement of the same argv on that commit (a CI-parity gate
+  check, `ci_parity.measured`) is reused; otherwise the command runs once,
+  confined, in a kept checkout of the commit installed from the run's
+  stores (`item-commands`), with the environment, working directory,
+  prerequisites and database of the CI check whose argv it is, when one
+  is — the repository's definition of how that command runs. Exit 0 is
+  met; any other exit is unmet, the command, its exit code and its
+  output's tail the evidence. A run that gives no exit code on the tree —
+  a timeout, a command the task forbids or one that resets a database,
+  a launch error, exit 126 or 127 (the command was not found or could
+  not run, which says nothing about the tree) — is no verdict, never a
+  failure, and the item goes to the judge. The command is taken only
+  when it appears verbatim (whitespace-normalised) in the item's own
+  words — a mechanical string check; otherwise the field is ignored and
+  the item is judged. One run per commit and command
+  (`passing_command_runs`): every pass that reads the item on that commit
+  reads the same exit code.
 - **A test outcome is the failing-test-ID diff's to settle, never prose —
   but the diff settles only "existing tests do not newly fail".** A "no
   regressions" item says more than that: behaviour the base had that no
@@ -15226,7 +15698,45 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   start, each file a fair share of the budget so a generated file cannot
   crowd out the rest — the changed predicates a regression moves) and the
   whole-PR review's verified `regression` findings, both as hypotheses to
-  test. A probe of this item is confirmed by every gate a falsifier probe
+  test. **Whether an existing test newly fails is leerie's measurement,
+  never the falsifier's,** and its payload says so for every item that
+  carries a test outcome: this item, and a mixed item whose
+  `part_checks` type a part `test_id_diff`, that part named. Existing
+  tests' outcome on the tree is the failing-test-ID diff's (below), and
+  the falsifier runs no existing test file or suite, only its one probe
+  (the held-out acceptance files in its leads are not the repository's
+  tests and stay leads it may run): what is left to it is behaviour no
+  existing test pins, and its shell enforces it (*A falsifier's
+  shell runs its probe and reads*). The note is shown
+  whether or not there are hunks or findings, never for an item without a
+  test outcome, and never to the base-tree falsifier (no diff exists
+  there). It is the falsifier's half of what the conformer is told
+  (`prompts/conformer.md` §4, *falsify, don't re-run*), and a payload
+  line beside the leads, outside the benched system prompt (*What ships
+  is what was measured*). Measured before it (barnacle b14-911, leerie
+  0.113.43): the mixed item "… root cause … and introduces no
+  regressions", its "No regressions" part typed `test_id_diff`, reached
+  its falsifier as a bare part; all three samples ran the existing suites
+  instead (one "77 … test files (399 tests)", one cut at the ten-minute
+  limit), 63 of the run's 106 falsifier minutes, on the tree the diff had
+  already measured. Across the 103 archived runs, 9 of the 18 samples on
+  mixed items carrying a test outcome, on 4 of the 6 such items, describe
+  running the repository's existing tests. The
+  leads stay the whole item's: they are given before any sample answers.
+  **The base check below is the probe's, not the item's shape** (#698):
+  a sample's probe asserts a regression when the whole item is this one,
+  or when its `item_span_quote` lies within a part the classifier typed
+  `test_id_diff` — a string comparison on the classifier's own part text,
+  never a reading of the item. A probe of a mixed item's other part keeps
+  no base check: it may test a part the start need not have had. The
+  note names the test-outcome parts and asks that a probe of one quote
+  that part's own words, which the base check is keyed on. Measured
+  before it (a TypeScript run, leerie 0.113.43–0.113.87): a mixed item's
+  sample quoting its "No regressions" part, whose falsifier said the
+  start's behaviour "comes from reading its code, not from running it",
+  was confirmed with no base check; the re-drive's fixer twice measured
+  the probe failing on the start too, and the item stayed unmet to round
+  14. A regression probe is confirmed by every gate a falsifier probe
   meets and one more that code runs: it passes on the run's start and
   fails on the final commit (the saved probe through the pre/post flip
   runner, B\* with the start as the base side). A probe failing on both
@@ -15238,13 +15748,15 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   out or whose worker failed, a check that raised (leerie failing to run
   its own check), or a B\* that gave the case no verdict — is
   no verdict either way (§9 *A timeout is no
-  verdict*): it confirms nothing, and the item is listed under "Needs
-  human verification" with that reason unless another sample confirms. A
-  sample's probe is base-checked from a store of its own, and only a
-  confirmed one replaces the item's store (one per item): a sample the
-  check does not confirm keeps no saved probe and never touches the probe
-  an earlier confirmed sample saved, which a re-check and the ratchet's
-  watch read, so a re-check re-runs only the probe that confirmed. A confirmed probe makes the item unmet (`by`
+  verdict*): it confirms nothing, and the item — a mixed one too — is
+  listed under "Needs human verification" with that reason unless another
+  sample confirms. A
+  sample's probe is base-checked from a scratch store of its own, removed
+  when the check ends, and only a confirmed one is kept (*A saved probe is
+  never replaced*): a sample the check does not confirm keeps no saved
+  probe and never touches the probe an earlier confirmed sample saved,
+  which a re-check and the ratchet's watch read, so a re-check re-runs only
+  the probe that confirmed. A confirmed probe makes the item unmet (`by`
   names `falsifier` beside `test_id_diff`) and puts it in `unmet_final`,
   where the re-drive drives it as any falsifier-unmet item, its saved
   probe re-run on each new head; no re-reading of the diff writes that
@@ -15302,7 +15814,21 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   5 L3: a compound item read `met` while its "no regressions" part was
   unknown, though the gap was written). The row also says its other parts
   were met, so the delivery ratchet keeps protecting them, and like a pure
-  test-outcome item it never reaches `unmet_final`. In a replayed run (barnacle 45fa4253,
+  test-outcome item it never reaches `unmet_final`. "The other parts are
+  met" is a judge's reading that they are, on that tree — never the
+  absence of anything that made the row unmet. A row whose latest read is
+  `unknown` (no sample inspected the item, a met resting only on a
+  worker's run, a part nothing here can observe) is not settled: it keeps
+  that `unknown`, carries no claim that its other parts were met, and no
+  later re-reading of the diff raises it, so a run an unread item blocks
+  stays blocked (*A subtask that did not converge is reported, not a
+  veto*). Measured (leerie 0.113.84, issue #702): a re-check that
+  inspected a mixed item in no sample wrote it `unknown` with nothing in
+  its `by`; the settlement read that as "nothing else made it unmet",
+  stamped its other parts met, and once the diff of the tree that ships
+  read met the row was restored to `met` — the run ended `done` on an item
+  no judge held met on any commit, while its PR listed the same item as
+  not inspected. In a replayed run (barnacle 45fa4253,
   pass 1) the judges held an item unmet on its "no regressions: the
   final-tree full test run must not show new failures" part, read from a
   record that said only "red", and the delivery re-drive spent its whole
@@ -15938,7 +16464,11 @@ the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
 newly failing, and each held-out acceptance set's final verdict
 (`_orchestrator_results_digest`), so an execution-shaped item is not
-called unmet merely because the run that settled it was leerie's own.
+called unmet merely because the run that settled it was leerie's own. A
+final axis that failed is shown with whether the base failed the same command
+and, if it did, whether with the same output, so a failure the base shares is
+read as pre-existing rather than as the final tree's (issue #678; the judge
+reads the two outputs, Python only compares the strings).
 Only those lines can verify a `met`: a worker's runs happened in a
 worker's working tree — the final conformer's and a re-drive
 implementer's in staging, beside files that may not ship — so a cite of
@@ -16063,7 +16593,29 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   (`_verify_delivery_cite`); `path: "RECORD"` is checked against the
   executed-commands record; `path: "ABSENT"` / `"ABSENT:<pathspec>"`
   is the absence claim, which code re-runs as `git grep -E` and accepts
-  only when nothing matches. The regex is a worker's, so its run is
+  only when nothing matches; `path: "UNCHANGED:<path>"` is the claim
+  that a file or directory is as the run found it, which code re-runs as
+  `git diff --name-only <own start>..HEAD -- <path>` (the diff that
+  settles an `untouched_paths` item, over a literal path: `app/[id]/` is
+  that directory, not a glob class) and accepts only when no file is
+  listed — a listed file refutes it. **Every observable a part can rest
+  on has a citation form code checks**: without one, a judge that
+  verified a part correctly has nothing to cite, and its `met` is
+  rejected as uncited. #669: an item "remove the fallback from one page
+  only; leave two other paths untouched" was split into those two
+  parts; the second is not the item's whole content, so it was not
+  `untouched_paths` and went to the judge, which could show it only by
+  running `git diff` itself — a command that is in no record code
+  checks. Two of three samples found both parts met and were rejected,
+  the item was confirmed unmet with no unmet part, no location and no
+  falsifier probe, the re-drive spent both rounds on an implementer
+  reporting the item already held, and the run ended `unconverged`. An
+  `UNCHANGED` claim no diff could check — no own start recorded, a path
+  that is absolute or climbs out with `..`, a git error, or a path that
+  named no file at the own start and names none since (a diff over
+  nothing lists nothing, and would read "unchanged" about nothing; a file
+  the run added there is listed, and refutes the claim) — shows nothing, like an absence
+  no search ran. The regex is a worker's, so its run is
   bounded (`DELIVERY_GREP_TIMEOUT_SEC`); a run the bound cuts measured
   nothing, so the citation verifies nothing and is no finding against
   the regex either, and a `met` part only such a claim holds back was not
@@ -16100,7 +16652,18 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   unmeasured part, never to a re-drive no implementer could satisfy. A `met` whose parts are not all `met`, or
   whose every part does not carry at least one verified citation, is
   rejected — counted as an unmet vote — so a fabricated quote cannot buy
-  a `met`. The pack and the 2-of-3 dispute vote are unchanged; the
+  a `met`. **A verdict is the reading of its typed parts, never of its
+  `met` alone**: a verdict whose parts are all `met` is a `met` claim
+  whatever its `met` says, checked as one; an unmet vote comes from a
+  part typed `unmet` — the failing fact, handed on as the item's
+  `unmet_parts` — or from a `met` claim the check rejects. A `met:
+  false` over parts that all hold names no failing fact, and counted on
+  the boolean it would confirm an item nothing shows undelivered (#669;
+  the judge prompt asks for `met: false` when a part cannot be verified,
+  which is what `not_inspected` is for). The ratchet's re-verification
+  reads its verdicts the same way. A verdict with no parts keeps its
+  boolean: a `met` with none is rejected, an unmet with none is the
+  judge's vote. The pack and the 2-of-3 dispute vote are unchanged; the
   benched pipeline's per-item re-judge is not added (*Grouped judging*
   measured it at 8.6× a pass for no catch). Unlike the benched verifier,
   a real quote cited at the wrong lines still verifies: it is a
@@ -16108,8 +16671,8 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
 - **A falsifier tries to prove the item undelivered.** After the
   held-out acceptance gate, on the tree that ships, every item the
   judge is asked about (never an `external` item, never an
-  `untouched_paths` item — code and the PR's "needs human
-  verification" own those) gets up to `falsifier_samples` (3)
+  `untouched_paths` or `passing_command` item — code and the PR's
+  "needs human verification" own those) gets up to `falsifier_samples` (3)
   independent `falsifier` samples. Each runs in a checkout of the
   final commit, kept for the run and moved there (*The falsifier's
   checkouts are kept too*), with dependencies installed (and, on a Prisma
@@ -16122,6 +16685,58 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   the judge's typed unmet parts for that item (hypotheses, never
   expected values). It writes ONE new probe test through a public entry
   point, asserting the item's own words, and runs it.
+- **A falsifier's shell runs its probe and reads; code enforces it.**
+  Existing tests' outcome on a tree is leerie's own measurement (*A test
+  outcome is the failing-test-ID diff's to settle*), and a sample's
+  verdict rests on its one probe, which code re-runs itself (B\*, below):
+  nothing leerie consumes comes out of a falsifier running the
+  repository's existing tests. Telling it so was not enough. Measured on
+  two live runs after the payload note: a "no regressions" item's sample
+  ran "the existing tests that reference the changed functions" in
+  background batches and polled them until it was killed at its
+  5,400-second ceiling, its verdict lost, and the three held-out
+  evaluations queued behind it on the execution lock waited 5,399, 5,381
+  and 5,309 s; a second ran coupled test batches for 85 minutes before
+  its result (evaluations waiting 5,079, 5,061 and 5,009 s). A waiting
+  evaluation stops every new worker, so one such sample idles the whole
+  falsifier pool. So the falsifier's shell is a granted shell, decided by
+  leerie's PreToolUse hook for every falsifier sample (the final tree's
+  and the base tree's alike), sent by the one owner of every worker's
+  guard layers with its notice (deny alone ended 2/2 workers `blocked`,
+  #292). Every command a Bash call runs (the quote-aware subcommand scan
+  of *The whole suite is orchestrator-owned*) must be one of:
+  - a read verb of its grant (`git diff`/`show`/`log`/`status`/`ls-files`/
+    `grep`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `pwd`,
+    `echo`, `file`, `stat`) or shell structure that runs no program, as a
+    reader's grant is decided (*A reader's grant holds in every shape the
+    shell composes it*) — no `find`, `awk` or `sed`, each of which can
+    run a program;
+  - a **probe run**: the repository's own scoped test-file command
+    (`resolve_test_files_scoped`), or the run's browser suite's, over files
+    the sample may run — the test-shaped files it created in its checkout
+    (untracked and not ignored, the set its probe activity is read from)
+    and its held-out leads. Which words name such a file is the
+    repository's own rendering of that file (`_render_scoped`: a path, a
+    Go package directory, a cargo `--test` target), so the rule is the
+    same in every language. The command starts with the template's words;
+    it names at least one such file; every other word is one of those
+    files' words, one of the template's own, an option or an option's
+    value; no word holds an expansion, a substitution or a glob; and no
+    word names a tracked file or a directory holding a tracked test file.
+    The only assignments before it are the browser suite's own
+    environment names.
+
+  Anything else is denied, with a reason naming the form. It is an allow
+  list, not a deny list: a shape the rule does not read — a file list in a
+  shell variable, `sh -c`, `xargs`, a script, the repository's own `test`
+  script — is refused, never let through, so there is no arms race of
+  spellings (the whole-suite deny matches roots only, and lets a
+  multi-file list through). The probe is re-run by code wherever it
+  counts; whatever the sample's own runs printed is its own working, and
+  its other uses of a shell (an ad-hoc script, a one-line interpreter
+  call) are what it gives up. A deny the hook cannot decide (a malformed
+  event) fails open, as every decision of the hook does: the deny rules
+  still stand. *Not benched* (*What ships is what was measured*, item 7).
 - **What ships is what was measured.** The falsifier's system prompt
   is the frozen F+ prompt and its leads addendum, concatenated
   verbatim, and its input is the frozen F+ user prompt. The only
@@ -16192,6 +16807,32 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      same defect: kept, and not counted closed. The cases are clustered
      (two pairs share a report section) and only one is not a defect. The
      Q2 numbers below describe F+, not this input.
+  6. an item carrying a test outcome (the whole item or a typed part) gets
+     a note, after the reviewer's parts, that whether an existing test
+     newly fails is leerie's measurement and the worker runs none of the
+     repository's tests, only its probe; a whole "no regressions" item
+     also gets its regression leads (the run's changed hunks and verified
+     review findings; *A test outcome is the failing-test-ID diff's to
+     settle*). Neither was benched; the Q2 numbers do not describe them.
+  7. its shell is a granted shell (*A falsifier's shell runs its probe and
+     reads*), and its input ends with the orchestrator's notice naming
+     the form. The F+ samples had an unrestricted shell. Not benched; the
+     Q2 numbers do not describe it.
+  8. its output carries what it conceded as data — `observed_deviation`,
+     what the finished tree does that differs from the item's own words,
+     and `untested_scope`, the spans of the item a probe through a public
+     entry point could assert and its probe did not — and the prompt's
+     Output section names both (*One re-ask* below says what code does
+     with them). Not benched; the Q2 numbers do not describe it.
+  9. its input lists the task's other required items, each with its
+     parts, after THE ITEM TO CHECK (absent when there is none), and its
+     output carries `reading_settled` — whether the item's own words settle
+     the reading its probe asserts — and `conflicts_with`, each other
+     required item whose stated behaviour cannot hold together with what
+     the probe asserts, with a verbatim quote of that item; the prompt's
+     Output section names both (*A confirmed probe's reading is the
+     task's to settle* below says what code does with them, #699). Not
+     benched; the Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -16236,10 +16877,28 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   JSON literal, rejected it because the path is a variable. The item
   shipped `met`, shown unmet in 5 of 6 samples, and an independent audit
   reproduced the leak 3 of 3 times. Replayed under this rule it confirms.
-  A probe that runs a generator writing into the tree and reads what it
-  wrote still counts as a read (a2a825c2 item 19): the trace sees a path
-  under the tree, and syntax cannot tell a new file there from an old
-  one. The coupling
+  Besides a JSON path and a fresh directory's file, a file the
+  probe's confirm runs wrote into the tree cannot be one of the tree's
+  either. Syntax cannot tell a new file there from an old one, so the
+  sandbox reports which files each confirm run wrote (§6 *A held-out
+  evaluation runs alone*). A read whose every path literal names only
+  such files is a read of what the exercised code produced: a code
+  generator's, compiler's, formatter's or CLI's output, whatever its
+  file type. A literal names a file when its trailing segments end that
+  file's path. The read must still be one where nothing the case runs
+  copies, links or moves another file in. And the probe itself must have
+  put nothing there. The confirm runs run every case of the probe's file,
+  so this is read from the whole file, not the case: no case writes,
+  appends, copies, links or moves a file to a path a read literal names,
+  or to a path no literal names, and no case's exec runs a text or
+  copying tool. A literal that also names a
+  file of the commit the runs did not write is ambiguous and still
+  counts. So `index.ts` still counts when the run wrote `gen/index.ts`
+  and the commit has `src/index.ts`. Until #637 such a read counted
+  (a2a825c2 item 19, and a later run whose two samples each confirmed 3
+  of 3 that the generated file emits as required a field the task makes
+  optional). Every gate but `not_coupled` passed, and the item read
+  `met` with `unmet_final` empty. The coupling
   check is JS/TS-only, as benched. Its facts are syntax-only — a parse
   of one file, no type checking, no program — so the repository's own
   compiler version does not matter to them, and any TypeScript with the
@@ -16309,6 +16968,26 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   M1: reading `created` from `Write`/`Edit` calls classed all 15 of 15
   real first samples, each of which had written and run a probe in one
   heredoc command, as having done neither, and re-asked every one.)
+  A `could_not_demonstrate` that reports a concession — a non-blank
+  `observed_deviation`, or any non-blank `untested_scope` span — is no
+  answer either, whatever probe the sample ran: the verdict contradicts
+  the sample's own observations, and the item's words are the
+  requirement (a deviation from them is the demonstration; a part left
+  untested is no evidence it holds). It is resumed once in the same
+  session and tree with a note that quotes back what it reported and
+  asks for a probe asserting the item's own words over the whole of its
+  scope. Each reason re-asks a sample at most once, so a sample re-asked
+  for its missing probe whose next answer concedes is asked once more;
+  whatever it answers after that is its answer, recorded with what it
+  conceded. Measured (#660, leerie 0.113.43, one run): at the first
+  detection, every sample of four tree-verifiable items answered
+  `could_not_demonstrate`, each `reason` recording the gap — a quoted
+  literal the tree splits, media the item names left untested, a case
+  the sample decided the item "does not clearly call" — and the items
+  read met; a later detection on code unchanged for them demonstrated
+  all four unmet in one or two samples each, after the re-drive budget
+  had gone elsewhere. The concession lived only in prose, which code
+  may not read (§12), so nothing noticed the contradiction.
 
 An item is unmet when the judge confirmed it unmet OR any of its
 samples is confirmed (`delivery_gate.unmet_final`, with the per-item
@@ -16692,8 +17371,37 @@ it pass before it committed. The copy now holds them as its own, and the
 same replay's self-check failed the probe on the shipped commit and passed
 it on the uncommitted fix.
 
+**A saved probe is never replaced.** *Built 2026-12-03 (issue #603).* A
+confirmed sample's probe was kept in one store per item
+(`acceptance/probes/i<k>/`), emptied before every save. An item is
+falsified more than once in a run — at detection, and again by every
+re-check that reads it met on a moved head — so a later confirmed probe of
+the same item deleted the one the run's records still named: the sample's
+saved probe, the re-drive's note handing it to a fixer, and a scheduled
+keep-both swing (*A keep-both swing before a reconcilable probe is
+contested*). Measured in one run: a final detection saved another item-1
+probe into the folder a scheduled keep-both swing's probe lay in, the next
+re-drive round's self-check raised `FileNotFoundError` copying it, the
+re-drive ended (advisory, finalize proceeded), and the three scheduled opus
+swings never ran; a later session fixed exactly what that probe targeted.
+A second probe at the same path would not even have crashed: the swing
+would have run the wrong probe. **Root cause:** the store was named by the
+item, not by the probe, while every record refers to the probe it was
+saved with. **Invariant:** a saved probe's store is named by what it
+holds — the item's name and a digest of the probe's path and bytes — and
+no save empties or overwrites another store, so every record that names a
+saved probe reads, for the rest of the run, the probe it was saved with.
+The same probe confirmed again is the same store; another probe of the
+same item is another store beside it. The one store that is removed is a
+regression sample's scratch store for its base check (*A test outcome is
+the failing-test-ID diff's to settle*), which no record keeps.
+
 **A probe that breaks another part of its own item is a contested reading,
-not a finding.** *Status: designed, not built — see the last paragraph.*
+not a finding.** *Status: partly built — the falsifier sees every other
+required item and types its reading, and a contested one goes to the
+intent resolver (*A confirmed probe's reading is the task's to settle*,
+below); the classifier's `alternatives` and `minimum` (point 1) and
+`other_parts_held` (point 2) are designed, not built.*
 An item is the classifier's one-sentence wording of a span of the source,
 with `parts`; the falsifier is handed the sentence and its `source_ref`
 only, and told not to reinterpret it from other documents. So it cannot
@@ -16734,6 +17442,65 @@ breaking the default. The design:
    that satisfies one by breaking the other is a trade (rule 5,
    `trade_pairs`); the same pair twice is the re-drive's `conflict`, the
    run `unconverged`, and the PR a draft that names both readings.
+
+**A confirmed probe's reading is the task's to settle.** A falsifier
+sample was confirmed on execution alone: its probe failed under B\*, at
+its assertion, with no coupling, so the item was unmet. What the probe
+asserts was never compared with what the task asks. Measured on two runs
+of one repository (leerie 0.113.84, #699). In the first, an item gave
+"for example one fired about 10 s after" as an example, and another item
+capped the settle "at about 15 s"; once a round made the 10-second case
+pass, the next re-check's confirmed probe asserted a request fired 20 s
+after, which only breaking the other item's cap can capture, and each
+later re-check could pick 25 s, 30 s. In the second, two confirmed
+samples' own reasons said "the item doesn't settle that reading", in
+prose code may not read (§12), and a round that made the new probe pass
+flipped an earlier confirmed probe of the same item that read it the
+other way, was rolled back, and the pair alternated. Each fresh probe is
+a fresh evidence key, so rule 8 handed every one a swing, and the
+re-drive was bounded only by its time budget. So:
+
+1. *The falsifier sees the task's other required items and types its
+   reading.* Its input lists every other required item with its parts
+   (*What ships is what was measured*, item 9), and its output carries
+   `reading_settled`, whether the item's own words settle the reading
+   its probe asserts or it picked one of several the words leave open,
+   and `conflicts_with[]` (`{item_index, item_quote}`), each other item
+   whose stated behaviour cannot hold together with what the probe
+   asserts. Code checks each conflict's quote verbatim (whitespace
+   collapsed) against the named item's sentence or one of its parts, and
+   drops one that fails or names the probed item itself.
+2. *A contested reading is the intent resolver's question.* A sample the
+   gates confirmed (and, for a "no regressions" item, whose probe passed
+   on the run's start) whose `reading_settled` is false or that names a
+   verified conflict is not confirmed by that: its probe is saved, and it
+   becomes an intent question (§11, source (e)) naming the item, the
+   probe's case and assertion, the conflicts with their quotes and every
+   required item in its words: does the task require the behaviour this
+   probe asserts? Only `yes`, a settled trusted verdict or the user's,
+   confirms it. `no` leaves it unconfirmed, no evidence for any reader,
+   and the item's other samples run as before. An open question is asked
+   once the item's samples have run (unattended: exit 10, as source (c)),
+   and the answer decides the same sample: the question keeps the sample
+   and the commit it was taken on, so a resume — whatever its caller
+   kept of its progress — reads the answered sample for that item and
+   commit instead of running a new one. A sample whose reading is settled
+   and names no conflict is confirmed as before: the resolver is asked
+   only where the falsifier itself says the item's words do not decide.
+3. *An item's two probes that cannot both pass are a trade.* A group
+   handed one of an item's confirmed probes that makes it pass and turns
+   the same item's watched confirmed probe from passing to failing is
+   rolled back as before (*An item's confirmed probe that a kept repair
+   made pass is watched from that repair on*), and the pair — the handed
+   probe's evidence key, the watched probe's — is a trade pair (rule 5,
+   `trade_pairs`). The same pair twice contests the item's probe, as a
+   measured conflict with a pinned test does (`contested_probes`, kind
+   `own_probes`, naming both probes): it is not driven again, the item
+   stays unmet, and the outcome names both readings for a person to
+   decide.
+
+The same holds for any language and any kind of item: a probe that picks
+a stricter reading than the task cannot re-open an item on its own.
 
 **A report-pointer task's no-work confirmation includes the report's own
 repro, executed.** *Status: designed, not built.* The `no_work_judge`
@@ -16786,20 +17553,47 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    unbroken one. An item in
    `delivery_gate.unmet_final`, and a red merge check
    (`ci_parity.final.unmet`), are unmet too. So is a solution defect the
-   final-tree conformance left unfixed after its last round
-   (`conformance._final.residual_defects`, §9 final-tree pass): it goes
-   as a typed `solution_defect` note (kind, `where`, concrete case), is
-   routed like a failing control — to the subtasks whose integrated diff
-   touches the file its `where` names, with none the same fallback a
-   control takes — and is driven once. No step re-verifies it
-   mechanically, so its re-check before each group (rule 3) reads the
-   record: it is closed once a group that was handed it is kept, and no
-   later group, in that round or a later one, is handed it. A group that
-   is rolled back leaves it open, whether at once or after the last round
-   by a flip (*A kept group that turns a met item's confirmed probe from
+   latest judgment of the run's solution defects reports: the final-tree
+   conformance's unfixed residue after its last round
+   (`conformance._final.residual_defects`, §9 final-tree pass), or, once
+   it has run, that pass's verdict decided again on the tree the re-drive
+   works on (`conformance._shipped`, §9 *The final conformance's verdict
+   is of the tree that ships*). It goes as a typed `solution_defect` note
+   (kind, `where`, concrete case), keyed by those three — the same
+   defect in either record is one key — and is routed like a failing
+   control: to the subtasks whose integrated diff touches the file its
+   `where` names, with none the same fallback a control takes. Between
+   two judgments nothing re-verifies it mechanically, so its re-check
+   before each group (rule 3) reads the record: it is closed once a group
+   that was handed it is kept, and no later group, in that round or a
+   later one, is handed it, until the next judgment. A group that is
+   rolled back leaves it open, whether at once or after the last round by
+   a flip (*A kept group that turns a met item's confirmed probe from
    passing to failing is rolled back*): its change is gone from the tree,
    so the next group the defect is routed to, in that round or the next,
-   is handed it. It stays in the outcome's reasons either way.
+   is handed it.
+   The judgment is part of the re-drive, never after it. The re-decision
+   runs at the re-drive's start, on the tree it starts from, and again
+   after each of its passes, on the tree that pass leaves, beside the
+   re-check of the items, sets and checks on that tree (each time only
+   when its own conditions hold, §9). A defect it reports again is open
+   again; one it no longer reports is gone. A defect it reports that no
+   worker was ever handed is a first attempt, and rule 8 gives it its
+   swing: the re-drive does not end while one is open and wall time is
+   left. Before this, the re-decision ran once, after the re-drive was
+   over, and nothing that fixes read it. In all four `unconverged` runs of
+   one audit (a TypeScript repository, leerie 0.113.x, #608) the outcome
+   was "solution defect(s) on the tree that ships, found by the final
+   conformance decided again there after a later step moved the run
+   branch". The pass had left 1, 1, 0 and 0 defects, and the re-decision
+   found 4, 5, 1 and 4. No worker was handed any of them, and three of
+   the runs ended with 1800–2900 s of `redrive_budget_sec` unspent. In
+   one of them, the re-drive's last round had nothing left for any group,
+   so it ended. The re-decision then found the run's one remaining
+   defect, a state value refused at a boundary, and a follow-up session
+   fixed it in one commit. A defect the run finds while budget remains is
+   driven, wherever it is found; it stays in the outcome's reasons while
+   the latest judgment reports it.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -16823,11 +17617,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    but a confirmed probe that it fails, or the verdict's typed offending
    locations, name a concrete defect in specific code. It is driven on a
    shown probe, or on the verdict's typed offending locations (path and
-   line range, taken from the verified cites of its unmet parts; routing
-   consults only the test-file check and the vendored / provisioned-path
-   rule `_acceptance_is_cache_path`, never a list of languages or source
-   extensions), to the subtasks whose diff touches a production module the
-   probe imports (the import graph, as for a defect file) or whose own
+   line range, taken from the verified cites of its unmet parts; a cited
+   line is routed by who wrote it, consulting only the vendored /
+   provisioned-path rule `_acceptance_is_cache_path`, never a list of
+   languages, source extensions or file kinds), to the subtasks whose
+   diff touches a production module the probe imports (the import graph, as for a defect file) or whose own
    commits wrote the cited lines: ownership of a located path is
    line-level. A subtask's diff is its `leerie: integrate <sid>` merge
    and every kept re-drive group it was a member of, since a group's
@@ -16844,9 +17638,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    none when no location has an owner among them. A location owned by
    subtask A is not shown to a group of subtask B alone, and a location
    no routed subtask owns is dropped from every copy. A note routed by a
-   probe's owners alone carries no location. Whole-file matching (any
-   change to the path) owns only a location with no line numbers, and uses
-   the same agnostic filter. A test file is never routed this way.
+   probe's owners alone carries no location. A cited line in a test file
+   is routed like any other: a constraint over the whole change (explicit
+   return types, the repository's rules) covers the tests the run wrote,
+   and a verdict citing lines of a test the run added names the subtask
+   whose commits wrote them as surely as it does in production code.
+   Before this, every test-file location was dropped before blame, so such
+   an item was recorded `no_code_target`, its outcome saying its evidence
+   "names no code a subtask changed" — false, and the item could never
+   converge (#685: judged unmet 3 of 3, every cited line blamed inside a
+   test subtask's integrate merge). Whole-file matching (any change to the
+   path) owns only a location with no line numbers, and matches the
+   subtask's production diff (the files of its `leerie: integrate <sid>`
+   merge or its kept groups, less test and vendored files): a test file
+   cited with no line numbers names no line, so no writer, and is not
+   routed. The subtask a located test line routes to may change those
+   lines even in a test the run added (*No re-drive round changes a test
+   the run added*, below).
    Located judge evidence uses the same single judge key as every other
    judge-routed item (not a hash of the locations), so each item and key
    gets at most one swing. With no shown probe and no typed location, or
@@ -16990,8 +17798,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    failure in a test file the run itself added or changed before the
    group started (a *run-written* case, *A test the run wrote is judged
    too*, below). When the probe now
-   passes and any such case fails, satisfying the probe is measured to
-   break what an existing test pins: the group is rolled back, and the
+   passes and any such case fails (no more of them than the judge reads:
+   *A break too wide to judge contests nothing*, below), satisfying the
+   probe is measured to break what an existing test pins: the group is
+   rolled back, and the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
    `{item_index, probe_test_file, tests[], round, group}`). The probe is
    never handed to a later group, so no round is spent against it again;
@@ -17001,6 +17811,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the existing tests named, for a person to decide. A probe that still
    fails is no conflict, whatever else broke: that commit is rolled back
    as worse, or as zero progress (below), and the probe stays shown.
+
+   *A break too wide to judge contests nothing.* The contest rests on the
+   adjudication below: a contradiction judge is asked, per broken pinned
+   case, whether the case and the probe can both hold, and a reconcilable
+   break first earns a keep-both swing. The judge reads at most
+   `_REDRIVE_CONTEST_TESTS_MAX` cases per group, a bound on its cost and
+   nothing more. A commit that breaks more pinned cases than that is not
+   adjudicated, and an unadjudicated break is no evidence that the test
+   and the item conflict: it is evidence against that implementation. So
+   such a group contests no probe and schedules no swing; it is rolled
+   back like any group whose new failures make it worse, its new failures
+   are handed to the next group as regressions to keep passing, the
+   rolled-back commit is handed on with why it was undone (rule 8), and
+   the probe stays shown, the item driven again within its rounds
+   (`delivery_redrive.rounds[].groups[].pinned_unjudged`, `{items,
+   cases}`, records it). A later group whose commit breaks no more than
+   the bound is judged as usual and can still contest. Measured (#602,
+   two runs of a TypeScript repository on 0.113.39/40): one round broke
+   13 pinned cases, another 21; each probe was contested with no judge
+   and no swing, "not driven again" — and a later session met the same
+   items without touching those test files, its CI green. Reading the
+   bound as a verdict sent exactly the rounds most likely to be bad
+   implementations to a person.
 
    Nothing else contests a probe. A fixer may still say why it thinks a
    probe is itself wrong — an input the product never gives the entry
@@ -17068,14 +17901,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    rewrite of it, which would be a test agreeing with the probe), the
    probe, and every production module either test reaches through the
    import graph at the base (`_contradiction_code_files`; B3's one
-   sonnet miss, below, lacked a module). It answers four facts — the same
-   entry point, the same input by meaning, the same observable, and
-   `mutually_exclusive` — with quotes. Code then checks every quote is
-   verbatim in the file it names, and that each test supplies at least
-   one quoted assertion inside its named case's assertion spans
+   sonnet miss, below, lacked a module). It answers five facts — the same
+   entry point, the same input by meaning, the same observable,
+   `mutually_exclusive`, and whether the joint implementation it found
+   needs a distinction the code does not make today
+   (`needs_new_distinction`, below) — with quotes. Code then checks every
+   quote is verbatim in the file it names, and that each test supplies at
+   least one quoted assertion inside its named case's assertion spans
    (`scripts/test-case-facts.cjs` `asserts`, run on the base form and the
    probe in a held-out sandbox, as the falsifier's facts are). Only when
-   all four facts are true and every check holds is the verdict
+   the first four facts are all true and every check holds is the verdict
    `exclusive`, and only when every pinned case the commit broke is
    `exclusive` with some item's probe does the rule change: the cases are
    task-required. They stop counting as the commit's base-form changes and
@@ -17179,18 +18014,129 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    task require the behaviour the probe asserts, so the run's test case
    must change? Only its `yes` makes the case task-required
    (`_contradiction_rule`); `no`, an open question asked and answered
-   `no`, `both_can_hold` and a failed judge leave the case a regression,
+   `no`, a `both_can_hold` not asked, and a failed judge leave the case a
+   regression,
    and the conflict rule above stands (rolled back, the probe contested,
-   or first a keep-both swing). Verdicts are keyed by case **and form**: a
+   or first a keep-both swing) — unless the resolver's `no` states that
+   the task asks for none of what the probe asserts, which withdraws the
+   probe (*A probe the task does not ask for is withdrawn*, below).
+   Verdicts are keyed by case **and form**: a
    run-written verdict's key is over the text it judged, so it is reused
    while that text is unchanged and never stands for another form, and a
    verdict on the run's form never makes the case's base form
    task-required on the tree that ships (`_redrive_task_required_cases`
    reads base-form verdicts only). The judge-call cap is the same
    `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
-   together. In a keep-both swing (whose notes are `keep_both_case`, not
+   together, and a break over it contests nothing (*A break too wide to
+   judge contests nothing*, above). In a keep-both swing (whose notes
+   are `keep_both_case`, not
    `unmet_item`), a run-written case is judged against the swing's probes
    too; a base case is judged against `unmet_item` probes only, as before.
+
+   *"Both can hold" does not keep a run-written case against an item.*
+   A `both_can_hold` says only that some implementation could pass both,
+   and the judge finds one by distinguishing the two cases on any input
+   difference it can see. Measured on a target repository's run (leerie
+   0.113.43, issue #659): a round made four items' probes pass and was
+   rolled back for four cases of tests the run had written, which pinned
+   what the items forbid. The judge returned `both_can_hold` on all 16
+   pairs. Of the message pair it found the same entry point and the same
+   observable, and passed both by "add the prefix only when the stored
+   retry-after is at least 1000" (the two tests use 900 and 1600). Of the
+   pacing pair it found different entry points and passed both through a
+   new keying option on the pacer that no item asks for. The verdicts
+   scheduled four keep-both swings, one per item, each told to keep all
+   four of the run's cases — a swing whose only way through was that
+   special case — and the rollback told later rounds to keep the run's
+   tests passing.
+   For a base case that is the right reading: the base's test pins a
+   promise, and keeping both is the fix's job. For a run-written case it is
+   not: whether the task wants the special case, or wants the run's test
+   changed, is the same reading of the task as an `exclusive` one. So a
+   run-written case's `both_can_hold` goes to the intent resolver, with the
+   judge's joint implementation (its explanation) and every item's words,
+   when both cases drive the same entry point and assert the same
+   observable (`same_entry_point` and `same_observable`): two tests written
+   from the task about one property of one behaviour, which can pass
+   together only by telling their inputs apart. It goes there too when the
+   joint implementation needs a distinction the production code does not
+   make today — a new branch or condition, a threshold or special-cased
+   value, a new option, parameter or mode, a different keying for one case
+   than the other (`needs_new_distinction`, the judge's fifth fact; #665).
+   The pacing pair is that shape: by the judge's own facts its cases
+   differ in entry point and observable, as the 12 unrelated pairs do, and
+   what sets it apart is that the only way to pass both is a keying option
+   no item asks for, while an unrelated pair passes both with no
+   distinction at all — a change that meets the item leaves what the other
+   case asserts as it is. Whether the task wants the new distinction, or
+   wants the run's test changed, is the same reading. Only the resolver's
+   `yes` makes the case task-required; its `no` leaves the case a
+   regression and the keep-both swing as before, unless it withdraws the
+   probe (below). A `both_can_hold` that
+   needs no new distinction, on different entry points or observables,
+   asks nothing, and a base case's never does: for a base case a new
+   distinction that keeps both is the fix's job. The rule reads the judge's
+   benched facts only. The fifth fact was benched before it shipped
+   (synthetic representative cases, as the cross-invocation carve-out was;
+   claude -p, opus high, 6 samples per arm, the prompt before and after):
+   `mutually_exclusive` did not move — the cross-invocation-state shape
+   judged `exclusive` 6 of 6 on both prompts, and the four both-can-hold
+   shapes above gave 0 false `exclusive` of 24 on both; the new fact was
+   true 6 of 6 on a joint implementation that special-cases a fixture
+   value (a threshold) and 6 of 6 on one that adds a keying option to a
+   helper the item's entry point calls, and false on 18 of 18 unrelated
+   pairs (two modules; two functions of one module; two functions sharing
+   a helper). It is also true when the item asks for a real new branch (an
+   input selecting a different redirect code, 6 of 6; a column the code
+   does not read yet, 6 of 6): for a run-written case the resolver, given
+   the joint implementation, tells a distinction the task asks for from a
+   special case for two tests. A case task-required this way is
+   never one a swing is told to keep (`keep_pinned`), and it does not stop
+   the judging of the group's other cases. A rollback's note on a run-written case calls it
+   the run's own test, never "this existing test", and it is never told to
+   be kept passing on its own authority: the fixer is told not to
+   special-case the test's values to keep it, and to meet the items and
+   commit even if that breaks it again, since the orchestrator judges
+   which of the two the task requires.
+
+   *A probe the task does not ask for is withdrawn.* The resolver's `no`
+   on a run-written case says the run's test stands, and that has two
+   readings: the task requires what the run's test asserts *and* what the
+   probe asserts (keeping both is the fix's job, so the keep-both swing is
+   right), or the task does not ask for what the probe asserts at all. The
+   second is not evidence that the item is unmet. Measured on a target
+   repository's run (issue #682): a round made an item's confirmed probe
+   pass and broke two cases of a test the run had written; the resolver
+   settled `no` with verified quotes — the probe "expects … the old
+   behaviour the task removes" — and leerie, reading only `yes`, swung
+   for the probe anyway, contested it, and ended `unconverged` on an item
+   whose only failing evidence was that probe. So the two readings are
+   told apart by the resolver's typed fact, never its prose: the
+   run-written question names the behaviour the probe asserts as the
+   statement its `task_asks` is about (§11 *Intent conflicts are settled
+   with evidence, else asked*, source (c)). A settled, trusted resolver
+   `no` whose `task_asks` is `none` (the derived class `not_required`) on
+   a case the group broke **withdraws** the probe, unless some verdict of
+   the group made a case task-required for the same item: the confirmed
+   falsifier sample the group was handed is marked unconfirmed with the
+   question that withdrew it (an unconfirmed sample is no evidence for
+   any reader, as a regression item's base check already makes one), the
+   item gets no keep-both swing and no contest, the group is still rolled
+   back (its run-written case is a regression, and its note says so), and
+   the item is re-judged at once on the rolled-back tree without the
+   probe: its other sources are read again, and an item the probe alone
+   made unmet goes to the delivery judge, then, if met, to a fresh
+   falsifier, as any re-check does. The re-judge is owed although the
+   tree did not change, since the evidence did; every later re-check
+   routes the same way, since it reads the withdrawn sample from the row,
+   and a re-drive pass that starts with such an item still unmet by the
+   withdrawn probe (an interruption cut its re-judge off) reads it first.
+   `task_asks` `all` or `part`, a user's bare `no` (which states no
+   facts), and a verdict recorded before the fact keep the conflict rule
+   exactly as above. A fresh falsifier probe of the same behaviour is new
+   evidence with its own key: its verdict is keyed over its own text, so
+   it is judged and its question asked afresh, and it is bounded as any
+   evidence key is, by rule 8's one swing per key.
 
    When the item wins, the run's test is changed, in the same round, and
    measured before the round is kept; the case is never dropped from the
@@ -17213,6 +18159,32 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    changed on this rule's say alone: the resolver is asked with every
    item's words, and on the follow-up's commit the ratchet re-verifies
    every met item, so a met item the change unmeets rolls the round back.
+
+   *A held-out set case the run's test contradicts is judged the same way.*
+   The other side of a run-written break need not be an item's probe. A
+   group whose commit makes a shown held-out set case pass and breaks a
+   case of a test the run wrote is the same question: the set case was
+   written from the task too, and the run's test never outranks what the
+   task requires. Measured on a target repository's run (issue #684): a
+   commit fixed a held-out set file and broke one case of a test the run
+   had written; the old path read that only as a trade (rule 5), so no
+   judge saw it, the rollback note called it an existing test to keep
+   passing, the next attempt broke it again, and the conflict stopped the
+   whole re-drive. So each case a shown set's file fails on the group's
+   start and passes on its commit (`_redrive_set_sides`, a per-case record
+   only: a file with none names no case to judge) is an independent side
+   of every run-written case the commit broke, judged after the item
+   probes by the same `contradiction_judge` and, as above, handed to the
+   intent resolver with every item's words; only its `yes` makes the run's
+   case task-required, and then the same-round follow-up changes the run's
+   test toward the set case. The judge gets the set file as the set has
+   it. A held-back set's case is never an independent side: a win licenses
+   a fixer's change toward the other side's assertion, and a fixer reads
+   only shown sets (§6). A base case is judged against item probes only, as
+   before: what a repository's own test pinned before the task is not a
+   question a held-out case written by the run settles. The set cases a
+   group is judged against are bounded like the cases it broke: more than
+   `_REDRIVE_CONTEST_TESTS_MAX` and none is judged, the trade rule stands.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -17285,7 +18257,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`delivery_redrive.keep_both_driven`, keyed by the item), and that is its
    whole budget: it is not drawn from its owners' re-drive rounds, which the
    round that scheduled it has just spent (rule 8's second exception), only
-   from the re-drive's wall time. If making the
+   from the re-drive's worker time (§13). If making the
    probe pass still breaks a pinned case after it, the probe contests on the
    normal path, exactly as it would have without the swing — so the swing can
    only convert a reconcilable conflict the escalation resolves, never add a
@@ -17296,6 +18268,22 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    judge runs only on JS/TS, so this swing, like the conflict rule it rides
    on, is a JS/TS path; elsewhere no `both_can_hold` verdict is produced and
    a broken pinned case contests as before.
+
+   Exactly one swing before any contest holds only if no other group can
+   reach the item first. An item is routed to every subtask that claims it,
+   so several groups of one round hold it; a group can contest only an item
+   it was handed (its probes are the ones it measures). So while an item's
+   swing is scheduled and has no finished attempt, the item is handed to no
+   group — not a later group of the round that scheduled it, not a group of
+   any later round: its swing is its drive. Nor, in the round the swing runs,
+   is it handed to a group after it: the swing was that round's drive, and
+   the item is re-checked after the round like any other. Only then is it
+   open again — met if the swing kept both, else back on the normal path,
+   where its next break of a pinned case contests it. Measured (#683): group
+   0 of a round scheduled an item's swing; group 1 of the same round, handed
+   the same item, broke the same `both_can_hold` cases, and — the swing being
+   already open, so not scheduled again — contested it; the run ended with
+   the swing open and never driven.
 
    After each
    group the orchestrator re-runs the sets and the repository's tests — a
@@ -17437,13 +18425,28 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    control or a passing test is rolled back, and the broken behaviour goes
    as a typed `control_regression` note to every remaining group and to the
    next round. Only when the same (fixed, broken) pair breaks again is the
-   work declared a `conflict`: the re-drive stops, the run is
-   `unconverged`, and the PR is a draft whose reason names both sides. When
-   the broken side is a test already tracked in the repository, the pair
-   is recorded as a contradiction with that test — typed PR evidence; the
-   set is never dropped for it.
+   pair declared a `conflict` (`delivery_redrive.conflicts[]`): the run is
+   `unconverged`, and the PR is a draft whose reason names both sides. A
+   conflict stops only the work its pair involves: the fixed side's set
+   file is no longer handed to any group, and every other open note —
+   items, merge checks, solution defects, base-form cases, keep-both
+   swings, other set files, the held-back round — keeps its rounds, bounded
+   as before by its owners' counters and the re-drive budget. A later
+   recurring pair is a conflict of its own. Measured (issue #684): the
+   first conflict ended the whole re-drive, so a base-form regression a
+   rolled-back group had already been shown how to fix was never driven
+   again and shipped, and the held-back sets were never run. A case of a
+   test the run itself wrote is judged before it can be half of a trade
+   (*A held-out set case the run's test contradicts is judged the same
+   way*, rule 4): a case the set wins is task-required, not a broken side,
+   so its pair is never recorded. When the broken side is a test already
+   tracked in the repository, the pair is recorded as a contradiction with
+   that test — typed PR evidence; the set is never dropped for it: it stays
+   failing, measured at the end like every set.
 6. *Held-back names.* With four or more valid sets two are held back
-   (*Held-out acceptance tests*). Once the shown sets pass, the held-back
+   (*Held-out acceptance tests*). Once the shown sets pass — or every shown
+   file still failing is the fixed side of a conflict (rule 5), which no
+   group is handed again — the held-back
    ones run; if any fail, one round names their failing cases — names
    only, never source or output, with "fitting these names will fail the
    recheck". It takes its round from the same counter.
@@ -17469,7 +18472,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    compiler API from the tree or the bundled copy — a host run) is there
    no escalation.
 8. *One budget.* Every group draws one round from each member's shared
-   counter (§13 *One re-drive budget per subtask*) and its wall time from
+   counter (§13 *One re-drive budget per subtask*) and its worker time
+   (§13 *The re-drive budget is worker time, not wall time*) from
    `redrive_budget_sec`, the hard stop. One exception keeps that counter
    from ending a run with drivable work it never attempted: before the run
    is declared `unconverged`, any unmet item carrying a drivable evidence
@@ -17482,9 +18486,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    new run (minutes of a swing versus hours of a fresh run). A key, once
    driven, is recorded handed and never re-grants a swing — a fix that did
    not pass is never re-forced — so the handed set only grows, each
-   `(item, key)` swings at most once, and termination rests on the wall
-   clock (every swing that reaches a verdict charges it) and on the key's
-   own charge. A group whose unmet notes are all already-handed keys is the
+   `(item, key)` swings at most once, and termination rests on the time
+   budget (every swing runs a worker, whose session charges it) and on the
+   key's own charge. A group whose unmet notes are all already-handed keys is the
    `budget` case and still stops there.
    A key is charged handed when its group is driven, not when the group's
    verdict comes: the charge is written in the same save that records the
@@ -17498,6 +18502,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    ran dies with it, and the gap until a resume is not re-drive time), and
    each resume granted the same swing again, without end (#544, found while
    fixing #505).
+   A group cut off by leerie's own account pause hands its keys back
+   uncounted, however often, as its round does (§13 *A round a crash
+   interrupted hands its charge back, once*, *An account pause is not
+   charged*).
    A fix that passed is not a fix that did not pass. A group whose commit
    made an item's probe pass and was rolled back for harm elsewhere — a
    test it newly broke, a merge check it turned red, a met item it made
@@ -17544,6 +18552,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    base-form opus attempt drew bugfix-001's second round, and round 3's
    unmet items 2 and 5, the same owner's, were skipped for `budget` with
    wall time left.
+   A solution defect is evidence the same way. Its key (kind, `where`,
+   concrete case) is charged handed when a group carrying its note is
+   driven, kept or rolled back (`delivery_redrive.defects_handed`). A
+   defect whose key no worker was ever handed gets the same one swing
+   past its owners' counters and the round count, and the pass's
+   re-entry after its last round re-enters for it, as it does for an
+   item's never-handed key (rule 1: the re-decision on the tree a pass
+   leaves is what finds such a defect). A defect once handed grants no
+   further swing. A rephrased defect reads as a new key, so it can take
+   one more swing, bounded by the same wall clock.
 
 *One routing table.* Every confirmed finding goes to the owners its kind names, each a worker
 handed evidence it can run or read on its own tree, or it becomes one question to the user, or
@@ -17555,8 +18573,10 @@ that reads it. Each kind has three settings:
   `where` or a base-form note touches; the defect notes together.
 - **open** (rule 3): whether the finding is still open at a group's start. A set file is
   re-measured. A red check is read from the start's kept measurement. A solution defect is read
-  from its record. A base-form note is driven once a round. An item is re-checked after its
-  round.
+  from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item is re-checked after its
+  round, and is handed to no group while its keep-both swing is scheduled and unfinished, nor
+  after that swing in the round it runs (*A keep-both swing before a reconcilable probe is
+  contested*).
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
   base-form note is evidence the fixer reads, and a held-back name is neither.
@@ -17688,8 +18708,9 @@ re-drive ends on a commit other than the one it started on, it collects
 every item that meets three conditions (`_redrive_met_unread`):
 
 - its row reads met, or every part of it other than its test outcome does;
-- the falsifier is asked about it (`_falsifier_item`: never `external`
-  or `untouched_paths`, which code settles on the commit; an item typed
+- the falsifier is asked about it (`_falsifier_item`: never `external`,
+  `untouched_paths` or `passing_command`, which code settles on the
+  commit; an item typed
   `test_id_diff` is asked, the diff settling only its existing-tests part,
   *A test outcome is the failing-test-ID diff's to settle*);
 - no re-check read it on that commit.
@@ -17812,8 +18833,8 @@ An item no group drives is recorded as a typed
 unreproducible | no_code_target | after_last_round}`). Its reason says
 why: the time budget stopped the re-drive before its drivable evidence
 could be driven (`budget`), or that evidence was confirmed on the tree that
-ships with no wall time left to take a swing at it (`after_last_round`). A
-drivable key never handed does not stop here at all while wall time
+ships with no re-drive time left to take a swing at it (`after_last_round`). A
+drivable key never handed does not stop here at all while re-drive time
 remains: rule 8's one swing drives it — a group out of its members'
 re-drive rounds is admitted when it still holds such a key, whether a kept
 group's item, set, check or defect left it unmet — so it reaches a worker
@@ -17823,7 +18844,7 @@ reached a worker, so it stays an ordinary unmet item and the run is
 `unconverged` on it. An item no subtask claims is not
 `no_owner`: rule 2 drives it by every subtask. `no_owner` is recorded
 only when the loop stopped before a group was handed the item (a
-conflict, a failed rollback, the round ceiling, a head it could not read),
+failed rollback, the round ceiling, a head it could not read),
 or when no
 subtask the re-drive may drive is left at all. So is an item rule 4 does not drive, with reason
 `unreproducible` and the item words its probe tested (`probed`); the
@@ -17867,13 +18888,13 @@ its members' rounds that still holds such a key is admitted, and the
 re-drive re-enters for a key the re-check of the tree that ships first
 surfaces, as long as the pass drove work (a drive charges the budget, so
 re-entry is bounded by it; a pass that drove nothing cannot re-enter) and
-wall time remains. What reaches the end still unhanded is recorded, with
+re-drive time remains. What reaches the end still unhanded is recorded, with
 the first reason that holds: for a key its note carries, `budget` (the time
 budget stopped the re-drive before the key could be driven — a group held
 it with no member left a round while the clock was already spent, or the
 re-drive stopped on its budget), else `after_last_round` (the key was
 confirmed after the last round began — by the re-check of the tree that
-ships — and no wall time remained to swing at it), else `no_owner`; for a
+ships — and no re-drive time remained to swing at it), else `no_owner`; for a
 key no note may carry, `unreproducible` (a probe no fixer may be shown) or
 `no_code_target` (a process item with no shown probe and no typed
 offending location, or none whose cited lines a subtask's own commits
@@ -18072,12 +19093,54 @@ it:
   report a measurement wrote) is removed; and every entry it made must be
   there in the state recorded, with no tracked path changed. Any failure,
   or a different key, and the view is removed and made afresh, as before;
-- either way the recipe then runs again in the view in full — the store
-  fetch, every `install` entry and every `build` entry. A moved view's
-  install finds its own output in place, so the package manager does only
-  what the tip needs, and the repository's own lifecycle scripts (a
-  `prepare`, a `postinstall` generating from the sources) run against the
-  new tip's files as they would in a fresh view. Builds are never reused.
+- a moved view whose tip also has the *tracked listing* the install was
+  made at — every tracked path, with its mode, but no content — is not
+  installed again: its `install` entries do not run, and only its `build`
+  entries do. Nothing the install could have observed differs. Every file
+  it opened has the same blob, by the install key. Every file it could only
+  test for (existence, type, mode, with no open) is a tracked path, by the
+  listing: the view is clean, so the only untracked paths are the install's
+  own outputs, just verified. Its stores and its home layer are kept by the
+  move. The recipe, its environment and the toolchain are the process's
+  own. What the move leaves behind is scratch: the private temp directory
+  (`TMPDIR`, `XDG_CACHE_HOME`) and the state directory come with the new
+  measurement id. These were never the install's output, which no
+  measurement may rely on (an install output lives in a store; a tree's
+  `XDG_CACHE_HOME` is already empty in its held-out sandbox, §8 *A
+  repository's browser suite is a channel the run provisions*). Every
+  install leaves some scratch (measured: node's compile cache, pnpm's
+  state file), so gating the skip on its absence would never let one
+  happen. So within one orchestrator process there is one install per
+  install inputs per tree path: a tree keeps the install leerie made and
+  verified until its inputs change (#701). A kept helper tree keeps it
+  across a resume too, when the toolchain is the one it was made with (§8
+  *A kept tree's install survives a resume*, #714). Before this, the
+  recipe ran again in full on every move. It re-resolved an unchanged
+  lockfile in place: pnpm's "Already up to date", 77 of the 305 root installs in four measured runs. Whatever
+  such a re-run does again lands in one of two places. It can land in the
+  install's outputs, which the move has just verified are as the install
+  left them, from the same inputs. Or it can land in scratch, which is
+  no install output. Package managers differ in what they redo (measured:
+  npm ran a `file:` dependency's `postinstall` again on a second install,
+  pnpm 12 ran no dependency script at all), so the argument rests on where
+  the effects land, not on any manager's behaviour;
+- a moved view whose tracked listing differs (a path added, removed or
+  re-moded, the install key unchanged) has the recipe run again in full:
+  every `install` entry, then every `build` entry. Its install finds its
+  own output in place, so the package manager does only what the tip
+  needs. The repository's own lifecycle scripts (a `prepare`, a
+  `postinstall` generating from the sources) run against the new tip's
+  files as they would in a fresh view, and they read a file the install
+  only tests for there. Builds are never reused.
+
+A tree at another path installs on its own, even when another tree of the
+run holds an install with the same key. An install's in-tree output is
+bound to its path (measured: a venv's `pyvenv.cfg` and pnpm's
+`node_modules/.pnpm-workspace-state-v1.json` both name the tree's absolute
+path), so no rule can carry it to another path for every language. The
+part of an install that can be shared across paths is its output outside
+the tree, and that is already shared by key (*An install's output outside
+the tree is a store keyed by the install inputs*, below).
 
 *An install's output outside the tree is a store keyed by the install
 inputs* (store model). A package manager whose install output lies outside
@@ -18100,11 +19163,13 @@ So what a moved view holds is what a fresh view would: the install's output
 reused is one leerie produced, under the same confinement as any repository
 command it runs, from inputs identical at both tips, and verified untouched
 since; no worker can write a view (I5), and whatever a measurement changed
-under it sends the view back to a fresh one. A file the install reads that
-the key does not name leaves no stale install either: the install runs
-again on the new tip and reads it, over its own earlier output — the package
-manager's incremental install, which is the residual difference from a fresh
-view.
+under it sends the view back to a fresh one. A file the install only tests
+for, which the key does not name, leaves no stale install either. It is a
+tracked path, so a tip where it appeared or went has another tracked
+listing, and there the install runs again and reads it, over its own
+earlier output. That is the package manager's incremental install, the
+residual difference from a fresh view. At a tip with the same listing, the
+install is not run again at all (above).
 
 *The install key is what the install read.* *Designed 2026-11-18 (lane
 S9-R8, B9).* The key named its inputs by a list of file names — the
@@ -18121,8 +19186,9 @@ So the key is derived from what the install did read, observed by the
 kernel. A file read at the tip is keyed whatever its name; a file it only
 tests for, which opens nothing, is keyed through the names of its directory
 when that directory was read or holds a file read — a new `.npmrc` beside a
-`package.json` read. One that is neither is the residual named above: the
-install runs again over the moved view and reads it there, incrementally.
+`package.json` read. One that is neither is a tracked path all the same: a
+tip where it changed has another tracked listing, so the install runs again
+over the moved view and reads it there, incrementally.
 
 *A view lives no longer than its tree.* *Designed 2026-11-03 (the live
 0.43.0 barnacle runs).* A view was replaced or moved only when its tree's
@@ -18151,9 +19217,9 @@ Measured with the confined install, copy import, the store fetch and the
 stores emptied on a move (review round 19), a new tip with unchanged install
 inputs: barnacle 14.6–16.1 s moved against 28.8–34.6 s remade (three of
 each, idle host), funeralworks 24.4–25.6 s against 47.0–47.2 s (two of
-each, load under 9). What a move still pays is the install run again in
-place and the two walks of the install's output (and, through 0.44.3, the
-store fetch).
+each, load under 9). What a move still pays is the two walks of the
+install's output (and, through 0.44.3, the store fetch). The install runs
+again in place only when the tracked listing changed (#701).
 
 What this removes: the measurement no longer depends on I1's reading of
 staging, so the assertion every staging reader made — that staging was
@@ -18259,18 +19325,30 @@ of the integrated tree, and each change that really reaches most of the suite.
 **How a result is carried.** Every measurement of the tree that ships
 (`_measure_axes` with `carry`: the final conformer, the acceptance gate's
 pre/post check, the delivery ratchet and re-drive, phase 5's refresh) enters
-per-file results in a ledger: test file → the tree it was measured on, and
-whether it passed. A later tree re-runs:
+per-file results in a ledger, by the tree they were measured on: tree → each
+test file measured there and whether it passed. A measurement adds to its own
+tree's results and never takes away another tree's: a result recorded for a
+tree stands for that tree and for any tree the diff cannot reach, whatever trees
+were measured since. A file's answer on a later tree is the result of the most
+recently measured tree that holds one for it and that the diff from it to this
+tree cannot reach. A later tree re-runs:
 
-- a file that failed there — a carried failure is always re-run, so it is never
-  a stale red, and a flake stays B\*'s to judge;
-- a file the diff from *that file's own measured tree* to this one can reach;
-- a file with no entry (a new test, one a crashed run did not report).
+- a file whose answer is a failure — a carried failure is always re-run, so it
+  is never a stale red, and a flake stays B\*'s to judge;
+- a file the diff to this one from every tree holding a result for it can
+  reach, or whose reach from it nobody can say;
+- a file with no result (a new test, one a crashed run did not report).
 
 The key is content: the diff is read from git between the two trees at every
 use, so a rollback, a re-integration or a revert cannot leave a stale entry
-standing, and no round counter is involved. A tree the ledger's trees differ
-from by nothing is a memo hit. The whole command is what the memo and the result
+standing, and no round counter is involved. Returning to a measured tree, by
+rollback or by resume, runs only the files that have no standing result for it,
+even when the command differs from the one the memo holds (a resume under a
+scoped selection that grew): the files added run alone, never the whole set
+again. *Learned 2026-12-05 (#705): the ledger kept one tree per file, so a
+whole run on a rolled-back round replaced the start tree's results, and two
+resumes re-ran every file of a tree measured that day — 46 and 81 minutes.*
+A tree the ledger's trees differ from by nothing is a memo hit. The whole command is what the memo and the result
 answer for (`whole_command`); `command` says what ran and `carried` what did
 not. A forbidden command stays forbidden: the whole command there is its scoped
 replacement, the narrowed form passes the same gate, and a narrowing the task
@@ -18291,12 +19369,18 @@ language leerie has no graph for, so a Go or Rust repository keeps running
 whole on every tree that differs — or a runner's configuration, or a file that reaches no test at
 all, since a `conftest.py` or `setupFiles` entry is reached through the runner,
 never an import. A run whose report does not account for its verdict (a red exit
-with no failing case, a failing case with no file) empties the ledger. A test
+with no failing case, a failing case with no file) takes from the ledger what
+it ran on its own tree, and nothing another tree measured. A test
 that finds source files by a directory walk or a tree listing, without importing
-or naming any production file, has a reach nobody can say. It is reached by every
-change, as it is coupled to every change under a forbidden command (§9 *A command
-the task forbids*). The replay below found none. Barnacle #800 has one: its
-vocabulary guard lists `src/` and reads every file.
+any production file, has a reach nobody can say, whatever files its text names.
+It is reached by every change, as it is coupled to every change under a
+forbidden command (§9 *A command the task forbids*). The replay below found
+none. Barnacle #800 has one: its vocabulary guard lists `src/` and reads every
+file. Barnacle #920 has another, whose allowlist names nine files it does not
+read for that reason (#605). A test that names a directory whole, or a glob
+(§9 *A test that names a directory whole lists it*), is reached by every
+change under that directory or matching that glob, whatever it imports;
+reaching it makes no changed path's reach known (#670).
 
 **The replay**, mechanical and with no worker call, of the selection over the
 actual commits and failures of the 40 recorded runs with two or more measurements
@@ -19018,7 +20102,13 @@ orchestrator); one call:
    selection included), with its worker's own throwaway database
    (`claude_p(db=True)`: `DATABASE_URL` and `DIRECT_URL` name the socket in
    that worker's `/tmp`) when the repository has one, else the caller's
-   own;
+   own. In such a repository, a channel the evaluation runs with a
+   database — the test command always, a browser suite that requires
+   one — runs only when the call was handed the database its worker was
+   promised: without it, a set run fails for the missing database, not
+   the defect, so the channel is not launched, its files are unmeasured
+   (`no_database`) and the call has no verdict, as for a channel the task
+   forbids — never a failed run (#686);
 5. prints the runner's output and a one-line verdict, and deletes the
    copy.
 
@@ -19248,6 +20338,15 @@ checks re-run. A held-out verdict of HEAD is reused only for the sets it
 holds a result for: a valid set it lacks (one a resume measured after the
 verdict was taken, §8 *An unmeasured held-out set is unfinished work*) is
 measured on HEAD, its result added, again with no repair round.
+The rule is about the commit, not about a resume: every re-measure of the
+held-out sets on a commit — a resume's, the delivery re-drive's end on the
+commit that ships, a rolled-back repair round's restored commit — reuses the
+verdict already recorded for that commit and measures only the sets it lacks.
+Until #674 the re-drive's end measured every set whenever it ended off its
+start or read detection of an older commit, so a re-drive that drove nothing
+(its budget spent) re-ran every set on the commit the acceptance gate had
+just measured, and again on each resume: four repeats of an 80-minute
+measurement, the last ending with no verdict on a commit that held one.
 The re-drive's own verdict is re-keyed rather than
 re-measured: when the detection it routed from was of the commit it
 started on, and it has re-checked on the commit it ends on every item
@@ -19268,9 +20367,10 @@ the acceptance gate's pre-repair `initial`.
 
 Two rules make that reuse sound. First, every in-flight round is settled
 before anything judges the tree, a resume included: a delivery re-drive's
-`in_flight` (`_run_delivery_redrive`) is resolved, rolled back or verified
-before `_run_delivery_detection` or `_delivery_latest_verdict` read the
-tree. A coverage re-drive's `redrive_in_flight` is not settled by detection:
+`in_flight` (`_run_delivery_redrive`) is resolved, finished from its record
+(§6 *A delivery re-drive group whose commit is on record is finished*) or
+rolled back, before `_run_delivery_detection` or `_delivery_latest_verdict`
+read the tree. A coverage re-drive's `redrive_in_flight` is not settled by detection:
 `_undo_interrupted_redrives` takes it back at the top of the execute wave
 loop, before `subtask_status` is read, so it is gone before the finalize side
 runs — a verdict never describes a tree a half-finished round is still
@@ -19415,7 +20515,9 @@ last line of defense (per §12, the code check is the guarantee; the LLM
 probe only reduces how often it fires). Two disciplines, established by
 calibration: (1) the probe judges the **base tree only**, never
 `git log --all` or another ref — a worktree shares the object DB, so a
-history-spanning probe "finds" the deliverable on an unrelated branch; (2)
+history-spanning probe "finds" the deliverable on an unrelated branch
+(held in code: *A base-tree reader's repository holds only the commits it
+is given*, below); (2)
 the probe defaults to *not satisfied* on any uncertainty, since a false
 "already done" silently deletes real work, strictly worse than a false
 "still needed."
@@ -19425,15 +20527,15 @@ the delivery judge (*The delivery gate*) read one tree, and a reader
 searches and slices it: `git grep`, `git ls-files`, `sed -n`, `awk`,
 `sort` and `cut`, beside the base list (`TREE_READER_TOOLS`). Without them
 the CLI refused the command at its permission prompt and the judge left
-the item unread. Two rules ride with the verbs, in leerie's PreToolUse
-hook for these two workers (`scripts/tree-reader-hook.py`):
-
-- `git grep` searches the working tree, the index or HEAD only. A
-  positional argument naming any other commit or tree is denied, so the
-  verb keeps discipline (1).
-- A leading `cd` into the worker's own working directory is not a
-  different command. The hook drops it, and the CLI matches what remains
-  against the allow list; without that, the CLI refuses the compound.
+the item unread. `git grep` keeps discipline (1) as every base-tree
+reader's git does (*A base-tree reader's git names only the commits it is
+given*, below): it searches the working tree, the index or HEAD, and a
+positional argument naming any other commit or tree is denied. One rule
+rides with the verbs, in leerie's PreToolUse hook for these two workers
+(`scripts/tree-reader-hook.py`): a leading `cd` into the worker's own
+working directory is not a different command. The hook drops it, and the
+CLI matches what remains against the allow list; without that, the CLI
+refuses the compound.
 
 Measured (bench LB re-run 3: three recorded judge calls and seven recorded
 probes replayed, 6 samples per arm, this list and hook against the base
@@ -19444,9 +20546,231 @@ nothing a reader could not write before: its grant writes only its own
 directories (§6 *A worker writes only where it is granted (I5)*), so
 `awk`'s `system()`, `sed`'s `w`, `sort -o` and `git grep -O` reach no tree
 and no run state. They do run programs, and a program a reader starts can
-read another ref of the run's repository, which its grant reads: the
-residual `git diff <ref>` already left, held by the probe's prompt, not by
-code.
+read another ref of the run's repository. A git the command line runs is
+held to the base tree by the reader hook (below); one `awk`'s `system()` or
+a pipe in its program, or `sed`'s `e` command, starts is not read by that
+rule, and finds no ref and no commit beyond the ones the reader is given all
+the same (*A base-tree reader's repository holds only the commits it is
+given*, below).
+
+**A reader's grant names the form its prompt prescribes, as the CLI reads
+it.** The CLI reads a rule body ending `:*` as its legacy prefix rule: the
+prefix alone, or the prefix followed by a space (CLI 2.1.333). A command
+whose argument continues the fixed part without a space is therefore not
+granted by it, and `Bash(git show HEAD:*)` — the prefix `git show HEAD` —
+never matched `git show HEAD:<path>`, the one form the base-tree readers'
+prompts tell them to use, while it did match `git show HEAD <other-ref>`, a
+history-spanning form discipline (1) excludes. A grant whose prescribed form
+continues without a space is written as a wildcard rule, one with a `*` that
+does not end the body `:*`: `Bash(git show HEAD:**)`, which the CLI reads as
+`git show HEAD:` followed by anything. The cost fell where leerie decides
+by the grant: the CLI approves a plain `git show` by itself, but a command
+it refuses for a variable, loop or substitution (*A reader's grant holds in
+every shape the shell composes it*, below) is allowed only when the grant
+names every command in it, so `for f in a b; do git show HEAD:$f; done` was
+refused under the prefix rule and runs under the wildcard (measured, CLI
+2.1.333, with the hook leerie gives the worker). A wildcard's `*` matches
+spaces too, so `git show HEAD:<path> <ref>:<path>` still matches the rule;
+the base-tree rule below denies it, and the `<ref>` it names is not in the
+reader's repository either.
+
+**A reader's grant holds in every shape the shell composes it.** A worker
+whose shell grant is a list of Bash rules (`Bash(<verb>:*)`, no bare
+`Bash`: the inspect, base-tree and tree-reader lists, and the inspect list
+widened with the repository's verbs) has its grant stated only as rules the
+CLI matches, and the CLI matches them only where it can read a command
+statically. A variable, a loop, a command substitution or an `IFS=`
+assignment makes it refuse the whole command — "A variable in this command
+can't be checked before it runs" — even when every command in it is one the
+grant names, and a `-p` worker has no one to approve it, so each refusal is
+a lost turn. Measured over one batch of delivery-judge transcripts (eleven
+runs): 1,826 refusals of this kind (1,542 for a variable, 172 for a nested
+command, 56 for `IFS`, 31 for brace expansion, the rest quoted text and
+rarer forms). Replayed through the rule below with the judge's own grant,
+976 of them are commands it now allows; the rest hold a verb the grant does
+not name (mostly `git log`, often inside `$(…)`) or a form the rule leaves
+to the CLI (`IFS=`, quoted text).
+
+So leerie decides it, by the same grant, in the PreToolUse hook every such
+worker carries (`scripts/forbidden-command-hook.py`, after its forbidden
+and kill checks): the command is split into every command it runs, as the
+deny matcher splits it (`_shell_subcommands`: pipelines, lists, loops,
+subshells, `$(…)` and backticks), and the call is allowed when each one is
+
+- a command the worker's own allow rules match on its text, the CLI's glob
+  (`_rule_matches`); an expansion can stand only where a rule's wildcard
+  stands, so it reaches nothing a literal could not; or
+- shell structure that runs no program: a control word, a `for <name> in`
+  header, a reader builtin (`echo`, `printf`, `read`, `test`, `[`, `true`,
+  `false`, `:`, `shift`, `break`, `continue`, `set --`), a `cd` to a
+  literal path inside the worker's working directory, or an assignment to a
+  lower-case name the environment does not hold — never a prefix assignment
+  to a program, since that reaches the program's environment. Whatever
+  assigns is held to the same names: `read`'s, `printf -v`'s and a
+  `${name:=…}` expansion's, and `[[`, whose arithmetic can assign any
+  name, is not a reader builtin. A variable the reader sets is its own
+  data; it changes neither what a later command runs nor its environment.
+
+Anything else is left to the CLI, which decides as before. A base-tree
+reader's git holding an expansion whose value the command does not state
+is denied, not allowed (below). The CLI still
+applies every deny rule to a call the hook allows, and a deny from any hook
+wins over an allow (both measured on the CLI). An allowed call does skip
+the CLI's check that a path stays in the working directories; what it reads
+inside the state root is still only what the worker's Landlock grant reads
+(`_worker_grants`, §6 *A worker writes only where it is granted (I5)*),
+which names neither the run's state nor its held-out sets, so the rule adds
+no read of run state. A redirection in an allowed call writes only
+where the worker's grant writes, its own directories, as `sort -o` and
+`awk`'s `system()` already could.
+
+The rule adds no verb. Most of that batch's remaining refusals were
+`git log`, which no base-tree list grants (discipline (1)); the CLI's
+message names the whole pipe segment it refused, so `tail`, `sed -n` and
+`head` beside it in the message were never the refused part.
+
+**A reader of the run's change is told where the run started.** The
+delivery judge and its enumerator read the commit the run ships, and what
+they verify is the run's change: the lines this run added, what it
+plausibly touched, whether a string it was told to remove is gone. Their
+input named no commit to compare against, so each judge found one from
+history — `git log --oneline -8`, then `git diff HEAD~8 --stat`, guessing a
+depth — and `git log` is refused to them by discipline (1), so every such
+turn was lost: in one batch a plain `git log --oneline -40` was refused
+120 times. Measured over the 1,015 delivery-judge and enumerator
+transcripts on one host: 58 `git log` calls, 25 of them followed, in the
+same command or the next two, by a `git diff` against a guessed `HEAD~N`
+or `<sha>~1`, and 30 asking the same question about one path (`git log -N
+-- <path>`) or one string (`git log -S'<text>'`) — 48 of the 58 are one
+or the other. Code knows the answer: the commit the run
+branch was cut from (`_diff_base`), the base its "lines this run added"
+hunks are already computed from. So their input carries it as a RUN BASE
+section, and the grant they already hold answers every one of those
+questions exactly — `git diff --stat <base>`, `git diff <base> -- <path>`,
+`git diff -S'<text>' --stat <base>` — with no history verb added. A run with no
+base yet has none to name, and the section is absent.
+
+**A base-tree reader's git names only the commits it is given.**
+Discipline (1) was held by the grant alone, and a grant only pre-approves:
+it denies nothing. The CLI approves read-only git with no grant at all
+(measured, CLI 2.1.333, with `--allowedTools Read` only and user settings
+excluded: `git show HEAD~1:README.md` and `git log -1` ran, `touch` was
+refused), and the wildcard of `git show HEAD:**` matches `git show
+HEAD:<path> <ref>:<path>`, which the hook above then allowed in a loop or
+variable form. So a reader could read another ref, held only by its prompt
+— against §12.
+
+Leerie holds it in code, in the PreToolUse hook every reader carries
+(`scripts/forbidden-command-hook.py`), for every worker on a base-tree list
+(`SATISFIED_PROBE_TOOLS`, `TREE_READER_TOOLS`) — the ones on the base list
+carry no tree reader's hook, so the rule cannot live there. Every git the
+command runs, in every spelling the forbidden-command matcher reads (lists,
+pipelines, loops, substitutions, `sh -c`, `env`, `eval`), is denied when
+
+- its verb is not one the worker's own git rules name (`show`, `diff`,
+  `status`; `grep` and `ls-files` for a tree reader): `log`, `rev-list`,
+  `cat-file`, `blame`, `branch`, `reflog` and the rest walk history or other
+  refs, and the grant is the discipline;
+- it takes a global option (`-C`, `--git-dir`, `-c`, …) other than
+  `--no-pager`, or an environment setting other than the reader's own
+  lower-case variables (`GIT_DIR=`, `IFS=`, `env -C <dir>`): either
+  reaches another repository, splits its words otherwise or runs a
+  program; or it runs under `xargs`, whose arguments come from its input;
+- the command leaves the worker's working directory (`cd` or `pushd` to a
+  path outside it or to anything but one literal word, `popd`): its
+  revisions are resolved in the worker's own repository, and git run
+  elsewhere would read another's;
+- an argument before `--` holds an expansion whose values the command
+  does not itself state. A variable the command sets only as a literal —
+  `f=<value>`, or `for f in <values>` — is read as each of its values, so
+  `for f in a b; do git show HEAD:$f; done` is checked as the two commands
+  it runs; any other expansion (a substitution, `read`, the environment, a
+  value holding a blank or a glob, any `IFS` or arithmetic in the command)
+  can be anything and split into more arguments, a revision among them; or
+- it names a revision that is not HEAD's commit or tree, nor a commit the
+  worker's input names. Git's own revision parser decides what an argument
+  names (`git rev-parse --revs-only`, in the worker's working directory), so
+  a range, an exclusion, a reflog entry and a message search (`^{/…}`) all
+  count; `<rev>:<path>` names `<rev>`, `--opt=<value>` names `<value>`,
+  `:<path>` is the index, and `git grep`'s pattern and every argument after
+  `--` name no revision. What selects commits by anything but a literal
+  argument is denied outright: `:/<text>` (every ref's messages) and the
+  revision walk's ref-selecting options (`--all`, `--branches`, `--glob`,
+  `--reflog`, `--stdin`, …).
+
+A commit the worker's input names is one leerie put there: the run base of
+the delivery judge and its enumerator (*A reader of the run's change is
+told where the run started*), and the commit the delivery ratchet's judge
+is told the change since (`git diff <pre> HEAD`). No other base-tree reader
+is given one, so HEAD is all it reads. A deny costs the worker one turn and
+names the rule; the prompts keep stating discipline (1), now as
+documentation.
+
+**A base-tree reader's repository holds only the commits it is given.**
+*Designed 2026-12-04 (#662).* Discipline (1) — a base-tree reader reads
+HEAD's tree, never another ref — was held by the reader's grant, its prompt
+and checks on the git command lines it runs. None of those sees a git that
+a granted program starts: `awk`'s `system()` or a pipe in its program, GNU
+`sed`'s `e` command, a script. Reading the program text cannot close that
+soundly: telling an awk command pipe from regex alternation, or a sed `e`
+command from a pattern letter, is a full parse of each language, and the
+next program that can start one is another. The root is that another ref
+was there to reach at all. The reader's tree is a worktree of the run's
+repository (or of a tree's), so its `.git` leads to every branch the run
+has, and its grant read the run's repository, its tree's repository and
+the user's checkout (`/work`, every branch the user has), so a git told
+where to look (`git -C <dir>`, `GIT_DIR=`) reached them too.
+
+So the reader's git has nothing else to find, by any route. Every
+base-tree reader (a worker on `SATISFIED_PROBE_TOOLS` or
+`TREE_READER_TOOLS`) runs on a view of its tree whose `.git` names a
+repository leerie made for that call (`_reader_repo`):
+
+- it holds HEAD's commit and each commit the call names
+  (`claude_p(read_revisions=)`: the run base for the delivery enumerator and
+  judge, whose RUN BASE section tells them `git diff <base>`; the
+  verification commit for the delivery ratchet, told `git diff <pre_sha>
+  HEAD`), fetched shallow — no parent, no ref but HEAD, no other object;
+- its index is HEAD's tree, refreshed against the tree, so `git status` and
+  `git diff` read the tree as they did;
+- the shim puts it in place for the worker alone: a read-only overlay on
+  the tree whose top layer holds one `.git` file naming that repository
+  (`Overlay(<tree>, (<view>,))`). The tree keeps its path, so citations and
+  stores are unchanged, and other workers in the same tree see its own
+  `.git`. A file, not a directory: overlayfs merges a directory with a
+  clone's own `.git/`, whose refs would show through; a file hides it whole;
+- the CLI's own git names it too (`_cli_git_env`, *The CLI's own git runs
+  on leerie's terms*);
+- the reader's grant reads it and no other repository: not the run's, not a
+  tree's, not the user's checkout, its git directory or the object
+  directories it borrows from, and not where leerie's own install keeps its
+  repository when that install is a git tree (the local runtime mounts the
+  operator's checkout of leerie, and on a run of leerie that repository is
+  the run's); the install's files are still read (`_worker_grants`, *A
+  worker writes only where it is granted (I5)*). In a run of several
+  repositories "the user's checkout" is each of them (`/work/<alias>`), and
+  a reader in the neutral judgment cwd, which is no repository's tree and
+  so has no repository of its own, reads each planning tree's files and
+  none of their repositories (*The workspace*).
+
+Without the overlay (a process not isolated) the tree's `.git` names a
+repository the grant does not read, and every git fails: the rule fails
+closed. Calls on the same tree and commits share one repository, removed
+when the last of them ends and its build has ended, so a later call never
+starts a second build beside it (one a killed process left goes with the
+run's other scratch, when the run's next process starts). When it cannot be made the call raises
+`WorkerError`: the worker read nothing, so it takes its crash path, as
+`_judge_checkout`'s does.
+
+Measured 2026-12-04 in the leerie image with the real shim isolating: in a
+tree whose run repository had a branch holding a file HEAD lacks, git
+started by `awk`'s `system()`, by a pipe in an awk program and by `sed`'s
+`e` printed HEAD's commit alone for `git log --all`/`git rev-list --all`;
+`git cat-file -e` of that branch's commit found nothing; `git -C <run
+repository>` and `GIT_DIR=<run repository>` were not a repository;
+`git status` was clean, `git diff --stat <base>` and `git show HEAD:<path>`
+answered, and the `.git` was read-only. Building the repository for
+leerie's own tree (1,139 files, 7.7 MB) took 6–9 s at a load of 60+.
 
 **A subtask is dropped as already satisfied only when the falsifier cannot
 show its criterion unmet on the base.** The probe *reads*; a reading is not
@@ -19563,7 +20887,10 @@ decides by running the commands itself, instead of asking a reader:
 
 are settled by executing each `argv` — never through `bash -c`, so a path
 like `src/app/[locale]/…` is a literal argument — in the subtask's
-worktree, as `leerie`, inside a capped broker cgroup, spawn-held (§6). A
+worktree, as `leerie`, inside a capped broker cgroup, spawn-held (§6), in
+the environment the repository's CI declares for that same command (§9
+*A command runs in the environment its merge check declares, whoever runs
+it*). A
 command passes on exit 0; a command that fails is re-checked under B\*
 (§9 *Which failures are new*: the host-pressure gate, then up to
 `confirm_pairs` reruns, any exit 0 passing it as `resource_affected`).
@@ -20210,6 +21537,26 @@ Left unsettled, a case the task asked to change would end the run
 `unconverged` though either B\* answer ends it `done` (#532, its judge's
 reproduction: a 300 s budget gave `done`, 1 s gave `unconverged`).
 
+**The record is saved before anything consumes it.** The measurement is the
+expensive half of the check: B\* pairs on a whole tree, tens of minutes on a
+large repository. What reads it — the cause classification, its intent
+questions, the task-contradiction judges, the rulings — runs workers, and a
+run can stop during any of them (a rate-limit pause, a signal). So the record
+is saved, keyed to the commit it measured, as soon as the measurement
+finishes and before any of them runs; the classification and its questions
+mark it pending until they finish. A resume on the same commit reuses the
+record and continues with the first consumer that has no saved answer: the
+classification only if it is still pending, the rulings and the judges from
+state (each judge verdict is saved as it is given and reused for the same
+case, *Every broken pinned case is judged against the task before anything
+restores it*, below). A record is never replaced by another measurement of
+the commit it describes; only one that raised is measured again. Until #709
+the record was written once, after every consumer: a pause during the judges
+left nothing on disk, and the resume measured the same commit again — about
+40 minutes each time — and replaced the earlier record with one that
+disagreed (75 cases against 78), each pass having settled one of three B\*
+pairs before its budget ran out.
+
 **Measured: the replay.** Every recorded run (barnacle and `web`) whose run
 branch modified or deleted a test-case file its base had: 41 runs, 157 files.
 For each, the base and final trees were extracted from the run's own
@@ -20422,6 +21769,12 @@ change to a test is kept for the runner's sake. Once the runner agrees,
 leerie commits the round-start form of each such file back over the round's
 commit (`_comment_only_restore`), and that commit is the round: it keeps
 the round's production change, and its tests are as the round found them.
+A file whose change lies inside the lines a located process note handed to
+the round cites (`_redrive_located_test_licence`, *No re-drive round changes
+a test the run added*) is not put back: the verdict named those lines as the
+code at fault, so a comment there can be the fix itself (a required doc
+comment, a rule about comments), and putting it back would keep the round
+while undoing its fix, the item unmet every round (#685).
 
 A comment can also be what a merge check asks for. In #481 the suppressions
 were the lint fix, for a check that was red at the round's start because of
@@ -20546,7 +21899,46 @@ licensed to change (`run_test_change.files`) and changed, when the follow-up
 was not void, the group's own commit (`pre_sha` to the follow-up's
 `from_sha`) did not touch it, and the round leaves it in place, is not
 counted (`_redrive_licensed_test_files`); the group's own commit changing
-it, or anything deleting it, still is. Found on the real path (#551,
+it, or anything deleting it, still is. A second change is not counted
+either: the lines of a run-added test file that a process item's located
+note handed to the group cites (*Delivery re-drive* rule 2, the per-recipient
+`locations` the note carries). There the verdict found the test's own lines
+violating a constraint over the whole change, so the test is the code at
+fault, and a round that may not touch it can never fix it. The licence is
+the cited lines and nothing else, read at the group's start: a file every
+hunk of whose change (`git diff -U0`, by line number) lies inside one cited
+range — a changed line within it, an insertion next to or within it — and
+that the round leaves in place is not counted
+(`_redrive_located_test_licence`); a change outside the cited lines, or a
+deletion, still is. That keeps the reason above: a round can rewrite only
+what the verdict cited as wrong, never an assertion the verdict did not
+name, and the item is judged again on the tree it leaves (#685). A third
+change is not counted: the layout of a run-added test file that a red
+merge check's diagnostics, handed to the group in its note, name. The
+check's own located output says the fault is in the run's test (import
+order, formatting), so no change to the code can turn it green, and a round
+that may not touch the file is handed a note it can never close — every
+round, until the budget ends (#700). The licence is layout and nothing
+else, read from the file's parse tree, every language: before and after
+parse cleanly and are the same tree, each node holding the same children in
+any order, every token the same bytes, comments included, but a
+separator (`,`, `;`) and the quote marks that open or close a string (a
+quote inside one is its text) — so the order of imports and
+statements, whitespace, separators and quote style may change, and no
+name, literal, operator, keyword, comment or case may
+(`_layout_only_change`). And its runner must agree, measured as the comment
+rule measures it: the file's round-start form and its own, each run on the
+round's commit, report the same cases with the same outcomes
+(`_same_cases_verdicts`). A file named by a handed check's diagnostics
+whose change is both is not counted (`_redrive_ci_test_licence`); any
+other change to it still is. That keeps the reason above: a change that
+alters no case, no assertion and no outcome cannot weaken the test, so it
+cannot be what makes the round's measurements hold. Found on
+the real path in a TypeScript run: its lint check was red on two
+diagnostics in the run's own test (`organizeImports`, `format`); the rounds
+that fixed them were rolled back, the rounds that did not were kept with the
+check still red, and the run ended `unconverged` after four rounds. Found on
+the real path (#551,
 while reworking #481): the run's test carried a comment a merge check reads
 as an assertion about the code, and the run's own commit broke what it
 pinned. The base-form group's rewrite of that comment was a breach and was
@@ -20557,7 +21949,8 @@ it, ran only for a group holding a base-form note. A round may add test
 files of its own and change the tests the repository already had (those
 are measured in their base form and listed in the PR); the run's own tests
 are what the run's change was checked against, and a re-drive round fixes
-the code, never them. A fix
+the code, never them — but the lines a located note cites as the code at
+fault, above. A fix
 that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.
@@ -21058,6 +22451,49 @@ link moves the change time of every copy, which `_install_intact` reads as
 a change, so the checkout reinstalls, as before. Reuse is never wrong
 there, only rarer.
 
+*A kept tree's install survives a resume.* Every kept tree above — the
+evaluation tree, the base confirm worktrees, the merge checks' trees, the
+item-commands tree and the falsifier's checkouts — is kept for the run, but
+a run is many orchestrator processes: a long one pauses on the rate limit
+and resumes many times, re-execs itself to wait out a reset, and is stopped
+and resumed by its operator. Measured on four runs of one repository (a
+workspace with three `install` entries), the full installs were dominated
+by kept trees rebuilt once per process: every falsifier lane and the
+confirm checkout ran one full install in each of a run's five resumed
+sessions, and the merge checks' and confirm trees showed the same
+once-per-session shape. Two things made every resume start from nothing.
+The cleanup of a non-purging exit (*Cleanup on abnormal exit*) removed
+every tree of the run, the stores with them; and what leerie knew of each
+install — its key, its tracked-listing key, its snapshot, what it read, a
+writer's checkout's cache set and file times — was the process's memory,
+so even a tree that survived (a SIGKILL runs no cleanup) could not be moved.
+
+So the install of a kept tree, made and verified by leerie, survives a
+resume when its inputs are unchanged. Leerie writes each kept tree's install
+record to the run directory, beside the trees, never in them
+(`<run-dir>/kept-installs.<alias>/<tree>.json`, which no worker's or
+command's grant names: nothing a worker can write is trusted), when it
+records the install and each time it moves the tree; it removes it wherever
+it forgets the install (the tree torn down, or the recipe started again
+there, so an install a stop interrupted leaves no record). A non-purging
+exit keeps each tree that has a record, and the run's stores with them,
+since the install's output outside the tree lives there (*An install's
+output outside the tree is a store keyed by the install inputs*); every
+other tree goes as before. A resumed process that has no record of a kept
+tree reads the persisted one, and only then decides as it does within a
+process: the install key at the new commit, then the move, which re-verifies
+the install's outputs (`_install_intact`) and, for a writer's checkout, undoes
+what its worker left.
+
+The record names the toolchain it was made with, and is read only by a
+process with the same one, since the image may change between sessions:
+leerie's version and commit, the image the container runs (its id, or the
+repository image's content-addressed reference, which the launcher passes
+in) and the tool versions the run resolved. A different toolchain is a
+different install, so the tree is made afresh. Where the image cannot be
+named (a runtime whose launcher passes none) nothing is persisted, and a
+resume rebuilds, as before.
+
 Judging a fix, the verdict is the exit code: a command the shell could
 not run, one the container's limits killed (read from the kill counters of
 the cgroup the run had to itself, §9 *A kill is read from the cgroup's kill
@@ -21286,6 +22722,34 @@ non-resource reason is the reported defect showing, however rarely. So:
    whatever else it says: run state saved before that change carries
    `incomplete` (reason `repeats_disabled`) for the same setting, and a
    resumed run finalizing over it would otherwise still list it.
+   *A rerun already paid for on a tree is not paid for again.* What a
+   discovery rerun shows depends on nothing but its inputs: the tree
+   measured (its committed content — the evaluation tree is leerie's own,
+   moved to that commit, and what is untracked there its own runs of the
+   commit wrote), the command or channel the file runs through, the file,
+   the content of every file the set places, and the held cases. So every
+   rerun that finished clean — its verdict passing, no resource signature
+   — is kept by those inputs, and a later discovery with the same inputs
+   credits it and runs only the rounds still owed; a file already credited
+   every round is not rerun. The rounds required are rounds of the tree,
+   not of one measurement: a measurement's budget is a slice of that
+   tree's discovery, so a file slower than a tenth of the budget, which no
+   single measurement can finish, finishes across the measurements of its
+   tree instead of starting again at round 0 each time with the same budget
+   and the same shortfall (§9 *A timeout is no verdict*: a measurement is
+   never re-run unchanged with the same budget). A run that showed a held
+   case failing, whatever its signature, is never kept: rule 3 reads only
+   the runs of the measurement it decides. No credit crosses trees — a
+   changed tree is new inputs, and crediting by import closure was measured
+   and rejected (§9 *A tree already discovered is not discovered again*) —
+   and nothing is deferred: a held case is the reported defect, and a
+   partial discovery still catches one failing half the runs. Measured
+   (#738, 0.113.84): a delivery re-drive stopped short on set 2 in rounds
+   r7, r8, r9 and r10 (6 to 9 of 10 rounds each, 1800 s each) and on set 3
+   in r9, every one from round 0; the same tree is measured again at the
+   re-drive's end (`redrive-final`, the commit its last kept round
+   measured), by each held-back measurement of a group after the first,
+   and after a rollback or a resume.
 3. *A held case that failed is never unmeasured.* A set whose held case
    failed at least once, but only with resource signatures (or none
    readable), and that neither rule settled, is not "no evidence": it is
@@ -21516,6 +22980,28 @@ the verdict would read the already-repaired tree and skip it. Measured
 on the finished task with wrong held-out tests: the repair conformer
 changed code in 3/3 trials, but 0 of the task's 247 regression tests
 and 0 attributable scraper tests (of 1,605) regressed.
+
+**A repair round's progress is recorded step by step, and a resume
+continues it.** *Built 2026-12-05 (#706).* **Invariant:** a resume never
+runs a repair round's worker again when the round's record names the commit
+that worker left and that commit is staging's HEAD with a clean tree. The
+round's record, on disk from its start, gains each step as it ends: the
+worker's end and the commit it left (and its failure, when it failed), then
+each measurement of that commit — the held-out sets, the ratchet's test-axis
+route (near tests, ID closure, base form), the repository's merge checks. A
+resume continues the round at its first step with no record and reuses every
+step it has. A round is redone only when its state on disk cannot be matched
+to its record (HEAD is not the recorded commit, or the tree is not clean, or
+no worker end was recorded); then every recorded step is dropped with it, so
+no measurement of one commit is read as another's. Before this, the round
+reached disk only when it was settled — after the worker, the evaluation and
+the whole ratchet — so every stop in between (a rate-limit pause, a restart
+onto a new release, a login expiry) threw the finished worker away and spent
+another on top of its commit: two runs resumed several times discarded six
+finished repair workers and 1.5–3 h of measurement each, and sat in the gate
+for about 15 hours on round 1. The same shape in the other loops that run a
+worker and then measure its commit (the final conformer, the delivery and
+blocked re-drives) is tracked on its own.
 
 **A repair round that fixes nothing, or makes the verdict worse, is rolled
 back.** Each round is also
@@ -23065,7 +24551,16 @@ Two further disciplines sit at the §12 axis:
     `not_run`: in no rerun did it run — its file failed to load or the
     runner never collected it; a load error is never `fails`. `flaky`: the
     reruns disagree. Of a case the run wrote or changed, only `fails` is
-    evidence — and the one case below.
+    evidence — and the one case below. "Every rerun" is every base rerun
+    that finished with a report: one that ended with none — the budget cut
+    it, or the runner gave no verdict — is no run (§9 *A timeout is no
+    verdict*; *Which failures are new*, step 4), counts neither way, and
+    takes nothing from the reruns that did finish. A case no finished rerun
+    measured has no status. Requiring the full pair count instead voided
+    every finished rerun's evidence on one cut: measured (#610), 104 cases
+    with two of three base reruns finished read nothing, and the 32-minute
+    measurement gave no verdict at all. The same holds for both sides of
+    the pass below.
   - **A file the base cannot load: the head decides, in the same
     measurement.** A subtask that adds a module and its own tests cannot
     have a case that fails on the base: there is no module there, so the
@@ -23126,6 +24621,15 @@ Two further disciplines sit at the §12 axis:
     as changed. A change outside every case's block (a shared helper, a
     fixture) leaves the case counted, as it counts with no rule at all.
     A file that does not load on the head is still evidence of nothing.
+    Since nothing the base does can change how such a case counts, it is
+    read from the texts first and never rerun on the base: only the cases
+    the run wrote or changed are B\*'s candidates, and a file every case of
+    which the run left as it was is not rerun there at all. Measuring them
+    and then setting their statuses aside spent the base reruns on what
+    could not change a verdict (#610: three of the eight files measured had
+    only comment changes, one an 18.7 s end-to-end file, and every case of
+    theirs whose block a comment left as it was was rerun on the base for
+    nothing).
   - **A file that loads nowhere is evidence of nothing.** A run-written
     file whose own run on the tree is a load error has no case that ran:
     it covers nothing and a citation into it verifies nothing, rather than
@@ -23168,6 +24672,25 @@ Two further disciplines sit at the §12 axis:
     run-written test file whose decision lies outside a base-failing case
     unanswerable — asked again every round, never settled — and drop a
     break whose ruling-out code lies in such a file outside such a case.
+    **A part's citation of the hunk its own entry lists locates code
+    too.** An entry over the code the run adds (*A set over the code the
+    run adds is its diff's hunks*) asks about that hunk's own lines —
+    what they hold, which decisions they add — so a part answering it
+    with a citation sharing a line with that hunk, on its path, shows the
+    very lines in question, not a test offered as evidence of behaviour.
+    Such a citation is checked for its file, lines and content only,
+    wherever a part's citations are read: whether it answers its entry,
+    whether its met holds, whether it is a citation that shows nothing
+    or a refutation — and a decided part's own decision lines with it.
+    Every other citation — outside the entry's hunk, or by a part
+    answering an entry that lists no hunk — keeps the rule. Gating the
+    hunk's own lines on the base left every hunk of a run-written test
+    file outside a base-failing case (a header comment, an import, a
+    helper, a case that passes on the base too) unanswerable: its only
+    evidence is its own lines, so each halving round asked it again down
+    to one-entry calls, and the item ended unknown after `d1_pack_items`
+    rounds (#612: whole-diff items of 42–45 hunks left 1–3 unanswered in
+    every sample, the judge 48% of the run's cost).
   - **Unmeasured is no verdict.** No scoped test command, no report from
     the tree's own run, no base checkout or install, or fewer base reruns
     than B\* requires: nothing is excluded, exactly as before the rule — a
@@ -23352,8 +24875,11 @@ Two further disciplines sit at the §12 axis:
 
   One note per subtask names the unexecuted `file:line`s and the unsettled
   gaps, and the implementer continues on its own branch. Each round draws
-  from the subtask's shared re-drive counter (§13 *One re-drive budget per
-  subtask*), so there are at most two, and round 2 is told why round 1 was
+  from the subtask's own coverage counter, `coverage_redrive_rounds` (2),
+  never from the shared re-drive counter the gating re-drives need (§13
+  *One re-drive budget per subtask*): its residual never drafts the PR, so
+  it may not spend the rounds a later delivery finding needs. There are at
+  most two rounds, and round 2 is told why round 1 was
   not enough: the lines still unexecuted and the tests that failed twice.
   A re-drive that does not end `complete` is rolled back to the subtask's
   pre-re-drive commit — adding tests must never cost finished work. What
@@ -23379,6 +24905,18 @@ Two further disciplines sit at the §12 axis:
   therefore records a `symptom_evidence` object — did the reported symptom
   reproduce on the base tree, how, and what was observed — and a subtask
   that could not reproduce it says so.
+
+  **Not tried is not absent.** The outcome has three values, not two: the
+  symptom reproduced, the worker ran the base and it did not, or the worker
+  never ran the base at all (it read the code, or could not run it). A
+  yes/no field forces the third into "no", and "no" is the claim that the
+  finding may already be fixed: one implementer that confirmed a real defect
+  by reading the code, never running the base, was reported in the run
+  summary as "may already have been fixed", and the same answer counts
+  toward ending the run as no work. So the field is typed with all three,
+  and only *ran it and it did not happen* is evidence of a stale finding —
+  *not tried* is recorded as its own, hygiene-level finding and reaches
+  neither the summary's stale-finding note nor the run's outcome.
 
   **Advisory, and the asymmetry with the evidence gate is deliberate.** A
   retry can't make a stale finding un-stale — it asks the same worker the
@@ -23609,6 +25147,30 @@ worktree back toward the state that earlier measurement describes. It is
 ONE application ahead of every such gate, never one per gate: a gate added
 between the worker's return and the overwrite, carrying its own copy, is
 the shape that lets the next gate added there carry the claim out.
+
+**A red test result is handed over by its cases, as B\* typed them.** An
+exit code says the command failed; it does not say which test did, or
+whether that failure is a verdict at all. When the result names its failing
+cases, `BLT_RESULTS:` names them, each with the runner's own message, and
+never stands an output tail in for them. When the failing-test-ID diff
+(*Which failures are new*) has a verdict of the same tree, each case is
+said as that verdict typed it: one B\* confirmed `new`, or found failing on
+the base (`pre_existing`, or — on the final side the diff was taken on — no
+candidate at all because the base failed it), is a failing case; one the
+verdict never saw is not yet confirmed against the base; one B\* left
+unsettled — `resource_affected`, `no_verdict`, `budget_short_unsettled` —
+has no verdict, is named with its typed reason, and is not a failure (*A
+timeout is no verdict* applies to a case as it does to an axis). A result
+whose only failing cases have no verdict is rendered unmeasured, not
+failed: no verdict either way, not the worker's to run, measure or
+attribute. With no verdict of that tree yet (a round's first measurement),
+the cases are named as failing on this tree and not yet confirmed against
+the base; the `BASELINE:` block beside them carries the base side. The tail
+is shown only when the failing cases are unknown — no report named them.
+Measured (#675): a reused result whose one failing case B\* typed
+`resource_affected` reached the final conformer on the tree that ships as
+`tests: FAILED` over a tail of package-manager notices, and the conformer
+recorded a residual it could not act on.
 
 This does *not* fix over-firing conformers (measured, implementers ran the
 full suite zero times and conformers ran it almost exactly once per round
@@ -24482,10 +26044,12 @@ Three layers follow, each derived from that one list:
   `ast`. These are *the coupled tests*.
   A test whose import closure reaches no production file reaches the
   product some other way: it reads files, spawns a script, or lists the
-  tree. The graph cannot say what it reads, so its text decides. It is
-  coupled to a changed file whose basename it names. When it names no
-  production file at all, it is coupled to every change. An unknown reach
-  is measured, never assumed empty.
+  tree. The graph cannot say what it reads, and neither can its text: a
+  file it names is not the bound of what it reads. A guard names the files
+  it exempts and reads every other one; a test that spawns a script runs
+  whatever that script loads. So it is coupled to every change of a
+  production file, whatever it names. An unknown reach is measured, never
+  assumed empty.
   *A changed file outside both import graphs couples by its text too.* A
   data, config or fixture file, of any language, is in no graph, so no
   import reaches it. Every test case whose text names it, by its path, its
@@ -24496,8 +26060,8 @@ Three layers follow, each derived from that one list:
   however far its import closure reaches. Importing a production file
   never exempts a test from reading a data file. The rule names no file
   format. Reading a data file never takes the place of the rule above: a
-  test whose imports reach no production file and that names none is still
-  coupled to every change, the data file included. The path itself stays a path whose reach is unknown (§8 *A
+  test whose imports reach no production file is still coupled to every
+  change, the data file included. The path itself stays a path whose reach is unknown (§8 *A
   change's reach is never guessed*), so it still runs whole where the
   selection cannot scope it. Measured on barnacle #800 (leerie
   0.95.0): the run added a comment carrying a word the repository's own
@@ -24506,7 +26070,54 @@ Three layers follow, each derived from that one list:
   coupled tests the scoped run measured. The run shipped `done`, and the
   PR's CI failed on that test. On that repository 97 of 1,442 test files
   import no production file: 87 name one (most of them end-to-end tests
-  that spawn a script), and 10 name none.
+  that spawn a script), and 10 name none. Each of the 97 now runs on every
+  change of a production file. *Measured on barnacle #920 (leerie 0.113.42,
+  run b13-891, #605):* the rule as first written coupled such a test only to
+  the changed files whose basename its text names, and to every change only
+  when it named none. The repository's redirect guard walks `src/`, imports
+  nothing of the product, and keeps an allowlist naming nine production
+  files it exempts. The run changed nineteen paths, none of them on the
+  allowlist, and added a bare request to one of them: the guard was coupled
+  to nothing, never ran, and the PR's CI failed on it. Its text named files,
+  so it was taken to read only those; naming says nothing of what a test
+  reads.
+  *A test that names a directory whole lists it, whatever it imports.* A
+  test that walks a directory or globs over it reads every file there, and
+  importing production code says nothing of what else it reads. Its text
+  names that directory *whole*: a string literal, or a run of literals
+  joined into one path (`join(ROOT, "src", "components")`, `ROOT /
+  "scripts"`), whose value ends at the directory and is not continued by a
+  further segment or a computed tail, or a glob literal (`src/**/*.tsx`)
+  that matches the path. Such a test is coupled to every changed path under
+  that directory (or matching that glob), a source file, a data file, an
+  added or a deleted one alike, and runs in the replacement whatever it
+  imports. A value is read against the repository root and against the
+  test's own directory (`"../components"`). A directory named as the start of a
+  path to one file (`"scripts/" + "run.sh"`, `join(R, "scripts",
+  "x.sh")`) names that file, not a listing, and one continued by a computed
+  part (`join(R, "src", "sites", siteId)`, `` `src/${x}` ``) names a file
+  computed there. Neither is a listing. A run of literals that are each a path
+  of their own (`["src/app", "src/components"]`) names each of them. The rule reads
+  program text as a mechanical string and names no language. It
+  costs extra measurement, never a missed test: a test naming a directory
+  whole for another reason (a scratch folder of the same name, an import of
+  a directory's index) is coupled too. *Measured on funeralworks (leerie
+  0.113.76, #670):* the task forbade the test command. The run added a
+  component file whose large heading lacked the class the repository's
+  typography guard requires. The guard imports two style helpers of the
+  product and walks `src/app` and `src/components`, so it was neither
+  import-coupled to the new file nor unreached. The replacement left it out,
+  CI parity left the unit-test check to that test axis, and the PR's CI
+  failed on it. Measured over every test that lists or globs, this rule
+  names a repository directory or glob in 31 of 32 such tests on
+  funeralworks, 11 of 11 on navegando, 3 of 18 on barnacle and 139 of 157
+  on this repository; every miss sampled lists a temporary directory. For
+  one changed source file it couples 33 of 1,517 test files on
+  funeralworks (`src/components`), 10 of 1,617 on barnacle, 21 of 768 on
+  navegando, and 37 to 44 of 949 here (`orchestrator/leerie.py`,
+  `scripts/host-finalize.sh`). A changed test file couples the tests
+  listing its directory too: 29 of 1,517 on funeralworks, 16 of 1,617 on
+  barnacle, 185 of 949 here, where many guards list `tests`.
   *The replacement runs the tests of what changed, never every importer.*
   The coupled tests above say which tests *can* reach a changed file. Under
   a module nearly every test imports, that is nearly every test file, and
@@ -24537,13 +26148,21 @@ Three layers follow, each derived from that one list:
     the tests whose text holds its path, or its file name when that is not
     shaped like an identifier: a file name that is also a word of code
     (`leerie`, `Makefile`) cannot tell a read of the file from a use of the
-    word. Nor does a test naming the path's directory read it: a directory
-    names every file under it, and is named for other reasons (a state
-    root, a scripts folder); a test computing a file name there is listed,
-    not run.
+    word. A test naming the path's directory only as the start of a path,
+    to another file or to a name it computes there, does not read it: a
+    test computing a file name there is listed, not run.
+  - *The tests listing it.* A test naming a directory holding a changed
+    path whole, or a glob matching it, lists it (above): it runs, whatever
+    it imports and whatever names it references.
   - *Tests that reference nothing.* A test coupled to a changed file that
     references no definition of the product at all (a guard reading the
-    file) cannot be narrowed by name and stays coupled.
+    file) cannot be narrowed by name and stays coupled. Nor can a test whose
+    imports reach no production file, whatever its identifiers: it imports
+    no definition of the product, so a name of its own that matches one is
+    a coincidence, not a reference. It stays coupled to every changed
+    production file. The barnacle #920 guard above held `push` (`out.push`),
+    which a production file there defines; read as a reference, it dropped
+    the guard from the replacement even once its coupling was right.
   Nothing else is followed. Tests naming the callers of a changed name are
   not its tests: in one large module the callers' tests were 358 test files
   for one private helper, and following them outward reached 908 of 924. A
@@ -24930,10 +26549,17 @@ last step that commits: the held-out gate's repair rounds and the delivery
 re-drive's groups commit after it. Its record is a verdict of the tree its
 last measurement read, stamped `tree_sha`; once a later step moved the run
 branch, its failed axes, residuals and warnings describe a tree no reviewer
-can check out from the PR. So the `pr_writer` payload carries
-`final_conformance` only when `tree_sha` is the run branch's tree
-(`_shipping_tree`), and leaves it out — with a log line naming both trees —
-when the trees differ or either is unknown. It is not re-labelled with its
+can check out from the PR. The final conformance is then decided again on
+the tree that ships (§9 *The final conformance's verdict is of the tree
+that ships*), and the PR states the same judgment the outcome reads: the
+latest that did not crash (`_final_defects_record`: `conformance._shipped`,
+else `_final`). So the `pr_writer` payload carries `final_conformance` from
+that record only when its tree is the run branch's tree (`_shipping_tree`),
+and leaves it out — with a log line naming both trees — when the trees
+differ or either is unknown. Its failed axes, residuals and warnings are
+that record's alone: the pass's warnings are about the pass's rounds on the
+pass's tree (one names a defect the re-decision may have cleared), so they
+are never shown beside a re-decision's result. It is not re-labelled with its
 commit for the worker to state: the worker composes prose, and a label it
 can drop is a prompt rule, not a guarantee (§12). Nothing the reviewer
 needs is lost: every test outcome of the tree that ships is measured
@@ -24941,8 +26567,10 @@ again after the last commit and rendered by code — the failing-test-ID
 diff, the held-out gate's `final` (`final_sha`), the merge checks
 (`ci_parity.final.sha`), detection's `unmet_final` (`final_tree`) and the
 base forms of existing tests (`existing_behaviour.tree_sha`). What is
-lost is the pass's own rule residuals on a moved tree, the same as the
-test outcomes: a statement about a tree that does not ship. Measured on
+lost is a judgment of a tree that does not ship, the same as the test
+outcomes: the pass's rule residuals on a moved tree when no re-decision of
+the tree that ships exists (it did not run, crashed, or was made on an
+earlier tree). Measured on
 barnacle 39c4c5ad (leerie 0.60.0): `_final.tree_sha` was `b0ef30f`'s tree,
 the run shipped `4304168`'s, and the PR's "Conformance notes" said
 `recon-generate-shape-verdict-base-headers.test.ts` failed — it fails only
@@ -24969,9 +26597,11 @@ readable. Every other stamped input matched the shipped tree in 169 of its
 re-drive had moved the tree in 22 and the repair rounds in 8. Of the five
 finished runs whose residual defects vetoed and whose shipped tree is
 readable, four vetoed on a tree that does not ship (35999e65, 7fc42529,
-2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So, after the last step that commits, the verdict is decided again
-on the tree that ships when any of three holds: `_final` left residual
-defects and its stamp is not the tree that ships; `_final` left residual
+2cf0b060, b8066b2c); the interrupted e5b1cf36 shows the same. So the
+verdict is decided again on the tree that ships — inside the delivery
+re-drive and once more after the last step that commits (*Where it runs,
+and what it starts from*, below) — when any of three holds: `_final` left
+residual defects and its stamp is not the tree that ships; `_final` left residual
 defects and the delivery re-drive was handed one of them, whatever that
 round committed; or the review of the tree that ships (below) has a
 verified finding the first review did not. The second is #495: the
@@ -24984,21 +26614,32 @@ the same final conformer runs one round, with the same model, effort and
 tools and the shipped tree's measured axes, and the same inputs the pass's
 rounds get — the confirmed-unmet items and the verified review findings —
 followed by the same set-aside adjudication, so a task-required finding the
-conformer sets aside is a defect here as it is in the pass. The intent
-verdicts that adjudication rests on were settled by the pass and are reused,
-**never asked again** — the re-decision runs after the last point the run
-stops to ask, so it may open no question: a set-aside the pass settled is
-reused, and one it did not is **unresolved** — it cannot be answered here,
-so it is never a `done`. When its finding's item is still unmet on the
-shipping tree, that item is already a veto of `done` in its own right (§8
-*Delivery detection*: "N required item(s) still unmet", over the very same
-`_delivery_latest_verdict` set the scope below reads), and the set-aside adds
-nothing to it. Any other — a finding of the review of the tree that ships on
-an item that verdict calls met, the defect-contract finding (shown only
-while the latest contract verdict still calls it unmet, below), or any finding
-when no item verdict of the shipping tree exists — is an unfixed solution
-defect of its own (`set_aside_unsettled`). Executable defects are thus
-re-measured on the shipped tree and the intent ones re-derived from it.
+conformer sets aside is a defect here as it is in the pass. A set-aside an
+intent verdict the run already settled answers reuses that verdict (below);
+one none answers is **asked of the resolver, exactly as the pass asks it**
+(§11 *Intent conflicts are settled with evidence, else asked*). The resolver
+reads the task and the base with no human, so asking it is not a stop: the
+run's last stop to ask comes after this re-decision, not before it. Treating
+the two alike was #638: a finding only the review of the tree that ships makes
+(`prs-<k>`) is one the pass never set aside, so no settled verdict can answer
+a set-aside of it, and every such set-aside was unresolved by construction,
+with the re-drive's budget unspent. A `yes` refuses the set-aside, as in the
+pass, and the re-drive drives it when the re-decision runs inside the
+re-drive. A `no` lets it stand. Only a set-aside the resolver leaves open is
+**unresolved**, so it is never a `done`. When its finding's item is still
+unmet on the shipping tree, that item is already a veto of `done` in its own
+right (§8 *Delivery detection*: "N required item(s) still unmet", over the
+very same `_delivery_latest_verdict` set the scope below reads), and the
+set-aside adds nothing to it. Any other — a finding of the review of the tree
+that ships on an item that verdict calls met, the defect-contract finding
+(shown only while the latest contract verdict still calls it unmet, below), or
+any finding when no item verdict of the shipping tree exists — is an unfixed
+solution defect of its own (`set_aside_unsettled`). The open question waits
+for the operator at the stop after the re-decision (§11, step 4), and the
+answer is applied to the re-decision's own record: `no` removes its
+`set_aside_unsettled` defect, `yes` replaces that defect with a refused
+set-aside. Executable defects are thus re-measured on the shipped tree and the
+intent ones re-derived from it.
 
 Which findings are shown is itself a fact about the tree. Of the first
 review's findings, made on an earlier tree, the re-decision shows the
@@ -25046,6 +26687,29 @@ of another tree states no failure of the tree that ships*). A clean pass on
 a moved tree, with no new finding of the shipped tree's review, is not
 decided again: it vetoes nothing and states nothing of the tree that ships.
 
+*Where it runs, and what it starts from* (#608). The re-decision is the
+delivery re-drive's judgment of solution defects, not a step after it
+(§8 *Delivery re-drive* rule 1). It runs at the re-drive's start, on the
+tree the re-drive starts from, and after each re-drive pass, on the tree
+that pass leaves, so every defect it reports is work the re-drive can
+still drive. It runs once more after the last step that commits; when
+nothing has moved since, that call reuses the record it made. "The pass's
+defects" in the three conditions above means the latest judgment that
+did not crash: the latest `conformance._shipped`, else `_final`. Its
+defects are the standing set shown as `defect-<j>`. Its tree is the one
+compared with the tree that ships, and each standing defect is cleared
+against that tree. "Handed one of them" means a standing defect a kept
+re-drive group was handed after that judgment was made (still in
+`delivery_redrive.defects_driven`): each re-decision removes from it every
+defect it reports, so a defect it still finds is open again, whichever
+call made it. A record of the tree that ships is
+reused while no standing defect has been handed since it was made. The
+outcome reads the same latest judgment, worded as of its own tree when
+that is not the tree that ships (§6 *A verdict of another tree states no
+failure of the tree that ships*). A clean re-decision on an earlier tree
+therefore vetoes nothing, as a clean pass does. A re-decision that
+crashes still leaves the outcome on the pass's own record.
+
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing
 defects, every one, whatever its item's verdict: they are shown to the
@@ -25092,8 +26756,10 @@ text, never its id `pr-<k>`, which each review numbers afresh) and by the
 reason the conformer set it aside, which the question names. A settled
 "the task requires it" answers a set-aside as `larger_change`; it does not
 answer one as `incorrect`, a claim about the tree, not about the task. A
-set-aside no settled verdict answers is unresolved, exactly as a new one is
-(above).
+set-aside no settled verdict answers is a new question for the resolver
+(above). That question is keyed by the same content and reason, never by the
+round's finding id, so a later re-decision, or a resume, reads the same
+question rather than asking again.
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
@@ -25154,8 +26820,9 @@ invariant the per-subtask settled-head check, §6 *Integrated means the
 settled commit is on the run branch*, makes unreachable), a run
 branch gone after cleanup, `finalize.sh` failing — or an operator's own
 opt-in stop (`--stop-on-blocked`, `--stop-on-repo-change`,
-`--strict-conformer`). A gap in the work is never one of them: it settles
-the subtask or the run `unconverged`.
+`--strict-conformer`), or the operator's worker ceiling (`--max-workers`;
+§13 *An exhausted budget stops the run*). A gap in the work is never one
+of them: it settles the subtask or the run `unconverged`.
 
 **An advisory whole-PR review feeds the final conformer.** Every check
 above is anchored to something the run already wrote down — a required
@@ -25209,17 +26876,20 @@ final-tree pass, *Every test outcome the PR states was measured on the
 tree that ships*), and code enforces it in two steps:
 
 - *The review is made again on the tree that ships when that tree moved.*
-  After the last step that commits and before finalize, when the run
-  branch's tree is not the tree of the commit the review read, the same
-  `pr_reviewer` — same prompt, model, effort, tools and quote check —
-  reviews the run branch's head, in its own checkout. Its record
-  (`pr_review_shipped`) is for the PR and for the final conformance's
-  re-decision on the tree that ships, which makes it first and judges its
-  new findings (*The final conformance's verdict is of the tree that
-  ships*); nothing that fixes or gates reads it, and no step after it
-  commits — the re-decision's round commits only in a throwaway checkout —
-  so a finding it makes is never handed to a fixer; the first review still
-  feeds the final conformer's own rounds exactly as before. A resume does not make it again while its
+  When the run branch's tree is not the tree of the commit the review
+  read, the same `pr_reviewer` — same prompt, model, effort, tools and
+  quote check — reviews the run branch's head, in its own checkout. The
+  final conformance's re-decision makes it first, wherever the
+  re-decision runs: at the delivery re-drive's start, after each re-drive
+  pass, and once more after the last step that commits, before finalize
+  (*The final conformance's verdict is of the tree that ships*, *Where it
+  runs, and what it starts from*). Its record (`pr_review_shipped`) is for
+  the PR and for that re-decision, which judges its new findings. No
+  fixer reads the record itself. A new finding reaches one only as a
+  solution defect the re-decision's own round reports, which the re-drive
+  then drives (§8 *Delivery re-drive* rule 1, #608), as the first
+  review's findings reach the final conformer's rounds. The re-decision's
+  round commits only in a throwaway checkout. A resume does not make it again while its
   record is of the tree the run branch holds, and it is never made when
   the first review read that tree.
 - *Every finding the PR lists is checked against the tree that ships when
@@ -25773,11 +27443,13 @@ encoded as a verdict (`measured: True`, `passed: False`). No reader infers
 a timeout from summary text; every reader judges by the typed field. Four
 consequences hold for every axis, in every tree and for every project:
 
-- the same command is never re-run unchanged on the same tree with the
-  same budget (it would spend the budget again and end the same way): the
-  repeat is served from a timeout record keyed by axis, command, tree and
-  budget. A changed tree or a larger budget is a different key and
-  measures again;
+- the same command is never re-run unchanged on the same tree under a
+  budget it already timed out under (it would spend the budget again and
+  end the same way): the repeat is served from a timeout record keyed by
+  axis, command and tree, which keeps the budget it spent, whenever that
+  budget is at least the one the command would get now (*A measurement's
+  budget is its own command's recorded time*, below). A changed tree, or a
+  larger budget, measures again;
 - a timed-out axis never starts a conformer or repair round (no defect
   exists to repair), and is never counted as a pass;
 - the final outcome names the axis unmeasured (timed out), with the
@@ -25799,6 +27471,43 @@ consequences hold for every axis, in every tree and for every project:
   from the last measurement of each axis, not from the round's briefing;
 - a baseline axis that timed out is unmeasured, so it forgives nothing on
   the final tree, as with *A failed install is no measurement* below.
+
+**A measurement's budget is its own command's recorded time.** How long a
+build, lint or tests command may run is never a constant shared with
+workers: a worker's ceiling bounds a model's session, and says nothing about
+how long a repository's suite takes on this host. Every axis run that ends
+with a verdict, or times out, records its wall time under its command — the
+axis, the command as the axis names it (before a scoped replacement or a
+carried selection narrows it to some test files), and its CI environment —
+with the number of test files it ran when that is known. The next run of
+that command gets a budget derived from those records:
+
+- each record is scaled to the number of test files this run covers when
+  both counts are known (a scoped replacement grows as the run's changes
+  reach more tests), else taken as it is;
+- the budget is the longest scaled run that finished, with headroom
+  (`MEASUREMENT_BUDGET_HEADROOM`, for the host's load, which moves the same
+  command's time between runs), and never less than the floor
+  (`measurement_budget_floor_sec`) a command with no record gets;
+- a timeout says only that the command needs more than its budget. When a
+  scaled timeout is at least the budget the finished runs give, nothing
+  recorded says that budget can finish, so the next run gets the most leerie
+  allows (`measurement_budget_max_sec`): one run, not a ladder of retries;
+- no budget exceeds `measurement_budget_max_sec`. A run that times out at
+  it names the time it would need (`needs_sec`, the headroom over the
+  longer of what it spent and the longest scaled finished run), so the
+  record says why the tree has no verdict, and the same tree is served from
+  the timeout record from then on.
+
+The report run that takes a failed axis's failing IDs is the same command
+on the same tree, so it gets the same budget. Nothing here reads a runner's
+output or knows a language: the time is the process's own wall clock, and
+the file count is the one the scoped replacement and the carried selection
+already hold. Measured (#711): a scoped replacement over 440 to 661 test
+files timed out, then took 80 and 88 minutes on one host, every run under
+the same 90-minute worker ceiling, so the next one ran out of budget and
+its tree had no test verdict for the rest of the run; derived from its own
+records, the budgets would have been 90, 180, 139 and 141 minutes.
 
 **A command that could not be started is no verdict, and never reads as an
 axis the repository does not define.** When leerie's own launch of a
@@ -26174,18 +27883,22 @@ use. Measured across the replayed-run corpus (`logs/ci-parity.log`, 21 runs on
 `ci-final` 23 in 20, `ci-confirm-base` 9 in 5; all but the first at each path
 in a run, about 35, were reinstalls of the one path. So these four join the
 kept-tree mechanism as consumers, unchanged — the same
-`_reuse_or_rebuild_kept_tree` move. `ci-round`, `ci-round-pre` and `ci-final`
-sit at a commit that moves (each round's, each final pass's), the re-drive's
-case: the install key is the install's inputs, not the commit, so a commit whose
-lockfiles and manifests are unchanged reuses the install and one that changed
-them reinstalls — the same rule that moves a committed view, whose commits are
-the run's too. `ci-confirm-base` has both of the base shapes, each already
-covered. `ci-base` and `ci-browser` stay disposable: each is used once per
-process, so keeping it would only hold its disk. The cost of the others is
-disk: each holds one install until the run's worktrees are reaped (or, for a
-run that stops early, until `prune`), as the other kept trees do. A move
-whose bounded git commands time out is a difference like any other: the tree
-is remade and installed afresh, for these and every other kept tree.
+`_reuse_or_rebuild_kept_tree` move. So does `item-commands`, where a required
+item's `passing_command` runs on the commit judged (*Code settles what code
+can*): each pass that reads the item reads that commit, and a repair round's
+commit whose lockfiles are unchanged keeps its install. `ci-round`,
+`ci-round-pre` and `ci-final` sit at a commit that moves (each round's, each
+final pass's), the re-drive's case: the install key is the install's inputs,
+not the commit, so a commit whose lockfiles and manifests are unchanged reuses
+the install and one that changed them reinstalls — the same rule that moves a
+committed view, whose commits are the run's too. `ci-confirm-base` has both of
+the base shapes, each already covered. `ci-base` and `ci-browser` stay
+disposable: each is used once per process, so keeping it would only hold its
+disk. The cost of the others is disk: each holds one install until the run's
+worktrees are reaped (or, for a run that stops early, until `prune`), as the
+other kept trees do. A move whose bounded git commands time out is a difference
+like any other: the tree is remade and installed afresh, for these and every
+other kept tree.
 
 A merge check is not a test rerun: it builds, writes caches and reports,
 generates code, and its prerequisites run as installs. None of that reaches the
@@ -26220,7 +27933,9 @@ adds two steps:
 1. *Discovery.* The run's import-coupled tests are the test files that
    directly import a production file the run changed. They come from the
    mechanical import graph: JS/TS specifiers, and Python `import` read with
-   `ast`. These are rerun serially `confirm_intermittent_repeats` (20)
+   `ast`. Of these, the files the run has seen a failure in (*Discovery
+   reruns what the run saw fail*, below) are rerun serially
+   `confirm_intermittent_repeats` (20)
    times on the final tree, under the host-pressure gate and inside
    `confirm_budget_sec`, as many of them as that budget holds at the full
    repeat count (*Sized to the budget*, below). Every ID that failed in the final run or a discovery
@@ -26295,8 +28010,8 @@ adds two steps:
    *Discovery on a tree that may not ship.* The run's own failures are
    confirmed first, and a tree they reject is not repeated: it is already
    rejected, and its findings would describe a tree about to change. Off the
-   tree that ships, discovery runs only when every coupled file fits at the
-   full repeat count; otherwise it records `deferred`, repeats nothing and
+   tree that ships, discovery runs only when every file it would rerun fits
+   at the full repeat count; otherwise it records `deferred`, repeats nothing and
    waits, and the tree that ships takes what fits, as above. Whether it fits
    the durations on record is known before the gate wait or a calibration.
    Measured over the 133 recorded discoveries (41 runs, 66.3 hours at their
@@ -26314,9 +28029,50 @@ adds two steps:
    ten) stays covered where it matters, on the tree that ships, as evidence: if
    a round introduced one, it is reported there rather than rolling that round
    back, which no recorded round's did.
+   *Discovery reruns what the run saw fail.* A rerun is worth its cost
+   when a failure needs a verdict, not as a standing charge on every
+   measurement. So discovery reruns an import-coupled file only when it
+   holds a **suspect**: an ID that failed in a measurement of a tree
+   carrying the run's change, that the base did not fail, and that no
+   verdict has settled. Suspects come from two places. One is this
+   measurement's own candidates that B\* did not confirm new or
+   pre-existing: they failed, then passed. The other is the run's record of
+   every such ID an earlier measurement left unsettled
+   (`observed_failures`): a failing-test-ID diff's or a ratchet round's
+   candidates, and discovery finds, that B\* confirmed neither new nor
+   pre-existing. A failure B\* confirmed new has its verdict; that a later
+   round fixed it is no sign the test is intermittent. An ID whose file the report did not name cannot be
+   rerun on its own and is not a suspect. With no suspect, discovery runs
+   nothing, waits for no gate, and records `skipped: "no failure needs a
+   verdict"`. Every measurement the run already pays for runs every
+   coupled file, so the sweep that finds an intermittent failure is those
+   measurements: a test that fails one run in ten is seen with
+   probability 1 − 0.9^N over N of them. Discovery is the targeted
+   repeat that turns a seen failure into a rate. A tree's verdict
+   settles its discovery only for the evidence it was discovered with: a
+   suspect recorded since (a re-drive round on another tree, then a
+   rollback to this one) is discovered on the tree again, its confirm
+   kept.
+   Measured (#606): five barnacle runs on 0.113.39–0.113.45 ran 16
+   discovery passes, each about 20–30 min, 0.9–2.4 hours a run, and they
+   failed no ID. Those on the tree that ships reran 11 to 43 of 470 to
+   1012 coupled files, the shortest first, so the file a flaky test is in
+   was rarely among them. Across the 102 archived runs, two of 84 logged
+   discovery passes failed an ID. In cr-nav-253d2c08d8 the ID was
+   already a candidate of that measurement's own final run and already
+   confirmed new. In nav14-4ad44faa85 discovery typed one
+   intermittent regression, which is evidence and decides no verdict. The
+   record no longer names that ID. The rule gives up two things. One is
+   the evidence row for an intermittent failure the run never saw fail
+   on its own; when it is the run's, a later measurement sees it with the
+   probability above. The other is web 6f147a0c's find above: tests red
+   on every repeat of their file alone while the whole command was green.
+   That is not an intermittent failure, and it is not a failure of the
+   command the repository runs.
    *A tree already discovered is not discovered again.* What a discovery
    runs depends on nothing but its inputs: the tree, the base it couples
-   against, the command, the repeat count and the budget. So a discovery
+   against, the command, the files it reruns, the repeat count and the
+   budget. So a discovery
    that ran every repeat it required and failed nothing is kept by those
    inputs, and a later discovery with the same inputs reuses it instead of
    rerunning. The evidence is of that exact tree, so none of the doubts
@@ -26439,7 +28195,12 @@ on the final tree:
    only a confirmed one counts — anything else is typed as B\* types it
    (`resource_affected`, `pre_existing`, `no_verdict`, or
    `budget_short_unsettled` when the budget left it unsettled, which is
-   listed under "Needs human verification"), reported, never red. Every check run is spawn-held in a capped broker
+   listed under "Needs human verification"), reported, never red. A
+   confirmed red gate carries the diagnostics its own run printed, read
+   from its output as the ratchet reads them (a file that exists, plus
+   message): where the check says the fault is, which the re-drive routes
+   by and the run-added test rule reads (§8 *No re-drive round changes a
+   test the run added*). Every check run is spawn-held in a capped broker
    cgroup at the worker caps and holds a host build slot (§6 *Enrollment
    holds the spawn*, *A host-wide build semaphore*). The reruns are bounded
    like every other B\* rerun (§9 *Which failures are new*, steps 2 and 4):
@@ -26478,6 +28239,67 @@ on the final tree:
    database, each distinct prerequisite once, and each gating check
    recorded up to the last red one once (*A merge check's rerun sees what
    its measurement saw*, below).
+
+**An axis command runs in the environment its merge check declares.**
+*Decided 2026-12-04, from issue #678.* The build axis ran the repository's
+build command with no environment of its own: it failed at config load for
+want of variables, identically on the base and on the final tree. CI parity
+had already read those variables from the repository's workflow for that same
+command, and with them the build passed on both trees. The axis result still
+reached the delivery judge's record as the final tree's failure and sent the
+final conformer into a 14-minute round re-running the build. **Root cause:**
+the axes ran before CI parity discovered anything (the base-health baseline
+preceded discovery), and no run of an axis command took an environment from
+it, so one command ran under two environments, CI parity's and the axis's.
+**Invariant: an axis whose command a merge-gating check runs takes that
+check's literal environment, on every run of the axis, on every tree.**
+Mechanical and language-agnostic: the axis command split into words is the
+check's argv exactly, at the repository root, the check has a pull-request or
+blocking-hook trigger, and its provenance holds (step 1, so a CI placeholder,
+and with it any secret, never matches). A test-kind check, left to the test
+axis, gives its environment to the test axis this way. The environment is the
+axis's (`ci_parity.axis_env`), not one command string's, because the axis
+runs in many forms — the whole command, a subtask's scoped command, a carried
+or near selection, the scoped base — and base and final must be measured
+alike whichever form runs: so every measurement of the axis, from the
+base-health baseline on, and every other run of the test runner leerie makes
+(the failing-ID report runs, the B\* base and final reruns, a held-out file's
+run and its parse probe) is in it, with what a run sets itself composed onto
+it: a report request that adds to a variable the CI sets (pytest's
+`PYTEST_ADDOPTS`) adds to the CI's value, never to the process's own, or the
+report run would collect what the verdict run does not. So discovery runs first, before the base-health baseline. The
+environment is part of a measurement's identity, so a remembered result is
+keyed by it too. An axis no check runs keeps running as before.
+
+**A command runs in the environment its merge check declares, whoever runs
+it.** *Decided 2026-12-05, from issue #708.* The rule above keyed the CI's
+environment by axis, so it reached only the runs leerie makes *as* an axis. A
+subtask's `verify` argv was `pnpm run build`, word for word the argv of a
+merge check whose workflow sets three asset-storage variables; CI parity ran
+that check green at the baseline, and settle-by-execution (§8 *Settled by
+execution*) ran the same argv with no environment of its own. It failed at
+config load for want of the variables on every run, a `nothing_to_change`
+claim was refuted by it, re-driven, and settled `unconverged`
+(`no_op_refuted`) — a failure no worker could prevent, spent two rounds and
+ten B\* reruns on. **Root cause:** the environment belongs to the *command*,
+and a runner that is not an axis had no way to look it up, so one command ran
+under two environments again. **Invariant: every run of a repository command
+takes the environment the repository's CI declares for that same command,
+whoever runs it.** Mechanical and language-agnostic, with the same match as
+above: the run's argv is, word for word, a recorded check's argv at the
+repository root, with a merge-gating trigger, a non-empty environment and its
+provenance holding on the run's staging tree; failing that, a run whose argv
+begins with an axis command's words is a form of that axis and takes the
+axis's environment, as every form of the axis does; failing both, the run
+keeps the process's own. It is read from the recorded checks themselves
+(`ci_parity.checks`, or the discovery's before the baseline records them), so
+there is one source for it. What the run sets itself is composed onto it, as
+above. The settle's B\* re-check keeps no base side: a `verify` argv states
+what must hold once the subtask is done, a required-behaviour check like a
+held-out set, so a failure the base shares still refutes the claim — a
+subtask planned to fix that very failure must not settle by doing nothing.
+The #708 failure was never the base's: in the environment its check
+declares, the command passes on the base and on the subtask's tree alike.
 
 **A merge check that needs the network runs.** *Decided 2026-11-22, with
 *A measurement reaches its inputs too* (§6), from reading the rule; no run
@@ -26925,7 +28747,7 @@ the evidence, and its answer is applied by code:
    `high` answered report-wins or unsettled 6/6, sonnet 2/6; the band-aid
    and responsive-header questions and four narrow controls 6/6 each, every
    code/task/report quote verifying. So it runs on opus at `high` (§12).
-2. **Four sources ask it.**
+2. **Five sources ask it.**
    - **(a) The plan against the items, explicit conflicts only.** Once the
      plan is scheduled and before its specs are written, a tool-less
      `plan_item_checker` on opus at `high` reads the required items and
@@ -26977,7 +28799,24 @@ the evidence, and its answer is applied by code:
      required item, and asks whether the task requires the behaviour the
      probe asserts, so the run's test case must change — `no` when that
      test carries out this or another required item. Only `yes` makes it
-     task-required.
+     task-required. Its `task_asks` is stated of the behaviour the probe
+     asserts, which the question names as its statement: a settled,
+     trusted `no` with `task_asks` `none` withdraws the probe as the
+     item's evidence, and the item is re-judged without it (§8 *A probe
+     the task does not ask for is withdrawn*). A run-written case's
+     `both_can_hold` on the same entry
+     point and the same observable, or one whose joint implementation needs
+     a distinction the code does not make today, is asked too, with the
+     judge's joint implementation in the question: such a pair passes
+     together only by telling its inputs apart, and whether the task wants
+     that distinction is the same reading (§8 *"Both can hold" does not
+     keep a run-written case against an item*). The other side of a
+     run-written case may be a shown held-out set case the commit made pass
+     rather than an item's probe (§8 *A held-out set case the run's test
+     contradicts is judged the same way*): the question then names that
+     held-out case, a test written from the task, and asks whether the task
+     requires the behaviour it asserts — `no` when the run's test carries out
+     any required item.
    - **(d) A base-form cause** (§8 *A broken base-form case whose cause is
      a change the run made is a question first*). One question per cause
      of a run's broken base-form cases — the text it moved into the message
@@ -26987,6 +28826,15 @@ the evidence, and its answer is applied by code:
      form of it still asserts the new behaviour; `no` keeps it a
      regression; an open question keeps it from any round and is asked
      before finalize.
+   - **(e) A falsifier's contested reading** (§8 *A confirmed probe's
+     reading is the task's to settle*). A confirmed sample whose falsifier
+     typed its reading unsettled by the item's words, or named another
+     required item its probe cannot hold together with (quote verified),
+     asks: does the task require the behaviour this probe asserts? — with
+     the probe's case and assertion, the conflicts and every required item
+     in its words. Only `yes` confirms the sample; `no` leaves it
+     unconfirmed; an open question is asked once the item's samples have
+     run, and the answer decides the same sample on a resume.
 3. **A settled verdict is applied.** For (a), `yes` amends the plan: each
    conflicting quoted span is struck from its field and replaced by the
    ruling, and a `verify` criterion containing it is dropped, before the
@@ -27029,9 +28877,15 @@ the evidence, and its answer is applied by code:
    stop comes where the answer is needed and nothing later is wasted:
    before the plan's specs are written for (a), after the final
    conformance pass for (b) (an answer `yes` then becomes a residual
-   defect the re-drive drives), and before finalize for anything still
-   open. `--clarify` does not gate it: a run that would otherwise pick a
-   reading of the task the user never chose stops instead.
+   defect the re-drive drives), before the final re-decision on the tree
+   that ships for anything still open, and once more after it for a
+   set-aside that re-decision's resolver left open (§9 *The final
+   conformance's verdict is of the tree that ships*; its answer is applied
+   to that re-decision's record). A question of an earlier re-decision that
+   the latest one no longer has open (the re-drive fixed that code, or the
+   tree moved) is not asked: nothing the outcome reads rests on it, and the
+   PR lists it as not asked. `--clarify` does not gate it: a run that would
+   otherwise pick a reading of the task the user never chose stops instead.
 
 A `no` ruling is the task's answer to the question asked. It changes the
 required items only as (a)'s derived `not_required` (`task_asks` `none`)
@@ -27209,6 +29063,14 @@ included — skipping, file by file, only files committed on a branch the
 operator switched to mid-run and absent from the run's own branch, which
 are not the run's tree (`_switched_branch_only_paths`); untracked files
 beside them in the same directory are still staged.
+**Every entry of a run establishes it** — a fresh run, and a resume at
+whichever phase it re-enters — before any step that can spawn a judgment
+worker. The worktree is a filesystem fact an abnormal exit removes, not run
+state, and judgment workers run in every phase, not only planning:
+contract-literal extraction, the re-plan judges and the satisfied-probe all
+spawn after the waves exist. Established only on the planning path, a run
+resumed past planning spawned them into a directory that did not exist, and
+contract-literal extraction lost its evidence to the crash (#611).
 **L2 is worth nothing without L1** — a worktree is not a boundary, it is
 where the boundary lands once L1 restores one (confirmed above: with the
 flag on, the worktree did not stop the checkout being overwritten).
@@ -27728,25 +29590,88 @@ multiplied: a completeness re-drive inside one settle, then a fresh settle on
 **one persisted counter per subtask**, `redrive_rounds[sid]`, capped by
 `subtask_redrive_rounds` (2): the completeness gate's re-drive and the
 wave-end re-drive of a `blocked` subtask take from the same counter, and so
-does each coverage re-drive round (§9 *Changed lines no test executes are
-re-driven*) and each delivery re-drive group (§8 *Delivery re-drive*),
-as will every later re-drive kind that re-runs the subtask's implementer
-because its work is unfinished or unproven. Integration repair does not
+does each delivery re-drive group (§8 *Delivery re-drive*), as will every
+later re-drive kind that re-runs the subtask's implementer because its work
+is unfinished or unproven **and whose residual can stop the run** (settle
+the subtask or the run `unconverged`). Integration repair does not
 (§6 *When integration cannot succeed*): it repairs a merge leerie made of
 work already finished, so it has its own counter, at most
 `integration_repair_rounds` per subtask on the gate record, under the same
 `redrive_budget_sec`. Sharing it let earlier, cheaper re-drives — advisory
 coverage among them — spend the rounds and turn the first merge finding
-into a back-out of the whole subtask with no repair attempted. Every counter
-stays finite and persisted, and the wall-time budget bounds them all, so the
-termination argument below is unchanged. An unbacked claim settle-by-execution cannot
+into a back-out of the whole subtask with no repair attempted.
+
+**A re-drive whose residual cannot stop the run never draws from the
+counter of the re-drives whose residual can.** The coverage re-drive (§9
+*Changed lines no test executes are re-driven*) is one: what it leaves
+unexecuted is listed in the PR and never drafts it, and it runs as each
+subtask settles, before the delivery re-drive's evidence exists. Drawn from
+the shared counter, it spent the rounds first, and the gating evidence that
+arrived later found them gone: in two measured runs a subtask entered the
+delivery re-drive with both rounds spent on coverage, so its groups drove
+without it, and in one of them the group holding an open solution defect,
+two of whose four owners had spent both rounds on coverage, was skipped
+`budget` once the other two had spent theirs. So the coverage re-drive has
+its own counter, `coverage_redrive[sid].drawn`, capped by
+`coverage_redrive_rounds` (2), and charges its worker time to the same
+`redrive_budget_sec`. Each re-drive kind is attributed to the evidence it
+answers: an advisory finding can spend only an advisory budget. Every
+counter stays finite and persisted, and the time budget bounds them all,
+so the termination argument below is unchanged. An unbacked claim settle-by-execution cannot
 settle (§8 *Settled by execution*) ends its attempt `blocked` and so enters
 through the wave-end re-drive. The per-attempt budgets (`failed_retries`,
 `implementer_confidence_retries`, `subtask_continuations`) still bound one
 attempt; they are not re-drives. A run-level `redrive_budget_sec` (14,400 s)
-of re-drive wall time is the hard stop — measured per wave as the longest
-in-settle re-drive plus the wave-end re-drive rounds, since siblings re-drive
-in parallel.
+of re-drive **worker time** is the hard stop — measured per wave as the
+longest in-settle re-drive plus the wave-end re-drive rounds, since siblings
+re-drive in parallel.
+
+**The re-drive budget is worker time, not wall time.** What a re-drive
+window is charged is the time during which at least one of its workers
+exists: from the moment a worker holds the execution lock (its spawn) until
+its process has exited — the span the execution lock already calls "a
+worker" (§6 *A held-out evaluation runs alone, in a world that dies with it
+(I3)*). Workers of one window that overlap count once. Nothing else in the
+window is charged: the measurements leerie runs around a round (the sets,
+test IDs, the ratchet, the base-form and probe runs, the installs they
+need), and every wait (for the execution lock while a held-out evaluation
+runs, for a host build slot, for a worker slot, a transport retry's
+backoff). Those are leerie's choice and the host's contention; the budget
+bounds the fixing effort a run spends, and charged as wall time it bounded
+neither. Measured (#604): in four runs the delivery re-drive's charged
+window had no worker running for 82%, 80%, 69% and 74% of it, and the first
+stopped on "redrive_budget_sec spent" at 14,795 s with fixable items open;
+a slower suite or a busier host would stop it sooner with the same fixing
+done. A worker's own commands — the self-check it runs, its builds — run
+inside its session and are charged: they are the fixing. Termination is
+unchanged: every round that drives work runs a worker, so it charges the
+clock, and every counter, handed key and escalation record still bounds
+its own loop.
+
+**A persisted accounting value carries the rule it was charged under.** A
+total a run persists and later reads against a budget means what the rule
+that charged it meant; when the rule changes, a value charged under the old
+one is in another unit. So the run records, beside such a value, the rule
+it was charged under, and a resume reads that record before any charge: a
+value of the current rule is read as it is; a value charged under another
+rule is re-derived from the run's own records when they can yield it, and
+otherwise is not carried forward — it starts again at zero under the
+current rule, with what was dropped logged. It is never read as if it used
+the current unit. A value the record does not name (a run made before the
+record existed, or before the value joined it) has its rule read from the
+leerie versions that ran it (every version a run has run under is
+recorded): a run only ever run by releases of the current rule charged
+under it; any earlier release means the value holds an earlier rule's
+charge. Measured (#673): a run started under the wall-time rule had its two
+delivery re-drive groups charged 20,432 s of wall time against the
+14,400 s budget, about 2,006 s of worker time by its own call records; on
+each of four resumes under the worker-time rule the re-drive read the
+budget as spent and stopped at once, and three groups with confirmed unmet
+items were never driven. The wall-time charge cannot be re-derived: no
+re-drive record carries a time, and a call record names no re-drive
+window. Starting the counter again cannot loop: every re-drive kind's own
+persisted round counter still bounds it, and the rule is recorded at once,
+so a value is dropped at most once per rule change.
 
 An exhausted subtask is settled `unconverged` (§5), never left `blocked`;
 its dependents settle `unconverged` without running (except a dependent of
@@ -27798,9 +29723,11 @@ the same round counts it as spent.**
   handed back at most once, so a crash the round causes every time costs at
   most two sessions per count and the loop still reaches its cap.
 - **Open draws are handed back newest first, as a stack.** A round can draw
-  again inside itself from the counter it drew from: a blocked or coverage
-  round's settle takes a completeness re-drive, so one crash leaves two open
-  draws on one counter, the outer count and the nested one above it. Every
+  again inside itself from the counter it drew from: a blocked round's
+  settle takes a completeness re-drive, so one crash leaves two open draws
+  on one counter, the outer count and the nested one above it (a coverage
+  round's settle can take one too, from the shared counter while the round
+  drew its own; the same order hands both back). Every
   refund — the load's, and a loop's own undo of a round — takes the open
   draws in the reverse of the order they were drawn, so the nested draw goes
   back first and the outer one then finds the counter at its own count: the
@@ -27808,10 +29735,54 @@ the same round counts it as spent.**
   nesting. A count a later draw moved past stays spent only when that later
   draw stays spent too — it reached its verdict, or was handed back once
   already.
+- **An account pause is not charged.** A rate limit, an exhausted credit
+  balance and an expired login are the account's standing, never anything
+  a round did: leerie stops the run itself, on purpose, and the rounds it
+  cut off reached no verdict and spent no fixing effort. The bound above
+  exists for a crash the round may cause every time; a pause cannot be one.
+  So the pause marks every open draw — and a delivery group's in-flight key
+  charge (§8 rule 8) — as cut off by it, in the save the pause writes, and
+  the load hands a marked draw back without counting it toward the once,
+  however many times it happens, and even when a crash already used that
+  draw's once. A crash, a signal, a full disk, a prompt the CLI refuses as
+  too long and a confinement refusal keep the bound: each can be the
+  round's own doing. In one run, delivery rounds of three subtasks were cut
+  off twice by leerie's own rate-limit pause; the second cut-off of each
+  counted, and each went straight to its last, escalated round with a round
+  spent on the pause rather than on fixing (#639).
+- **Each hand-back is announced once.** A resume reads the state more than
+  once before it writes (the check that refuses another leerie's run
+  directory must run before anything is written), and each read replays the
+  same hand-back; its owner logs it once.
+- **A round finished from its record draws its count again.** A delivery
+  group whose commit was on record is finished on resume rather than undone
+  (§6 *A delivery re-drive group whose commit is on record is finished*).
+  The load has already handed its draw back, so the finish draws the same
+  count again — the same round — and its verdict closes it like any other.
+  Its evidence keys are never handed back, because the group was driven
+  with them. A finish cut off again by anything but an account pause is the
+  second session of that count: the group is rolled back, and its count
+  stays spent.
 - **A round that reached its verdict is never handed back.** Its record
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the
   subtask is still `in_progress`.
+- **A round handed back spends no budget of any kind.** Every bound on a
+  loop's rounds reads the same draws the owners' counters do, so one round
+  is never spent by one counter and free by another. The delivery
+  re-drive's round ceiling (§8 rule 8) counts a round only when one of its
+  groups drew its members' round and that draw stands: it reached its
+  verdict (a group finished from its record, §6, draws its count again and
+  reaches it), or was cut off with a draw that stays spent (a second
+  interruption of the same draw). The group cut off records which, in the
+  save that undoes it: its draws are handed back when each counter it drew
+  reads below its draw. A round that drew nothing — a scheduled
+  escalation, which its own record bounds (§8 rule 8's second exception),
+  or one whose groups were all skipped — spends none of the ceiling
+  either. The ceiling used to count every round on record: in one run,
+  seven of nine rounds were cut off and handed back, the last two were
+  escalations, the ceiling stopped the re-drive with an item unmet, and two
+  of the three members still had a round (#704).
 
 Replayed on the measured run's state, the rule leaves that subtask 1 round
 of 2 after its two interruptions — both hit the same round, one group with
@@ -28036,9 +30007,20 @@ and the routing agreed with the hand label on 36 and 37 of 47, 38 of 47 once
 
 `max_total_workers` is a hard ceiling on the number of `claude -p`
 invocations a single run may spawn. The late check, `State.bump_workers()`,
-raises `WorkerError` the moment the counter would exceed the cap — a
-necessary backstop, but it fires *during execution*, discovering
+raises `WorkerBudgetExhausted` the moment the counter would exceed the
+cap — a necessary backstop, but it fires *during execution*, discovering
 infeasibility mid-run and leaving only a partial set of integrated waves.
+
+**An exhausted budget stops the run; no step absorbs it.** It is the
+operator's ceiling, not a worker that failed, so it is not a
+`WorkerError`: a step that degrades a crashed worker to a warning, a
+retry or an advisory skip cannot see it. Like a disk that is full, it
+passes every such handler and `main()` ends the run with its state saved
+(`re-run with resume after raising --max-workers`). While it was a
+`WorkerError`, the stop held only where a step happened to count the
+worker outside its own `except WorkerError`; the final conformer counted
+inside, recorded the stop as a round's crash, and the run went on to its
+held-out evaluation (#621).
 
 The corresponding *early* check runs once at the plan/execute boundary.
 By the time `_schedule()` returns its `(subtasks, waves)` pair, every
@@ -28073,8 +30055,8 @@ merges the post-drop plans, so anything running before it sees a
 pre-drop, systematically inflated count — a guard conservative enough to
 be safe there would fire only when upstream spend alone nearly exhausts
 the cap, which is almost never. The gate accepts the probe's spend as the
-price of an accurate post-drop estimate; `WorkerError` still bounds the
-run either way.
+price of an accurate post-drop estimate; `WorkerBudgetExhausted` still
+bounds the run either way.
 
 This is the §12 principle applied: fail-fast at planner-output time saves
 the most compute (implementers/conformers have not yet been spawned) and
@@ -28093,6 +30075,35 @@ run that stops here has its `subtasks`/`waves` already recoverable from
 `plan_snapshot` — `resume` rehydrates them and re-runs only the budget
 check, under a higher `--max-workers` or `--skip-budget-check`, rather
 than discarding the plan and forcing the operator to re-run from scratch.
+
+**Judging cannot spend the budget the fixing rounds need.** Every
+`claude -p` call draws on the one `max_total_workers` pool, so a stage
+whose cost has no bound of its own can spend it all before the stages that
+write the fix get a single call. Decomposition already has its share
+(`decompose_budget_share`). The delivery judge gate now has one too. The
+gate asks every entry of an item that lists the run's own hunks, then asks
+the entries a round leaves unanswered again, in smaller calls. Its cost
+grows with samples × rounds × pending entries, plus one break check per
+break: one run spent 1,959 of its 2,000 calls there, against a
+planning-time estimate of 44. The held-out repair, the contradiction judge,
+every delivery re-drive round, the final judge and the falsifier then all
+failed on budget, and the run's two fixable problems never got a single
+attempt.
+
+The rule: every call the delivery judge gate makes across the run (its
+samples and re-asks, its enumerator, its break checks) may spend at most
+`delivery_judge_budget_share` of `max_total_workers`. That is a runaway
+backstop of the same shape as decomposition's, sized far above a healthy
+run's whole spend. The share is checked before any counter moves, so a
+refused call charges nothing. A refused call is a judge call that failed,
+and the gate already handles one that way: a refused follow-up leaves its
+entries unanswered; any other refused call (a sample's first call, the
+enumerator, a break check) ends the gate. Each reader then reads the ended
+gate as it reads a crashed one: before the fix rounds it is skipped as
+advisory; in final detection its items are unknown and go to a human; in a
+re-drive re-check they stay unmet. None is ever read as met. Whatever decomposition and
+judging leave is kept for the rest of the run, the fixing rounds
+among it.
 
 ---
 
@@ -28208,6 +30219,204 @@ Fields are sufficient for the judge to evaluate quality (`system_prompt`,
 replay the call against a patched prompt (`system_prompt`, `user_content`).
 The `call_type` field is how the judge and heal skills partition their input —
 they always operate on one call_type at a time, matching Beacon's design.
+
+### The verdict ledger: every verdict is an event, written where state is saved
+
+`state.json` holds each verdict's latest value only: a required item's row in
+`delivery_gate.items` and each delivery-judge pass's reading of it
+(`judged_before`, `judged_after`), a subtask's `subtask_status`, a subtask
+dropped before it ran (`dropped_subtasks`), each satisfied-probe decision
+(`satisfied_probe_cache`), each integration verdict (`integration_gate`), and
+each decider of a run-level "no work" — the classifier's claim, the no-work
+judge, its falsifier, the held-out check and the run's final
+`no_work_required` with its reasons. Every
+writer overwrites in place, so how an item reached its verdict — which check,
+on which tree, with what evidence, after which earlier verdicts — is gone by
+the end of the run. A `met` no check read on the shipped tree (#702) or a false
+"already satisfied" (mode 3) can then be found only by a hand audit, never
+counted across runs.
+
+So every verdict leerie persists is also appended, as one JSON line, to
+
+```
+<state-root>/runs/<run-id>/verdicts.ndjson
+```
+
+**Written at one place, never per caller.** Item verdicts are written by
+detection, the ratchet, the re-drive's re-read and the test-outcome
+re-settlement, and subtask statuses by a dozen sites; every one of them reaches
+the run's record through `State.save()`, and that is where the ledger is
+written. Each save projects the state's verdicts (one entry per `item:<n>`,
+`item:<n>:before` and `item:<n>:after` for the detection passes,
+`subtask:<id>`, `satisfied:<id>`, `integration:<id>` and `task:<decider>`; an
+entry with no verdict yet is none)
+and appends an event for every entry that differs
+from the last one the ledger holds — a new verdict, or the same verdict on
+another tree, by another check or with other evidence. An entry that
+disappears (a verdict of a tree that no longer ships, dropped) is an event with
+a null verdict. A writer that wants its verdict in the ledger therefore has
+nothing to call: persisting it is recording it.
+
+**Each event carries what produced the verdict, read from the verdict's own
+record:** the previous and new verdict; `by`, the checks that decided an unmet;
+`checks`, the checks recorded on it (a re-drive re-read supersedes the
+detection judge; the falsifier; the failing-test-ID diff; the ratchet, for a
+`met` it took back unread — never the detection judge whose record the row
+still carries; the operator only when one acted); the commit it was read on and
+its tree, where the reading recorded one (a re-check records the tree of the
+commit it read); the evidence ids
+(falsifier probe files, new failing test ids, judged locations, a satisfied
+subtask's evidence, an operator's acceptance record); the re-drive round and
+group; and the reason of a verdict no check produced (a promotion, a
+settlement, an operator acceptance, a drop). Its `calls` are the `call_id`s of
+the worker calls its checks made, which link it to `calls.ndjson` without the
+runtime ever reading that file.
+
+**A verdict names the calls that reached it, never the calls that happened to
+run before it.** Workers run concurrently — a wave's implementers, one item's
+falsifier samples beside another's judge — so "the calls since the previous
+event" credits a verdict with calls that had nothing to do with it and leaves
+the next event's own calls to whichever verdict changes first. Which calls
+produced a verdict is collected where calls are recorded: a check opens a scope,
+and every worker call beneath it — gathered samples, chunked re-asks and
+follow-up checks included — adds its `call_id` to that scope, which the check
+stores with the verdict it reaches (the delivery judge per item, each falsifier
+sample, the satisfied probe, the integration judge, the re-drive's re-read). A
+verdict no worker call produced — a status change, a drop, the ratchet's
+downgrade, an operator's acceptance of a status — names none.
+
+**The ledger agrees with `state.json`.** Folding it — the last event per entry,
+null entries removed — gives exactly the state's projection. A process seeds
+what it compares against from that fold, never from `state.json`, so a resume
+continues the ledger, and a verdict that reached `state.json` without an event —
+a crash between the state write and the ledger append, or an operator verb the
+launcher applies to `state.json` directly (`accept-blocked`,
+`accept-integration`) — is recorded at the run's next save, with the operator's
+record as its evidence. The state is written first: the ledger can lag it by
+one save, never lead it.
+
+It carries verdicts, ids, paths and short reasons only — no prompt, response or
+credential — and nothing in it depends on the repository's language.
+
+### Every repository command leaves one record
+
+`calls.ndjson` records the workers; the repository's own commands leerie
+runs — the setup hook, the toolchain install and its queries, the
+dependency install, every measurement, every held-out file, the CI-parity
+and coverage runs, `verify`, the test-database check, the AST scripts —
+leave one line each in
+
+```
+<state-root>/runs/<run-id>/commands.ndjson
+```
+
+Each fact about a command exists where leerie starts it and nowhere else
+once it has ended: what it ran, on which tree, with which install, for what,
+and with what exit. Kept only as free text (a quiet command keeps not even
+that), "the same command on a tree already measured" — the needless-test
+failure mode — cannot be counted, only guessed from file times. So the
+record is written where every confined repository command is started (the
+spawners `_confined_argv` serves), never by a caller: a caller can only
+forget. A line is appended when the command ends — exit, timeout or error —
+fsynced like every telemetry line, and carries:
+
+- its purpose (what the run started it for) and its argv;
+- start and end time and how it ended (`exited` with its status, `timeout`,
+  or `error`);
+- the tree it ran on as a measurement's memo names it — `HEAD^{tree}` of
+  its working directory — and whether that tree was dirty, both read as
+  it starts. Dirty is I1's reading (*A worker leaves its tree clean*)
+  without the fresh-index read, which hashes every tracked file again: a
+  cost of the tree's size (measured 1.1–2.4 s on a 1,160-file checkout,
+  where the rest of the reading took under 0.3 s) that a record must not
+  add to every command — the needless time it exists to count;
+- the install that tree holds — its key (*An install's output outside the
+  tree is a store keyed by the install inputs*) and whether it is one a
+  moved view kept, not run again or run again over its outputs (*A view
+  moves to the next tip when the install's inputs are unchanged*);
+- for a held-out file, the SHA-256 of every file placed or replaced in its
+  sandbox, so a held-out rerun is told from a new evaluation by content;
+- for a deliberate re-run, every reason it is one, outermost first (a B*
+  confirm, a discovery repeat or calibration, an unloaded file measured
+  again, a ratchet watch). A re-run with none is one nothing asked for.
+
+What leerie reads for a record is leerie's, never the command's: it is read
+before an install's opens are watched (*A view moves to the next tip when
+the install's inputs are unchanged*), so the record's own reads of the tree
+never become the install's inputs, and a record that cannot be written
+never hides a confinement refusal (*A confinement failure stops the run; it
+is never a result*).
+
+The purpose and reasons are declared where the run decides them, carried to
+the spawner by the context the command runs in, and every start of a
+repository command lies inside such a declaration — checked over the source,
+not hoped for. The record holds no environment value. It is written for the
+run whose entry passed the confinement check (*Fail closed, on every
+entry*), so a resumed run appends to the same file, and it outlives the
+process that wrote it: what a run measured is a query over its records,
+never over memory a resume threw away.
+
+### Every run leaves one report, derived from its records
+
+The ledgers say what happened, event by event; scoring a run against the four
+failure modes (false done, never converging, false no work, needless tests)
+asks one summary of them — the outcome, each item's final verdict and the
+check and tree behind it, whether a `met` was read on the tree that ships, how
+many rounds each item took and how they ended, the time each kind of command
+took and how much of it repeated a command already run on the same tree, and
+what decided "no work". Read by hand from `state.json`, the logs and the PR,
+every audit derived those facts again and differently, and no benchmark over
+many runs could score them by code.
+
+So every invocation of a run leaves
+
+```
+<state-root>/runs/<run-id>/run-report.json
+```
+
+**Derived, never maintained.** The report is a pure function of the run
+directory: the verdict ledger, the round ledger, the command record,
+`calls.ndjson`, the run's `run.json` and `state.json`, and the tree of the run
+branch in the run's own repository. Nothing adds to it while the run goes on,
+so it cannot drift from what it summarises: deriving it again from the same
+directory gives the same report (pinned by a test), and a reader that doubts
+one derives it again. A stream the run does not have — a run that died before
+its first worker call, or a run made before that stream existed — is named
+`absent` in the report, never counted as zero.
+
+**Written where the invocation ends, by one writer.** The owner of every exit
+of a run's invocation (*A run that died says so*, §6) writes it, after that
+death record, so a run that completed, stopped unconverged, found no work,
+paused, was interrupted, `die()`d or raised leaves a report whose status is
+the one `leerie list` shows. A process killed outright writes nothing; the
+run's next invocation writes its report when it ends. It lives in the run
+directory, beside the streams it is derived from, so it travels with them
+when a run is wrapped or archived.
+
+It carries:
+
+- the run's status (the `leerie list` rule), its decided outcome and the
+  reasons, the invocation's exit code, and every leerie version that ran it;
+- per required item, its final verdict, the checks that produced it and the
+  commit and tree they read; for each `met`, whether any check read the item
+  on the tree that ships;
+- the rounds: per item, how many targeted it; each round's outcome — kept,
+  rolled back, interrupted, or kept and undone later — with its typed causes,
+  from the round ledger (`rounds.ndjson`: a `begin` and an `end` per round, a
+  `rollback` per rollback); with no round ledger, the rounds each item's
+  verdicts were read in;
+- the repository commands' time by purpose and by how they ended, and the
+  redundant time: each run of a command after the first with the same argv on
+  the same clean tree (and, for a held-out file, the same placed content),
+  split by whether the run asked for it (a recorded re-run reason) or not;
+- the worker calls by type;
+- every no-work decision — the satisfied probes, each subtask dropped before
+  it ran (as already satisfied, settled by execution, or covered by an
+  equivalent) and the run-level deciders — with its evidence.
+
+Like the ledgers it carries verdicts, ids, counts and short reasons, no
+prompt, response or credential, and nothing in it depends on the repository's
+language.
 
 ### §12 applied — prompts are advisory, code enforces
 

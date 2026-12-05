@@ -863,8 +863,9 @@ def test_worse_round_rolls_back_then_recurring_trade_is_a_conflict(
     # Round 2 carries the broken control as a typed note.
     assert '"kind": "control_regression"' in w.calls[1]["prompt"]
     assert CONTROL in w.calls[1]["prompt"].split("SELF-CHECK")[0]
-    assert rec["conflict"]["pairs"] == [[f"1:{DEFECT}", f"1:{CONTROL}"]]
-    reason = rec["conflict"]["reason"]
+    [conflict] = rec["conflicts"]
+    assert conflict["pairs"] == [[f"1:{DEFECT}", f"1:{CONTROL}"]]
+    reason = conflict["reason"]
     assert f"held-out set 1's {DEFECT}" in reason
     assert w.L._decide_outcome(w.st, any_commits=True) == "unconverged"
     assert reason in w.st.data["outcome_reasons"]
@@ -1100,7 +1101,9 @@ def test_falsifier_probe_saved_and_rechecked(leerie, tmp_path, monkeypatch):
     st = leerie.State(tmp_path / "state", "run-f")
     saved = leerie._falsifier_save_probe(
         st, lane, 3, {"probe_path": "probe/p.test.ts"})
-    assert saved == {"dir": str(st.run_dir / "acceptance" / "probes" / "i3"),
+    digest = leerie._probe_digest("probe/p.test.ts", b"probe\n")
+    assert saved == {"dir": str(st.run_dir / "acceptance" / "probes"
+                                / f"i3-{digest}"),
                      "file": "probe/p.test.ts"}
     assert Path(saved["dir"], saved["file"]).read_text() == "probe\n"
     assert leerie._falsifier_save_probe(
@@ -1130,7 +1133,7 @@ def test_falsifier_probe_saved_and_rechecked(leerie, tmp_path, monkeypatch):
     assert st.data["delivery_gate"]["unmet_final"] == []
     row = st.data["delivery_gate"]["items"][0]
     assert row["verdict"] == "met" and row["redrive_recheck"] == {
-        "sha": "sha1", "not_inspected": False}
+        "sha": "sha1", "tree": "", "call_ids": [], "not_inspected": False}
 
     async def unmeasured(st_, caps, tree, sets, label, **kw):
         return [{"index": sets[0]["index"], "passed": False,
@@ -1162,7 +1165,9 @@ def test_run_phases_redrives_after_the_merge_checks(leerie):
     src = inspect.getsource(leerie._run_phases)
     i_ci = src.index("await _run_ci_parity_final(leerie_dir, st, caps)")
     i_rd = src.index("await _run_delivery_redrive(leerie_dir, st, caps")
-    i_fin = src.index("await phase_finalize(")
+    # The delivering path's finalize, the last: a run of several
+    # repositories finalizes earlier, on its own path.
+    i_fin = src.rindex("await phase_finalize(")
     assert i_ci < i_rd < i_fin
     assert "delivery re-drive raised" in src[i_rd:i_fin]
 
@@ -1266,7 +1271,8 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
     assert p.startswith("Execute subtask `s2`.")
     assert '"kind": "solution_defect"' in p
     assert "results arrive after the first read" in p
-    assert rec["defects_driven"] == ["solution-defect-0"]
+    row = w.st.data["conformance"]["_final"]["residual_defects"][0]
+    assert rec["defects_driven"] == [w.L._solution_defect_key(row)]
     assert rec["rounds"][0]["groups"][0]["no_change"] is True
     assert rec["done"]
     assert w.L._decide_outcome(w.st, any_commits=True) == "unconverged"

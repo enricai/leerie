@@ -72,8 +72,9 @@ import weakref
 import xml.etree.ElementTree as ElementTree
 import zlib
 from collections import Counter, deque
-from collections.abc import (AsyncIterator, Awaitable, Callable, Iterable,
-                             Iterator, Mapping, MutableMapping, Sequence)
+from collections.abc import (AsyncIterator, Awaitable, Callable, Collection,
+                             Iterable, Iterator, Mapping, MutableMapping,
+                             Sequence)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, NoReturn, TextIO
@@ -259,6 +260,16 @@ DEFAULT_CAPS = {
     # the low-scoring nodes decompose_fit_threshold exists to keep
     # splitting).
     "decompose_budget_share": 0.40,
+    # Share of max_total_workers every call the delivery judge gate makes
+    # (`_delivery_judge_unmet`: samples, re-asks, per-entry follow-ups, the
+    # enumerator, break checks) may spend across the whole run (DESIGN §13
+    # *Judging cannot spend the budget the fixing rounds need*). Same shape
+    # as `decompose_budget_share`: its per-entry sampling grows with
+    # samples x rounds x pending entries, and one run spent 1,959 of 2,000
+    # calls there, leaving every fixing round to fail on budget. A runaway
+    # backstop, not a tuned threshold: 800 calls at the default cap, where
+    # healthy runs spend 39-130 calls in total.
+    "delivery_judge_budget_share": 0.40,
     # Concurrent workers within a wave. Per-worker cgroup containment
     # (DESIGN §6 *Memory containment*) keeps an OOM inside one worker's
     # cgroup, so wave-level parallelism can be high without cascading to
@@ -312,13 +323,17 @@ DEFAULT_CAPS = {
     "completeness_retry_rounds": 1,
     # Shared re-drive budget (DESIGN §13 *One re-drive budget per subtask*).
     # ONE persisted counter per subtask (`state.data["redrive_rounds"]`)
-    # that every re-drive kind draws from — the completeness re-drive above
-    # and the wave-end re-drive of a `blocked` subtask — so per-gate budgets
+    # that every re-drive kind whose residual can stop the run draws from —
+    # the completeness re-drive above, the wave-end re-drive of a `blocked`
+    # subtask and the delivery re-drive's groups — so per-gate budgets
     # cannot multiply across settles and resumes (one measured run spent
-    # 15,017 s re-driving). Exhausted -> the subtask settles `unconverged`,
-    # never left `blocked`. `redrive_budget_sec` is the run-level hard stop
-    # on re-drive wall time. Benched as the P7 replay: p95 re-drive time fit
-    # the budget in 90 of 90 historical runs, max 2 rounds on any subtask.
+    # 15,017 s re-driving). The advisory coverage re-drive has its own
+    # counter (`coverage_redrive_rounds`, below). Exhausted -> the subtask
+    # settles `unconverged`, never left `blocked`. `redrive_budget_sec` is
+    # the run-level hard stop on re-drive worker time — the time a
+    # re-drive's workers run, never its measurements or lock waits (#604).
+    # Benched as the P7 replay: p95 re-drive time fit the budget in 90 of 90
+    # historical runs, max 2 rounds on any subtask.
     "subtask_redrive_rounds": 2,
     "redrive_budget_sec": 14400,
     # I1 (DESIGN §8 *A worker leaves its tree clean*): how many times a
@@ -342,9 +357,10 @@ DEFAULT_CAPS = {
     "confirm_pairs": 3,
     "confirm_pairs_escalated": 5,
     "confirm_budget_sec": 1800,
-    # Discovery repeats of the import-coupled tests on the final tree (DESIGN
-    # §9 *An intermittent failure the run introduced is evidence*): at a
-    # 10.5% per-run failure rate, 20 repeats find it with p = 0.89.
+    # Discovery repeats, on the final tree, of the import-coupled test files
+    # holding a failure the run saw and no verdict has settled (DESIGN §9
+    # *Discovery reruns what the run saw fail*): at a 10.5% per-run failure
+    # rate, 20 repeats find it with p = 0.89.
     "confirm_intermittent_repeats": 20,
     # Discovery reruns of a held-out set's defect files that did not end
     # failing (DESIGN §8 *A held case that fails again is a failure, not a
@@ -377,6 +393,13 @@ DEFAULT_CAPS = {
     "implementer_confidence_retries": 2,  # separate from subtask_continuations
     "planner_samples": 3,           # multi-sample; set to 1 to disable
     "worker_timeout_sec": 5400,     # 90 minutes per worker process
+    # A build/lint/test axis run's budget is derived from its own command's
+    # recorded durations (`_measurement_budget`, DESIGN §9 *A measurement's
+    # budget is its own command's recorded time*), never from the worker
+    # ceiling above. The floor is the budget of a command with no record; the
+    # ceiling bounds one that keeps timing out.
+    "measurement_budget_floor_sec": 5400,
+    "measurement_budget_max_sec": 10800,
     # Held-out acceptance sets written per run (DESIGN §8 *Held-out
     # acceptance tests*). Five so the last two can stay unseen by the
     # repair rounds while three are shown (by case name only).
@@ -467,8 +490,19 @@ DEFAULT_CAPS = {
     # share of its changed executable lines is executed by no test (own
     # tests, then importing tests). Bench Q7/G v8: fired on 16/19 hard
     # seeds and on 4/20 fresh clean subtasks; rounds come from
-    # `subtask_redrive_rounds`.
+    # `coverage_redrive_rounds`.
     "coverage_uncovered_share": 0.25,
+    # The coverage re-drive's own per-subtask round counter
+    # (`coverage_redrive[sid].drawn`; DESIGN §13 *One re-drive budget per
+    # subtask*). Its residual is only listed ("Untested after re-drive"),
+    # and it runs as each subtask settles, before any delivery evidence
+    # exists: drawn from `subtask_redrive_rounds` it spent the rounds the
+    # gating re-drives needed later: in barnacle e49e97b0 and 78a1f768 an
+    # owner entered the delivery re-drive with both rounds gone to coverage
+    # and its groups drove without it; in e49e97b0 the group holding an open
+    # solution defect was then skipped `budget`. Its worker time still counts
+    # against `redrive_budget_sec`.
+    "coverage_redrive_rounds": 2,
     # Longest rate-limit reset `main()` will sleep through before it stops
     # auto-resuming and pauses resumably instead (the `out_of_credits`
     # disposition). Sized to the subscription's own windows: the five-hour
@@ -675,6 +709,9 @@ STATE_FIELDS = (
     "decompose_snapshot",
     "blocked",
     "worker_count", "decompose_worker_count", "decompose_share", "telemetry",
+    # delivery_judge_worker_count: the calls charged to
+    # `delivery_judge_budget_share` (`_bump_delivery_judge_workers`).
+    "delivery_judge_worker_count",
     "categories", "classifier_questions", "prescribed_procedure",
     "required_items", "answers",
     # requirement_coverage: the requirement-coverage gate's record (DESIGN
@@ -776,13 +813,14 @@ STATE_FIELDS = (
     "no_work_falsifier",
     # delivery_gate: audit record of the finalize-side required-items
     # verification on the integrated staging tree (DESIGN §8 *The
-    # delivery gate*): {unmet_before[], unmet_after[], samples_before,
-    # samples_after, contract_before?, contract_after?} — the contract
-    # halves carry the finding-level verdict (DESIGN §8 *The gate
-    # judges the finding, not only the items*). unmet_after == [] means
-    # every confirmed-unmet item
-    # was remedied by the final-conformer round it was routed into;
-    # non-empty unmet_after is the persisted residual the operator (and
+    # delivery gate*): {unmet_before[], unmet_after[], unknown_after[],
+    # samples_before, samples_after, contract_before?, contract_after?} —
+    # the contract halves carry the finding-level verdict (DESIGN §8 *The
+    # gate judges the finding, not only the items*). An unmet_before item
+    # is remedied only when it is in neither unmet_after nor unknown_after
+    # (the ones the recheck left unknown — DESIGN §8 *Remedied is a
+    # verdict the recheck reached, never an absence*); non-empty
+    # unmet_after is the persisted residual the operator (and
     # the next run's planner, via the classifier) can see. judged_before /
     # judged_after {sha, tree, unmet[], details[]} record what each judge pass
     # saw; final delivery detection (DESIGN §8 *Delivery detection*) adds
@@ -821,8 +859,9 @@ STATE_FIELDS = (
     "skip_budget_check",
     "strict_conformer",
     "subtask_tests",
-    # File -> the tree its result was last measured on (`_test_ledger`, DESIGN
-    # §8 *What ships is what was measured, once per change that can affect it*).
+    # Measured tree -> {test file -> passed}, oldest first (`_test_ledger`,
+    # DESIGN §8 *What ships is what was measured, once per change that can
+    # affect it*).
     "test_ledger",
     "skip_base_baseline",
     "skip_repo_map",
@@ -852,7 +891,7 @@ STATE_FIELDS = (
     # BEFORE `conformance` rather than between it and `unreviewed_subtasks`:
     # those two carry a documented adjacency pin (one records the review, the
     # other its absence) and must not be separated.
-    "blt_results", "blt_timeouts",
+    "blt_results", "blt_timeouts", "blt_durations",
     "conformance",
     # Subtask ids whose conformer produced no result (crash / timeout), so a
     # subtask that was never reviewed is distinguishable from one that
@@ -1020,9 +1059,13 @@ STATE_FIELDS = (
     # ends is shown as tests the reader can run*).
     "unmet_evidence",
     # Shared re-drive budget (DESIGN §13): the persisted per-subtask counter,
-    # the run-level wall time charged against `redrive_budget_sec`, and the
+    # the run-level worker time charged against `redrive_budget_sec`, and the
     # record of every subtask settled `unconverged`.
     "redrive_rounds", "redrive_spent_sec", "unconverged_subtasks",
+    # accounting_rules: the rule each persisted accounting value above was
+    # charged under (DESIGN §13 *A persisted accounting value carries the
+    # rule it was charged under*); `_reconciled_accounting_rules`.
+    "accounting_rules",
     # I1 (DESIGN §8 *A worker leaves its tree clean*): a staging or
     # conformer round rolled back because its worker left its tree unclean
     # past `clean_tree_reasks`, keyed "<worker>:<where>", with the porcelain
@@ -1047,6 +1090,10 @@ STATE_FIELDS = (
     # "fpa..."}}, one status per base rerun that produced a report. Absent
     # until a base rerun is kept.
     "base_rerun_memo",
+    # Per commit, the exit code of each required item's `passing_command`
+    # (DESIGN §8 *Code settles what code can*): one run per commit and
+    # command, whichever pass reads the item there.
+    "passing_command_runs",
     # run_written_base_status: the run-written test cases' status on their
     # base (DESIGN §8 *A run-written case counts as evidence only if it
     # fails on the base*): `memo` {key: measurement}, `delivery` the
@@ -1054,9 +1101,19 @@ STATE_FIELDS = (
     "run_written_base_status",
     # Run-level memo of completed intermittent discoveries that failed
     # nothing (DESIGN §9 *A tree already discovered is not discovered
-    # again*): {_discovery_memo_key(tree, base, cmd, reps, budget): result}.
+    # again*): {_discovery_memo_key(tree, base, cmd, files, reps, budget):
+    # result}.
     # Absent until one is kept.
     "discovery_memo",
+    # Clean held-out discovery reruns kept by their inputs (DESIGN §8 *A
+    # rerun already paid for on a tree is not paid for again*):
+    # {_acceptance_discovery_key(...): count}. Absent until one is kept.
+    "acceptance_discovery_kept",
+    # Every test ID a final-side measurement of a run tree failed that its
+    # base did not and no B* verdict settled, {id: file} (DESIGN §9
+    # *Discovery reruns what the run saw fail*): what makes a coupled file
+    # worth a discovery rerun. Absent until a measurement fails such an ID.
+    "observed_failures",
     # Why the tree that ships has no failing-test-ID diff (DESIGN §6 *The
     # run outcome is decided once*, "`done` rests on measurements that
     # ran"); None once it has one.
@@ -1446,11 +1503,19 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # silently dropping real work. Calibration measured 12/12 false-positives
 # with full INSPECT_TOOLS latitude and 0 when scoped to the base tree.
 # Only `git show HEAD:<path>`, `git diff`, and `git status` on the current
-# checkout are allowed; the prompt reinforces the same rule (§12: the code
-# constraint is the guarantee, the prompt is documentation).
+# checkout are granted. A grant only pre-approves — the CLI approves read-only
+# git with no grant at all — so the reader hook every such worker carries
+# denies any git naming more than HEAD and the commits its input names
+# (`_base_tree_git_denial`, DESIGN §8 *A base-tree reader's git names only the
+# commits it is given*); the prompt states the same rule as documentation.
+# And whatever starts a reader's git — a program the hook does not read, such
+# as `awk`'s `system()` — finds only HEAD and those commits in the reader's
+# repository (`_reader_repo_dir`, DESIGN §8 *A base-tree reader's repository
+# holds only the commits it is given*).
 #
-# Every verb carries the `:*` trailing-wildcard suffix. A bare `Bash(verb)`
-# is an EXACT-STRING match per the Claude Code permission docs ("Bash(npm run
+# Every verb but `git show HEAD:**` (below) carries the `:*` trailing-wildcard
+# suffix. A bare `Bash(verb)` is an EXACT-STRING match per the Claude Code
+# permission docs ("Bash(npm run
 # build) matches the exact command npm run build"), so `Bash(git status)`
 # would permit only the literal zero-argument `git status` and deny every
 # real invocation (`git status --porcelain=v1`, `--short`, …). The probe then
@@ -1459,31 +1524,51 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # arguments. (`git -C <dir> status` and compound `a && b` commands remain
 # denied by design — the pattern is prefix-anchored and each subcommand of a
 # compound must match independently.)
+#
+# `git show HEAD:**` is not a `:*` rule, deliberately. The CLI reads a body
+# ending `:*` as a prefix followed by a space, so `Bash(git show HEAD:*)`
+# never matched `git show HEAD:<path>` — the form the prompts prescribe — and
+# did match `git show HEAD <other-ref>`. A body holding a `*` that does not
+# end `:*` is the CLI's wildcard rule: `git show HEAD:` then anything (DESIGN
+# §8 *A reader's grant names the form its prompt prescribes, as the CLI
+# reads it*).
 SATISFIED_PROBE_TOOLS = (
     f"{_JUDGE_READ_BASE},"
     "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(wc:*),Bash(grep:*),"
     "Bash(rg:*),Bash(file:*),Bash(stat:*),Bash(pwd),Bash(echo:*),"
-    "Bash(git show HEAD:*),Bash(git diff:*),Bash(git status:*)"
+    "Bash(git show HEAD:**),Bash(git diff:*),Bash(git status:*)"
 )
 # TREE_READER_TOOLS — SATISFIED_PROBE_TOOLS plus the read-only verbs a reader
 # of the tree reaches for, for the two base-tree readers whose refusals were
 # measured: the satisfied probe and the delivery judge (DESIGN §8 *A
 # base-tree reader has the verbs a reader reaches for*). Never without the
 # PreToolUse hook `_worker_guard` gives this exact list
-# (`_tree_reader_hook_settings`): it holds `git grep` to the working tree,
-# the index or HEAD — discipline (1) above — and drops a leading `cd` into
-# the worker's own cwd, which the CLI otherwise refuses as a compound.
+# (`_tree_reader_hook_settings`): it drops a leading `cd` into the worker's
+# own cwd, which the CLI otherwise refuses as a compound. Its `git grep` keeps
+# discipline (1) above as every base-tree reader's git does
+# (`_base_tree_git_denial`).
 # Measured (bench LB re-run 3, this list and hook against the list above):
 # the judge's unread item-samples 69 -> 17 of 276, its refusals 53 -> 30,
 # the hook denied no call. The verbs write nothing these workers could not
 # write already: their grants write only their own directories
 # (`_worker_grants`), so `awk`'s `system()`, `sed`'s `w`, `sort -o` and
-# `git grep -O` reach no tree and no run state.
+# `git grep -O` reach no tree and no run state; and a git they start finds no
+# commit but the reader's own (`_reader_repo_dir`).
 TREE_READER_TOOLS = (
     f"{SATISFIED_PROBE_TOOLS},"
     "Bash(git grep:*),Bash(sed -n:*),Bash(awk:*),Bash(sort:*),Bash(cut:*),"
     "Bash(git ls-files:*)"
 )
+# The base-tree lists: a worker on one reads HEAD's tree, and its git may name
+# no revision but HEAD and the commits its input names (discipline (1);
+# `_base_tree_git_denial`).
+BASE_TREE_TOOLS = (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
+
+
+def _is_base_tree_reader(allowed_tools: str) -> bool:
+    """A worker that reads one tree's HEAD (discipline (1), DESIGN §8): its
+    tools are one of the base-tree lists."""
+    return allowed_tools in (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
 
 # DISALLOWED_TOOLS is the hard-deny list passed via --disallowedTools to
 # every worker.  Unlike --allowedTools (permission-tier only, bypassed by
@@ -3332,7 +3417,8 @@ INTENT_ANSWERS = ("yes", "no")
 # free-text `no_reason` struck a required, unmet item in 1 of 6 samples; the
 # typed facts struck it in 0 of 18).
 INTENT_TASK_ASKS = ("all", "part", "none")
-INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form")
+INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form",
+                  "reading")
 INTENT_EVIDENCE_SOURCES = ("code", "history", "task", "report", "web")
 # The evidence sources code checks verbatim; `web` is not checked.
 INTENT_CHECKED_SOURCES = ("code", "history", "task", "report")
@@ -3601,6 +3687,11 @@ SCHEMAS: dict[str, dict] = {
                         # `git diff` in code at the delivery gate.
                         "untouched_paths": {"type": "array",
                                             "items": {"type": "string"}},
+                        # Set only when the item's whole content is that
+                        # this command, copied from the item, succeeds;
+                        # settled by its exit code in code at the delivery
+                        # gate (DESIGN §8 *Code settles what code can*).
+                        "passing_command": {"type": "string"},
                         # A part that holds at EVERY place a pattern occurs
                         # (DESIGN §8 *A sweep's instances are items*): the
                         # classifier says which part and what pattern; code
@@ -3875,22 +3966,30 @@ SCHEMAS: dict[str, dict] = {
             "self_reported_risks": _self_reported_risks_schema(),
             # DESIGN §9 *A stale finding is not a bug*. Asked for only when
             # the subtask declares `fixes_reported_symptom: true`; the id
-            # prefix is not the signal. Same flat, single-required-bool
-            # shape as the field above,
-            # for the same decoder-safety reason.
+            # prefix is not the signal. Same flat, single-required-field
+            # shape as the field above, for the same decoder-safety reason.
             "symptom_evidence": {
                 "type": "object",
-                "required": ["reproduced"],
+                "required": ["outcome"],
                 "properties": {
-                    # Did the reported symptom actually occur on the base
-                    # tree, before any of this subtask's work?
-                    "reproduced": {"type": "boolean"},
+                    # What happened on the base tree, before any of this
+                    # subtask's work. Three values, not a bool: a bool's only
+                    # "no" is "ran it and it did not happen", so a worker that
+                    # never ran the base (#679: it confirmed the defect by
+                    # reading the code) had to claim the symptom absent —
+                    # the claim that feeds the stale-finding note and the
+                    # no-work exit. Not tried is not absent.
+                    "outcome": {"type": "string",
+                                "enum": ["reproduced", "did_not_reproduce",
+                                         "not_attempted"]},
                     "how": {"type": "string"},
                     "observed": {"type": "string"},
-                    # Why it could not be reproduced. A finding that no
+                    # Why it did not reproduce when run. A finding that no
                     # longer reproduces is usually already fixed — which is
                     # the outcome this exists to surface.
                     "not_reproduced_reason": {"type": "string"},
+                    # Why the base was not run.
+                    "not_attempted_reason": {"type": "string"},
                 },
             },
             "checkpoint_path": {"type": ["string", "null"]},
@@ -5164,7 +5263,9 @@ SCHEMAS: dict[str, dict] = {
                 "properties": {
                     # Repo-relative path, or "RECORD" (the executed-
                     # commands record), or "ABSENT" / "ABSENT:<pathspec>"
-                    # (an extended regex that must match nothing).
+                    # (an extended regex that must match nothing), or
+                    # "UNCHANGED:<path>" (a literal file or directory no
+                    # file of which changed since the run's own start).
                     "path": {"type": "string"},
                     "line_start": {"type": "integer"},
                     "line_end": {"type": "integer"},
@@ -5343,7 +5444,9 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
-                     "item_span_quote", "entry_point", "reason"],
+                     "item_span_quote", "entry_point", "observed_deviation",
+                     "untested_scope", "reading_settled", "conflicts_with",
+                     "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -5357,6 +5460,32 @@ SCHEMAS: dict[str, dict] = {
             # The span of the item text the assertion tests, verbatim.
             "item_span_quote": {"type": "string"},
             "entry_point": {"type": "string"},
+            # What the sample conceded, as data (DESIGN §8 *One re-ask*,
+            # #660): what the finished tree does that differs from the
+            # item's own words ("" if none), and the item's spans a probe
+            # through a public entry point could assert and its probe did
+            # not. A could_not_demonstrate reporting either is re-asked
+            # (`_falsifier_conceded`).
+            "observed_deviation": {"type": "string"},
+            "untested_scope": {"type": "array", "items": {"type": "string"}},
+            # The sample's reading, as data (DESIGN §8 *A confirmed probe's
+            # reading is the task's to settle*, #699): whether the item's own
+            # words settle what the probe asserts, and each other required
+            # item whose stated behaviour cannot hold together with it, with
+            # a verbatim quote code checks (`_falsifier_reading_conflicts`).
+            "reading_settled": {"type": "boolean"},
+            "conflicts_with": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["item_index", "item_quote"],
+                    "properties": {
+                        "item_index": {"type": "integer", "minimum": 0},
+                        "item_quote": {"type": "string"},
+                    },
+                },
+            },
             "reason": {"type": "string"},
         },
     },
@@ -5898,13 +6027,18 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["same_entry_point", "same_input_by_meaning",
-                     "same_observable", "mutually_exclusive", "evidence",
-                     "explanation"],
+                     "same_observable", "mutually_exclusive",
+                     "needs_new_distinction", "evidence", "explanation"],
         "properties": {
             "same_entry_point": {"type": "boolean"},
             "same_input_by_meaning": {"type": "boolean"},
             "same_observable": {"type": "boolean"},
             "mutually_exclusive": {"type": "boolean"},
+            # Whether the joint implementation needs a distinction the
+            # production code does not make today (#665, benched: DESIGN
+            # §8 *"Both can hold" does not keep a run-written case against
+            # an item*). Read only by `_contradiction_asks`.
+            "needs_new_distinction": {"type": "boolean"},
             "evidence": {
                 "type": "array",
                 "minItems": 1,
@@ -6630,11 +6764,28 @@ class DiskLowSpace(BaseException):
         self.raw_message = raw_message
 
 
+class WorkerBudgetExhausted(BaseException):
+    """Raised by `State.bump_workers` when the run would spawn a worker past
+    `max_total_workers` (DESIGN §13 *An exhausted budget stops the run*).
+
+    The operator's ceiling, not a worker that failed: a `BaseException`, as
+    `DiskLowSpace`, so no step's `except WorkerError` / `except Exception`
+    — which degrade a crashed worker to a warning, a retry or an advisory
+    skip — can absorb it. While it was a `WorkerError`, the final conformer
+    counted its worker inside its own `except WorkerError`, recorded the
+    stop as a crashed round and the run went on to a held-out evaluation
+    (#621). `main()` ends the run in its `WorkerError` arm: state saved,
+    exit 1, resumable once `--max-workers` is raised."""
+
+
 class TerminalAuthFailure(BaseException):
     """Raised when a `claude -p` envelope shows the container's OAuth
     session has expired or was never logged in — a state that cannot
     recover without a human running `claude /login` (or the run being
-    restarted with a fresh `CLAUDE_CODE_OAUTH_TOKEN`).
+    restarted with a fresh `CLAUDE_CODE_OAUTH_TOKEN`). A worker holds the
+    host's current login (`_renew_worker_login`, DESIGN §6 *The host
+    refreshes; the run follows*), so this is reached only when the host had
+    no later one to give it either.
 
     Distinct from RateLimitedExit's 401/429/529 case: there the gateway
     rejected an in-flight request and a later retry can succeed once the
@@ -6712,6 +6863,21 @@ _SESSION_LIMIT_RESET = re.compile(
 # status strings ("exceeded", "denied", "blocked", etc.) without
 # hardcoding a guess at the terminal value.
 _RATE_LIMIT_ALLOWED_STATUSES = ("allowed", "allowed_warning")
+
+
+def _rate_limit_refuses_request(info: dict) -> bool:
+    """Whether a `rate_limit_event`'s `rate_limit_info` refuses the request.
+
+    `status` is the verdict of one subscription window (`rateLimitType`), not
+    of the request: past a weekly cap with extra usage enabled, every call
+    carries `status:"rejected"` while being served from overage. The CLI
+    marks that case itself — `isUsingOverage` is true exactly when the window
+    is rejected and `overageStatus` is allowed — so the flag is read, not
+    re-derived (DESIGN §6 *Rate-limited*)."""
+    status = info.get("status")
+    if status is None or status in _RATE_LIMIT_ALLOWED_STATUSES:
+        return False
+    return info.get("isUsingOverage") is not True
 
 
 def _detect_session_limit(text: str) -> RateLimitedExit | None:
@@ -6831,6 +6997,58 @@ def _signal_pids(pids: set[int], sig: int) -> None:
             pass
 
 
+def _proc_start_time(pid: int) -> int | None:
+    """The kernel's start time of live process `pid` (`/proc/<pid>/stat`
+    field 22, clock ticks since boot), or None when no such process exists
+    or it is a zombie.
+
+    PID plus start time is a process's identity: the kernel reissues a PID
+    once its process exits, never the start time it carried (DESIGN §6 *A
+    reaped descendant is the process that was observed*). The fields are
+    read after the LAST `)` because field 2, the command name, may itself
+    contain spaces and parentheses; field 3 (state) is then the first."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    fields = data[data.rindex(b")") + 2:].split()
+    if fields[0] in (b"Z", b"X"):
+        return None
+    return int(fields[19])
+
+
+def _signal_observed(observed: dict[int, int], sig: int) -> set[int]:
+    """Send `sig` to each observed process (PID -> start time) that is still
+    that very process, and return the PIDs actually signalled.
+
+    The pidfd is opened first and the start time re-read while it is held:
+    a pidfd names one process for its whole life, so a PID reissued to some
+    other process — another worker's, or one of leerie's own measurements,
+    in the run's shared PID namespace — fails the comparison and is never
+    signalled, and nothing can take the PID between the check and the
+    signal (DESIGN §6 *A reaped descendant is the process that was
+    observed*). A process that has exited, or is a zombie, is not
+    signalled and not counted. Like `_signal_pids`, it never waits: the
+    zombie reaper is the single reaping point."""
+    signalled: set[int] = set()
+    for pid, start in observed.items():
+        try:
+            pidfd = os.pidfd_open(pid)
+        except OSError:
+            continue
+        try:
+            if _proc_start_time(pid) != start:
+                continue
+            signal.pidfd_send_signal(pidfd, sig)
+            signalled.add(pid)
+        except OSError:
+            continue
+        finally:
+            os.close(pidfd)
+    return signalled
+
+
 # Mid-run reaping thresholds (DESIGN §6 *Mid-run PID reaping*).
 # High-water: arm reaping when pids.current/pids.max reaches this ratio.
 # Low-water: stop killing once pressure drops below this ratio (hysteresis).
@@ -6852,7 +7070,7 @@ _PID_REAP_CRITICAL_WATER = 0.90
 _PID_REAP_CRITICAL_AGE_SEC = 5
 
 
-def _reparented_orphans(seen: set[int],
+def _reparented_orphans(seen: Collection[int],
                         min_age: int | None = None) -> list[int]:
     """Return PIDs from `seen` that are currently alive, reparented to
     init (ppid==1), and older than `min_age` seconds — sorted oldest-first
@@ -6935,8 +7153,9 @@ _PID_EXHAUSTION_ERROR_THRESHOLD = 3
 
 
 class _DescendantTracker:
-    """Background poller that accumulates every PID ever observed as a
-    descendant of `leader_pid` during the leader's lifetime.
+    """Background poller that records every descendant of `leader_pid` it
+    observes during the leader's lifetime, by identity (PID and start time),
+    for as long as that process lives.
 
     Why this is needed (DESIGN §6): Claude Code's Bash tool uses
     `run_in_background: true` to fire-and-forget long-running commands
@@ -6952,10 +7171,13 @@ class _DescendantTracker:
     orphans of init. A snapshot taken at exit-time finds nothing.
 
     Fix: take snapshots THROUGHOUT the worker's life, while the PPID
-    chain is still intact, and remember every PID we ever saw. At exit
-    time, SIGKILL the accumulated set. Anything that died naturally
-    yields ProcessLookupError (swallowed); anything still alive gets
-    reaped.
+    chain is still intact, and remember each descendant as PID -> start
+    time. Each poll forgets a descendant that is no longer the process it
+    observed (exited, or its PID reissued), so `_seen` is what is still
+    alive. At exit time, SIGKILL what remains through `_signal_observed`,
+    which signals a PID only while it is still the recorded process, and
+    report how many were signalled (DESIGN §6 *A reaped descendant is the
+    process that was observed, and the count is what was alive*).
 
     Polling cost is negligible: ~10ms per `ps` call every 500ms ≈ 2%
     CPU during a worker's run. There is one tracker instance per
@@ -6967,7 +7189,12 @@ class _DescendantTracker:
                  cgroup_sid: str | None = None):
         self._leader_pid = leader_pid
         self._cgroup_sid = cgroup_sid
-        self._seen: set[int] = set()
+        # PID -> start time (`_proc_start_time`) of each observed
+        # descendant still alive as itself.
+        self._seen: dict[int, int] = {}
+        # Whether any descendant was ever observed: drives the poll-rate
+        # slowdown, which `_seen` cannot once exited descendants leave it.
+        self._observed_any = False
         self._task: asyncio.Task | None = None
         self._stopped = False
 
@@ -6976,11 +7203,29 @@ class _DescendantTracker:
         if self._task is None:
             self._task = asyncio.create_task(self._poll_loop())
 
+    def _observe(self, descendants: set[int]) -> None:
+        """Record `descendants` by identity and forget every recorded one
+        that is no longer the process observed. A descendant enumerated
+        anew is recorded with its current start time; a recorded one
+        absent from this snapshot (typically a reparented orphan) stays
+        only while its start time still matches."""
+        current: dict[int, int] = {}
+        for pid in descendants:
+            start = _proc_start_time(pid)
+            if start is not None:
+                current[pid] = start
+        for pid, start in self._seen.items():
+            if pid not in current and _proc_start_time(pid) == start:
+                current[pid] = start
+        self._seen = current
+        if descendants:
+            self._observed_any = True
+
     async def _poll_loop(self) -> None:
         try:
             while not self._stopped:
                 descendants = _enumerate_descendants(self._leader_pid)
-                self._seen.update(descendants)
+                self._observe(descendants)
                 # Publish to the zombie reaper's allowlist (DESIGN §6 *Zombie
                 # reaping*). These PIDs are observed descendants of a worker
                 # we spawned — never asyncio's own children — so reaping them
@@ -7011,7 +7256,6 @@ class _DescendantTracker:
                                 else _PID_REAP_MIN_AGE_SEC)
                             candidates = _reparented_orphans(
                                 self._seen, min_age)
-                            killed: set[int] = set()
                             for pid in candidates:
                                 recheck = _cgroup_stat(self._cgroup_sid)
                                 if recheck is None:
@@ -7019,18 +7263,22 @@ class _DescendantTracker:
                                 rc, rm, _, _ = recheck
                                 if rm <= 0 or rc / rm < _PID_REAP_LOW_WATER:
                                     break
-                                _signal_pids({pid}, signal.SIGKILL)
-                                killed.add(pid)
-                            # Prune killed PIDs from _seen so stop_and_reap
-                            # doesn't double-signal them (harmless but noisy).
-                            self._seen -= killed
-                if not descendants and self._seen:
+                                # Identity-checked: a candidate whose PID now
+                                # names another process (after the subreaper,
+                                # every worker's orphans share our ppid) is
+                                # not signalled.
+                                _signal_observed({pid: self._seen[pid]},
+                                                 signal.SIGKILL)
+                                # Forgotten either way: signalled, or no
+                                # longer the process observed.
+                                del self._seen[pid]
+                if not descendants and self._observed_any:
                     # Worker has been alive long enough to spawn at
                     # least one descendant AND that descendant is now
                     # gone (reparented to init, or naturally exited).
                     # Slow down to save ps calls during the worker's
-                    # winding-down phase — our accumulated `_seen` set
-                    # already holds the orphan PIDs we'll SIGKILL at
+                    # winding-down phase — `_seen` already holds the
+                    # orphans still alive that we'll SIGKILL at
                     # stop_and_reap.
                     await asyncio.sleep(_DESCENDANT_POLL_SEC * 2)
                 else:
@@ -7044,14 +7292,16 @@ class _DescendantTracker:
             return
 
     async def stop_and_reap(self) -> int:
-        """Stop polling, SIGKILL every accumulated PID, return the
-        count signaled. Safe to call multiple times. Always runs at
-        worker exit, success-path AND failure-path."""
+        """Stop polling, SIGKILL every observed descendant still alive as
+        the process observed, and return how many were signalled — the
+        processes that survived the worker, not every one it ever ran.
+        Safe to call multiple times. Always runs at worker exit,
+        success-path AND failure-path."""
         self._stopped = True
         if self._task is not None:
             # One final snapshot to catch anything spawned since the
             # last poll cycle (still cheap — one `ps` call).
-            self._seen.update(_enumerate_descendants(self._leader_pid))
+            self._observe(_enumerate_descendants(self._leader_pid))
             # Fire-and-forget cancel: the poll loop notices `_stopped`
             # at its next iteration and exits cleanly. We don't `await`
             # the cancelled task here because doing so would block at
@@ -7062,9 +7312,9 @@ class _DescendantTracker:
             # reaps it on shutdown.
             self._task.cancel()
             self._task = None
-        if self._seen:
-            _signal_pids(self._seen, signal.SIGKILL)
-        return len(self._seen)
+        signalled = _signal_observed(self._seen, signal.SIGKILL)
+        self._seen = {}
+        return len(signalled)
 
 
 async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
@@ -7084,13 +7334,15 @@ async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
     SIGKILL the remainder; reap the leader. Init reaps any descendants we
     cannot, once they exit.
 
-    Idempotent and exception-safe: this runs only from `_invoke`'s and
-    `_run_proc`'s `except` blocks (abnormal-exit paths). Success-path
-    cleanup of detached backgrounded subprocesses (Claude Code's Bash
-    tool with `run_in_background: true`) is handled separately by
-    `_DescendantTracker`, because by the time a clean `claude -p` exit
-    is observable to leerie those subprocesses have already reparented to
-    PID 1 and are no longer reachable from this helper's PPID walk.
+    Idempotent and exception-safe: this runs from `_invoke`'s and
+    `_run_proc`'s `except` blocks (abnormal-exit paths) and from
+    `_invoke`'s stream reader at a worker's genuine result, which ends the
+    worker (DESIGN §6 *A worker ends at its result*) while its PPID chain
+    is still intact. Cleanup of detached backgrounded subprocesses (Claude
+    Code's Bash tool with `run_in_background: true`) after a clean
+    `claude -p` exit is handled separately by `_DescendantTracker`,
+    because by then those subprocesses have already reparented to PID 1
+    and are no longer reachable from this helper's PPID walk.
     All signal-delivery races (process already gone, PGID recycled)
     are swallowed; the helper never raises.
 
@@ -7210,10 +7462,14 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     there, never in the user's repository (DESIGN §6 *The run's own repository*).
     The run is gone; `resume` can't recover it.
 
-    If `full_purge` is False (SIGTERM/SIGHUP/exception): state.json and
-    the run branch are left intact so `resume <id>` can
-    continue the run. This is the conservative default for "external
-    process killed me, user probably wants to recover.\""""
+    If `full_purge` is False (SIGTERM/SIGHUP/exception, a rate-limit
+    pause): state.json and the run branch are left intact so `resume <id>`
+    can continue the run, and so is each kept tree whose install leerie
+    persisted (`_kept_install_record_path`), with the run's stores its
+    install's output outside the tree lives in: the resume moves it with
+    its install kept (DESIGN §8 *A kept tree's install survives a resume*).
+    This is the conservative default for "external process killed me, user
+    probably wants to recover.\""""
     if st is None or st.run_id is None:
         return
     aliases = _run_dir_aliases(st.run_dir)
@@ -7260,9 +7516,21 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
             own_repo = _run_repo_of(st.run_dir, alias)
         except (OSError, subprocess.TimeoutExpired):
             own_repo = None
+        # A kept tree whose install leerie recorded stays for the resume,
+        # and with it the run's stores that install reads; a purge keeps
+        # nothing.
+        kept = set() if full_purge or not worktrees_dir.is_dir() else {
+            e.name for e in worktrees_dir.iterdir()
+            if e.is_dir() and not e.is_symlink()
+            and (rec := _kept_install_record_path(e)) is not None
+            and rec.is_file()}
+        if kept:
+            kept.add(STORES_HOME_NAME)
+            log(f"  cleanup: keeping {len(kept) - 1} kept tree(s) with a "
+                "recorded install, and the run's stores, for the resume")
         if worktrees_dir.is_dir():
             for entry in worktrees_dir.iterdir():
-                if not entry.is_dir():
+                if not entry.is_dir() or entry.name in kept:
                     continue
                 # A committing tree of its own repository: its branch taken,
                 # then the tree and its repository removed; kept when the take
@@ -8174,13 +8442,127 @@ def _drop_view(leerie_dir: Path, tree: Path) -> None:
 
 
 def _forget_installs(tree: Path) -> None:
-    """Every record this process keeps of an install in `tree`: a tree made
-    again at its path installs afresh."""
+    """Every record leerie keeps of an install in `tree`, this process's and
+    the persisted one of a kept tree (`_drop_kept_install_record`): a tree
+    made again at its path installs afresh."""
     real = os.path.realpath(tree)
     for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
-                 _DEPS_KEPT, _INSTALL_OUTPUTS):
+                 _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
+    _DEPS_REUSED.discard(real)
+    _drop_kept_install_record(real)
+
+
+# Each kept tree's install record, persisted where no grant reaches
+# (`<run-dir>/kept-installs.<alias>/<tree>.json`), so a resumed process can
+# move the tree with its install kept (DESIGN §8 *A kept tree's install
+# survives a resume*).
+KEPT_INSTALLS_NAME = "kept-installs"
+# The image the run's container runs, by content (the launcher's: its id, or
+# the repository image's content-addressed reference). Part of the toolchain
+# a persisted install record is read back under; unset, nothing is persisted.
+IMAGE_ID_ENV = "LEERIE_IMAGE_ID"
+
+
+def _kept_install_record_path(tree: str | Path) -> Path | None:
+    """Where the install record of the kept tree `tree` (a directory of
+    `<run-dir>/worktrees.<alias>/`) is persisted; None for a tree elsewhere."""
+    t = Path(os.path.realpath(tree))
+    alias = _alias_suffix(t.parent.name, TREES_DIRNAME)
+    if alias is None:
+        return None
+    return t.parent.parent / f"{KEPT_INSTALLS_NAME}.{alias}" / f"{t.name}.json"
+
+
+def _install_toolchain_identity(st: "State") -> str | None:
+    """The toolchain an install is made with, as a resumed process compares
+    it (DESIGN §8 *A kept tree's install survives a resume*): leerie's
+    version and commit, the image the container runs (`IMAGE_ID_ENV`) and
+    the tool versions the run resolved. None when the image is not named:
+    then no install record is persisted or read."""
+    image = os.environ.get(IMAGE_ID_ENV, "")
+    if not image:
+        return None
+    versions = (st.data.get("provision") or {}).get("mise_versions") or {}
+    return hashlib.sha256(json.dumps(
+        [_read_version(), os.environ.get("LEERIE_COMMIT", ""), image,
+         versions], sort_keys=True).encode()).hexdigest()
+
+
+def _persist_kept_install(st: "State", tree_key: str) -> None:
+    """Persist what this process records of the install in the kept tree
+    `tree_key` (a realpath): its `_KEPT_INSTALLS` entry, a writer checkout's
+    cache set (`_CLONE_CACHES`, relative to the run's stores home) and file
+    times (`_CLONE_TIMES`), and the recipe its key was read with
+    (`_KEYED_INPUTS`), under the toolchain identity. With no entry or no
+    identity, the persisted record is dropped."""
+    path = _kept_install_record_path(tree_key)
+    if path is None:
+        return
+    made = _KEPT_INSTALLS.get(tree_key)
+    ident = _install_toolchain_identity(st)
+    if made is None or ident is None:
+        _drop_kept_install_record(tree_key)
+        return
+    (outs, listing, digest), (files, opened) = made[1], made[2]
+    cache = _CLONE_CACHES.get(tree_key)
+    keyed = _KEYED_INPUTS.get(made[0])
+    record = {
+        "toolchain": ident,
+        "install": [made[0],
+                    [list(outs), base64.b64encode(listing).decode(), digest],
+                    [sorted(files), sorted(opened)], *made[3:]],
+        "clone_cache": (None if cache is None else
+                        os.path.relpath(cache, _stores_home(st.run_dir))),
+        "clone_times": _CLONE_TIMES.get(tree_key),
+        "recipe": None if keyed is None else keyed[0],
+    }
+    run_dir = path.parent.parent
+    _mkdir_private(path.parent, run_dir)
+    _write_beneath(run_dir, path, json.dumps(record).encode(), mode=0o600)
+
+
+def _drop_kept_install_record(tree: str | Path) -> None:
+    """Remove the persisted install record of the kept tree `tree`, if any."""
+    path = _kept_install_record_path(tree)
+    if path is not None:
+        _unlink_beneath(path.parent.parent, path)
+
+
+def _load_kept_install(st: "State", tree_key: str) -> None:
+    """Restore, into this process, the persisted install record of the kept
+    tree `tree_key` (a realpath) when it was made with this process's
+    toolchain (`_install_toolchain_identity`); one made with another is
+    dropped. What it restores is only a claim: the install key at the next
+    tip and the move's re-verification of the outputs (`_move_view`,
+    `_install_intact`) still decide whether the install is kept (DESIGN §8
+    *A kept tree's install survives a resume*)."""
+    path = _kept_install_record_path(tree_key)
+    ident = _install_toolchain_identity(st)
+    if path is None or ident is None or not path.is_file():
+        return
+    try:
+        record = json.loads(_read_text_beneath(
+            path.parent.parent, path, limit=READ_LIMIT_LARGE,
+            errors="strict"))
+    except (OSError, ValueError):
+        return
+    if record.get("toolchain") != ident:
+        _drop_kept_install_record(tree_key)
+        return
+    key, (outs, listing, digest), (files, opened), *rest = record["install"]
+    reads = (frozenset(files), frozenset(opened))
+    _KEPT_INSTALLS[tree_key] = (
+        key, (tuple(outs), base64.b64decode(listing), digest), reads, *rest)
+    _TREE_INSTALL_KEYS[tree_key] = key
+    if record.get("recipe") is not None:
+        _KEYED_INPUTS[key] = (record["recipe"], reads)
+    if record.get("clone_cache") is not None:
+        _CLONE_CACHES[tree_key] = (_stores_home(st.run_dir)
+                                   / record["clone_cache"])
+    if record.get("clone_times") is not None:
+        _CLONE_TIMES[tree_key] = record["clone_times"]
 
 
 async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> None:
@@ -9822,6 +10204,18 @@ def _record_run_died(run_dir: Path) -> None:
         log(f"warning: could not record the run's failure in run.json: {e}")
 
 
+def _record_run_report(run_dir: Path) -> None:
+    """Write the run's report as its invocation ends (`_write_run_report`).
+    Best-effort, like every exit-arm write: a report that cannot be written
+    never replaces the exit it summarises."""
+    try:
+        _write_run_report(run_dir)
+    except Exception as e:  # noqa: BLE001 — an exit arm must not raise
+        log(f"warning: could not write the run's report "
+            f"{_operator_path(Path(run_dir) / RUN_REPORT_NAME)}: "
+            f"{_exc_text(e)}")
+
+
 def _clear_run_died(run_dir: Path) -> None:
     """A new invocation of the run has not died: clear the last one's
     `failed_at`, so a run resumed to completion is not listed `failed`."""
@@ -9910,7 +10304,9 @@ def _records_the_run_death(
     `main()` returns a pause's, an interrupt's or a completion's exit code
     and raises only for a death, an interrupt or a deferred clarification
     (`EXIT_NEEDS_ANSWERS`), so the code it returns is
-    exited with here."""
+    exited with here. Every exit it sees of an armed invocation, after the
+    death record, writes the run's report (`_write_run_report`; DESIGN §14
+    *Every run leaves one report, derived from its records*)."""
     @functools.wraps(main_fn)
     def owner() -> None:
         global _RUN_DEATH_OWNER
@@ -9922,6 +10318,8 @@ def _records_the_run_death(
                 _record_run_died(_RUN_DEATH_OWNER)
             raise
         finally:
+            if _RUN_DEATH_OWNER is not None:
+                _record_run_report(_RUN_DEATH_OWNER)
             _RUN_DEATH_OWNER = None
         if code:
             sys.exit(code)
@@ -10084,14 +10482,16 @@ def _run_status_for(run: dict, leerie_root: Path) -> str:
 
 def _with_run_layout(status: str, state: dict | None) -> str:
     """`other-leerie` for a run with work left whose run directory another
-    leerie's layout made, which this one refuses to resume (DESIGN §6 *A run
-    directory is continued only by a leerie of its layout*); else `status`.
+    leerie's layout made, which this one neither resumes nor carries forward
+    (DESIGN §6 *A run directory is continued only by a leerie of its
+    layout*); else `status`.
     `state` is the run's `state.json`; an orphan or unread one says nothing
     about a layout."""
     if (status in _AUTO_RESUMABLE_STATUSES and state
             and not state.get("_orphan")
             and state.get("run_layout")
-            != _run_layout_for(len(state.get("repos") or {}))):
+            != _run_layout_for(len(state.get("repos") or {}))
+            and not _run_layout_migratable(state.get("run_layout"))):
         return "other-leerie"
     return status
 
@@ -13660,6 +14060,75 @@ def _exec_lock() -> _ExecLock:
     return lock
 
 
+class _WorkerClock:
+    """Wall time during which at least one worker counted on this clock
+    exists (DESIGN §13 *The re-drive budget is worker time, not wall
+    time*): overlapping sessions count once, the time between them not at
+    all."""
+
+    def __init__(self) -> None:
+        self._busy = 0.0
+        self._active = 0
+        self._since = 0.0
+
+    def start(self) -> None:
+        if not self._active:
+            self._since = time.monotonic()
+        self._active += 1
+
+    def stop(self) -> None:
+        self._active -= 1
+        if not self._active:
+            self._busy += time.monotonic() - self._since
+
+    def seconds(self) -> float:
+        return self._busy + (time.monotonic() - self._since
+                             if self._active else 0.0)
+
+
+# Every worker of the process ticks the root clock; a scope (`_worker_clock`)
+# counts only the workers started in its context — the tasks it starts
+# inherit it.
+_WORKER_ROOT_CLOCK = _WorkerClock()
+_WORKER_CLOCKS: contextvars.ContextVar[tuple[_WorkerClock, ...]] = (
+    contextvars.ContextVar("leerie_worker_clocks", default=()))
+
+
+@contextlib.contextmanager
+def _worker_clock() -> Iterator[_WorkerClock]:
+    """A clock of the worker time spent inside this scope: what a re-drive
+    window charges `redrive_spent_sec`."""
+    clock = _WorkerClock()
+    token = _WORKER_CLOCKS.set((*_WORKER_CLOCKS.get(), clock))
+    try:
+        yield clock
+    finally:
+        _WORKER_CLOCKS.reset(token)
+
+
+@contextlib.contextmanager
+def _worker_session() -> Iterator[None]:
+    """One worker's existence, on the root clock and every scoped clock of
+    the context: `_invoke` holds it from the spawn (the execution lock
+    already held, so a wait for it is never counted) until the process has
+    exited."""
+    clocks = (_WORKER_ROOT_CLOCK, *_WORKER_CLOCKS.get())
+    for c in clocks:
+        c.start()
+    try:
+        yield
+    finally:
+        for c in clocks:
+            c.stop()
+
+
+def _worker_seconds() -> float:
+    """The worker-time reading of the innermost scoped clock, else the
+    root clock's: a window charges the difference of two readings."""
+    clocks = _WORKER_CLOCKS.get()
+    return (clocks[-1] if clocks else _WORKER_ROOT_CLOCK).seconds()
+
+
 def _exec_lock_held() -> bool:
     """Whether the calling context holds the execution lock, shared or
     exclusive: what a synchronous confined spawn (`_ts_script_run`) checks,
@@ -13687,6 +14156,138 @@ async def _held_out_section(st: object) -> AsyncIterator[None]:
         yield
 
 
+# DESIGN §14 *Every repository command leaves one record*: one line per
+# confined repository command in `<run-dir>/commands.ndjson`, written by the
+# spawners only (`_run_streaming`, `_run_confined_capture`, `_ts_script_run`).
+COMMANDS_RECORD_NAME = "commands.ndjson"
+# The run the records go to: set by the entry's confinement check
+# (`_require_confinement`), so a fresh run, `resume` and `--phase` append to
+# one file; None (a test, a host helper) records nothing.
+_COMMANDS_RECORD_RUN: Path | None = None
+
+
+class CommandPurpose(NamedTuple):
+    """Why the commands started in this context run: `purpose`, what the
+    run started them for, and `reasons`, outermost first, every reason the
+    run is repeating a command on purpose (`_command_purpose`)."""
+    purpose: str | None = None
+    reasons: tuple[str, ...] = ()
+
+
+_COMMAND_PURPOSE: contextvars.ContextVar[CommandPurpose] = (
+    contextvars.ContextVar("leerie_command_purpose",
+                           default=CommandPurpose()))
+
+
+@contextlib.contextmanager
+def _command_purpose(purpose: str | None = None, *,
+                     reason: str | None = None) -> Iterator[None]:
+    """Declare, for every repository command started inside, what the run
+    starts it for (`purpose`, replacing an outer one) and, for a deliberate
+    re-run, why (`reason`, appended to the outer ones). Read by
+    `_record_command`; a task or thread started inside inherits it."""
+    cur = _COMMAND_PURPOSE.get()
+    token = _COMMAND_PURPOSE.set(CommandPurpose(
+        purpose if purpose is not None else cur.purpose,
+        cur.reasons + ((reason,) if reason is not None else ())))
+    try:
+        yield
+    finally:
+        _COMMAND_PURPOSE.reset(token)
+
+
+def _append_ndjson(path: Path, record: dict) -> None:
+    """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
+    a whole last line rather than a partial one that breaks NDJSON readers.
+    Every telemetry stream in the run directory is written through it."""
+    line = json.dumps(record, separators=(",", ":")) + "\n"
+    with path.open("a") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _file_sha256(path: str) -> str | None:
+    """SHA-256 of the regular file at `path`, never through a link at its
+    end; None when it is no regular file or cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        h = hashlib.sha256()
+        while chunk := os.read(fd, 1 << 20):
+            h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+async def _command_facts(cwd: str | None,
+                         sandbox: HeldOutSandbox | None) -> dict:
+    """What a command's record says about what it ran on, read before it
+    runs: the tree (`HEAD^{tree}` of `cwd`, the identity a measurement's
+    memo uses) and whether it was dirty by I1's reading without the
+    fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
+    say; the install `cwd` holds — its key and whether
+    it ran over what a moved view kept; and for a held-out sandbox the
+    SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
+    repository command leaves one record*)."""
+    facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
+                   "install_key": None, "install_reused": None}
+    if cwd is not None:
+        tree = os.path.abspath(cwd)
+        facts["tree"] = await _committed_tree_sha(tree)
+        if facts["tree"] is not None:
+            # I1's reading but the fresh-index rehash, whose cost is the
+            # tree's size (`_tree_dirt(rehash=False)`).
+            dirt = await _tree_dirt(tree, rehash=False)
+            facts["dirty"] = None if dirt is None else dirt != []
+        key = os.path.realpath(tree)
+        made = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+        if made is not None:
+            facts["install_key"] = made[0]
+            facts["install_reused"] = _INSTALL_REUSED.get(key, False)
+    if sandbox is not None:
+        facts["placed"] = {rel: _file_sha256(src)
+                           for src, rel in sandbox.place}
+        facts["replaced"] = {rel: _file_sha256(src)
+                             for src, rel in sandbox.replace}
+        facts["removed"] = list(sandbox.remove)
+    return facts
+
+
+def _command_facts_sync(cwd: str | None,
+                        sandbox: HeldOutSandbox | None) -> dict:
+    """`_command_facts` for a synchronous spawner, which may run on the
+    event loop's own thread: on a private loop in a helper thread."""
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        return ex.submit(asyncio.run, _command_facts(cwd, sandbox)).result()
+
+
+def _record_command(argv: list[str], *, label: str | None, facts: dict,
+                    start: str, t0: float, outcome: str,
+                    rc: int | None) -> None:
+    """Append one command's record to the run's `commands.ndjson` (DESIGN
+    §14 *Every repository command leaves one record*). Called by the
+    spawners only, once the command has ended; nothing when no run is
+    recording (`_COMMANDS_RECORD_RUN`). Never an environment value."""
+    run_dir = _COMMANDS_RECORD_RUN
+    if run_dir is None:
+        return
+    why = _COMMAND_PURPOSE.get()
+    _append_ndjson(run_dir / COMMANDS_RECORD_NAME, {
+        "ts": now(), "run_id": run_dir.name, "purpose": why.purpose,
+        "rerun_reasons": list(why.reasons), "label": label,
+        "argv": list(argv), **facts, "start": start, "end": now(),
+        "duration_sec": round(time.monotonic() - t0, 3),
+        "outcome": outcome, "rc": rc})
+
+
 async def _run_streaming(
     cmd: list[str],
     *,
@@ -13705,6 +14306,9 @@ async def _run_streaming(
     report_into: bytearray | None = None,
     kill_lines: list[str] | None = None,
     enroll_failure: list[str] | None = None,
+    written_into: list[str] | None = None,
+    reads_of: str | None = None,
+    reads_into: dict | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -13770,6 +14374,20 @@ async def _run_streaming(
     leerie parses is one no other process wrote, and it is never put on
     disk, where the path it named lies in a directory confined code writes
     (DESIGN §6 *Leerie never writes through a path confined code shaped*).
+    `written_into` (a sandbox only): gets the paths, relative to
+    `sandbox.view`, of the view's files the run wrote, which the shim lists
+    through a descriptor of its own once the command has exited (DESIGN §6
+    *A held-out evaluation runs alone*; read by the falsifier's coupling
+    check, DESIGN §8 *Delivery detection*).
+
+    `reads_of` / `reads_into` (an install whose key is read from what it
+    opens, DESIGN §8 *A view moves to the next tip when the install's
+    inputs are unchanged*): the directories tracked at `reads_of` are
+    watched for opens from just before the spawn until the command has
+    exited — after leerie's own reads for its record, which are never the
+    command's (DESIGN §14 *Every repository command leaves one record*) —
+    and `reads_into` gets `whole` (every open was seen, and at least one),
+    `files` and `opened` (`_ReadWatch`'s).
 
     `enroll_failure`: with `cgroup_sid`, gets `_cgroup_enroll`'s reason when
     the broker refused to enroll the process. The command still runs, but
@@ -13812,12 +14430,25 @@ async def _run_streaming(
             "nowhere to go but disk — leerie's own invariant is broken "
             "(DESIGN §6 *Leerie never writes through a path confined code "
             "shaped*). Report this.")
+    if written_into is not None and sandbox is None:
+        die("leerie asked which files a command wrote outside a held-out "
+            "sandbox, where no overlay records them — leerie's own "
+            "invariant is broken (DESIGN §6 *A held-out evaluation runs "
+            "alone*). Report this.")
+    facts: dict | None = None
+    rec: dict = {"start": None, "t0": 0.0, "outcome": "error", "rc": None}
+    watch: _ReadWatch | None = None
+    watch_lost: list[bool] = []
     # The report comes back through an unlinked file in the run's own temp
     # directory, never through the sandbox's paths.
     report_fh = (tempfile.TemporaryFile()
                  if sandbox is not None and sandbox.report is not None
                  else None)
     report_fd = report_fh.fileno() if report_fh is not None else None
+    # So does the list of the view's files the run wrote.
+    written_fh = (tempfile.TemporaryFile() if written_into is not None
+                  else None)
+    written_fd = written_fh.fileno() if written_fh is not None else None
     # Checked in the `finally`, before the caller sees an exit status (DESIGN
     # §6 *A confinement failure stops the run; it is never a result*). A
     # held-out file the tree leaves no room for comes back on a descriptor
@@ -13838,7 +14469,7 @@ async def _run_streaming(
                                        refusal_fd=refusals.fd,
                                        taken_fd=(taken.fd if taken is not None
                                                  else None),
-                                       cpus=None)
+                                       cpus=None, written_fd=written_fd)
             # A command in a run's tree runs on that tree's store set: its
             # own stores for `_TREE_STORE_VARS`, or in a tree a worker
             # writes that side's cache for every store variable (DESIGN §6
@@ -13848,6 +14479,17 @@ async def _run_streaming(
             if cpus:
                 # `os.cpu_count()` reads the host, not the affinity.
                 env = {**env, "PYTHON_CPU_COUNT": str(len(cpus))}
+            # Its record (DESIGN §14 *Every repository command leaves one
+            # record*): the tree as it is when it starts, read before an
+            # install's opens are watched, so leerie's reads are not its.
+            if _COMMANDS_RECORD_RUN is not None:
+                facts = await _command_facts(cwd, sandbox)
+            if reads_of is not None:
+                watch = await asyncio.to_thread(_watch_reads, reads_of)
+                if watch is not None:
+                    asyncio.get_running_loop().add_reader(
+                        watch.fd, lambda w=watch: _drain_reads(w)
+                        or watch_lost.append(True))
             gate_r: int | None = None
             gate_w: int | None = None
             if cgroup_sid is not None or cpus:
@@ -13856,6 +14498,7 @@ async def _run_streaming(
                 proc = await asyncio.create_subprocess_exec(
                     *spawn_cmd,
                     pass_fds=tuple(fd for fd in (gate_r, report_fd,
+                                                 written_fd,
                                                  refusals.fd,
                                                  taken.fd if taken is not None
                                                  else None)
@@ -13873,6 +14516,7 @@ async def _run_streaming(
                 _close_fd(gate_r)
                 _close_fd(gate_w)
                 raise
+            rec["start"], rec["t0"] = now(), time.monotonic()
             _close_fd(gate_r)
             if cgroup_sid is not None:
                 try:
@@ -13927,6 +14571,7 @@ async def _run_streaming(
                         timeout=timeout,
                     )
             except asyncio.TimeoutError:
+                rec["outcome"] = "timeout"
                 if log_fh is not None:
                     try:
                         log_fh.write(f"=== TIMEOUT after {timeout}s ===\n")
@@ -13961,22 +14606,87 @@ async def _run_streaming(
                     pass
 
             rc = proc.returncode if proc.returncode is not None else 0
+            rec["outcome"], rec["rc"] = "exited", rc
             if report_fh is not None and report_into is not None:
                 report_fh.seek(0)
                 report_into += report_fh.read()
+            if written_fh is not None and written_into is not None:
+                written_fh.seek(0)
+                written_into.extend(
+                    os.fsdecode(p) for p in written_fh.read().split(b"\0")
+                    if p)
             return rc, "\n".join(tail)
     finally:
         _cpu_release(cpu_claim)
+        if watch is not None:
+            asyncio.get_running_loop().remove_reader(watch.fd)
+            # A command opens at least its own manifest: one seen opening
+            # nothing was not seen at all (a tree reached by another name),
+            # never "read nothing".
+            whole = (_drain_reads(watch) and not watch_lost
+                     and bool(watch.files or watch.opened))
+            os.close(watch.fd)
+            if reads_into is not None:
+                reads_into.update(whole=whole, files=set(watch.files),
+                                  opened=set(watch.opened))
         if report_fh is not None:
             report_fh.close()
+        if written_fh is not None:
+            written_fh.close()
         try:
-            refusals.check()
-        except ConfinementRefused:
+            if facts is not None and rec["start"] is not None:
+                _record_command(list(cmd), label=label, facts=facts,
+                                start=rec["start"], t0=rec["t0"],
+                                outcome=rec["outcome"], rc=rec["rc"])
+        finally:
+            # A refusal replaces whatever came before it, a record that
+            # could not be written included.
+            try:
+                refusals.check()
+            except ConfinementRefused:
+                if taken is not None:
+                    taken.close()
+                raise
             if taken is not None:
-                taken.close()
-            raise
-        if taken is not None:
-            taken.check()
+                taken.check()
+
+
+async def _run_confined_capture(cmd: list[str], *, grants: WorkerGrants,
+                                cwd: str, env: Mapping[str, str],
+                                timeout: float, label: str
+                                ) -> subprocess.CompletedProcess:
+    """A short confined repository command whose output the caller reads
+    whole (`_run_proc`'s shape): under the execution lock shared, as
+    `_run_streaming`, with a claim of one CPU and its shim's refusals
+    checked, in `_repo_command_env(env)` with `grants`' variables laid
+    over it. Its record is written here, as `_run_streaming` writes its own
+    (DESIGN §14 *Every repository command leaves one record*). Raises
+    `subprocess.TimeoutExpired` on a timeout, as `_run_proc` does."""
+    async with _exec_lock().shared(), _cpu_claimed_async(label, 1) as cpu:
+        # The tree as it is when the command starts.
+        facts = (await _command_facts(cwd, None)
+                 if _COMMANDS_RECORD_RUN is not None else None)
+        # Recorded inside the refusals' check, which replaces whatever the
+        # body raised, a record that could not be written included.
+        with _shim_refusals(label) as refusal_fd:
+            start, t0 = now(), time.monotonic()
+            outcome, rc = "error", None
+            try:
+                r = await _run_proc(
+                    _confined_argv(grants, list(cmd), refusal_fd=refusal_fd,
+                                   cpus=_cpus_arg(cpu)),
+                    cwd=cwd, env=_grant_env(_repo_command_env(env), grants),
+                    timeout=timeout, pass_fds=(refusal_fd,))
+                outcome, rc = "exited", r.returncode
+            except subprocess.TimeoutExpired:
+                outcome = "timeout"
+                raise
+            finally:
+                if facts is not None:
+                    _record_command(list(cmd), label=label, facts=facts,
+                                    start=start, t0=t0, outcome=outcome,
+                                    rc=rc)
+    return r
 
 
 async def _gather_or_cancel(*aws):
@@ -14001,6 +14711,24 @@ async def _gather_or_cancel(*aws):
             # from the cleanup phase.
             pass
         raise
+
+
+async def _finish_despite_cancel(aw: Awaitable[object]) -> object:
+    """Await `aw` to its end even when the calling task is cancelled
+    meanwhile, then re-raise that cancellation; its result otherwise. For a
+    bounded teardown step whose end something else waits on: a worker's
+    cgroup destroy, which its execution-lock release follows (DESIGN §6 *A
+    worker's hold ends with its teardown, however the teardown ends*)."""
+    fut = asyncio.ensure_future(aw)
+    cancelled: asyncio.CancelledError | None = None
+    while not fut.done():
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        raise cancelled
+    return fut.result()
 
 
 # Backstop for `_run_script` invocations of the bundled worktree scripts
@@ -14199,6 +14927,16 @@ def _recorded_repo_roots(st: "State") -> dict[str, str]:
     if not _multi_repo():
         return {}
     return {a: st.data["repos"][a]["root"] for a in _repo_aliases()}
+
+
+def _workspace_checkouts(st: "State") -> list[str | Path]:
+    """Every checkout of the user's the run's repositories are: each recorded
+    root at several, `st.repo_root` at one (a test double may lack it). None
+    of them is read by a base-tree reader (`_worker_grants`)."""
+    if _multi_repo():
+        return list(_recorded_repo_roots(st).values())
+    root = getattr(st, "repo_root", None)
+    return [root] if root is not None else []
 
 
 def _repo_read_trees(st: "State") -> dict[str, str]:
@@ -14514,7 +15252,10 @@ def _admin_dir_of(common: Path, tree: Path) -> Path | None:
                                      errors="strict", limit=READ_LIMIT_CONFIG).strip()
         except (OSError, ValueError):
             continue
-        if os.path.realpath(os.path.dirname(got)) == want:
+        # git >= 2.48 with `worktree.useRelativePaths=true` writes the record
+        # relative to its own administrative directory; resolving it against
+        # the cwd names no tree at all (#625). An absolute record is unchanged.
+        if os.path.realpath(os.path.dirname(os.path.join(d, got))) == want:
             return d
     return None
 
@@ -15303,13 +16044,192 @@ def _record_run_id_for_launcher(run_id: str) -> None:
 # The run-directory layout this leerie writes and reads (DESIGN §6 *A run
 # directory is continued only by a leerie of its layout*). Bump it with any
 # change to what a run directory holds that a later process of the run reads
-# back. The layout before the field, which recorded nothing, counts as 1.
+# back, AND add the step that carries a directory of the previous layout to
+# it (`_RUN_LAYOUT_STEPS`). The layout before the field, which recorded
+# nothing, counts as 1.
 # 4: every store a tree installs from moved beside the trees, into
 # `<run-dir>/worktrees/.stores/` (DESIGN §6 *The write grants on one mount
 # are one mount*). 5: the workspace's sibling layout, `repo.<alias>`,
 # `worktrees.<alias>`, `tree-repos.<alias>`, `clone-gits.<alias>`, and the
 # per-repo keys held only in `repos` (DESIGN §6 *The workspace*).
 RUN_LAYOUT_VERSION = 5
+# The oldest layout a resume carries forward: the steps begin with the first
+# bump made after a run directory of an older layout stopped being refused
+# (#619). Layouts 1 to 3 have no step.
+OLDEST_MIGRATABLE_LAYOUT = 4
+
+
+class RunLayoutMigrationError(RuntimeError):
+    """A run directory a layout step cannot carry forward as it stands."""
+
+
+def _moved_path(p: Path, moves: Mapping[Path, Path]) -> Path:
+    """`p` re-rooted at the new place of the moved directory it lies beneath
+    (or is), else `p`."""
+    for old, new in moves.items():
+        if p == old or p.is_relative_to(old):
+            return new / p.relative_to(old)
+    return p
+
+
+def _repoint_path_record(text: str, prefix: str, old_base: Path,
+                         new_base: Path, moves: Mapping[Path, Path]) -> str:
+    """A line-oriented path record re-pointed after `moves` (DESIGN §6 *A run
+    directory is continued only by a leerie of its layout*): each line that,
+    past its indentation, starts with `prefix` holds a path, absolute or
+    relative to `old_base` (where the record stood before the move). It is
+    resolved there, moved, and written back in its own form: absolute as
+    absolute, relative to `new_base` as relative. A path is a mechanical
+    string; nothing else on the record changes."""
+    out = []
+    for line in text.split("\n"):
+        body = line.lstrip()
+        if not body.startswith(prefix) or not body[len(prefix):].strip():
+            out.append(line)
+            continue
+        raw = body[len(prefix):].strip()
+        p = Path(raw)
+        absolute = p if p.is_absolute() else Path(
+            os.path.normpath(old_base / p))
+        moved = _moved_path(absolute, moves)
+        val = str(moved) if p.is_absolute() else os.path.relpath(moved,
+                                                                 new_base)
+        out.append(line[:len(line) - len(body)] + prefix + val)
+    return "\n".join(out)
+
+
+def _moved_state_paths(value: object, moves: Mapping[Path, Path]) -> object:
+    """`value` (a `state.json` subtree) with every string that IS an absolute
+    path beneath a moved directory re-rooted; every other value as it is."""
+    if isinstance(value, dict):
+        return {k: _moved_state_paths(v, moves) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_moved_state_paths(v, moves) for v in value]
+    if isinstance(value, str) and value.startswith("/") \
+            and "\n" not in value:
+        moved = _moved_path(Path(value), moves)
+        if moved != Path(value):
+            return str(moved)
+    return value
+
+
+def _run_layout_4_to_5(st: "State") -> None:
+    """Layout 4 → 5 (DESIGN §6 *A run directory is continued only by a
+    leerie of its layout*, *The workspace*): the run's one repository's
+    flat directories become their `.<alias>` siblings, every git record
+    naming them is re-pointed, what an install made for the old paths goes,
+    and the per-repo keys move into `repos`. Idempotent: a step an
+    interruption cut short is run again whole."""
+    rd = Path(st.run_dir)
+    alias = _repo_alias()
+    moves = {rd / n: rd / f"{n}.{alias}" for n in (
+        RUN_REPO_NAME, TREES_DIRNAME, TREE_REPOS_NAME, CLONE_GITS_NAME)}
+    for old, new in moves.items():
+        if os.path.lexists(old) and os.path.lexists(new):
+            raise RunLayoutMigrationError(
+                f"both {old.name} and {new.name} exist in the run directory")
+        if os.path.lexists(old):
+            _rename_dir_beneath(rd, old, new)
+    olds = {new: old for old, new in moves.items()}
+
+    def old_of(p: Path) -> Path:
+        return _moved_path(p, olds)
+
+    def repoint(path: Path, prefix: str, base: Path) -> None:
+        if not path.is_file():
+            return
+        text = _read_text_beneath(rd, path, limit=READ_LIMIT_CONFIG,
+                                  errors="strict")
+        new = _repoint_path_record(text, prefix, old_of(base), base, moves)
+        if new != text:
+            _write_beneath(rd, path, new.encode())
+
+    trees_dir = _run_worktrees(rd, alias)
+    trees = sorted(trees_dir / n for n in (
+        _listdir_beneath(rd, trees_dir) if trees_dir.is_dir() else [])
+        if not n.startswith("."))
+    repos = [_run_repo_path(rd, alias)]
+    for parent in (_run_tree_repos(rd, alias), _run_clone_gits(rd, alias)):
+        if parent.is_dir():
+            repos += sorted(parent / n for n in _listdir_beneath(rd, parent))
+    # A ref-less clone's own `.git` borrows the run repository's objects too.
+    repos += [t / ".git" for t in trees if (t / ".git").is_dir()]
+    for g in (r for r in repos if _is_git_dir(r)):
+        # Relative alternates are relative to the objects directory.
+        repoint(g / "objects" / "info" / "alternates", "", g / "objects")
+        repoint(g / "config", "worktree = ", g)
+        admin = g / "worktrees"
+        for n in (_listdir_beneath(rd, admin) if admin.is_dir() else []):
+            # `gitdir` is relative to its own administrative directory.
+            repoint(admin / n / "gitdir", "", admin / n)
+    for t in trees:
+        repoint(t / ".git", "gitdir: ", t)
+    # What an install made for the old paths is its output, not a record:
+    # the resume's install makes it again for the new ones.
+    for derived in (STORES_HOME_NAME, SELFCHECK_COPIES_NAME):
+        _remove_beneath(rd, trees_dir / derived)
+    for t in trees:
+        # Only a tree of the run has an install of leerie's to make again; a
+        # directory git cannot read as one is no tree leerie uses.
+        if not isinstance(_run_tree_location(t), tuple):
+            continue
+        ignored = _ignored_paths(t)
+        if ignored is None:
+            raise RunLayoutMigrationError(
+                f"the ignored files of {t.name} cannot be listed")
+        for rel in sorted(ignored):
+            _remove_beneath(t, t / rel.rstrip("/"))
+    data = st.data
+    for key in ("working_branch", "pr_base_branch", "base_sha"):
+        if key in data:
+            value = data.pop(key)
+            if value is not None:
+                st.repo_entry(alias).setdefault(key, value)
+    if data.get("run_repo") == RUN_REPO_NAME:
+        data["run_repo"] = _run_repo_path(rd, alias).name
+    for k in list(data):
+        data[k] = _moved_state_paths(data[k], moves)
+    st.save()
+
+
+# Layout n -> the step that carries a run directory from n to n + 1. Every
+# layout from OLDEST_MIGRATABLE_LAYOUT up to RUN_LAYOUT_VERSION has one.
+_RUN_LAYOUT_STEPS: dict[int, Callable[["State"], None]] = {
+    4: _run_layout_4_to_5,
+}
+
+
+def _run_layout_migratable(layout: object) -> bool:
+    """True when a resume carries a run directory of `layout` forward to
+    RUN_LAYOUT_VERSION, one step per layout."""
+    return (isinstance(layout, int) and not isinstance(layout, bool)
+            and OLDEST_MIGRATABLE_LAYOUT <= layout < RUN_LAYOUT_VERSION
+            and all(n in _RUN_LAYOUT_STEPS
+                    for n in range(layout, RUN_LAYOUT_VERSION)))
+
+
+def _migrate_run_layout(st: "State", verb: str) -> None:
+    """Carry the run directory `st` holds (locked, its `state.json` loaded)
+    forward to RUN_LAYOUT_VERSION when its layout has the steps for it
+    (DESIGN §6 *A run directory is continued only by a leerie of its
+    layout*). `run_layout` is rewritten to n + 1 only after the step from n
+    finished, so an interrupted step runs again on the next `resume`. Any
+    other layout is left for `_refuse_other_run_layout`."""
+    while _run_layout_migratable(layout := st.data.get("run_layout")):
+        log(f"run {st.run_id}: carrying its run directory from run layout "
+            f"{layout} to {layout + 1} before `{verb}`")
+        try:
+            _RUN_LAYOUT_STEPS[layout](st)
+        except (OSError, subprocess.SubprocessError, ValueError,
+                RunLayoutMigrationError) as e:
+            die(f"run {st.run_id}: could not carry its run directory from "
+                f"run layout {layout} to {layout + 1} before `{verb}`: {e}. "
+                "Nothing recorded it as done; `leerie resume` runs the step "
+                "again once the cause is fixed.")
+        st.data["run_layout"] = layout + 1
+        st.save()
+
+
 # A run of more than one repository: a leerie of `RUN_LAYOUT_VERSION` would
 # read it with one repository's idea of it.
 WORKSPACE_RUN_LAYOUT = 6
@@ -15349,9 +16269,13 @@ def _refuse_other_workspace(st: "State", verb: str) -> None:
     is the run's loaded `state.json`."""
     recorded = set(st.data.get("repos") or {})
     launched = set(_repo_aliases())
-    if recorded and recorded != launched:
-        die(f"run {st.run_id} was started over the repositories "
-            f"{', '.join(sorted(recorded))}, and this workspace is "
+    # A run directory older than the `repos` map (a layout `resume` carries
+    # forward, `_migrate_run_layout`) is a run of one repository.
+    if (recorded and recorded != launched) or (not recorded
+                                               and len(launched) > 1):
+        was = (f"the repositories {', '.join(sorted(recorded))}"
+               if recorded else "one repository")
+        die(f"run {st.run_id} was started over {was}, and this workspace is "
             f"{', '.join(sorted(launched))}, so it cannot `{verb}` it. Run "
             "the command with the run's own repositories (`--repo`, or its "
             "workspace manifest).")
@@ -15588,9 +16512,10 @@ async def _ensure_planning_worktree(st: "State") -> str:
     `st.data["planning_worktree"]`; with several the trees are recorded in
     `st.data["planning_worktrees"]` and the cwd is none of them.
 
-    Called before `phase_classify`, again by
-    `_confirm_no_work_on_converged_gate` before the `no_work_judge`
-    spawns, and again before the satisfied-probe
+    Called by `_run_phases` on every entry (fresh, `resume` at any phase),
+    right after the run's repository, because judgment workers run in every
+    phase (DESIGN §12 L2); again by `_confirm_no_work_on_converged_gate`
+    before the `no_work_judge` spawns, and again before the satisfied-probe
     sweep. It is NOT guarded on the state key being absent: the worktree is a
     filesystem fact, not run state, so a resume must re-establish it (an
     abnormal exit removes it) and a second call must re-reset it (the probe
@@ -15599,10 +16524,10 @@ async def _ensure_planning_worktree(st: "State") -> str:
 
     Fails closed. A silent fallback to the real checkout would reinstate
     exactly the exposure this exists to remove — that holds at every call
-    site, which is why the later two (post-classification, pre-sweep)
-    still die() despite real spend already sunk by then; the "cheapest
-    possible moment to refuse" argument applies only to the first,
-    pre-phase-1 call (DESIGN §13)."""
+    site, which is why the later ones (post-classification, pre-sweep and
+    the rest) still die() despite real spend already sunk by then; the
+    "cheapest possible moment to refuse" argument applies only to the
+    entry call, before any worker of that invocation spawns (DESIGN §13)."""
     if not _multi_repo():
         path = await _ensure_planning_tree(st)
         st.data["planning_worktree"] = path
@@ -16140,6 +17065,60 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
     return config, tmp
 
 
+# How often a running worker's login is renewed from the host's
+# (`_keep_login_current`); the launcher relays the host's at the same pace.
+LOGIN_RELAY_SEC = 60
+
+
+def _login_expires_at(data: bytes | None) -> int | None:
+    """`claudeAiOauth.expiresAt` of a credentials file's bytes; None when
+    there is none (no bytes, not JSON, no such integer)."""
+    try:
+        exp = json.loads(data)["claudeAiOauth"]["expiresAt"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return exp if isinstance(exp, int) and not isinstance(exp, bool) else None
+
+
+def _read_login(anchor: Path, path: Path) -> bytes | None:
+    """The credentials file `path` beneath `anchor`, read without following
+    a link; None when there is none to read."""
+    try:
+        return _read_beneath(anchor, path, limit=READ_LIMIT_CONFIG)
+    except OSError:
+        return None
+
+
+def _renew_worker_login(config: Path) -> bool:
+    """Give the worker whose CLI configuration is `config` the host's
+    current login when it is later than its own (DESIGN §6 *The host
+    refreshes; the run follows*): the host renews its login and the
+    launcher relays it to `_HOST_LOGIN`; a worker's copy otherwise dies at
+    its own `expiresAt` while the host's is valid (#652). Later is decided
+    by `expiresAt` alone, so a copy no newer than the worker's own is never
+    written over it. True when the copy was replaced. Nothing to compare
+    (no relayed login: a remote runtime or the host-side seam; the
+    long-lived token's blob has no `expiresAt`) changes nothing. The
+    worker writes its own configuration, so neither side is reached
+    through a link. A write that fails is logged and leaves the worker the
+    copy it had: renewal never ends the worker it renews."""
+    config = Path(config)
+    dst = config / ".credentials.json"
+    host = _read_login(HOME_SRC, _HOST_LOGIN)
+    host_exp = _login_expires_at(host)
+    own_exp = _login_expires_at(_read_login(config, dst))
+    if host_exp is None or own_exp is None or host_exp <= own_exp:
+        return False
+    try:
+        _write_beneath(config, dst, host, mode=0o600, make=False)
+    except OSError as e:
+        log(f"warning: could not give {_operator_path(config)} the host's "
+            f"later login ({e.strerror or type(e).__name__}); it keeps its "
+            f"own")
+        return False
+    return True
+
+
 def _confined_cli_env(run_dir: Path, sid: str,
                       resume_session: str | None = None,
                       private_tmp: bool = True) -> dict[str, str]:
@@ -16160,9 +17139,9 @@ def _confined_cli_env(run_dir: Path, sid: str,
 def _remove_worker_dirs(run_dir: Path) -> bool:
     """Remove every worker's directories and the template they were made
     from (they hold copies of the credentials). True when both are gone; a
-    survivor is logged by name. Called by `_release_run_dir` at the exit of
-    the process that owns the run, and by the reap and prune of a run no
-    process owns."""
+    survivor is logged by name. Called by `_release_run_dir` at the start
+    and the exit of the process that owns the run, and by the reap and prune
+    of a run no process owns."""
     gone = True
     # Each worker's private temp directory first: it is named by its
     # worker's directory, which goes next (`_worker_tmp`).
@@ -16196,8 +17175,9 @@ def _run_scratch_names(run_dir: str | Path) -> tuple[str, ...]:
     # The run's stores too: a resumed process installs again, cold, rather
     # than every finished run keeping a store until it is pruned (DESIGN §6
     # *The stores a view installs from are leerie's*).
-    # A self-check's copies too: one outlives only a killed call.
-    names = [MEASURE_DIRNAME]
+    # A self-check's copies too: one outlives only a killed call. And the
+    # base-tree readers' repositories, each a call's (`_reader_repo_acquire`).
+    names = [MEASURE_DIRNAME, READER_REPOS_DIRNAME]
     for alias in _run_dir_aliases(run_dir):
         wt = _run_worktrees("", alias).name
         names += [f"{wt}/{STORES_HOME_NAME}", f"{wt}/{SELFCHECK_COPIES_NAME}",
@@ -16208,7 +17188,9 @@ def _run_scratch_names(run_dir: str | Path) -> tuple[str, ...]:
 def _release_run_dir(run_dir: Path) -> bool:
     """Remove what the run's process made in `run_dir` for its own use: the
     workers' directories and the template (`_remove_worker_dirs`) and the
-    run's scratch (`_run_scratch_names`). True when all are gone."""
+    run's scratch (`_run_scratch_names`). True when all are gone. Called
+    when a process takes the run's lock (what an earlier owner left, by an
+    exit that ran no handler) and when it exits (its own)."""
     gone = _remove_worker_dirs(run_dir)
     # The measured trees' private temp directories go with their
     # measurement directories (DESIGN §6 *A confined command's scratch is
@@ -16499,14 +17481,14 @@ async def _preflight_repo() -> None:
     one, each mount in a run of several, where the working directory is no
     repository and a check there would pass unrun.
     """
-    checkouts: list[tuple[str | None, str]] = [(None, "")]
+    checkouts: list[tuple[str, str]] = [(str(_run_config_root()), "")]
     if _multi_repo():
         checkouts = [(root, f" in repository {alias}") for alias, root
                      in _workspace_roots(_run_config_root()).items()]
     for cwd, where in checkouts:
         # 1. git user identity — missing config causes implementer commits to fail
         for key in ("user.email", "user.name"):
-            r = await _run_proc(["git", "config", key], cwd=cwd)
+            r = await _run_proc(["git", *_git_at(cwd), "config", key])
             # rc=255 is asyncio's "could not read the child's exit status"
             # sentinel, not git's verdict — git exits 0 (set) or 1 (unset), never
             # 255. Without this branch the check below misreports a broken
@@ -16537,8 +17519,8 @@ async def _preflight_repo() -> None:
                     f"Run: git config --global {key} \"<value>\"")
 
         # 2. working tree must be clean — a dirty tree produces ambiguous diffs
-        r = await _run_proc(["git", "--no-optional-locks", "status", "--porcelain",
-                            "--untracked-files=no"], cwd=cwd)
+        r = await _run_proc(["git", *_git_at(cwd), "--no-optional-locks",
+                             "status", "--porcelain", "--untracked-files=no"])
         dirty = [l for l in r.stdout.splitlines() if not l.startswith("??")]
         if dirty:
             # Name them. "2 modified/staged file(s)" sends the operator to
@@ -16562,8 +17544,8 @@ async def _preflight_repo() -> None:
         # 3. external 'leerie' branch — a bare branch named 'leerie' occupies
         #    the ref path that leerie's namespaced branches (leerie/runs/*,
         #    leerie/subtasks/*) need as a directory in git's loose ref store.
-        r = await _run_proc(["git", "show-ref", "--verify", "--quiet",
-                            "refs/heads/leerie"], cwd=cwd)
+        r = await _run_proc(["git", *_git_at(cwd), "show-ref", "--verify",
+                             "--quiet", "refs/heads/leerie"])
         if r.returncode == 0:
             die(f"a branch named 'leerie' exists in this repository{where}. "
                 "This conflicts with leerie's internal branch namespace "
@@ -16583,7 +17565,7 @@ WORKTREE_REAP_IDLE_DAYS = 7
 # Files whose mtime says a run is still being worked (besides its directory,
 # `logs/` and `worktrees/` entries).
 _RUN_ACTIVITY_FILES = ("state.json", "run.json", "orchestrator.log",
-                       "calls.ndjson", "memory.ndjson",
+                       "calls.ndjson", "memory.ndjson", COMMANDS_RECORD_NAME,
                        "orchestrator.exit_code")
 _REAP_TRASH_PREFIX = ".worktrees.reap-"
 
@@ -18167,40 +19149,68 @@ def _peel_oversized_file(subtask: dict, repo_root: Path,
     return [dense_child, rest_child]
 
 
+def _bump_share_workers(st: "State", caps: dict, *, counter: str,
+                        share_key: str, exc: type[WorkerError],
+                        what: str, then: str) -> None:
+    """Charge one call to a stage's share of `max_total_workers` and bump
+    the shared worker budget (DESIGN §13 *Judging cannot spend the budget
+    the fixing rounds need*; N3+N4 for decomposition).
+
+    Checks the stage's ceiling BEFORE bumping anything: a refused call must
+    not touch `worker_count` or `st.data[counter]` -- callers keep reaching
+    their spawn sites after the share is spent, and if refusal still
+    incremented the counters, those phantom bumps would themselves eat
+    into the budget the partition exists to protect, and `counter` would
+    grow past the share instead of holding at it.
+
+    Once the share is available, `st.bump_workers` still runs and can still
+    raise the global-budget `WorkerBudgetExhausted` -- this only adds an
+    earlier, stage-specific ceiling in front of it. The stage's refusal is a
+    `WorkerError` (`exc`), never `WorkerBudgetExhausted`: the run's budget is
+    not spent, only this stage's share of it."""
+    share = caps.get(share_key, DEFAULT_CAPS[share_key])
+    cap = caps["max_total_workers"]
+    spent = st.data.get(counter, 0)
+    if spent >= share * cap:
+        raise exc(f"{what} budget exceeded ({spent} calls, "
+                  f"{share:.0%} share of {cap} reached); {then}")
+    st.bump_workers(caps)
+    st.data[counter] = spent + 1
+    st.save()
+
+
 def _bump_decompose_workers(st: "State", caps: dict) -> None:
     """Reserve one decomposition call against `decompose_budget_share *
     max_total_workers` and bump the shared worker budget (N3+N4 --
     partition the budget so recursive decomposition cannot starve
-    execution).
-
-    Checks the decomposition-specific ceiling BEFORE bumping anything: a
-    refused call must not touch `worker_count` or `decompose_worker_count`
-    -- every recursion node still visits this function once even after the
-    share is exhausted (each sibling/child in the tree independently
-    reaches its own fit_judge/splitter spawn site), and if refusal still
-    incremented the counters, those phantom bumps would themselves eat
-    into the execution budget the partition exists to protect, and
-    `decompose_worker_count` would grow unbounded past the share instead
-    of holding at it.
+    execution). Every recursion node still visits this function once even
+    after the share is exhausted (each sibling/child in the tree
+    independently reaches its own fit_judge/splitter spawn site), which is
+    why the check precedes every bump (`_bump_share_workers`).
 
     Called instead of a bare `st.bump_workers(caps)` at every fit_judge /
-    splitter spawn site in `_recursive_decompose`. Once the share is
-    available, `st.bump_workers` still runs and can still raise the
-    pre-existing global-budget WorkerError -- this only adds an earlier,
-    decomposition-specific ceiling in front of it."""
-    share = caps.get("decompose_budget_share",
-                     DEFAULT_CAPS["decompose_budget_share"])
-    cap = caps["max_total_workers"]
-    spent = st.data.get("decompose_worker_count", 0)
-    if spent >= share * cap:
-        raise DecompositionBudgetExceeded(
-            f"decomposition budget exceeded ({spent} calls, "
-            f"{share:.0%} share of {cap} reached); accepting as leaf to "
-            "preserve execution budget."
-        )
-    st.bump_workers(caps)
-    st.data["decompose_worker_count"] = spent + 1
-    st.save()
+    splitter spawn site in `_recursive_decompose`; a refusal raises
+    `DecompositionBudgetExceeded`, and the node is accepted as a leaf."""
+    _bump_share_workers(
+        st, caps, counter="decompose_worker_count",
+        share_key="decompose_budget_share", exc=DecompositionBudgetExceeded,
+        what="decomposition",
+        then="accepting as leaf to preserve execution budget.")
+
+
+def _bump_delivery_judge_workers(st: "State", caps: dict) -> None:
+    """Charge one delivery judge gate call (`_delivery_judge_unmet`'s
+    judge, enumerator and break-check spawns) against
+    `delivery_judge_budget_share * max_total_workers` and bump the shared
+    worker budget, so the gate cannot spend the calls the fixing rounds
+    need (DESIGN §13 *Judging cannot spend the budget the fixing rounds
+    need*). A refusal raises `DeliveryJudgeBudgetExceeded`, which the
+    gate handles as a failed judge call."""
+    _bump_share_workers(
+        st, caps, counter="delivery_judge_worker_count",
+        share_key="delivery_judge_budget_share",
+        exc=DeliveryJudgeBudgetExceeded, what="delivery judge",
+        then="the call is refused to keep the fixing rounds' budget.")
 
 
 async def _recursive_decompose(
@@ -19814,17 +20824,29 @@ def check_symptom_evidence(result: dict, sid: str,
                 "reproduces on the base tree — a finding that no longer "
                 "reproduces may already be fixed"]
 
-    reproduced = ev.get("reproduced")
-    if reproduced is False:
+    # Only `did_not_reproduce` — the base was run and the symptom did not
+    # happen — is evidence the finding may be stale; `not_attempted` is the
+    # absence of evidence either way, so it gets its own hygiene code that
+    # neither `phase_finalize`'s stale-finding note nor
+    # `_symptom_absent_fix_ids` reads (#679).
+    outcome = ev.get("outcome")
+    if outcome == "reproduced":
+        return []
+    if outcome == "did_not_reproduce":
         detail = str(ev.get("not_reproduced_reason") or "").strip()
         return ["SYMPTOM_DID_NOT_REPRODUCE: the reported symptom could not be "
                 "reproduced on the base tree — the finding may already be "
                 "fixed, and this subtask may be re-fixing it"
                 + (f": {detail}" if detail else "")]
-    if reproduced is not True:
-        return [f"MALFORMED_SYMPTOM_EVIDENCE: `reproduced` must be a boolean, "
-                f"got {type(reproduced).__name__}"]
-    return []
+    if outcome == "not_attempted":
+        detail = str(ev.get("not_attempted_reason") or "").strip()
+        return ["SYMPTOM_NOT_ATTEMPTED: the subtask did not run the base tree "
+                "to see whether the reported symptom occurs there, so nothing "
+                "is known about whether the finding is stale"
+                + (f": {detail}" if detail else "")]
+    return [f"MALFORMED_SYMPTOM_EVIDENCE: `outcome` must be one of "
+            f"'reproduced', 'did_not_reproduce', 'not_attempted', "
+            f"got {outcome!r}"]
 
 
 def check_production_evidence(result: dict) -> list[str]:
@@ -22230,15 +23252,16 @@ async def _filter_satisfied_subtasks(
             # Only a claude_p failure is caught below as the fail-safe.
             st.bump_workers(caps)
             try:
-                out = await claude_p(
-                    user_prompt=user_prompt, system_prompt=sys_prompt,
-                    schema_key="satisfied_probe", cwd=_planning_tree(st),
-                    allowed_tools=TREE_READER_TOOLS, max_turns=20,
-                    autonomous=False, caps=caps, st=st,
-                    model=models["satisfied_probe"],
-                    effort=efforts["satisfied_probe"],
-                    sid=f"satisfied_probe-{sid}",
-                )
+                with _calls_collected() as call_ids:
+                    out = await claude_p(
+                        user_prompt=user_prompt, system_prompt=sys_prompt,
+                        schema_key="satisfied_probe", cwd=_planning_tree(st),
+                        allowed_tools=TREE_READER_TOOLS, max_turns=20,
+                        autonomous=False, caps=caps, st=st,
+                        model=models["satisfied_probe"],
+                        effort=efforts["satisfied_probe"],
+                        sid=f"satisfied_probe-{sid}",
+                    )
             except (WorkerError, subprocess.TimeoutExpired) as e:
                 # A probe crash (e.g. claude_p schema failure twice) must
                 # NOT drop the subtask — fail safe toward keeping the work.
@@ -22275,6 +23298,8 @@ async def _filter_satisfied_subtasks(
             "sibling_invalidation_risk": out.get(
                 "sibling_invalidation_risk"),
             "base_sha": base_sha,
+            # The call that reached it (DESIGN §14 *The verdict ledger*).
+            "call_ids": call_ids,
         }
         st.save()
         fresh_reason = _probe_drop_reason(out)
@@ -22446,9 +23471,9 @@ async def _probe_criteria_satisfied_on_head(
            "lines, and what is missing."
            if claimed else "")
     )
-    # bump_workers OUTSIDE the try, same as _filter_satisfied_subtasks: a
-    # budget-exhaustion WorkerError must propagate to abort the run, not be
-    # swallowed into a silent no-rescue.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) stops
+    # the run whatever the try below catches — never a silent no-rescue
+    # (DESIGN §13 *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         out = await claude_p(
@@ -23641,7 +24666,7 @@ async def _backstop_capture_prior_runs(
         # EXIT_LOCKED pause). Catch them here so capture stays non-fatal.
         except (Exception, TerminalAuthFailure, RateLimitedExit,
                 ContextOverflow, DiskLowSpace,
-                ConfinementRefused) as exc:
+                WorkerBudgetExhausted, ConfinementRefused) as exc:
             log(f"backstop: non-fatal error capturing {run_dir.name}: {exc}")
 
 
@@ -23768,7 +24793,7 @@ def run_recapture_deps(
                 # call it guards ever drift apart.
                 except (Exception, TerminalAuthFailure, RateLimitedExit,
                         ContextOverflow, DiskLowSpace,
-                        ConfinementRefused) as exc:
+                        WorkerBudgetExhausted, ConfinementRefused) as exc:
                     log(f"recapture: error during dep_capture for "
                         f"{target_run_dir.name}: {exc}")
                     return False
@@ -23784,7 +24809,7 @@ def run_recapture_deps(
                 ran_any = True
         except (Exception, TerminalAuthFailure, RateLimitedExit,
                 ContextOverflow, DiskLowSpace,
-                ConfinementRefused) as exc:
+                WorkerBudgetExhausted, ConfinementRefused) as exc:
             log(f"recapture: error during dep_capture for "
                 f"{target_run_dir.name}: {exc}")
 
@@ -25201,7 +26226,7 @@ async def _best_effort_capture_deps(
         )
     except (Exception, KeyboardInterrupt, TerminalAuthFailure,
             RateLimitedExit, ContextOverflow, DiskLowSpace,
-            ConfinementRefused) as _cap_exc:
+            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
         log(f"capture: {_capture_failure_note(_cap_exc)} during "
             f"{context_label} ({_cap_exc})")
 
@@ -25241,6 +26266,18 @@ class DecompositionBudgetExceeded(WorkerError):
     future refactor that let this propagate would have it silently
     classified as a worker crash by `_retryable_failure`.
     """
+
+
+class DeliveryJudgeBudgetExceeded(WorkerError):
+    """The delivery judge gate has spent its share of the worker budget
+    (DEFAULT_CAPS["delivery_judge_budget_share"]; DESIGN §13 *Judging cannot
+    spend the budget the fixing rounds need*). Raised by
+    `_bump_delivery_judge_workers` before any counter moves. Deliberately
+    a WorkerError with no handler of its own: it is a judge call that
+    failed, and the gate handles it as one (a per-entry follow-up's entries
+    stay unanswered; any other refused call ends the gate, which every
+    reader reads as a crashed gate), so no reader ever takes a refusal for
+    a met."""
 
 
 class WorktreeSetupError(WorkerError):
@@ -27090,14 +28127,11 @@ def _summarize_stream_event(sid: str, event: dict, verbosity: str) -> str | None
         # `utilization` (float 0..1, present on warning events),
         # `surpassedThreshold` (the *threshold value crossed*, e.g.
         # 0.9 — NOT a boolean flag), `overageStatus`,
-        # `overageDisabledReason`, `isUsingOverage`. The terminal
-        # status value (when the limit is actually hit) is
-        # Anthropic-internal and unobserved by us; we treat any
-        # status not in the known-allowed set as terminal —
-        # defensive against future status strings ("exceeded",
-        # "denied", "blocked", etc.) without hardcoding a guess.
+        # `overageDisabledReason`, `isUsingOverage`. A window past its
+        # limit reports `status:"rejected"`; whether that refuses the
+        # request depends on overage (`_rate_limit_refuses_request`).
         status = info.get("status")
-        if status is not None and status not in _RATE_LIMIT_ALLOWED_STATUSES:
+        if _rate_limit_refuses_request(info):
             reset_at: datetime | None = None
             resets_at_ts = info.get("resetsAt")
             rate_limit_type = info.get("rateLimitType", "?")
@@ -28232,7 +29266,8 @@ CLI_GIT_ENV = "LEERIE_CLI_GIT"
 REAL_GIT_ENV = "LEERIE_REAL_GIT"
 
 
-def _cli_git_env(tree: str | Path, path: str) -> dict[str, str]:
+def _cli_git_env(tree: str | Path, path: str,
+                 git_dir: str = "") -> dict[str, str]:
     """The environment that puts a confined worker's CLI's own git on
     leerie's terms in `tree` (DESIGN §6 *The CLI's own git runs on leerie's
     terms*): `CLI_GIT_BIN` first on `path`, the real git it stands in front
@@ -28241,8 +29276,12 @@ def _cli_git_env(tree: str | Path, path: str) -> dict[str, str]:
     tree's `.git`, and leerie's pins. Not `_git_view`'s copies of the
     settings: they are outside every worker's grant, and the settings they
     copy are ones no worker writes (the system and global config) or ones
-    put back before the worker starts (`_ready_tree_for_worker`)."""
-    args = _tree_git_args(tree)
+    put back before the worker starts (`_ready_tree_for_worker`). With
+    `git_dir` (a base-tree reader's repository, `WorkerGrants.git_dir`),
+    that repository in place of the tree's (DESIGN §8 *A base-tree reader's
+    repository holds only the commits it is given*)."""
+    args = (["-C", str(tree), "--git-dir", git_dir, "--work-tree", str(tree),
+             *_GIT_VIEW_PINS] if git_dir else _tree_git_args(tree))
     path = os.pathsep.join(p for p in path.split(os.pathsep)
                            if p and os.path.realpath(p)
                            != os.path.realpath(CLI_GIT_BIN))
@@ -28327,6 +29366,10 @@ def _require_confinement(run_dir: Path, state_root: Path,
         _require_state_root_apart(state_root, Path(checkout))
     _require_heldout_sandbox(run_dir)
     _require_worker_view()
+    # Every repository command from here on leaves its record in this run
+    # (DESIGN §14 *Every repository command leaves one record*).
+    global _COMMANDS_RECORD_RUN
+    _COMMANDS_RECORD_RUN = Path(run_dir)
 
 
 # A file only the worker root has (the image's worker stage writes it), so a
@@ -28887,6 +29930,9 @@ class WorkerGrants(NamedTuple):
     # The overlays the shim mounts when it isolates the process: the home
     # (`_confined_home`) and the run layer's (`_grant_overlays`).
     overlays: tuple[Overlay, ...] = ()
+    # A base-tree reader's repository (`_reader_repo_dir`'s `repo/`), which
+    # its CLI's own git names (`_cli_git_env`); "" for every other worker.
+    git_dir: str = ""
 
 
 # DESIGN §6 *Every confined process has its own home*: the size of the
@@ -28910,6 +29956,9 @@ LAUNCHER_ENV_ENV = "LEERIE_LAUNCHER_ENV"
 # The directory the launcher stages the operator's files in, mounted
 # read-only for the entry to copy from: no confined process reads it.
 HOME_SRC = Path("/opt/leerie-home-src")
+# The host's current Claude login, as the launcher's `_login_relay` keeps it
+# (DESIGN §6 *The host refreshes; the run follows*).
+_HOST_LOGIN = HOME_SRC / "cli" / ".claude" / ".credentials.json"
 
 
 def _command_home() -> str:
@@ -29585,6 +30634,189 @@ def _git_dirs(tree: Path) -> tuple[Path, Path] | None:
     return Path(lines[0]).resolve(), Path(lines[1]).resolve()
 
 
+# DESIGN §8 *A base-tree reader's repository holds only the commits it is
+# given*: `<run-dir>/reader-repos/<key>/`, one per tree and commit set, holding
+# `repo/` (the git directory: those commits, shallow, HEAD detached at the
+# first, an index of its tree) and `view/.git` (a file naming `repo/`), which
+# the shim lays over the tree for the reader alone.
+READER_REPOS_DIRNAME = "reader-repos"
+# In use: `<key dir>` -> {"users": n, "built": the build's future}.
+_READER_REPOS: dict[str, dict] = {}
+
+
+def _reader_commits(cwd: str | Path, revisions: list[str]) -> list[str] | None:
+    """The commits a base-tree reader in `cwd` is given: HEAD's, then each
+    of `revisions` as a commit, resolved in `cwd` by leerie's own git
+    (`_tree_git_args`). None when `cwd` is no git tree (a reader of a
+    payload). Raises WorkerError when one does not resolve."""
+    if _common_dir_of(cwd) is None:
+        return None
+    out: list[str] = []
+    for rev in ["HEAD", *revisions]:
+        r = _git_sync([*_tree_git_args(cwd), "rev-parse", "--verify", "-q",
+                       f"{rev}^{{commit}}"], timeout=30)
+        sha = r.stdout.strip()
+        if r.returncode != 0 or not sha:
+            raise WorkerError(f"{rev!r} is no commit in {cwd}: a base-tree "
+                              "reader is given only commits its tree has")
+        if sha not in out:
+            out.append(sha)
+    return out
+
+
+def _reader_repo_dir(run_dir: str | Path, cwd: str | Path,
+                     commits: list[str]) -> Path:
+    """Where the reader repository of `cwd` at `commits` lives."""
+    key = hashlib.sha256("\0".join(
+        [os.path.realpath(cwd), *commits]).encode()).hexdigest()[:16]
+    return Path(run_dir) / READER_REPOS_DIRNAME / key
+
+
+def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
+    """Make `dest` (`_reader_repo_dir`): `repo/` holds exactly `commits`,
+    each fetched shallow (no parent, no ref but HEAD, no other object) from
+    the run repository the tree belongs to — the commit brought there first,
+    as `_judge_checkout` brings it — or, for a tree of no run, its own
+    repository; HEAD detached at `commits[0]`; its index that commit's tree,
+    refreshed against `cwd`. `view/.git` names it. Made beside `dest` and
+    renamed into place. Raises WorkerError when it cannot be made: the
+    reader would read nothing."""
+    run_repo = _run_repo_for_tree(cwd)
+    try:
+        if run_repo is not None:
+            for c in commits:
+                _bring_commit(cwd, c)
+    except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
+        raise WorkerError(f"reader repository of {cwd}: {e}") from e
+    src = run_repo or _common_dir_of(cwd)
+    if src is None:
+        raise WorkerError(f"reader repository of {cwd}: no repository")
+    _rmtree_owned(dest)
+    tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}")
+    _rmtree_owned(tmp)
+    tmp.mkdir(mode=0o700, parents=True)
+    repo, final_repo = tmp / "repo", dest / "repo"
+    at = ["--git-dir", str(repo)]
+    tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
+    steps = [
+        ["init", "-q", "--bare", str(repo)],
+        [*at, "config", "core.bare", "false"],
+        [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
+         "--no-write-fetch-head", "--no-auto-maintenance", "--upload-pack",
+         "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+         str(src), *commits],
+        [*at, "update-ref", "--no-deref", "HEAD", commits[0]],
+        [*tree_at, "read-tree", "HEAD"],
+    ]
+    for args in steps:
+        r = _git_sync(args, timeout=600)
+        if r.returncode != 0:
+            _rmtree_owned(tmp)
+            raise WorkerError(f"reader repository of {cwd}: git {args[2]}: "
+                              f"{r.stderr.strip()[:300]}")
+    # Stat information only: a tree that differs from HEAD still reads so.
+    _git_sync([*tree_at, "update-index", "-q", "--refresh"], timeout=600)
+    (tmp / "view").mkdir(mode=0o700)
+    (tmp / "view" / ".git").write_text(f"gitdir: {final_repo}\n")
+    os.replace(tmp, dest)
+
+
+async def _reader_repo_acquire(dest: Path, cwd: str | Path,
+                               commits: list[str]) -> None:
+    """Hold `dest` for one reader call: made by the first holder, shared by
+    every call on the same tree and commits while one holds it. Raises
+    WorkerError when it cannot be made, holding nothing."""
+    key = str(dest)
+    entry = _READER_REPOS.get(key)
+    if entry is None:
+        entry = {"users": 0, "built": asyncio.ensure_future(
+            asyncio.to_thread(_make_reader_repo, cwd, commits, dest))}
+        _READER_REPOS[key] = entry
+        # An entry outlives its holders until its build ends, so a later
+        # call on the same key never starts a second build beside it, and
+        # the removal never follows a later build into place.
+        entry["built"].add_done_callback(
+            lambda _f, e=entry: _reader_repo_drop(key, e))
+    entry["users"] += 1
+    try:
+        await asyncio.shield(entry["built"])
+    except BaseException:
+        _reader_repo_release(dest)
+        raise
+
+
+def _reader_repo_release(dest: Path) -> None:
+    """Let go of `dest`; the last holder removes it once its build has
+    ended (`_reader_repo_drop`)."""
+    key = str(dest)
+    entry = _READER_REPOS.get(key)
+    if entry is None:
+        return
+    entry["users"] -= 1
+    _reader_repo_drop(key, entry)
+
+
+def _reader_repo_drop(key: str, entry: dict) -> None:
+    """Remove `entry` and its directory when it is still the key's, no call
+    holds it and its build has ended."""
+    if (_READER_REPOS.get(key) is not entry or entry["users"] > 0
+            or not entry["built"].done()):
+        return
+    del _READER_REPOS[key]
+    if not entry["built"].cancelled():
+        entry["built"].exception()      # retrieved: its holders saw it
+    _rmtree_owned(Path(key))
+
+
+def _checkout_repo_dirs(checkout: str | Path) -> list[Path]:
+    """The user's checkout and every directory its repository is stored in
+    outside it (`_repo_store_dirs`). None of them is read by a base-tree
+    reader."""
+    root = Path(os.path.realpath(checkout))
+    return [root, *(d for d in _repo_store_dirs(root)
+                    if not d.is_relative_to(root))]
+
+
+def _repo_store_dirs(tree: str | Path) -> list[Path]:
+    """Where the repository `tree` is a tree of keeps its refs and objects:
+    its git common directory and each directory `objects/info/alternates`
+    names, transitively, as git reads them; `[]` when `tree` is no git
+    tree."""
+    common = _common_dir_of(tree)
+    if common is None:
+        return []
+    common = Path(os.path.realpath(common))
+    out = [common]
+    queue = [common / "objects"]
+    seen: set[Path] = set()
+    while queue:
+        objs = queue.pop(0)
+        if objs in seen:
+            continue
+        seen.add(objs)
+        try:
+            lines = _read_text_beneath(
+                objs, objs / "info" / "alternates", limit=READ_LIMIT_CONFIG,
+                errors="surrogateescape").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            if not ln or ln.startswith("#"):
+                continue
+            alt = Path(os.path.realpath(objs / ln))
+            if alt not in out:
+                out.append(alt)
+            queue.append(alt)
+    return out
+
+
+def _without(paths: list[str], root: Path) -> list[str]:
+    """`paths` with nothing beneath `root` granted: a path containing it is
+    replaced by its entries beside it (`_around`), one beneath it dropped."""
+    return [p for p in _around(paths, root)
+            if not Path(os.path.realpath(p)).is_relative_to(root)]
+
+
 def _tree_repo_read(tree: Path, run_dir: Path) -> list[str]:
     """The tree repository (`<run>/tree-repos/<tree>/`) `tree` is a worktree
     of, for a worker that only reads `tree`; `[]` for any other tree (the
@@ -29646,10 +30878,13 @@ def _bash_unrestricted(allowed_tools: str) -> bool:
 
 
 def _extra_view_reads(run_dir: Path,
-                      extra_reads: Sequence[str | Path]) -> list[str]:
+                      extra_reads: Sequence[str | Path], *,
+                      repositories: bool = True) -> list[str]:
     """The read grants of `extra_reads` (DESIGN §6 *A worker writes only
     where it is granted (I5)*): each view, and the run repository it is a
-    worktree of. A view is a planning tree or a peer view of this run,
+    worktree of unless `repositories` is false (a base-tree reader, DESIGN
+    §8 *A base-tree reader's repository holds only the commits it is
+    given*, reads the views alone). A view is a planning tree or a peer view of this run,
     directly under one of its `worktrees.<alias>/`, that the run repository
     of that alias records as its own worktree (`_run_tree_location`);
     anything else under the state root or outside it die()s."""
@@ -29674,7 +30909,7 @@ def _extra_view_reads(run_dir: Path,
                 "planning tree or peer view of this run — leerie's own "
                 "invariant is broken (DESIGN §6 *A worker writes only where "
                 "it is granted (I5)*). Report this.")
-        out += [str(view), str(repo)]
+        out += [str(view), str(repo)] if repositories else [str(view)]
     return out
 
 
@@ -29683,7 +30918,9 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                    env: Mapping[str, str], notes_id: str | None = None,
                    selfcheck_dir: str | Path | None = None,
                    state_root: str | Path,
-                   extra_reads: Sequence[str | Path] = ()) -> WorkerGrants:
+                   extra_reads: Sequence[str | Path] = (),
+                   checkouts: Sequence[str | Path] = (),
+                   reader_repo: str | Path | None = None) -> WorkerGrants:
     """THE grant list (DESIGN §6 *A worker writes only where it is granted
     (I5)*), derived from the worker's kind. Every worker: the device nodes,
     its own directories (`_worker_own_dirs`), reads of everything outside
@@ -29698,7 +30935,20 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     self-check directory (`selfcheck_dir`) is read, its `run/` written, and
     its copies (`_selfcheck_copies`) written. `extra_reads`, planning trees
     and peer views of this run, are read, never written
-    (`_extra_view_reads`)."""
+    (`_extra_view_reads`).
+
+    A base-tree reader (`_is_base_tree_reader`) reads no repository but its
+    own (DESIGN §8 *A base-tree reader's repository holds only the commits it
+    is given*): not the run's, not its tree's, not a planning tree's or peer
+    view's (of `extra_reads` it reads the views alone), and none of the
+    user's `checkouts` — every repository's of the workspace — or the
+    directories they read objects from (`_checkout_repo_dirs`);
+    `reader_repo` (`_reader_repo_dir`), when its tree is a git tree, is read
+    and its `view/` laid over the tree."""
+    reader = _is_base_tree_reader(allowed_tools)
+    if reader and not checkouts:
+        raise ValueError("a base-tree reader's grant needs the user's "
+                         "checkouts, which it must not read")
     run_dir = Path(run_dir).resolve()
     state_root = Path(state_root).resolve()
     cwd_r = Path(cwd).resolve()
@@ -29741,10 +30991,13 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro.append(str(_clone_git_dir(cwd_r)))
     else:
         (rw if _bash_unrestricted(allowed_tools) else ro).append(str(cwd_r))
+        if reader:
+            if reader_repo is not None:
+                ro.append(str(Path(reader_repo).resolve()))
         # A cwd of a run of several repositories that is no repository's
         # tree reads none by being there: `extra_reads` names each tree it
         # does read, and its repository.
-        if not _is_repoless_cwd(run_dir, cwd_r):
+        elif not _is_repoless_cwd(run_dir, cwd_r):
             ro.append(str(_run_repo_path(run_dir)))
             # A tree of its own repository: that repository read, never
             # written, so the worker's `git` reads the tree it is in.
@@ -29772,7 +31025,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         copies = _selfcheck_copies(run_dir, sc.name)
         _mkdir_private(copies, run_dir)
         rw.append(str(copies))
-    ro += _extra_view_reads(run_dir, extra_reads)
+    ro += _extra_view_reads(run_dir, extra_reads, repositories=not reader)
     # The stores of a tree leerie installed for, as the tree itself is
     # granted: the worker sees that install (DESIGN §6 *A worker started in
     # a tree leerie installed for runs on that tree's stores*). In a tree a
@@ -29807,12 +31060,28 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     tree_home = _tree_home_layer(cwd_r) if tree_stores is not None else None
     if own_home and tree_home is not None and tree_home.is_dir():
         layers = (str(tree_home), *layers)
+    outside = _reads_outside(state_root, tmp=False)
+    ro_paths = _apart(ro, state_root)
+    git_dir = ""
+    if reader:
+        for d in (d for c in checkouts for d in _checkout_repo_dirs(c)):
+            outside = _without(outside, d)
+        # Leerie's own install, read for its hooks and shell, may be a git
+        # tree (the local runtime mounts the operator's checkout of leerie):
+        # its repository is another, and on a run of leerie it is the run's.
+        for d in _repo_store_dirs(ROOT):
+            outside = _without(outside, d)
+            ro_paths = _without(ro_paths, d)
+        if reader_repo is not None:
+            rr = Path(reader_repo).resolve()
+            run_mise = (*run_mise, (str(cwd_r), str(rr / "view")))
+            git_dir = str(rr / "repo")
     return WorkerGrants(
         tuple(dict.fromkeys(_apart(rw, state_root))),
-        tuple(dict.fromkeys(_reads_outside(state_root, tmp=False)
-                            + _apart(ro, state_root))),
+        tuple(dict.fromkeys(outside + ro_paths)),
         egress=True, link=str(_run_worktrees(run_dir)),
-        overlays=_grant_overlays(own_home, layers, layers=run_mise))
+        overlays=_grant_overlays(own_home, layers, layers=run_mise),
+        git_dir=git_dir)
 
 
 # DESIGN §6 *The orchestrator's root is leerie's; a repository's root is
@@ -29933,7 +31202,8 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
                    report_fd: int | None = None, cli: bool = False,
                    worker_root: bool = True,
                    taken_fd: int | None = None,
-                   cpus: list[int] | None = None) -> list[str]:
+                   cpus: list[int] | None = None,
+                   written_fd: int | None = None) -> list[str]:
     """`cmd` started through the Landlock shim with `grants`. With
     `sandbox`, in a held-out sandbox (always: a held-out file never runs
     outside one, and the shim refuses where it cannot build one), its
@@ -29985,6 +31255,10 @@ def _confined_argv(grants: WorkerGrants, cmd: list[str], *,
         if sandbox.report is not None and report_fd is not None:
             argv += ["--report", sandbox.report, "--report-fd",
                      str(report_fd)]
+        if written_fd is not None:
+            # The view's files the run wrote, listed once it has ended
+            # (DESIGN §8 *Delivery detection*).
+            argv += ["--written-fd", str(written_fd)]
         if wr is not None:
             argv += ["--worker-root", wr]
         argv += _overlay_argv(grants)
@@ -31263,10 +32537,19 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
         if restored:
             log(f"  [{sid}] put back {', '.join(restored)} of "
                 f"{_operator_path(Path(cwd))} before the worker started")
-        worker_env.update(_cli_git_env(cwd, worker_env.get("PATH", "")))
+        worker_env.update(_cli_git_env(cwd, worker_env.get("PATH", ""),
+                                       grants.git_dir))
         # The same values on top of the settings the CLI reads, which it
         # applies over this environment (review round 23).
         cmd = _pin_cli_settings(list(cmd), _cli_pinned_env(worker_env))
+
+    # The worker starts on the host's current login, and keeps it while it
+    # runs (`_keep_login_current` below; DESIGN §6 *The host refreshes; the
+    # run follows*).
+    login_config = (Path(worker_env["CLAUDE_CONFIG_DIR"])
+                    if worker_env.get("CLAUDE_CONFIG_DIR") else None)
+    if login_config is not None:
+        _renew_worker_login(login_config)
 
     # The prompt is staged to a temp file BEFORE the spawn, and that file —
     # already positioned at byte 0 with the whole payload on disk — becomes
@@ -31380,7 +32663,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # sub-cgroup — the cgroup path never aborts the worker; enforcement was
     # gated at run start (_enforce_and_record_cgroup_containment).
     # The worker is a holder of the execution lock from before its spawn
-    # until its process has exited (the `finally` below), so no held-out
+    # until its process has exited (the `finally` below) — which is at its
+    # result at the latest (`_read_stream`), so no held-out
     # evaluation runs while it exists, and none is running when it starts:
     # one would stop the run here (DESIGN §6 *A held-out evaluation runs
     # alone, in a world that dies with it (I3)*).
@@ -31388,6 +32672,11 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     try:
         await exec_hold.enter_async_context(
             _exec_lock().shared(worker=True))
+        # The worker's session on the re-drive clocks, after the lock: the
+        # wait for it is never worker time (DESIGN §13 *The re-drive budget
+        # is worker time, not wall time*). Every close of `exec_hold` —
+        # the process exited, or its spawn failed — ends it.
+        exec_hold.enter_context(_worker_session())
     except BaseException:
         if stdin_file is not None:
             with contextlib.suppress(OSError):
@@ -31787,6 +33076,19 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                                 == "task-notification":
                             continue
                         envelope = event
+                        # The worker's lifetime ends at its result (DESIGN
+                        # §6 *A worker ends at its result*): nothing after
+                        # it is read, yet a CLI with a background command
+                        # still running stays alive for it, holding the
+                        # execution lock every held-out evaluation waits on
+                        # (measured: 1,841 s past a falsifier's verdict).
+                        # The watchdog first, as on the timeout path: a
+                        # worker being ended is not a silent one. The
+                        # teardown's synchronous `ps` walk now runs once per
+                        # worker end — the cost the abort paths already pay.
+                        watchdog_task.cancel()
+                        await _terminate_proc_tree(proc)
+                        return
             except ValueError as e:
                 # asyncio's StreamReader raises ValueError("Separator
                 # is not found, and chunk exceed the limit") when a
@@ -31880,7 +33182,17 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 f"(pid={proc.pid}, hard kill at "
                 f"{timeout}s){tail_note}")
 
+    async def _keep_login_current():
+        # A running worker's copy of the login takes the host's later one
+        # as it comes, so the CLI finds it on disk when its old token is
+        # refused (DESIGN §6 *The host refreshes; the run follows*).
+        while True:
+            await asyncio.sleep(LOGIN_RELAY_SEC)
+            _renew_worker_login(login_config)
+
     watchdog_task = asyncio.create_task(_idle_watchdog())
+    login_task = (asyncio.create_task(_keep_login_current())
+                  if login_config is not None else None)
     try:
         # Mark this worker as asyncio-managed so `_zombie_reaper` never
         # `waitpid`s it and steals its exit status from asyncio's child watcher.
@@ -31918,89 +33230,99 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
             await descendant_tracker.stop_and_reap()
             raise
     finally:
-        # The worker's session ends with this block whatever its
-        # teardown raises, and its place in the run's demand with it
-        # (DESIGN §6 *CPU is one host-wide budget, and a command waits
-        # for its share of it*).
         try:
-            # Un-register the worker PID: asyncio has now finished awaiting it
-            # (proc.wait() resolved inside the gather, or we terminated it), so the
-            # zombie reaper may safely reap it if it lingers as a <defunct>.
-            _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
-            # The watchdog runs for the whole worker lifetime and must be
-            # cancelled on every exit path (success, timeout, abort) so it
-            # doesn't outlive the worker and fire spuriously against a stale
-            # `last_event_at`. The contextlib.suppress is the standard
-            # asyncio pattern for awaiting a cancelled task without
-            # propagating the CancelledError.
-            watchdog_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watchdog_task
-            # Read the cgroup's final oom_kill counter BEFORE destroy tears the
-            # cgroup down — destroy rmdirs it, so this is the last point a stat
-            # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
-            # *Detecting memory OOM*); None when containment is off or the
-            # broker errors, same "cannot tell" contract as every other
-            # _cgroup_stat call site.
-            final_stat = _cgroup_stat(cgroup_sid)
-            # Reap any backgrounded subprocesses the worker left behind BEFORE
-            # destroying the cgroup. `claude -p` workers use Claude Code's Bash
-            # tool with `run_in_background: true` for long-running tasks (test
-            # runners, builds, dev servers — DESIGN §6). Those subprocesses are
-            # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
-            # still be alive (and thus still cgroup members) at this point on the
-            # success path — the timeout/abort paths above already reap before
-            # terminating, but this success-path finally previously destroyed the
-            # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
-            # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
-            # so stop_and_reap must run before _cgroup_destroy here too.
-            leaked = await descendant_tracker.stop_and_reap()
-            if leaked:
-                log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
-                    f"that survived `claude -p` exit")
-            # cgroup teardown via the broker. The broker's destroy atomically
-            # reaps any worker-tree process that survived _terminate_proc_tree /
-            # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
-            # parent on v1) — a backstop for the backgrounded grandchild class —
-            # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
-            # across a long-running orchestrator. Best-effort: socket errors are
-            # logged inside _cgroup_destroy, never raised.
-            #
-            # Off the event loop, unlike the other _cgroup_* round-trips in this
-            # coroutine. Those are bounded by _cgroup_request's 5s default and
-            # return as fast as the broker can read two files; this one BLOCKS
-            # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
-            # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
-            # timeout now 15s. A conformer's teardown would otherwise stall every
-            # other streaming worker on the loop for seconds at a time.
-            #
-            # Awaiting inside a `finally` is done cautiously here: this block
-            # already contains two awaits, `_gather_or_cancel` cancels each task
-            # exactly once and then waits on the cleanup gather with no timeout,
-            # and this is the teardown's last await — so a suspension here resumes
-            # normally rather than re-raising. `to_thread` is not itself
-            # cancellable, but the worker thread completes the round-trip
-            # regardless, so the broker still receives the destroy.
-            await asyncio.to_thread(_cgroup_destroy, cgroup_sid)
-        finally:
-            _cpu_worker_live(-1)
-
-        # Drop the staged prompt file. The child holds its own dup of the
-        # descriptor, so this neither disturbs a still-running worker nor
-        # leaves the payload on disk after one exits. Best-effort for the
-        # same reason every other teardown step here is: a cleanup failure
-        # must not mask the worker's real outcome.
-        if stdin_file is not None:
+            # The worker's session ends with this block whatever its
+            # teardown raises, and its place in the run's demand with it
+            # (DESIGN §6 *CPU is one host-wide budget, and a command waits
+            # for its share of it*).
             try:
-                stdin_file.close()
-            except OSError:
-                pass
-        if stdin_path is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(stdin_path)
-        # Its process tree has ended and been reaped: the worker no longer
-        # exists.
-        await exec_hold.aclose()
+                # Un-register the worker PID: asyncio has now finished awaiting it
+                # (proc.wait() resolved inside the gather, or we terminated it), so the
+                # zombie reaper may safely reap it if it lingers as a <defunct>.
+                _ASYNCIO_MANAGED_PIDS.discard(proc.pid)
+                # The watchdog runs for the whole worker lifetime and must be
+                # cancelled on every exit path (success, timeout, abort) so it
+                # doesn't outlive the worker and fire spuriously against a stale
+                # `last_event_at`. The contextlib.suppress is the standard
+                # asyncio pattern for awaiting a cancelled task without
+                # propagating the CancelledError.
+                watchdog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watchdog_task
+                if login_task is not None:
+                    login_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await login_task
+                # Read the cgroup's final oom_kill counter BEFORE destroy tears the
+                # cgroup down — destroy rmdirs it, so this is the last point a stat
+                # read is possible. Feeds the no-envelope diagnostic below (DESIGN §6
+                # *Detecting memory OOM*); None when containment is off or the
+                # broker errors, same "cannot tell" contract as every other
+                # _cgroup_stat call site.
+                final_stat = _cgroup_stat(cgroup_sid)
+                # Reap any backgrounded subprocesses the worker left behind BEFORE
+                # destroying the cgroup. `claude -p` workers use Claude Code's Bash
+                # tool with `run_in_background: true` for long-running tasks (test
+                # runners, builds, dev servers — DESIGN §6). Those subprocesses are
+                # spawned in detached POSIX sessions, exit-reparent to PID 1, and can
+                # still be alive (and thus still cgroup members) at this point on the
+                # success path — the timeout/abort paths above already reap before
+                # terminating, but this success-path finally previously destroyed the
+                # cgroup first. A non-empty cgroup makes the broker's rmdir fail with
+                # EBUSY (measured 68-104 lingering PIDs on crash-path workers, M10),
+                # so stop_and_reap must run before _cgroup_destroy here too.
+                leaked = await descendant_tracker.stop_and_reap()
+                if leaked:
+                    log(f"  [{sid}] reaped {leaked} backgrounded subprocess(es) "
+                        f"that survived `claude -p` exit")
+                # cgroup teardown via the broker. The broker's destroy atomically
+                # reaps any worker-tree process that survived _terminate_proc_tree /
+                # descendant_tracker.stop_and_reap above (cgroup.kill on v2, move-to-
+                # parent on v1) — a backstop for the backgrounded grandchild class —
+                # then rmdirs the cgroup so we don't accumulate leerie-w-* entries
+                # across a long-running orchestrator. Best-effort: socket errors are
+                # logged inside _cgroup_destroy, never raised.
+                #
+                # Off the event loop, unlike the other _cgroup_* round-trips in this
+                # coroutine. Those are bounded by _cgroup_request's 5s default and
+                # return as fast as the broker can read two files; this one BLOCKS
+                # FOR THE WHOLE DRAIN, which scales with the worker's process tree —
+                # measured 1.67s at 1200 procs and ~5.2s at 3385, with the client
+                # timeout now 15s. A conformer's teardown would otherwise stall every
+                # other streaming worker on the loop for seconds at a time.
+                #
+                # Awaited to its end even when this task is cancelled meanwhile
+                # (a sibling's failure cancels every worker of its gather, one
+                # in this teardown among them): the destroy ends the worker's
+                # tree, which the execution lock's release below waits on
+                # (DESIGN §6 *A worker's hold ends with its teardown, however
+                # the teardown ends*). It is bounded by the broker client's
+                # timeout; the cancellation is re-raised once it returns.
+                await _finish_despite_cancel(
+                    asyncio.to_thread(_cgroup_destroy, cgroup_sid))
+            finally:
+                _cpu_worker_live(-1)
+
+            # Drop the staged prompt file. The child holds its own dup of the
+            # descriptor, so this neither disturbs a still-running worker nor
+            # leaves the payload on disk after one exits. Best-effort for the
+            # same reason every other teardown step here is: a cleanup failure
+            # must not mask the worker's real outcome.
+            if stdin_file is not None:
+                try:
+                    stdin_file.close()
+                except OSError:
+                    pass
+            if stdin_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(stdin_path)
+        finally:
+            # However the teardown above ended — a step raised, or the task
+            # was cancelled — the worker's hold ends here, never skipped: a
+            # hold no process stands behind would stop every later held-out
+            # evaluation of the run (DESIGN §6 *A worker's hold ends with its
+            # teardown, however the teardown ends*; #621).
+            await exec_hold.aclose()
         # Last, so every step above has run: a refusal replaces whatever
         # this worker's exit is about to be read as.
         if refusals is not None:
@@ -32094,12 +33416,720 @@ def _capture_call(run_dir: Path, record: dict) -> None:
 
     fsync ensures a hard-killed run leaves a clean, fully-written last line
     rather than a partial line that would break NDJSON parsers."""
-    capture_path = run_dir / "calls.ndjson"
-    line = json.dumps(record, separators=(",", ":")) + "\n"
-    with capture_path.open("a") as f:
-        f.write(line)
-        f.flush()
-        os.fsync(f.fileno())
+    _append_ndjson(run_dir / "calls.ndjson", record)
+    # The one place a call is recorded is the one place its id reaches the
+    # check that made it (DESIGN §14 *The verdict ledger*), so the runtime
+    # never reads calls.ndjson back.
+    for ids in _CALL_SCOPES.get():
+        ids.append(record["call_id"])
+
+
+# The open call scopes of the running task (`_calls_collected`): each a list
+# every worker call beneath it adds its `call_id` to. asyncio copies the
+# context into the tasks a scope gathers, so a scope sees its own calls —
+# its samples', its chunks', its follow-up checks' — and none of a sibling's.
+_CALL_SCOPES: contextvars.ContextVar[tuple[list[str], ...]] = (
+    contextvars.ContextVar("leerie_call_scopes", default=()))
+
+
+@contextlib.contextmanager
+def _calls_collected() -> Iterator[list[str]]:
+    """A scope collecting the `call_id` of every worker call made beneath
+    it, in the order calls.ndjson records them: what a check stores with
+    the verdict it reaches, for the verdict ledger to name."""
+    ids: list[str] = []
+    token = _CALL_SCOPES.set(_CALL_SCOPES.get() + (ids,))
+    try:
+        yield ids
+    finally:
+        _CALL_SCOPES.reset(token)
+
+
+# --- The verdict ledger (DESIGN §14 *The verdict ledger*) ------------------
+
+VERDICT_LEDGER = "verdicts.ndjson"
+# Evidence texts are excerpts, never a worker's whole output.
+_VERDICT_TEXT_MAX = 600
+
+
+def _verdict_text(v: object) -> str:
+    return str(v)[:_VERDICT_TEXT_MAX]
+
+
+def _verdict_calls(*records: object) -> list[str]:
+    """The `call_ids` the records name, in order, each once."""
+    out: list[str] = []
+    for r in records:
+        if isinstance(r, dict):
+            for c in r.get("call_ids") or []:
+                if isinstance(c, str) and c not in out:
+                    out.append(c)
+    return out
+
+
+def _falsifier_calls(fal: object) -> list[str]:
+    """The calls of a falsifier record's samples, in sample order."""
+    if not isinstance(fal, dict):
+        return []
+    return _verdict_calls(*(s for s in fal.get("samples") or []
+                            if isinstance(s, dict)))
+
+
+def _verdict_checks(row: dict) -> list[str]:
+    """The checks recorded on a `delivery_gate.items` row. A re-drive's
+    re-read supersedes the detection judge whose record the row still
+    carries."""
+    out: list[str] = []
+    if isinstance(row.get("redrive_recheck"), dict):
+        out.append("redrive_recheck")
+    elif isinstance(row.get("judge"), dict):
+        out.append(str(row["judge"].get("settled_by") or "judge"))
+    if isinstance(row.get("falsifier"), dict):
+        out.append("falsifier")
+    if isinstance(row.get("test_outcome_part"), dict):
+        out.append("test_id_diff")
+    return out
+
+
+def _verdict_item_evidence(row: dict) -> dict:
+    ev: dict = {}
+    judge = row.get("judge")
+    if isinstance(judge, dict):
+        ev["judge_samples"] = judge.get("samples")
+    rr = row.get("redrive_recheck")
+    nis = (rr if isinstance(rr, dict) else judge
+           if isinstance(judge, dict) else {}).get("not_inspected")
+    if nis is not None:
+        ev["not_inspected"] = bool(nis)
+    fal = row.get("falsifier")
+    if isinstance(fal, dict):
+        ev["falsifier_confirmed"] = bool(fal.get("confirmed"))
+        paths = sorted({str(s["probe_path"])
+                        for s in fal.get("samples") or []
+                        if isinstance(s, dict) and s.get("probe_path")})
+        if paths:
+            ev["probe_paths"] = paths
+    if row.get("new"):
+        ev["new_tests"] = [str(t) for t in row["new"]]
+    if row.get("locations"):
+        ev["locations"] = row["locations"]
+    return ev
+
+
+def _verdict_round(data: dict) -> dict | None:
+    rec = data.get("delivery_redrive")
+    if not isinstance(rec, dict):
+        return None
+    fl = rec.get("in_flight")
+    if isinstance(fl, dict) and "round" in fl:
+        return {"round": fl.get("round"), "group": fl.get("group")}
+    done = [r.get("round") for r in rec.get("rounds") or []
+            if isinstance(r, dict) and isinstance(r.get("round"), int)]
+    return {"round": done[-1], "group": None} if done else None
+
+
+def _verdict_pass_entries(stage: str, judged: object) -> dict[str, dict]:
+    """The verdicts one delivery-judge pass (`judged_before` /
+    `judged_after`) reached, keyed `item:<n>:<stage>`, by the rule every
+    reader of a pass applies: confirmed unmet, else unknown with
+    `_judged_unknown_reason`, else met for an item the pass has a detail
+    for."""
+    if not isinstance(judged, dict):
+        return {}
+    unmet = {u.get("item_index"): u for u in judged.get("unmet") or []
+             if isinstance(u, dict)}
+    out: dict[str, dict] = {}
+    for d in judged.get("details") or []:
+        if not (isinstance(d, dict) and isinstance(d.get("item_index"), int)):
+            continue
+        i = d["item_index"]
+        u = unmet.get(i)
+        why = None if u is not None else _judged_unknown_reason(d)
+        locations = _delivery_unmet_locations(d.get("unmet_parts"))
+        out[f"item:{i}:{stage}"] = {
+            "kind": "item", "id": i, "stage": stage,
+            "verdict": "unmet" if u is not None else
+            "unknown" if why else "met",
+            "by": [str(u.get("settled_by") or "judge")] if u else [],
+            "checks": [str((u or {}).get("settled_by") or "judge")],
+            "commit": judged.get("sha") or None,
+            "tree": judged.get("tree") or None,
+            "evidence": {"judge_samples": d.get("samples"),
+                         "unmet_votes": d.get("unmet_votes"),
+                         **({"locations": locations} if locations else {})},
+            "reason": _verdict_text(why or ""),
+            "calls": _verdict_calls(d), "round": None}
+    return out
+
+
+def _verdict_subtask_check_entries(data: dict) -> dict[str, dict]:
+    """A subtask's satisfied-probe decision (`satisfied:<id>`) and its
+    integration verdict (`integration:<id>`): checks of their own, each with
+    the calls, commit and evidence its record holds."""
+    out: dict[str, dict] = {}
+    cache = data.get("satisfied_probe_cache")
+    for sid, c in (cache.items() if isinstance(cache, dict) else ()):
+        if not isinstance(c, dict):
+            continue
+        fal = c.get("falsifier")
+        paths = sorted({str(x["probe_path"])
+                        for x in (fal or {}).get("samples") or []
+                        if isinstance(x, dict) and x.get("probe_path")}
+                       ) if isinstance(fal, dict) else []
+        out[f"satisfied:{sid}"] = {
+            "kind": "satisfied", "id": sid, "stage": None,
+            "verdict": ("already_satisfied" if c.get("satisfied")
+                        else "not_satisfied"),
+            "by": [],
+            "checks": ["satisfied_probe"] + (["falsifier"]
+                                             if isinstance(fal, dict) else []),
+            "commit": c.get("base_sha") or None, "tree": None,
+            "evidence": {
+                **({"evidence": _verdict_text(c["evidence"])}
+                   if c.get("evidence") else {}),
+                **({"checked": [_verdict_text(x) for x in c["checked"]]}
+                   if c.get("checked") else {}),
+                **({"falsifier_confirmed": bool(fal.get("confirmed"))}
+                   if isinstance(fal, dict) else {}),
+                **({"probe_paths": paths} if paths else {})},
+            "reason": _verdict_text(c.get("unsatisfied_reason") or ""),
+            "calls": _verdict_calls(c) + _falsifier_calls(fal),
+            "round": None}
+    gates = data.get("integration_gate")
+    for sid, g in (gates.items() if isinstance(gates, dict) else ()):
+        if not isinstance(g, dict) or "accepted" not in g:
+            continue
+        by_operator = bool(g.get("accepted_at"))
+        out[f"integration:{sid}"] = {
+            "kind": "integration", "id": sid, "stage": None,
+            "verdict": "accepted" if g.get("accepted") else "not_accepted",
+            "by": [],
+            "checks": ["operator"] if by_operator else ["integration_judge"],
+            "commit": g.get("judged_sha") or g.get("merge_commit_sha") or None,
+            "tree": None,
+            "evidence": {"outcome": g.get("outcome"),
+                         "defects": len(g.get("defects") or [])},
+            "reason": ("integration finding accepted by the operator "
+                       "(accept-integration)" if by_operator
+                       else _verdict_text(g.get("fallback_reason") or "")),
+            # An operator's acceptance stands on the judge's reading, whose
+            # calls the record keeps.
+            "calls": _verdict_calls(g), "round": None}
+    return out
+
+
+def _verdict_projection(data: dict) -> dict[str, dict]:
+    """The verdicts a state holds, one entry per item, subtask and the task
+    (DESIGN §14 *The verdict ledger*). Pure: what each verdict's own record
+    says — its checks, commit, evidence and reason — never inferred."""
+    out: dict[str, dict] = {}
+    gate = data.get("delivery_gate")
+    redrive_round = _verdict_round(data)
+    if isinstance(gate, dict):
+        final_sha = gate.get("final_sha")
+        ratchet = data.get("delivery_ratchet")
+        unverified = ((ratchet.get("unverified") or {})
+                      if isinstance(ratchet, dict) else {})
+        for stage in ("before", "after"):
+            out.update(_verdict_pass_entries(stage,
+                                             gate.get(f"judged_{stage}")))
+        for row in gate.get("items") or []:
+            if not (isinstance(row, dict)
+                    and isinstance(row.get("item_index"), int)):
+                continue
+            i = row["item_index"]
+            down = unverified.get(str(i))
+            if row.get("verdict") == "unknown" and isinstance(down, dict):
+                # The ratchet took a met back for want of a read of this
+                # commit: no check read it, and the detection records the
+                # row still carries are not this verdict's.
+                out[f"item:{i}"] = {
+                    "kind": "item", "id": i, "stage": None,
+                    "verdict": "unknown", "by": [],
+                    "checks": ["delivery_ratchet"],
+                    "commit": down.get("sha"), "tree": None,
+                    "evidence": {"label": _verdict_text(
+                        down.get("label") or "")},
+                    "reason": _verdict_text(row.get("reason") or ""),
+                    "calls": [], "round": redrive_round}
+                continue
+            rr = row.get("redrive_recheck")
+            commit = (rr.get("sha") if isinstance(rr, dict) else final_sha)
+            out[f"item:{i}"] = {
+                "kind": "item", "id": i, "stage": None,
+                "verdict": row.get("verdict"),
+                "by": list(row.get("by") or []),
+                "checks": _verdict_checks(row),
+                "commit": commit,
+                # A re-check records the tree it read; final detection's is
+                # the gate's.
+                "tree": (rr.get("tree") or None if isinstance(rr, dict)
+                         else gate.get("final_tree")
+                         if commit is not None and commit == final_sha
+                         else None),
+                "evidence": _verdict_item_evidence(row),
+                "reason": _verdict_text(row.get("reason") or ""),
+                "calls": (_verdict_calls(rr) if isinstance(rr, dict)
+                          else _verdict_calls(row.get("judge")))
+                + _falsifier_calls(row.get("falsifier")),
+                "round": redrive_round,
+            }
+    status = data.get("subtask_status")
+    status = status if isinstance(status, dict) else {}
+    dropped = data.get("dropped_subtasks")
+    dropped = dropped if isinstance(dropped, dict) else {}
+    registries = {k: (data.get(k) if isinstance(data.get(k), dict) else {})
+                  for k in ("blocked", "unconverged_subtasks",
+                            "accepted_blocked", "integration_gate")}
+    for sid in sorted(set(status) | set(dropped), key=str):
+        ev: dict = {}
+        checks: list[str] = []
+        reason = ""
+        drop = dropped.get(sid)
+        if isinstance(drop, dict):
+            checks.append(str(drop.get("reason") or "dropped"))
+            if drop.get("evidence"):
+                ev["evidence"] = _verdict_text(drop["evidence"])
+            if drop.get("checked"):
+                ev["checked"] = [_verdict_text(c) for c in drop["checked"]]
+        if sid in registries["blocked"]:
+            reason = _verdict_text(registries["blocked"][sid])
+            ev["blocked"] = reason
+        unc = registries["unconverged_subtasks"].get(sid)
+        if isinstance(unc, dict):
+            reason = _verdict_text(unc.get("reason") or "")
+            if unc.get("kind"):
+                ev["unconverged_kind"] = unc["kind"]
+        acc = registries["accepted_blocked"].get(sid)
+        if isinstance(acc, dict):
+            checks.append("operator")
+            ev["accepted"] = {"at": acc.get("at"),
+                              "previous_status": acc.get("previous_status"),
+                              "blocker": _verdict_text(
+                                  acc.get("blocker") or ""),
+                              "forced": acc.get("forced")}
+            reason = "accepted by the operator (accept-blocked)"
+        gate_entry = registries["integration_gate"].get(sid)
+        if isinstance(gate_entry, dict):
+            ev["integration"] = {
+                **{k: gate_entry.get(k) for k in
+                   ("outcome", "accepted", "accepted_at")},
+                "defects": len(gate_entry.get("defects") or [])}
+            if gate_entry.get("accepted_at"):
+                checks.append("operator")
+                reason = ("integration finding accepted by the operator "
+                          "(accept-integration)")
+        rounds = data.get("redrive_rounds")
+        out[f"subtask:{sid}"] = {
+            "kind": "subtask", "id": sid, "stage": None,
+            "verdict": status.get(sid, "dropped"),
+            "by": [], "checks": checks, "commit": None, "tree": None,
+            "evidence": ev, "reason": reason, "calls": [],
+            "round": (rounds.get(sid) if isinstance(rounds, dict)
+                      else None),
+        }
+    out.update(_verdict_subtask_check_entries(data))
+    # The run-level "no work" decision, one entry per decider, each read from
+    # its own record (DESIGN §8 *No work is declared on executed evidence*).
+    def task(decider: str, verdict: str, evidence: dict,
+             commit: str | None = None) -> None:
+        out[f"task:{decider}"] = {
+            "kind": "task", "id": decider, "stage": None, "verdict": verdict,
+            "by": [], "checks": [decider], "commit": commit, "tree": None,
+            "evidence": evidence, "reason": "", "calls": [], "round": None}
+
+    if "likely_already_satisfied" in data:
+        text = data.get("likely_already_satisfied_evidence") or ""
+        task("classifier",
+             "already_satisfied" if data.get("likely_already_satisfied")
+             else "not_satisfied",
+             {"evidence": _verdict_text(text)} if text else {})
+    judged = data.get("no_work_dispute")
+    verdict = "disputed"
+    if not isinstance(judged, dict):
+        judged, verdict = data.get("no_work_confirmation"), "confirmed"
+    if isinstance(judged, dict):
+        task("no_work_judge", verdict, {
+            "evidence": _verdict_text(judged.get("judge_evidence") or ""),
+            "checked": [_verdict_text(c)
+                        for c in judged.get("checked") or []]})
+    fal = data.get("no_work_falsifier")
+    if isinstance(fal, dict):
+        shown = [d for d in fal.get("confirmed") or [] if isinstance(d, dict)]
+        task("no_work_falsifier",
+             "skipped" if fal.get("skipped") and not shown
+             else "falsified" if shown else "not_falsified",
+             {"probe_paths": sorted({str(d.get("probe") or "")
+                                     for d in shown} - {""}),
+              "items": sorted({d.get("item_index") for d in shown
+                               if isinstance(d.get("item_index"), int)}),
+              **({"skipped": _verdict_text(fal["skipped"])}
+                 if fal.get("skipped") else {})},
+             commit=fal.get("sha"))
+    acc = data.get("no_work_acceptance")
+    if isinstance(acc, dict) and acc.get("verdict"):
+        task("no_work_acceptance", str(acc["verdict"]),
+             {k: acc[k] for k in ("cases", "advisory") if k in acc})
+    if "no_work_required" in data:
+        reasons = data.get("no_work_reasons")
+        task("no_work",
+             "no_work" if data.get("no_work_required") else "work_required",
+             {"reasons": {str(k): _verdict_text(v)
+                          for k, v in reasons.items()}}
+             if isinstance(reasons, dict) and reasons else {})
+    # An entry with no verdict yet is no verdict: never an event.
+    return {k: v for k, v in out.items() if v["verdict"] is not None}
+
+
+def _fold_verdict_ledger(run_dir: Path) -> dict[str, dict]:
+    """The last event body per key of a run's verdict ledger, null verdicts
+    removed: what `_verdict_projection` of the state its last save wrote
+    gives."""
+    path = Path(run_dir) / VERDICT_LEDGER
+    seen: dict[str, dict] = {}
+    if not path.is_file():
+        return seen
+    for ev in _iter_ndjson_records(path):
+        key = ev.get("key")
+        if not isinstance(key, str):
+            continue
+        if ev.get("verdict") is None:
+            seen.pop(key, None)
+        else:
+            seen[key] = {k: ev.get(k) for k in _VERDICT_BODY_KEYS}
+    return seen
+
+
+# The fields an event's comparison is over: a verdict, its checks, commit,
+# evidence or reason changing is a new verdict event; its calls and round
+# describe when it happened, not what it is.
+_VERDICT_BODY_KEYS = ("kind", "id", "stage", "verdict", "by", "checks",
+                      "commit", "tree", "evidence", "reason")
+
+
+def _record_verdict_transitions(st: "State") -> None:
+    """Append one `verdicts.ndjson` event per verdict this save persists
+    that the ledger does not already hold (DESIGN §14 *The verdict
+    ledger*). Called only by `State.save()`, after the state is written:
+    the ledger may lag the state by one save, never lead it."""
+    path = st.run_dir / VERDICT_LEDGER
+    if st._verdicts_seen is None:
+        # A process compares against the ledger, never against the state
+        # it loaded: a verdict that reached state.json without an event (a
+        # crash between the two writes, an operator verb the launcher
+        # applied) is recorded now.
+        st._verdicts_seen = _fold_verdict_ledger(st.run_dir)
+        st._verdict_seq = (sum(1 for _ in _iter_ndjson_records(path))
+                           if path.is_file() else 0)
+    projection = _verdict_projection(st.data)
+    # Bodies compared as JSON holds them, so a value the save serialised
+    # differently (a tuple, an int key) is no new verdict.
+    current = {k: json.loads(json.dumps(
+        {f: v.get(f) for f in _VERDICT_BODY_KEYS}))
+        for k, v in projection.items()}
+    events: list[dict] = []
+    for key in sorted(set(st._verdicts_seen) | set(current)):
+        prev, body = st._verdicts_seen.get(key), current.get(key)
+        if body == prev:
+            continue
+        if body is None:
+            body = {**prev, "verdict": None,
+                    "reason": ("verdict_dropped" if prev["kind"] == "item"
+                               else "removed")}
+        entry = projection.get(key, {})
+        events.append({"key": key, **body,
+                       "prev": prev["verdict"] if prev else None,
+                       "round": json.loads(json.dumps(entry.get("round"))),
+                       # The calls its own record names: the check's, never
+                       # whatever ran since the previous event.
+                       "calls": list(entry.get("calls") or [])})
+    if not events:
+        return
+    ts = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+          + "Z")
+    lines = [json.dumps({"ts": ts, "run_id": st.run_id,
+                         "seq": st._verdict_seq + n, **ev},
+                        separators=(",", ":")) + "\n"
+             for n, ev in enumerate(events, start=1)]
+    try:
+        with path.open("a") as f:
+            f.write("".join(lines))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno in _OUT_OF_SPACE_ERRNOS:
+            raise DiskLowSpace(
+                f"verdict ledger append failed: {os.strerror(e.errno)} "
+                f"writing {path}") from e
+        raise
+    st._verdict_seq += len(events)
+    for ev in events:
+        if ev["verdict"] is None:
+            st._verdicts_seen.pop(ev["key"], None)
+        else:
+            st._verdicts_seen[ev["key"]] = {
+                f: ev[f] for f in _VERDICT_BODY_KEYS}
+
+
+# --- The run report (DESIGN §14 *Every run leaves one report, derived from
+# its records*) ---------------------------------------------------------------
+
+RUN_REPORT_NAME = "run-report.json"
+# The round ledger's stream (#716): a `begin` and an `end` event per round,
+# a `rollback` event per rollback.
+ROUNDS_STREAM = "rounds.ndjson"
+# The streams a report is derived from, by the name it reports them under.
+_RUN_REPORT_STREAMS = {"verdicts": VERDICT_LEDGER, "rounds": ROUNDS_STREAM,
+                       "commands": COMMANDS_RECORD_NAME,
+                       "calls": "calls.ndjson"}
+
+
+def _report_json_file(path: Path) -> dict | None:
+    """A JSON object file of the run directory; None when it is absent or
+    not one."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _report_trees(run_dir: Path, state: dict,
+                  commits: Collection[str]) -> tuple[str | None,
+                                                     dict[str, str]]:
+    """The tree of the run branch in the run's own repository (the tree that
+    ships, `_shipping_tree`'s ref) and the tree of each of `commits` there;
+    None and {} for a run with no repository yet. The repository is the one
+    the run's state names (`run_repo`), never this process's alias."""
+    name = state.get("run_repo")
+    repo = Path(run_dir) / name if isinstance(name, str) and name else None
+    if repo is None or not (repo / "HEAD").is_file():
+        return None, {}
+    branch = f"refs/heads/{_compute_run_branch(Path(run_dir).name)}"
+    revs = [branch] + sorted(commits)
+    r = subprocess.run(
+        ["git", "--git-dir", str(repo), "cat-file", "--batch-check"],
+        input="".join(f"{rev}^{{tree}}\n" for rev in revs),
+        capture_output=True, text=True, check=False)
+    out: dict[str, str] = {}
+    for rev, line in zip(revs, r.stdout.splitlines()):
+        oid, _, kind = line.partition(" ")
+        if kind.startswith("tree"):
+            out[rev] = oid
+    return out.pop(branch, None), out
+
+
+def _report_items(events: list[dict], fold: dict[str, dict],
+                  shipped: str | None,
+                  tree_of: dict[str, str]) -> dict[str, dict]:
+    """Per required item (`item:<n>`): its final verdict and the checks,
+    commit and tree behind it, how many events reached it, and for a `met`
+    whether a check read the item on the tree that ships — any event of the
+    item or of a detection pass over it that a check decided `met` or
+    `unmet` on that tree (null when no tree ships yet)."""
+    read_on: dict[str, list[str | None]] = {}
+    counts: Counter = Counter()
+    for ev in events:
+        key = ev.get("key")
+        if not (isinstance(key, str) and ev.get("kind") == "item"):
+            continue
+        item = ":".join(key.split(":")[:2])
+        if ev.get("stage") is None:
+            counts[item] += 1
+        if ev.get("verdict") in ("met", "unmet") and ev.get("checks"):
+            read_on.setdefault(item, []).append(
+                ev.get("tree") or tree_of.get(str(ev.get("commit") or "")))
+    out: dict[str, dict] = {}
+    for key, body in fold.items():
+        if body.get("kind") != "item" or body.get("stage") is not None:
+            continue
+        out[key] = {
+            "verdict": body.get("verdict"), "checks": body.get("checks"),
+            "by": body.get("by"), "commit": body.get("commit"),
+            "tree": body.get("tree") or tree_of.get(
+                str(body.get("commit") or "")),
+            "events": counts[key],
+            "met_read_on_shipped_tree": (
+                None if body.get("verdict") != "met" or shipped is None
+                else shipped in read_on.get(key, []))}
+    return out
+
+
+def _report_rounds(rounds: list[dict] | None,
+                   events: list[dict]) -> dict:
+    """The rounds: from the round ledger, each attempt (a `begin`) with the
+    outcome its `end` gives — `kept`, `rolled_back`, `interrupted`, or
+    `open` with no `end` — and `kept_then_rolled_back` when a later
+    `rollback` of its round id undid it after it ended kept; how many
+    attempts targeted each item. With no round ledger, the rounds each
+    item's verdicts were read in (`round` of its verdict events)."""
+    if rounds is None:
+        seen: dict[str, set] = {}
+        for ev in events:
+            key, rnd = ev.get("key"), ev.get("round")
+            if (isinstance(key, str) and ev.get("stage") is None
+                    and ev.get("kind") in ("item", "subtask") and rnd):
+                seen.setdefault(key, set()).add(json.dumps(rnd,
+                                                           sort_keys=True))
+        return {"source": VERDICT_LEDGER,
+                "per_item": {k: len(v) for k, v in sorted(seen.items())},
+                "by_outcome": None, "not_kept": None}
+    attempts: dict[int, dict] = {}
+    latest_ended: dict[str, int] = {}
+    for ev in sorted(rounds, key=lambda e: int(e.get("seq") or 0)):
+        kind, rid = ev.get("event"), str(ev.get("round") or "")
+        if kind == "begin":
+            attempts[int(ev.get("seq") or 0)] = {
+                "round": rid, "kind": ev.get("kind"),
+                "items": sorted(str(k) for k in ev.get("items") or {}),
+                "outcome": "open", "causes": [], "reason": None}
+        elif kind == "end" and ev.get("begin") in attempts:
+            attempts[ev["begin"]].update(
+                outcome=ev.get("outcome"), causes=list(ev.get("causes") or []),
+                reason=ev.get("reason"))
+            latest_ended[rid] = ev["begin"]
+        elif kind == "rollback" and ev.get("round_open") is False:
+            undone = attempts.get(latest_ended.get(rid, -1))
+            if undone is not None and undone["outcome"] == "kept":
+                undone.update(outcome="kept_then_rolled_back",
+                              causes=list(ev.get("causes") or []),
+                              reason=ev.get("reason"))
+    per_item: Counter = Counter(k for a in attempts.values()
+                                for k in a["items"])
+    return {"source": ROUNDS_STREAM,
+            "per_item": dict(sorted(per_item.items())),
+            "by_outcome": dict(sorted(Counter(
+                str(a["outcome"]) for a in attempts.values()).items())),
+            "not_kept": [{"begin": seq, **a}
+                         for seq, a in sorted(attempts.items())
+                         if a["outcome"] != "kept"]}
+
+
+def _report_commands(records: list[dict]) -> dict:
+    """The repository commands' time by purpose and how they ended, and the
+    redundant time: every run of a command after the first (by start) with
+    the same argv on the same clean tree — and, for a held-out file, the same
+    placed and replaced content — split by whether the run asked for it (a
+    recorded `rerun_reasons`) or not. The working directory is no part of
+    "the same": two views of one tree are one tree."""
+    def secs(r: dict) -> float:
+        return float(r.get("duration_sec") or 0.0)
+
+    by_purpose: dict[str, dict] = {}
+    groups: dict[str, list[dict]] = {}
+    for r in records:
+        row = by_purpose.setdefault(str(r.get("purpose")),
+                                    {"count": 0, "seconds": 0.0})
+        row["count"] += 1
+        row["seconds"] += secs(r)
+        if r.get("tree") and r.get("dirty") is False:
+            groups.setdefault(json.dumps(
+                [r.get("argv"), r.get("tree"), r.get("placed"),
+                 r.get("replaced")], sort_keys=True), []).append(r)
+    redundant = {"count": 0, "seconds": 0.0,
+                 "asked": {"count": 0, "seconds": 0.0},
+                 "unasked": {"count": 0, "seconds": 0.0}, "commands": []}
+    for runs in groups.values():
+        if len(runs) < 2:
+            continue
+        runs = sorted(runs, key=lambda r: str(r.get("start") or ""))
+        again = runs[1:]
+        for r in again:
+            side = redundant["asked" if r.get("rerun_reasons") else "unasked"]
+            side["count"] += 1
+            side["seconds"] += secs(r)
+        redundant["count"] += len(again)
+        redundant["seconds"] += sum(secs(r) for r in again)
+        redundant["commands"].append({
+            "argv": runs[0].get("argv"), "tree": runs[0].get("tree"),
+            "purposes": sorted({str(r.get("purpose")) for r in runs}),
+            "runs": len(runs),
+            "redundant_seconds": round(sum(secs(r) for r in again), 3)})
+    redundant["commands"].sort(key=lambda c: (-c["redundant_seconds"],
+                                              json.dumps(c["argv"])))
+    for d in (redundant, redundant["asked"], redundant["unasked"],
+              *by_purpose.values()):
+        d["seconds"] = round(d["seconds"], 3)
+    return {"count": len(records),
+            "seconds": round(sum(secs(r) for r in records), 3),
+            "by_purpose": dict(sorted(by_purpose.items())),
+            "by_outcome": dict(sorted(Counter(
+                str(r.get("outcome")) for r in records).items())),
+            "redundant": redundant}
+
+
+def _report_is_no_work(body: dict) -> bool:
+    """Whether a folded verdict is a decision that work need not be done:
+    the run-level deciders (`task:*`), each satisfied probe
+    (`satisfied:*`), and a subtask dropped before it ran — whose drop
+    reason is among its checks, beside at most the operator's
+    (`_verdict_projection`)."""
+    kind = body.get("kind")
+    return kind in ("task", "satisfied") or (
+        kind == "subtask"
+        and any(c != "operator" for c in body.get("checks") or []))
+
+
+def _derive_run_report(run_dir: Path) -> dict:
+    """The run's report (DESIGN §14 *Every run leaves one report, derived
+    from its records*): a pure function of the run directory — its verdict
+    and round ledgers, its command record, `calls.ndjson`, `run.json`,
+    `state.json` and the run branch's tree. A stream the run does not have
+    is `absent`, never zero."""
+    run_dir = Path(run_dir)
+    state = _report_json_file(run_dir / "state.json") or {}
+    run_json = _report_json_file(run_dir / "run.json")
+    streams: dict[str, list[dict] | None] = {
+        name: (list(_iter_ndjson_records(run_dir / f))
+               if (run_dir / f).is_file() else None)
+        for name, f in _RUN_REPORT_STREAMS.items()}
+    events = streams["verdicts"] or []
+    fold = _fold_verdict_ledger(run_dir)
+    shipped, tree_of = _report_trees(
+        run_dir, state, {str(e["commit"]) for e in events
+                         if e.get("commit") and not e.get("tree")})
+    try:
+        exit_code: int | None = int(
+            (run_dir / "orchestrator.exit_code").read_text().strip())
+    except (OSError, ValueError):
+        exit_code = None
+    versions: list[str] = []
+    for v in [state.get("leerie_version"),
+              *(e.get("version") if isinstance(e, dict) else None
+                for e in state.get("leerie_versions") or [])]:
+        if isinstance(v, str) and v and v not in versions:
+            versions.append(v)
+    return {
+        "run_id": run_dir.name,
+        "streams": {name: ("absent" if recs is None else len(recs))
+                    for name, recs in streams.items()},
+        "status": _derive_run_status(run_json, state or None),
+        "outcome": state.get("outcome"),
+        "outcome_reasons": list(state.get("outcome_reasons") or []),
+        "exit_code": exit_code,
+        "leerie_versions": versions,
+        "shipped_tree": shipped,
+        "items": _report_items(events, fold, shipped, tree_of),
+        "rounds": _report_rounds(streams["rounds"], events),
+        "commands": ("absent" if streams["commands"] is None
+                     else _report_commands(streams["commands"])),
+        "calls": ("absent" if streams["calls"] is None
+                  else _aggregate_calls(run_dir / "calls.ndjson")),
+        "no_work": {k: {f: v.get(f) for f in
+                        ("verdict", "checks", "commit", "evidence", "reason")}
+                    for k, v in sorted(fold.items())
+                    if _report_is_no_work(v)},
+    }
+
+
+def _write_run_report(run_dir: Path) -> None:
+    """Write `run-report.json`, derived again from the run directory
+    (`_derive_run_report`), renamed into place. Called only by the owner of
+    the invocation's exit (`_records_the_run_death`)."""
+    run_dir = Path(run_dir)
+    _write_beneath(run_dir, run_dir / RUN_REPORT_NAME, (json.dumps(
+        _derive_run_report(run_dir), indent=2, sort_keys=True)
+        + "\n").encode(), make=False)
 
 
 def _collect_memory_sample(st: "State") -> dict:
@@ -35425,14 +37455,22 @@ def _ensure_orchestrator_bytecode() -> None:
 
 
 def _forbidden_command_hook_settings(forbidden: list[str | dict],
-                                     deny_kills: bool = False) -> str | None:
+                                     deny_kills: bool = False,
+                                     reader: dict | None = None,
+                                     probe_shell: dict | None = None
+                                     ) -> str | None:
     """The `--settings` JSON carrying the PreToolUse hook, or None when the
-    task forbids nothing and kills are not denied. The payload travels
+    task forbids nothing, kills are not denied, the worker is no reader
+    (`reader`: `_reader_hook_payload`, DESIGN §8 *A reader's grant holds in
+    every shape the shell composes it*) and no falsifier (`probe_shell`:
+    `_falsifier_shell_payload`, DESIGN §8 *A falsifier's shell runs its
+    probe and reads*). The payload travels
     base64-encoded in the hook's own argv — no file is shared with the
     worker, so no ownership question arises on any runtime. The
     orchestrator's own interpreter runs it, so the hook imports exactly the
     leerie the orchestrator is running."""
-    if not forbidden and not deny_kills:
+    if (not forbidden and not deny_kills and reader is None
+            and probe_shell is None):
         return None
     # The hook loads leerie from the bytecode this makes, never compiling it
     # before every Bash call; here, so every producer of the hook (each
@@ -35444,9 +37482,13 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
                {k: f[k] for k in ("command", "scope", "test_roots",
                                   "package_name") if k in f}
                for f in forbidden if _forbidden_spec(f) is not None]
-    payload = base64.b64encode(json.dumps(
-        {"forbidden": entries, "kills": bool(deny_kills)}
-    ).encode("utf-8")).decode("ascii")
+    body: dict = {"forbidden": entries, "kills": bool(deny_kills)}
+    if reader is not None:
+        body["reader"] = reader
+    if probe_shell is not None:
+        body["probe_shell"] = probe_shell
+    payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode(
+        "ascii")
     command = " ".join(shlex.quote(w) for w in (
         sys.executable, "-I", str(FORBIDDEN_COMMAND_HOOK), payload))
     return json.dumps({"hooks": {"PreToolUse": [{
@@ -35792,28 +37834,637 @@ def _pin_cli_settings(cmd: list[str], pinned: Mapping[str, str]
     out[i] = json.dumps(settings, separators=(",", ":"))
     return out
 
-def _hook_payload(raw: object) -> tuple[list[str | dict], bool]:
-    """(forbidden entries, deny kills) from the hook's decoded payload. A
-    bare list is the forbidden-commands-only shape; an entry is a command
-    string or a scoped `_process_constraints` entry."""
+def _hook_payload(raw: object
+                  ) -> tuple[list[str | dict], bool, dict | None,
+                             dict | None]:
+    """(forbidden entries, deny kills, reader grant, falsifier shell) from
+    the hook's decoded payload. A bare list is the forbidden-commands-only
+    shape; an entry is a command string or a scoped `_process_constraints`
+    entry; the reader grant is `_reader_hook_payload`'s and the falsifier's
+    shell `_falsifier_shell_payload`'s, each None when absent."""
     if isinstance(raw, list):
-        return [c for c in raw if _forbidden_spec(c) is not None], False
+        return ([c for c in raw if _forbidden_spec(c) is not None], False,
+                None, None)
     if isinstance(raw, dict):
         f = raw.get("forbidden")
+        reader = raw.get("reader")
+        shell = raw.get("probe_shell")
         return ([c for c in f if _forbidden_spec(c) is not None]
                 if isinstance(f, list) else [],
-                raw.get("kills") is True)
-    return [], False
+                raw.get("kills") is True,
+                reader if isinstance(reader, dict) else None,
+                shell if isinstance(shell, dict) else None)
+    return [], False, None, None
+
+
+# --- A reader's grant in every shape (DESIGN §8 *A reader's grant holds in
+# every shape the shell composes it*) ---
+#
+# The CLI matches a `Bash(<verb>:*)` grant only where it can read a command
+# statically; a variable, loop or substitution makes it refuse the whole
+# command though every command in it is granted. The hook decides those by
+# the same grant. It only ever allows: what it does not decide, the CLI
+# decides as before, and the CLI still applies every deny rule to a call
+# the hook allows (measured on CLI 2.1.333: a hook's `allow` on `sort a.txt`
+# with `--disallowedTools Bash(sort:*)` was still denied).
+
+READER_ALLOW_REASON = ("every command this runs is one your granted tools "
+                       "name, or shell structure that runs no program")
+# Words that open or close a compound command; what follows one is the
+# command itself.
+READER_CONTROL_WORDS = frozenset({
+    "do", "done", "then", "else", "elif", "fi", "if", "while", "until",
+    "!", "{", "}", "esac"})
+# Shell builtins that run no program and change neither what a later
+# command runs nor its environment. `set` only as `set -- …` (positional
+# parameters): its options (`-a` exports every later assignment) are not.
+# `read` and `printf` assign too, so they are checked further
+# (`_reader_builtin_assigns_only_its_own`); `[[` is not here, since its
+# arithmetic operands can assign any name.
+READER_SHELL_BUILTINS = frozenset({
+    "echo", "printf", "read", "test", "[", "true", "false", ":",
+    "shift", "break", "continue"})
+# `read`'s options that take no value.
+_READER_READ_FLAGS = frozenset({"-r", "-s", "-e", "-rs", "-sr", "-re",
+                                "-er", "-se", "-es"})
+_READER_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+_READER_VAR_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+# A `${name=…}` / `${name:=…}` expansion assigns `name`.
+_READER_EXPANSION_ASSIGN = re.compile(r"\$\{[^}]*=")
+
+
+def _reader_own_name(name: str, env: Mapping[str, str]) -> bool:
+    """A reader's own variable: a name bash and the environment give no
+    meaning (theirs are upper-case or set), so assigning it changes neither
+    what a later command runs nor how."""
+    return bool(_READER_VAR_NAME.fullmatch(name)) and name not in env
+
+
+def _reader_builtin_assigns_only_its_own(words: list[str],
+                                         env: Mapping[str, str]) -> bool:
+    """Whether the builtin `words` runs assigns only the reader's own
+    variables: `read [-r|-s|-e] <names>` with every name its own; `printf`
+    never with `-v`; every other reader builtin assigns nothing."""
+    if words[0] == "read":
+        return all(w in _READER_READ_FLAGS if w.startswith("-")
+                   else _reader_own_name(w, env) for w in words[1:])
+    if words[0] == "printf":
+        return not any(w.startswith("-v") for w in words[1:])
+    return True
+
+
+def _reader_hook_payload(allowed_tools: str,
+                         revisions: list[str] | None = None) -> dict | None:
+    """The reader grant the hook decides by, for a worker whose shell grant
+    is a list of Bash rules: `{"allow": [rule bodies as the CLI's glob],
+    "revisions": ...}`. `revisions` is, for a base-tree list
+    (`BASE_TREE_TOOLS`), the commits besides HEAD its git may name — those
+    its input names (`_base_tree_git_denial`) — and None for any other list.
+    None for bare `Bash` (an acting worker's shell is not decided by rules)
+    or no `Bash(...)` rule."""
+    tools = [t.strip() for t in (allowed_tools or "").split(",")]
+    if "Bash" in tools:
+        return None
+    allow: list[str] = []
+    for t in tools:
+        if not (t.startswith("Bash(") and t.endswith(")")):
+            continue
+        body = t[len("Bash("):-1]
+        # The CLI's legacy `<prefix>:*` is its `<prefix> *`: the prefix
+        # alone or followed by a space.
+        if body.endswith(":*"):
+            body = body[:-2] + " *"
+        if body and body not in allow:
+            allow.append(body)
+    if not allow:
+        return None
+    return {"allow": allow,
+            "revisions": ([str(r) for r in revisions or []]
+                          if allowed_tools in BASE_TREE_TOOLS else None)}
+
+
+def _reader_command_granted(command: object, reader: Mapping, *,
+                            root: str, cwd: str,
+                            env: Mapping[str, str],
+                            runs: Callable[[list[str], str], bool] | None
+                            = None) -> bool:
+    """True when every command `command` runs (`_shell_subcommands`) is one
+    `reader["allow"]` names, or shell structure that runs no program (DESIGN
+    §8 *A reader's grant holds in every shape the shell composes it*), or
+    — with `runs` — one `runs(words, cwd)` grants, `cwd` being where a
+    granted `cd` left the command (the falsifier's probe runs, DESIGN §8 *A
+    falsifier's shell runs its probe and reads*). Reads only shell-command
+    strings. False on anything it cannot read."""
+    try:
+        if not isinstance(command, str) or not command.strip():
+            return False
+        allow = [p for p in reader.get("allow") or [] if isinstance(p, str)]
+        root_r = os.path.realpath(root)
+        cur = cwd
+        segs = _shell_subcommands(command)
+        if not segs:
+            return False
+        for seg in segs:
+            words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+            if any(_READER_EXPANSION_ASSIGN.search(w) for w in words):
+                return False
+            while words and words[0] in READER_CONTROL_WORDS:
+                words = words[1:]
+            if not words:
+                continue
+            if words[0] == "for":
+                # `for <name> [in <words>]`: the loop's header runs nothing;
+                # a substitution in its words is its own subcommand.
+                if not (len(words) >= 2
+                        and _reader_own_name(words[1], env)
+                        and (len(words) == 2 or words[2] == "in")):
+                    return False
+                continue
+            if runs is not None and runs(words, cur):
+                continue
+            assigned = False
+            while words and _READER_ASSIGN.match(words[0]):
+                if not _reader_own_name(
+                        _READER_ASSIGN.match(words[0]).group(1), env):
+                    return False
+                assigned = True
+                words = words[1:]
+            if not words:
+                continue
+            head = words[0]
+            if head in READER_SHELL_BUILTINS:
+                if not _reader_builtin_assigns_only_its_own(words, env):
+                    return False
+                continue
+            if head == "set" and words[1:2] == ["--"]:
+                continue
+            if assigned:
+                # A prefix assignment reaches the program's environment.
+                return False
+            if head == "cd":
+                if len(words) != 2 or any(c in words[1] for c in "$`~*?["):
+                    return False
+                to = os.path.realpath(os.path.join(cur, words[1]))
+                if to != root_r and not to.startswith(root_r + os.sep):
+                    return False
+                cur = to
+                continue
+            text = " ".join(words)
+            if not any(_rule_matches(text, p) for p in allow):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+# --- A falsifier's shell runs its probe and reads (DESIGN §8 *A falsifier's
+# shell runs its probe and reads*) ---
+#
+# Existing tests' outcome is leerie's own measurement and a sample's verdict
+# rests on its one probe, which code re-runs: the falsifier's shell is a
+# granted shell, decided by the forbidden-command hook. An ALLOW list, so a
+# shape it does not read is refused, never let through.
+
+# The read verbs of the grant, as `_rule_matches` globs. No `find`, `awk` or
+# `sed`: each can run a program.
+FALSIFIER_SHELL_READS = (
+    "git diff *", "git show *", "git log *", "git status *",
+    "git ls-files *", "git grep *", "ls *", "cat *", "head *", "tail *",
+    "wc *", "grep *", "rg *", "pwd", "echo *", "file *", "stat *")
+# A word a probe run may not hold: an expansion, a substitution's stand-in
+# (`$_`), a glob or a home reference — what it names is not read here.
+_PROBE_RUN_UNREAD_CHARS = frozenset("$`*?[~")
+# What the notice and the deny reason show in place of each placeholder.
+_PROBE_RUN_FORM_SHOWN = {
+    "{files}": "<your probe file>", "{test_files}": "<your probe file>",
+    "{test_packages}": "./<your probe's directory>",
+    "{test_targets}": "--test <your probe's file stem>", "{base}": "HEAD"}
+
+
+def _falsifier_shell_payload(repo_root: str | Path,
+                             state_data: Mapping) -> dict:
+    """The falsifier's shell grant the hook decides by: `{allow: read
+    verbs, runs: [{template, env}], globs, leads}`. `runs` holds the
+    repository's scoped test-file command (`resolve_test_files_scoped`) and,
+    when the run's browser channel is viable, the suite's (with its
+    environment's names, the only assignments allowed before it)."""
+    runs: list[dict] = []
+    template = resolve_test_files_scoped(Path(repo_root))
+    if template:
+        runs.append({"template": template, "env": []})
+    suite = _browser_suite_of(state_data)
+    if suite is not None and suite.get("template"):
+        runs.append({"template": str(suite["template"]),
+                     "env": sorted(_browser_suite_env(suite))})
+    return {"allow": list(FALSIFIER_SHELL_READS), "runs": runs,
+            "globs": resolve_test_file_globs(Path(repo_root)),
+            "leads": FALSIFIER_LEADS_DIR}
+
+
+def _probe_run_form(template: str) -> str:
+    """`template` as the notice shows it: each placeholder named."""
+    for k, v in _PROBE_RUN_FORM_SHOWN.items():
+        template = template.replace(k, v)
+    return template
+
+
+def _falsifier_shell_notice(shell: Mapping) -> str:
+    """The notice paired with the falsifier's shell grant (deny alone ended
+    2/2 workers `blocked`, #292), and the hook's deny reason."""
+    forms = [_probe_run_form(str(r.get("template") or ""))
+             for r in shell.get("runs") or []]
+    run = ("; ".join(f"`{f}`" for f in forms) if forms
+           else "none: this repository has no scoped test command")
+    return ("YOUR SHELL RUNS YOUR PROBE AND READS, nothing else: leerie "
+            "measures the repository's existing tests itself, and re-runs "
+            "your probe itself. A Bash call is refused unless every command "
+            "in it is a read (" + ", ".join(
+                f"`{r.removesuffix(' *')}`" for r in shell.get("allow") or [])
+            + ") or a run of the files you created in this tree, or of the "
+            f"held-out files under {shell.get('leads') or FALSIFIER_LEADS_DIR}"
+            "/, named literally (no variable, glob or substitution), in this "
+            f"form: {run} — options may follow. Read files with your Read, "
+            "Grep and Glob tools.")
+
+
+def _probe_run_permitted(lane: Path, shell: Mapping) -> list[str]:
+    """The files a falsifier sample may run, relative to its checkout
+    `lane`: the tests it created (`_falsifier_created_tests`) and its
+    held-out leads (regular files under the leads directory, reached
+    without a link: `_glob_beneath`, `_regular_file_beneath`)."""
+    globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
+    out = _falsifier_created_tests(lane, globs)
+    leads = str(shell.get("leads") or FALSIFIER_LEADS_DIR)
+    out += [str(p.relative_to(lane))
+            for p in _glob_beneath(lane, f"{leads}/**/*")
+            if _regular_file_beneath(lane, p)]
+    return out
+
+
+def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
+    """Whether the path `rel` (relative to `lane`) is a tracked file or a
+    directory holding a tracked test-shaped file: a run of it would run the
+    repository's existing tests. True when git cannot say."""
+    args, env = _git_view(lane)
+    r = subprocess.run(["git", *args, "--literal-pathspecs", "ls-files",
+                        "-z", "--", rel], capture_output=True, check=False,
+                       env=env, timeout=60)
+    if r.returncode != 0:
+        return True
+    listed = [p for p in os.fsdecode(r.stdout).split("\0") if p]
+    norm = os.path.normpath(rel)
+    return any(p == norm or _is_test_file(p, globs) for p in listed)
+
+
+def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
+                       cwd: str) -> bool:
+    """Whether the command `words` (one subcommand, run in `cwd` in the
+    checkout `root`) is a probe run the falsifier's shell grants (DESIGN §8
+    *A falsifier's shell runs its probe and reads*): one of `shell["runs"]`'
+    templates, its words first (after only its environment's
+    assignments), naming at least one file the sample may run
+    (`_probe_run_permitted`) by that file's own rendering
+    (`_render_scoped`), every other word one of those, one of the
+    template's own, an option or an option's value; no word unread here;
+    no word naming a tracked file or a directory holding a tracked test
+    file. Mechanical strings only."""
+    if any(c in w for w in words for c in _PROBE_RUN_UNREAD_CHARS):
+        return False
+    lane = Path(os.path.realpath(root))
+    globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
+    permitted: list[str] | None = None
+
+    def rel_in_lane(w: str) -> str | None:
+        p = os.path.realpath(os.path.join(cwd, w))
+        if p != str(lane) and not p.startswith(str(lane) + os.sep):
+            return None
+        return os.path.relpath(p, lane)
+
+    for run in shell.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        template = str(run.get("template") or "")
+        try:
+            lit = shlex.split(template)
+        except ValueError:
+            continue
+        cut = next((k for k, w in enumerate(lit) if "{" in w), len(lit))
+        prefix, own = lit[:cut], {w for w in lit[cut:] if "{" not in w}
+        envs = {str(e) for e in run.get("env") or []}
+        i = 0
+        while (i < len(words) and _READER_ASSIGN.match(words[i])
+               and _READER_ASSIGN.match(words[i]).group(1) in envs):
+            i += 1
+        body = words[i:]
+        if not prefix or body[:len(prefix)] != prefix:
+            continue
+        if permitted is None:
+            permitted = _probe_run_permitted(lane, shell)
+        tokens: set[str] = set()
+        for f in permitted:
+            r = _render_scoped(template, [f], "HEAD", globs)
+            if r:
+                tokens |= {os.path.normpath(w) for w in shlex.split(r)
+                           if w not in lit}
+        hit = False
+        value_ok = False
+        for w in body[len(prefix):]:
+            name = w.split("::", 1)[0]
+            rel = rel_in_lane(name) if name else None
+            if w.startswith("-"):
+                # An option; its `=value` or next word may name a path.
+                value_ok = "=" not in w
+                v = w.split("=", 1)[1] if "=" in w else ""
+                vrel = rel_in_lane(v) if v else None
+                if (vrel is not None and os.path.exists(lane / vrel)
+                        and _names_tracked_test(lane, vrel, globs)):
+                    return False
+                continue
+            if rel is not None and os.path.exists(lane / rel) and \
+                    _names_tracked_test(lane, rel, globs):
+                return False
+            if os.path.normpath(name) in tokens or rel in tokens:
+                hit = True
+            elif w in own or value_ok:
+                pass
+            else:
+                return False
+            value_ok = False
+        if hit:
+            return True
+    return False
+
+
+# --- A base-tree reader's git names only the commits it is given (DESIGN §8)
+#
+# A grant only pre-approves: the CLI approves read-only git with no grant
+# (measured, CLI 2.1.333: `git log -1` and `git show HEAD~1:<path>` ran on a
+# `Read`-only grant), and `git show HEAD:**`'s wildcard matches
+# `git show HEAD:<path> <ref>:<path>`. So discipline (1) is held here, as a
+# deny in the hook every reader carries.
+
+# Global options that select neither a repository nor a program.
+BASE_TREE_GIT_GLOBAL_OPTS = frozenset({"--no-pager", "-P"})
+# The revision-walk options that select commits by something other than a
+# literal argument: every ref, a ref pattern, the reflog, the merge in
+# progress, the commits read from input. `git show` and `git diff` take
+# them (git's `setup_revisions`).
+GIT_REF_SELECTING_OPTS = frozenset({
+    "--all", "--branches", "--tags", "--remotes", "--glob", "--exclude",
+    "--exclude-hidden", "--not", "--reflog", "--alternate-refs", "--bisect",
+    "--stdin", "--walk-reflogs", "-g", "--indexed-objects", "--merge"})
+# `git grep`'s options whose value is the next word.
+GIT_GREP_VALUE_OPTS = frozenset({
+    "-e", "-f", "-A", "-B", "-C", "-m", "--max-count", "--max-depth",
+    "--threads", "--after-context", "--before-context", "--context", "-O",
+    "--open-files-in-pager"})
+
+
+def _git_revision_words(verb: str, args: list[str]) -> list[str]:
+    """The words of `git <verb> <args>` that may name a revision: those
+    before `--`, less `git grep`'s pattern (its first positional unless
+    `-e`/`-f` gives one) and its options' values."""
+    if verb != "grep":
+        return args[:args.index("--")] if "--" in args else list(args)
+    out: list[str] = []
+    seen_pattern = any(a in ("-e", "-f") or a.startswith(
+        ("-e", "--regexp", "--file")) for a in args)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a.startswith("-"):
+            out.append(a)
+            i += 2 if a in GIT_GREP_VALUE_OPTS else 1
+            continue
+        if seen_pattern:
+            out.append(a)
+        seen_pattern = True
+        i += 1
+    return out
+
+
+def _git_object_ids(cwd: str, args: list[str]) -> set[str] | None:
+    """The object IDs git's own revision parser reads the revision
+    expressions `args` (no option words: `git rev-parse` reads some as its
+    own) as naming in `cwd` (`git rev-parse --revs-only`; an exclusion's `^`
+    dropped), or None when it fails."""
+    if not args:
+        return set()
+    r = subprocess.run(["git", "rev-parse", "--revs-only", *args], cwd=cwd,
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    return {ln.strip().lstrip("^") for ln in r.stdout.splitlines()
+            if ln.strip()}
+
+
+# A shell expansion in a word: `$name`, `${name}` (group 1 or 2 the name), or
+# any other (`${…}` with an operator, a positional or special parameter, the
+# `$_` a substitution is read as).
+_READER_EXPANSION = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*)"
+    r"|\{|\(|[0-9@*#?$!-])")
+# A value the shell cannot split into more words or expand into others.
+_READER_PLAIN_VALUE = re.compile(r"[^\s$`*?\[\]{}~'\"\\]*")
+# Most products of a git's variables' values the check expands.
+BASE_TREE_GIT_EXPANSIONS_MAX = 64
+
+
+def _reader_literal_values(command: str) -> dict[str, set[str] | None]:
+    """Per variable `command` assigns, the values it gives it, when every
+    assignment is a literal one this reads — `name=<value>` at the head of a
+    command, or `for name in <values>` — and the name appears nowhere else
+    but in expansions; None for a name assigned any other way (`read`,
+    `export`, an expansion, a glob, a value the shell would split). `{}`
+    (every name unstated) when the command mentions `IFS` or holds
+    arithmetic (`((`, `[[`, `let`)."""
+    out: dict[str, set[str] | None] = {}
+    sites: dict[str, int] = {}
+    if re.search(r"(?<!\w)IFS(?!\w)", command):
+        # Another field separator splits a stated value where this cannot.
+        return {}
+    for seg in _shell_subcommands(command):
+        words = [w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
+        while words and words[0] in READER_CONTROL_WORDS:
+            words = words[1:]
+        if words[:1] == ["for"] and len(words) >= 2:
+            name, vals = words[1], words[3:] if words[2:3] == ["in"] else None
+            sites[name] = sites.get(name, 0) + 1
+            ok = vals is not None and all(
+                _READER_PLAIN_VALUE.fullmatch(v) for v in vals)
+            if out.get(name, set()) is not None and ok:
+                out[name] = out.get(name, set()) | set(vals or [])
+            else:
+                out[name] = None
+            continue
+        while words and _READER_ASSIGN.match(words[0]):
+            name = _READER_ASSIGN.match(words[0]).group(1)
+            val = words[0][len(name) + 1:]
+            sites[name] = sites.get(name, 0) + 1
+            if (out.get(name, set()) is not None
+                    and _READER_PLAIN_VALUE.fullmatch(val)):
+                out[name] = out.get(name, set()) | {val}
+            else:
+                out[name] = None
+            words = words[1:]
+    if re.search(r"\(\(|\[\[|(?<![\w-])let(?![\w-])", command):
+        # Arithmetic assigns any name it mentions.
+        return {}
+    # A name set any other way (`read f`, `export f=…`, `f+=…`, `${f:=…}`)
+    # is a word of its own, or the head of one, beyond those counted above.
+    words = [w.replace(_QUOTED_SPACE, " ") for seg in
+             _shell_subcommands(command) for w in seg.split()]
+    for name in list(out):
+        own = re.compile(re.escape(name) + r"(?:\+?=|\[|$)")
+        if (sum(1 for w in words if own.match(w)) != sites[name]
+                or re.search(r"\$\{" + re.escape(name) + r":?=", command)):
+            out[name] = None
+    return out
+
+
+def _reader_expand(words: list[str], values: Mapping[str, set[str] | None]
+                   ) -> list[list[str]] | None:
+    """`words` with each expansion replaced by each value `values` states
+    for it, one list per combination; None when a word holds an expansion
+    whose values are not all stated (an unknown value can be anything, and
+    split into more words), or a backtick, or the combinations exceed
+    `BASE_TREE_GIT_EXPANSIONS_MAX`."""
+    names: list[str] = []
+    for w in words:
+        if "`" in w:
+            return None
+        for m in _READER_EXPANSION.finditer(w):
+            name = m.group(1) or m.group(2)
+            if name is None or name == "_" or values.get(name) is None:
+                return None
+            if name not in names:
+                names.append(name)
+    combos: list[dict[str, str]] = [{}]
+    for name in names:
+        combos = [{**c, name: v} for c in combos
+                  for v in sorted(values[name] or ())]
+        if len(combos) > BASE_TREE_GIT_EXPANSIONS_MAX:
+            return None
+    return [[_READER_EXPANSION.sub(
+        lambda m, c=c: c[m.group(1) or m.group(2)], w) for w in words]
+        for c in combos]
+
+
+def _base_tree_git_denial(command: object, reader: Mapping, *,
+                          root: str, cwd: str) -> str | None:
+    """Why a base-tree reader's `command` is denied, or None (DESIGN §8 *A
+    base-tree reader's git names only the commits it is given*): a git it
+    runs, in any spelling the forbidden-command matcher reads, that the
+    grant does not name, that reaches another repository or takes its
+    arguments from input or from an expansion whose value the command does
+    not state, or that names a revision other than HEAD's commit or tree or
+    a commit in `reader["revisions"]`. Its revisions are resolved in `cwd`,
+    so a command that runs git and leaves `root` (a `cd`/`pushd` to anywhere
+    outside it, or to anything but one literal word; a `popd`) is denied:
+    its git would read another repository's refs."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    verbs = {p.split()[1] for p in reader.get("allow") or []
+             if isinstance(p, str) and len(p.split()) > 1
+             and p.split()[0] == "git"}
+    revisions = [r for r in reader.get("revisions") or []
+                 if isinstance(r, str) and r]
+    values: dict[str, set[str] | None] | None = None
+    allowed: set[str] | None = None
+    argvs = _forbidden_argvs_env(command, keep_xargs=True)
+    root_r = os.path.realpath(root)
+    runs_git = any(os.path.basename((a[1:] if a[:1] == ["xargs"] else a)[0])
+                   == "git" for a, _e in argvs
+                   if (a[1:] if a[:1] == ["xargs"] else a))
+    for argv, _env in argvs if runs_git else ():
+        if argv[:1] == ["popd"] or (argv[:1] in (["cd"], ["pushd"]) and (
+                len(argv) != 2 or any(c in argv[1] for c in "$`~*?[")
+                or argv[1] == "-"
+                or not (os.path.realpath(os.path.join(cwd, argv[1]))
+                        + os.sep).startswith(root_r + os.sep))):
+            return (f"`{' '.join(argv)}`: this session's git reads only its "
+                    "own working directory's repository")
+    for argv, env in argvs:
+        under_xargs = bool(argv) and argv[0] == "xargs"
+        words = argv[1:] if under_xargs else argv
+        if not words or os.path.basename(words[0]) != "git":
+            continue
+        text = " ".join(argv)
+        if under_xargs:
+            return (f"`{text}`: git under xargs takes its arguments from "
+                    "input; this session's git names its revisions literally")
+        # A lower-case name is the reader's own variable (git reads none);
+        # any other token (`GIT_DIR=`, `IFS=`, `env -C <dir>`, an env file)
+        # changes the repository git reads or how its words split.
+        if any(not re.fullmatch(r"[a-z_][a-z0-9_]*=.*", t, re.S)
+               for t in env):
+            return (f"`{text}`: git with an environment assignment can reach "
+                    "another repository in this session")
+        # Words after a literal `--` are paths, whatever they expand to.
+        cut = words.index("--") if "--" in words else len(words)
+        if values is None:
+            values = _reader_literal_values(command)
+        concrete = _reader_expand(words[:cut], values)
+        if concrete is None:
+            return (f"`{text}`: an expansion in git's arguments whose value "
+                    "this command does not state; this session's git names "
+                    "its revisions literally")
+        for head in concrete:
+            rest = head[1:]
+            while rest and rest[0] in BASE_TREE_GIT_GLOBAL_OPTS:
+                rest = rest[1:]
+            if not rest or rest[0].startswith("-"):
+                return (f"`{text}`: git's global options can reach another "
+                        "repository in this session")
+            verb = rest[0]
+            if verb not in verbs:
+                return (f"`{text}`: this session's git is "
+                        + ", ".join(f"git {v}" for v in sorted(verbs))
+                        + " on HEAD's tree only")
+            plain: list[str] = []
+            for w in _git_revision_words(verb, rest[1:] + words[cut:]):
+                if w.startswith(":/"):
+                    return (f"`{text}`: `{w}` searches every ref's commits; "
+                            "this session reads HEAD's tree only")
+                if w.startswith("-"):
+                    if w.split("=", 1)[0] in GIT_REF_SELECTING_OPTS:
+                        return (f"`{text}`: `{w}` selects commits beyond the "
+                                "ones named; this session reads HEAD's tree "
+                                "only")
+                    if w.startswith("--") and "=" in w:
+                        plain.append(w.split("=", 1)[1])
+                    continue
+                if w.startswith(":"):
+                    continue
+                plain.append(w.split(":", 1)[0] if ":" in w else w)
+            named = _git_object_ids(cwd, [w for w in plain if w])
+            if allowed is None:
+                allowed = set()
+                for rev in ("HEAD", *revisions):
+                    allowed |= _git_object_ids(
+                        cwd, [f"{rev}^{{commit}}", f"{rev}^{{tree}}"]
+                    ) or set()
+            if named is None or not named <= allowed:
+                return (f"`{text}`: this session reads HEAD's tree only"
+                        + "".join(f" and {r}'s" for r in revisions)
+                        + "; this names another commit or tree")
+    return None
 
 
 def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                                  stdout: TextIO) -> int:
     """The hook process: deny a Bash call that runs a forbidden command or
-    kills processes by name. Always returns 0 and fails open — a matcher
-    error, a malformed event or payload allows the call (the deny rules
-    still stand); a crash here must not block every Bash call of a run."""
+    kills processes by name; else, for a reader, allow one its grant holds
+    (`_reader_command_granted`); else, for a falsifier, deny one its shell
+    grant does not hold (`_probe_run_granted`; DESIGN §8 *A falsifier's
+    shell runs its probe and reads*). Always returns 0 and fails open — a
+    matcher error, a malformed event or payload allows the call (the deny
+    rules still stand); a crash here must not block every Bash call of a
+    run. A command the grant cannot read is not granted: that is denied."""
     try:
-        forbidden, deny_kills = _hook_payload(
+        forbidden, deny_kills, reader, shell = _hook_payload(
             json.loads(base64.b64decode(argv[1]).decode("utf-8")))
         event = json.load(stdin)
         command = ((event.get("tool_input") or {}).get("command")
@@ -35821,17 +38472,45 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
         hit = _forbidden_command_hit(command, forbidden)
         kill = (_process_kill_hit(command)
                 if deny_kills and not hit else None)
+        cwd = str(event.get("cwd") or os.getcwd())
+        foreign = (_base_tree_git_denial(
+                       command, reader,
+                       root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
+                       cwd=cwd)
+                   if reader is not None and isinstance(
+                       reader.get("revisions"), list)
+                   and not hit and not kill else None)
+        granted = (reader is not None and not hit and not kill
+                   and not foreign
+                   and _reader_command_granted(
+                       command, reader,
+                       root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
+                       cwd=cwd, env=os.environ))
+        root = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+        refused = (shell is not None and not hit and not kill
+                   and not _reader_command_granted(
+                       command, {"allow": shell.get("allow") or []},
+                       root=root, cwd=cwd, env=os.environ,
+                       runs=lambda words, at: _probe_run_granted(
+                           words, shell, root=root, cwd=at)))
     except Exception:
         return 0
     reason = (f"forbidden command: {hit} — the task forbids it" if hit else
               f"process kill by name or pattern ({kill}) — other workers "
               "share this process table; stop your own background task "
-              "with TaskStop, or `kill` a PID you saved" if kill else None)
+              "with TaskStop, or `kill` a PID you saved" if kill else
+              foreign if foreign else
+              _falsifier_shell_notice(shell) if refused else None)
     if reason:
         stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason}}))
+    elif granted:
+        stdout.write(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": READER_ALLOW_REASON}}))
     return 0
 
 
@@ -35989,14 +38668,16 @@ def _strip_canonical_suite_commands(plans: list[dict],
 
 
 def _worker_guard(allowed_tools: str, repo_root: str | Path,
-                  state_data: dict, *, worker: str | None = None) -> dict:
+                  state_data: dict, *, worker: str | None = None,
+                  read_revisions: list[str] | None = None) -> dict:
     """The per-worker guard layers for a worker with `allowed_tools` on
     `repo_root`: `{deny, notices, settings, env}` (IMPLEMENTATION, its row).
     One owner for `claude_p` and the Fly remote integrator
     (`scripts/worker-guard.py`), which builds its own `claude` argv in bash
     and so lacked every layer added after it was written. `worker` is the
     schema key: a worker in `NOTICE_FREE_WORKERS` gets every deny rule, the
-    hook and the env, but no notice."""
+    hook and the env, but no notice. `read_revisions`: the commits besides
+    HEAD a base-tree reader's input names (`_reader_hook_payload`)."""
     prescribed = state_data.get("prescribed_procedure")
     # The whole-suite deny and its notice (DESIGN §9 *The whole suite is
     # orchestrator-owned*); the notice only for a worker whose tools reach
@@ -36036,11 +38717,22 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # orchestrator notice (DESIGN §9 *A command the task forbids*): measured,
     # the classifier returned the whole-suite notice as a task constraint.
     # Its deny rules, hook and env still bind it.
+    # A falsifier's shell runs its probe and reads (DESIGN §8 *A
+    # falsifier's shell runs its probe and reads*): the hook denies the
+    # rest, so its notice goes with it from here, never apart (#292).
+    probe_shell = (_falsifier_shell_payload(repo_root, state_data)
+                   if worker == "falsifier" else None)
     notices = [] if worker in NOTICE_FREE_WORKERS else [
         n for n in (suite_notice, forbidden_notice,
                     PROCESS_KILL_NOTICE if deny_kills else None,
-                    db_notice) if n]
-    settings = _forbidden_command_hook_settings(forbidden, deny_kills)
+                    db_notice,
+                    _falsifier_shell_notice(probe_shell)
+                    if probe_shell is not None else None) if n]
+    # A reader's grant decided in every shape the shell composes it (DESIGN
+    # §8 *A reader's grant holds in every shape the shell composes it*).
+    settings = _forbidden_command_hook_settings(
+        forbidden, deny_kills,
+        _reader_hook_payload(allowed_tools, read_revisions), probe_shell)
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
@@ -36060,16 +38752,18 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
 
 
 def _workspace_guard(allowed_tools: str, st: "State", *,
-                     worker: str | None = None) -> dict:
+                     worker: str | None = None,
+                     read_revisions: list[str] | None = None) -> dict:
     """`_worker_guard` of a worker that reads every repository of the run:
     the union of each repository's deny rules and notices, each read under
     that repository's binding. The hook and env come from the run's state,
-    the same for each."""
+    the same for each; `read_revisions` is `_worker_guard`'s."""
     guards = []
     for alias, root in _workspace_roots(st.config_root).items():
         with _bound_repo(alias):
             guards.append(_worker_guard(allowed_tools, root, st.data,
-                                        worker=worker))
+                                        worker=worker,
+                                        read_revisions=read_revisions))
     return {**guards[0],
             "deny": ",".join(dict.fromkeys(
                 g["deny"] for g in guards if g["deny"])),
@@ -36166,10 +38860,20 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                    selfcheck_dir: str | None = None,
                    db: bool = False,
                    db_required: bool = False,
+                   read_revisions: list[str] | None = None,
                    extra_reads: Sequence[str | Path] = (),
                    _suppress_capture: bool = False) -> dict:
     """Run one headless Claude Code worker and return its validated
     structured output.
+
+    `read_revisions`: for a base-tree reader, the commits besides HEAD its
+    input names, which its git may read (DESIGN §8 *A base-tree reader's git
+    names only the commits it is given*). A base-tree reader
+    (`_is_base_tree_reader(allowed_tools)`) runs on a view of `cwd` whose
+    repository holds HEAD's commit and those commits, and nothing else
+    (`_reader_repo_dir`, DESIGN §8 *A base-tree reader's repository holds
+    only the commits it is given*); `read_revisions` is for a base-tree
+    reader alone.
 
     `db`: in a Prisma repo whose datasource is PostgreSQL, the worker is
     started as `scripts/sandbox-db.sh <pkg> <name> -- claude …` inside its
@@ -36340,15 +39044,30 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # integrator also uses (`_worker_guard`), so no caller can send a deny
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
-    guard = (_workspace_guard(allowed_tools, st, worker=schema_key) if repoless
-             else _worker_guard(allowed_tools, st.repo_root, st.data,
-                                worker=schema_key))
+    guard = (_workspace_guard(allowed_tools, st, worker=schema_key,
+                              read_revisions=read_revisions) if repoless
+             else _worker_guard(allowed_tools,
+                                getattr(st, "repo_root", os.getcwd()),
+                                st.data, worker=schema_key,
+                                read_revisions=read_revisions))
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
     for _notice in guard["notices"]:
         user_prompt = (f"{user_prompt.rstrip()}\n"
                        f"NOTE FROM ORCHESTRATOR: {_notice}")
+
+    # A base-tree reader's commits, resolved before anything is made for the
+    # call, so a revision that is no commit fails it holding nothing.
+    reader = (_is_base_tree_reader(allowed_tools)
+              and not caps.get(HOST_SEAM_CAP))
+    if read_revisions and not reader:
+        raise ValueError(f"read_revisions given to {schema_key!r}, which is "
+                         "no base-tree reader")
+    reader_commits = (await asyncio.to_thread(
+        _reader_commits, cwd, list(read_revisions or ())) if reader else None)
+    reader_dir = (_reader_repo_dir(leerie_dir, cwd, reader_commits)
+                  if reader_commits else None)
 
     # The appended system prompt is a second large argv element (reconciler.md
     # is ~25KB) that compounds with the user prompt toward MAX_ARG_STRLEN —
@@ -36393,7 +39112,9 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
             allowed_tools=allowed_tools, env=_genv,
             notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-            state_root=_checked_state_root(st), extra_reads=extra_reads)
+            state_root=_checked_state_root(st), extra_reads=extra_reads,
+            checkouts=_workspace_checkouts(st),
+            reader_repo=reader_dir)
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -36418,7 +39139,12 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         system_prompt_file = _write_system_prompt_file(
             getattr(st, "run_dir", None), system_prompt)
 
+    reader_held = False
     try:
+        if reader_dir is not None:
+            await _reader_repo_acquire(reader_dir, cwd, reader_commits)
+            reader_held = True
+
         def build(extra_user: str = "") -> list[str]:
             # No positional prompt after `-p`: the prompt is fed over stdin
             # by `_invoke` instead (see its `stdin_data` param). A single
@@ -36807,6 +39533,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
 
         raise WorkerError(f"worker failed schema-valid output twice: {last_problem}")
     finally:
+        if reader_held:
+            _reader_repo_release(reader_dir)
         if system_prompt_file is not None:
             with contextlib.suppress(OSError):
                 os.unlink(system_prompt_file)
@@ -36856,8 +39584,12 @@ async def _replay_capture(record: dict, *,
     # discarded after replay.
     import tempfile
     with tempfile.TemporaryDirectory() as _tmpdir:
-        tmp_run_dir = Path(_tmpdir) / "replay-run"
-        tmp_run_dir.mkdir()
+        # A run of its own state root, `<tmp>/runs/replay`: `claude_p`
+        # asserts every state's run directory is `<state_root>/runs/<id>`
+        # (`_checked_state_root`, DESIGN §6 *The state root is explicit*).
+        tmp_state_root = Path(_tmpdir)
+        tmp_run_dir = tmp_state_root / "runs" / "replay"
+        tmp_run_dir.mkdir(parents=True)
         tmp_state_path = tmp_run_dir / "state.json"
         tmp_state_path.write_text("{}")
 
@@ -36868,7 +39600,8 @@ async def _replay_capture(record: dict, *,
         # which it has always been exempt from, since it never carried a
         # `repo_root` for that guard to compare against. Keeping the exemption
         # explicit beats acquiring it from a missing attribute.
-        replay_st = _ReplayState(tmp_run_dir, tmp_state_path, tmp_run_dir)
+        replay_st = _ReplayState(tmp_run_dir, tmp_state_path, tmp_run_dir,
+                                 state_root=tmp_state_root)
         caps = dict(DEFAULT_CAPS)
         # Honour the operator's global ceiling here too, for the same reason
         # the two host-side entrypoints do: a replay has no CLI, but env and
@@ -36958,14 +39691,16 @@ class _ReplayState:
 
     Satisfies the interface claude_p() calls on the state object
     (bump_workers, add_telemetry, .data, .run_id, .run_dir, .path,
-    .repo_root) without touching the state root on disk. All save() calls
+    .repo_root, .state_root) without touching the run's state root on
+    disk: its own is the replay's temporary directory. All save() calls
     are no-ops. last_envelope captures the envelope returned by _invoke so
     _replay_capture can return (envelope, structured_output).
     """
 
     def __init__(self, run_dir: Path, state_path: Path,
-                 repo_root: Path) -> None:
+                 repo_root: Path, *, state_root: Path) -> None:
         self.run_dir = run_dir
+        self.state_root = state_root
         self.path = state_path
         # claude_p reads this for the checkout write-denial
         # (`_repo_write_denials`) and the §12 cwd guard. See the call site in
@@ -37037,6 +39772,11 @@ class State:
     with different run_ids share no on-disk state. See DESIGN.md §6
     and §10."""
 
+    # What the verdict ledger holds and how many events it has, seeded from
+    # it on this process's first save (`_record_verdict_transitions`).
+    _verdicts_seen: dict[str, dict] | None = None
+    _verdict_seq: int = 0
+
     def __init__(
         self,
         leerie_root: Path,
@@ -37059,8 +39799,13 @@ class State:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._lock_fd: int | None = None
         self._acquire_lock()
-        # This process owns the run directory now: whatever it leaves there
-        # for its own use goes when it exits (`_release_run_dir`).
+        # This process owns the run directory now. What an earlier owner
+        # left there for its own use is not this process's: one that ended
+        # without its exit handler (a SIGKILL, an OOM kill, a container torn
+        # down) left its template, whose login is hours old by now (#634).
+        _release_run_dir(self.run_dir)
+        # Whatever this process leaves there for its own use goes when it
+        # exits.
         _own_run_dir_until_exit(self.run_dir, self)
 
     @property
@@ -37209,13 +39954,16 @@ class State:
                     f"{self.path}"
                 ) from e
             raise
+        # Every verdict this save persists is an event in the ledger, here
+        # and nowhere else (DESIGN §14 *The verdict ledger*).
+        _record_verdict_transitions(self)
 
     def bump_workers(self, caps: dict) -> None:
         self.data["worker_count"] = self.data.get("worker_count", 0) + 1
         count = self.data["worker_count"]
         self.save()
         if count > caps["max_total_workers"]:
-            raise WorkerError(
+            raise WorkerBudgetExhausted(
                 f"worker budget exhausted ({caps['max_total_workers']}). "
                 "State saved; re-run with resume after raising --max-workers."
             )
@@ -37421,7 +40169,10 @@ async def _replay_and_judge_sample(record: dict, replay_idx: int,
             )
         else:
             envelope, _ = await _replay_capture(record)
-    except Exception:
+    except (WorkerError, subprocess.TimeoutExpired):
+        # A replay that failed as a worker fails is a failed sample; any
+        # other exception is a defect in the replay itself, never a verdict
+        # (every replay judged failed hid a missing `state_root` here).
         envelope = {}
     judge_record = dict(record)
     judge_record["response_content"] = (
@@ -37999,15 +40750,16 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
             die(f"leerie could not remove {run_dir / name}, left by an "
                 "earlier attempt at .leerie-setup.sh: remove it and resume")
     try:
-        rc, tail = await _run_streaming(
-            ["bash", str(hook)],
-            grants=_measurement_grants(st, repo_root, SETUP_HOOK_KIND),
-            cwd=str(repo_root),
-            timeout=600,  # 10 minutes
-            log_path=log_path,
-            label=".leerie-setup.sh",
-            verbosity=verbosity,
-        )
+        with _command_purpose("setup_hook"):
+            rc, tail = await _run_streaming(
+                ["bash", str(hook)],
+                grants=_measurement_grants(st, repo_root, SETUP_HOOK_KIND),
+                cwd=str(repo_root),
+                timeout=600,  # 10 minutes
+                log_path=log_path,
+                label=".leerie-setup.sh",
+                verbosity=verbosity,
+            )
     except subprocess.TimeoutExpired as exc:
         die(f".leerie-setup.sh did not complete within 10 minutes\n"
             f"(see {log_path})\n{exc.output or ''}")
@@ -38042,18 +40794,12 @@ async def _mise_registry_names(st: "State") -> frozenset[str]:
         tree = _judgment_cwd(st)
         out = ""
         try:
-            grants = _measurement_grants(st, tree)
-            async with _exec_lock().shared(), \
-                    _cpu_claimed_async("mise registry", 1) as cpu:
-                with _shim_refusals("mise registry") as refusal_fd:
-                    r = await _run_proc(
-                        _confined_argv(grants, ["mise", "registry"],
-                                       refusal_fd=refusal_fd,
-                                       cpus=_cpus_arg(cpu)),
-                        cwd=tree,
-                        env=_grant_env(_repo_command_env(os.environ), grants),
-                        timeout=_MISE_REGISTRY_TIMEOUT,
-                        pass_fds=(refusal_fd,))
+            with _command_purpose("toolchain_query"):
+                r = await _run_confined_capture(
+                    ["mise", "registry"],
+                    grants=_measurement_grants(st, tree), cwd=tree,
+                    env=os.environ, timeout=_MISE_REGISTRY_TIMEOUT,
+                    label="mise registry")
             out = r.stdout if r.returncode == 0 else ""
         except (OSError, subprocess.TimeoutExpired):
             out = ""
@@ -38113,20 +40859,12 @@ async def _mise_latest(st: "State", tool: str, version: str
     cannot resolve (measured) — or cannot be run."""
     tree = _judgment_cwd(st)
     try:
-        grants = _measurement_grants(st, tree, TOOLCHAIN_KIND)
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise latest", 1) as cpu:
-            with _shim_refusals(f"mise latest {tool}@{version}"
-                                ) as refusal_fd:
-                r = await _run_proc(
-                    _confined_argv(grants,
-                                   ["mise", "latest", f"{tool}@{version}"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=tree,
-                    env=_grant_env(_repo_command_env(os.environ), grants),
-                    timeout=_MISE_LATEST_TIMEOUT,
-                    pass_fds=(refusal_fd,))
+        with _command_purpose("toolchain_query"):
+            r = await _run_confined_capture(
+                ["mise", "latest", f"{tool}@{version}"],
+                grants=_measurement_grants(st, tree, TOOLCHAIN_KIND),
+                cwd=tree, env=os.environ, timeout=_MISE_LATEST_TIMEOUT,
+                label=f"mise latest {tool}@{version}")
     except (OSError, subprocess.TimeoutExpired) as e:
         return "", str(e)
     out = (r.stdout or "").strip() if r.returncode == 0 else ""
@@ -38647,11 +41385,12 @@ async def _enable_corepack_shims(grants: WorkerGrants, env: dict[str, str],
         # whichever node comes first on PATH (the baked LTS, or none in an
         # image build). Its own version's node runs it.
         try:
-            rc, tail = await _run_streaming(
-                [str(bin_dir / "node"), str(bin_dir / "corepack"), "enable",
-                 "--install-directory", str(bin_dir)],
-                grants=grants, cwd=cwd, env=env, log_path=log_path,
-                label=label, verbosity=verbosity)
+            with _command_purpose("corepack_enable"):
+                rc, tail = await _run_streaming(
+                    [str(bin_dir / "node"), str(bin_dir / "corepack"), "enable",
+                     "--install-directory", str(bin_dir)],
+                    grants=grants, cwd=cwd, env=env, log_path=log_path,
+                    label=label, verbosity=verbosity)
         except subprocess.TimeoutExpired as exc:
             die(f"{label} timed out\n(see {log_path})\n{exc.output or ''}")
         if rc != 0:
@@ -38747,15 +41486,16 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # time on a host*).
     async with _mise_install_lock(st):
         try:
-            rc, tail = await _run_streaming(
-                ["mise", "install", *(tools or [])],
-                grants=grants,
-                cwd=str(repo_root),
-                env=env,
-                log_path=log_path,
-                label="mise install",
-                verbosity=verbosity,
-            )
+            with _command_purpose("toolchain_install"):
+                rc, tail = await _run_streaming(
+                    ["mise", "install", *(tools or [])],
+                    grants=grants,
+                    cwd=str(repo_root),
+                    env=env,
+                    log_path=log_path,
+                    label="mise install",
+                    verbosity=verbosity,
+                )
         except subprocess.TimeoutExpired as exc:
             die(f"mise install timed out\n(see {log_path})\n"
                 f"{exc.output or ''}")
@@ -38773,20 +41513,11 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # if the mise-managed shim ever blocked (the same unguarded-
     # communicate() shape fixed for `mise install` above).
     try:
-        # A confined command: under the execution lock, as `_run_streaming`.
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise ls", 1) as cpu:
-            with _shim_refusals("mise ls --current --json") as refusal_fd:
-                result = await _run_proc(
-                    _confined_argv(grants,
-                                   ["mise", "ls", "--current", "--json"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=str(repo_root),
-                    env=_grant_env(_repo_command_env(env), grants),
-                    timeout=MISE_LS_TIMEOUT,
-                    pass_fds=(refusal_fd,),
-                )
+        with _command_purpose("toolchain_query"):
+            result = await _run_confined_capture(
+                ["mise", "ls", "--current", "--json"], grants=grants,
+                cwd=str(repo_root), env=env, timeout=MISE_LS_TIMEOUT,
+                label="mise ls --current --json")
     except subprocess.TimeoutExpired:
         # Not fatal — workers run their own install commands via prompt
         # injection (DESIGN §6½ "Worker-driven install"); they don't
@@ -38812,18 +41543,10 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # check that a recipe's program is one the run can run
     # (`_recipe_program_issues`). Not fatal, as the capture above.
     try:
-        async with _exec_lock().shared(), \
-                _cpu_claimed_async("mise bin-paths", 1) as cpu:
-            with _shim_refusals("mise bin-paths") as refusal_fd:
-                result = await _run_proc(
-                    _confined_argv(grants, ["mise", "bin-paths"],
-                                   refusal_fd=refusal_fd,
-                                   cpus=_cpus_arg(cpu)),
-                    cwd=str(repo_root),
-                    env=_grant_env(_repo_command_env(env), grants),
-                    timeout=MISE_LS_TIMEOUT,
-                    pass_fds=(refusal_fd,),
-                )
+        with _command_purpose("toolchain_query"):
+            result = await _run_confined_capture(
+                ["mise", "bin-paths"], grants=grants, cwd=str(repo_root),
+                env=env, timeout=MISE_LS_TIMEOUT, label="mise bin-paths")
     except subprocess.TimeoutExpired:
         log("mise bin-paths timed out; skipping its capture")
         return
@@ -40208,8 +42931,9 @@ async def _confirm_no_work_on_converged_gate(
     # ends the whole run with real work undone, a strictly worse cost
     # than the probe's false drop of one subtask.
     await _ensure_planning_worktree(st)
-    # bump_workers stays OUTSIDE the try: its WorkerError is the budget
-    # backstop and must propagate, not be read as a judge dispute.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) is the
+    # backstop and stops the run, never read as a judge dispute (DESIGN §13
+    # *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         out = await claude_p(
@@ -47053,10 +49777,9 @@ async def phase_planning_coverage_gate(plans: list[dict], task: str, st: State,
     # it because every test stubs `claude_p`, and a stub accepts any
     # signature; `test_call_signature_binds_against_the_real_claude_p` is
     # the guard that would have.
-    # bump_workers OUTSIDE the try, the same as `_probe_criteria_satisfied_on_head`
-    # and `_filter_satisfied_subtasks`: a budget-exhaustion WorkerError is the
-    # run being over budget, not this judge failing, and must abort rather than
-    # be swallowed into a silent advisory degrade.
+    # An exhausted budget (`WorkerBudgetExhausted`, no `Exception`) is the
+    # run being over budget, not this judge failing: it stops the run, never
+    # an advisory degrade (DESIGN §13 *An exhausted budget stops the run*).
     st.bump_workers(caps)
     try:
         judge_result = await claude_p(
@@ -48007,8 +50730,9 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     left unsettled within the budget; the held-out sets the final tree left
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
-    budget left unsettled. A test command the task
-    forbids is the task's own constraint, not a gap here."""
+    budget left unsettled; the required items final delivery detection
+    left unread there (`_items_unread_on_shipping_tree`). A test command
+    the task forbids is the task's own constraint, not a gap here."""
     out: list[str] = []
     data = st.data
     diff = data.get("test_id_diff")
@@ -48135,7 +50859,40 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                 + _budget_unsettled_why(
                     {**verdict, "budget_sec": behaviour.get("budget_sec")},
                     unsettled) + ")")
+    unread = _items_unread_on_shipping_tree(st)
+    if unread:
+        out.append(f"{len(unread)} required item(s) were not read on the "
+                   "tree that ships: the final delivery judge read nothing "
+                   "for them (" + ", ".join(f"item {i}" for i in unread)
+                   + ")")
     return out
+
+
+def _items_unread_on_shipping_tree(st: State) -> list[int]:
+    """The `item_index` of each required item final delivery detection's
+    verdict of the tree that ships leaves `unknown` with no record that
+    anything read it: not the failing-test-ID diff's (`test_id_diff` in
+    `by`), no judge detail, no unobservable part, no re-read stamp — the
+    rows a judge that crashed on every attempt leaves (DESIGN §6 *`done`
+    rests on measurements that ran*, #632). An item a judge read but could
+    not settle carries its `judge` detail or `unobservable` and is
+    reported, not counted here; an item the delivery ratchet lists
+    unverified is the ratchet's to say (`_decide_outcome`'s "not
+    re-verified")."""
+    gate = st.data.get("delivery_gate")
+    verdict = _delivery_latest_verdict(gate)
+    if (verdict is None or verdict[2] != "final detection"
+            or not _of_shipping(verdict[1], _shipping_tree(st))):
+        # No verdict of the tree that ships at all: the decider says so.
+        return []
+    ratchet = {str(i) for i in _ratchet_record(st).get("unverified") or {}}
+    return [r.get("item_index") for r in gate.get("items") or []
+            if isinstance(r, dict) and r.get("verdict") == "unknown"
+            and str(r.get("item_index")) not in ratchet
+            and "test_id_diff" not in (r.get("by") or [])
+            and not isinstance(r.get("judge"), dict)
+            and not r.get("unobservable")
+            and not isinstance(r.get("redrive_recheck"), dict)]
 
 
 def _stale_verdict_reason(verdict: str, tree: object, shipping: str) -> str:
@@ -48374,10 +51131,9 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             f"{len(ci_unmet)} of the repository's own merge check(s) red: "
             + ids))
     redrive = st.data.get("delivery_redrive")
-    conflict = (redrive.get("conflict") if isinstance(redrive, dict)
-                else None)
-    if isinstance(conflict, dict) and conflict.get("reason"):
-        reasons.append(str(conflict["reason"]))
+    for conflict in _redrive_conflicts(redrive):
+        if conflict.get("reason"):
+            reasons.append(str(conflict["reason"]))
     residual_defects = _residual_defects_reason(st)
     if residual_defects:
         reasons.append(_keyed((_final_defects_record(st) or ({}, ""))[1],
@@ -49524,7 +52280,7 @@ async def _run_implementer(sid: str, leerie_dir: Path, caps: dict, st: State,
             autonomous=True, caps=caps, st=st,
             model=models["implementer"],
             effort=efforts["implementer"], sid=sid,
-            notes_id=sid), _sid_repo(st.path.parent, sid))
+            notes_id=sid), _sid_repo(st.run_dir, sid))
     except WorkerError as e:
         # worker could not return schema-valid output even after a retry
         # (e.g. it hit --max-turns mid-task) -> treat as a handoff so a fresh
@@ -51285,7 +54041,8 @@ def _fresh_only(real: list[str], fresh: list[str]) -> list[str]:
 
 
 async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
-                     base: str | None = None) -> list[str] | None:
+                     base: str | None = None,
+                     rehash: bool = True) -> list[str] | None:
     """I1's checker (DESIGN §8 *A worker leaves its tree clean*): what
     stands between the working tree and HEAD's tree plus what the ignore
     rules ignore, read through the run's settings (`_git_view`, DESIGN §8
@@ -51305,7 +54062,10 @@ async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
     (nothing was read, so not clean). Leerie's settings are put back over
     the tree's repository first (`_restore_settings`), so a settings line
     means only that they could not be. The shell half is
-    `leerie_tree_dirt`, line for line."""
+    `leerie_tree_dirt`, line for line. Without `rehash` (a command's
+    record, DESIGN §14 *Every repository command leaves one record*) the
+    fresh read is skipped: it hashes every tracked file again, a cost of
+    the tree's size no record may add to every command."""
     try:
         with contextlib.suppress(OSError):
             await asyncio.to_thread(_restore_settings, tree)
@@ -51313,7 +54073,8 @@ async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
         settings = await asyncio.to_thread(_settings_dirt, tree)
         r = await _run_proc(["git", *prefix, "status", "--porcelain",
                             "--untracked-files=no"], env=env)
-        fresh = await _fresh_status(prefix, env)
+        fresh = (await _fresh_status(prefix, env) if rehash
+                 else subprocess.CompletedProcess([], 0, "", ""))
         flags = await _run_proc(["git", *prefix, "ls-files", "-v", "-z"],
                                env=env)
         others_args, others_env = _untracked_cmd(tree)
@@ -51519,10 +54280,14 @@ async def _unprefixed_conformer_commits(worktree: str, before_sha: str,
 
 
 def _append_conformer_context_sections(up: list[str], blt_results: dict[str, dict],
-                                        blt_scope: str, st: State) -> None:
+                                        blt_scope: str, st: State, *,
+                                        tree_sha: str | None = None) -> None:
     """Build and append the blt/baseline/recipe context sections shared by
-    the per-subtask conformer and the whole-tree final conformance pass."""
-    blt_section = _format_blt_results_section(blt_results, blt_scope)
+    the per-subtask conformer and the whole-tree final conformance pass.
+    `tree_sha`: the tree `blt_results` measured, whose failing-test-ID diff
+    types the red tests' cases (`_tests_verdict_of`)."""
+    blt_section = _format_blt_results_section(
+        blt_results, blt_scope, _tests_verdict_of(st, tree_sha))
     if blt_section is not None:
         up.append(blt_section)
     # The baseline the round's own checks judge these results against: a
@@ -51594,7 +54359,7 @@ async def _run_conformer(sid: str, leerie_dir: Path, worktree: str,
                              model=models["conformer"],
                              effort=efforts["conformer"],
                              sid=f"{sid}-conformer")
-        return _ingest_subtask_result("conformer", raw, _sid_repo(st.path.parent, sid))
+        return _ingest_subtask_result("conformer", raw, _sid_repo(st.run_dir, sid))
 
     await _make_peer_views(st, leerie_dir, sid, worktree)
     try:
@@ -51815,6 +54580,7 @@ async def _run_checked_loop(
     max_rounds: int,
     make_feedback_prompt: Callable[[str], Awaitable[dict]] | None = None,
     log_path: Path | None = None,
+    propagate_errors: bool = False,
 ) -> tuple[dict | None, list[str]]:
     """Generic mechanical-feedback retry loop (CRITIC pattern).
 
@@ -51891,7 +54657,15 @@ async def _run_checked_loop(
     the same `make_feedback_prompt` mechanism as any other found issue —
     a malformed tool-call envelope (e.g. `{"Bash": {...}}` instead of
     `{...}`) is otherwise dropped by the CLI with no retry and no other
-    signal that the call never happened."""
+    signal that the call never happened.
+
+    *propagate_errors* keeps the loop from changing how its one worker
+    fails, for a caller that made a single call before it was looped (a
+    re-ask on a found issue). A crash still spends a round, but a loop that
+    ends with no result raises `WorkerError` naming the rounds' warnings,
+    and an exception that is no worker failure (a bug in leerie) is
+    re-raised as it is, never abandoned into a `None` the caller would
+    record as an answer."""
     warnings: list[str] = []
     last_res: dict | None = None
     seen_issue_sets: list[frozenset[str]] = []
@@ -51952,6 +54726,8 @@ async def _run_checked_loop(
             # Anything else is a bug in leerie itself, not a flaky worker:
             # retrying re-runs the same defect and burns the budget. Keep the
             # original abandon-the-loop behavior.
+            if propagate_errors:
+                raise
             warnings.append(f"{name} round {rnd}: worker crashed: {exc}")
             break
 
@@ -52008,13 +54784,22 @@ async def _run_checked_loop(
             feedback = _format_check_feedback(issues, rnd, max_rounds)
             await make_feedback_prompt(feedback)
 
+    if propagate_errors and last_res is None:
+        raise WorkerError(f"{name}: no result after its rounds ("
+                          + ("; ".join(warnings) or "none ran") + ")")
     return last_res, warnings
 
 
 def _format_blt_results_section(measured: dict[str, dict],
-                                scope: str) -> str | None:
+                                scope: str,
+                                verdict: dict | None = None) -> str | None:
     """Render the orchestrator's own build/lint/test measurements as a
     `BLT_RESULTS:` prompt block, or None when nothing was measured.
+
+    A red `tests` result that names its failing cases is rendered by them,
+    as `verdict` — the failing-test-ID diff of the same tree, or None —
+    typed them (`_tests_case_verdicts`, `_format_tests_cases`); only one
+    naming none falls back to its output tail.
 
     Replaces the `BUILD_CMD:` / `LINT_CMD:` / `TEST_CMD:` lines the conformer
     used to receive. That substitution is the §12 lever: without the command
@@ -52054,12 +54839,120 @@ def _format_blt_results_section(measured: dict[str, dict],
                          f"({why}; attribute failures "
                          "yourself for this axis)")
             continue
+        cases = (_tests_case_verdicts(a, verdict)
+                 if axis == "tests" and not a.get("passed") else None)
+        if cases is not None:
+            lines.extend(_format_tests_cases(a, cases))
+            continue
         lines.append(f"- {axis}: {'PASSED' if a.get('passed') else 'FAILED'} "
                      f"— `{a.get('command', '')}`")
         summary = (a.get("summary") or "").strip()
         if summary and not a.get("passed"):
             lines.append(f"    {summary}")
     return "\n".join(lines)
+
+
+# What a candidate B* left unsettled is, for display (DESIGN §9 *A red test
+# result is handed over by its cases, as B* typed them*).
+_NO_VERDICT_CASE_REASONS = (
+    ("resource_affected", "its reruns disagreed"),
+    ("no_verdict", "no rerun produced a verdict"),
+    ("budget_short_unsettled",
+     "it could not be confirmed within the confirm budget"),
+)
+
+# Failing cases a `BLT_RESULTS:` tests line names, the rest counted.
+_BLT_CASES_SHOWN = 20
+
+
+def _tests_verdict_of(st: "State", tree_sha: str | None) -> dict | None:
+    """The failing-test-ID diff's verdict (`test_id_diff`) when it is of the
+    tree whose content sha is `tree_sha` and its final side's IDs were
+    known, else None: a verdict of another tree types nothing here."""
+    v = st.data.get("test_id_diff")
+    if (not tree_sha or not isinstance(v, dict)
+            or v.get("tree_sha") != tree_sha or v.get("ids_unknown")):
+        return None
+    return v
+
+
+def _tests_case_verdicts(tests: dict, verdict: dict | None
+                         ) -> dict[str, list[tuple[str, str]]] | None:
+    """A measured red `tests` result's failing cases, each as B* typed it on
+    the same tree (DESIGN §9 *A red test result is handed over by its cases,
+    as B* typed them*): `{failing: [(id, kind)], no_verdict: [(id, why)]}`,
+    `kind` "new", "pre-existing" (B* found the base failing it, or it is on
+    the final side the diff was taken on, `final_ids`, and the base failed it
+    so it was no candidate) or "unconfirmed" (no `verdict`, or an ID the
+    verdict did not see). None when the result names no failing case: its
+    tail is all there is. Pure."""
+    if not _axis_measured(tests) or tests.get("passed"):
+        return None
+    ids = [str(i) for i in tests.get("failing_ids") or []]
+    if not ids:
+        return None
+    out: dict[str, list[tuple[str, str]]] = {"failing": [], "no_verdict": []}
+    if verdict is None:
+        out["failing"] = [(i, "unconfirmed") for i in ids]
+        return out
+    new = {str(x) for x in verdict.get("new") or []}
+    settled = {str(x) for x in _settled_ids(verdict)}
+    cand = {str(x) for x in verdict.get("final_candidates",
+                                        verdict.get("candidates")) or []}
+    seen = {str(x) for x in verdict.get("final_ids") or []}
+    for i in ids:
+        if i in new:
+            out["failing"].append((i, "new"))
+        elif i in settled or (i in seen and i not in cand):
+            out["failing"].append((i, "pre-existing"))
+        elif i not in cand:
+            out["failing"].append((i, "unconfirmed"))
+        else:
+            why = next((w for k, w in _NO_VERDICT_CASE_REASONS
+                        if i in {str(x) for x in verdict.get(k) or []}),
+                       "its reruns did not settle it")
+            out["no_verdict"].append((i, why))
+    return out
+
+
+def _format_tests_cases(tests: dict,
+                        cases: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """The `BLT_RESULTS:` lines of a red `tests` result by its cases
+    (`_tests_case_verdicts`): unmeasured when every failing case has no
+    verdict, else failed with each failing case's ID and message; the cases
+    with no verdict named as no failure. Never the output tail."""
+    cmd = tests.get("command", "")
+    msgs = tests.get("failing_messages") or {}
+
+    def shown(rows: list[str], total: int) -> list[str]:
+        more = total - len(rows)
+        return rows + ([f"      (+{more} more)"] if more > 0 else [])
+
+    nv = cases["no_verdict"]
+    nv_rows = shown([f"      {i} — {why}" for i, why in nv[:_BLT_CASES_SHOWN]],
+                    len(nv))
+    if not cases["failing"]:
+        return ([f"- tests: UNMEASURED — `{cmd}` (its only failing case(s) "
+                 "had no verdict) — no verdict either way; not yours to run, "
+                 "measure or attribute:"] + nv_rows)
+    unconfirmed = all(k == "unconfirmed" for _, k in cases["failing"])
+    lines = [f"- tests: FAILED — `{cmd}` — "
+             f"{len(cases['failing'])} failing case(s)"
+             + (" on this tree, not yet confirmed against the base"
+                if unconfirmed else "") + ":"]
+    rows = []
+    for i, kind in cases["failing"][:_BLT_CASES_SHOWN]:
+        msg = " ".join(str(msgs.get(i) or "").split())[:300]
+        tag = ("" if unconfirmed else
+               " [not yet confirmed against the base]"
+               if kind == "unconfirmed" else f" [{kind}]")
+        rows.append(f"      {i}{tag}" + (f": {msg}" if msg else ""))
+    lines.extend(shown(rows, len(cases["failing"])))
+    if nv:
+        lines.append(f"    {len(nv)} more failed but had no verdict — not "
+                     "failures, not yours to attribute:")
+        lines.extend(nv_rows)
+    return lines
 
 
 def _apply_measured_axes(conf_res: dict,
@@ -52172,13 +55065,20 @@ def _unmeasured_reason_text(ax: dict) -> str:
     the container's limits killing it, leerie's launch of it failing (with
     why), its run running no test (with its tail), or its runner missing.
     A record from before `unmeasured_reason` was typed is read by the same
-    predicates `_measure_blt` types it with, on what it kept (`summary`)."""
+    predicates `_measure_blt` types it with, on what it kept (`summary`).
+    A timeout that carries `needs_sec` names it too."""
     if ax.get("deps_failed"):
         return "the dependency install failed"
     if _axis_timed_out(ax):
         t = ax.get("timeout_sec")
-        return (f"timed out within the {int(t)}s budget" if t
-                else "timed out within the budget")
+        # A timeout at the measurement ceiling names what it would need
+        # (DESIGN §9 *A measurement's budget is its own command's recorded
+        # time*).
+        need = ax.get("needs_sec")
+        return ((f"timed out within the {int(t)}s budget" if t
+                 else "timed out within the budget")
+                + (f"; it would need at least {int(need)}s" if need
+                   else ""))
     if _axis_forbidden(ax):
         return "the task forbids it"
     if not ax.get("ran") and not str(ax.get("command") or "").strip():
@@ -53176,20 +56076,41 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # confirm worktree is kept across the run's confirms*).
     is_view = (key in {os.path.realpath(v) for _tip, v in _VIEWS.values()}
                or key in _KEPT_TREES)
-    kept = _DEPS_KEPT.pop(key, ())
-    made: set[str] | None = set(kept) if is_view else None
+    # A view moved, its install kept, to a tip where nothing the install
+    # could observe differs (`_kept_install_moved`) is not installed again:
+    # only its `build` entries run, and its install's record, snapshot and
+    # keys stand as the move verified them (DESIGN §8 *A view moves to the
+    # next tip when the install's inputs are unchanged*; #701).
+    reused = key in _DEPS_REUSED
+    _DEPS_REUSED.discard(key)
+    if reused:
+        log(f"  {log_prefix}: install inputs and tracked paths unchanged "
+            "since leerie's install here — kept, not run again")
+    made: set[str] | None = None
     # In a view, what its `install` entries open there (`_watch_reads`):
     # the install key is read from it. None once an open may have been
     # missed.
-    files: set[str] | None = set() if is_view else None
+    files: set[str] | None = None
     opened: set[str] = set()
-    _INSTALL_OUTPUTS.pop(key, None)
-    _VIEW_INSTALLS.pop(key, None)
-    # A kept helper tree's memo is dropped at the start of a run of the
-    # recipe too, and re-recorded only on a successful install
-    # (`_record_view_install`), so a failed install leaves no stale reuse
-    # entry for the next evaluation or confirm (parity with `_VIEW_INSTALLS`).
-    _KEPT_INSTALLS.pop(key, None)
+    kept: tuple[str, ...] = ()
+    if not reused:
+        kept = _DEPS_KEPT.pop(key, ())
+        made = set(kept) if is_view else None
+    # The install this tree holds is one a move kept — not run again, or
+    # run again over its outputs — for its commands' records.
+    _INSTALL_REUSED[key] = reused or bool(kept)
+    if not reused:
+        files = set() if is_view else None
+        _INSTALL_OUTPUTS.pop(key, None)
+        _VIEW_INSTALLS.pop(key, None)
+        # A kept helper tree's memo is dropped at the start of a run of the
+        # recipe too, and re-recorded only on a successful install
+        # (`_record_view_install`), so a failed install leaves no stale
+        # reuse entry for the next evaluation or confirm (parity with
+        # `_VIEW_INSTALLS`) — nor a persisted one for a resume, which an
+        # install a stop interrupted would otherwise leave.
+        _KEPT_INSTALLS.pop(key, None)
+        _drop_kept_install_record(key)
     snap_due = False
 
     async def _snap() -> None:
@@ -53219,6 +56140,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         for e in recipe:
             if (e.get("kind") not in ("install", "build")
                     or not e.get("command")):
+                continue
+            if reused and e.get("kind") == "install":
                 continue
             if snap_due and e.get("kind") == "build":
                 await _snap()
@@ -53252,39 +56175,28 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                         else MEASURE_KIND)
                 if kind not in entry_grants:
                     entry_grants[kind] = _measurement_grants(st, tree, kind)
-                watch = (await asyncio.to_thread(_watch_reads, tree)
-                         if kind == INSTALL_KIND and files is not None
-                         else None)
-                if watch is None and kind == INSTALL_KIND:
-                    files = None
-                lost: list[bool] = []
-                if watch is not None:
-                    asyncio.get_running_loop().add_reader(
-                        watch.fd, lambda w=watch, lost=lost:
-                        _drain_reads(w) or lost.append(True))
+                # What the install opens, watched by the spawner for the
+                # command's own life only.
+                watched = kind == INSTALL_KIND and files is not None
+                reads: dict = {}
                 try:
-                    rc, _tail = await _run_streaming(
-                        argv, grants=entry_grants[kind], cwd=str(wd),
-                        env=entry_env,
-                        timeout=_recipe_timeout_s(
-                            e, caps.get("worker_timeout_sec")),
-                        log_path=log_path,
-                        label=(f"{label_prefix}-install: "
-                               f"{' '.join(e['command'])}"),
-                        verbosity=verbosity)
+                    with _command_purpose("install"):
+                        rc, _tail = await _run_streaming(
+                            argv, grants=entry_grants[kind], cwd=str(wd),
+                            env=entry_env,
+                            timeout=_recipe_timeout_s(
+                                e, caps.get("worker_timeout_sec")),
+                            log_path=log_path,
+                            label=(f"{label_prefix}-install: "
+                                   f"{' '.join(e['command'])}"),
+                            verbosity=verbosity,
+                            reads_of=str(tree) if watched else None,
+                            reads_into=reads)
                 finally:
-                    if watch is not None:
-                        asyncio.get_running_loop().remove_reader(watch.fd)
-                        # An install opens at least its own manifest: an
-                        # entry seen opening nothing was not seen at all (a
-                        # tree reached by another name), never "read
-                        # nothing".
-                        whole = (_drain_reads(watch) and not lost
-                                 and bool(watch.files or watch.opened))
-                        os.close(watch.fd)
-                        if whole and files is not None:
-                            files |= watch.files
-                            opened |= watch.opened
+                    if watched:
+                        if reads.get("whole") and files is not None:
+                            files |= reads["files"]
+                            opened |= reads["opened"]
                         else:
                             files = None
                 if rc != 0 and e.get("kind") == "install":
@@ -54158,7 +57070,8 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                        measure_peak: bool = False,
                        run_id: str | None = None,
                        forbidden: list[str | dict],
-                       report: dict | None = None) -> dict:
+                       report: dict | None = None,
+                       ci_env: dict[str, str] | None = None) -> dict:
     """Run one build/lint/test axis command in `tree` and return its verdict.
 
     The single place leerie executes a repo's own BLT command. Extracted
@@ -54191,7 +57104,12 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
     `report` (`_axis_report_request`): what actually runs is its `run_cmd`,
     `cmd` with a structured report asked for beside its output, in its
     `env`. The verdict is that same run's, and the result still names `cmd`
-    (DESIGN §9 *Which failures are new*)."""
+    (DESIGN §9 *Which failures are new*).
+
+    `ci_env` (`_ci_axis_env` of the axis): the variables
+    the repository's CI gives that command, set beneath the run's own
+    (`_with_ci_env`; DESIGN §9 *An axis command runs in the environment its
+    merge check declares*)."""
     if not (cmd or "").strip():
         # Every axis dict carries `measured` so no consumer needs a
         # default; a not-applicable axis is unmeasured (and, being
@@ -54209,18 +57127,24 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             argv = _blt_shell_argv(report["run_cmd"], forbidden,
                                    source=report["source"])
             env = report["env"]
+        env = _with_ci_env(env, ci_env or {})
         # Every measurement in a cgroup of its own, uncapped: its kill
         # counters are then the command's (DESIGN §9 *A kill is read from the
         # cgroup's kill counters*). The name is unique per call, since one
         # axis can be measured in several trees at once and a cgroup's
         # destroy kills whatever is in it.
-        ran = await _run_contained(
-            argv, grants=grants, cwd=str(tree),
-            name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
-            run_id=run_id, memory_max_bytes=0, pids_max=0,
-            timeout=timeout, log_path=log_path,
-            label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-            measure=measure_peak, env=env, kill_lines=kill_lines)
+        # Its wall time is what the next run's budget is derived from
+        # (DESIGN §9 *A measurement's budget is its own command's recorded
+        # time*).
+        started = time.monotonic()
+        with _command_purpose("measure"):
+            ran = await _run_contained(
+                argv, grants=grants, cwd=str(tree),
+                name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
+                run_id=run_id, memory_max_bytes=0, pids_max=0,
+                timeout=timeout, log_path=log_path,
+                label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
+                measure=measure_peak, env=env, kill_lines=kill_lines)
         peak = ran["peak"]
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, timeout)
@@ -54256,12 +57180,14 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                     "command": cmd, "summary": summary,
                     "unmeasured_reason": ("runner_missing"
                                           if _runner_missing(full)
-                                          else "resource_killed")}
+                                          else "resource_killed"),
+                    "duration_sec": round(time.monotonic() - started, 3)}
         res = {
             "ran": True, "measured": True, "passed": rc == 0,
             "command": cmd,
             # Keep a short tail for the RED warning / conformer context.
             "summary": summary,
+            "duration_sec": round(time.monotonic() - started, 3),
         }
         if peak is not None:
             res["peak"] = peak
@@ -54277,6 +57203,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         rec = {"ran": True, "measured": False, "passed": None,
                "command": cmd, "unmeasured_reason": "timed_out",
                "timeout_sec": int(timeout),
+               "duration_sec": round(float(timeout), 3),
                "summary": f"timed out after {int(timeout)}s"}
         if peak is not None:
             rec["peak"] = peak
@@ -54691,16 +57618,82 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
                 "`leerie resume` continues once they are gone.")
 
 
-def _blt_memo_key(axis: str, cmd: str, tree_sha: str) -> str:
+def _blt_memo_key(axis: str, cmd: str, tree_sha: str,
+                  env: dict[str, str] | None = None) -> str:
     """Key for one measured axis on one tree.
 
     Deliberately NOT including a dependency fingerprint: lockfiles are
     tracked files and are therefore already inside `tree_sha`, while the
     provision recipe and the container image are constant within a run. A
     separate fingerprint would add a second thing to keep correct without
-    distinguishing any state the tree sha does not."""
+    distinguishing any state the tree sha does not.
+
+    `env`, the CI environment the command runs in (`_ci_axis_env`), is
+    part of what was measured, so it is part of the key when there is one
+    (DESIGN §9 *An axis command runs in the environment its merge check
+    declares*)."""
     return hashlib.sha256(
-        f"{axis}\x00{cmd}\x00{tree_sha}".encode()).hexdigest()[:32]
+        (f"{axis}\x00{cmd}\x00{tree_sha}"
+         + (f"\x00{json.dumps(sorted(env.items()))}" if env else "")
+         ).encode()).hexdigest()[:32]
+
+
+# Headroom over a command's longest recorded run: the host's load moves the
+# same command's time between runs (DESIGN §9 *A measurement's budget is its
+# own command's recorded time*).
+MEASUREMENT_BUDGET_HEADROOM = 1.5
+
+
+def _duration_family(axis: str, cmd: str,
+                     env: dict[str, str] | None = None) -> str:
+    """Key of one axis command's recorded durations in `blt_durations`: the
+    axis, the command as the axis names it (before a scoped replacement or a
+    carried selection narrows it, whose command changes with its files) and
+    its CI environment. No tree: the durations describe the command."""
+    return hashlib.sha256(
+        (f"{axis}\x00{cmd}"
+         + (f"\x00{json.dumps(sorted(env.items()))}" if env else "")
+         ).encode()).hexdigest()[:32]
+
+
+def _scaled_durations(records: Iterable[dict], files: int | None
+                      ) -> tuple[float, float]:
+    """(longest finished, longest timed-out) of `records`, each scaled to
+    `files` test files when both it and the record know a count."""
+    fin = to = 0.0
+    for r in records:
+        sec = float(r.get("sec") or 0.0)
+        n = r.get("files")
+        if files and n:
+            sec = sec * files / n
+        if r.get("timed_out"):
+            to = max(to, sec)
+        else:
+            fin = max(fin, sec)
+    return fin, to
+
+
+def _measurement_budget(records: Iterable[dict], files: int | None,
+                        floor: float, ceiling: float) -> float:
+    """The budget of the next run of a command whose recorded runs are
+    `records` (`{sec, files, timed_out}`), covering `files` test files
+    (DESIGN §9 *A measurement's budget is its own command's recorded
+    time*): the longest finished run with headroom, at least `floor`; the
+    ceiling when a timeout already reached that, since nothing recorded says
+    it can finish; never above `ceiling`."""
+    fin, to = _scaled_durations(records, files)
+    budget = max(float(floor), math.ceil(MEASUREMENT_BUDGET_HEADROOM * fin))
+    if to and to >= budget:
+        budget = float(ceiling)
+    return min(budget, float(ceiling))
+
+
+def _measurement_need(records: Iterable[dict], files: int | None,
+                      spent: float) -> int:
+    """What a run that timed out at the ceiling would need: the headroom
+    over the longer of what it spent and the longest finished run."""
+    fin, _ = _scaled_durations(records, files)
+    return math.ceil(MEASUREMENT_BUDGET_HEADROOM * max(float(spent), fin))
 
 
 # The committed view of each worker tree measured in this process:
@@ -54719,10 +57712,12 @@ _PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
 # paths its `install` entries made, the listing of every entry under them
 # (zlib, NUL-separated) and a digest of each entry's state.
 InstallSnapshot = tuple[tuple[str, ...], bytes, str]
-# view realpath -> (install key, its install's snapshot, what it read):
-# what the view's install was made from and what it made (DESIGN §8 *A view
-# moves to the next tip when the install's inputs are unchanged*).
-_VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
+# view realpath -> (install key, its install's snapshot, what it read, its
+# tracked-listing key): what the view's install was made from and what it
+# made (DESIGN §8 *A view moves to the next tip when the install's inputs are
+# unchanged*; `_install_keys`).
+_VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
+                                str]] = {}
 # A kept helper tree, kept across a run and moved to the next commit with its
 # install kept the way a view is: one mechanism (`_reuse_or_rebuild_kept_tree`,
 # whose docstring lists every consumer), first made for two — the held-out
@@ -54735,13 +57730,26 @@ _VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
 # `_KEPT_TREES` opts a tree into the view snapshot/key recording that is
 # otherwise `_VIEWS`-only: realpath -> (run repository, tip) its commits live
 # in, so `_install_key` can read the tip's blobs. `_KEPT_INSTALLS` is its
-# `_VIEW_INSTALLS`: realpath -> (install key, snapshot, reads).
+# `_VIEW_INSTALLS`: realpath -> (install key, snapshot, reads,
+# tracked-listing key).
 _KEPT_TREES: dict[str, tuple[Path, str]] = {}
-_KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
+_KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
+                                str]] = {}
 # view realpath -> the outputs of the install it was moved with, to a new
-# tip: the recipe runs there again in full, and the install finds them in
-# place.
+# tip whose tracked listing differs: the recipe runs there again in full,
+# and the install finds them in place.
 _DEPS_KEPT: dict[str, tuple[str, ...]] = {}
+# The views moved, their install kept, to a tip with both of the install's
+# keys (`_install_keys`): nothing the install could observe differs, so its
+# `install` entries do not run there again, only its `build` entries (DESIGN
+# §8 *A view moves to the next tip when the install's inputs are unchanged*;
+# #701).
+_DEPS_REUSED: set[str] = set()
+# Whether the install a view holds is one its move kept — not run again
+# (`_DEPS_REUSED`) or run again over its outputs (`_DEPS_KEPT`), both
+# consumed when the install starts: read by its commands' records (DESIGN
+# §14 *Every repository command leaves one record*).
+_INSTALL_REUSED: dict[str, bool] = {}
 # tree realpath -> the snapshot of what its `install` entries made, the last
 # time leerie ran them there and they succeeded (a build's outputs are not
 # among them).
@@ -54831,13 +57839,24 @@ def _drain_reads(w: _ReadWatch) -> bool:
 
 def _install_key(repo: Path, tip: str, recipe: list,
                  reads: InstallReads) -> str | None:
-    """The install key of `tip` (DESIGN §8 *A view moves to the next tip
-    when the install's inputs are unchanged*): the recipe's `install`
-    entries (command, working directory, environment) and, read from the
-    run repository at `tip`, the entry of each file in `reads` (absent:
-    `-`) and the tracked names, with their modes, in each directory in
-    `reads` or holding a file in it. None when git cannot list the tip, a
-    listing that timed out included (a key no install can match)."""
+    """The install key of `tip` (`_install_keys`' first), or None."""
+    keys = _install_keys(repo, tip, recipe, reads)
+    return keys[0] if keys is not None else None
+
+
+def _install_keys(repo: Path, tip: str, recipe: list,
+                  reads: InstallReads) -> tuple[str, str] | None:
+    """The install key of `tip` and its tracked-listing key, from one
+    listing (DESIGN §8 *A view moves to the next tip when the install's
+    inputs are unchanged*). The install key: the recipe's `install` entries
+    (command, working directory, environment) and, read from the run
+    repository at `tip`, the entry of each file in `reads` (absent: `-`)
+    and the tracked names, with their modes, in each directory in `reads`
+    or holding a file in it. The tracked-listing key: the install key and
+    every tracked path of `tip` with its mode, no content — every file the
+    install could only have tested for. A view moved with both equal is not
+    installed again. None when git cannot list the tip, a listing that
+    timed out included (a key no install can match)."""
     try:
         r = subprocess.run(["git", *_git_at(repo), "ls-tree", "-r", "-t",
                             "-z", "--full-tree", tip], capture_output=True,
@@ -54870,7 +57889,12 @@ def _install_key(repo: Path, tip: str, recipe: list,
     for d in sorted(set(opened) | {f.rpartition("/")[0] for f in files}):
         h.update(b"d " + os.fsencode(d) + b"\0"
                  + b"\0".join(sorted(names_in.get(d, []))) + b"\0\0")
-    return h.hexdigest()
+    key = h.hexdigest()
+    whole = hashlib.sha256(key.encode() + b"\0")
+    for path in sorted(meta_of):
+        whole.update(os.fsencode(path) + b"\0"
+                     + meta_of[path].split(b" ", 1)[0] + b"\0")
+    return key, whole.hexdigest()
 
 
 def _ignored_paths(tree: str | Path) -> set[str] | None:
@@ -55436,6 +58460,27 @@ def _view_repo(st: "State", tree: str | Path) -> Path | None:
     return None
 
 
+def _kept_install_moved(tree_key: str,
+                        made: tuple[str, InstallSnapshot, "InstallReads",
+                                    str],
+                        now: tuple[str, str]) -> None:
+    """The tree at `tree_key` was moved with its install `made` kept, to a
+    tip whose keys are `now` (`_install_keys`; the install keys equal). When
+    the tracked-listing keys are equal too, nothing the install could
+    observe differs: its record stands and only its builds run there
+    (`_DEPS_REUSED`). Else the recipe runs there again in full, over the
+    install's outputs in place (`_DEPS_KEPT`). DESIGN §8 *A view moves to
+    the next tip when the install's inputs are unchanged*."""
+    _DEPS_INSTALLED.discard(tree_key)
+    _DEPS_FAILED.pop(tree_key, None)
+    if now[1] == made[3]:
+        _DEPS_REUSED.add(tree_key)
+        _DEPS_KEPT.pop(tree_key, None)
+    else:
+        _DEPS_REUSED.discard(tree_key)
+        _DEPS_KEPT[tree_key] = made[1][0]
+
+
 async def _record_view_install(st: "State", view_key: str,
                                reads: InstallReads) -> None:
     """Record, for the committed view at `view_key`, the install key of its
@@ -55454,25 +58499,31 @@ async def _record_view_install(st: "State", view_key: str,
     if kept_entry is not None:
         reg, tip = kept_entry
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        ikey = await asyncio.to_thread(_install_key, reg, tip, recipe, reads)
+        keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
+                                       reads)
         snap = _INSTALL_OUTPUTS.get(view_key)
-        if ikey is not None and snap is not None:
-            _KEPT_INSTALLS[view_key] = (ikey, snap, reads)
+        if keys is not None and snap is not None:
+            ikey = keys[0]
+            _KEPT_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
             _KEYED_INPUTS[ikey] = (list(recipe), reads)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
+            # Persisted for a resumed process (DESIGN §8 *A kept tree's
+            # install survives a resume*).
+            await asyncio.to_thread(_persist_kept_install, st, view_key)
         return
     for tree_key, (tip, path) in list(_VIEWS.items()):
         if os.path.realpath(path) != view_key:
             continue
         recipe = (st.data.get("provision") or {}).get("recipe") or []
         reg = await asyncio.to_thread(_view_repo, st, tree_key)
-        ikey = (await asyncio.to_thread(_install_key, reg, tip, recipe,
+        keys = (await asyncio.to_thread(_install_keys, reg, tip, recipe,
                                         reads)
                 if reg is not None else None)
         snap = _INSTALL_OUTPUTS.get(view_key)
-        if ikey is not None and snap is not None:
-            _VIEW_INSTALLS[view_key] = (ikey, snap, reads)
+        if keys is not None and snap is not None:
+            ikey = keys[0]
+            _VIEW_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
             _KEYED_INPUTS[ikey] = (list(recipe), reads)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
@@ -55525,8 +58576,10 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     outputs are leerie's, made in it from the commit (`_measured_tree`).
     Kept while the tip stands. When it moves, the view is moved to the new
     tip with its install kept if the install's inputs are the same there
-    (`_install_key`, `_move_view`), else replaced; either way its install
-    memo is dropped, so the recipe runs there again in full. None when
+    (`_install_keys`, `_move_view`), else replaced. A moved view whose tip
+    also has the tracked listing the install was made at is not installed
+    again (`_DEPS_REUSED`: only its builds run); one whose listing differs
+    has the recipe run there again in full, over the kept install. None when
     `tree` is no worker tree: the caller measures it as it is. A worker
     tree whose branch or checkout cannot be had stops the run (`die`):
     measuring the tree itself would be measuring what may not ship, the
@@ -55555,14 +58608,12 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     made = _VIEW_INSTALLS.get(os.path.realpath(wt))
     if have and have[1].is_dir() and made is not None:
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        now_key = await asyncio.to_thread(_install_key, reg, tip, recipe,
-                                          made[2])
-        if now_key is not None and now_key == made[0] and \
+        now = await asyncio.to_thread(_install_keys, reg, tip, recipe,
+                                      made[2])
+        if now is not None and now[0] == made[0] and \
                 await asyncio.to_thread(_move_view, reg, wt, tip, made[1]):
             _VIEWS[key] = (tip, wt)
-            _DEPS_INSTALLED.discard(os.path.realpath(wt))
-            _DEPS_FAILED.pop(os.path.realpath(wt), None)
-            _DEPS_KEPT[os.path.realpath(wt)] = made[1][0]
+            _kept_install_moved(os.path.realpath(wt), made, now)
             return wt
     _VIEW_INSTALLS.pop(os.path.realpath(wt), None)
 
@@ -55579,6 +58630,7 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     await asyncio.to_thread(_remove)
     _VIEWS.pop(key, None)
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
+    _DEPS_REUSED.discard(os.path.realpath(wt))
     _DEPS_FAILED.pop(os.path.realpath(wt), None)
     add = await _worktree_add_detached_async(st, wt, tip, repo=reg)
     if add.returncode != 0:
@@ -55609,13 +58661,16 @@ async def _measured_tree(st: "State", tree: str | Path, caps: dict, *,
 
 
 def _axis_report_request(st: "State", tree: str, cmd: str,
-                         label: str) -> dict | None:
+                         label: str,
+                         ci_env: dict[str, str] | None = None) -> dict | None:
     """How the run of `cmd` that gives an axis its verdict also gives its
     per-test report (DESIGN §9 *Which failures are new*): `{run_cmd, env,
     source, kind, report, own}`, or None when it cannot, and the verdict's
     run then stays as written. A package-manager script call runs its body
     (`_runner_command`, as the report runs always have), but not when the
-    script has a `pre`/`post` hook, which the body would skip."""
+    script has a `pre`/`post` hook, which the body would skip. `ci_env`:
+    the axis's CI environment (`_ci_axis_env`), which the request's own
+    variables are composed onto."""
     resolved, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS)
     runner = _acceptance_runner(resolved, _RUNNER_REPORTS)
     if runner is None:
@@ -55628,7 +58683,8 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
             return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
-    spec = _acceptance_report_spec(resolved, report, beside_output=True)
+    spec = _acceptance_report_spec(resolved, report, beside_output=True,
+                                   base_env=_with_ci_env(None, ci_env or {}))
     if spec is None:
         return None
     run_cmd, env, kind = spec
@@ -55693,48 +58749,63 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     return cases
 
 
-def _test_ledger(st: "State") -> dict[str, dict]:
-    """test file -> `{tree, passed}`: the tree each file's result was last
-    measured on (DESIGN §8 *A test's result is measured once per change that
-    can affect it*). Keyed by content, never by a round: whether a result
-    still stands is `_carried_selection`'s reading of the diff from that
-    tree to the one being measured, every time."""
+def _test_ledger(st: "State") -> dict[str, dict[str, bool]]:
+    """measured tree -> {test file -> passed}, oldest measurement first
+    (DESIGN §8 *A test's result is measured once per change that can affect
+    it*). Keyed by content, never by a round: whether a result still stands
+    is `_carried_selection`'s reading of the diff from its tree to the one
+    being measured, every time. A state written when the ledger held one
+    `{tree, passed}` per file is read as those same results."""
     led = st.data.get("test_ledger")
-    return led if isinstance(led, dict) else {}
+    if not isinstance(led, dict):
+        return {}
+    if not any(isinstance(v, dict) and isinstance(v.get("tree"), str)
+               for v in led.values()):
+        return led
+    by_tree: dict[str, dict[str, bool]] = {}
+    for f, e in led.items():
+        if isinstance(e, dict) and isinstance(e.get("tree"), str):
+            by_tree.setdefault(e["tree"], {})[f] = bool(e.get("passed"))
+    return by_tree
 
 
 def _ledger_record(st: "State", tree_sha: str, res: dict,
                    cases: list[dict] | None, selection: dict | None) -> None:
     """Enter what a measured `tests` run says, per file, for the tree it ran
-    on. Only a run whose report accounts for its verdict counts: a red exit
-    with no failing case (an unhandled error, a crashed pool) and a failing
-    case with no file say nothing a file can carry, and the next measurement
-    then runs the whole command. Files of the selection the report does not
-    list ran and said nothing, so they lose their entry and run again."""
+    on, and nothing about any other tree: a result recorded for a tree stands
+    for every tree the diff from it cannot reach, whatever was measured since
+    (#705). Only a run whose report accounts for its verdict counts: a red
+    exit with no failing case (an unhandled error, a crashed pool) and a
+    failing case with no file say nothing a file can carry, so what ran
+    loses its result on this tree. Files of the selection the report does
+    not list ran and said nothing, so they lose theirs too. The tree's
+    results move last: the most recently measured."""
+    led = dict(_test_ledger(st))
+    here = dict(led.pop(tree_sha, {}))
+    ran = set(selection["files"]) if selection is not None else None
+    files: dict[str, bool] | None = {}
     if (cases is None or not isinstance(res.get("failing_ids"), list)
             or (not res.get("passed") and not res["failing_ids"])):
-        st.data["test_ledger"] = {}
-        return
-    files: dict[str, bool] = {}
-    for c in cases:
-        f = c.get("file")
-        failed = c.get("status") in ("failed", "load_error")
-        if not f:
-            if failed:
-                st.data["test_ledger"] = {}
-                return
-            continue
-        files[f] = files.get(f, True) and not failed
-    led = dict(selection["kept"]) if selection is not None else {}
-    led.update({f: {"tree": tree_sha, "passed": ok}
-                for f, ok in files.items()})
+        files = None
+    else:
+        for c in cases:
+            f = c.get("file")
+            failed = c.get("status") in ("failed", "load_error")
+            if not f:
+                if failed:
+                    files = None
+                    break
+                continue
+            files[f] = files.get(f, True) and not failed
+    if ran is None:
+        here = {}
+    else:
+        for f in ran:
+            here.pop(f, None)
+    here.update(files or {})
+    if here:
+        led[tree_sha] = here
     st.data["test_ledger"] = led
-
-
-def _ledger_keep_carried(st: "State", selection: dict) -> None:
-    """A measurement with nothing to run leaves every carried file's entry
-    as it was: each still names the tree it was measured on."""
-    st.data["test_ledger"] = dict(selection["kept"])
 
 
 def _all_carried_result(cmd: str, selection: dict) -> dict:
@@ -55758,14 +58829,17 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     result is measured once per change that can affect it*): `{command,
     files, kept, carried}`, or None to run the whole command.
 
-    A file's entry in the ledger (`_test_ledger`) stands only when it passed
-    and the diff from the tree it was measured on to this one, read from git
-    now, cannot reach it (`_change_reach`). Anything with no standing entry
-    runs: a failure, a file no earlier run reported, a new test file. None
-    when there is no ledger, a diff cannot be read, the reach of a changed
-    path is unknown (it could reach anything), there is no scoped runner, or
-    the scoped command is forbidden: the whole command is the answer that
-    guesses nothing."""
+    A file's answer is its result on the most recently measured tree in the
+    ledger (`_test_ledger`) that holds one for it and that the diff from it
+    to this tree, read from git now, cannot reach (`_change_reach`); the
+    file is carried only when that answer passed. A result stands whatever
+    trees were measured since (#705): a rollback or a resume back to a
+    measured tree runs only what has no standing result there. A tree whose
+    diff cannot be read, or reaches a path nobody can scope, answers for no
+    file. Anything with no passed answer runs: a failure, a file no earlier
+    run reported, a new test file. None when there is no ledger, nothing is
+    carried, there is no scoped runner, or the scoped command is forbidden:
+    the whole command is the answer that guesses nothing."""
     ledger = _test_ledger(st)
     if not ledger:
         return None
@@ -55773,45 +58847,63 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     if not head:
         return None
     globs = resolve_test_file_globs(st.repo_root)
-    # Per measured tree: each file answers only to the diff from its own.
-    reach_from: dict[str, set[str]] = {}
-    changed_cases: set[str] = set()
-    sources: dict[str, int] = {}
-    for measured in {e.get("tree") for e in ledger.values()}:
-        if not measured:
-            return None
-        reach_from[measured] = set()
+    newest_first = list(reversed(ledger))
+    new_cases: set[str] = set()
+
+    async def reach(measured: str) -> set[str] | None:
+        """The test files the diff from `measured` reaches, or None when it
+        answers for nothing."""
         if measured == tree_sha:
-            continue
+            return set()
         got = await _run_proc(["git", *_tree_git_args(tree), "diff",
                               "--name-only", "--no-renames", "-z", measured,
                               tree_sha], cwd=tree)
         if got.returncode != 0:
-            log(f"  {log_prefix}: tests measured whole — the tree "
-                f"{measured[:12]} last measured cannot be read")
+            log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
+                "nothing — its diff to this tree cannot be read")
             return None
         changed = [p for p in got.stdout.split("\0") if p]
+        if measured == newest_first[0]:
+            new_cases.update(c for c in changed
+                             if _is_test_case_file(c, globs)
+                             and (Path(tree) / c).is_file())
         reached, unknown = _change_reach(tree, head, changed, globs)
         if unknown:
-            log(f"  {log_prefix}: tests measured whole — nothing says what "
-                f"{len(unknown)} changed path(s) can reach: "
-                f"{', '.join(unknown[:5])}")
+            log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
+                f"nothing — nothing says what {len(unknown)} changed "
+                f"path(s) can reach: {', '.join(unknown[:5])}")
             return None
-        reach_from[measured] = reached
-        changed_cases |= {c for c in changed if _is_test_case_file(c, globs)}
-    # A command with no list of its own runs what its last whole run reported,
-    # and a new test file, which that run could not.
+        return reached
+
+    # A command with no list of its own runs the files the ledger holds and
+    # any test case new since the newest measured tree, which no run could
+    # have reported.
+    reaches: dict[str, set[str] | None] = {
+        newest_first[0]: await reach(newest_first[0])}
     whole = (set((replacement or {}).get("files") or ())
-             or set(ledger) | {t for t in changed_cases
-                               if (Path(tree) / t).is_file()})
-    kept = {f: e for f, e in ledger.items()
-            if f in whole and e.get("passed")
-            and f not in reach_from[e["tree"]]}
+             or {f for results in ledger.values() for f in results
+                 if (Path(tree) / f).is_file()} | new_cases)
+    answer: dict[str, tuple[str, bool]] = {}
+    for measured in newest_first:
+        undecided = [f for f in ledger[measured]
+                     if f in whole and f not in answer]
+        if not undecided:
+            continue
+        if measured not in reaches:
+            reaches[measured] = await reach(measured)
+        reached = reaches[measured]
+        if reached is None:
+            continue
+        for f in undecided:
+            if f not in reached:
+                answer[f] = (measured, ledger[measured][f])
+    kept = {f: t for f, (t, ok) in answer.items() if ok}
     files = sorted(whole - set(kept))
     if files and not kept:
         return None
-    for e in kept.values():
-        sources[e["tree"]] = sources.get(e["tree"], 0) + 1
+    sources: dict[str, int] = {}
+    for t in kept.values():
+        sources[t] = sources.get(t, 0) + 1
     carried = {"files": len(kept), "from_trees": sources, "ran": len(files)}
     if not files:
         log(f"  {log_prefix}: tests carried — the change since the last "
@@ -55833,18 +58925,19 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
                           forbidden: list[str | dict], named: Iterable[str],
                           *, log_prefix: str) -> dict | None:
     """The first stage of a round's measurement (DESIGN §8 *A round's near
-    tests are measured first*): `{command, files, kept, carried, whole}` over
+    tests are measured first*): `{command, files, carried, whole}` over
     the tests nearest the round's diff from `pre_sha` (`_near_test_files`),
-    the files the ledger holds failed and the tests the round was `named`,
+    the files whose most recent result failed and the tests the round was
+    `named`,
     or None to measure the closure at once: no ledger to keep the rest in, a
     head or diff git cannot read, a changed path whose reach is unknown (a
     lockfile or config reaches everything, so nothing is nearer than the
     rest), no scoped runner, a scoped command the task forbids, or nothing
     the closure would not run anyway.
 
-    `kept` is the whole ledger but these files: the rest keep the trees they
-    were measured on, and `_carried_selection` reads the diff from each of
-    those when the closure comes. So a near stage can never stand in for
+    The ledger keeps every other result on the tree it was measured on, and
+    `_carried_selection` reads the diff from each of those when the closure
+    comes. So a near stage can never stand in for
     the closure: its result goes in no memo (`near_stage`), and a file it did
     not run is re-run by whichever tree is measured next."""
     ledger = _test_ledger(st)
@@ -55860,16 +58953,18 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
     _, unknown = _change_reach(tree, head, changed, globs)
     if unknown:
         return None
+    latest: dict[str, bool] = {}
+    for results in ledger.values():
+        latest.update(results)
     whole = (set((replacement or {}).get("files") or ())
-             or set(ledger) | {c for c in changed
-                               if _is_test_case_file(c, globs)})
+             or {f for f in latest if (Path(tree) / f).is_file()}
+             | {c for c in changed if _is_test_case_file(c, globs)})
     near = (_near_test_files(tree, head, changed, globs)
-            | {f for f, e in ledger.items() if not e.get("passed")}
+            | {f for f, ok in latest.items() if not ok}
             | set(named)) & whole
+    here = ledger.get(tree_sha, {})
     files = sorted(f for f in near
-                   if (Path(tree) / f).is_file()
-                   and not (ledger.get(f, {}).get("tree") == tree_sha
-                            and ledger[f].get("passed")))
+                   if (Path(tree) / f).is_file() and not here.get(f))
     if not files or set(files) >= whole:
         return None
     scoped = _acceptance_cmd(st, files, tree)
@@ -55878,9 +58973,7 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
     log(f"  {log_prefix}: tests near first — running {len(files)} of "
         f"{len(whole)} test file(s): the round's own, those importing what it "
         "changed, and those failing; the rest only if these hold")
-    kept = {f: e for f, e in ledger.items() if f not in set(files)}
-    return {"command": scoped, "files": files, "kept": kept,
-            "whole": len(whole),
+    return {"command": scoped, "files": files, "whole": len(whole),
             "carried": {"files": 0, "from_trees": {}, "ran": len(files)}}
 
 
@@ -55943,7 +59036,18 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     A build or test axis (`_BUILD_CLASS_AXES`) holds a host build slot
     around its command (DESIGN §6 *A host-wide build semaphore*).
     `measure_peak` runs each command in an uncapped measurement cgroup and
-    records its `peak` (the base-health baseline)."""
+    records its `peak` (the base-health baseline).
+
+    Each axis runs in the environment the repository's CI gives the axis's
+    command (`_ci_axis_env`, DESIGN §9 *An axis command runs in the
+    environment its merge check declares*), whatever form of it is passed:
+    the whole command or a scoped one.
+
+    Each run's budget, and its failing-ID report run's, is derived from the
+    axis command's own recorded durations (`_measurement_budget` over
+    `st.data["blt_durations"]`), never the worker ceiling; every run that
+    ends with a verdict or times out adds its own (DESIGN §9 *A
+    measurement's budget is its own command's recorded time*)."""
     results: dict[str, dict] = {}
     # A worker tree is measured in its committed view, installed there below
     # (DESIGN §8 *Every measurement reads the committed view*).
@@ -55953,6 +59057,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     tree_sha = await _worktree_tree_sha(tree) if memo else None
     store = st.data.setdefault("blt_results", {}) if memo else {}
     timeouts = st.data.setdefault("blt_timeouts", {}) if memo else {}
+    durations = st.data.setdefault("blt_durations", {})
+    floor = float(caps.get("measurement_budget_floor_sec")
+                  or DEFAULT_CAPS["measurement_budget_floor_sec"])
+    ceiling = max(floor, float(caps.get("measurement_budget_max_sec")
+                               or DEFAULT_CAPS["measurement_budget_max_sec"]))
     installed = False
     deps_ok = True
     dirty = False
@@ -55960,6 +59069,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     forbidden = _forbidden_specs(getattr(st, "data", None))
     for axis, cmd in axes.items():
         cmd = (cmd or "").strip()
+        # The axis's CI environment, whatever scoped or selected form of its
+        # command runs below.
+        ci_env = _ci_axis_env(st, axis)
+        # The command as the axis names it, before a scoped replacement or a
+        # selection narrows it: what its durations are recorded under.
+        family_key = _duration_family(axis, cmd, ci_env)
+        family = list(durations.get(family_key) or [])
         if not cmd:
             results[axis] = await _measure_blt(
                 axis, "", tree, grants=WorkerGrants((), ()), timeout=0.0,
@@ -55992,7 +59108,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             log(f"  {log_prefix}: {axis} not run — the task forbids `{hit}`")
             continue
 
-        key = _blt_memo_key(axis, cmd, tree_sha) if tree_sha else None
+        key = (_blt_memo_key(axis, cmd, tree_sha, ci_env) if tree_sha
+               else None)
         if key and key in store:
             results[axis] = dict(store[key])
             if replacement is not None:
@@ -56004,7 +59121,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     and await _attach_failing_ids(
                         results[axis], tree,
                         results[axis].get("command") or cmd, st, caps,
-                        log_path=log_path, label=f"{label_prefix}-{axis}")):
+                        log_path=log_path, label=f"{label_prefix}-{axis}",
+                        timeout=_measurement_budget(
+                            family,
+                            len((replacement or {}).get("files") or ())
+                            or None, floor, ceiling))):
                 store[key] = dict(results[axis])
                 st.save()
             continue
@@ -56048,17 +59169,25 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             if replacement is not None:
                 res["scoped_replacement"] = replacement
             results[axis] = res
-            _ledger_keep_carried(st, selection)
-            store[_blt_memo_key(axis, whole_cmd, tree_sha)] = dict(res)
+            store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
             st.save()
             continue
         run_cmd = selection["command"] if selection is not None else cmd
-        budget = float(caps.get("worker_timeout_sec")
-                       or DEFAULT_CAPS["worker_timeout_sec"])
-        to_key = hashlib.sha256(
-            f"{axis}\x00{run_cmd}\x00{tree_sha}\x00{int(budget)}".encode()
-        ).hexdigest()[:32]
-        if memo and tree_sha and deps_ok and to_key in timeouts:
+        # The test files this run covers, when known: what its recorded
+        # durations are scaled by.
+        n_files = (len(selection["files"]) if selection is not None
+                   else len((replacement or {}).get("files") or ())) or None
+        budget = _measurement_budget(family, n_files, floor, ceiling)
+        # Keyed without the budget: the record keeps the one it spent, and
+        # serves every budget no larger (DESIGN §9 *A timeout is no
+        # verdict*).
+        to_key = hashlib.sha256((
+            f"{axis}\x00{run_cmd}\x00{tree_sha}"
+            + (f"\x00{json.dumps(sorted(ci_env.items()))}" if ci_env else "")
+        ).encode()).hexdigest()[:32]
+        spent = (timeouts.get(to_key) or {}).get("timeout_sec")
+        if (memo and tree_sha and deps_ok and spent is not None
+                and int(spent) >= int(budget)):
             res = dict(timeouts[to_key])
             if replacement is not None:
                 res["scoped_replacement"] = replacement
@@ -56066,11 +59195,12 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 res["whole_command"] = whole_cmd
                 res["carried"] = selection["carried"]
             results[axis] = res
-            log(f"  {log_prefix}: {axis} timed out on this tree under the "
-                f"same {int(budget)}s budget — not re-running")
+            log(f"  {log_prefix}: {axis} timed out on this tree under a "
+                f"{int(spent)}s budget, at least the {int(budget)}s its "
+                "recorded durations give — not re-running")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
-                                        f"{label_prefix}-{axis}")
+                                        f"{label_prefix}-{axis}", ci_env)
                    if axis in failing_ids_axes else None)
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
@@ -56082,12 +59212,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         else contextlib.nullcontext()):
                 res = await _measure_blt(
                     axis, run_cmd, tree, grants=_measurement_grants(st, tree),
-                    timeout=float(caps.get("worker_timeout_sec")
-                                  or DEFAULT_CAPS["worker_timeout_sec"]),
+                    timeout=budget,
                     log_path=log_path, verbosity=verbosity,
                     label_prefix=label_prefix, measure_peak=measure_peak,
                     run_id=getattr(st, "run_id", None), forbidden=forbidden,
-                    report=request)
+                    report=request, ci_env=ci_env)
         cases = _read_axis_report(st, tree, res, request)
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
@@ -56109,10 +59238,27 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                    "summary": ("not measured: the dependency install "
                                "failed — "
                                + str(res.get("summary") or "")).strip()}
+        timed_out = res.get("unmeasured_reason") == "timed_out"
+        if deps_ok and (res.get("measured") or timed_out) \
+                and res.get("duration_sec") is not None:
+            durations.setdefault(family_key, []).append(
+                {"sec": res["duration_sec"], "files": n_files,
+                 "timed_out": timed_out})
+            if timed_out and budget >= ceiling:
+                # No larger budget remains: the record names what it would
+                # need (DESIGN §9 *A measurement's budget is its own
+                # command's recorded time*).
+                need = _measurement_need(family, n_files, budget)
+                res = {**res, "needs_sec": need,
+                       "summary": f"{res.get('summary') or ''} — would need "
+                                  f"at least {need}s, over the "
+                                  f"{int(ceiling)}s measurement ceiling"}
+            st.save()
         if axis in failing_ids_axes and "failing_ids" not in res:
             await _attach_failing_ids(res, tree, run_cmd, st, caps,
                                       log_path=log_path,
-                                      label=f"{label_prefix}-{axis}")
+                                      label=f"{label_prefix}-{axis}",
+                                      timeout=budget)
         if replacement is not None:
             res["scoped_replacement"] = replacement
         if selection is not None:
@@ -56134,7 +59280,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         if not res.get("ran") or not res.get("measured"):
             continue                      # crashed, or runner absent
         if near is None:
-            store[_blt_memo_key(axis, whole_cmd, tree_sha)] = dict(res)
+            store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
         if carry and axis == "tests":
             _ledger_record(st, tree_sha, res, cases, selection)
         st.save()
@@ -56682,7 +59828,8 @@ async def _confirm_new_failures(
                     cut = True
                     break
                 try:
-                    r = await runner(left)
+                    with _command_purpose(reason="confirm"):
+                        r = await runner(left)
                 except Exception as e:
                     log(f"  B* {label}: rerun raised {type(e).__name__}: "
                         f"{e} — no verdict for this run")
@@ -57138,7 +60285,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     replace: tuple[tuple[str, str], ...] = (),
                                     remove: tuple[str, ...] = (),
                                     suite: dict | None = None,
-                                    why: dict | None = None
+                                    why: dict | None = None,
+                                    written_into: set[str] | None = None
                                     ) -> dict | None:
     """Run `cmd` (its scoped form over `files` when given and renderable)
     once in `tree` with a structured report requested, and return
@@ -57170,7 +60318,15 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     repository's browser suite is a channel the run provisions*). With
     `why` (a dict), a None result says why in it, typed (DESIGN §9 *A
     timeout is no verdict*): `{reason: "timed_out", budget_sec}` when the
-    run hit its budget, else `{reason: "no_runner_verdict"}`."""
+    run hit its budget, else `{reason: "no_runner_verdict"}`. With
+    `written_into` (a set; a sandboxed run only), every run adds the paths,
+    relative to the tree, of the tree's files it wrote, the placed files
+    never among them (DESIGN §8 *Delivery detection*: a probe's read of
+    one observes behaviour). Every run is a run of the test axis's runner,
+    in the environment the repository's CI gives the test command
+    (`_ci_axis_env`; DESIGN §9 *An axis command runs in the environment its
+    merge check declares*)."""
+    ci_env = _ci_axis_env(st, "tests")
     if why is not None:
         why.clear()
         why["reason"] = "no_runner_verdict"
@@ -57216,7 +60372,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     spent = 0.0
     for i, attempt in enumerate(attempts):
         report = reports / f"{label}-{i}-{uuid.uuid4().hex[:8]}"
-        spec = _acceptance_report_spec(attempt, report, run_files)
+        spec = _acceptance_report_spec(attempt, report, run_files,
+                                       base_env=_with_ci_env(None, ci_env))
         if spec is None:
             continue
         run_cmd, env, kind = spec
@@ -57235,6 +60392,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
             return None
         if path_env:
             env = {**(env if env is not None else os.environ), **path_env}
+        env = _with_ci_env(env, ci_env)
         if suite is not None:
             env = {**(env if env is not None else os.environ),
                    **_browser_suite_env(suite)}
@@ -57252,6 +60410,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         # planted (DESIGN §6 *Leerie never writes through a path confined
         # code shaped*).
         got = bytearray()
+        wrote: list[str] | None = (
+            [] if sandboxed and written_into is not None else None)
         run_wall = 0.0
         try:
             _mkdir_private(reports, own)
@@ -57265,28 +60425,32 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                 try:
                     if sandboxed:
                         async with _held_out_section(st):
-                            await _run_streaming(
-                                argv, grants=grants, cwd=str(tree), env=env,
-                                timeout=max(1.0, left), log_path=log_path,
-                                label=f"{label}-ids: {run_cmd}",
-                                verbosity="quiet",
-                                sandbox=HeldOutSandbox(
-                                    view=str(tree), place=tuple(place),
-                                    report=str(report),
-                                    replace=tuple(replace),
-                                    remove=tuple(remove)),
-                                report_into=got)
+                            with _command_purpose("failing_ids"):
+                                await _run_streaming(
+                                    argv, grants=grants, cwd=str(tree), env=env,
+                                    timeout=max(1.0, left), log_path=log_path,
+                                    label=f"{label}-ids: {run_cmd}",
+                                    verbosity="quiet",
+                                    sandbox=HeldOutSandbox(
+                                        view=str(tree), place=tuple(place),
+                                        report=str(report),
+                                        replace=tuple(replace),
+                                        remove=tuple(remove)),
+                                    report_into=got, written_into=wrote)
                     else:
                         async with _build_class_slot(st,
                                                      label=f"{label}-ids"):
-                            await _run_streaming(
-                                argv, grants=grants, cwd=str(tree), env=env,
-                                timeout=max(1.0, left), log_path=log_path,
-                                label=f"{label}-ids: {run_cmd}",
-                                verbosity="quiet")
+                            with _command_purpose("failing_ids"):
+                                await _run_streaming(
+                                    argv, grants=grants, cwd=str(tree), env=env,
+                                    timeout=max(1.0, left), log_path=log_path,
+                                    label=f"{label}-ids: {run_cmd}",
+                                    verbosity="quiet")
                 finally:
                     run_wall = time.monotonic() - t_run
                     spent += run_wall
+                    if wrote and written_into is not None:
+                        written_into.update(wrote)
         except Exception as e:
             # A timeout or a spawn failure: no verdict from this run, and the
             # reason is said. A bare `return None` reported "no verdict" for
@@ -57973,7 +61137,15 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
             and list(prior.get("no_base_side") or []) == no_base_side
             and prior.get("final_candidates",
                           prior.get("candidates")) == cand)
-    if same and not (shipping and prior.get("discovery_deferred")):
+    # The evidence discovery reruns is an input too: a suspect recorded since
+    # (a ratchet round on another tree, then a rollback to this one) is
+    # discovered on this tree, its confirm kept (DESIGN §9 *Discovery reruns
+    # what the run saw fail*).
+    rediscover = (same and not near
+                  and not (prior.get("new") and not shipping)
+                  and _discovery_evidence_changed(st, prior))
+    if same and not rediscover and not (shipping
+                                         and prior.get("discovery_deferred")):
         return prior
     cmd = tests.get("command") or ""
     base_sha = ((st.data.get("conformance") or {}).get("_baseline")
@@ -58013,7 +61185,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
                                   "not repeated: this tree is already "
                                   "rejected")}
     else:
+        # Only a failure the run saw that no verdict settled is worth the
+        # repeats (DESIGN §9 *Discovery reruns what the run saw fail*).
+        suspects = _discovery_suspects(
+            st, {c: id_files.get(c) for c in cand}, base_ids,
+            _settled_ids(verdict))
         disc = await _intermittent_discovery(st, caps, staging, cmd, base_sha,
+                                             suspects=suspects,
                                              log_path=log_path, label=label,
                                              partial_ok=shipping)
     for run in disc.pop("_runs", []):
@@ -58029,13 +61207,15 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     if not all_cand:
         verdict = await _confirm_new_failures([], _no_rerun, _no_rerun, caps,
                                               label=label, observed="unseen")
-        verdict.update(final_candidates=cand, tree_sha=tree_sha,
+        verdict.update(final_candidates=cand, final_ids=sorted(final_ids),
+                       tree_sha=tree_sha,
                        discovery=disc, intermittent_regression=[],
                        **({"ids_unknown": True} if ids_unknown else {}),
                        **({"base_ids_unknown": True}
                           if base_unknown else {}),
                        **({"discovery_deferred": True}
                           if disc.get("deferred") else {}))
+        verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
         st.data["test_id_diff"] = verdict
         st.save()
         _set_confirm_budget_gap(st, _FINAL_DIFF_SITE, [])
@@ -58055,6 +61235,9 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         sorted({id_files.get(c) or c for c in unsettled if c not in sized}),
         sized_out=verdict.get("sized_out_files") or [])
     verdict["final_candidates"] = cand
+    # The final side the diff was taken on: a failing ID of it that is no
+    # candidate is one the base failed (`_tests_case_verdicts`).
+    verdict["final_ids"] = sorted(final_ids)
     verdict["tree_sha"] = tree_sha
     verdict.pop("no_base_side", None)
     if no_base_side:
@@ -58092,6 +61275,10 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         log(f"  B* {label}: {len(verdict['intermittent_regression'])} "
             "intermittent regression(s) typed — evidence for the delivery "
             "judge and the PR, not counted")
+    _record_observed_failures(st, {
+        c: id_files.get(c) for c in all_cand
+        if c not in _settled_ids(verdict)})
+    verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
     st.data["test_id_diff"] = verdict
     st.save()
     return verdict
@@ -58162,14 +61349,70 @@ def _discovery_select(ranked: list[str], durations: dict[str, float],
             if chosen else 0.0}
 
 
-def _discovery_memo_key(tree: str, base_sha: str, cmd: str, reps: int,
-                        budget: float) -> str:
+def _discovery_memo_key(tree: str, base_sha: str, cmd: str,
+                        files: list[str], reps: int, budget: float) -> str:
     """The inputs a discovery's result depends on (DESIGN §9 *A tree already
     discovered is not discovered again*), as a hex SHA-256."""
     payload = json.dumps({"tree": tree, "base": base_sha, "cmd": cmd,
+                          "files": sorted(files),
                           "reps": int(reps), "budget": float(budget)},
                          sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _settled_ids(verdict: dict | None) -> set[str]:
+    """The IDs a B* verdict settled: confirmed `new` or `pre_existing`."""
+    v = verdict or {}
+    return set(v.get("new") or []) | set(v.get("pre_existing") or [])
+
+
+def _record_observed_failures(st: "State",
+                              ids: dict[str, str | None]) -> None:
+    """Merge `{id: file}` — IDs a final-side measurement of a run tree failed
+    that its base did not and no verdict settled — into the run-wide
+    `observed_failures` (DESIGN §9 *Discovery reruns what the run saw
+    fail*). A known file is kept over None."""
+    if not ids:
+        return
+    cur = st.data.get("observed_failures")
+    cur = dict(cur) if isinstance(cur, dict) else {}
+    before = dict(cur)
+    for cid, f in ids.items():
+        if f or cid not in cur:
+            cur[cid] = f
+    if cur != before:
+        st.data["observed_failures"] = cur
+        st.save()
+
+
+def _discovery_suspects(st: "State", own: dict[str, str | None],
+                        base_ids: Iterable[str],
+                        settled: Iterable[str]) -> dict[str, str]:
+    """The IDs whose files discovery reruns (DESIGN §9 *Discovery reruns
+    what the run saw fail*): the run's `observed_failures` and `own` (this
+    measurement's failures), minus the base's `base_ids` and the IDs a
+    verdict has `settled`, keeping only those whose file is known."""
+    rec = st.data.get("observed_failures")
+    pool = {**(rec if isinstance(rec, dict) else {}),
+            **{c: f for c, f in own.items() if f}}
+    drop = set(base_ids) | set(settled)
+    return {c: f for c, f in pool.items()
+            if f and isinstance(f, str) and c not in drop}
+
+
+def _discovery_evidence(st: "State", verdict: dict | None) -> list[str]:
+    """The files of the suspects a stored verdict leaves (`observed_failures`
+    it did not settle), sorted: what its discovery is evidence of."""
+    return sorted(set(_discovery_suspects(st, {}, (),
+                                          _settled_ids(verdict)).values()))
+
+
+def _discovery_evidence_changed(st: "State", verdict: dict) -> bool:
+    """True when a suspect has been recorded since `verdict` was stored
+    (DESIGN §9 *Discovery reruns what the run saw fail*): its tree's
+    discovery is to run again for it."""
+    return (list(verdict.get("discovery_evidence") or [])
+            != _discovery_evidence(st, verdict))
 
 
 def _record_discovery(st: "State", key: str, out: dict) -> None:
@@ -58192,6 +61435,7 @@ def _record_discovery(st: "State", key: str, out: dict) -> None:
 
 async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                                   cmd: str, base_sha: str, *,
+                                  suspects: dict[str, str],
                                   log_path: Path, label: str,
                                   clock: Callable[[], float] | None = None,
                                   partial_ok: bool = True
@@ -58199,8 +61443,12 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
     """Discovery for the intermittent-regression rule (DESIGN §9 *An
     intermittent failure the run introduced is evidence*): the import-coupled
     tests — test files that directly import a production file changed since
-    `base_sha` — rerun serially `confirm_intermittent_repeats` times on the
-    final tree, after the host-pressure gate and inside `confirm_budget_sec`.
+    `base_sha` and hold one of `suspects` ({id: file}: a failure the run saw
+    that no verdict has settled, `_discovery_suspects`) — rerun serially
+    `confirm_intermittent_repeats` times on the final tree, after the
+    host-pressure gate and inside `confirm_budget_sec`. With no such file it
+    runs nothing (`skipped: "no failure needs a verdict"`; DESIGN §9
+    *Discovery reruns what the run saw fail*).
     Sized to the budget: only the files whose every repeat fits, by their
     measured durations (`test_file_durations`; files with none are first
     calibrated inside one repeat's share of the budget), ranked by
@@ -58238,6 +61486,13 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         if not files:
             out["skipped"] = "no test file imports a changed production file"
             return out
+        seen = set(suspects.values())
+        files = [t for t in files if t in seen]
+        if not files:
+            out["skipped"] = "no failure needs a verdict"
+            log(f"  B* {label}: discovery not run — no import-coupled test "
+                "file holds a failure that needs a verdict")
+            return out
         if not _acceptance_cmd(st, files, staging):
             # Without a scoped runner a repeat would run the whole suite.
             out["skipped"] = "no scoped test runner for the coupled files"
@@ -58245,7 +61500,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         tree = await _worktree_tree_sha(staging)
         if tree:
             memo_key = _discovery_memo_key(
-                tree, base_sha, cmd, reps,
+                tree, base_sha, cmd, files, reps,
                 float(caps.get("confirm_budget_sec",
                                DEFAULT_CAPS["confirm_budget_sec"])))
             memo = st.data.get("discovery_memo")
@@ -58270,7 +61525,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         known_sec = known_sec if isinstance(known_sec, dict) else {}
         if not partial_ok and reps * sum(
                 float(v) for f, v in known_sec.items()
-                if f in out["coupled"] and isinstance(v, (int, float))
+                if f in files and isinstance(v, (int, float))
                 ) > float(caps.get("confirm_budget_sec",
                                    DEFAULT_CAPS["confirm_budget_sec"])):
             # Known without a rerun, the gate wait or a calibration.
@@ -58287,7 +61542,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
             known = st.data.get("test_file_durations")
             durations = {f: float(v) for f, v in (
                 known.items() if isinstance(known, dict) else ())
-                if f in out["coupled"] and isinstance(v, (int, float))}
+                if f in files and isinstance(v, (int, float))}
             # Calibrate (DESIGN §9 *A rerun's cost is measured, not
             # assumed*): the unmeasured files first, then the measured ones,
             # in rank order and doubling chunks, inside one repeat's share
@@ -58312,11 +61567,12 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                 if left <= 0:
                     break
                 chunk = order[i:i + size]
-                got = await _capture_failing_test_ids(
-                    staging, cmd, st, caps,
-                    label=f"{label}-calibrate{calib['runs'] + 1}",
-                    log_path=log_path, timeout=left, serial=True,
-                    files=chunk)
+                with _command_purpose(reason="calibrate"):
+                    got = await _capture_failing_test_ids(
+                        staging, cmd, st, caps,
+                        label=f"{label}-calibrate{calib['runs'] + 1}",
+                        log_path=log_path, timeout=left, serial=True,
+                        files=chunk)
                 calib["runs"] += 1
                 if got is None:
                     break
@@ -58359,10 +61615,11 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                 if left <= 0:
                     out["budget_exhausted"] = True
                     break
-                got = await _capture_failing_test_ids(
-                    staging, cmd, st, caps, label=f"{label}-repeat{n + 1}",
-                    log_path=log_path, timeout=left, serial=True,
-                    files=sel["chosen"])
+                with _command_purpose(reason="discovery_repeat"):
+                    got = await _capture_failing_test_ids(
+                        staging, cmd, st, caps, label=f"{label}-repeat{n + 1}",
+                        log_path=log_path, timeout=left, serial=True,
+                        files=sel["chosen"])
                 if got is None:
                     # No report is not a repeat run: counted, it would
                     # inflate the "x of n final runs" a typed row reports.
@@ -58451,11 +61708,12 @@ async def _no_rerun(_timeout: float) -> set[str] | None:
 
 async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
                               caps: dict, *, log_path: Path,
-                              label: str) -> bool:
+                              label: str, timeout: float) -> bool:
     """Add `failing_ids` / `failing_id_files` to a measured axis result in
     place; True when it did. A passing axis has none; a failed one needs a
-    report run; an unmeasured or timed-out one gets nothing (no verdict, so
-    no IDs either)."""
+    report run, under `timeout`, the budget of the axis run it repeats
+    (`_measurement_budget`); an unmeasured or timed-out one gets nothing (no
+    verdict, so no IDs either)."""
     if not res.get("ran") or not res.get("measured"):
         return False
     if res.get("passed"):
@@ -58463,8 +61721,7 @@ async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
         return True
     got = await _capture_failing_test_ids(
         tree, cmd, st, caps, label=label, log_path=log_path,
-        timeout=float(caps.get("worker_timeout_sec")
-                      or DEFAULT_CAPS["worker_timeout_sec"]))
+        timeout=timeout)
     if got is None:
         return False
     res["failing_ids"], res["failing_id_files"] = got["ids"], got["files"]
@@ -58694,8 +61951,6 @@ async def _capture_conformance_baseline(
     log("phase 4: capturing base-tree health baseline on staging")
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
     log_path = st.run_dir / "logs" / "base-baseline.log"
-    timeout = float(caps.get("worker_timeout_sec")
-                    or DEFAULT_CAPS["worker_timeout_sec"])
 
     # Install the provision recipe into staging so the suite can run.
     # Deps live only in worktrees (§6½); staging starts bare. Failure to
@@ -58718,7 +61973,7 @@ async def _capture_conformance_baseline(
         str(staging),
         {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
          for axis in ("build", "lint", "tests")},
-        st, {**caps, "worker_timeout_sec": timeout},
+        st, caps,
         log_path=log_path, verbosity=verbosity,
         label_prefix="baseline", log_prefix="base-baseline",
         failing_ids_axes={"tests"}, measure_peak=True)
@@ -59117,6 +62372,97 @@ def _ci_select(checks: list[dict], tree: Path,
     return out
 
 
+def _ci_command_env_map(checks: list[dict], cmds: Iterable[str],
+                        tree: Path) -> dict[str, dict[str, str]]:
+    """The literal environment the repository's CI gives each of `cmds` (the
+    axis commands), keyed by the command: the `env` of the first discovered
+    check that runs exactly that command — its argv is the command's words,
+    at the repository root — with a merge-gating trigger and clean provenance
+    (`_ci_check_problems`, so a CI placeholder never matches). A command no
+    such check runs is absent (DESIGN §9 *An axis command runs in the
+    environment its merge check declares*). Mechanical: argv, cwd, typed
+    fields."""
+    out: dict[str, dict[str, str]] = {}
+    for cmd in cmds:
+        cmd = (cmd or "").strip()
+        if not cmd or cmd in out:
+            continue
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            continue
+        for c in checks:
+            if not isinstance(c, dict):
+                continue
+            env = {str(e["name"]): str(e.get("value") or "")
+                   for e in c.get("env") or []
+                   if isinstance(e, dict) and e.get("name")}
+            if (env
+                    and [str(a) for a in c.get("argv") or []] == words
+                    and os.path.normpath((c.get("cwd") or ".").strip()
+                                         or ".") == "."
+                    and set(c.get("trigger") or []) & CI_GATING_TRIGGERS
+                    and not _ci_check_problems(c, tree)):
+                out[cmd] = env
+                break
+    return out
+
+
+def _ci_axis_env(st: "State", axis: str) -> dict[str, str]:
+    """The environment the repository's CI gives `axis`'s command
+    (`ci_parity.axis_env`, from `_ci_command_env_map`), {} when it declares
+    none. Every run of the axis takes it — its whole command or a scoped
+    form of it, on any tree — so base and final are measured alike."""
+    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    envs = ci.get("axis_env") if isinstance(ci, dict) else None
+    got = envs.get(axis) if isinstance(envs, dict) else None
+    return dict(got) if isinstance(got, dict) else {}
+
+
+def _ci_argv_env(st: "State", argv: list[str],
+                 blt: dict[str, str]) -> dict[str, str]:
+    """The environment the repository's CI declares for `argv`, run by a
+    runner that is not an axis (DESIGN §9 *A command runs in the environment
+    its merge check declares, whoever runs it*): the recorded check that
+    runs exactly `argv` (`_ci_command_env_map`, its provenance read on the
+    staging tree); else the axis environment of the axis command whose words
+    `argv` begins with, longest first, since every form of an axis takes it;
+    else {}. Mechanical: argv words, typed fields."""
+    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    ci = ci if isinstance(ci, dict) else {}
+    checks = ci.get("checks")
+    if checks is None:
+        disc = ci.get("discovery")
+        checks = disc.get("checks") if isinstance(disc, dict) else None
+    if checks:
+        cmd = shlex.join(argv)
+        got = _ci_command_env_map(checks, [cmd], _staging_path(st.run_dir))
+        if cmd in got:
+            return got[cmd]
+    best: tuple[int, str] | None = None
+    for axis, key in _AXIS_CMD_KEY.items():
+        try:
+            words = shlex.split((blt.get(key) or "").strip())
+        except ValueError:
+            continue
+        if (words and list(argv[:len(words)]) == words
+                and (best is None or len(words) > best[0])):
+            best = (len(words), axis)
+    return _ci_axis_env(st, best[1]) if best else {}
+
+
+def _with_ci_env(env: dict[str, str] | None,
+                 ci_env: dict[str, str]) -> dict[str, str] | None:
+    """`env` (a run's whole environment, None for the process's own) with
+    the CI's variables for the command beneath what the run itself sets: a
+    variable the run changed from the process's own (a report flag, a PATH
+    entry) keeps the run's value."""
+    if not ci_env:
+        return env
+    own = {k: v for k, v in (env or {}).items() if os.environ.get(k) != v}
+    return {**os.environ, **ci_env, **own}
+
+
 def _ci_rel(path: str, tree: Path, cwd: str) -> str:
     """A tool-printed path, made relative to the check's cwd."""
     path = path.strip()
@@ -59287,14 +62633,17 @@ def _ci_teardown(st: "State", wt: Path) -> None:
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
 
 
-async def _ci_run(argv: list[str], *, tree: Path, rec: dict, st: "State",
-                  caps: dict, label: str, kind: str = MEASURE_KIND) -> dict:
+async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
+                  st: "State", caps: dict, label: str,
+                  kind: str = MEASURE_KIND) -> dict:
     """Run one check argv in `tree` — exec'd directly, spawn-held in a broker
     cgroup at the worker caps, holding a host build slot (DESIGN §6). Its
     whole output lands in a log file of its own (read back for the
     diagnostic ratchet). Returns `{rc, passed, timed_out, dirty, log}`; a
     run that changed tracked files is reset. `kind`: a check is measured
-    (`MEASURE_KIND`); a prerequisite sets the tree up (`INSTALL_KIND`)."""
+    (`MEASURE_KIND`); a prerequisite sets the tree up (`INSTALL_KIND`).
+    `argv` may be a shell string (a required item's `passing_command`,
+    `_passing_command_verdict`), run as `_blt_shell_argv` runs one."""
     cwd = tree / (rec.get("cwd") or ".")
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("PRISMA_USER_CONSENT")}
@@ -59308,9 +62657,12 @@ async def _ci_run(argv: list[str], *, tree: Path, rec: dict, st: "State",
                     or DEFAULT_CAPS["worker_timeout_sec"])
     out = {"rc": None, "passed": False, "timed_out": False, "dirty": False,
            "log": str(log_path)}
-    if _ci_runs_db_reset(argv, _db_reset_rule_patterns(st.repo_root)):
+    text = (argv if isinstance(argv, str)
+            else shlex.join(str(a) for a in argv))
+    if _ci_runs_db_reset([argv] if isinstance(argv, str) else argv,
+                         _db_reset_rule_patterns(st.repo_root)):
         log(f"  ci parity: {label} not run — it pushes to or resets a "
-            f"database: {shlex.join(str(a) for a in argv)[:200]}")
+            f"database: {text[:200]}")
         out["skipped"] = "db_reset"
         return out
     try:
@@ -59330,13 +62682,14 @@ async def _ci_run(argv: list[str], *, tree: Path, rec: dict, st: "State",
         argv = _test_db_argv(st, tree, f"ci-{label}") + argv
     try:
         async with _build_class_slot(st, label=f"ci {label}"):
-            run = await _run_contained(
-                argv, grants=_measurement_grants(st, tree, kind),
-                cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
-                memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
-                pids_max=int(caps.get("worker_pids_max") or 0),
-                timeout=max(1.0, timeout), log_path=log_path,
-                label=f"ci {label}: {shlex.join(argv)}", env=env)
+            with _command_purpose("ci_parity"):
+                run = await _run_contained(
+                    argv, grants=_measurement_grants(st, tree, kind),
+                    cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
+                    memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
+                    pids_max=int(caps.get("worker_pids_max") or 0),
+                    timeout=max(1.0, timeout), log_path=log_path,
+                    label=f"ci {label}: {shlex.join(argv)}", env=env)
         out["rc"], out["timed_out"] = run["rc"], run["timed_out"]
     except OSError as e:
         out["error"] = f"{type(e).__name__}: {e}"
@@ -59506,8 +62859,12 @@ def _browser_suite_candidate(recs: list[dict], tree: Path,
 def _browser_suite(st: "State") -> dict | None:
     """The run's browser channel: `ci_parity.browser_suite` when code saw it
     run here (`viable`), else None."""
-    data = getattr(st, "data", None)
-    ci = data.get("ci_parity") if isinstance(data, dict) else None
+    return _browser_suite_of(getattr(st, "data", None))
+
+
+def _browser_suite_of(data: object) -> dict | None:
+    """`_browser_suite` of a run's state data."""
+    ci = data.get("ci_parity") if isinstance(data, Mapping) else None
     bs = ci.get("browser_suite") if isinstance(ci, dict) else None
     return bs if isinstance(bs, dict) and bs.get("viable") else None
 
@@ -59655,6 +63012,40 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
            else "not offered (no case passed here)"))
 
 
+async def _discover_ci_checks(
+        leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
+        efforts: dict[str, str | None]) -> None:
+    """Discover the repository's own merge checks on the untouched base
+    (`_ci_discover`), once, before anything measures it: the base-health
+    baseline's axes run in the environment a check declares for the same
+    command (DESIGN §9 *An axis command runs in the environment its merge
+    check declares*). Records `ci_parity.discovery` (the worker's output)
+    and `ci_parity.axis_env` (`_ci_command_env_map` over the resolved
+    build/lint/test commands, by axis); `_capture_ci_parity_baseline` runs
+    what it found. Idempotent: a recorded discovery, or a finished baseline,
+    is kept."""
+    ci = st.data.get("ci_parity")
+    if isinstance(ci, dict) and ("discovery" in ci
+                                 or ci.get("baseline_done")):
+        return
+    staging = (_staging_path(leerie_dir)).resolve()
+    if not staging.is_dir():
+        return
+    log("phase 4: CI parity — discovering the repository's own merge checks")
+    disc = await _ci_discover(staging, st, caps, models, efforts)
+    blt = resolve_blt(st.repo_root)
+    cmds = {a: (blt.get(_AXIS_CMD_KEY[a]) or "").strip()
+            for a in ("build", "lint", "tests")}
+    by_cmd = _ci_command_env_map(disc.get("checks") or [], cmds.values(),
+                                 staging)
+    envs = {a: by_cmd[c] for a, c in cmds.items() if c in by_cmd}
+    for a, env in envs.items():
+        log(f"  ci parity: the {a} axis runs in its CI environment "
+            f"({', '.join(sorted(env))[:200]})")
+    st.data["ci_parity"] = {"discovery": disc, "axis_env": envs}
+    st.save()
+
+
 async def _capture_ci_parity_baseline(
         leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
         efforts: dict[str, str | None]) -> None:
@@ -59671,10 +63062,12 @@ async def _capture_ci_parity_baseline(
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
-    log("phase 4: CI parity — discovering the repository's own merge checks")
-    disc = await _ci_discover(staging, st, caps, models, efforts)
+    await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
+    found = st.data.get("ci_parity") or {}
+    disc = found.get("discovery") or {}
     ci = {"baseline_done": True, "config_files": disc.get("config_files")
-          or [], "excluded_by_worker": disc.get("excluded") or []}
+          or [], "excluded_by_worker": disc.get("excluded") or [],
+          "axis_env": found.get("axis_env") or {}}
     if disc.get("skipped"):
         ci["skipped"] = disc["skipped"]
         ci["checks"] = []
@@ -59786,8 +63179,10 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     one tree, since a check may read what an earlier one built (barnacle's
     `smoke-load-dist` loads the `dist/` its `build` wrote). Per check id the
     raw result, read against nothing: a gate's `{rc, passed, dirty,
-    timed_out, duration_sec, log}`, a diagnostic ratchet's `strict_rc` and
-    its `diagnostics` keys, a coverage ratchet's `rc` and `coverage`
+    timed_out, duration_sec, log}` (with `gate_diagnostics`, the
+    diagnostic keys its log prints, when it did not pass: where the check
+    says the fault is), a diagnostic ratchet's `strict_rc` and its
+    `diagnostics` keys, a coverage ratchet's `rc` and `coverage`
     percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
     out: dict[str, dict] = {}
     for r in recs:
@@ -59801,6 +63196,9 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                         "timed_out": bool(run.get("timed_out")),
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
+            if not run["passed"]:
+                res["gate_diagnostics"] = _ci_diagnostic_keys(
+                    _ci_log_text(run), wt, r.get("cwd") or ".")
         if r.get("ratchet") == "diagnostic":
             srun = await _ci_run(r["strict_argv"], tree=wt, rec=r, st=st,
                                  caps=caps, label=f"{label}-{r['id']}-strict")
@@ -59989,10 +63387,16 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         by_id = {x["id"]: x for x in recs}
         for cid in verdict.get("new") or []:
             rr = by_id[cid]
+            # Where the check's own run says the fault is (DESIGN §9 *The
+            # repository's own merge checks run too*, step 5): the note
+            # routes by it and the run-added test rule reads it (#700).
             final["unmet"].append({
                 "id": cid, "kind": rr.get("kind"), "why": "red",
                 "argv": _ci_gate_argv(rr), "cwd": rr.get("cwd"),
-                "rc": final["results"][cid].get("rc")})
+                "rc": final["results"][cid].get("rc"),
+                "diagnostics": sorted(
+                    ((raw or {}).get(cid) or {}).get("gate_diagnostics")
+                    or {})[:_CI_DIAG_LIMIT]})
     ci["final"] = final
     st.save()
     _ci_sized = list(final.get("sized_out") or [])
@@ -61120,7 +64524,8 @@ def _executed_command_entries(leerie_dir: Path, repo_root: Path,
 # A quote shorter than this once whitespace-normalised matches by accident.
 _DELIVERY_CITE_MIN_QUOTE = 8
 # Citation statuses that verify (`_verify_delivery_cite`).
-_DELIVERY_CITE_OK = frozenset({"ok", "drift", "record_ok", "absent_ok"})
+_DELIVERY_CITE_OK = frozenset({"ok", "drift", "record_ok", "absent_ok",
+                               "unchanged_ok"})
 # The bound on one re-run of a worker's regex (an `ABSENT` citation, an
 # enumerator's search) as `git grep -E` on HEAD: the regex is the worker's,
 # and its run blocks the event loop. The bound `_sweep_site_lines` puts on
@@ -61164,15 +64569,20 @@ class _ExecutedRecord(str):
     # of the tree judged, from state alone): which test citations are
     # evidence (`_verify_delivery_cite`).
     base_status: dict
+    # The commit the run started from (`_acceptance_own_start`): what an
+    # `UNCHANGED:<pathspec>` cite is diffed against. None verifies none.
+    own_start: str | None
 
     def __new__(cls, text: str, own: str = "",
                 workers: Iterable[tuple[str, str]] = (),
-                base_status: dict | None = None
+                base_status: dict | None = None,
+                own_start: str | None = None
                 ) -> "_ExecutedRecord":
         obj = super().__new__(cls, text)
         obj.own = own
         obj.workers = tuple(workers)
         obj.base_status = dict(base_status or {})
+        obj.own_start = own_start or None
         return obj
 
 
@@ -61211,6 +64621,46 @@ def _delivery_head_text(tree: str | Path, rel: str,
     return memo[rel]
 
 
+def _verify_unchanged_cite(spec: str, tree: str | Path,
+                           own_start: str | None,
+                           cache: dict | None = None) -> str:
+    """The status of an `UNCHANGED:<spec>` citation — the claim that the
+    file or directory `spec` names, taken literally, is as the run found it
+    (DESIGN §8 *Delivery detection*, #669): `unchanged_ok` when `git diff
+    --name-only <own start>..HEAD -- <spec>` lists no file,
+    `unchanged_found` when it lists one — a file the run added under a path
+    that named nothing at the own start too. `unchanged_unmeasured` — no
+    diff checked the claim — when there is no own start, the path is
+    empty, absolute or climbs out with `..`, git fails, or the diff lists
+    nothing and `spec` names no file at the own start: a claim about
+    nothing shows nothing. A literal pathspec,
+    so `app/[id]/` is that directory, never a glob class. Memoised in
+    `cache` by path and own start."""
+    memo = cache if cache is not None else {}
+    p = spec.strip()
+    key = ("UNCHANGED", p, own_start)
+    if key in memo:
+        return memo[key]
+    status = "unchanged_unmeasured"
+    if own_start and p and not p.startswith("/") \
+            and ".." not in p.split("/"):
+        diff = subprocess.run(
+            ["git", "--literal-pathspecs", *_tree_git_args(tree), "diff",
+             "--name-only", f"{own_start}..HEAD", "--", p],
+            capture_output=True, text=True, check=False)
+        if diff.returncode == 0 and diff.stdout.strip():
+            status = "unchanged_found"
+        elif diff.returncode == 0:
+            named = subprocess.run(
+                ["git", "--literal-pathspecs", *_tree_git_args(tree),
+                 "ls-tree", "-r", "--name-only", own_start, "--", p],
+                capture_output=True, text=True, check=False)
+            if named.returncode == 0 and named.stdout.strip():
+                status = "unchanged_ok"
+    memo[key] = status
+    return status
+
+
 def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                            cache: dict | None = None
                            ) -> tuple[str, int, int]:
@@ -61234,9 +64684,11 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
     must find nowhere — `absent_unmeasured` when that run is cut by
     `DELIVERY_GREP_TIMEOUT_SEC`: it verifies nothing, and a met part it
     alone holds back is not inspected (`_delivery_screen_sample`), never
-    an unmet vote. Substring checks after NFC/whitespace normalisation
-    with backslashes removed from both sides (`_delivery_cite_norm`) —
-    never a parse of the judge's prose."""
+    an unmet vote; `unchanged_ok` / `unchanged_found` /
+    `unchanged_unmeasured` for `path: "UNCHANGED:<pathspec>"`
+    (`_verify_unchanged_cite`). Substring checks after NFC/whitespace
+    normalisation with backslashes removed from both sides
+    (`_delivery_cite_norm`) — never a parse of the judge's prose."""
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
@@ -61256,6 +64708,10 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                          {0: "absent_found", 1: "absent_ok"}.get(
                              r.returncode, "bad_regex"))
         return memo[key], 0, 0
+    if head.startswith("UNCHANGED:"):
+        return _verify_unchanged_cite(
+            path.split(":", 1)[1].strip(), tree,
+            getattr(record, "own_start", None), cache), 0, 0
     q = _delivery_cite_norm(quote)
     short = len(q) < _DELIVERY_CITE_MIN_QUOTE
     ls, le = cite.get("line_start"), cite.get("line_end")
@@ -61342,6 +64798,42 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
             if got not in _CASE_EVIDENCE:
                 return _DELIVERY_CITE_ON_BASE[got]
     return status
+
+
+def _delivery_entry_cite_status(cite: dict, entry: dict | None,
+                               tree: str | Path, record: str,
+                               cache: dict | None = None) -> str:
+    """One citation's status as a part's answer to its checklist `entry`
+    (DESIGN §8 *A part's citation of the hunk its own entry lists locates
+    code too*): for an `addition` entry, a citation on the entry's path
+    sharing a line with its `line`–`end` shows the very lines the entry
+    asks about, so it is checked for its file, lines and content only —
+    `ok` when `_delivery_cite_located` says so. Every other citation is
+    `_verify_delivery_cite`'s, the base-status rule included (#612: a hunk
+    of a run-written test file outside a base-failing case was otherwise
+    unanswerable, asked again every round)."""
+    if isinstance(entry, dict) and entry.get("addition"):
+        s = _delivery_cite_span(cite, tree)
+        lo = entry.get("line") or 0
+        hi = entry.get("end") or lo
+        if (s is not None and s[0] == str(entry.get("path") or "")
+                and s[1] <= hi and s[2] >= lo
+                and _delivery_cite_located(cite, tree, record, cache)[0]
+                == "ok"):
+            return "ok"
+    return _verify_delivery_cite(cite, tree, record, cache)
+
+
+def _delivery_part_entry(p: object, entries: object) -> dict | None:
+    """The entry of checklist `entries` (a list) whose `checklist_index` is
+    part `p`'s, or None. Typed integers only."""
+    if not isinstance(p, dict) or not isinstance(entries, list):
+        return None
+    ci = p.get("checklist_index")
+    if not isinstance(ci, int) or isinstance(ci, bool):
+        return None
+    return next((e for e in entries if isinstance(e, dict)
+                 and e.get("checklist_index") == ci), None)
 
 
 # A citation of a run-written test case that is no evidence of the change
@@ -61550,7 +65042,9 @@ def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
     """`met` only for a verdict claiming met whose every part is `met` and
     carries at least one verified citation, and — when its item has a
     checklist `entries` (the list, or its length) — whose parts answer
-    every entry (`_checklist_unanswered`); a met claim
+    every entry (`_checklist_unanswered`) — each part's citations read as
+    answers to its entry when `entries` is the list
+    (`_delivery_entry_cite_status`); a met claim
     failing that is `unverified` (with the reason) — rejected, so a
     fabricated quote cannot buy a met, nor a part the judge chose to leave
     out. A verdict not claiming met is `unmet`."""
@@ -61564,8 +65058,9 @@ def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
     if any(p.get("status") != "met" for p in parts):
         return "unverified", "part_not_met"
     for p in parts:
+        e = _delivery_part_entry(p, entries)
         if not any(isinstance(c, dict)
-                   and _verify_delivery_cite(c, tree, record, cache)
+                   and _delivery_entry_cite_status(c, e, tree, record, cache)
                    in _DELIVERY_CITE_OK
                    for c in (p.get("cites") or [])):
             return "unverified", "part_uncited"
@@ -61598,8 +65093,9 @@ def _delivery_unmet_parts(v: dict, tree: str | Path, record: str,
 
 def _delivery_unmet_locations(parts: list | None) -> list[dict]:
     """Typed offending locations `[{path, start_line, end_line}]` of an
-    item's judge `unmet_parts` (their cites already verified): `RECORD`
-    and `ABSENT` cites name no file and are dropped; duplicates collapse."""
+    item's judge `unmet_parts` (their cites already verified): `RECORD`,
+    `ABSENT` and `UNCHANGED` cites name no file and are dropped;
+    duplicates collapse."""
     out: list[dict] = []
     seen: set = set()
     for p in parts or []:
@@ -61608,7 +65104,7 @@ def _delivery_unmet_locations(parts: list | None) -> list[dict]:
                 continue
             path = str(c.get("path") or "").strip()
             if not path or path.upper() == "RECORD" \
-                    or path.upper().startswith("ABSENT"):
+                    or path.upper().startswith(("ABSENT", "UNCHANGED:")):
                 continue
             loc: dict = {"path": path}
             for src, dst in (("line_start", "start_line"),
@@ -61640,7 +65136,7 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
             return c
         path = str(c.get("path") or "")
         if path.upper() in ("RECORD", "TASK") or path.upper().startswith(
-                "ABSENT"):
+                ("ABSENT", "UNCHANGED:")):
             return c
         return {**c, "path": _delivery_cite_rel(path, cwd)}
 
@@ -61674,8 +65170,11 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
 
 # An `ABSENT` claim no search checked: the bound cut its run
 # (`absent_unmeasured`), or `git grep -E` could not read its regex
-# (`bad_regex`). Neither shows the absence, and neither refutes it.
-_ABSENT_UNCHECKED = frozenset({"absent_unmeasured", "bad_regex"})
+# (`bad_regex`); or an `UNCHANGED` claim no diff checked
+# (`unchanged_unmeasured`: no own start, an unsafe path, a git error, a
+# path naming nothing then or since). None shows its claim, and none refutes it.
+_ABSENT_UNCHECKED = frozenset({"absent_unmeasured", "bad_regex",
+                               "unchanged_unmeasured"})
 
 
 # A real citation that shows nothing and refutes nothing (DESIGN §8
@@ -61686,19 +65185,23 @@ _DELIVERY_CITE_SHOWS_NOTHING = (_ABSENT_UNCHECKED
 
 
 def _part_held_by_unshown_cite(p: object, tree: str | Path, record: str,
-                               cache: dict | None) -> bool:
+                               cache: dict | None,
+                               entry: dict | None = None) -> bool:
     """A part typed `met` none of whose citations verifies, one of them a
-    citation that shows nothing (`_DELIVERY_CITE_SHOWS_NOTHING`)."""
+    citation that shows nothing (`_DELIVERY_CITE_SHOWS_NOTHING`) — each
+    read as an answer to the checklist `entry` the part answers
+    (`_delivery_entry_cite_status`)."""
     if not isinstance(p, dict) or p.get("status") != "met":
         return False
-    got = [_verify_delivery_cite(c, tree, record, cache)
+    got = [_delivery_entry_cite_status(c, entry, tree, record, cache)
            for c in p.get("cites") or [] if isinstance(c, dict)]
     return (any(g in _DELIVERY_CITE_SHOWS_NOTHING for g in got)
             and not any(g in _DELIVERY_CITE_OK for g in got))
 
 
 def _part_is_mechanical_unmet(p: dict, tree: str | Path, record: str,
-                              cache: dict | None = None) -> bool:
+                              cache: dict | None = None,
+                              entry: dict | None = None) -> bool:
     """A `met` part a check refutes on the tree: it carries a citation that
     verifies to a status outside success, a worker's record and an absence
     no search checked — a fabricated quote or a wrong line. Its unmet vote
@@ -61707,13 +65210,16 @@ def _part_is_mechanical_unmet(p: dict, tree: str | Path, record: str,
     one (the bound cut the search, or `git grep -E` could not read the
     regex) and a run-written case that does not fail on the base
     (`_DELIVERY_CITE_NOT_BASE_FAILING`: a real test, only no evidence) are
-    not, so a part resting only on those is no refutation."""
+    not, so a part resting only on those is no refutation. Each citation is
+    read as an answer to the checklist `entry` the part answers
+    (`_delivery_entry_cite_status`)."""
     if not isinstance(p, dict) or p.get("status") != "met":
         return False
     soft = (_DELIVERY_CITE_OK | {"record_worker"}
             | _DELIVERY_CITE_SHOWS_NOTHING)
     return any(isinstance(c, dict)
-               and _verify_delivery_cite(c, tree, record, cache) not in soft
+               and _delivery_entry_cite_status(c, entry, tree, record,
+                                               cache) not in soft
                for c in p.get("cites") or [])
 
 
@@ -61759,10 +65265,12 @@ def _delivery_screen_sample(sample: dict, tree: str | Path, record: str,
             # part a check refutes on the tree (`_part_is_mechanical_unmet`)
             # keeps its unmet vote, while a part held only by a worker's
             # record rides to human verification with the cut (round 3 B).
-            held = [_part_held_by_unshown_cite(p, tree, record, cache)
+            held = [_part_held_by_unshown_cite(
+                p, tree, record, cache, _delivery_part_entry(p, entries))
                     for p in v["parts"]]
             if any(held) and not any(
-                    _part_is_mechanical_unmet(p, tree, record, cache)
+                    _part_is_mechanical_unmet(p, tree, record, cache,
+                                              _delivery_part_entry(p, entries))
                     for p in v["parts"]):
                 v = {**v, "parts": [{**p, "status": "not_inspected"} if h
                                     else p for p, h in zip(v["parts"], held)]}
@@ -61943,20 +65451,24 @@ def _delivery_entry_chunks(entries: list[dict], pending: Iterable[int],
 def _delivery_answered_entries(v: dict | None,
                                tree: str | Path | None = None,
                                record: str = "",
-                               cache: dict | None = None) -> set[int]:
+                               cache: dict | None = None,
+                               entries: Iterable[dict] = ()) -> set[int]:
     """The checklist entries a part of verdict `v` answers `unmet`, or
     `met` — with `tree`, only by a part one of whose citations verifies
-    against its HEAD (`_verify_delivery_cite`): a met no citation shows is
-    no answer yet. Typed fields only."""
+    against its HEAD as an answer to its entry of the checklist `entries`
+    (`_delivery_entry_cite_status`): a met no citation shows is no answer
+    yet. Typed fields only."""
     out: set[int] = set()
+    listed = list(entries)
     for p in (v or {}).get("parts") or []:
         ci = p.get("checklist_index") if isinstance(p, dict) else None
         if not isinstance(ci, int) or isinstance(ci, bool):
             continue
         if p.get("status") == "unmet" or (
                 p.get("status") == "met" and (tree is None or any(
-                    isinstance(c, dict) and _verify_delivery_cite(
-                        c, tree, record, cache) in _DELIVERY_CITE_OK
+                    isinstance(c, dict) and _delivery_entry_cite_status(
+                        c, _delivery_part_entry(p, listed), tree,
+                        record, cache) in _DELIVERY_CITE_OK
                     for c in p.get("cites") or []))):
             out.add(ci)
     return out
@@ -62154,8 +65666,8 @@ def _delivery_decide_hunk(part: dict, entry: dict, tree: str | Path,
     if any(g is None for g in got):
         return None
     if part.get("decisions") or any(
-            isinstance(c, dict) and _verify_delivery_cite(
-                c, tree, record, cache) in _DELIVERY_CITE_OK
+            isinstance(c, dict) and _delivery_entry_cite_status(
+                c, entry, tree, record, cache) in _DELIVERY_CITE_OK
             for c in part.get("cites") or []):
         return "met"
     return None
@@ -62352,12 +65864,15 @@ RECORD_WORKER_GAP_SOURCE = "record_worker_only"
 
 
 def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
-                             cache: dict | None = None
+                             cache: dict | None = None,
+                             entries: list[dict] | None = None
                              ) -> list[list[str]] | None:
-    """For a verdict claiming met: per part with no verified citation, the
-    commands of the worker entries its `record_worker` citations quote —
-    or None when some such part has none (a re-run cannot verify it), or
-    the verdict is not a met that only record citations hold back."""
+    """For a verdict claiming met: per part with no verified citation (each
+    read as an answer to its entry of the checklist `entries`,
+    `_delivery_entry_cite_status`), the commands of the worker entries its
+    `record_worker` citations quote — or None when some such part has none
+    (a re-run cannot verify it), or the verdict is not a met that only
+    record citations hold back."""
     if v.get("met") is not True:
         return None
     workers = getattr(record, "workers", ()) or ()
@@ -62366,7 +65881,8 @@ def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
         if not isinstance(p, dict) or p.get("status") != "met":
             return None
         cites = [c for c in (p.get("cites") or []) if isinstance(c, dict)]
-        if any(_verify_delivery_cite(c, tree, record, cache)
+        e = _delivery_part_entry(p, entries)
+        if any(_delivery_entry_cite_status(c, e, tree, record, cache)
                in _DELIVERY_CITE_OK for c in cites):
             continue
         cmds: list[str] = []
@@ -62386,7 +65902,8 @@ def _uncited_worker_commands(v: dict, tree: str | Path, record: str,
 
 
 def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
-                      record: str, cache: dict | None = None) -> dict:
+                      record: str, cache: dict | None = None,
+                      checklists: dict[int, list] | None = None) -> dict:
     """A screened sample whose rejected mets rest only on commands a worker
     ran (`_uncited_worker_commands`) are typed `rejected:
     record_worker_only`, with those commands: a worker's run happened in a
@@ -62394,7 +65911,8 @@ def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
     met is neither confirmed nor refuted — it goes to human verification,
     never to a re-drive no implementer could satisfy (DESIGN §8
     *Execution-shaped items are judged from the run's own records*; review
-    round 12 L3, round 14)."""
+    round 12 L3, round 14). `checklists` maps an item index to its checklist
+    (`_delivery_checklist`), whose entries its parts' citations answer."""
     raws = {v.get("item_index"): v for v in raw.get("verdicts") or []
             if isinstance(v, dict)}
     out = []
@@ -62402,7 +65920,8 @@ def _mark_worker_only(sample: dict, raw: dict, tree: str | Path,
         if v.get("rejected") == "part_uncited":
             per = _uncited_worker_commands(
                 _drop_test_outcome_parts(raws.get(v.get("item_index")) or {}),
-                tree, record, cache)
+                tree, record, cache,
+                list((checklists or {}).get(v.get("item_index")) or ()))
             if per:
                 v = {**v, "rejected": "record_worker_only", "commands": [
                     c for cs in per for c in cs][:5]}
@@ -62518,6 +66037,24 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         _remove()
 
 
+def _base_shares_failure(final: dict, base: object) -> str:
+    """What the base said of a final axis that failed, for the judge's record
+    (DESIGN §8 *Execution-shaped items are judged from the run's own
+    records*): "" unless the base ran the same command and it failed there
+    too, else whether its output was the same. Only the command and the
+    output tail are compared, as strings; the judge reads them."""
+    if (not isinstance(base, dict) or not _axis_measured(base)
+            or base.get("passed")
+            or str(base.get("command") or "").strip()
+            != str(final.get("command") or "").strip()):
+        return ""
+    same = (str(base.get("summary") or "").strip()
+            == str(final.get("summary") or "").strip())
+    return (" — the base failed this command too, with the same output "
+            "(pre-existing, not this run's)" if same
+            else " — the base failed this command too, with different output")
+
+
 def _orchestrator_results_digest(st: "State",
                                  tree: str | Path | None) -> str:
     """The orchestrator's OWN results for the executed-commands record
@@ -62545,6 +66082,8 @@ def _orchestrator_results_digest(st: "State",
     final = ((st.data.get("conformance") or {}).get("_final") or {})
     res = (final.get("result") if isinstance(final, dict) and head_tree
            and final.get("tree_sha") == head_tree else None)
+    base_axes = (((st.data.get("conformance") or {}).get("_baseline")
+                  or {}).get("axes") or {})
     for axis in ("build", "lint", "tests"):
         a = (res or {}).get(axis) if isinstance(res, dict) else None
         if not isinstance(a, dict) or not a.get("command"):
@@ -62552,6 +66091,8 @@ def _orchestrator_results_digest(st: "State",
         verdict = ("not measured" if not a.get("measured", True)
                    or a.get("deps_failed")
                    else "passed" if a.get("passed") else "failed")
+        if verdict == "failed":
+            verdict += _base_shares_failure(a, base_axes.get(axis))
         summary = str(a.get("summary") or "").replace("\n", " | ")[:200]
         carried = a.get("carried") if isinstance(a.get("carried"), dict) else {}
         lines.append(f"[orchestrator final-tree {axis}] $ "
@@ -62648,7 +66189,8 @@ def _delivery_record(leerie_dir: Path, st: "State",
     files = (bs.get("files") if isinstance(bs, dict) and bs.get("measured")
              else None)
     return _ExecutedRecord("\n".join(x for x in (workers, own) if x), own,
-                           entries, files if isinstance(files, dict) else None)
+                           entries, files if isinstance(files, dict) else None,
+                           _acceptance_own_start(st))
 
 
 async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
@@ -62690,13 +66232,123 @@ def _test_id_diff_item(it: object) -> bool:
 def _falsifier_item(it: object) -> bool:
     """A required item the falsifier is asked about, at detection and at
     every re-check: never an `external` item (the PR's "needs human
-    verification" owns it) or an `untouched_paths` one (code settles it).
-    A `test_id_diff` item is asked: the diff settles only its existing-
-    tests part (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*)."""
+    verification" owns it), an `untouched_paths` one or a
+    `passing_command` one (code settles both). A `test_id_diff` item is
+    asked: the diff settles only its existing-tests part (DESIGN §8 *A test
+    outcome is the failing-test-ID diff's to settle*)."""
     return (isinstance(it, dict) and it.get("verifiability") != "external"
             and not (isinstance(it.get("untouched_paths"), list)
-                     and it["untouched_paths"]))
+                     and it["untouched_paths"])
+            and _item_passing_command(it) is None)
+
+
+def _item_passing_command(it: object) -> str | None:
+    """The command a required item's whole content says succeeds (the
+    classifier's `passing_command`), whitespace-normalised, when it appears
+    verbatim in the item's own words (`_falsifier_item_text`) — a check on
+    a mechanical string; else None and the item is judged (DESIGN §8 *Code
+    settles what code can*)."""
+    if not isinstance(it, dict) or not isinstance(it.get("passing_command"),
+                                                  str):
+        return None
+    cmd = " ".join(it["passing_command"].split())
+    if not cmd:
+        return None
+    words = " ".join(_falsifier_item_text(it).split())
+    return cmd if cmd in words else None
+
+
+# Commits whose `passing_command_runs` are kept: the commit judged, the one
+# before it and the re-drive's rounds after it.
+_PASSING_COMMAND_RUNS_KEEP = 4
+
+
+async def _passing_command_verdict(st: "State", caps: dict, sha: str,
+                                   command: str) -> dict | None:
+    """Settle "`command` succeeds" on commit `sha` by its exit code (DESIGN
+    §8 *Code settles what code can*): `{met, rc, source, tail}`, or None —
+    no verdict, and the item is judged. Read from `passing_command_runs`
+    when that commit and command were settled before; else from leerie's
+    own measurement of the same argv on that commit (a CI-parity gate check,
+    `ci_parity.measured`); else run once, confined, in the kept helper tree
+    `item-commands` at `sha`, installed from the run's stores, as the CI
+    check whose argv it is runs (its env, cwd, prerequisites and database)
+    when there is one. A run that gives no exit code on the tree — no
+    checkout, a refusal, an error, a timeout, exit 126/127 (the command
+    could not be found or run) — is no verdict, never a failure, and is
+    recorded so that commit never runs it again unchanged."""
+    if not sha or not command:
+        return None
+    memo = st.data.get("passing_command_runs")
+    memo = dict(memo) if isinstance(memo, dict) else {}
+    got = (memo.get(sha) or {}).get(command)
+    if isinstance(got, dict):
+        return got if isinstance(got.get("met"), bool) else None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = None
+    rec = next((r for r in _ci_gating_recs(st)
+                if r.get("gate") and words is not None
+                and _ci_gate_argv(r) == words), None)
+    verdict: dict
+    ci = st.data.get("ci_parity")
+    measured = (((ci.get("measured") or {}).get(sha) or {}).get("results")
+                if isinstance(ci, dict) else None)
+    seen = ((measured or {}).get(rec["id"])
+            if rec is not None and isinstance(measured, dict) else None)
+    if (isinstance(seen, dict) and isinstance(seen.get("rc"), int)
+            and not seen.get("timed_out")):
+        verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
+                   "source": "ci_parity", "tail": ""}
+    else:
+        verdict = await _passing_command_run(st, caps, sha, command, rec)
+    by_sha = dict(memo.pop(sha, None) or {})
+    by_sha[command] = verdict
+    memo[sha] = by_sha
+    while len(memo) > _PASSING_COMMAND_RUNS_KEEP:
+        memo.pop(next(iter(memo)))
+    st.data["passing_command_runs"] = memo
+    st.save()
+    if not isinstance(verdict.get("met"), bool):
+        log(f"  passing command: `{command[:120]}` gave no verdict on "
+            f"{sha[:12]} ({verdict.get('why')}) — the item is judged")
+        return None
+    return verdict
+
+
+async def _passing_command_run(st: "State", caps: dict, sha: str,
+                               command: str, rec: dict | None) -> dict:
+    """`_passing_command_verdict`'s run of `command` on `sha`: `{met, rc,
+    source: "run", tail}`, or `{met: None, why}`."""
+    wt = await _ci_worktree(st, "item-commands", sha, reuse=True)
+    if wt is None:
+        return {"met": None, "why": "no checkout of the commit"}
+    await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
+                      "item-commands")
+    label = ("item-command-" + sha[:12] + "-"
+             + hashlib.sha256(command.encode()).hexdigest()[:8])
+    run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
+                        tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
+    rc = run.get("rc")
+    why = (run.get("skipped") or run.get("error")
+           or ("timed out" if run.get("timed_out") else None)
+           or ("no exit code" if not isinstance(rc, int) else None)
+           or (f"exit {rc}: the command could not be found or run"
+               if rc in (126, 127) else None))
+    if why:
+        return {"met": None, "why": str(why)[:300]}
+    return {"met": rc == 0, "rc": rc, "source": "run",
+            "tail": _ci_log_text(run)[-600:]}
+
+
+def _passing_command_evidence(command: str, sha: str, v: dict) -> str:
+    """An unmet `passing_command` item's evidence: the command, its exit
+    code on the commit and its output's tail."""
+    tail = " | ".join(ln for ln in str(v.get("tail") or "").splitlines()
+                      if ln.strip())
+    return (f"`{command}` exits {v.get('rc')} on {sha[:12]}"
+            + (f": {tail}" if tail else ""))[:1200]
 
 
 def _test_outcome_parts(it: object) -> list[str]:
@@ -62801,12 +66453,14 @@ def _met_except_reason(parts: list[str], part: dict) -> str:
 
 def _settle_test_outcome_part(row: dict) -> dict:
     """`row` with its test-outcome part's verdict (`test_outcome_part`)
-    applied when nothing else made it unmet: never `met` over a part B*
-    did not settle (DESIGN §8 *A test outcome is the failing-test-ID
-    diff's to settle*; review round 5 L3). `other_parts: "met"` keeps the
-    delivery ratchet protecting the parts the judge held met."""
+    applied when a judge held its other parts met (`verdict` `met`): never
+    `met` over a part B* did not settle (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*; review round 5 L3). `other_parts:
+    "met"` keeps the delivery ratchet protecting the parts the judge held
+    met. An `unknown` row's empty `by` says nothing was judged, not that
+    the other parts are met: it is returned unchanged (issue #702)."""
     part = row.get("test_outcome_part")
-    if (not isinstance(part, dict) or row.get("by")
+    if (not isinstance(part, dict) or row.get("verdict") != "met"
             or part.get("verdict") not in ("unknown", "unmet")):
         return row
     return {**row, "verdict": part["verdict"], "by": ["test_id_diff"],
@@ -62817,12 +66471,14 @@ def _settle_test_outcome_part(row: dict) -> dict:
 
 def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     """A judge verdict without its parts typed `test_outcome` — the failing-
-    test-ID diff settles those, not the judge (DESIGN §8). When any was
-    dropped, the verdict is the judge's over the parts it owns, whatever its
-    `met` said: met if every remaining part is met (still citation-checked
-    downstream), or if none remains (`settled_by: test_id_diff`) — a met
-    claim with no judge-owned part left has nothing to check, so it is not
-    `no_parts`. `owns`: the item declares a part the judge owns (a
+    test-ID diff settles those, not the judge (DESIGN §8) — and read from
+    the parts it owns, whatever its `met` said (DESIGN §8 *Delivery
+    detection*: a verdict is the reading of its typed parts, #669): met if
+    every one is met (still citation-checked downstream) — a `met: false`
+    over parts that all hold names no failing fact. When a test-outcome
+    part was dropped, also met if none remains (`settled_by:
+    test_id_diff`) — a met claim with no judge-owned part left has nothing
+    to check, so it is not `no_parts`. `owns`: the item declares a part the judge owns (a
     non-empty `_delivery_checklist`); then a verdict with none left answered
     none of its entries and is not settled — it stays for
     `_delivery_uninspected` to re-ask (DESIGN §8 *An item is judged on its
@@ -62834,6 +66490,9 @@ def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     rest = [p for p in parts
             if not (isinstance(p, dict) and p.get("kind") == "test_outcome")]
     if len(rest) == len(parts):
+        if rest and all(isinstance(p, dict) and p.get("status") == "met"
+                        for p in rest):
+            return {**v, "met": True}
         return v
     out = {**v, "parts": rest,
            "test_outcome_parts_dropped": len(parts) - len(rest)}
@@ -62875,17 +66534,19 @@ REGRESSION_BASE_GAP_SOURCE = "regression_base_unmeasured"
 
 def _set_regression_base_gap(st: "State", rows: list,
                              normalized: list[dict]) -> None:
-    """Keep at most one "Needs human verification" entry naming the "no
-    regressions" items (`_test_id_diff_item`) whose falsifier found a probe
-    failing on the final tree but no sample's base check could be measured
-    (`base_check.passes_on_base` None) and none confirmed: no verdict either
-    way (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*), so a human checks, with each reason. Cleared when none."""
+    """Keep at most one "Needs human verification" entry naming the items
+    carrying a test outcome (`_test_outcome_claim`, a mixed one too: only a
+    regression probe's sample carries `base_check`) whose falsifier found a
+    probe failing on the final tree but no sample's base check could be
+    measured (`base_check.passes_on_base` None) and none confirmed: no
+    verdict either way (DESIGN §8 *A test outcome is the failing-test-ID
+    diff's to settle*), so a human checks, with each reason. Cleared when
+    none."""
     found: list[str] = []
     for r in rows:
         i = r.get("item_index") if isinstance(r, dict) else None
         if not (isinstance(i, int) and 0 <= i < len(normalized)
-                and _test_id_diff_item(normalized[i])):
+                and _test_outcome_claim(normalized[i])):
             continue
         fi = r.get("falsifier")
         if not isinstance(fi, dict) or fi.get("confirmed"):
@@ -63013,12 +66674,33 @@ def _delivery_item_entry(item: dict, i: int,
                if checklist else {})}
 
 
-def _delivery_enumerator_prompt(task: str, entries: list[dict]) -> str:
-    """The `delivery_enumerator`'s input: the task and the pack's REQUIRED
-    ITEMS entries, each with its declared checklist."""
+def _run_base_section(base: str | None) -> str | None:
+    """The RUN BASE section of a reader of the run's change (DESIGN §8 *A
+    reader of the run's change is told where the run started*): the commit
+    the run branch was cut from, and the granted `git diff` forms that show
+    the run's change against it. Without it the delivery judge found a base
+    from history — `git log`, which discipline (1) refuses it — guessing a
+    depth. None when there is no base to name."""
+    if not base:
+        return None
+    return ("RUN BASE: " + base + " — the commit this run started from. "
+            "What this run changed is the diff from it to your cwd: "
+            f"`git diff --stat {base}` (every file the run changed), "
+            f"`git diff {base} -- <path>` (one path), "
+            f"`git diff -S'<text>' --stat {base}` (files where the run "
+            "added or removed <text>). `git log` is not available to you.")
+
+
+def _delivery_enumerator_prompt(task: str, entries: list[dict],
+                                base: str | None) -> str:
+    """The `delivery_enumerator`'s input: the task, the pack's REQUIRED
+    ITEMS entries, each with its declared checklist, and the run's base
+    (`_run_base_section`)."""
+    run_base = _run_base_section(base)
     return ("TASK:\n" + task + "\n\nREQUIRED ITEMS (your cwd is a clean "
             "checkout of the commit this run is about to ship):\n"
             + json.dumps(entries, indent=2)
+            + (f"\n\n{run_base}" if run_base else "")
             + "\n\nReturn one `sets` entry per checklist entry that "
             "quantifies over a set, per your schema; none for an entry that "
             "does not.")
@@ -63268,6 +66950,9 @@ async def _delivery_judge_unmet(
     item typed `verifiability: external` is never judged; an item with
     `untouched_paths` is settled by `_d1_untouched_verdict` when it can
     be (an unmet one is confirmed with `settled_by: "untouched_paths"`);
+    an item with an `_item_passing_command` is settled by that command's
+    exit code on staging's HEAD (`_passing_command_verdict`; an unmet one
+    is confirmed with `settled_by: "passing_command"`) when it gives one;
     the rest are cut by `_d1_judge_packs` into prompts that each know
     their slice, run concurrently, and merge by `item_index`. The
     contract is asked of the first pack only. `routing`, when given, is
@@ -63340,6 +67025,8 @@ async def _delivery_judge_unmet(
     external: list[int] = []
     untouched: list[dict] = []
     test_outcome: list[dict] = []
+    commands: list[dict] = []
+    head_sha: str | None = None
     confirmed: list[dict] = []
     judge_idx: list[int] = []
     tid = (_test_outcome_verdict(st, await _committed_tree_sha(str(staging)))
@@ -63370,6 +67057,22 @@ async def _delivery_judge_unmet(
                             + ", ".join(verdict["files"][:10])),
                         "settled_by": "untouched_paths"})
                 continue
+        cmd = _item_passing_command(it)
+        if cmd is not None:
+            if head_sha is None:
+                head_sha = await _branch_head_sha(str(staging)) or ""
+            v = await _passing_command_verdict(st, caps, head_sha, cmd)
+            if v is not None:
+                commands.append({"item_index": i, "command": cmd,
+                                 "met": v["met"], "rc": v["rc"],
+                                 "source": v["source"]})
+                if not v["met"]:
+                    confirmed.append({
+                        "item_index": i, "item": it["item"],
+                        "evidence": _passing_command_evidence(cmd, head_sha,
+                                                              v),
+                        "settled_by": "passing_command"})
+                continue
         judge_idx.append(i)
     packs = _d1_judge_packs(
         normalized, judge_idx, spans,
@@ -63383,6 +67086,8 @@ async def _delivery_judge_unmet(
                         "packs": len(packs)})
         if test_outcome:
             routing["test_outcome"] = test_outcome
+        if commands:
+            routing["commands"] = commands
 
     # Each item's numbered checklist (DESIGN §8 *An item is judged on its
     # declared parts*): its declared parts here, the members of the sets
@@ -63390,6 +67095,11 @@ async def _delivery_judge_unmet(
     # runs for every pack before any judge (then `_delivery_repack`).
     checklists: dict[int, list[dict]] = {
         i: _delivery_checklist(normalized[i]) for i in judge_idx}
+    # What the judges compare the run's change against (DESIGN §8 *A reader
+    # of the run's change is told where the run started*): the base its
+    # "lines this run added" members are computed from.
+    run_base = _diff_base(st)
+    run_base_section = _run_base_section(run_base)
 
     def _pack_prompt(pack: list[int], with_contract: bool,
                      asked: dict[int, list[int] | None] | None = None
@@ -63413,6 +67123,8 @@ async def _delivery_judge_unmet(
             "ship):\n"
             + json.dumps(entries, indent=2) + slice_note,
         ]
+        if run_base_section:
+            sections.append(run_base_section)
         if exec_digest:
             sections.append(
                 "EXECUTED COMMANDS RECORD (every build/lint/test command "
@@ -63498,15 +67210,16 @@ async def _delivery_judge_unmet(
                     if checklists.get(i) and not normalized[i].get("sweep_of")}
         if not declared:
             return
-        st.bump_workers(caps)
+        _bump_delivery_judge_workers(st, caps)
         try:
             raw = await claude_p(
                 user_prompt=_delivery_enumerator_prompt(task, [
                     _delivery_item_entry(normalized[i], i, declared[i])
-                    for i in declared]),
+                    for i in declared], run_base),
                 system_prompt=_load_prompt("delivery_enumerator"),
                 schema_key="delivery_enumerator", cwd=str(judge_cwd[0]),
                 allowed_tools=TREE_READER_TOOLS,
+                read_revisions=[run_base] if run_base else None,
                 max_turns=min(30 + 6 * len(declared), 90),
                 autonomous=False, caps=caps, st=st,
                 model=models.get("delivery_enumerator", MODEL_DEFAULT),
@@ -63522,7 +67235,7 @@ async def _delivery_judge_unmet(
             raw, staging, declared, cwd=judge_cwd[0],
             cap=int(caps.get("delivery_set_members",
                              DEFAULT_CAPS["delivery_set_members"])),
-            base=_diff_base(st))
+            base=run_base)
         for i, ms in members.items():
             checklists[i] = _delivery_checklist(normalized[i], ms)
         if members:
@@ -63530,7 +67243,7 @@ async def _delivery_judge_unmet(
                 + "; ".join(f"item {i}: {len(ms)} member(s)"
                             for i, ms in sorted(members.items())))
 
-    async def _judge_pack(p: int, pack: list[int]) -> list[dict]:
+    async def _judge_pack_samples(p: int, pack: list[int]) -> list[dict]:
         with_contract = contract_ctx is not None and p == 0
         members = sum(1 for i in pack for e in checklists.get(i) or ()
                       if "member_of" in e)
@@ -63606,7 +67319,7 @@ async def _delivery_judge_unmet(
                     verdict = _delivery_merge_entries(verdict, nv, chunk,
                                                       entries)
                 answered = _delivery_answered_entries(
-                    verdict, staging, exec_digest, cite_cache)
+                    verdict, staging, exec_digest, cite_cache, entries)
                 left = [j for j in pending if j not in answered]
                 r += 1
                 if len(left) == len(pending) and size == 1:
@@ -63684,7 +67397,7 @@ async def _delivery_judge_unmet(
             return _mark_worker_only(
                 _delivery_screen_sample(raw, staging, exec_digest,
                                         cite_cache, checklists),
-                raw, staging, exec_digest, cite_cache)
+                raw, staging, exec_digest, cite_cache, checklists)
 
         async def _check_breaks(breaks: list[tuple[dict, dict]],
                                 sid: str) -> dict[str, bool]:
@@ -63701,7 +67414,7 @@ async def _delivery_judge_unmet(
             async def _one_check(n: int, brk: dict,
                                  e: dict) -> tuple[str, bool | None]:
                 async with limit:
-                    st.bump_workers(caps)
+                    _bump_delivery_judge_workers(st, caps)
                     try:
                         out = await claude_p(
                             user_prompt=_delivery_break_prompt(
@@ -63739,12 +67452,13 @@ async def _delivery_judge_unmet(
             # Bounded like a wave's workers, a call at a time: an item's
             # chunks run side by side within the bound.
             async with limit:
-                st.bump_workers(caps)
+                _bump_delivery_judge_workers(st, caps)
                 smp = await claude_p(
                     user_prompt=prompt,
                     system_prompt=_load_prompt("delivery_judge"),
                     schema_key="delivery_judge", cwd=str(judge_cwd[0]),
                     allowed_tools=TREE_READER_TOOLS,
+                    read_revisions=[run_base] if run_base else None,
                     max_turns=turns,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("delivery_judge", MODEL_DEFAULT),
@@ -63788,9 +67502,24 @@ async def _delivery_judge_unmet(
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
+    # The worker calls each item's verdict rests on: its packs' enumerator
+    # and judge calls, every sample, chunk, re-ask and break check among
+    # them (DESIGN §14 *The verdict ledger*).
+    item_calls: dict[int, list[str]] = {}
+
+    async def _judge_pack(p: int, pack: list[int]) -> list[dict]:
+        with _calls_collected() as ids:
+            samples = await _judge_pack_samples(p, pack)
+        for i in pack:
+            item_calls.setdefault(i, []).extend(ids)
+        return samples
+
     async def _enumerate_limited(p: int, pack: list[int]) -> None:
         async with limit:
-            await _enumerate(p, pack)
+            with _calls_collected() as ids:
+                await _enumerate(p, pack)
+        for i in pack:
+            item_calls.setdefault(i, []).extend(ids)
 
     async with _judge_checkout(st, staging, "delivery-judge") as cwd:
         judge_cwd[0] = cwd
@@ -63823,7 +67552,8 @@ async def _delivery_judge_unmet(
             for i in pack:
                 d = {"item_index": i, "samples": len(samples),
                      "unmet_votes": 0, "rejected": 0, "unmet_parts": [],
-                     "met_evidence": ""}
+                     "met_evidence": "",
+                     "call_ids": list(item_calls.get(i) or [])}
                 if abstained[i]:
                     d["uninspected"] = abstained[i]
                 if i in unread:
@@ -64326,6 +68056,104 @@ def _data_readers(g: dict, data: Iterable[str],
     return out
 
 
+# A quoted literal of one line in program text (an unpaired quote or a
+# backtick in a comment must not swallow the literals after it), and what
+# may join two literals into one path (`join(R, "a", "b")`, `R / "a" / "b"`,
+# `"a/" + "b"`): mechanical strings (DESIGN §12), read the same in every
+# language.
+_PATH_LITERAL_RE = re.compile(
+    r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n]|\\.)*`")
+_PATH_LITERAL_JOIN_RE = re.compile(r"\s*[,/+]\s*")
+_PATH_LITERAL_CONTINUED_RE = re.compile(r"\s*[,/+]\s*([^\s)\]}])")
+_PATH_INTERPOLATION_RE = re.compile(r"^(?:\$\{[^}]*\}|\{[^}]*\})")
+_LISTED_PATHS: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def _listed_paths(path: str, text: str) -> frozenset[str]:
+    """The directories and globs the test file `path` names whole (DESIGN §9
+    *A test that names a directory whole lists it*): repo-relative values
+    of its literal paths that end where the text ends them — never one
+    continued by a further segment or a computed part, which names a file
+    there."""
+    key = (path, hashlib.sha1(text.encode()).hexdigest())
+    if key in _LISTED_PATHS:
+        return _LISTED_PATHS[key]
+    here = posixpath.dirname(path)
+    lits = list(_PATH_LITERAL_RE.finditer(text))
+    out: set[str] = set()
+    i = 0
+    while i < len(lits):
+        parts = [lits[i].group(0)[1:-1]]
+        end = lits[i].end()
+        i += 1
+        while (i < len(lits) and _PATH_LITERAL_JOIN_RE.fullmatch(
+                text[end:lits[i].start()])):
+            parts.append(lits[i].group(0)[1:-1])
+            end = lits[i].end()
+            i += 1
+        if _PATH_LITERAL_CONTINUED_RE.match(text, end):
+            continue                   # a computed part follows: a file there
+        values = ["/".join(p.strip("/") for p in parts if p.strip("/"))]
+        if len(parts) > 1 and all("/" in p.strip("/") for p in parts):
+            values += parts            # a list of paths, each its own
+        for v in values:
+            v = _PATH_INTERPOLATION_RE.sub("", v.strip()).strip("/")
+            if not v or "{" in v:
+                continue
+            if ("*" in v or "?" in v) and not re.sub(r"[*?/.\[\]]", "", v):
+                continue               # wildcards alone name nothing
+            for r in (posixpath.normpath(v),
+                      posixpath.normpath(posixpath.join(here, v))):
+                if r in (".", "") or r == ".." or r.startswith("../"):
+                    continue
+                out.add(r)
+    got = frozenset(out)
+    if len(_LISTED_PATHS) > 4096:
+        _LISTED_PATHS.clear()
+    _LISTED_PATHS[key] = got
+    return got
+
+
+def _path_glob_matches(pattern: str, path: str) -> bool:
+    """`pattern` against the whole of `path`: `**/` any run of directories,
+    `**` anything, `*` and `?` within one segment."""
+    rx, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            rx, i = rx + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            rx, i = rx + ".*", i + 2
+        elif pattern[i] == "*":
+            rx, i = rx + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            rx, i = rx + "[^/]", i + 1
+        else:
+            rx, i = rx + re.escape(pattern[i]), i + 1
+    return re.fullmatch(rx, path) is not None
+
+
+def _tree_listers(g: dict, changed: Iterable[str],
+                  globs: list[str] | None) -> dict[str, set[str]]:
+    """The test case files of graph `g` listing a changed path (DESIGN §9 *A
+    test that names a directory whole lists it*): test file -> the changed
+    paths under a directory it names whole, or matching a glob it names.
+    What it imports does not bound what it lists."""
+    changed = [c for c in changed if isinstance(c, str) and c]
+    out: dict[str, set[str]] = {}
+    if not changed:
+        return out
+    for t, text in (g.get("src") or {}).items():
+        if not _is_test_case_file(t, globs):
+            continue
+        named = _listed_paths(t, text)
+        hit = {c for c in changed for d in named
+               if (_path_glob_matches(d, c) if ("*" in d or "?" in d)
+                   else c.startswith(d + "/"))}
+        if hit:
+            out[t] = hit
+    return out
+
+
 def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
                         globs: list[str] | None = None, *,
                         direct: bool = False) -> dict[str, list[str]]:
@@ -64337,7 +68165,8 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
     intermittent-regression rule — and no changed test file on its own
     (on barnacle one module's closure reached 864-956 of ~1,200 test files).
     Without `direct`, a test file whose imports reach no production file is
-    coupled by its text (`_unreached_test_coupling`).
+    coupled to every changed production file (`_unreached_test_coupling`),
+    and a test file listing a changed path to that path (`_tree_listers`).
     Never raises: a graph that cannot be read couples nothing through it."""
     changed = [c for c in changed if isinstance(c, str) and c]
     out: dict[str, set[str]] = {} if direct else {
@@ -64346,8 +68175,6 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
     # Fixtures live under test directories: a non-test-case file there is
     # a candidate data file too.
     cands = [c for c in changed if not _is_test_case_file(c, globs)]
-    if not cands:
-        return {t: sorted(v) for t, v in sorted(out.items())}
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -64368,6 +68195,9 @@ def _coupled_test_files(repo: str | Path, rev: str, changed: Iterable[str],
                           if prods else ()):
                 out.setdefault(t, set()).update(ps)
             for t, ps in _data_readers(g, data, globs).items():
+                out.setdefault(t, set()).update(ps)
+            # What a test imports does not bound what it lists (#670).
+            for t, ps in _tree_listers(g, changed, globs).items():
                 out.setdefault(t, set()).update(ps)
     return {t: sorted(v) for t, v in sorted(out.items())}
 
@@ -64609,24 +68439,25 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
     the task forbids*): the tests of what changed, never every importer.
     Test file -> what couples it. A changed test file is coupled by itself
     (`[]`). Each changed production file's candidates are the tests
-    `_coupled_test_files` couples to it — by import, or by text when no
-    import shows their reach — and among them a name the change defines
-    (`_changed_definition_names`) couples the tests referencing it as code
-    (`_code_identifiers`). Nothing else is followed: a name no candidate
+    `_coupled_test_files` couples to it — by import, or to every change when
+    no import shows their reach — and among the import-coupled ones a name
+    the change defines (`_changed_definition_names`) couples the tests
+    referencing it as code (`_code_identifiers`). A test whose imports
+    reach no production file references no product definition, so no name
+    narrows it: it stays coupled. Nothing else is followed: a name no candidate
     references, and a file whose names cannot be read, couple no test,
     since the file's candidates would be the forbidden suite again. A
     candidate referencing no definition of the product at all (a guard
     reading the file) cannot be narrowed by name and stays coupled. A
     changed path outside the graphs couples the tests naming it by its path
-    (`_path_readers`). Never raises: a graph that cannot be read couples
-    nothing through it."""
+    (`_path_readers`), and every changed path the tests listing it
+    (`_tree_listers`), never narrowed by name. Never raises: a graph that
+    cannot be read couples nothing through it."""
     changed = [c for c in changed if isinstance(c, str) and c]
     out: dict[str, set[str]] = {
         c: set() for c in changed if _is_test_case_file(c, globs)}
     prods = [c for c in changed if not _is_test_file(c, globs)]
     cands = [c for c in changed if not _is_test_case_file(c, globs)]
-    if not cands:
-        return {t: sorted(v) for t, v in sorted(out.items())}
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -64659,6 +68490,12 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
             if product is None:
                 product = _product_definitions(graphs, globs)
             for t in pool:
+                # Importing no product definition, its identifiers reference
+                # none: one matching a product name is a coincidence, never
+                # a reference to narrow by.
+                if t in unreached:
+                    out.setdefault(t, set()).add(prod)
+                    continue
                 if t not in held:
                     held[t] = _code_identifiers(t, src.get(t) or "")
                 refs = held[t] & names
@@ -64667,6 +68504,10 @@ def _name_coupled_tests(repo: str | Path, base: str, rev: str,
                 elif not held[t] & product:
                     out.setdefault(t, set()).add(prod)
         for t, ps in _path_readers(g, data, globs).items():
+            out.setdefault(t, set()).update(ps)
+        # A test listing a changed path reads it, whatever it imports or
+        # references: no name narrows it (#670).
+        for t, ps in _tree_listers(g, changed, globs).items():
             out.setdefault(t, set()).update(ps)
     return {t: sorted(v) for t, v in sorted(out.items())}
 
@@ -64690,20 +68531,18 @@ def _graph_test_cases(repo: str | Path, rev: str,
 def _unreached_test_coupling(g: dict, prods: list[str],
                              globs: list[str] | None) -> dict[str, set[str]]:
     """The test case files of graph `g` whose import closure reaches no
-    production file, coupled by their text (DESIGN §9 *A command the task
-    forbids*): test file -> the changed production files (`prods`) whose
-    basename it names, or every one of `prods` when it names no production
-    file's basename at all. Such a test reads the product by a file read, a
-    spawned script or a tree listing, which no import shows."""
+    production file, each coupled to every changed production file of
+    `prods` (DESIGN §9 *A command the task forbids*). Such a test reads the
+    product by a file read, a spawned script or a tree listing, which no
+    import shows, and its text cannot bound it either: a file it names is
+    not the bound of what it reads (a guard names the files it exempts and
+    reads every other one, barnacle #920)."""
     imp = g.get("imp") or {}
-    src = g.get("src") or {}
     support = set(g.get("support") or ())
 
     def test_side(p: str) -> bool:
         return p in support or _is_test_file(p, globs)
 
-    production = {os.path.basename(p) for p in (g.get("files") or ())
-                  if not test_side(p)}
     out: dict[str, set[str]] = {}
     for t in g.get("files") or ():
         if not _is_test_case_file(t, globs):
@@ -64718,13 +68557,7 @@ def _unreached_test_coupling(g: dict, prods: list[str],
                     reaches = True
                     break
                 stack.append(q)
-        if reaches:
-            continue
-        text = src.get(t) or ""
-        named = {p for p in prods if os.path.basename(p) in text}
-        if named:
-            out[t] = named
-        elif not any(b in text for b in production):
+        if not reaches:
             out[t] = set(prods)
     return out
 
@@ -64736,9 +68569,12 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     measured once per change that can affect it*): `(the test files it
     reaches, the changed paths whose reach nobody can say)`. A test file is
     reached by being changed, by importing a changed file through any chain
-    (test helpers included, which `_coupled_test_files` does not walk), or by
-    a test file or test helper naming a changed file's basename in its text:
-    a read of a source file, a spawned script.
+    (test helpers included, which `_coupled_test_files` does not walk), by
+    a test file or test helper naming a changed file's basename in its text
+    (a read of a source file, a spawned script), or, for a changed
+    production file, by importing no production file at all; and, for any
+    changed path, by listing it (`_tree_listers`), which makes no path's
+    reach known.
 
     A path's reach is unknown, and the caller must then measure everything,
     when no import graph holds it (a manifest, lockfile, config, fixture,
@@ -64796,6 +68632,8 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
             if prods:
                 reached |= set(_unreached_test_coupling(g, prods, globs))
             reached |= set(_data_readers(g, data, globs))
+    for g in graphs:
+        reached |= set(_tree_listers(g, changed, globs))
     return reached, unknown
 
 
@@ -65145,6 +68983,28 @@ REQUIRE_TEST_DB_SCRIPT = ROOT / "scripts" / "require-test-db.sh"
 TEST_DB_ABSENT_EXIT = 3
 
 
+def _test_db_target(st: "State", tree: str | Path, key: str
+                    ) -> tuple[Path, str, str] | None:
+    """`(pkg-dir, name, url)` of the throwaway database a command in `tree`
+    keyed `key` is given — the one composition of the name and the URL, so
+    what a command is handed and what is checked against it never drift.
+    None outside a Prisma repo whose datasource is PostgreSQL, or when the
+    URL is refused (logged)."""
+    project = _prisma_project(st.repo_root)
+    if (project is None
+            or project.get("provider") not in ("postgresql", "postgres")):
+        return None
+    name = _test_db_name(f"{st.run_id}:{key}:{tree}")
+    url = _test_db_url(name)
+    refused = _test_db_url_refusal(url, url)
+    if refused:
+        log(f"  test database: REFUSED {url}: {refused}")
+        return None
+    pkg = Path(str(tree)) / project["dir"] if project["dir"] else Path(
+        str(tree))
+    return pkg, name, url
+
+
 def _test_db_argv(st: "State", tree: str | Path, key: str, *,
                   require: bool = False) -> list[str]:
     """The prefix that gives one command in `tree` a throwaway database of
@@ -65157,18 +69017,10 @@ def _test_db_argv(st: "State", tree: str | Path, key: str, *,
     With `require`, `REQUIRE_TEST_DB_SCRIPT` follows the wrapper: the
     command runs only with that database, else the spawn exits
     `TEST_DB_ABSENT_EXIT`."""
-    project = _prisma_project(st.repo_root)
-    if (project is None
-            or project.get("provider") not in ("postgresql", "postgres")):
+    target = _test_db_target(st, tree, key)
+    if target is None:
         return []
-    name = _test_db_name(f"{st.run_id}:{key}:{tree}")
-    url = _test_db_url(name)
-    refused = _test_db_url_refusal(url, url)
-    if refused:
-        log(f"  test database: REFUSED {url}: {refused}")
-        return []
-    pkg = Path(str(tree)) / project["dir"] if project["dir"] else Path(
-        str(tree))
+    pkg, name, url = target
     argv = ["bash", str(SANDBOX_DB_SCRIPT), str(pkg), name, "--"]
     if require:
         argv += ["bash", str(REQUIRE_TEST_DB_SCRIPT), url, "--"]
@@ -65187,10 +69039,11 @@ async def _test_db_present(st: "State", tree: str | Path, key: str, *,
     if not prefix:
         return False
     try:
-        rc, tail = await _run_streaming(
-            prefix + ["true"], grants=_measurement_grants(st, tree),
-            cwd=str(tree), timeout=300, log_path=log_path,
-            label=f"test database check {key}", verbosity="quiet")
+        with _command_purpose("test_db_check"):
+            rc, tail = await _run_streaming(
+                prefix + ["true"], grants=_measurement_grants(st, tree),
+                cwd=str(tree), timeout=300, log_path=log_path,
+                label=f"test database check {key}", verbosity="quiet")
     except (OSError, subprocess.TimeoutExpired) as e:
         log(f"  test database: check in {tree} did not run "
             f"({type(e).__name__}); no database is promised")
@@ -65592,7 +69445,8 @@ _PYTEST_JUNIT_OPTS = frozenset({"--junitxml", "--junit-xml"})
 
 
 def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
-                            *, beside_output: bool = False
+                            *, beside_output: bool = False,
+                            base_env: Mapping[str, str] | None = None
                             ) -> tuple[str, dict[str, str] | None, str] | None:
     """`(command, env, report kind)` asking the invoked runner to write a
     structured report to `path`, or None when the runner has no known report,
@@ -65600,7 +69454,13 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     `beside_output` the runner's own output must survive the request, for a
     run whose output is also read as the verdict's (`_axis_report_request`):
     vitest keeps its default reporter, and a runner whose report IS its
-    stdout (go, cargo) gets none."""
+    stdout (go, cargo) gets none. `base_env` is the environment the run
+    starts from (the process's own when None): a variable the request adds
+    to (`PYTEST_ADDOPTS`, `RUBYLIB`) keeps what it holds there — the
+    repository CI's value for the test command among it (`_with_ci_env`,
+    DESIGN §9 *An axis command runs in the environment its merge check
+    declares*)."""
+    base = dict(base_env if base_env is not None else os.environ)
     runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
     if runner is None:
         return None
@@ -65616,8 +69476,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
             tokens, _runner_positions(tokens, runner, files)):
         return None
     if how == "rbplugin":
-        prior = os.environ.get("RUBYLIB", "")
-        return cmd, {**os.environ,
+        prior = base.get("RUBYLIB", "")
+        return cmd, {**base,
                      "RUBYLIB": (f"{MINITEST_REPORT_LIB}:{prior}" if prior
                                  else str(MINITEST_REPORT_LIB)),
                      "LEERIE_MT_REPORT": str(path)}, kind
@@ -65626,8 +69486,9 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                                       how[len("stdout:"):])
         if placed is None:
             return None
-        env = ({**os.environ, **_RUNNER_REPORT_ENV[runner]}
-               if runner in _RUNNER_REPORT_ENV else None)
+        env = ({**base, **_RUNNER_REPORT_ENV[runner]}
+               if runner in _RUNNER_REPORT_ENV
+               else (base if base_env is not None else None))
         # The flags landed as the last words of the runner's own simple
         # command, so a redirect after them is that command's stdout.
         return f"{placed} >{shlex.quote(str(path))}", env, kind
@@ -65635,7 +69496,7 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         placed = _append_runner_flags(cmd, runner, files, "--reporter=json")
         if placed is None:
             return None
-        return placed, {**os.environ, **{v: str(path) for v in
+        return placed, {**base, **{v: str(path) for v in
                                          _PLAYWRIGHT_JSON_ENV}}, kind
     if how == "env":
         flags = f"--junitxml={shlex.quote(str(path))}"
@@ -65643,8 +69504,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                 k == "word" and d == 0
                 and t.split("=", 1)[0] in _PYTEST_JUNIT_OPTS
                 for k, t, d in tokens):
-            prior = os.environ.get("PYTEST_ADDOPTS", "")
-            return cmd, {**os.environ,
+            prior = base.get("PYTEST_ADDOPTS", "")
+            return cmd, {**base,
                          "PYTEST_ADDOPTS": f"{prior} {flags}".strip()}, kind
         # The command names its own report path, which beats PYTEST_ADDOPTS
         # (pytest reads that before the command line); appended after it,
@@ -65654,7 +69515,7 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     placed = _append_runner_flags(cmd, runner, files, flags)
     if placed is None:
         return None
-    return placed, None, kind
+    return placed, (base if base_env is not None else None), kind
 
 
 def _append_runner_flags(cmd: str, runner: str, files: Iterable[str],
@@ -66597,19 +70458,24 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         # In a cgroup of its own, as the file's run (DESIGN §9 *A kill is
         # read from the cgroup's kill counters*).
         async with _held_out_section(st):
-            ran = await _run_contained(
-                argv, grants=grants, cwd=str(tree),
-                name=_CGROUP_NAME_UNSAFE_RE.sub(
-                    "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
-                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
-                timeout=float(caps.get("worker_timeout_sec",
-                                       DEFAULT_CAPS["worker_timeout_sec"])),
-                log_path=log_path, label=f"{label}-parse-probe: {cmd}",
-                verbosity="quiet",
-                sandbox=HeldOutSandbox(view=str(tree),
-                                       place=(*place, (str(src), probe)),
-                                       report=str(marker)),
-                report_into=got, kill_lines=kill_lines)
+            with _command_purpose("held_out_parse_probe"):
+                ran = await _run_contained(
+                    argv, grants=grants, cwd=str(tree),
+                    name=_CGROUP_NAME_UNSAFE_RE.sub(
+                        "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                    run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                    timeout=float(caps.get("worker_timeout_sec",
+                                           DEFAULT_CAPS["worker_timeout_sec"])),
+                    log_path=log_path, label=f"{label}-parse-probe: {cmd}",
+                    verbosity="quiet",
+                    sandbox=HeldOutSandbox(view=str(tree),
+                                           place=(*place, (str(src), probe)),
+                                           report=str(marker)),
+                    report_into=got, kill_lines=kill_lines,
+                    # The test runner in the test command's CI environment
+                    # (DESIGN §9 *An axis command runs in the environment its
+                    # merge check declares*).
+                    env=_with_ci_env(None, _ci_axis_env(st, "tests")))
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, 0)
         rc, out = int(ran["rc"]), ran["tail"]
@@ -66911,11 +70777,17 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     got_report = bytearray()
     kill_lines: list[str] = []
     if validating or cases_out is not None:
-        spec = _acceptance_report_spec(cmd, report, [rel])
+        spec = _acceptance_report_spec(
+            cmd, report, [rel],
+            base_env=_with_ci_env(None, _ci_axis_env(st, "tests")))
         if spec is not None:
             run_cmd, env, _kind = spec
     if path_env:
         env = {**(env if env is not None else os.environ), **path_env}
+    # The test runner in the environment the repository's CI gives the test
+    # command, as every other run of it (DESIGN §9 *An axis command runs in
+    # the environment its merge check declares*).
+    env = _with_ci_env(env, _ci_axis_env(st, "tests"))
     if suite is not None:
         env = {**(env if env is not None else os.environ),
                **_browser_suite_env(suite)}
@@ -66939,16 +70811,17 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     # counters*).
     async with _held_out_section(st):
         try:
-            ran = await _run_contained(
-                argv, grants=grants, cwd=str(tree), env=env,
-                name=_CGROUP_NAME_UNSAFE_RE.sub(
-                    "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
-                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
-                timeout=float(caps.get("worker_timeout_sec",
-                                       DEFAULT_CAPS["worker_timeout_sec"])),
-                log_path=log_path, label=f"{label}-tests: {run_cmd}",
-                verbosity="quiet", sandbox=sandbox, report_into=got_report,
-                kill_lines=kill_lines)
+            with _command_purpose("held_out"):
+                ran = await _run_contained(
+                    argv, grants=grants, cwd=str(tree), env=env,
+                    name=_CGROUP_NAME_UNSAFE_RE.sub(
+                        "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                    run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                    timeout=float(caps.get("worker_timeout_sec",
+                                           DEFAULT_CAPS["worker_timeout_sec"])),
+                    log_path=log_path, label=f"{label}-tests: {run_cmd}",
+                    verbosity="quiet", sandbox=sandbox, report_into=got_report,
+                    kill_lines=kill_lines)
         except Exception:
             return None
     if ran["timed_out"]:
@@ -67164,7 +71037,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             if hits:
                 # One fix-up call (Q6/R4): a set that mocks the client is
                 # the hand-rolled fake the real database exists to replace.
-                _bump_or_stop(st, caps)
+                st.bump_workers(caps)
                 fix = await _call(
                     user + "\n\nNOTE FROM ORCHESTRATOR (typed): "
                     + json.dumps({"files_mocking_the_prisma_client": hits})
@@ -67186,7 +71059,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                 and rounds >= 1):
             log(f"  acceptance set {k}: no defect case fails at the own "
                 "start — asking the writer once more")
-            _bump_or_stop(st, caps)
+            st.bump_workers(caps)
             summary = "\n".join(
                 f"- {rel}: " + (", ".join(f"{c} {s}" for c, s in cs.items())
                                 or "(no case reported)")
@@ -67208,8 +71081,6 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         got.pop("no_defect_fails", None)
         out.update(got)
         return out
-    except _BudgetStop as e:
-        raise e.err from None
     except (AcceptanceTreeError, subprocess.TimeoutExpired) as e:
         # Infrastructure, not a verdict on the set: typed, never `reason`
         # (so never a discard or `fixed_on_head_by_execution`).
@@ -67228,24 +71099,6 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         finally:
             _rmtree_owned(st.run_dir / "acceptance" / f"{dest_name}.written")
             _remove_acceptance_checkout(st, wt)
-
-
-
-class _BudgetStop(Exception):
-    """Carries a worker-budget `WorkerError` past a writer's own
-    `except WorkerError` (which reads a worker failure as an invalid set):
-    budget exhaustion must stop the run."""
-
-    def __init__(self, err: WorkerError) -> None:
-        super().__init__(str(err))
-        self.err = err
-
-
-def _bump_or_stop(st: "State", caps: dict) -> None:
-    try:
-        st.bump_workers(caps)
-    except WorkerError as e:
-        raise _BudgetStop(e) from e
 
 
 def _acceptance_new_files(wt: Path, pre_untracked: set[str],
@@ -67745,6 +71598,7 @@ def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
     _CLONE_CACHES.pop(os.path.realpath(wt), None)
     _CLONE_TIMES.pop(os.path.realpath(wt), None)
+    _drop_kept_install_record(wt)
 
 
 async def phase_acceptance_write(task: str, st: "State", caps: dict,
@@ -68000,7 +71854,8 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     base-form check's base confirm worktree is kept too*) — the CI-parity
     trees `_ci_worktree` makes with `reuse`: `ci-round`, `ci-round-pre`,
     `ci-final` and `ci-confirm-base` (*The merge checks' trees are kept
-    too*) — and, with `writer_checkout`, the falsifier's checkouts
+    too*), and `item-commands`, where a required item's `passing_command`
+    runs (`_passing_command_run`) — and, with `writer_checkout`, the falsifier's checkouts
     (`falsifier-confirm`, `falsifier-lane<n>`; DESIGN §8 *The falsifier's
     checkouts are kept too*): a writer's checkout of `tip`
     (`_acceptance_writer_checkout`, a ref-less clone, `writer` the worker
@@ -68024,9 +71879,15 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     `is_view` in `_ensure_worktree_deps` and by `_record_view_install`) —
     but on a failed add it is not, so nothing records an install for a tree
     that is not there. The caller still runs `_ensure_worktree_deps` in `wt`:
-    a kept install finds its own output in place and does only what `tip`
-    needs."""
+    at a `tip` with the tracked listing the install was made at, only the
+    builds run (`_kept_install_moved`, `_DEPS_REUSED`); at another, a kept
+    install finds its own output in place and does only what `tip` needs."""
     key = os.path.realpath(wt)
+    if key not in _KEPT_INSTALLS and wt.is_dir():
+        # A tree kept across a resume: this process has no record of its
+        # install yet, the one an earlier process persisted stands in
+        # (DESIGN §8 *A kept tree's install survives a resume*).
+        await asyncio.to_thread(_load_kept_install, st, key)
     made = _KEPT_INSTALLS.get(key)
     # A writer's checkout installed on one side's cache set is not the
     # checkout another writer (or leerie alone) would get fresh: what the
@@ -68042,14 +71903,15 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         made = None
     if wt.is_dir() and made is not None:
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        now_key = await asyncio.to_thread(_install_key, repo, tip, recipe,
-                                          made[2])
-        if now_key is not None and now_key == made[0] and \
+        now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
+                                      made[2])
+        if now is not None and now[0] == made[0] and \
                 await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
-            _DEPS_INSTALLED.discard(key)
-            _DEPS_FAILED.pop(key, None)
-            _DEPS_KEPT[key] = made[1][0]
+            _kept_install_moved(key, made, now)
             _KEPT_TREES[key] = (repo, tip)
+            # A clone's move records its new file times
+            # (`_keep_unchanged_times`).
+            await asyncio.to_thread(_persist_kept_install, st, key)
             return None
     if writer_checkout:
         await asyncio.to_thread(_remove_acceptance_checkout, st, wt)
@@ -68364,7 +72226,9 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                 if pending:
                     discovery = await _acceptance_discover(
                         st, caps, wt, pending, log_path, label,
-                        place, _note, index=s_["index"], suite=suite)
+                        place, _note, index=s_["index"], suite=suite,
+                        keys=await _acceptance_discovery_keys(
+                            st, wt, s_, pending, place, suite))
                     failing += [r for r in pending if r in asserted]
                 for rel in ran:
                     if rel not in failing and seen.get(rel):
@@ -68571,13 +72435,69 @@ def _acceptance_held_signals(set_: dict, rel: str, obs: dict
 _ACCEPTANCE_INTERMITTENT_MAX = 10
 
 
+def _acceptance_discovery_key(tree: str, cmd: str, rel: str,
+                              placed: dict[str, str],
+                              held: Iterable[str]) -> str:
+    """The inputs a held-out discovery rerun of `rel` depends on (DESIGN §8
+    *A rerun already paid for on a tree is not paid for again*): the
+    evaluation tree's committed tree, the command the file runs through,
+    the file, `{placed path: content SHA-256}` over every file the set
+    places, and its held cases; as a hex SHA-256."""
+    payload = json.dumps({"tree": tree, "cmd": cmd, "rel": rel,
+                          "placed": placed, "held": sorted(held)},
+                         sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def _acceptance_discovery_keys(st: "State", wt: Path, s_: dict,
+                                     rels: list[str],
+                                     place: tuple[tuple[str, str], ...],
+                                     suite: dict | None) -> dict[str, str]:
+    """`{rel: _acceptance_discovery_key(...)}` for each of `rels` in the
+    evaluation tree `wt`: none when the tree's commit cannot be read or a
+    placed file cannot be (nothing is then credited or kept), and none for
+    a file with no command."""
+    tree = await _committed_tree_sha(str(wt))
+    if not tree:
+        return {}
+    placed: dict[str, str] = {}
+    for src, r in place:
+        try:
+            data = _read_beneath(Path(s_["dir"]), Path(src),
+                                 limit=READ_LIMIT_TEXT)
+        except OSError:
+            return {}
+        placed[r] = hashlib.sha256(data).hexdigest()
+    keys: dict[str, str] = {}
+    for rel in rels:
+        cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
+               else _acceptance_cmd(st, [rel], str(wt),
+                                    {r: src for src, r in place}))
+        if cmd:
+            keys[rel] = _acceptance_discovery_key(
+                tree, cmd, rel, placed, _acceptance_held_cases(s_, rel))
+    return keys
+
+
+def _keep_acceptance_discovery_run(st: "State", key: str) -> None:
+    """Count one clean discovery rerun under `key`, saved at once so an
+    interruption keeps it."""
+    kept = st.data.get("acceptance_discovery_kept")
+    if not isinstance(kept, dict):
+        kept = {}
+        st.data["acceptance_discovery_kept"] = kept
+    kept[key] = int(kept.get(key) or 0) + 1
+    st.save()
+
+
 async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                                rels: list[str], log_path: Path, label: str,
                                place: tuple[tuple[str, str], ...] | None,
                                note: Callable[[str, dict], bool], *,
                                index: object = None,
                                clock: Callable[[], float] | None = None,
-                               suite: dict | None = None
+                               suite: dict | None = None,
+                               keys: dict[str, str] | None = None
                                ) -> dict:
     """Discovery for held cases (DESIGN §8 *A held case that fails again*,
     rule 2): rerun each of `rels` — defect files with held cases that did
@@ -68587,20 +72507,26 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
     records each failing run and is True when a held case failed with no
     resource signature; such a file is not rerun again. Returns `{files,
     repeats_required, repeats_run, budget_exhausted, found[], incomplete,
-    reason, disabled?}`: `incomplete` when the budget left files pending
-    after fewer than the required rounds (`reason: budget_exhausted`) — so
-    a set never rerun is never read as one rerun clean; `disabled` (and
+    reason, kept_runs, disabled?}` (`kept_runs{file: n}`: the rounds each
+    file was credited from earlier measurements of the same inputs, a
+    credited round counting in `repeats_run`): `incomplete` when the
+    budget left files pending after fewer than the required rounds
+    (`reason: budget_exhausted`) — so a set never rerun is never read as one rerun clean; `disabled` (and
     `reason: disabled`, never incomplete) when the operator set the repeats
     to 0 (DESIGN §8 *A held case that fails again*, rule 2). `place`: the
     set's files, placed in each rerun's sandbox (`_run_acceptance_file`);
-    `suite`: the channel the set's files run through (`_acceptance_set_suite`)."""
+    `suite`: the channel the set's files run through (`_acceptance_set_suite`).
+    `keys` (`_acceptance_discovery_keys`): each keyed file is credited the
+    clean reruns already kept under its key (`kept_runs`), runs only the
+    rounds still owed, and keeps each clean rerun it adds (DESIGN §8 *A
+    rerun already paid for on a tree is not paid for again*)."""
     reps = max(0, min(int(caps.get(
         "acceptance_intermittent_repeats",
         DEFAULT_CAPS["acceptance_intermittent_repeats"])),
         _ACCEPTANCE_INTERMITTENT_MAX))
     out: dict = {"files": list(rels), "repeats_required": reps,
                  "repeats_run": 0, "budget_exhausted": False, "found": [],
-                 "incomplete": False, "reason": ""}
+                 "incomplete": False, "reason": "", "kept_runs": {}}
     if not rels:
         return out
     if reps == 0:
@@ -68608,7 +72534,18 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
         out.update(disabled=True, reason="disabled")
         return out
     clock = clock or time.monotonic
-    pending = list(rels)
+    keys = keys or {}
+    store = st.data.get("acceptance_discovery_kept")
+    store = store if isinstance(store, dict) else {}
+    # The rounds each file already holds on these inputs: rounds of the
+    # tree, not of this measurement.
+    done = {rel: (min(int(store.get(keys[rel]) or 0), reps)
+                  if rel in keys else 0) for rel in rels}
+    out["kept_runs"] = {rel: n for rel, n in done.items() if n}
+    pending = [rel for rel in rels if done[rel] < reps]
+    out["repeats_run"] = min(done[rel] for rel in pending) if pending else reps
+    if not pending:
+        return out
     async with _confirm_hold():
         budget = float(caps.get("confirm_budget_sec",
                                 DEFAULT_CAPS["confirm_budget_sec"]))
@@ -68616,10 +72553,13 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
             await _confirm_gate(caps)
         # After the gate, which its own cap bounds (DESIGN §9 step 2).
         t0 = clock()
-        for i in range(reps):
+        for i in range(min(done[rel] for rel in pending), reps):
             if not pending:
                 break
             for rel in list(pending):
+                if done[rel] > i:
+                    # Credited this round from an earlier measurement.
+                    continue
                 left = budget - (clock() - t0)
                 if left <= 0:
                     out["budget_exhausted"] = True
@@ -68637,6 +72577,8 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                 if v is False and note(rel, obs):
                     pending.remove(rel)
                     out["found"].append(rel)
+                elif v is True and not obs.get("resource") and rel in keys:
+                    _keep_acceptance_discovery_run(st, keys[rel])
             if out["budget_exhausted"]:
                 # A round the budget cut short is not a round run.
                 break
@@ -70917,7 +74859,9 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
     those alone are measured on `sha`
     and added; otherwise (another commit, or no verdict) every set is
     measured there. `tree` is any git directory holding `sha`. True when
-    anything was measured."""
+    anything was measured. The one way the sets are measured again on a
+    commit: a resume, the delivery re-drive's end and an item flip's
+    rollback all come through here."""
     acc = st.data.get("acceptance") or {}
     sets = [s_ for s_ in acc.get("sets") or [] if isinstance(s_, dict)]
     gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
@@ -71219,21 +75163,31 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             re-verified."""
             label = f"acceptance-r{entry['round']}"
             pre, post = entry["pre_sha"], entry["sha"]
-            before = (gate.get("test_ids") or {}).get(pre)
-            if isinstance(before, dict) and before.get("unmeasured"):
-                before = None
-            ex = await _near_rejection(st, caps, staging, pre, post, before,
-                                       label=label, log_path=repair_log)
+            # The round's own record: each step it holds is of `post`, the
+            # commit its worker left (`_round_resume`).
+            steps = gate.get("round_pre") or {}
+            ex = steps.get("exec")
             if ex is None:
-                after = await _ids_at(post, f"{label}-ids")
-                ex = await _ratchet_exec(st, caps, staging, pre, before,
-                                         after, label=label,
-                                         log_path=repair_log,
-                                         base_form=True, models=models,
-                                         efforts=efforts)
+                before = (gate.get("test_ids") or {}).get(pre)
+                if isinstance(before, dict) and before.get("unmeasured"):
+                    before = None
+                ex = await _near_rejection(st, caps, staging, pre, post,
+                                           before, label=label,
+                                           log_path=repair_log)
+                if ex is None:
+                    after = await _ids_at(post, f"{label}-ids")
+                    ex = await _ratchet_exec(st, caps, staging, pre, before,
+                                             after, label=label,
+                                             log_path=repair_log,
+                                             base_form=True, models=models,
+                                             efforts=efforts)
+                if steps:
+                    steps["exec"] = ex
+                    _save_gate()
             return await _delivery_ratchet(st, caps, models, efforts,
                                            staging, pre, post,
-                                           exec_result=ex, label=label)
+                                           exec_result=ex, label=label,
+                                           steps=steps or None)
 
         async def _settle_round(entry: dict, prev: list[dict],
                                 prev_sha: str) -> None:
@@ -71323,6 +75277,81 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 prev, prev_sha)
             return True
 
+        async def _round_resume(flight: dict, rnd: int,
+                                round_pre: str | None) -> dict | None:
+            """The worker end `flight` (round `rnd`'s record) holds, when
+            staging is still what that worker left: HEAD the recorded commit
+            and a clean tree. The round then continues from there and its
+            recorded steps are reused (DESIGN §8 *A repair round's progress
+            is recorded step by step, and a resume continues it*). Else
+            None, with every step dropped: they describe a tree that is not
+            staging's."""
+            done = flight.get("worker")
+            if (isinstance(done, dict) and done.get("sha")
+                    and await _branch_head_sha(str(staging)) == done["sha"]
+                    and await _tree_dirt(
+                        staging, branch=_compute_run_branch(st.run_id),
+                        base=round_pre) == []):
+                log(f"  acceptance repair round {rnd}: its worker already "
+                    f"finished on {done['sha'][:12]} — continuing the round "
+                    "from its record")
+                return done
+            stale = [k for k in flight if k not in ("round", "sha")]
+            if stale:
+                for k in stale:
+                    flight.pop(k)
+                _save_gate()
+            return None
+
+        async def _round_worker(rnd: int, round_pre: str | None,
+                                prev: list[dict], prev_sha: str
+                                ) -> tuple[bool, str | None]:
+            """Round `rnd`'s worker, then I1 on its tree. `(True, None)` when
+            the tree stayed unclean (the round is then recorded rolled back
+            by `_round_unclean`), else `(False, error)` — `error` the
+            worker's failure, None when it returned."""
+            up = [
+                "Run the acceptance repair pass on the merged run branch.",
+                f"LEERIE_DIR is {leerie_dir} (absolute).",
+                "Your current working directory IS the integrated staging "
+                "worktree. Make and commit any fixes here. Every commit "
+                "subject must start with `conformer:`.",
+                f"DIFF_BASE: {_diff_base(st)} (compare with "
+                f"`git diff {_diff_base(st)}..HEAD`)",
+                _format_acceptance_task_section(
+                    st.data.get("task", ""),
+                    st.data.get("required_items") or []),
+                *_task_files_section(st),
+                _format_acceptance_failures_section(
+                    final, sets, shown, rnd, shape, rounds,
+                    held_back=bool(hidden)),
+            ]
+            error: str | None = None
+            try:
+                # An exhausted worker budget is no `Exception`: it stops the
+                # run here (DESIGN §13 *An exhausted budget stops the run*).
+                # Every round already committed has had its rollback check —
+                # each round's runs before the next round counts its worker.
+                st.bump_workers(caps)
+                await claude_p(
+                    user_prompt="\n".join(up),
+                    system_prompt=_load_prompt("conformer"),
+                    schema_key="conformer", cwd=str(staging),
+                    allowed_tools=ACT_TOOLS, max_turns=120,
+                    autonomous=True, caps=caps, st=st,
+                    model=models.get("conformer", MODEL_DEFAULT),
+                    effort=EFFORT_ACCEPTANCE_REPAIR,
+                    sid=f"acceptance-repair-r{rnd}")
+            except Exception as e:
+                # Any failure, not only WorkerError/timeout: `claude_p` lets
+                # an OSError spawning the worker (EAGAIN) through unchanged,
+                # and after an earlier round's commit that must not skip the
+                # rollback check.
+                error = _brief_worker_exc(e)
+            if await _round_unclean(rnd, round_pre, prev, prev_sha):
+                return True, None
+            return False, error
+
         # A round decided rolled back before a crash finishes its reset.
         last = gate["rounds"][-1] if gate["rounds"] else {}
         if (last.get("rollback_reason") and "rolled_back" not in last
@@ -71346,6 +75375,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 round_pre = await _branch_head_sha(str(staging))
                 gate["round_pre"] = {"round": rnd, "sha": round_pre}
                 _save_gate()
+            flight = gate["round_pre"]
             # The ratchet's ID diff needs the round's start measured before
             # its worker changes the tree.
             if round_pre:
@@ -71355,45 +75385,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     log(f"  acceptance repair round {rnd}: test IDs at its "
                         f"start not measured ({type(e).__name__}: {e})")
             prev, prev_sha = final, final_sha
-            up = [
-                "Run the acceptance repair pass on the merged run branch.",
-                f"LEERIE_DIR is {leerie_dir} (absolute).",
-                "Your current working directory IS the integrated staging "
-                "worktree. Make and commit any fixes here. Every commit "
-                "subject must start with `conformer:`.",
-                f"DIFF_BASE: {_diff_base(st)} (compare with "
-                f"`git diff {_diff_base(st)}..HEAD`)",
-                _format_acceptance_task_section(
-                    st.data.get("task", ""),
-                    st.data.get("required_items") or []),
-                *_task_files_section(st),
-                _format_acceptance_failures_section(
-                    final, sets, shown, rnd, shape, rounds,
-                    held_back=bool(hidden)),
-            ]
-            try:
-                # Inside the try: an exhausted worker budget ends the
-                # repair like any worker failure, and the rollback check
-                # below still runs on the rounds already committed.
-                st.bump_workers(caps)
-                await claude_p(
-                    user_prompt="\n".join(up),
-                    system_prompt=_load_prompt("conformer"),
-                    schema_key="conformer", cwd=str(staging),
-                    allowed_tools=ACT_TOOLS, max_turns=120,
-                    autonomous=True, caps=caps, st=st,
-                    model=models.get("conformer", MODEL_DEFAULT),
-                    effort=EFFORT_ACCEPTANCE_REPAIR,
-                    sid=f"acceptance-repair-r{rnd}")
-            except Exception as e:
-                # Any failure, not only WorkerError/timeout: `claude_p` lets
-                # an OSError spawning the worker (EAGAIN) through unchanged,
-                # and after an earlier round's commit that must not skip the
-                # rollback check below.
-                if await _round_unclean(rnd, round_pre, prev, prev_sha):
+            done = await _round_resume(flight, rnd, round_pre)
+            if done is not None:
+                error = done.get("error")
+            else:
+                unclean, error = await _round_worker(rnd, round_pre, prev,
+                                                     prev_sha)
+                if unclean:
                     break
-                entry = {"round": rnd, "error": _brief_worker_exc(e),
-                         "pre_sha": round_pre}
+                flight["worker"] = {
+                    "sha": await _branch_head_sha(str(staging)),
+                    "error": error}
+                _save_gate()
+            if error is not None:
+                entry = {"round": rnd, "error": error, "pre_sha": round_pre}
                 # A worker can commit and then fail (a schema miss, a
                 # timeout) — or an interrupted earlier attempt at this round
                 # committed before the resume: when HEAD is not the commit
@@ -71401,32 +75406,45 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # Compared against the verdict's sha, not the HEAD at the
                 # round's start, which already includes a lost attempt's
                 # commits. An unreadable HEAD counts as moved.
-                now = await _branch_head_sha(str(staging))
-                if not now or now != final_sha:
-                    final, final_sha = await _measure(f"gate-r{rnd}")
-                    entry["results"] = final
-                    entry["sha"] = final_sha
+                if "results" in flight:
+                    final, final_sha = flight["results"], flight["results_sha"]
+                    entry.update(results=final, sha=final_sha)
+                else:
+                    now = await _branch_head_sha(str(staging))
+                    if not now or now != final_sha:
+                        final, final_sha = await _measure(f"gate-r{rnd}")
+                        entry.update(results=final, sha=final_sha)
+                        flight.update(results=final, results_sha=final_sha)
+                        _save_gate()
                 await _settle_round(entry, prev, prev_sha)
                 break
-            if await _round_unclean(rnd, round_pre, prev, prev_sha):
-                break
-            # `_evaluate_acceptance_sets` turns a set it cannot place into
-            # no evidence rather than raising, so the rollback check below
-            # always runs on what this round committed.
-            final, final_sha = await _measure(f"gate-r{rnd}")
-            entry = {"round": rnd, "results": final, "sha": final_sha,
-                     "pre_sha": round_pre}
-            if (not _acceptance_measured(final)
-                    and _acceptance_measured(prev)):
-                # Every evaluation installs afresh, so a one-off failure (a
-                # network blip) reads as "nothing measured" — and the loop
-                # stops on a verdict that cannot fail, losing the rounds
-                # left. Measure once more before trusting it.
-                retry, retry_sha = await _measure(f"gate-r{rnd}-retry")
-                entry["retried"] = True
-                if _acceptance_measured(retry):
-                    final, final_sha = retry, retry_sha
-                    entry.update(results=final, sha=final_sha)
+            if "results" in flight:
+                final, final_sha = flight["results"], flight["results_sha"]
+                entry = {"round": rnd, "results": final, "sha": final_sha,
+                         "pre_sha": round_pre}
+                if flight.get("retried"):
+                    entry["retried"] = True
+            else:
+                # `_evaluate_acceptance_sets` turns a set it cannot place
+                # into no evidence rather than raising, so the rollback check
+                # below always runs on what this round committed.
+                final, final_sha = await _measure(f"gate-r{rnd}")
+                entry = {"round": rnd, "results": final, "sha": final_sha,
+                         "pre_sha": round_pre}
+                if (not _acceptance_measured(final)
+                        and _acceptance_measured(prev)):
+                    # Every evaluation installs afresh, so a one-off failure
+                    # (a network blip) reads as "nothing measured" — and the
+                    # loop stops on a verdict that cannot fail, losing the
+                    # rounds left. Measure once more before trusting it.
+                    retry, retry_sha = await _measure(f"gate-r{rnd}-retry")
+                    entry["retried"] = True
+                    if _acceptance_measured(retry):
+                        final, final_sha = retry, retry_sha
+                        entry.update(results=final, sha=final_sha)
+                flight.update(results=final, results_sha=final_sha,
+                              retried=bool(entry.get("retried")))
+                _save_gate()
             # Saved per round: a crash before the rollback check must not
             # lose a spent round, or a resume would run it past the cap.
             await _settle_round(entry, prev, prev_sha)
@@ -72094,9 +76112,10 @@ async def _restore_tree(tree: str | Path, rev: str, *, where: str,
 
 async def _acceptance_write_or_skip(task: str, st: "State", caps: dict,
                                     models: dict, efforts: dict) -> dict:
-    """`phase_acceptance_write`, recording any failure as a skip — except
-    budget exhaustion (`WorkerError` from `bump_workers`), which stops the
-    run as it does everywhere else. Per-writer failures never reach here."""
+    """`phase_acceptance_write`, recording any failure as a skip — except a
+    `WorkerError`, which stops the run (budget exhaustion,
+    `WorkerBudgetExhausted`, is no `Exception` and passes on its own).
+    Per-writer failures never reach here."""
     try:
         return await phase_acceptance_write(task, st, caps, models, efforts)
     except WorkerError:
@@ -72319,8 +76338,9 @@ async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
 def _symptom_absent_fix_ids(st: "State") -> tuple[set[str], set[str]]:
     """The plan's fix subtasks (`plan_snapshot` entries flagged
     `fixes_reported_symptom`) and those of them that settled `complete`
-    with their implementer reporting the reported symptom absent on the
-    base (`check_symptom_evidence`'s `SYMPTOM_DID_NOT_REPRODUCE` finding in
+    with their implementer reporting it ran the base and the reported
+    symptom did not occur (`check_symptom_evidence`'s
+    `SYMPTOM_DID_NOT_REPRODUCE` finding in
     `symptom_findings` — leerie's own code prefix, a mechanical string).
     Typed fields and leerie's own finding codes only."""
     subtasks = (st.data.get("plan_snapshot") or {}).get("subtasks") or {}
@@ -72882,7 +76902,10 @@ def _log_delivery_routing(routing: dict) -> None:
         "unmet)"
         + (f"; {len(tou)} test-outcome item(s) settled by the failing-test-ID "
            "diff (" + ", ".join(str(t.get("verdict")) for t in tou) + ")"
-           if (tou := routing.get("test_outcome") or []) else ""))
+           if (tou := routing.get("test_outcome") or []) else "")
+        + (f"; {len(cmds)} passing-command item(s) settled by exit code "
+           f"({sum(1 for c in cmds if not c.get('met'))} unmet)"
+           if (cmds := routing.get("commands") or []) else ""))
 
 
 async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
@@ -73018,7 +77041,10 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     """Second half of the delivery gate: after the final-conformer pass
     was handed the confirmed-unmet items, mechanically re-verify — never
     trust the fixer's self-report (the same discipline as
-    `check_rebaser_worktree_state`). Records `unmet_after` either way;
+    `check_rebaser_worktree_state`). Records `unmet_after` either way,
+    and `unknown_after`: the previously-unmet items the pass left unknown
+    — never reported remedied, since remedied is a verdict the recheck
+    reached, never an absence from its unmet list (DESIGN §8);
     a non-empty residual ships anyway (fail-open toward shipping) but
     loudly, and the record is what the operator and the next run's
     classifier can see."""
@@ -73079,6 +77105,20 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
             "residual unrecorded (advisory)")
         return
     gate["unmet_after"] = unmet
+    # Remedied is a verdict the recheck reached, never an absence from its
+    # unmet list (DESIGN §8): a previously-unmet item it left unknown is
+    # recorded as unknown.
+    still = {u["item_index"] for u in unmet}
+    unknown_after = []
+    for u in unmet_before:
+        i = u.get("item_index")
+        why = (None if i in still
+               else _judged_unknown_reason(details.get(i)))
+        if why:
+            unknown_after.append({"item_index": i,
+                                  "item": str(u.get("item") or ""),
+                                  "reason": why})
+    gate["unknown_after"] = unknown_after
     gate["samples_after"] = n
     gate["evidence_after"] = ev_counts
     gate["judged_after"] = _delivery_judged_record(judged_sha, unmet,
@@ -73111,9 +77151,19 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
             "proceeds (fail-open), residual recorded in state.json "
             "delivery_gate.unmet_after: "
             + "; ".join((i.get("item") or "")[:80] for i in unmet))
-    else:
-        log("  delivery gate: all previously-unmet required items "
-            "verified remedied")
+    if unknown_after:
+        log(f"  delivery gate: {len(unknown_after)} previously-unmet "
+            "required item(s) NOT verified — the recheck left them unknown, "
+            "never counted remedied, recorded in "
+            "delivery_gate.unknown_after: "
+            + "; ".join(f"{u['item'][:80]} ({u['reason']})"
+                        for u in unknown_after))
+    remedied = (len(unmet_before) - len(unknown_after)
+                - sum(1 for u in unmet_before
+                      if u.get("item_index") in still))
+    if remedied:
+        log(f"  delivery gate: {remedied} of {len(unmet_before)} "
+            "previously-unmet required item(s) verified remedied")
 
 
 # --- Contract literals (DESIGN §8 *Typed evidence for the delivery judge*;
@@ -73698,13 +77748,17 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
                                   efforts: dict[str, str | None]
                                   ) -> dict | None:
     """The review made again on the tree that ships (DESIGN §9 *The review
-    the PR shows is of the tree that ships*), after the last step that
-    commits: when the run branch's tree is not the tree of the commit
-    `pr_review` read, the same review (`_pr_review_record`) of the run
-    branch's head. Persists `pr_review_shipped` and returns it; read by
-    `_record_pr_review_shown` and by the final conformance's re-decision on
-    that tree (`_redecide_final_defects`, which calls this first, through
-    `_shipped_review_new_findings`) — never by a fixer or a gate.
+    the PR shows is of the tree that ships*): when the run branch's tree is
+    not the tree of the commit `pr_review` read, the same review
+    (`_pr_review_record`) of the run branch's head. Made by the final
+    conformance's re-decision (`_redecide_final_defects`, which calls this
+    first) wherever it runs: inside the delivery re-drive and once more
+    after the last step that commits. Persists `pr_review_shipped` and
+    returns it; read by `_record_pr_review_shown` and, through
+    `_shipped_review_new_findings`, by that re-decision — never by a fixer
+    or a gate directly: a new finding reaches the re-drive only as a
+    solution defect the re-decision's round reports (DESIGN §8 *Delivery
+    re-drive* rule 1).
 
     None, with nothing run, when there was no first review, the run
     branch cannot be read, or the first review read the tree that ships.
@@ -73725,7 +77779,7 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
         return prev
     log(f"phase 5: whole-PR review again — the run branch moved from "
         f"{str(first['head'])[:12]} to {commit[:12]} since the review "
-        "(DESIGN §9, for the PR only)")
+        "(DESIGN §9, for the PR and the final conformance's re-decision)")
     st.data["current_phase"] = "phase 5: pr review of the shipping tree"
     st.save()
     record = await _pr_review_record(st, caps, models, efforts, staging,
@@ -74062,6 +78116,7 @@ async def _run_plan_item_check(st: "State", subtasks: dict, caps: dict,
             check=lambda r: _planning_path_issues(
                 "plan_item_checker", r or {}, st),
             name="plan_item_checker",
+            propagate_errors=True,
             max_rounds=caps.get("judgment_check_rounds",
                                 DEFAULT_CAPS["judgment_check_rounds"]),
             make_feedback_prompt=_fb)
@@ -74355,6 +78410,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                 check=lambda r: _planning_path_issues(
                     "intent_resolver", r or {}, st),
                 name="intent_resolver",
+                propagate_errors=True,
                 max_rounds=caps.get("judgment_check_rounds",
                                     DEFAULT_CAPS["judgment_check_rounds"]),
                 make_feedback_prompt=_fb)
@@ -74527,13 +78583,32 @@ def _apply_plan_intent_rulings(st: "State", subtasks: dict) -> None:
         log(f"  intent: plan amended for {sid} ({qid}, decided by {by})")
 
 
+def _shipping_question_stale(state: dict, qid: str, q: dict) -> bool:
+    """Whether `qid` is a question of the shipping-tree re-decision
+    (`context.shipping_tree`) that the latest re-decision no longer has
+    open: not in `conformance._shipped.open_set_asides` (a crashed record
+    lists none). An earlier re-decision inside the re-drive asked it, and a
+    later one no longer sets that finding aside — the re-drive fixed it, or
+    the tree moved — so nothing the outcome reads rests on its answer
+    (DESIGN §11 step 4)."""
+    if not (q.get("context") or {}).get("shipping_tree"):
+        return False
+    rec = (state.get("conformance") or {}).get("_shipped")
+    listed = ({o.get("qid") for o in rec.get("open_set_asides") or []
+               if isinstance(o, dict)}
+              if isinstance(rec, dict) and "error" not in rec else set())
+    return qid not in listed
+
+
 def _intent_open_questions(st: "State") -> list[dict]:
     """The intent questions with no decision, as `pending-questions.json`
     entries: the yes/no question, the resolver's reasoning when it ran, and
-    its verified quotes."""
+    its verified quotes. A stale shipping-tree question
+    (`_shipping_question_stale`) is not asked."""
     out: list[dict] = []
     for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
-        if not isinstance(q, dict) or _intent_decision(st, qid) is not None:
+        if (not isinstance(q, dict) or _intent_decision(st, qid) is not None
+                or _shipping_question_stale(st.data, qid, q)):
             continue
         v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
         why = ("The run's own sources pull two ways on what the task "
@@ -74670,9 +78745,9 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  findings: dict[str, dict], caps: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None],
-                                 reuse_only: bool = False,
+                                 shipping_tree: bool = False,
                                  vetoed_items: set[int] | None = None
-                                 ) -> None:
+                                 ) -> list[dict]:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
     `yes` (the task requires it resolved) refuses the set-aside — an unfixed
@@ -74680,23 +78755,25 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     re-drive drives what the last round leaves. A set-aside of a finding on
     no required item stays the conformer's (the review is advisory).
 
-    `reuse_only` (the shipping-tree re-decision, `_redecide_final_defects`,
-    which runs AFTER the last intent stop): act only on a set-aside a
-    settled intent verdict answers — the same finding, matched by content
-    (`_set_aside_finding_content`, never by its id, which each review
-    numbers afresh), set aside for the same reason, which the question names
-    (`_settled_set_aside_question`); never register or ask a new one, so the
-    re-decision opens no question at outcome time — it re-decides the pass's
-    verdict, it does not reach a new one. A set-aside no settled verdict
-    answers is unresolved, never a `done`: when its finding's item is in
-    `vetoed_items` (the items still unmet on the shipping tree,
-    `_delivery_latest_verdict`, which `_decide_outcome` already vetoes `done`
-    on: `N required item(s) still unmet`) it adds nothing to that veto;
-    otherwise — a finding of the review of the tree that ships on a met
-    item, the defect-contract finding (shown only while the latest contract
-    verdict calls it unmet), or any finding with no item verdict of that
-    tree — it is an unfixed solution defect
-    (`_unsettled_set_aside_defect`). DESIGN §9."""
+    `shipping_tree` (the re-decision on the tree that ships,
+    `_redecide_final_defects`): a set-aside a settled intent verdict answers
+    — the same finding, matched by content (`_set_aside_finding_content`,
+    never by its id, which each review numbers afresh), set aside for the
+    same reason, which the question names (`_settled_set_aside_question`) —
+    is decided by it. Any other is asked of the resolver, as in the pass,
+    under an id of that same content and reason (`_shipped_set_aside_qid`):
+    the resolver needs no human, so it is no stop, and a finding only the
+    review of the tree that ships makes can have no settled verdict (#638).
+    A question the resolver leaves open is unresolved, never a `done`: when
+    its finding's item is in `vetoed_items` (the items still unmet on the
+    shipping tree, `_delivery_latest_verdict`, which `_decide_outcome`
+    already vetoes `done` on) it adds nothing to that veto; otherwise it is
+    an unfixed solution defect (`_unsettled_set_aside_defect`). Each open
+    one is returned `{qid, finding, row}` (`row` the defect added, None when
+    skipped), so the operator's answer at the stop after the re-decision is
+    applied to its record (`_apply_shipped_set_aside_answers`). DESIGN §9,
+    §11."""
+    still_open: list[dict] = []
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
             continue
@@ -74704,20 +78781,34 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         finding = findings.get(fid)
         if finding is None or finding["item"] is None:
             continue
-        if reuse_only:
+        if shipping_tree:
             qid = _settled_set_aside_question(st, finding, entry)
             if qid is None:
+                qid = _shipped_set_aside_qid(finding, entry)
+                _register_intent_question(
+                    st, qid, "set_aside",
+                    _set_aside_question(finding, entry, st),
+                    {"finding": finding,
+                     "reason_kind": entry.get("reason_kind"),
+                     "reason_kind_known": entry.get("reason_kind")
+                     in SET_ASIDE_REASON_KINDS,
+                     "quote": entry.get("quote"), "shipping_tree": True})
+                await _settle_intent_question(st, qid, caps, models, efforts)
+            decision = _intent_decision(st, qid)
+            if decision is None:
                 item = finding["item"]
-                if isinstance(item, int) and item in (vetoed_items or set()):
-                    continue
-                res["solution_defects"] = [
-                    *(res.get("solution_defects") or []),
-                    _unsettled_set_aside_defect(finding, entry)]
-                log(f"  intent: set-aside of {fid} unresolved — no settled "
-                    "verdict answers it and none is asked after the last "
-                    "stop; it stays open")
+                row = None
+                if not (isinstance(item, int)
+                        and item in (vetoed_items or set())):
+                    row = _unsettled_set_aside_defect(finding, entry)
+                    res["solution_defects"] = [
+                        *(res.get("solution_defects") or []), row]
+                still_open.append({"qid": qid, "finding": finding,
+                                   "row": row})
+                log(f"  intent: set-aside of {fid} unresolved — the resolver "
+                    f"left {qid} open; the operator is asked")
                 continue
-            if _intent_decision(st, qid) != "yes":
+            if decision != "yes":
                 continue
             res["solution_defects"] = [
                 *(res.get("solution_defects") or []),
@@ -74744,6 +78835,19 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             st.save()
             log(f"  intent: set-aside of {fid} refused — the task requires "
                 "it; it stays open")
+    return still_open
+
+
+def _shipped_set_aside_qid(finding: dict, entry: dict) -> str:
+    """The shipping-tree re-decision's question id for a set-aside: of the
+    finding's content and the reason, never of the round's finding id
+    (`prs-<k>` names a different finding on each review), so a later
+    re-decision, or a resume, reads the same question."""
+    key = json.dumps([*(_set_aside_finding_content(finding) or ()),
+                      str(entry.get("reason_kind") or "")],
+                     ensure_ascii=False)
+    return ("intent-finding-shipped-"
+            + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16])
 
 
 def _set_aside_finding_content(f: object) -> tuple[str, ...] | None:
@@ -74776,10 +78880,10 @@ def _settled_set_aside_question(st: "State", finding: dict,
 
 
 def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
-    """A set-aside the shipping-tree re-decision cannot settle — no settled
-    verdict answers it and it may ask none — as an unfixed solution defect
-    (DESIGN §9 *The final conformance's verdict is of the tree that
-    ships*)."""
+    """A set-aside of the shipping-tree re-decision whose question the
+    resolver left open, as an unfixed solution defect until the operator's
+    answer is applied (`_apply_shipped_set_aside_answers`; DESIGN §9 *The
+    final conformance's verdict is of the tree that ships*)."""
     return {"fixed": False, "kind": SET_ASIDE_UNSETTLED_KIND,
             "where": str(finding.get("where") or ""),
             "concrete_case": f"[{finding.get('finding_id')}] "
@@ -74787,7 +78891,8 @@ def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
             "why_ships_a_defect": "set aside as "
                                   f"`{entry.get('reason_kind')}` on a "
                                   "required item, and no settled verdict "
-                                  "says the task does not require it"}
+                                  "says yet that the task does not require "
+                                  "it"}
 
 
 def _refused_set_aside_defect(st: "State", qid: str,
@@ -74816,7 +78921,10 @@ def _apply_set_aside_answers(st: "State") -> None:
         return
     added = 0
     for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
+        # A question of the shipping-tree re-decision is that record's, not
+        # the pass's: `_apply_shipped_set_aside_answers` applies it there.
         if (not isinstance(q, dict) or q.get("source") != "set_aside"
+                or (q.get("context") or {}).get("shipping_tree")
                 or q.get("driven") or _intent_decision(st, qid) != "yes"):
             continue
         d = _refused_set_aside_defect(st, qid)
@@ -74830,6 +78938,42 @@ def _apply_set_aside_answers(st: "State") -> None:
         st.save()
         log(f"  intent: {added} refused set-aside(s) handed to the delivery "
             "re-drive")
+
+
+def _apply_shipped_set_aside_answers(st: "State") -> None:
+    """After a stop around the shipping-tree re-decision (DESIGN §11 step
+    4): each set-aside its resolver left open (`_shipped.open_set_asides`)
+    whose question is now decided is applied to that record — its
+    `set_aside_unsettled` row leaves, and a `yes` puts the refused set-aside
+    in its place. Idempotent."""
+    rec = (st.data.get("conformance") or {}).get("_shipped")
+    if not isinstance(rec, dict) or "error" in rec:
+        return
+    still: list[dict] = []
+    applied = 0
+    for o in rec.get("open_set_asides") or []:
+        qid = o.get("qid") if isinstance(o, dict) else None
+        decision = _intent_decision(st, qid) if qid else None
+        if decision is None:
+            still.append(o)
+            continue
+        rows = [r for r in rec.get("residual_defects") or []
+                if not (o.get("row") and _defect_identity(r)
+                        == _defect_identity(o["row"]))]
+        if decision == "yes":
+            d = _refused_set_aside_defect(st, qid, o.get("finding"))
+            rows.append({k: str(d.get(k) or "").strip()
+                         for k in ("kind", "where", "concrete_case",
+                                   "why_ships_a_defect")})
+            st.data["intent_questions"][qid]["driven"] = True
+        rec["residual_defects"] = rows
+        applied += 1
+        log(f"  intent: {qid} answered {decision} — the set-aside "
+            + ("is refused" if decision == "yes" else "stands")
+            + " on the tree that ships")
+    if applied:
+        rec["open_set_asides"] = still
+        st.save()
 
 
 async def resolve_intent_conflict(st: "State", qid: str, question: str,
@@ -74865,6 +79009,9 @@ def _pr_intent_lines(state: dict) -> list[str]:
         elif (v.get("status") == "settled" and v.get("trusted") is True
               and v.get("answer") in INTENT_ANSWERS):
             how = f"**{v['answer']}**, settled by the intent resolver"
+        elif _shipping_question_stale(state, qid, q):
+            how = ("**not asked** — the tree that ships no longer has that "
+                   "set-aside")
         else:
             how = "**open**"
         lines.append(f"- {_pr_code(qid)} ({_pr_entry(q.get('source'))}): "
@@ -74877,6 +79024,22 @@ def _pr_intent_lines(state: dict) -> list[str]:
                          f"{_pr_code(e.get('locator'))}: "
                          f"\"{_pr_entry(e.get('quote'))}\"")
     return lines
+
+
+def _judged_unknown_reason(detail: object) -> str | None:
+    """Why a delivery-judge pass's item detail is `unknown` — neither met
+    nor unmet — or None when the pass settled it (DESIGN §8 *Every item is
+    judged before its vote counts*). The one rule every reader of a pass's
+    details applies: an item absent from the confirmed-unmet list is not
+    thereby met."""
+    if not isinstance(detail, dict):
+        return None
+    if detail.get("worker_only"):
+        return ("its only evidence is a command a worker ran in its own "
+                "working tree, which leerie does not re-run")
+    if detail.get("not_inspected"):
+        return "the delivery judge did not inspect it, even when re-asked for it"
+    return None
 
 
 def _delivery_judged_record(sha: str, unmet: list[dict],
@@ -74906,6 +79069,19 @@ FALSIFIER_REASK_NOTE = (
     "entry point and run it with the repository's test runner before "
     "answering. Do that now (the tree is the same finished tree), then "
     "return the JSON object per your schema.")
+# DESIGN §8 *One re-ask* (#660): a could_not_demonstrate that conceded a
+# deviation or an untested span. Followed by the answer's own concession.
+FALSIFIER_CONCESSION_NOTE = (
+    "You returned could_not_demonstrate while reporting that the finished "
+    "tree differs from the item's own words (`observed_deviation`) or that "
+    "your probe left part of the item untested (`untested_scope`); what you "
+    "reported is below. Per your rules, the item's words are the "
+    "requirement: if the finished tree differs from what the item states, "
+    "that is the demonstration, and a part left untested is no evidence "
+    "that it holds. Make your probe assert the item's own words, exactly as "
+    "the item states them, over the whole of its scope, including what you "
+    "reported; run it with the repository's test runner (the tree is the "
+    "same finished tree), then return the JSON object per your schema.")
 # The AST facts script the coupling check reads (JS/TS only, as benched).
 TEST_CASE_FACTS = ROOT / "scripts" / "test-case-facts.cjs"
 # Whether production code uses a symbol a probe imports, by syntax (R3).
@@ -74953,16 +79129,38 @@ def _ts_script_run(argv: list[str], *, tree: str | Path,
     # One node process: a claim of one CPU, held for the script's life
     # (DESIGN §6 *CPU is one host-wide budget, and a command waits for its
     # share of it*).
+    # Its record, as every spawner of a repository command writes one
+    # (DESIGN §14 *Every repository command leaves one record*).
+    facts = (_command_facts_sync(str(tree), sandbox)
+             if _COMMANDS_RECORD_RUN is not None else None)
     with _shim_refusals(" ".join(argv)) as refusal_fd, \
             _cpu_claimed("AST script", 1) as cpu:
-        return subprocess.run(
-            _confined_argv(grants, argv, refusal_fd=refusal_fd,
-                           sandbox=sandbox, cpus=_cpus_arg(cpu)),
-            cwd=str(tree), stdin=subprocess.DEVNULL, capture_output=True,
-            text=text, timeout=timeout, check=False, pass_fds=(refusal_fd,),
-            # The tree's stores, as every command leerie runs there
-            # (`_tree_store_env`).
-            env=_grant_env(_tree_stores_for(_ts_script_env(), tree), grants))
+        # Recorded inside the refusals' check, which replaces whatever the
+        # body raised, a record that could not be written included.
+        start, t0 = now(), time.monotonic()
+        outcome, rc = "error", None
+        try:
+            r = subprocess.run(
+                _confined_argv(grants, argv, refusal_fd=refusal_fd,
+                               sandbox=sandbox, cpus=_cpus_arg(cpu)),
+                cwd=str(tree), stdin=subprocess.DEVNULL,
+                capture_output=True, text=text, timeout=timeout,
+                check=False, pass_fds=(refusal_fd,),
+                # The tree's stores, as every command leerie runs there
+                # (`_tree_store_env`).
+                env=_grant_env(_tree_stores_for(_ts_script_env(), tree),
+                               grants))
+            outcome, rc = "exited", r.returncode
+            return r
+        except subprocess.TimeoutExpired:
+            outcome = "timeout"
+            raise
+        finally:
+            if facts is not None:
+                with _command_purpose("ast_script"):
+                    _record_command(list(argv), label="AST script",
+                                    facts=facts, start=start, t0=t0,
+                                    outcome=outcome, rc=rc)
 # Coupling policy over those facts (bench n2d coupling.py, frozen). Every
 # pattern reads code tokens, paths or shell commands — mechanical strings
 # (DESIGN §12), never prose.
@@ -75026,16 +79224,17 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
     got = bytearray()
     try:
         async with _held_out_section(st):
-            await _run_streaming(
-                ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
-                 str(report)],
-                grants=_heldout_grants(st, tree), cwd=str(tree),
-                env=_ts_script_env(), timeout=120,
-                log_path=_held_out_logs(st.run_dir) / "falsifier-facts.log",
-                label="falsifier facts", verbosity="quiet",
-                sandbox=HeldOutSandbox(view=str(tree), place=((src, rel),),
-                                       report=str(report)),
-                report_into=got)
+            with _command_purpose("falsifier_facts"):
+                await _run_streaming(
+                    ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
+                     str(report)],
+                    grants=_heldout_grants(st, tree), cwd=str(tree),
+                    env=_ts_script_env(), timeout=120,
+                    log_path=_held_out_logs(st.run_dir) / "falsifier-facts.log",
+                    label="falsifier facts", verbosity="quiet",
+                    sandbox=HeldOutSandbox(view=str(tree), place=((src, rel),),
+                                           report=str(report)),
+                    report_into=got)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"error": f"facts_failed: {type(e).__name__}"}
     try:
@@ -75085,16 +79284,82 @@ def _coupling_referenced_elsewhere(name: str, module: str, repo: str | Path,
     return bool(got["referenced"])
 
 
+def _coupling_lit_tail(lit: str) -> list[str]:
+    """A path literal's tail: its `/`-separated segments after the last one
+    that is empty, `.`, `..` or holds a template's `${}` (the facts'
+    rendering of a substitution) — the part that names a file whatever the
+    prefix resolved to. Empty when there is none."""
+    segs = lit.split("/")
+    cut = max((i for i, x in enumerate(segs)
+               if x in ("", ".", "..") or "${}" in x), default=-1)
+    return segs[cut + 1:]
+
+
+def _coupling_tail_ends(path: str, tail: list[str]) -> bool:
+    return bool(tail) and path.split("/")[-len(tail):] == tail
+
+
+def _coupling_names_written(lit: str, written: frozenset[str],
+                            tracked: set[str]) -> bool:
+    """True when the read path literal `lit` names only files the probe's
+    runs wrote (DESIGN §8 *Delivery detection*): its tail
+    (`_coupling_lit_tail`) is non-empty, ends some `written` path segment by
+    segment, and ends no `tracked` path that is not written (a literal that
+    may name the commit's own file is not the run's output)."""
+    tail = _coupling_lit_tail(lit)
+    return (any(_coupling_tail_ends(w, tail) for w in written)
+            and not any(_coupling_tail_ends(t, tail)
+                        for t in tracked if t not in written))
+
+
+def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
+    """True when the probe itself — any case of its file, since the confirm
+    runs run them all — put nothing at the paths `pathy` names, so what the
+    runs wrote there is the exercised code's (DESIGN §8 *Delivery
+    detection*): the facts carry the whole file's writes (`file_writes`)
+    and execs (`file_execs`); no exec names a text or copying tool; every
+    write names its target by a path literal; and no target's tail and a
+    read literal's tail end one another. Facts without either list (an
+    older script) say nothing: False."""
+    writes, execs = facts.get("file_writes"), facts.get("file_execs")
+    if not isinstance(writes, list) or not isinstance(execs, list):
+        return False
+    for e in execs:
+        cmd = " ".join(str(x) for x in ((e or {}).get("lits") or []))
+        if (_COUPLING_TEXT_TOOLS_RE.search(cmd)
+                or _COUPLING_COPY_TOOLS_RE.search(cmd)):
+            return False
+    reads = [_coupling_lit_tail(x) for x in pathy]
+    for w in writes:
+        targets = [_coupling_lit_tail(str(x))
+                   for x in ((w or {}).get("lits") or [])
+                   if _COUPLING_PATHY_RE.search(str(x))]
+        if not any(targets):
+            return False
+        for t in targets:
+            for r in reads:
+                if (not t or not r
+                        or _coupling_tail_ends("/".join(t), r)
+                        or _coupling_tail_ends("/".join(r), t)):
+                    return False
+    return True
+
+
 def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
                         sha: str, item_text: str, *, tree: str | Path,
                         grants: WorkerGrants,
-                        sandbox: HeldOutSandbox | None = None) -> dict:
+                        sandbox: HeldOutSandbox | None = None,
+                        written: frozenset[str] = frozenset()) -> dict:
     """The AST coupling check on one failing probe case (bench n2d, frozen):
     `{"coupled": bool | None, "reasons": [...]}` — None when the facts could
     not be read. Coupled when its reachable code reads a source or document
-    file's text (R1: any read but of a JSON path or of a path inside a
-    directory the probe made fresh, `fresh` in the facts, with nothing
-    copied, linked or moved in from elsewhere), evaluates code text (R2), or
+    file's text (R1: any read but of a JSON path, of a path inside a
+    directory the probe made fresh, `fresh` in the facts, or of files the
+    probe's confirm runs wrote, `written` — paths relative to the confirm
+    checkout, `_coupling_names_written`, where the probe's file itself put
+    nothing, `_coupling_probe_writes_none_of` — either of the last two only
+    with nothing copied, linked or moved in from elsewhere), evaluates code
+    text (R2), or
     imports an in-repo symbol
     that no production code uses outside its own declaration
     (`_coupling_referenced_elsewhere`, over `tree`, an installed copy of
@@ -75116,6 +79381,7 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         _COUPLING_COPY_TOOLS_RE.search(
             " ".join(str(x) for x in (e.get("lits") or [])))
         for e in facts.get("execs") or [])
+    tracked: set[str] | None = None
     for r in facts.get("reads") or []:
         if r.get("fresh") is True and not copied_in:
             continue
@@ -75123,6 +79389,15 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         pathy = [x for x in lits if _COUPLING_PATHY_RE.search(x)]
         if pathy and all(x.endswith(".json") for x in pathy):
             continue
+        # What the exercised code wrote while the probe ran is its
+        # behaviour, whatever the file's type (#637).
+        if (pathy and written and not copied_in
+                and _coupling_probe_writes_none_of(facts, pathy)):
+            if tracked is None:
+                tracked = _git_paths_at(repo, sha)
+            if all(_coupling_names_written(x, written, tracked)
+                   for x in pathy):
+                continue
         reasons.append(f"R1 {r.get('fn')}({','.join(lits)[:80]})")
     for e in facts.get("execs") or []:
         cmd = " ".join(str(x) for x in (e.get("lits") or []))
@@ -75248,6 +79523,21 @@ def _falsifier_runs_probe(cmd: str, rel: str, lane: str | Path,
     return False
 
 
+def _falsifier_created_tests(lane: Path, globs: list[str]) -> list[str]:
+    """The test-shaped files a falsifier sample created in its checkout
+    `lane`, sorted, relative to it: untracked and not ignored, outside the
+    leads, regular files (leerie's addressed listing, never a link
+    followed) — whatever tool wrote them. Its probe activity is read from
+    them (`_falsifier_probe_activity`), and its shell may run them
+    (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe
+    and reads*)."""
+    return sorted(
+        rel for rel in (_untracked_listing(lane) or [])
+        if not rel.startswith(FALSIFIER_LEADS_DIR + "/")
+        and _is_test_file(rel, globs)
+        and _regular_file_beneath(lane, lane / rel))
+
+
 def _falsifier_probe_activity(log_path: Path, tree: str | Path,
                               repo_root: Path) -> dict:
     """Did the sample leave a probe in its lane, and run it? `{created,
@@ -75258,13 +79548,8 @@ def _falsifier_probe_activity(log_path: Path, tree: str | Path,
     followed) — whatever tool wrote them, a shell heredoc included (review
     round 24 M1). `ran`: a Bash command of its registered transcript runs
     one of them (`_falsifier_runs_probe`)."""
-    globs = resolve_test_file_globs(repo_root)
     lane = Path(tree)
-    files = sorted(
-        rel for rel in (_untracked_listing(lane) or [])
-        if not rel.startswith(FALSIFIER_LEADS_DIR + "/")
-        and _is_test_file(rel, globs)
-        and _regular_file_beneath(lane, lane / rel))
+    files = _falsifier_created_tests(lane, resolve_test_file_globs(repo_root))
     verbs = frozenset(_blt_verbs(repo_root))
     cmds = [str(inp.get("command") or "") for _k, inp, _r
             in _iter_log_tool_use(log_path, kinds=("Bash",))]
@@ -75279,6 +79564,48 @@ def _falsifier_needs_reask(result: dict | None, activity: dict) -> bool:
     return (isinstance(result, dict)
             and result.get("verdict") == "could_not_demonstrate"
             and not (activity.get("created") and activity.get("ran")))
+
+
+def _falsifier_conceded(result: dict | None) -> bool:
+    """A `could_not_demonstrate` whose own output concedes the item: a
+    non-blank `observed_deviation`, or a non-blank `untested_scope` span
+    (DESIGN §8 *One re-ask*, #660). Its verdict contradicts what the sample
+    observed, so it is no answer."""
+    if not (isinstance(result, dict)
+            and result.get("verdict") == "could_not_demonstrate"):
+        return False
+    dev = result.get("observed_deviation")
+    spans = result.get("untested_scope")
+    return ((isinstance(dev, str) and bool(dev.strip()))
+            or (isinstance(spans, list)
+                and any(isinstance(x, str) and x.strip() for x in spans)))
+
+
+def _falsifier_reask_reasons(result: dict | None, activity: dict,
+                             asked: Iterable[str]) -> list[str]:
+    """Why `result` is re-asked, each reason at most once per sample
+    (`asked`: the reasons already re-asked): `no_probe`
+    (`_falsifier_needs_reask`) and `conceded` (`_falsifier_conceded`)."""
+    done = set(asked)
+    return [r for r, hit in (("no_probe",
+                              _falsifier_needs_reask(result, activity)),
+                             ("conceded", _falsifier_conceded(result)))
+            if hit and r not in done]
+
+
+def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
+    """The re-ask's note: `FALSIFIER_REASK_NOTE` for `no_probe`, then
+    `FALSIFIER_CONCESSION_NOTE` and the answer's own concession for
+    `conceded`."""
+    notes = []
+    if "no_probe" in reasons:
+        notes.append(FALSIFIER_REASK_NOTE)
+    if "conceded" in reasons:
+        notes.append(FALSIFIER_CONCESSION_NOTE + "\n" + json.dumps(
+            {"observed_deviation": result.get("observed_deviation", ""),
+             "untested_scope": result.get("untested_scope") or []},
+            indent=1, ensure_ascii=False))
+    return "\n\n".join(notes)
 
 
 def _falsifier_checkout(st: "State", name: str, sha: str, *,
@@ -75517,18 +79844,26 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                            parts: list[dict],
                            suite: dict | None = None, *,
                            base_claim: bool = False,
-                           leads: str = "") -> str:
+                           outcome_note: str = "",
+                           leads: str = "",
+                           others: Iterable[tuple[int, dict]] = ()) -> str:
     """The falsifier's payload: the frozen F+ user prompt line for line
-    (DESIGN §8 *What ships is what was measured* — the only differences
-    are an unknown start commit and the item's span as its
-    `source_ref`). With the run's browser channel (`suite`), its section
+    (DESIGN §8 *What ships is what was measured* — the differences are
+    the ones listed there: an unknown start commit, the item's span as its
+    `source_ref`, its parts, its shown leads, and an item's test-outcome
+    note and regression leads). With the run's browser channel (`suite`), its section
     follows the reviewer's parts, and a probe may be written for it; with
     none the payload is unchanged. With `base_claim` the tree is the run's
     start, where a reader judged the item already delivered: the start
     commit lines and the closing line say so (`_FALSIFIER_BASE_START`,
-    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `leads` (a regression
-    item's, `_regression_leads`) follows the reviewer's parts; "" leaves
-    the payload unchanged."""
+    `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `outcome_note` (an
+    item carrying a test outcome, `_test_outcome_note`) and then `leads` (a
+    regression item's, `_regression_leads`) follow the reviewer's parts;
+    "" leaves the payload unchanged. `others` (`(item_index, item)` of the
+    task's other required items) follow THE ITEM TO CHECK, each with its
+    parts, so the sample can name one its probe cannot hold together with
+    (DESIGN §8 *What ships is what was measured*, item 9); none leaves the
+    payload unchanged."""
     lines = ["TASK:", task, "",
              "Files the task references:",
              *[f"- {r}" for r in refs], "",
@@ -75539,6 +79874,15 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                          **({"parts": _falsifier_item_parts(item)}
                             if _falsifier_item_parts(item) else {})},
                         indent=1), ""]
+    other = [{"item_index": j, "item": it.get("item", ""),
+              **({"parts": _falsifier_item_parts(it)}
+                 if _falsifier_item_parts(it) else {})}
+             for j, it in others]
+    if other:
+        lines += ["OTHER REQUIRED ITEMS of this task (not yours to check; "
+                  "name in `conflicts_with` any whose stated behaviour "
+                  "cannot hold together with what your probe asserts):",
+                  json.dumps(other, indent=1), ""]
     if base_claim:
         lines += [_FALSIFIER_BASE_START, ""]
     elif own:
@@ -75556,6 +79900,8 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                  "by execution):\n" + json.dumps(parts, indent=1)[:6000]
                  if parts else "")
     lines.append("")
+    if outcome_note:
+        lines += [outcome_note, ""]
     if leads:
         lines += [leads, ""]
     if suite is not None:
@@ -75603,10 +79949,8 @@ def _regression_hunks(st: "State", own: str | None, sha: str) -> str:
     # whole file as added.
     # A name git cannot decode survives as itself and reaches the per-file
     # diff unchanged (the OS's own escape for undecodable bytes).
-    names = subprocess.run(["git", "--git-dir", repo, "diff", "-z", "-M",
-                            "--name-status", own, sha],
-                           capture_output=True, text=True, check=False,
-                           errors="surrogateescape")
+    names = _git_z_output(["git", "--git-dir", repo, "diff", "-z", "-M",
+                           "--name-status", own, sha])
     if names.returncode != 0:
         return ""
     globs = resolve_test_file_globs(Path(st.repo_root))
@@ -75660,12 +80004,68 @@ def _regression_leads(st: "State", own: str | None, hunks: str) -> str:
                    + json.dumps(found, indent=1, ensure_ascii=False))
     if not out:
         return ""
-    out.append("This item is a \"no regressions\" item: existing tests "
-               "newly failing are checked separately. Look for behaviour "
+    out.append("This item is a \"no regressions\" item. Look for behaviour "
                "the START COMMIT tree had that the finished tree lost and "
                "that the task does not ask to change. A probe counts only "
                "if it passes on the start commit and fails on this tree.")
     return "\n\n".join(out)
+
+
+def _test_outcome_claim(it: object) -> bool:
+    """An item carrying a test outcome — the whole item
+    (`_test_id_diff_item`) or a typed part (`_test_outcome_parts`): whether
+    an existing test newly fails is the failing-test-ID diff's (DESIGN §8 *A
+    test outcome is the failing-test-ID diff's to settle*)."""
+    return _test_id_diff_item(it) or bool(_test_outcome_parts(it))
+
+
+def _regression_probe(it: object, quote: object) -> bool:
+    """Whether a falsifier sample quoting `quote` (its `item_span_quote`)
+    probes the item's test outcome, so asserts a regression its base check
+    must show: the whole item is a `_test_id_diff_item`, or the quote lies
+    within a part `_test_outcome_parts` names, compared as `_scope_norm`ed
+    strings on the classifier's own part text (DESIGN §8 *A test outcome is
+    the failing-test-ID diff's to settle*, #698). A mixed item's probe of
+    any other part asserts nothing about the start."""
+    if _test_id_diff_item(it):
+        return True
+    q = _scope_norm(quote if isinstance(quote, str) else "")
+    return bool(q) and any(q in _scope_norm(p)
+                           for p in _test_outcome_parts(it))
+
+
+def _test_outcome_note(item: dict) -> str:
+    """The falsifier payload's note for an item carrying a test outcome
+    (`_test_outcome_claim`), "" for any other: existing tests' outcome on
+    the tree is leerie's own measurement, never the falsifier's evidence, so
+    it runs none of them, only its one probe (DESIGN §8 *A test outcome is
+    the failing-test-ID diff's to settle*; the conformer's *falsify, don't
+    re-run*). For a mixed item the parts it concerns are named, and a probe
+    of one is asked to quote that part's own words: the quote is what
+    `_regression_probe` keys the base check on."""
+    if not _test_outcome_claim(item):
+        return ""
+    parts = ([] if _test_id_diff_item(item)
+             else _test_outcome_parts(item))
+    which = ("This item's" if not parts else
+             "Of this item, the part(s) "
+             + "; ".join(json.dumps(p, ensure_ascii=False) for p in parts)
+             + " — their")
+    return (f"EXISTING TESTS ARE MEASURED BY LEERIE: {which} \"existing "
+            "tests do not newly fail\" is settled by leerie itself, which "
+            "runs the repository's tests on the START COMMIT and on this "
+            "tree and compares the failing test IDs. Their outcome is not "
+            "your evidence: do not run the repository's existing test files "
+            "or suites. Run only your one probe (the held-out acceptance "
+            f"files under {FALSIFIER_LEADS_DIR}/ are not among those tests: "
+            "you may still run them as leads). What is left to you is "
+            "behaviour no existing test pins."
+            + ("" if not parts else
+               " If your probe asserts one of those parts — behaviour the "
+               "START COMMIT had that this tree lost — copy that part's own "
+               "words as your item_span_quote: leerie then runs your probe "
+               "on the start commit too, and it shows a regression only if "
+               "it passes there."))
 
 
 async def _regression_base_check(st: "State", caps: dict, rec: dict,
@@ -75799,6 +80199,9 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
         # where in the probe it failed.
         msgs: dict[str, str] = {}
         runs_msgs: dict[str, list[str]] = {}
+        # The confirm checkout's files its runs wrote: a read of one
+        # observes what the exercised code produced (`_falsifier_coupling`).
+        written: set[str] = set()
         try:
             # Read from the lane, which its falsifier wrote, without
             # following a link it left there.
@@ -75811,7 +80214,8 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                     str(confirm_tree), cmd, st, caps,
                     label=f"falsifier-{label}", log_path=log_path,
                     timeout=min(left, timeout), serial=True, files=[rel],
-                    db=True, place=place, suite=suite)
+                    db=True, place=place, suite=suite,
+                    written_into=written)
                 if got is not None:
                     msgs.update({str(k): str(v) for k, v in
                                  (got.get("messages") or {}).items()
@@ -75878,7 +80282,8 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                     # a held-out file runs as a held-out run does, offline
                     # and in a sandbox whose writes die with it.
                     grants=_heldout_grants(st, confirm_tree),
-                    sandbox=HeldOutSandbox(view=str(confirm_tree)))
+                    sandbox=HeldOutSandbox(view=str(confirm_tree)),
+                    written=frozenset(written))
             if str(cp.get("error") or "").startswith("facts_failed"):
                 # The symbol-use script did not run: the same miss as the
                 # facts read's, never a coupling verdict.
@@ -76017,23 +80422,51 @@ def _falsifier_failed_at_assertion(messages: list[str], rel: str,
     return False
 
 
+def _probe_digest(rel: str, body: bytes) -> str:
+    """A saved probe's identity: the first 16 hex digits of the sha256 of
+    its path, a NUL and its bytes. Names its store (`_falsifier_save_probe`)
+    and keys its evidence (`_redrive_probe_key`)."""
+    return hashlib.sha256(rel.encode() + b"\0" + body).hexdigest()[:16]
+
+
 def _falsifier_save_probe(st: "State", lane: Path, i: int,
                           res: dict, *, name: str | None = None,
-                          root: Path | None = None) -> dict | None:
+                          root: Path | None = None,
+                          scratch: bool = False) -> dict | None:
     """Keep a confirmed sample's probe beside the held-out sets, under
-    `<run_dir>/acceptance/probes/i<k>/` (outside every fixer's grant,
+    `<run_dir>/acceptance/probes/` (outside every fixer's grant,
     `_worker_grants`), so the delivery re-drive can re-run it on a
-    later tree (DESIGN §8 *Delivery re-drive*); under `root/<name>` when
-    given. `{dir, file}`, or None when it cannot be copied."""
+    later tree (DESIGN §8 *Delivery re-drive*); under `root` when given.
+    Its store is `<name>-<_probe_digest>` (`name` by default `i<k>`), named
+    by what it holds: the same probe saved again is the same store, left
+    as it is, and no save empties or overwrites another, so every record
+    naming a saved probe reads the probe it was saved with (DESIGN §8 *A
+    saved probe is never replaced*). `scratch`: the store is `<name>`
+    itself, emptied first — a regression sample's base-check store, which
+    its caller removes. `{dir, file}`, or None when it cannot be copied."""
     rel = _delivery_cite_rel(str(res.get("probe_path") or ""), lane)
     if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
         return None
-    dst_dir = ((root if root is not None
-                else st.run_dir / "acceptance" / "probes")
-               / (name or f"i{i}"))
+    base = name or f"i{i}"
+    root = root if root is not None else st.run_dir / "acceptance" / "probes"
     try:
-        _rmtree_owned(dst_dir)
-        _copy_beneath(lane / rel, st.run_dir, dst_dir / rel, src_anchor=lane, limit=READ_LIMIT_TEXT)
+        if scratch:
+            dst_dir = root / base
+            _rmtree_owned(dst_dir)
+            _copy_beneath(lane / rel, st.run_dir, dst_dir / rel,
+                          src_anchor=lane, limit=READ_LIMIT_TEXT)
+            return {"dir": str(dst_dir), "file": rel}
+        body = _read_beneath(lane, lane / rel, limit=READ_LIMIT_TEXT)
+        dst_dir = root / f"{base}-{_probe_digest(rel, body)}"
+        if not _regular_file_beneath(dst_dir, dst_dir / rel):
+            # Absent, else saved before: a store's file is written whole
+            # (`_write_beneath` renames it into place), so one at this
+            # name holds these bytes. The bytes read are the bytes kept.
+            with _dir_beneath(lane, (lane / rel).parent) as sfd:
+                m = os.stat(Path(rel).name, dir_fd=sfd,
+                            follow_symlinks=False).st_mode
+            _write_beneath(st.run_dir, dst_dir / rel, body,
+                           mode=stat.S_IMODE(m))
     except OSError:
         return None
     return {"dir": str(dst_dir), "file": rel}
@@ -76061,6 +80494,116 @@ def _falsifier_persist_final(st: "State", progress: dict) -> None:
     st.save()
 
 
+def _falsifier_reading_conflicts(res: dict, normalized: list[dict],
+                                 i: int) -> list[dict]:
+    """The sample's `conflicts_with` entries that check (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*): another item of
+    `normalized` than `i`, whose quote, whitespace collapsed, is inside that
+    item's sentence or one of its parts. Each is `{item_index, item_quote}`,
+    once per item and quote."""
+    out: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+    for c in res.get("conflicts_with") or []:
+        j = c.get("item_index") if isinstance(c, dict) else None
+        if (not isinstance(j, int) or isinstance(j, bool) or j == i
+                or not 0 <= j < len(normalized)):
+            continue
+        q = _ws_norm(str(c.get("item_quote") or ""))
+        text, parts = _item_text_parts(normalized[j])
+        if not q or not any(q in _ws_norm(t) for t in [text, *parts]):
+            continue
+        if (j, q) not in seen:
+            seen.add((j, q))
+            out.append({"item_index": j, "item_quote": str(c["item_quote"])})
+    return out
+
+
+def _falsifier_reading_contested(res: dict, normalized: list[dict],
+                                 i: int) -> dict | None:
+    """`{reading_settled, conflicts}` when the sample's own typed facts
+    contest its reading — the item's words do not settle what its probe
+    asserts (`reading_settled` false), or another item's stated behaviour
+    cannot hold together with it (a verified conflict) — else None. Read
+    from the fields only, never the sample's prose (§12)."""
+    conflicts = _falsifier_reading_conflicts(res, normalized, i)
+    unsettled = res.get("reading_settled") is False
+    if not (unsettled or conflicts):
+        return None
+    return {"reading_settled": not unsettled, "conflicts": conflicts}
+
+
+def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
+                                contested: dict, *,
+                                base_claim: bool = False) -> str:
+    """The intent question a contested sample asks (DESIGN §11, source
+    (e)): the item, the probe's case and assertion, what contests it, and
+    every item in its words. With `base_claim` the probe ran on the tree the
+    run starts from, not the finished one."""
+    text, _ = _item_text_parts(normalized[i])
+    why: list[str] = []
+    if not contested.get("reading_settled"):
+        why.append("the falsifier judged that the item's own words do not "
+                   "settle the reading its probe asserts")
+    for c in contested.get("conflicts") or []:
+        other, _ = _item_text_parts(normalized[c["item_index"]])
+        why.append(f"the falsifier found its probe cannot hold together "
+                   f"with item {c['item_index']} (\"{other}\"), which says "
+                   f"\"{c['item_quote']}\"")
+    tree = ("the tree the run starts from" if base_claim
+            else "the finished tree")
+    lines = [f"A falsifier's probe fails on {tree} for required "
+             f"item {i} (\"{text}\"), but " + "; and ".join(why) + ".",
+             f"The probe's case: \"{rec.get('case_name') or ''}\".",
+             f"Its failing assertion: {rec.get('assertion_quote') or ''}",
+             f"The span of the item it tests: "
+             f"\"{rec.get('item_span_quote') or ''}\".",
+             f"The falsifier's reason: {rec.get('reason') or ''}",
+             "Every required item, in its words:"]
+    for j, it in enumerate(normalized):
+        t, parts = _item_text_parts(it)
+        lines.append(f"[item {j}] {t}")
+        lines += [f"    part: {p_}" for p_ in parts]
+    lines.append("Does the task require the behaviour this probe asserts, so "
+                 "the code must change until it passes?")
+    return "\n".join(lines)
+
+
+def _falsifier_reading_questions(st: "State", name: str,
+                                 sha: str) -> list[tuple[str, dict]]:
+    """`(qid, question)` of every reading question (source `reading`) asked
+    of a sample named `name` on the commit `sha`, in qid order: the samples
+    a resume reads instead of running new ones (DESIGN §8 *A confirmed
+    probe's reading is the task's to settle*)."""
+    return [(qid, q) for qid, q in sorted(
+                (st.data.get("intent_questions") or {}).items())
+            if isinstance(q, dict) and q.get("source") == "reading"
+            and (q.get("context") or {}).get("name") == name
+            and (q.get("context") or {}).get("sha") == sha
+            and isinstance((q.get("context") or {}).get("sample"), dict)]
+
+
+def _falsifier_apply_readings(st: "State", done: dict) -> bool:
+    """Read every contested sample of `done` (`progress["items"]`) against
+    its question's decision now: `yes` confirms it, and its item; anything
+    else leaves it unconfirmed. Returns whether any is still open."""
+    open_ = False
+    for rec in done.values():
+        if not isinstance(rec, dict):
+            continue
+        for s_ in rec.get("samples") or []:
+            rd = s_.get("reading") if isinstance(s_, dict) else None
+            if not isinstance(rd, dict) or not rd.get("qid"):
+                continue
+            d = _intent_decision(st, rd["qid"])
+            rd["decision"] = d
+            open_ = open_ or d is None
+            s_["confirmed"] = d == "yes"
+            rec["confirmed"] = any(
+                isinstance(x, dict) and x.get("confirmed")
+                for x in rec.get("samples") or [])
+    return open_
+
+
 async def _falsify_items(st: "State", caps: dict, models: dict,
                          efforts: dict, *, sha: str, normalized: list[dict],
                          indices: list[int], parts_by_idx: dict[int, list],
@@ -76074,17 +80617,22 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     the tree the run starts from (`_falsify_satisfied_drops`); record each
     item's samples into `progress["items"]` and hand `progress` to
     `persist` as each item finishes (by default detection's record, so a
-    resume skips them). `names` names an item's samples and saved probe
-    (`i<k>` by default), under `probes_root`. Returns the falsifier meta
+    resume skips them). `names` names an item's samples and prefixes its
+    saved probes' content-named stores (`i<k>` by default), under
+    `probes_root`. Returns the falsifier meta
     `{enabled, skipped?, lanes?}`.
 
     A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
-    the regression leads in its payload, and a sample of it the gates
-    confirmed stays confirmed only when its saved probe passes on the run's
-    start and fails on `sha` (`gates.passes_on_base`, through the flip
-    runner): a probe failing on both asserts what the base never had
-    (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*)."""
+    the regression leads in its payload, and a regression probe's sample
+    (`_regression_probe`: that item's, or a mixed item's whose quote lies
+    in its test-outcome part) the gates confirmed stays confirmed only when
+    its saved probe passes on the run's start and fails on `sha`
+    (`gates.passes_on_base`, through the flip runner): a probe failing on
+    both asserts what the base never had (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*). Every item carrying a test outcome,
+    a mixed one included (`_test_outcome_claim`, not `base_claim`), is told
+    in its payload that existing tests' outcome is leerie's to measure
+    (`_test_outcome_note`)."""
     k = int(caps.get("falsifier_samples", DEFAULT_CAPS["falsifier_samples"]))
     if k <= 0:
         return {"enabled": False, "skipped": "falsifier_samples is 0"}
@@ -76093,6 +80641,17 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     if not resolve_test_files_scoped(st.repo_root):
         return {"enabled": False, "skipped": "no scoped test runner"}
     done = progress.setdefault("items", {})
+
+    def _settle_readings() -> None:
+        # A contested sample's question is asked once its item's samples
+        # have run, and its answer decides that sample (DESIGN §8 *A
+        # confirmed probe's reading is the task's to settle*).
+        if _falsifier_apply_readings(st, done):
+            _stop_for_intent_questions(st)
+            _falsifier_apply_readings(st, done)
+        if persist is not None and done:
+            persist(st, progress)
+    _settle_readings()
     todo = [i for i in indices if str(i) not in done]
     if not todo:
         return {"enabled": True}
@@ -76188,11 +80747,19 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     async def _sample_in(i: int, n: int, lane: Path,
                          item: dict) -> dict:
         ctx, refs = _falsifier_place_leads(st, lane, sets, task)
-        is_regression = not base_claim and _test_id_diff_item(item)
+        # The leads go out before the sample answers, so they stay the
+        # whole item's; the base check is decided by its answer below.
+        leads_for = not base_claim and _test_id_diff_item(item)
         user = _falsifier_user_prompt(task, item, own, stat, ctx, refs,
                                       parts_by_idx.get(i) or [],
                                       suite=suite, base_claim=base_claim,
-                                      leads=leads if is_regression else "")
+                                      outcome_note=(
+                                          "" if base_claim
+                                          else _test_outcome_note(item)),
+                                      leads=leads if leads_for else "",
+                                      others=[(j, it) for j, it in
+                                              enumerate(normalized)
+                                              if j != i])
         sid = f"falsifier-{_name(i)}-s{n}"
         common = dict(system_prompt=_load_prompt("falsifier"),
                       schema_key="falsifier", cwd=str(lane),
@@ -76206,7 +80773,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         # The sets this sample read: what makes its probe showable to a
         # fixer (DESIGN §6 *A falsifier reads only what a fixer may
         # read*, `_falsifier_shown_probe`).
-        rec: dict = {"sample": n, "reasked": False,
+        rec: dict = {"sample": n, "reasked": False, "reask_reasons": [],
                      "lead_sets": sorted(
                          s_["index"] for s_ in
                          _falsifier_lead_sets(sets))}
@@ -76214,24 +80781,40 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             _worker_log_path(st.run_dir, sid, "falsifier"), lane,
             st.repo_root)
         rec["probe_activity"] = activity
-        if _falsifier_needs_reask(res, activity):
+        # Each reason re-asks the sample at most once (DESIGN §8 *One
+        # re-ask*), so a sample re-asked for its missing probe whose next
+        # answer concedes is asked once more.
+        sids = [sid]
+        while reasons := _falsifier_reask_reasons(
+                res, activity, [r for rs in rec["reask_reasons"] for r in rs]):
             session = _log_session_id(
-                _worker_log_path(st.run_dir, sid, "falsifier"))
-            if session:
-                st.bump_workers(caps)
-                res = await claude_p(user_prompt=FALSIFIER_REASK_NOTE,
-                                     sid=f"{sid}-reask",
-                                     resume_session=session, **common)
-                rec["reasked"] = True
+                _worker_log_path(st.run_dir, sids[-1], "falsifier"))
+            if not session:
+                break
+            st.bump_workers(caps)
+            sids.append(f"{sid}-reask" + (f"{len(sids)}" if len(sids) > 1
+                                          else ""))
+            res = await claude_p(user_prompt=_falsifier_reask_note(
+                                     reasons, res),
+                                 sid=sids[-1], resume_session=session,
+                                 **common)
+            rec["reasked"] = True
+            rec["reask_reasons"].append(reasons)
         rec.update({key: res.get(key) for key in (
             "verdict", "probe_path", "case_name", "assertion_quote",
-            "item_span_quote", "entry_point", "reason")})
+            "item_span_quote", "entry_point", "observed_deviation",
+            "untested_scope", "reading_settled", "conflicts_with",
+            "reason")})
+        # A probe of the item's test outcome — the whole item, or the part
+        # its quote lies in — asserts a regression, whatever the item's
+        # shape (#698).
+        is_regression = not base_claim and _regression_probe(
+            item, res.get("item_span_quote"))
         # A probe the sample ran through the browser suite's runner is
         # confirmed through it; any other through the test command.
         via = None
         if suite is not None and res.get("probe_path"):
-            cmds = [str(inp.get("command") or "") for sid_ in (
-                        sid, f"{sid}-reask")
+            cmds = [str(inp.get("command") or "") for sid_ in sids
                     for _k, inp, _r in _iter_log_tool_use(
                         _worker_log_path(st.run_dir, sid_, "falsifier"),
                         kinds=("Bash",))]
@@ -76255,12 +80838,13 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         elif rec.get("confirmed"):
             # Base against head: B* on the final tree alone says the probe
             # fails there, not that the run broke it. The sample's probe is
-            # checked from a store of its own, and only a confirmed one
-            # replaces the item's: a sample the check does not confirm
-            # never touches what an earlier confirmed sample saved (a
-            # re-check, the ratchet's watch read it).
+            # checked from a scratch store of its own, and only a confirmed
+            # one is kept: a sample the check does not confirm never touches
+            # what an earlier confirmed sample saved (a re-check, the
+            # ratchet's watch read it).
             own_store = _falsifier_save_probe(
-                st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root)
+                st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root,
+                scratch=True)
             if own_store:
                 rec["probe_saved"] = own_store
             try:
@@ -76282,27 +80866,83 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 if own_store:
                     with contextlib.suppress(OSError):
                         _rmtree_owned(Path(own_store["dir"]))
+        contested = (_falsifier_reading_contested(res, normalized, i)
+                     if rec.get("confirmed") else None)
+        if contested:
+            # Confirmed by execution, contested by its own reading: the
+            # task's to settle, never a confirmed unmet on its own (DESIGN
+            # §8 *A confirmed probe's reading is the task's to settle*). The
+            # question keeps the sample and its commit, so a resume reads
+            # the answered sample rather than running a new one.
+            qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
+            rec["reading"] = {**contested, "qid": qid}
+            _register_intent_question(
+                st, qid, "reading",
+                _falsifier_reading_question(normalized, i, rec, contested,
+                                            base_claim=base_claim),
+                {"name": _name(i), "sha": sha, "item_index": i,
+                 "sample": json.loads(json.dumps(rec))})
+            await _settle_intent_question(st, qid, caps, models, efforts)
+            d = _intent_decision(st, qid)
+            rec["reading"]["decision"] = d
+            rec["confirmed"] = d == "yes"
+            log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
+                "probe fails, but its reading is contested ("
+                + ("unsettled by the item's words"
+                   if not contested["reading_settled"] else "")
+                + ("; " if not contested["reading_settled"]
+                   and contested["conflicts"] else "")
+                + (f"conflicts with item(s) "
+                   f"{sorted({c['item_index'] for c in contested['conflicts']})}"
+                   if contested["conflicts"] else "")
+                + f") — {qid} "
+                + {"yes": "settled yes: confirmed",
+                   "no": "settled no: not confirmed"}.get(
+                       str(d), "open: not confirmed until answered"))
         return rec
 
     async def _item(i: int) -> None:
         samples: list[dict] = []
         confirmed = False
-        for n in range(k):
+        # A sample whose reading a question asked on this commit is that
+        # sample, its confirmation the answer (a resume after the question
+        # was asked).
+        for qid, q in _falsifier_reading_questions(st, _name(i), sha):
+            rec = json.loads(json.dumps(q["context"]["sample"]))
+            await _settle_intent_question(st, qid, caps, models, efforts)
+            d = _intent_decision(st, qid)
+            rec.setdefault("reading", {"qid": qid})["decision"] = d
+            rec["confirmed"] = d == "yes"
+            samples.append(rec)
+            if rec["confirmed"]:
+                confirmed = True
+                break
+        # New samples are numbered after the replayed ones, so no new
+        # sample takes a replayed one's question.
+        start = max((int(x.get("sample") or 0) + 1 for x in samples),
+                    default=0)
+        for n in range(start, start + (0 if confirmed
+                                       else k - len(samples))):
             lane = await lanes.get()
-            try:
-                rec = await _sample(i, n, lane)
-            except (WorkerError, subprocess.TimeoutExpired) as e:
-                rec = {"sample": n, "error": _brief_worker_exc(e),
-                       "confirmed": False}
-            except Exception as e:
-                # One sample's local failure (a copy, a git call) is no
-                # evidence either way; the item's other samples still run.
-                log(f"  delivery detection: falsifier sample "
-                    f"{_name(i)}-s{n} raised {type(e).__name__}: {e}")
-                rec = {"sample": n, "error": f"{type(e).__name__}: {e}",
-                       "confirmed": False}
-            finally:
-                lanes.put_nowait(lane)
+            with _calls_collected() as call_ids:
+                try:
+                    rec = await _sample(i, n, lane)
+                except (WorkerError, subprocess.TimeoutExpired) as e:
+                    rec = {"sample": n, "error": _brief_worker_exc(e),
+                           "confirmed": False}
+                except Exception as e:
+                    # One sample's local failure (a copy, a git call) is no
+                    # evidence either way; the item's other samples still
+                    # run.
+                    log(f"  delivery detection: falsifier sample "
+                        f"{_name(i)}-s{n} raised {type(e).__name__}: {e}")
+                    rec = {"sample": n, "error": f"{type(e).__name__}: {e}",
+                           "confirmed": False}
+                finally:
+                    lanes.put_nowait(lane)
+            # The calls this sample made, its re-ask's included (DESIGN §14
+            # *The verdict ledger*).
+            rec["call_ids"] = call_ids
             samples.append(rec)
             if rec.get("confirmed"):
                 # Any-of-k: a later sample cannot change the verdict.
@@ -76315,6 +80955,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
         f"{k} sample(s) each, {lanes.qsize()} checkout(s)")
     await _gather_or_cancel(*[_item(i) for i in todo])
+    _settle_readings()
     return {"enabled": True, "lanes": n_lanes}
 
 
@@ -76738,23 +81379,23 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             evidence.append("changed under paths the item keeps unchanged: "
                             + ", ".join(settled["files"][:10]))
             evidence_by["untouched_paths"] = evidence[-1][:1200]
-        if not by and (details_by_idx.get(i) or {}).get("worker_only"):
-            # Its met rests only on a command a worker ran: unknown, and
-            # listed for a human (`_set_record_worker_gap`), never met.
+        cmd = _item_passing_command(it)
+        if crashed and not by and settled is None and cmd is not None:
+            # Its exit code on this commit, as the crashed judge's routing
+            # read it (`passing_command_runs`) or run now.
+            cv = await _passing_command_verdict(st, caps, sha, cmd)
+            settled = cv
+            if cv is not None and not cv["met"]:
+                by.append("passing_command")
+                evidence.append(_passing_command_evidence(cmd, sha, cv))
+                evidence_by["passing_command"] = evidence[-1][:1200]
+        unknown_why = _judged_unknown_reason(details_by_idx.get(i))
+        if not by and unknown_why:
+            # The judge read nothing that settles it: unknown, listed for a
+            # human (`_set_record_worker_gap`, `_set_judge_uninspected_gap`),
+            # never met.
             row.update(verdict="unknown", by=[], falsifier=fi,
-                       judge=details_by_idx.get(i),
-                       reason=("its only evidence is a command a worker ran "
-                               "in its own working tree, which leerie does "
-                               "not re-run"))
-            rows.append(row)
-            continue
-        if not by and (details_by_idx.get(i) or {}).get("not_inspected"):
-            # No judge sample read it, even when re-asked for it: unknown,
-            # listed for a human (`_set_judge_uninspected_gap`), never met.
-            row.update(verdict="unknown", by=[], falsifier=fi,
-                       judge=details_by_idx.get(i),
-                       reason=("the delivery judge did not inspect it, even "
-                               "when re-asked for it"))
+                       judge=details_by_idx.get(i), reason=unknown_why)
             rows.append(row)
             continue
         if crashed and not by and settled is None:
@@ -76949,9 +81590,11 @@ def _redrive_location_owners(staging: Path, rec: dict,
     group (`pre_sha..post_sha`, members only) contains it.
     A line blamed to any other commit routes to no one: a pre-run commit,
     a conformer or acceptance-repair commit, or a subtask no longer
-    routed (blocked, accepted). Ownership is who wrote the line. A location
-    without line numbers falls back to whole-file matching
-    (`subfiles | _redrive_kept_files`). Test and vendored files never route.
+    routed (blocked, accepted). Ownership is who wrote the line, in any
+    file but a vendored one: a test file's cited lines route too. A
+    location without line numbers falls back to whole-file matching
+    (`subfiles | _redrive_kept_files`, production files only), so a
+    line-less test or vendored location never routes.
     Git only: no language knowledge."""
 
     def revs(rng: str) -> set[str]:
@@ -76990,11 +81633,15 @@ def _redrive_location_owners(staging: Path, rec: dict,
         if not isinstance(x, dict) or not x.get("path"):
             continue
         path = os.path.normpath(str(x["path"]))
-        if not _redrive_routable(path):
+        # A cited line is owned by who wrote it, whatever kind of file holds
+        # it (DESIGN §8 *Delivery re-drive* rule 2, #685): only a vendored
+        # path is no one's.
+        if not path.strip() or _acceptance_is_cache_path(path):
             continue
         s_, e_ = x.get("start_line"), x.get("end_line")
         if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
-            whole.add(path)
+            if _redrive_routable(path):
+                whole.add(path)
             continue
         if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
             e_ = s_
@@ -77114,7 +81761,7 @@ _REDRIVE_ROUTES: dict[str, dict] = {
                            "runnable": "set_file"},
     "held_defect": {"owner": "defects", "open": "held", "runnable": None},
     "held_control": {"owner": "touching", "open": "held", "runnable": None},
-    "unmet_item": {"owner": "claimers", "open": "always", "runnable": "item"},
+    "unmet_item": {"owner": "claimers", "open": "unswung", "runnable": "item"},
     "ci_check": {"owner": "touching", "open": "uncleared", "runnable": None},
     "solution_defect": {"owner": "touching", "open": "undriven",
                         "runnable": None},
@@ -77140,7 +81787,11 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
     no earlier kept group drove (`closed`), a base-form note still open and
     not yet driven this round (`base_forms_open`, `round_bf`), a keep-both
     note still open and not yet driven this round (`keep_both_open`,
-    `round_kb`), or always (an item: re-checked after the round)."""
+    `round_kb`), or an item unless its keep-both swing is scheduled and not
+    finished (in `keep_both_open`) or was this round's drive (in
+    `round_kb`): no other group is handed it, so none contests it before its
+    one swing (DESIGN §8 *A keep-both swing before a reconcilable probe is
+    contested*); it is re-checked after the round."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
     if rule == "failing":
@@ -77149,8 +81800,9 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return bool(n.get("file")) and key in failing
     if rule == "held":
         return key in held
-    if rule == "always":
-        return True
+    if rule == "unswung":
+        kb = _keep_both_key(n.get("item_index"))
+        return kb not in keep_both_open and kb not in round_kb
     if rule == "uncleared":
         return key not in cleared
     if rule == "undriven":
@@ -77297,8 +81949,8 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
     return out
 
 
-def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str]
-                          ) -> bool:
+def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
+                          defects_handed: Iterable[str]) -> bool:
     """Whether any `unmet_item` note carries a drivable evidence key never
     handed to a worker (`"<item_index>:<key>"` ∉ `handed`): a first attempt
     at something no re-drive worker has seen. This is the one basis, with
@@ -77308,11 +81960,15 @@ def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str]
     rule 8). A note's `evidence_keys` are exactly the drivable keys it
     carries, so an already-handed key (a fix that did not pass) grants no
     further swing: the handed set only grows and each `(item, key)` swings
-    at most once."""
-    h = set(handed)
+    at most once. A `solution_defect` note whose key is not in
+    `defects_handed` is the same: a defect no worker was handed (rule 8;
+    #608)."""
+    h, dh = set(handed), set(defects_handed)
     return any(f"{n.get('item_index')}:{k}" not in h
                for n in notes if n.get("kind") == "unmet_item"
-               for k in n.get("evidence_keys") or ())
+               for k in n.get("evidence_keys") or ()) or any(
+        n.get("key") not in dh
+        for n in notes if n.get("kind") == "solution_defect")
 
 
 
@@ -77340,11 +81996,15 @@ def _redrive_charge_handed(rec: dict, live: Iterable[dict]) -> list[dict]:
     return charge
 
 
-def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None) -> None:
+def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
+                           paused: str | None = None) -> None:
     """Hand back the key charge of a group cut off before its verdict, once
     per draw: a `"<key>@<n>"` already in `handed_refunds` (its draw was
     interrupted before) stays spent. Without this bound a run killed on every
-    attempt is granted the same swing on every resume (#544)."""
+    attempt is granted the same swing on every resume (#544). A group
+    leerie's own account pause cut off (`paused`) hands every key back,
+    however often, and counts none (DESIGN §13 *An account pause is not
+    charged*)."""
     if not charge:
         return
     refunds = rec.setdefault("handed_refunds", [])
@@ -77352,12 +82012,16 @@ def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None) -> None:
     draws = rec.setdefault("handed_draws", {})
     for c in charge:
         did = f"{c['key']}@{int(c['n'])}"
-        if did in refunds:
+        if did in refunds and not paused:
             log(f"  delivery re-drive: evidence {c['key']} was cut off before "
                 "a verdict again — it stays handed")
             continue
         handed.discard(c["key"])
         draws[c["key"]] = int(c["n"]) - 1
+        if paused:
+            log(f"  delivery re-drive: evidence {c['key']} was cut off by "
+                f"leerie's own {paused} pause — handed back, uncounted")
+            continue
         refunds.append(did)
         log(f"  delivery re-drive: evidence {c['key']} was cut off before a "
             "verdict — handed back once")
@@ -77385,11 +82049,13 @@ def _redrive_passing_rollback(ge: dict, live: Iterable[dict]
     pass (DESIGN §8 *Delivery re-drive* rule 8): it was undone for harm
     elsewhere, so its drive does not spend the item's key the first time.
     An item whose passing probe broke a pinned case keeps its own path —
-    contested (`probe_conflict`) or given a keep-both swing
-    (`keep_both_scheduled`) — and is not one."""
+    contested (`probe_conflict`), given a keep-both swing
+    (`keep_both_scheduled`), or its probe withdrawn (`probe_withdrawn`) —
+    and is not one."""
     after = ge.get("probes_after") or {}
     own = (set((ge.get("probe_conflict") or {}).get("items") or ())
-           | set(ge.get("keep_both_scheduled") or ()))
+           | set(ge.get("keep_both_scheduled") or ())
+           | set(ge.get("probe_withdrawn") or ()))
     out: list[tuple[int, list[str]]] = []
     for n in live:
         i = n.get("item_index")
@@ -77424,8 +82090,7 @@ def _redrive_probe_key(row: object) -> str:
         body = _read_beneath(d, d / rel, limit=_REDRIVE_PROBE_KEY_MAX)
     except OSError:
         return "falsifier"
-    return "falsifier:" + hashlib.sha256(
-        rel.encode() + b"\0" + body).hexdigest()[:16]
+    return "falsifier:" + _probe_digest(rel, body)
 
 
 def _redrive_evidence_keys(u: dict, row: object, *,
@@ -77728,8 +82393,43 @@ def _redrive_probe_sets(notes: Iterable[dict]) -> list[dict]:
     return [out[i] for i in sorted(out)]
 
 
-# The most conflicting test cases a contested probe's record and words name.
+def _redrive_set_sides(before: dict, after: dict,
+                       sets: dict) -> list[dict]:
+    """The shown held-out set cases a re-drive group's commit made pass, as
+    independent sides a run-written case it broke is judged against (DESIGN
+    §8 *A held-out set case the run's test contradicts is judged the same
+    way*): `[{set_case, set_index, dir, file, case_name}]`, by `set_case`
+    (`_redrive_fixed_cases`' `"<key>::<case id>"`), `case_name` the case ID
+    after ` :: ` as the facts script reads it. `before`/`after` are the
+    shown sets' failing files on the group's start and commit
+    (`_redrive_failing`), `sets` the valid sets by index. A key with no
+    per-case record names no case, so it is no side."""
+    out: list[dict] = []
+    for fc in _redrive_fixed_cases(before, after):
+        k, sep, cid = fc.partition("::")
+        if not sep or k not in before:
+            continue
+        v = before[k]
+        out.append({"set_case": fc, "set_index": v["set_index"],
+                    "dir": str(sets[v["set_index"]]["dir"]),
+                    "file": v["file"],
+                    "case_name": cid.split(" :: ", 1)[-1]})
+    return out
+
+
+# The most pinned cases a re-drive group's break is judged on: a bound on the
+# contradiction judge's calls, never a verdict.
 _REDRIVE_CONTEST_TESTS_MAX = 10
+
+
+def _redrive_break_judged(pinned: list[dict]) -> bool:
+    """Whether a group's broken pinned cases are few enough for the
+    contradiction judge to read (`_REDRIVE_CONTEST_TESTS_MAX`, base and
+    run-written together). Only such a break can contest a probe: one past
+    the bound is not adjudicated, so it is no evidence that the test and the
+    item conflict — it is the commit's regression, and the item is driven
+    again (DESIGN §8 *A break too wide to judge contests nothing*)."""
+    return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
 
 
 def _falsifier_probe_set(item_index: int, dir_: str, rel: str, *,
@@ -77888,8 +82588,68 @@ def _redrive_objections_by_item(raw: object) -> dict[int, list[dict]]:
     return out
 
 
+def _redrive_own_probe_pairs(rat: object, live: Iterable[dict],
+                             after: dict, watched: dict[int, dict]
+                             ) -> list[tuple[str, str]]:
+    """The `(handed, watched)` evidence-key pairs of a group (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*, point 3): for each
+    `unmet_item` note of `live` whose probe read `pass` on the group's
+    commit (`after`, `probes_after`) and whose item's watched probe the
+    ratchet saw flip (`rat["watch"]`), the note's falsifier key against the
+    watched sample's (`_redrive_probe_key`), both as
+    `"<item_index>:<key>"`."""
+    rows = rat.get("watch") if isinstance(rat, dict) else None
+    flipped = {w["item_index"] for w in rows or []
+               if isinstance(w, dict) and w.get("flip")
+               and isinstance(w.get("item_index"), int)}
+    out: set[tuple[str, str]] = set()
+    for n in live:
+        i = n.get("item_index")
+        if (n.get("kind") != "unmet_item" or i not in flipped
+                or after.get(str(i)) != "pass"):
+            continue
+        smp = (watched.get(i) or {}).get("sample")
+        wk = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+        for k in n.get("evidence_keys") or ():
+            if str(k).startswith("falsifier") and str(k) != wk:
+                out.add((f"{i}:{k}", f"{i}:{wk}"))
+    return sorted(out)
+
+
+def _redrive_own_probe_contests(pairs: Iterable[tuple[str, str]],
+                                rat: object, live: Iterable[dict], *,
+                                rnd: int, gi: int) -> list[dict]:
+    """A `contested_probes` record per item of `pairs` (a same-item trade
+    pair met a second time): kind `own_probes`, the handed probe's file and
+    the watched probe's case, so the item's probe is not driven again and
+    the outcome names both."""
+    rows = rat.get("watch") if isinstance(rat, dict) else None
+    cases = {w["item_index"]: str(w.get("case_id") or "")
+             for w in rows or [] if isinstance(w, dict) and w.get("flip")
+             and isinstance(w.get("item_index"), int)}
+    files = {n.get("item_index"): str((n.get("probe") or {}).get("file")
+                                      or "")
+             for n in live if n.get("kind") == "unmet_item"}
+    out: list[dict] = []
+    for i in sorted({int(a.split(":", 1)[0]) for a, _b in pairs}):
+        out.append({"item_index": i, "kind": "own_probes",
+                    "probe_test_file": files.get(i, ""),
+                    "watched_case": cases.get(i, ""), "tests": [],
+                    "round": rnd, "group": gi})
+    return out
+
+
 def _redrive_contest_text(c: dict) -> str:
     """A contested probe in words, for the outcome's reasons."""
+    if c.get("kind") == "own_probes":
+        return (f"item {c.get('item_index')}: two of its confirmed falsifier "
+                f"probes cannot both pass with the approaches tried — making "
+                f"{c.get('probe_test_file')} pass turned its watched probe "
+                f"case {c.get('watched_case')} from passing to failing twice "
+                f"(the last in round {c.get('round')}, group "
+                f"{c.get('group')}); each change was rolled back and the "
+                "probe is not driven again — the item reads two ways, a "
+                "person decides; the item stays unmet")
     tests = [str(x.get("id")) for x in c.get("tests") or []
              if isinstance(x, dict)]
     shown = tests[:5]
@@ -77963,7 +82723,7 @@ def _contradiction_user_prompt(pinned: tuple[str, str],
             + ", ".join(f"`code/{c}`" for c in code)
             + " (and anything else under `code/`).\n\n"
             "Can any implementation of the production code make both cases "
-            "pass? Decide the four facts and return them with quoted "
+            "pass? Decide the five facts and return them with quoted "
             "evidence.\n")
 
 
@@ -78019,27 +82779,61 @@ def _contradiction_status(res: dict, failures: list[str]) -> str:
     return "both_can_hold"
 
 
+def _contradiction_asks(verdict: dict) -> bool:
+    """Whether a verdict is a question for the intent resolver (DESIGN §11
+    source (c)): `unsettled`; and for a case of a test the run itself wrote
+    (`form: run`), `exclusive` too, and `both_can_hold` when both cases
+    drive the same entry point and assert the same observable (#659), or
+    when the joint implementation needs a distinction the production code
+    does not make today — a new branch, threshold, option or keying
+    (`needs_new_distinction`, #665): the judge passes both only by telling
+    the two cases apart, and whether the task wants that distinction, or
+    wants the run's test changed, is a reading of it (DESIGN §8 *"Both can
+    hold" does not keep a run-written case against an item*). A failed
+    judge (`error`) asks nothing."""
+    if verdict.get("error"):
+        return False
+    status = verdict.get("status")
+    if status == "unsettled":
+        return True
+    if verdict.get("form") != "run":
+        return False
+    if status == "exclusive":
+        return True
+    return status == "both_can_hold" and (
+        (verdict.get("same_entry_point") is True
+         and verdict.get("same_observable") is True)
+        or verdict.get("needs_new_distinction") is True)
+
+
 def _contradiction_rule(verdict: dict | None) -> str:
     """What a contradiction verdict does to its pinned case:
-    `task_required` on `exclusive`, and on `unsettled` when the intent
-    question it was handed to is decided `yes` (`intent_decision`, set by
-    `_contradiction_intent`; DESIGN §11 *Intent conflicts are settled with
-    evidence, else asked*, source (c)); else `regression` — the conflict
-    rule stands. A case of a test the run itself wrote (`form: run`) is
-    task-required only on the intent resolver's `yes`, `exclusive` or
-    `unsettled`: both sides were written from the task, so which one it
-    requires is a reading of it (DESIGN §8 *A test the run wrote is judged
-    too*)."""
+    `task_required` on `exclusive`, and on a verdict `_contradiction_asks`
+    hands to the intent resolver when its question is decided `yes`
+    (`intent_decision`, set by `_contradiction_intent`; DESIGN §11 *Intent
+    conflicts are settled with evidence, else asked*, source (c)); else
+    `regression` — the conflict rule stands. A case of a test the run itself
+    wrote (`form: run`) is task-required only on the intent resolver's
+    `yes`, never on `exclusive` alone: both sides were written from the
+    task, so which one it requires is a reading of it (DESIGN §8 *A test the
+    run wrote is judged too*)."""
     if not isinstance(verdict, dict):
         return "regression"
-    if verdict.get("form") == "run":
-        return ("task_required" if verdict.get("status") in (
-            "exclusive", "unsettled")
-            and verdict.get("intent_decision") == "yes" else "regression")
-    if verdict.get("status") == "exclusive":
+    if verdict.get("form") != "run" and verdict.get("status") == "exclusive":
         return "task_required"
-    return ("task_required" if verdict.get("status") == "unsettled"
+    return ("task_required" if _contradiction_asks(verdict)
             and verdict.get("intent_decision") == "yes" else "regression")
+
+
+def _contradiction_set_side(v: dict) -> tuple[str, str] | None:
+    """`(set index, case id)` of a verdict whose independent side is a
+    held-out set case (`set_case`, `"<set index>:<file>::<case id>"`), else
+    None: the side is an item's probe."""
+    sc = str(v.get("set_case") or "")
+    if not sc:
+        return None
+    i = sc.split(":", 1)[0]
+    return i, sc[len(f"{i}:{v.get('probe_test_file')}::"):]
 
 
 def _contradiction_question(v: dict, item: str,
@@ -78049,17 +82843,30 @@ def _contradiction_question(v: dict, item: str,
     task ask to change what that case pins? Not whether the item's probe may
     pass: a pair that can both hold answers that yes too, and the test would
     change for nothing (T9 bench 1). For a case of a test the run itself
-    wrote (`form: run`, `exclusive` or `unsettled`): does the task require
-    the behaviour the probe asserts, so the run's test case must change —
-    with every required item's words (`items`), since the run's test may
-    carry out another one (DESIGN §8 *A test the run wrote is judged
-    too*)."""
+    wrote (`form: run`, any verdict `_contradiction_asks` names): does the
+    task require the behaviour the probe asserts, so the run's test case
+    must change — with every required item's words (`items`), since the
+    run's test may carry out another one (DESIGN §8 *A test the run wrote
+    is judged too*); on a `both_can_hold`, with the joint implementation
+    the judge found (its `explanation`), so the resolver can tell a
+    distinction the task asks for from a special case for the two tests
+    (DESIGN §8 *"Both can hold" does not keep a run-written case against
+    an item*). A held-out set case as the other side (`set_case`, DESIGN §8
+    *A held-out set case the run's test contradicts is judged the same
+    way*) is named as such: it was written from the task, not for one
+    item."""
     q = v.get("quotes") if isinstance(v.get("quotes"), dict) else {}
     pinned, probe = q.get("pinned") or "", q.get("independent") or ""
-    probe_part = (f"A change that makes the run's probe for required item "
-                  f"{v.get('item_index')} (\"{item}\") pass breaks it; the "
-                  f"probe is `{v.get('probe_test_file')}`"
-                  + (f", asserting: \"{probe}\"" if probe else "") + ". ")
+    side = _contradiction_set_side(v)
+    probe_part = ((f"A change that makes the run's probe for required item "
+                   f"{v.get('item_index')} (\"{item}\") pass breaks it; the "
+                   f"probe is `{v.get('probe_test_file')}`")
+                  if side is None else
+                  (f"A change that makes held-out acceptance case `{side[1]}` "
+                   f"in set {side[0]}'s `{v.get('probe_test_file')}` — a test "
+                   "written from the task — pass breaks it")
+                  ) + (f", asserting: \"{probe}\"" if probe else "") + ". "
+    other = "the probe" if side is None else "that held-out case"
     if v.get("form") == "run":
         listed = [str(t)[:300] for t in items][:20]
         return ("A test case this run itself wrote earlier — not a test the "
@@ -78069,15 +82876,31 @@ def _contradiction_question(v: dict, item: str,
                 + probe_part
                 + ("An independent judge found that no implementation can "
                    "pass both." if v.get("status") == "exclusive" else
+                   "An independent judge found that one implementation "
+                   "could pass both only this way: \""
+                   + _normalize_risk_text(str(v.get("explanation") or ""),
+                                          600)
+                   + "\". If the task does not ask for that distinction, "
+                   "it is a special case written for these two tests, not "
+                   "a reason to keep this test case."
+                   if v.get("status") == "both_can_hold" else
                    "An independent judge could not settle whether one "
                    "implementation can pass both.")
                 + (" The task's required items: "
                    + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
                    + "." if listed else "")
-                + " Does the task require the behaviour the probe asserts, "
+                + f" Does the task require the behaviour {other} asserts, "
                 "so that this test case the run wrote must change to agree "
                 "with it? Answer no if this test case asserts what the task "
-                "requires — for this item or for any other required item.")
+                "requires — "
+                + ("for this item or for any other required item."
+                   if side is None else "for any required item.")
+                # The typed fact that tells a `no` meaning "both are
+                # required" from "this side asserts what the task does not
+                # ask" (DESIGN §8 *A probe the task does not ask for is
+                # withdrawn*): this names which statement it is about.
+                + " The statement this question is about — the one whose "
+                f"task_asks you state — is the behaviour {other} asserts.")
     return ("An existing test case, `" + str(v.get("case")) + "` in `"
             + str(v.get("file")) + "`, pins behaviour the repository has at "
             "the run's base"
@@ -78090,20 +82913,24 @@ def _contradiction_question(v: dict, item: str,
 
 async def _contradiction_intent(st: "State", caps: dict, models: dict,
                                 efforts: dict, v: dict) -> None:
-    """Source (c): hand an `unsettled` verdict (a judge that answered, not
-    one that failed) to the intent resolver, and record its decision on the
-    verdict as `intent_qid` / `intent_decision`. An open question is asked
-    now (`_stop_for_intent_questions`): on a terminal, once; unattended, the
+    """Source (c): hand a verdict `_contradiction_asks` names (a judge that
+    answered, not one that failed) to the intent resolver, and record its
+    decision on the verdict as `intent_qid` / `intent_decision`. An open
+    question is asked now (`_stop_for_intent_questions`): on a terminal,
+    once; unattended, the
     run exits `EXIT_NEEDS_ANSWERS` mid-group, a resume rolls the group back
     (`in_flight`) and the answer decides the same verdict next time."""
     run = v.get("form") == "run"
-    if v.get("error") or v.get("status") not in (
-            ("unsettled", "exclusive") if run else ("unsettled",)):
+    if not _contradiction_asks(v):
         return
     case = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(v.get("case") or ""))[:80]
     # A run-written form's question is its own: the key is over the text
-    # judged, so another form of the case is asked again.
-    qid = (f"intent-contradiction-{case}-i{v.get('item_index')}"
+    # judged, so another form of the case is asked again. A held-out set
+    # case as the other side is named by its own digest, not an item.
+    sc = str(v.get("set_case") or "")
+    other = ("s" + hashlib.sha256(sc.encode()).hexdigest()[:8] if sc
+             else f"i{v.get('item_index')}")
+    qid = (f"intent-contradiction-{case}-{other}"
            + (f"-run-{str(v.get('key') or '')[:8]}" if run else ""))
     items = st.data.get("required_items") or []
     i = v.get("item_index")
@@ -78113,12 +82940,91 @@ async def _contradiction_intent(st: "State", caps: dict, models: dict,
         st, qid, _contradiction_question(v, text, texts if run else ()),
         {"case": v.get("case"), "file": v.get("file"), "item_index": i,
          "probe_test_file": v.get("probe_test_file"),
+         **({"set_case": sc} if sc else {}),
          **({"form": "run", "rev": v.get("rev")} if run else {})},
         caps, models, efforts)
     if d is None:
         _stop_for_intent_questions(st)
         d = _intent_decision(st, qid)
     v["intent_qid"], v["intent_decision"] = qid, d
+
+
+def _contradiction_probe_not_required(st: "State", v: object) -> bool:
+    """Whether a contradiction verdict withdraws its probe (DESIGN §8 *A
+    probe the task does not ask for is withdrawn*): a run-written case's
+    question decided `no` by a settled, trusted resolver verdict whose typed
+    facts say the task asks for none of what the probe asserts
+    (`_intent_no_class` `not_required`). A user's `no` states no facts and
+    withdraws nothing; `task_asks` `all` or `part` keeps the conflict rule."""
+    if (not isinstance(v, dict) or v.get("form") != "run"
+            or _contradiction_set_side(v) is not None):
+        return False
+    qid = v.get("intent_qid")
+    if not isinstance(qid, str) or not qid:
+        return False
+    q = (st.data.get("intent_questions") or {}).get(qid)
+    verdict = q.get("verdict") if isinstance(q, dict) else None
+    return (_intent_decided_by(st, qid) == "resolver"
+            and _intent_decision(st, qid) == "no"
+            and _intent_no_class(verdict) == "not_required")
+
+
+def _redrive_withdraw_probes(st: "State", rec: dict,
+                             probe_fixed: Iterable[int], pinned: list[dict],
+                             probe_sets: list[dict], *, rnd: int,
+                             gi: int) -> set[int]:
+    """Withdraw each `probe_fixed` item's probe that a verdict on one of the
+    `pinned` cases this group broke names not required by the task
+    (`_contradiction_probe_not_required`), unless a verdict of the item made
+    one of them task-required (DESIGN §8 *A probe the task does not ask for
+    is withdrawn*). The row's falsifier sample whose saved probe is the one
+    the group was handed (`probe_sets`) is marked unconfirmed with the
+    question that withdrew it — no reader takes an unconfirmed sample as
+    the item's evidence — and the withdrawal is recorded in
+    `rec["withdrawn_probes"]`. Returns the items withdrawn: they get no
+    keep-both swing and no contest, and are re-judged without the probe."""
+    pinned_ids = {str(c.get("id")) for c in pinned}
+    sets = {p_.get("item_index"): p_ for p_ in probe_sets
+            if isinstance(p_, dict)}
+    gate = st.data.get("delivery_gate") or {}
+    rows = {r.get("item_index"): r for r in gate.get("items") or []
+            if isinstance(r, dict)}
+    out: set[int] = set()
+    for i in probe_fixed:
+        vs = [v for v in rec.get("contradiction_verdicts") or []
+              if isinstance(v, dict) and v.get("item_index") == i
+              and str(v.get("case")) in pinned_ids]
+        by = next((v for v in vs if _contradiction_probe_not_required(st, v)),
+                  None)
+        p_ = sets.get(i)
+        if (by is None or p_ is None or any(
+                _contradiction_rule(v) == "task_required" for v in vs)):
+            continue
+        fi = (rows.get(i) or {}).get("falsifier")
+        hit = False
+        for s_ in (fi.get("samples") or []) if isinstance(fi, dict) else []:
+            saved = s_.get("probe_saved") if isinstance(s_, dict) else None
+            if (s_.get("confirmed") and isinstance(saved, dict)
+                    and str(saved.get("dir")) == str(p_.get("dir"))
+                    and [str(saved.get("file"))] == [
+                        str(f) for f in p_.get("defect_files") or []]):
+                s_["confirmed"] = False
+                s_["withdrawn"] = {"qid": by["intent_qid"], "round": rnd,
+                                   "group": gi}
+                hit = True
+        if not hit:
+            continue
+        fi["confirmed"] = any(isinstance(s_, dict) and s_.get("confirmed")
+                              for s_ in fi.get("samples") or [])
+        rec.setdefault("withdrawn_probes", []).append({
+            "item_index": i,
+            "probe_test_file": (p_.get("defect_files") or [""])[0],
+            "qid": by["intent_qid"], "round": rnd, "group": gi})
+        out.add(i)
+    if out:
+        st.data["delivery_gate"] = gate
+        st.save()
+    return out
 
 
 def _redrive_task_required_cases(rec: object) -> dict[str, dict]:
@@ -78149,10 +83055,16 @@ async def _contradiction_facts(st: "State", view: str, src: Path, rel: str,
 
 async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict, *,
-                                 base: str, case: dict, item_index: int,
-                                 probe: dict, rnd: int, gi: int) -> dict:
+                                 base: str, case: dict,
+                                 item_index: int | None, probe: dict,
+                                 rnd: int, gi: int) -> dict:
     """One `contradiction_judge` verdict on a pinned case (`{id, file}`)
-    against item `item_index`'s shown probe (`{dir, file, case_name}`),
+    against item `item_index`'s shown probe (`{dir, file, case_name}`) — or,
+    with `item_index` None, against a shown held-out set case the group's
+    commit made pass (`_redrive_set_sides`: `{set_case, set_index, dir,
+    file, case_name}`, judged against a run-written case only; DESIGN §8
+    *A held-out set case the run's test contradicts is judged the same
+    way*), the verdict then carrying `set_case`,
     appended to `rec["contradiction_verdicts"]` — or the one already there
     for the same case and probe, since neither changes during a run (a call
     that failed is asked again). The judge is given the pinned file as the
@@ -78169,13 +83081,16 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     wrote, never the group's rewrite, with the code both tests reach there;
     its verdict records `form` and `rev`, and its `key` is over that text,
     so it is reused while the text is unchanged and never stands for
-    another form (DESIGN §8 *A test the run wrote is judged too*)."""
+    another form (DESIGN §8 *A test the run wrote is judged too*). A set
+    side's key also covers its case: a set file holds several."""
     rel, prel = str(case.get("file") or ""), str(probe.get("file") or "")
+    set_case = str(probe.get("set_case") or "")
     run = case.get("form") == "run" and bool(case.get("rev"))
     at = str(case["rev"]) if run else base
     out: dict = {"case": str(case.get("id") or ""), "file": rel,
                  "item_index": item_index, "probe_test_file": prel,
                  "round": rnd, "group": gi, "status": "unsettled",
+                 **({"set_case": set_case} if set_case else {}),
                  **({"form": "run", "rev": at} if run else {})}
     verdicts = rec.setdefault("contradiction_verdicts", [])
     repo = _run_repo(st)
@@ -78196,7 +83111,8 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     form = ("run:" + hashlib.sha256(pinned_src.encode()).hexdigest()
             if run else base)
     key = hashlib.sha256("\0".join(
-        (out["case"], form, rel, prel, probe_src)).encode()).hexdigest()[:16]
+        (out["case"], form, rel, prel, probe_src,
+         *((set_case,) if set_case else ()))).encode()).hexdigest()[:16]
     out["key"] = key
     for v in verdicts:
         if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
@@ -78248,7 +83164,9 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
             allowed_tools=CONTRADICTION_JUDGE_TOOLS,
             max_turns=CONTRADICTION_JUDGE_MAX_TURNS, autonomous=False,
             caps=caps, st=st, model=model, effort=effort,
-            sid=f"contradiction_judge-r{rnd}g{gi}-i{item_index}-{key[:8]}")
+            sid=(f"contradiction_judge-r{rnd}g{gi}-"
+                 + (f"s{probe.get('set_index')}" if set_case
+                    else f"i{item_index}") + f"-{key[:8]}"))
     except (WorkerError, subprocess.TimeoutExpired) as e:
         out["error"] = _brief_worker_exc(e)
         verdicts.append(out)
@@ -78261,7 +83179,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         {t: (facts[t].get("asserts") or []) for t in facts})
     out.update({k: res.get(k) for k in (
         "same_entry_point", "same_input_by_meaning", "same_observable",
-        "mutually_exclusive")})
+        "mutually_exclusive", "needs_new_distinction")})
     out["evidence"] = [
         {"test": str(e.get("test")),
          "quote": str(e.get("quote"))[:_CONTRADICTION_TEXT_MAX]}
@@ -78280,10 +83198,12 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict,
                                  pinned: list[dict], probes: dict[int, dict],
                                  *, rnd: int, gi: int,
-                                 run_probes: dict[int, dict] | None = None
+                                 run_probes: dict[int, dict] | None = None,
+                                 set_sides: Iterable[dict] = ()
                                  ) -> dict[str, dict]:
     """{case id: its `exclusive` verdict} for the pinned cases a group's
-    commit broke while making shown probes pass (`pinned`,
+    commit broke while making shown probes, or shown held-out set cases,
+    pass (`pinned`,
     `_redrive_pinned_breaks`; `probes`, item index -> the probe the group was
     handed) — only when EVERY one is task-required by some item's probe
     (`_contradiction_verdict`, items in order, the first `exclusive` wins);
@@ -78293,14 +83213,23 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     (`_redrive_keep_both_schedule`) needs a verdict on every broken case, and
     stopping at the first would leave a second case unjudged and the swing
     unreachable (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*). More cases than `_REDRIVE_CONTEST_TESTS_MAX`, base and
-    run-written together, are not judged. A case of a test the run wrote
+    contested*). Cases `_redrive_break_judged` refuses (more than
+    `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written together) are not
+    judged. A case of a test the run wrote
     (`form: run`) is judged against `run_probes` when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
-    none ends the route like a case no item settles."""
+    none ends the route like a case no item settles. A run-written case is
+    judged, after its probes, against each shown held-out set case the
+    commit made pass (`set_sides`, `_redrive_set_sides`; DESIGN §8 *A
+    held-out set case the run's test contradicts is judged the same way*),
+    none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`: the bound
+    on the cases broken bounds the sides judged too."""
     base = _diff_base(st) or ""
-    if not pinned or not (probes or run_probes) or not base or len(
-            pinned) > _REDRIVE_CONTEST_TESTS_MAX:
+    sides = list(set_sides)
+    if len(sides) > _REDRIVE_CONTEST_TESTS_MAX:
+        sides = []
+    if (not pinned or not (probes or run_probes or sides) or not base
+            or not _redrive_break_judged(pinned)):
         return {}
     out: dict[str, dict] = {}
     settled_all = True
@@ -78308,22 +83237,30 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     for case in pinned:
         got = None
         reconcilable = False
-        ps = (run_probes if case.get("form") == "run"
-              and run_probes is not None else probes)
-        for i in sorted(ps):
+        run = case.get("form") == "run"
+        ps = run_probes if run and run_probes is not None else probes
+        against = ([(i, ps[i]) for i in sorted(ps)]
+                   + ([(None, s_) for s_ in sides] if run else []))
+        for i, side in against:
             v = await _contradiction_verdict(
                 st, caps, models, efforts, staging, rec, base=base,
-                case=case, item_index=i, probe=ps[i], rnd=rnd, gi=gi)
+                case=case, item_index=i, probe=side, rnd=rnd, gi=gi)
             log(f"  delivery re-drive r{rnd} g{gi}: contradiction judge on "
-                f"{case.get('id')} vs item {i}'s probe: {v['status']}"
+                f"{case.get('id')} vs "
+                + (f"item {i}'s probe" if i is not None
+                   else f"held-out case {side['set_case']}")
+                + f": {v['status']}"
                 + (f" ({'; '.join(v['failures'][:2])})"
                    if v.get("failures") else "")
                 + (f" ({v['error']})" if v.get("error") else ""))
             await _contradiction_intent(st, caps, models, efforts, v)
+            # Read before the break: a `both_can_hold` the resolver made
+            # task-required (a run-written case, `_contradiction_asks`) keeps
+            # the rest of the group's cases judged, as any `both_can_hold`.
+            reconcilable = reconcilable or v.get("status") == "both_can_hold"
             if _contradiction_rule(v) == "task_required":
                 got = v
                 break
-            reconcilable = reconcilable or v.get("status") == "both_can_hold"
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
             settled_all = False
@@ -78341,20 +83278,32 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
     regressions it restored (DESIGN §8 rule 4), so the commit stands."""
     q = (v.get("quotes") or {}).get("independent") or ""
     if v.get("form") == "run":
-        return (f"required item {v.get('item_index')} contradicts this test "
-                f"case, which this run itself wrote earlier: no "
-                f"implementation passes both it and the item's probe "
-                f"{v.get('probe_test_file')}"
+        side = _contradiction_set_side(v)
+        who, it, that = (
+            (f"required item {v.get('item_index')}", "the item's probe",
+             "the probe's") if side is None else
+            (f"held-out set {side[0]}'s case `{side[1]}`", "that case",
+             "that case's"))
+        return (f"{who} contradicts this test "
+                f"case, which this run itself wrote earlier: "
+                + (f"it and {it} could both pass only through a "
+                   "special case the task does not ask for"
+                   if v.get("status") == "both_can_hold" else
+                   f"no implementation passes both it and {it}")
+                + f" {v.get('probe_test_file')}"
                 + (f" (which asserts `{_normalize_risk_text(q, 300)}`)" if q
                    else "")
-                + ", and the task requires the probe's behaviour (intent "
+                + f", and the task requires {that} behaviour (intent "
                 f"question {v.get('intent_qid')}: yes). "
                 + ("The re-drive kept the change that left it failing, for "
                    "the regressions it restored. " if kept else
                    "An earlier re-drive attempt left it failing and was "
                    "reverted. ")
-                + "Change this test case to what the item requires; do not "
-                "leave it failing, and do not restore the old behaviour.")
+                + ("Change this test case to what the item requires"
+                   if side is None else
+                   "Change this test case to what that case asserts")
+                + "; do not leave it failing, and do not restore the old "
+                "behaviour.")
     return (f"required item {v.get('item_index')} contradicts this existing "
             f"test case: no implementation passes both it and the item's "
             f"probe {v.get('probe_test_file')}"
@@ -78368,6 +83317,49 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
                "reverted. ")
             + "Change this test case to what the item requires; do "
             "not leave it failing, and do not restore the old behaviour.")
+
+
+def _redrive_break_note(k: str, settled: dict[str, dict],
+                        run_written: set[str], *, kept: bool) -> dict:
+    """The `control_regression` note for a confirmed new failure `k` a
+    re-drive group's commit caused (`kept`: the group was kept for the
+    regressions it restored, DESIGN §8 rule 4; else rolled back). A
+    task-required case (`settled`) gets `_redrive_task_required_detail`. A
+    case of a test the run itself wrote (`run_written`, `form: run` in
+    `_redrive_pinned_breaks`) is never called an existing test nor kept
+    passing on its own authority: it is the run's own work, which never
+    outranks a required item, so the fixer is told not to special-case its
+    values to keep it, and to meet the items and commit even if that breaks
+    it again — the orchestrator judges which one the task requires (DESIGN
+    §8 *"Both can hold" does not keep a run-written case against an item*;
+    #659). Any other case is an existing test's."""
+    if k in settled:
+        detail = _redrive_task_required_detail(settled[k], kept=kept)
+    elif k in run_written:
+        detail = (("the re-drive kept the change that broke this test case "
+                   "(confirmed against the tree before it) because it "
+                   "restored more regressions than it broke. "
+                   if kept else "an earlier re-drive attempt broke this test "
+                   "case (confirmed against the tree before it) and was "
+                   "reverted. ")
+                  + "It is a test this run itself wrote earlier — not a test "
+                  "the repository had at the run's base — and it never "
+                  "outranks a required item. Do not special-case the values "
+                  "this test uses to keep it passing. Meet the required "
+                  "items; if meeting one breaks this test case again, commit "
+                  "anyway: the orchestrator judges which of the two the task "
+                  "requires.")
+    elif kept:
+        detail = ("the re-drive kept the change that broke this existing "
+                  "test (confirmed against the tree before it) because it "
+                  "restored more regressions than it broke. Make it pass "
+                  "again without undoing what was restored.")
+    else:
+        detail = ("an earlier re-drive attempt broke this existing test "
+                  "(confirmed against the tree before it) and was reverted. "
+                  "Keep it passing.")
+    return {"kind": "control_regression", "key": k, "test": k,
+            "detail": detail}
 
 
 def _redrive_run_test_licence(newv: dict, settled: dict[str, dict],
@@ -78389,30 +83381,39 @@ def _redrive_run_test_licence(newv: dict, settled: dict[str, dict],
 def _redrive_run_test_note(licensed: list[tuple[str, dict]],
                            files: dict[str, str],
                            items: list[dict]) -> str:
-    """The follow-up note: each run-written case the item wins, its file,
-    the item and the probe's quoted assertion; change those cases, nothing
-    else."""
+    """The follow-up note: each run-written case the other side wins, its
+    file, the item and its probe — or the held-out set and its case
+    (`set_case`) — and that side's quoted assertion; change those cases,
+    nothing else."""
     rows = []
     for c, v in licensed:
         i = v.get("item_index")
         item = (str(items[i].get("item") or "")[:400]
                 if isinstance(i, int) and 0 <= i < len(items) else "")
         q = (v.get("quotes") or {}).get("independent") or ""
+        side = _contradiction_set_side(v)
         rows.append(f"  - `{c}` in `{files.get(c) or v.get('file')}`: "
-                    f"required item {i} (\"{item}\") contradicts it — no "
-                    "implementation passes both it and the item's probe "
-                    f"`{v.get('probe_test_file')}`"
+                    + (f"required item {i} (\"{item}\") contradicts it — no "
+                       "implementation passes both it and the item's probe "
+                       f"`{v.get('probe_test_file')}`" if side is None else
+                       f"held-out set {side[0]}'s case `{side[1]}` in "
+                       f"`{v.get('probe_test_file')}` contradicts it — no "
+                       "implementation passes both")
                     + (f", which asserts `{_normalize_risk_text(q, 300)}`"
                        if q else "")
-                    + "; the task requires the probe's behaviour.")
+                    + ("; the task requires the probe's behaviour."
+                       if side is None else
+                       "; the task requires that case's behaviour."))
     return ("SAME-ROUND FOLLOW-UP: your commit made the falsifier probe(s) "
-            "pass and broke only these test cases, which this run itself "
+            "or held-out case(s) named below pass and broke only these test "
+            "cases, which this run itself "
             "wrote earlier (they are not tests the repository had at the "
             "run's base). A contradiction judge found each cannot pass "
-            "together with the item's probe, and the task requires the "
-            "probe's behaviour:\n" + "\n".join(rows) + "\n"
-            "Change each of these test cases to assert what its item "
-            "requires, keep your production change, and commit. Change no "
+            "together with the probe or case named beside it, and the task "
+            "requires that one's behaviour:\n" + "\n".join(rows) + "\n"
+            "Change each of these test cases to assert what the probe or "
+            "case beside it requires, keep your production change, and "
+            "commit. Change no "
             "other test file, do not leave these cases failing, and do not "
             "restore the old behaviour.")
 
@@ -78426,7 +83427,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    pre_sha: str, post_sha: str) -> str | None:
     """The same-round follow-up (DESIGN §8 *A test the run wrote is judged
     too*): the group's implementer, on its own commit `post_sha`, changes
-    the run-written cases the item wins (`licensed`). Recorded in
+    the run-written cases an item's probe or a held-out set case wins
+    (`licensed`). Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
     failures), or a void follow-up (`void`: it left its tree unclean, or
@@ -78437,6 +83439,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
             "files": sorted(set(files.values())),
             "items": sorted({v.get("item_index") for _c, v in licensed
                              if isinstance(v.get("item_index"), int)}),
+            "sets": sorted({str(v["set_case"]) for _c, v in licensed
+                            if v.get("set_case")}),
             "from_sha": post_sha}
     ge["run_test_change"] = rec_
     log(f"  {label}: {len(licensed)} case(s) of tests the run wrote are "
@@ -78792,7 +83796,10 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
     `{dir, bin, command, src, run_files, name_flag, probes{item_index:
     path}}`. Nothing is written to `staging`. It runs inside the
     implementer's own process tree, so a database the implementer has
-    (`claude_p(db=True)`) is the self-check's through its environment.
+    (`claude_p(db=True)`) is the self-check's through its environment; the
+    config's `database_url` is that database's URL (the implementer's sid
+    is `label`), against which the self-check tells a call that has it from
+    one that does not (`selfcheck_main`, #686).
 
     A probe confirmed through the run's browser suite (`via_browser_suite`)
     runs through the suite's own command and its CI's environment, never
@@ -78844,16 +83851,19 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
         suite_cfg = {"template": suite["template"],
                      "files": sorted(suite_files),
                      "env": {k: v for k, v in _browser_suite_env(suite).items()
-                             if not (db and k in TEST_DB_ENV_NAMES)}}
+                             if not (db and k in TEST_DB_ENV_NAMES)},
+                     "database": db}
         runners.append(str(suite.get("runner") or ""))
     flags = {_SELFCHECK_NAME_FLAGS.get(r or "") for r in runners}
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     (root / "run").mkdir(mode=0o700, exist_ok=True)
+    target = _test_db_target(st, str(staging), label)
     cfg = {"tree": str(staging), "repo_root": str(st.repo_root),
            "sets": sets, "run_files": run_files,
            "snap_root": str(_selfcheck_copies(st.run_dir, label)),
-           "env": {}, "suite": suite_cfg,
+           "env": {}, "database_url": target[2] if target else None,
+           "suite": suite_cfg,
            "forbidden": _forbidden_specs(getattr(st, "data", None)),
            "timeout": float(caps.get("worker_timeout_sec",
                                      DEFAULT_CAPS["worker_timeout_sec"])),
@@ -79102,7 +84112,9 @@ def selfcheck_main(argv: list[str]) -> int:
     against a copy of the worker's current working tree, outside it (DESIGN
     §8 *A held-out set never enters a tree a worker commits from*). Exit:
     the runner's, 3 for a set path the tree already has, 2 for a usage
-    error, 124 for a timeout."""
+    error or a call that launched no failing channel and left one unrun (a
+    channel the task forbids, or one needing the database its worker was
+    not handed), 124 for a timeout."""
     if len(argv) < 2:
         _selfcheck_say("usage: leerie-selfcheck [set file…] [-t PATTERN] "
                        "[runner args…]")
@@ -79210,7 +84222,14 @@ def selfcheck_main(argv: list[str]) -> int:
         # The call's exit only once its runs end: a signal mid-run leaves
         # it unset (99), never a pass.
         got = 0
-        refused = False
+        unrun = False
+        # The database the evaluation runs these files with: the worker's
+        # own, which the call has only when its environment carries the URL
+        # the wrapper composed for it (DESIGN §8, #686).
+        db_url = cfg.get("database_url")
+        has_db = bool(db_url) and (os.environ.get("DATABASE_URL")
+                                   == db_url
+                                   == os.environ.get("DIRECT_URL"))
         for cmd, genv, files in runs:
             # The one gate every launch of a repository command passes
             # (DESIGN §9 *A command the task forbids*), the suite's own
@@ -79220,12 +84239,27 @@ def selfcheck_main(argv: list[str]) -> int:
             try:
                 run_argv = _blt_shell_argv(cmd, cfg.get("forbidden") or [])
             except ForbiddenByTask as e:
-                refused = True
+                unrun = True
                 rec["forbidden"] = str(e)
                 rec.setdefault("unmeasured", {}).update(
                     {f: "forbidden_by_task" for f in files})
                 _selfcheck_say(f"SELF-CHECK UNMEASURED: {', '.join(files)} "
                                f"not run — {e}")
+                continue
+            # Run without the database it is evaluated with, a file fails
+            # for the missing database, not the defect: no verdict, never a
+            # failed run.
+            if (db_url and not has_db
+                    and (files[0] not in on_suite or sc.get("database"))):
+                unrun = True
+                rec.setdefault("unmeasured", {}).update(
+                    {f: "no_database" for f in files})
+                _selfcheck_say(
+                    f"SELF-CHECK UNMEASURED: {', '.join(files)} not run — no "
+                    "database: the evaluation runs these files against a "
+                    "throwaway database, and this session's DATABASE_URL "
+                    "and DIRECT_URL are not the one leerie prepared for it. "
+                    "This call measured nothing; it is not a failure.")
                 continue
             env = {**_repo_command_env(), **(cfg.get("env") or {}), **genv,
                    "GIT_CEILING_DIRECTORIES": str(root)}
@@ -79251,9 +84285,9 @@ def selfcheck_main(argv: list[str]) -> int:
                 got = one
             if one == 124:
                 break
-        # A refused channel leaves the call without a verdict for its files:
-        # never read as passed (exit 2, which reports neither).
-        rc = 2 if refused and got == 0 else got
+        # A channel not launched leaves the call without a verdict for its
+        # files: never read as passed (exit 2, which reports neither).
+        rc = 2 if unrun and got == 0 else got
         rec["secs_run"] = round(time.monotonic() - t1, 2)
         return rc
     finally:
@@ -79723,6 +84757,8 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                 user_prompt=user_prompt, system_prompt=system_prompt,
                 schema_key="delivery_ratchet", cwd=str(cwd),
                 allowed_tools=SATISFIED_PROBE_TOOLS,
+                # Its input names `pre_sha` (`git diff <pre_sha> HEAD`).
+                read_revisions=[pre_sha],
                 max_turns=min(30 + 6 * len(pack), 90), autonomous=False,
                 caps=caps, st=st,
                 model=models.get("delivery_ratchet", MODEL_DEFAULT),
@@ -79949,8 +84985,12 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
     disc: dict = {"skipped": "near stage" if after.get("near_stage")
                   else "not repeated: the round is already rejected"}
     if (not newv["new"] or may_keep) and not after.get("near_stage"):
+        after_files = dict(after.get("files") or {})
         disc = await _intermittent_discovery(
             st, caps, str(staging), after.get("command") or "", pre_sha,
+            suspects=_discovery_suspects(
+                st, {c: after_files.get(c) for c in after.get("ids") or []},
+                before.get("ids") or [], _settled_ids(newv)),
             log_path=log_path, label=f"{label}-discovery", partial_ok=False)
     messages: dict[str, list[str]] = {}
     for cid, msg in (after.get("messages") or {}).items():
@@ -79984,6 +85024,11 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
         "files", "repeats_required", "repeats_run", "budget_exhausted",
         "fail_counts", "skipped", "deferred") if k in disc}
     newv["load_error"] = sorted(set(newv.get("new") or []) & load_error)
+    if not after.get("near_stage"):
+        _record_observed_failures(st, {
+            c: files.get(c)
+            for c in (set(after.get("ids") or []) | found)
+            - set(before.get("ids") or []) - _settled_ids(newv)})
     return newv
 
 
@@ -80075,9 +85120,10 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
                      "flip": False}
         unchecked = False
         try:
-            got = await _redrive_probe_flips(st, caps, smp, pre_sha,
-                                             post_sha,
-                                             label=f"{label}-watch-i{i}")
+            with _command_purpose(reason="ratchet_watch"):
+                got = await _redrive_probe_flips(st, caps, smp, pre_sha,
+                                                 post_sha,
+                                                 label=f"{label}-watch-i{i}")
             row.update(pre=got.get("pre"), post=got.get("post"),
                        flip=bool(got.get("flip")))
             for k in ("pre_unmeasured", "post_unmeasured"):
@@ -80146,7 +85192,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
                             efforts: dict, staging: Path, pre_sha: str,
                             post_sha: str, *, exec_result: dict | None,
                             label: str,
-                            breaks_may_be_kept: bool = False) -> dict:
+                            breaks_may_be_kept: bool = False,
+                            steps: dict | None = None) -> dict:
     """Re-verify the previously met required items after one repair
     (`pre_sha`..`post_sha`, staging at `post_sha`). An item with
     `untouched_paths` is settled in code (`_d1_untouched_verdict`); the
@@ -80166,10 +85213,15 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     `unverified` the prior met items no route read on `post_sha` (a
     failed classifier or judge pack, or an execution item its ID diff did
     not measure — `exec_unchecked`), which the caller marks unknown
-    (`_ratchet_mark_unverified`), never keeps met."""
+    (`_ratchet_mark_unverified`), never keeps met. `steps`, a dict inside
+    `st.data` recording a round's progress (the acceptance gate's
+    `round_pre`), holds the merge checks once measured: a resume reads them
+    there instead of measuring `post_sha` again (DESIGN §8 *A repair
+    round's progress is recorded step by step, and a resume continues
+    it*)."""
     ex = exec_result or {}
     out: dict = {"pre_sha": pre_sha, "post_sha": post_sha, "prior_met": [],
-                 "untouched": [], "execution": [], "exec_flagged": [],
+                 "untouched": [], "commands": [], "execution": [], "exec_flagged": [],
                  "exec_unchecked": [], "judge": None, "regressed": [],
                  "unverified": [],
                  "new_failures": list(ex.get("new") or []),
@@ -80184,8 +85236,14 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         # green*); a round its tests already reject pays for none, but one
         # that may be kept with its breaks is not rejected by them.
         try:
-            mc = await _ci_round_regressions(st, caps, staging, pre_sha,
-                                             post_sha, label=label)
+            if steps is not None and "merge_checks" in steps:
+                mc = steps["merge_checks"]
+            else:
+                mc = await _ci_round_regressions(st, caps, staging, pre_sha,
+                                                 post_sha, label=label)
+                if steps is not None:
+                    steps["merge_checks"] = mc
+                    st.save()
         except Exception as e:
             mc = {"error": f"{type(e).__name__}: {e}"[:300]}
             log(f"  delivery ratchet {label}: the merge checks raised "
@@ -80220,6 +85278,15 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         paths = normalized[i].get("untouched_paths")
         v = (_d1_untouched_verdict(staging, own, paths)
              if isinstance(paths, list) and paths else None)
+        cmd = _item_passing_command(normalized[i]) if v is None else None
+        cv = (await _passing_command_verdict(st, caps, post_sha, cmd)
+              if cmd is not None else None)
+        if cv is not None:
+            out["commands"].append(
+                {"item_index": i, "met": cv["met"], "rc": cv["rc"]})
+            if not cv["met"]:
+                regressed.add(i)
+            continue
         if v is None:
             rest.append(i)
             continue
@@ -80275,7 +85342,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     # candidates unsettled (`exec_unchecked`) was not read either — the
     # route review round 14 M3 drove, which had kept such an item `met`
     # and re-keyed to the repair's commit.
-    read = {u["item_index"] for u in out["untouched"]}
+    read = ({u["item_index"] for u in out["untouched"]}
+            | {c["item_index"] for c in out["commands"]})
     if kinds is not None:
         read |= set(out["execution"]) - set(out["exec_unchecked"])
         judge = out["judge"] if isinstance(out["judge"], dict) else {}
@@ -81508,6 +86576,88 @@ def _comment_only_change(path: str, before: bytes | None,
     return True
 
 
+# DESIGN §8 *No re-drive round changes a test the run added* (#700): the
+# separators and quote marks a formatter adds, drops or swaps. An anonymous
+# leaf made of them alone is layout, and so is a leaf of quote marks alone
+# that opens or closes its node (a grammar may name a string's delimiters);
+# every other byte of the file is the test.
+_LAYOUT_SEPARATOR_BYTES = frozenset(b",;'\"`")
+_LAYOUT_QUOTE_BYTES = frozenset(b"'\"`")
+
+
+def _layout_form(path: str, source: bytes) -> tuple | None:
+    """One blob's parse tree with its layout set aside: each node
+    `("node", type, children)` with its children sorted, so their order is
+    not compared; each leaf `("tok", type, bytes)`, comments included, but
+    an anonymous leaf made only of `_LAYOUT_SEPARATOR_BYTES`, or a leaf made
+    only of `_LAYOUT_QUOTE_BYTES` that is the first or last of two or more
+    children (a string's delimiters), which is dropped.
+    Whitespace is no token. None when no grammar knows the path or the blob
+    does not parse cleanly. Built without recursion: a test file's tree can
+    nest deeper than Python's stack."""
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+        lang = tslp.detect_language(path)
+        if not lang:
+            return None
+        root = Parser(tslp.get_language(lang)).parse(source).root_node
+    except Exception:
+        return None
+    if root.has_error:
+        return None
+    done: dict[int, list[tuple]] = {}
+    stack: list[tuple[object, int, int | None, bool]] = [
+        (root, 0, None, False)]
+    out: tuple | None = None
+    nid = 0
+    while stack:
+        n, me, parent, edge = stack.pop()
+        if me < 0:
+            form: tuple | None = ("node", n.type,
+                                  tuple(sorted(done.pop(-me))))
+        elif n.child_count == 0:
+            text = source[n.start_byte:n.end_byte]
+            layout = (
+                (not n.is_named
+                 and all(b in _LAYOUT_SEPARATOR_BYTES for b in text))
+                or (edge and bool(text)
+                    and all(b in _LAYOUT_QUOTE_BYTES for b in text)))
+            form = None if layout else ("tok", n.type, text)
+        else:
+            nid += 1
+            done[nid] = []
+            stack.append((n, -nid, parent, edge))
+            kids = n.children
+            last = len(kids) - 1
+            stack.extend((c, 0, nid, last > 0 and i in (0, last))
+                         for i, c in reversed(list(enumerate(kids))))
+            continue
+        if form is None:
+            continue
+        if parent is None:
+            out = form
+        else:
+            done[parent].append(form)
+    return out
+
+
+def _layout_only_change(path: str, before: bytes | None,
+                        after: bytes | None) -> bool:
+    """Whether `after` differs from `before` in layout alone (DESIGN §8 *No
+    re-drive round changes a test the run added*, #700): the same
+    `_layout_form` — the same nodes holding the same names, literals,
+    operators, keywords and comments, in any order, with any whitespace,
+    separators and quote marks. False when either is missing or does not
+    parse."""
+    if before is None or after is None:
+        return False
+    if before == after:
+        return True
+    a = _layout_form(path, before)
+    return a is not None and a == _layout_form(path, after)
+
+
 def _comment_only_files(repo: str | Path, pre_sha: str, post_sha: str,
                         globs: list[str] | None = None) -> list[str]:
     """The test-case files (`_base_form_case`, a suffix outside
@@ -81537,14 +86687,36 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     True when both report at least one case and the same case IDs with the
     same outcomes, False when they differ, None when unmeasured (no report,
     no scoped test command, a path not written through, or staging not at
-    `post_sha`). `only`: just those of the files."""
-    repo = _run_repo(st)
-    globs = resolve_test_file_globs(st.repo_root)
-    files = await asyncio.to_thread(_comment_only_files, repo, pre_sha,
-                                    post_sha, globs)
+    `post_sha`). `only`: just those of the files. Measured by
+    `_same_cases_verdicts`."""
+    files = await asyncio.to_thread(
+        _comment_only_files, _run_repo(st), pre_sha, post_sha,
+        resolve_test_file_globs(st.repo_root))
     if only is not None:
         keep = set(only)
         files = [f for f in files if f in keep]
+    return await _same_cases_verdicts(st, caps, staging, pre_sha, post_sha,
+                                      files, label=label, log_path=log_path)
+
+
+async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
+                               pre_sha: str, post_sha: str,
+                               files: list[str], *, label: str,
+                               log_path: Path) -> dict[str, bool | None]:
+    """Per test-case file of `files`, changed between `pre_sha` and
+    `post_sha`, whether the repository's runner reports the same cases for
+    both forms on the round's commit — the measurement the comment rule and
+    the layout licence both rest on (DESIGN §8 *A change to a test's
+    comments alone is no change to the test, when its runner agrees*, *No
+    re-drive round changes a test the run added*): its `pre_sha` form run
+    in place of its own (`_base_form_place(base=pre_sha)`, held-out
+    sandbox), then its own form, each once
+    (`_capture_failing_test_ids(serial=True)`). True when both report at
+    least one case and the same case IDs with the same outcomes, False when
+    they differ, None when unmeasured (no report, no scoped test command, a
+    path not written through, or staging not at `post_sha`)."""
+    repo = _run_repo(st)
+    files = list(files)
     out: dict[str, bool | None] = {f: None for f in files}
     if not files:
         return out
@@ -82046,6 +87218,89 @@ def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
     return sorted(f for f in set(change.get("files") or [])
                   if f and f not in own
                   and _redrive_exists_at(repo, post_sha, f))
+
+
+def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
+                                  post_sha: str, notes: Iterable[dict]
+                                  ) -> list[str]:
+    """The files a group may change because a process item's located note
+    it was handed cites lines in them, sorted — read only by the run-added
+    test rule, so only a test file's entry matters (DESIGN §8 *No re-drive
+    round changes a test the run added*, *Delivery re-drive* rule 2): the
+    verdict named those lines as the code at fault. A cited path counts
+    when it is still present at `post_sha` and every hunk of
+    `pre_sha`..`post_sha` in it (`git diff -U0`, old-side line numbers, read
+    at `pre_sha`) lies inside one cited range — a changed line within it, an
+    insertion next to or within it. The licence is the cited lines only, so
+    the round can rewrite nothing the verdict did not name. Paths and line
+    numbers only, every language."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for n in notes:
+        if (not isinstance(n, dict) or n.get("kind") != "unmet_item"
+                or not n.get("process")):
+            continue
+        for x in (n.get("locations") or [])[:_REDRIVE_LOCATIONS_MAX]:
+            if not isinstance(x, dict) or not x.get("path"):
+                continue
+            s_, e_ = x.get("start_line"), x.get("end_line")
+            if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
+                continue
+            if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
+                e_ = s_
+            ranges.setdefault(os.path.normpath(str(x["path"])),
+                              []).append((s_, e_))
+    out: list[str] = []
+    for path, rs in sorted(ranges.items()):
+        if not _redrive_exists_at(repo, post_sha, path):
+            continue
+        hunks = [(int(m.group(1)), 1 if m.group(2) is None
+                  else int(m.group(2)))
+                 for m in _DIFF_HUNK_BOTH_RE.finditer(_redrive_git(
+                     repo, "--literal-pathspecs", "diff", "-U0",
+                     "--no-renames", "--no-ext-diff", "--no-color", pre_sha,
+                     post_sha, "--", path))]
+        if hunks and all(
+                any((s <= a and a + k - 1 <= e) if k
+                    else s - 1 <= a <= e for s, e in rs)
+                for a, k in hunks):
+            out.append(path)
+    return out
+
+
+def _redrive_ci_test_licence(repo: str | Path, pre_sha: str, post_sha: str,
+                             notes: Iterable[dict],
+                             globs: list[str] | None = None) -> list[str]:
+    """The test files a red merge check's diagnostics, in a `ci_check` note
+    handed to the group, name and that `pre_sha`..`post_sha` changed in
+    layout alone, sorted (DESIGN §8 *No re-drive round changes a test the
+    run added*, #700): the check's own output located its fault in the
+    file, so no change to the code can turn it green. A named path (a
+    diagnostic key's file, under the note's `cwd`, as `_redrive_ci_files`
+    reads it) counts when the round modified it, it is a test-case file its
+    runner reports on (`_base_form_case`, a suffix outside
+    `_BASE_FORM_NO_REPORT_EXT`), and `_layout_only_change` holds for its
+    two blobs. Its caller licenses only those the runner agrees on
+    (`_same_cases_verdicts`). Paths and blobs only, every language."""
+    named: set[str] = set()
+    for n in notes:
+        if not isinstance(n, dict) or n.get("kind") != "ci_check":
+            continue
+        cwd = str(n.get("cwd") or ".").strip().rstrip("/")
+        pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+        named |= {os.path.normpath(pre + k.split("\t", 1)[0])
+                  for k in n.get("diagnostics") or ()
+                  if isinstance(k, str) and k.split("\t", 1)[0]}
+    if not named:
+        return []
+    rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
+                        pre_sha, post_sha).split("\0")
+    return sorted(
+        f for status, f in zip(rows[0::2], rows[1::2])
+        if f in named and status.startswith("M")
+        and _base_form_case(f, globs)
+        and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT
+        and _layout_only_change(f, _git_blob_bytes(repo, pre_sha, f),
+                                _git_blob_bytes(repo, post_sha, f)))
 
 
 def _redrive_added_tests(repo: str | Path, base: str, pre_sha: str,
@@ -82816,6 +88071,13 @@ def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
             d["outcome"] = d["attempts"][-1].get("outcome")
 
 
+def _keep_both_key(item_index: object) -> str:
+    """The key of an item's keep-both swing: its `keep_both_case` note's, its
+    `keep_both_driven` record's, and what closes its `unmet_item` note while
+    the swing is pending (`_redrive_open_at_start`'s `unswung`)."""
+    return f"keep_both:{item_index}"
+
+
 def _redrive_keep_both_open(rec: dict) -> list[dict]:
     """The keep-both notes still to drive: an item one escalated keep-both
     swing has not yet finished (DESIGN §8 *A keep-both swing before a
@@ -82882,7 +88144,7 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
                   if v.get("status") == "both_can_hold"}
         if judged != pinned_ids:
             continue
-        key = f"keep_both:{i}"
+        key = _keep_both_key(i)
         if key in driven or key in open_keys:
             continue
         rec.setdefault("keep_both_open", []).append({
@@ -82890,7 +88152,12 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
             "item_index": i, "item": src.get("item"),
             "claimed_by": list(src.get("claimed_by") or []),
             "probe": src["probe"], "evidence": src.get("evidence"),
-            "keep_pinned": sorted({str(v.get("case")) for v in vs}),
+            # A case the item wins over (`_contradiction_rule`) is no case
+            # to keep (DESIGN §8 *"Both can hold" does not keep a
+            # run-written case against an item*).
+            "keep_pinned": sorted({str(v.get("case")) for v in vs
+                                   if _contradiction_rule(v)
+                                   != "task_required"}),
             "round": rnd, "group": gi})
         scheduled.add(i)
     return scheduled
@@ -82959,9 +88226,12 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     test-case file the base had and the tree that ships modified or deleted,
     run in its base form against that tree and confirmed under B* against
     the base (`_base_form_regressions`), recorded as `existing_behaviour`
-    with the tree it measured. Reused on the tree it already describes. The
-    decider reads it; a check that raised is recorded as unmeasured, never
-    as a pass. A failing case whose cause is a change the run made is a
+    with the tree it measured, and saved before any worker reads it (DESIGN
+    §8 *The record is saved before anything consumes it*): reused on the
+    tree it already describes, where a resume continues with the first
+    consumer that has no saved answer (`classify_pending` until the
+    classification and its questions finish). The decider reads it; a
+    check that raised is recorded as unmeasured, never as a pass. A failing case whose cause is a change the run made is a
     question first (`_base_form_classify`, `_base_form_questions`,
     `_apply_base_form_rulings`; DESIGN §8 *A broken base-form case whose
     cause is a change the run made is a question first*), and moved text a
@@ -82974,30 +88244,29 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     if not base:
         return
     tree_sha = await _view_tree_sha(st, staging) or ""
-    prior = st.data.get("existing_behaviour")
-    if (isinstance(prior, dict) and tree_sha
-            and prior.get("tree_sha") == tree_sha and not prior.get("error")):
-        # Reused: an answer given since (a resume with answers) applies now.
-        _apply_base_form_rulings(st, prior)
-        if _existing_behaviour_task_required(st, prior):
-            # A case moved out of `unsettled` leaves "Not verified" too.
-            _set_base_form_gap(st, prior)
-        await _judge_existing_behaviour(st, caps, models, efforts, prior)
-        prior["literal_restored"] = _base_form_literals_restored(st, prior)
+    rec = st.data.get("existing_behaviour")
+    if not (isinstance(rec, dict) and tree_sha
+            and rec.get("tree_sha") == tree_sha and not rec.get("error")):
+        try:
+            rec = await _base_form_regressions(
+                st, caps, staging, base, label="existing-behaviour",
+                log_path=st.run_dir / "logs" / "existing-behaviour.log",
+                also=_unchanged_new_failure_files(st, tree_sha))
+        except Exception as e:
+            rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
+                   "unmeasured": [], "unsupported": []}
+            log(f"phase 5: existing-behaviour check raised {rec['error']} — "
+                "recorded as unmeasured")
+        rec["tree_sha"] = tree_sha
+        if rec.get("changed") and not rec.get("error"):
+            rec["classify_pending"] = True
+        # Saved before any worker reads it: a stop during the classification
+        # or the judges resumes from here on this commit, never measures it
+        # again (DESIGN §8 *The record is saved before anything consumes
+        # it*, #709).
+        st.data["existing_behaviour"] = rec
         st.save()
-        return
-    try:
-        rec = await _base_form_regressions(
-            st, caps, staging, base, label="existing-behaviour",
-            log_path=st.run_dir / "logs" / "existing-behaviour.log",
-            also=_unchanged_new_failure_files(st, tree_sha))
-    except Exception as e:
-        rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
-               "unmeasured": [], "unsupported": []}
-        log(f"phase 5: existing-behaviour check raised {rec['error']} — "
-            "recorded as unmeasured")
-    rec["tree_sha"] = tree_sha
-    if rec.get("changed") and not rec.get("error"):
+    if rec.get("classify_pending"):
         # A case whose cause is a change the run made — text moved into the
         # message files, an export its code now reads that the base test's
         # mock lacks — is asked once per cause whether the task asks for that
@@ -83012,12 +88281,15 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
             log(f"phase 5: base-form cause classification raised "
                 f"{type(e).__name__}: {e} — every failing case stays a "
                 "change")
+        del rec["classify_pending"]
+        st.save()
+    # On a reused record too: an answer given since (a resume with answers)
+    # applies now, and a recorded judge verdict makes no call.
     _apply_base_form_rulings(st, rec)
     _existing_behaviour_task_required(st, rec)
     if not rec.get("error"):
         await _judge_existing_behaviour(st, caps, models, efforts, rec)
         rec["literal_restored"] = _base_form_literals_restored(st, rec)
-    st.data["existing_behaviour"] = rec
     st.save()
     _set_base_form_gap(st, rec)
 
@@ -83909,7 +89181,13 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
         "Fix the cause in the production code. Do not special-case test "
         "inputs or copy literals from tests into production code, and do not "
         "weaken, delete or skip any existing test. Do not change or delete a "
-        "test file this run added: a round that does is rolled back. Done "
+        "test file this run added: a round that does is rolled back"
+        + ("; but where a kind=unmet_item entry's `locations` cite lines of "
+           "such a file, those lines are the code at fault: change them, "
+           "and nothing else in that file"
+           if any(n["kind"] == "unmet_item" and n.get("process")
+                  and n.get("locations") for n in notes) else "")
+        + ". Done "
         "means every listed case passes" + (" with the command above" if selfcheck else "")
         + ", every listed item is met, and no test that passes on this tree "
         "now fails. Commit your change.")
@@ -83925,8 +89203,20 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     member, with the note; `bin_dir` (the self-check's, DESIGN §8 *A
     held-out set never enters a tree a worker commits from*) goes first on
     its `PATH`; with `db`, its session has a database of its own, which its
-    self-check uses (`claude_p(db=True)`). A failure is recorded, never
-    raised: what the worker committed is measured all the same."""
+    self-check uses (`claude_p(db=True)`), and staging is installed first:
+    the wrapper pushes the schema with the tree's installed CLI once,
+    before the worker, and leerie's measurements of staging install only
+    its committed view (DESIGN §6 *No database server leerie starts is ever
+    unconfined*, #686). A failure is recorded, never raised: what the
+    worker committed is measured all the same."""
+    if db and not await _ensure_worktree_deps(
+            str(staging), st, caps,
+            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+            verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+            label_prefix=label, log_prefix="delivery re-drive"):
+        log(f"  {label}: the dependency install failed in staging — the "
+            "worker's session may have no database, and its self-check "
+            "then measures nothing")
     up = _implementer_base_prompt(
         members[0], leerie_dir, caps, st,
         cwd_line="Your current working directory IS the integrated staging "
@@ -83976,24 +89266,46 @@ def _judge_majority_items(unmet: Iterable[object]) -> list[int]:
     return sorted(set(out))
 
 
+def _falsifier_withdrawn(row: object) -> bool:
+    """Whether a `delivery_gate.items[]` row's falsifier evidence was
+    withdrawn (`_redrive_withdraw_probes`): a sample carries `withdrawn` and
+    none is still confirmed."""
+    fi = row.get("falsifier") if isinstance(row, dict) else None
+    samples = [x for x in ((fi.get("samples") or [])
+                           if isinstance(fi, dict) else [])
+               if isinstance(x, dict)]
+    return (any(x.get("withdrawn") for x in samples)
+            and not any(x.get("confirmed") for x in samples))
+
+
 async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict, efforts: dict,
                                  staging: Path, indices: list[int]
                                  ) -> dict[int, dict]:
-    """item_index -> `{unmet, by[], evidence}` on staging's HEAD: judge-
-    and untouched-paths-unmet items re-judged (`_delivery_judge_unmet`),
+    """item_index -> `{unmet, by[], evidence}` on staging's HEAD: judge-,
+    untouched-paths- and passing-command-unmet items re-judged
+    (`_delivery_judge_unmet`, which settles the last two in code),
     falsifier-unmet items by re-running their saved probe. A check that
-    crashes or measures nothing keeps the item unmet."""
+    crashes or measures nothing keeps the item unmet. An item whose
+    falsifier probe was withdrawn (`_falsifier_withdrawn`) is read without
+    it: its other sources, or the judge when the probe was its only one
+    (DESIGN §8 *A probe the task does not ask for is withdrawn*)."""
     items = st.data.get("required_items") or []
     gate = st.data.get("delivery_gate") or {}
     prior = {u.get("item_index"): u for u in (gate.get("unmet_final") or [])
              if isinstance(u, dict)}
     rows = {r.get("item_index"): r for r in (gate.get("items") or [])
             if isinstance(r, dict)}
+    withdrawn = {i for i in indices if _falsifier_withdrawn(rows.get(i))}
+
+    def sources(i: int) -> set[str]:
+        by = set((prior.get(i) or {}).get("by") or ["judge"])
+        if i in withdrawn:
+            by = (by - {"falsifier"}) or {"judge"}
+        return by
     out: dict[int, dict] = {}
     judge_idx = [i for i in indices if i < len(items) and (
-        set((prior.get(i) or {}).get("by") or ["judge"])
-        & {"judge", "untouched_paths"})]
+        sources(i) & {"judge", "untouched_paths", "passing_command"})]
     if judge_idx:
         ds = st.data.get("defect_scope") or {}
         record = _delivery_record(
@@ -84029,6 +89341,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                 if isinstance(details.get(i), dict):
                     out[i]["unmet_parts"] = list(
                         details[i].get("unmet_parts") or [])
+                    out[i]["call_ids"] = list(
+                        details[i].get("call_ids") or [])
                 if u is not None:
                     out[i]["locations"] = _delivery_unmet_locations(
                         out[i].get("unmet_parts"))
@@ -84059,7 +89373,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                 if p_.get("locations"):
                     out[i]["locations"] = list(p_["locations"])
     for i in indices:
-        if "falsifier" not in set((prior.get(i) or {}).get("by") or []):
+        if ("falsifier" not in set((prior.get(i) or {}).get("by") or [])
+                or i in withdrawn):
             continue
         fi = (rows.get(i) or {}).get("falsifier") or {}
         # Never a sample a check rejected (`confirmed: False`, e.g. a
@@ -84212,6 +89527,21 @@ def _redrive_items_unread(st: "State", indices: Iterable[int], sha: str,
     return sorted({i for i in indices if isinstance(i, int)
                    and ((rows.get(i) or {}).get("redrive_recheck")
                         or {}).get("sha", det_sha) != sha})
+
+
+def _redrive_rounds_spent(rec: dict) -> int:
+    """The delivery re-drive rounds whose charge stands: a round counts when
+    one of its groups drew its members' round (`charge_draws`) and was not
+    cut off with those draws handed back (`interrupted.refunded`). A round
+    that drew nothing — an escalation, which its own record bounds, or one
+    whose groups were all skipped — spends no member's round, so it spends
+    none of the ceiling either: the ceiling and the members' counters count
+    the same draws (DESIGN §13 *A round handed back spends no budget of any
+    kind*; #704)."""
+    return sum(1 for rd in rec.get("rounds") or [] if isinstance(rd, dict)
+               and any(isinstance(ge, dict) and ge.get("charge_draws")
+                       and not (ge.get("interrupted") or {}).get("refunded")
+                       for ge in rd.get("groups") or []))
 
 
 def _redrive_kept_groups(rec: dict) -> list[tuple[int, int, dict]]:
@@ -84684,13 +90014,12 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
                                     if n.get("key") not in have)]
         st.data["delivery_redrive"] = rd
         save_gate(gate)
-        # Every verdict below described a tree that no longer ships.
-        sets = [s_ for s_ in (st.data.get("acceptance") or {}).get("sets")
-                or [] if isinstance(s_, dict)]
-        if sets:
-            await _acceptance_remeasure_final(st, caps, str(staging), sets,
-                                              pending["rollback_to"],
-                                              "gate-item-flip")
+        # Every verdict below described a tree that no longer ships: the
+        # sets are measured on the restored commit, unless the gate already
+        # holds a verdict of it.
+        await _acceptance_final_cover(st, caps, str(staging),
+                                      pending["rollback_to"],
+                                      "gate-item-flip")
         await _refresh_shipping_test_id_diff(
             leerie_dir, st, caps, label="test-id-diff-item-flip")
         await _run_delivery_detection(leerie_dir, st, caps, models, efforts)
@@ -84703,8 +90032,9 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
     item typed `test_id_diff` takes the verdict whole, unless its falsifier
     made it unmet (`falsifier` in `by`), which it stays; a mixed item's
     `test_outcome_part` is rewritten (dropped when met) and settled again,
-    after a row the part alone made unmet (`by == ["test_id_diff"]`) is
-    restored to met. The "Needs human verification" test-outcome and
+    after a row the part alone made unmet (`by == ["test_id_diff"]`, which
+    `_settle_test_outcome_part` writes only over a judge's met) is restored
+    to met. The "Needs human verification" test-outcome and
     regression-base gaps are rewritten to match."""
     gate = st.data.get("delivery_gate")
     items = st.data.get("required_items") or []
@@ -84809,6 +90139,7 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                           **({"locations": list(v["locations"])}
                              if v.get("locations") else {})})
     rows = []
+    recheck_tree = _commit_tree(st, sha)
     for r in gate.get("items") or []:
         if isinstance(r, dict) and r.get("item_index") in verdicts:
             v = verdicts[r["item_index"]]
@@ -84817,6 +90148,11 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                  "by": v["by"] if v["unmet"] else [],
                  "redrive_recheck": {
                      "sha": sha,
+                     # The tree read and the calls that read it: the
+                     # verdict ledger's record of this reading (DESIGN §14
+                     # *The verdict ledger*).
+                     "tree": recheck_tree,
+                     "call_ids": list(v.get("call_ids") or []),
                      **({"unmet_parts": list(v["unmet_parts"])}
                         if isinstance(v.get("unmet_parts"), list) else {}),
                      # Always written: a stamp without it is of an older
@@ -84919,12 +90255,13 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
     rebased = await _retry_failed_baseline(st, caps, log_path=log_path)
     reusable = (diff is not None and not rebased
                 and not diff.get("base_install_failed"))
-    # A near stage's verdict, or one whose discovery waited for the tree that
-    # ships, does not settle this tree: measuring it is a memo hit if the
+    # A near stage's verdict, one whose discovery waited for the tree that
+    # ships, or one a suspect was recorded since, does not settle this tree: measuring it is a memo hit if the
     # closure has run, and the closure if it has not.
     if (tree_sha and reusable and diff.get("tree_sha") == tree_sha
             and not diff.get("near_stage")
-            and not diff.get("discovery_deferred")):
+            and not diff.get("discovery_deferred")
+            and not _discovery_evidence_changed(st, diff)):
         _set_final_diff_gap(st, _final_diff_base_gap(st, diff))
         return tree_sha
     if tree_sha and reusable and diff.get("stale_for_tree") == tree_sha:
@@ -85021,6 +90358,27 @@ async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
         log_prefix="phase 5")
     _resettle_test_outcome_rows(st, tree_sha)
     _settle_redrive_unsettled_by_diff(st, tree_sha)
+
+
+def _redrive_conflicts(rec: object) -> list[dict]:
+    """The delivery re-drive's conflicts (DESIGN §8 *Delivery re-drive* rule
+    5): `delivery_redrive.conflicts`, each `{pairs, round, reason}` — and the
+    single `conflict` a state written before conflicts were scoped to their
+    pair may carry, so a finished run's outcome still names it."""
+    if not isinstance(rec, dict):
+        return []
+    out = [c for c in rec.get("conflicts") or [] if isinstance(c, dict)]
+    if isinstance(rec.get("conflict"), dict):
+        out.append(rec["conflict"])
+    return out
+
+
+def _redrive_conflicted(rec: dict) -> set[str]:
+    """The set file keys no group is handed again: the fixed side of every
+    conflict's pairs (DESIGN §8 *Delivery re-drive* rule 5). A conflict stops
+    only the work its pair involves."""
+    return {str(p[0]) for c in _redrive_conflicts(rec)
+            for p in c.get("pairs") or []}
 
 
 def _redrive_key_text(key: str) -> str:
@@ -85154,19 +90512,951 @@ def _redrive_rollback_reason(ge: dict) -> str:
                               "fixed no held-back case or broke a control")
 
 
-async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
-    """Undo a delivery re-drive round a crash interrupted (rolled back to
-    its `pre_sha`, self-check dirs removed, `in_flight` popped). Runs before
-    any phase-5 judging so detection reads the kept tree. Idempotent: a
-    no-op (False) when nothing is in flight."""
+def _redrive_basis(st: "State") -> dict:
+    """What a delivery re-drive pass reads of the run's held-out sets and
+    required items, from its state alone, so a group finished from its record
+    reads the same (DESIGN §6 *A delivery re-drive group whose commit is on
+    record is finished, never redone*): `{all_sets, sets, by_index,
+    shown_idx, shown, held, normalized}`; the caller adds `graph`."""
+    acc = st.data.get("acceptance") or {}
+    all_sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
+    sets = [s_ for s_ in all_sets if not _acceptance_set_broken(s_)]
+    # Split over every valid set, broken ones included, so the held-back
+    # identity is the one the run held back all along (I3); every valid set
+    # is looked up by index, since a broken set's own record is what says it
+    # is not work (DESIGN §8 *Delivery re-drive* rule 1).
+    shown_idx = _acceptance_shown_indices(all_sets) if all_sets else set()
+    return {"all_sets": all_sets, "sets": sets,
+            "by_index": {s_.get("index"): s_ for s_ in all_sets},
+            "shown_idx": shown_idx,
+            "shown": [s_ for s_ in sets if s_.get("index") in shown_idx],
+            "held": [s_ for s_ in sets if s_.get("index") not in shown_idx],
+            "normalized": [_delivery_norm_item(it) for it in
+                           st.data.get("required_items") or []]}
+
+
+async def _redrive_measure(st: "State", caps: dict, staging: Path,
+                           all_sets: list[dict], subset: list[dict],
+                           label: str) -> tuple[dict[str, dict], list]:
+    """The failing files of `subset` on staging's HEAD
+    (`_redrive_failing`), and the sets with no verdict."""
+    if not subset:
+        return {}, []
+    sha = await _branch_head_sha(str(staging))
+    res = await _evaluate_acceptance_sets(
+        st, caps, str(staging), subset, label, rev=sha or "HEAD")
+    return _redrive_failing(res, all_sets, {s_["index"] for s_ in subset})
+
+
+def _redrive_set_note(basis: dict, k: str, v: dict, kind: str) -> dict:
+    """A re-drive note for a set file `v` failing under key `k`."""
+    s_ = basis["by_index"][v["set_index"]]
+    return {"kind": kind, "key": k, "set_index": v["set_index"],
+            "file": v["file"],
+            "cases": list((s_.get("cases") or {}).get(v["file"], [])),
+            "exercised": _redrive_exercised(basis.get("graph") or {}, s_,
+                                            v["file"])}
+
+
+def _redrive_group_entry(rec: dict, rnd: int, gi: int) -> dict:
+    """The `rounds[].groups[]` entry of group `gi` of round `rnd`."""
+    entry = next(r for r in rec.get("rounds") or []
+                 if isinstance(r, dict) and r.get("round") == rnd)
+    return entry["groups"][gi]
+
+
+async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
+                        sha: str, run: Callable[[], Awaitable[object]], *,
+                        decode: Callable[[object], object] | None = None,
+                        moves_to: Callable[[object], str | None] | None = None
+                        ) -> object:
+    """One step of a re-drive group's verdict that measures, judges or
+    commits, recorded for the commit `sha` it was taken on, in the save
+    after it finishes (DESIGN §6 *A delivery re-drive group whose commit is
+    on record is finished, never redone*): a recorded step is read, never
+    run again (`decode` puts back what JSON does not keep — a tuple, an int
+    key). A step that commits names the commit it left (`moves_to`), which
+    becomes the group's `head` in the same save."""
+    key = f"{name}@{sha}"
+    steps = vrec.setdefault("steps", {})
+    if key not in steps:
+        got = await run()
+        steps[key] = json.loads(json.dumps(got))
+        if moves_to is not None:
+            vrec["head"] = moves_to(got) or vrec.get("head")
+        st.data["delivery_redrive"] = rec
+        st.save()
+        return got
+    val = json.loads(json.dumps(steps[key]))
+    return decode(val) if decode else val
+
+
+def _redrive_probe_verdicts_decoded(v: dict) -> dict[int, str]:
+    return {int(k): x for k, x in v.items()}
+
+
+async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
+                                 models: dict, efforts: dict, staging: Path,
+                                 rec: dict, vrec: dict, basis: dict, *,
+                                 prints: dict | None = None) -> dict:
+    """One delivery re-drive group's verdict, from its record (DESIGN §6 *A
+    delivery re-drive group whose commit is on record is finished, never
+    redone*): `vrec` is `delivery_redrive.in_flight.verdict`, written once
+    the group's implementer finished and its tree was clean. The group loop
+    calls it for every group, and `_resolve_in_flight_redrive` calls it for
+    a group a resume finds on record, so a resume runs the same code. Each
+    step that measures, judges or commits is read from `vrec.steps` when it
+    was recorded for its commit (`_redrive_step`), so a replay walks the
+    path the group took from `drive_sha` and measures only on HEAD. Closes
+    the group's charge, settles and pops `in_flight`. Returns the pass state
+    the loop carries to its next group: `{F, H, H_known, ids_before, stop}`
+    (`stop`: a rollback that did not land)."""
+
+    def _save() -> None:
+        st.data["delivery_redrive"] = rec
+        st.save()
+
+    shown, held = basis["shown"], basis["held"]
+    by_index, normalized = basis["by_index"], basis["normalized"]
+
+    async def measure(subset: list[dict], label: str
+                      ) -> tuple[dict[str, dict], list]:
+        return await _redrive_measure(st, caps, staging, basis["all_sets"],
+                                      subset, label)
+
+    def set_note(k: str, v: dict, kind: str) -> dict:
+        return _redrive_set_note(basis, k, v, kind)
+
+    rnd, gi = int(vrec["round"]), int(vrec["group"])
+    ge = _redrive_group_entry(rec, rnd, gi)
+    members = list(vrec["members"])
+    live, gnotes = vrec["live"], vrec["gnotes"]
+    bf_live, kb_live = vrec["bf_live"], vrec["kb_live"]
+    probe_sets, staged = vrec["probe_sets"], vrec["staged"]
+    bf_start, escalate = vrec["bf_start"], bool(vrec["escalate"])
+    effort, label, pre_sha = vrec["effort"], vrec["label"], vrec["pre_sha"]
+    held_mode = bool(vrec["held_mode"])
+    F, H, H_known = vrec["F"], vrec["H"], vrec["H_known"]
+    ids_before = vrec["ids_before"]
+    drive_models = {**models, "implementer": vrec["model"]}
+    # The trades earlier groups recorded, as they stood when the verdict was
+    # written ahead: a finish from the record never reads a pair its own
+    # interrupted verdict already saved as an earlier group's.
+    trade_pairs = {tuple(p) for p in vrec["trade_pairs"]}
+    if prints is None:
+        # A digest of the shown sets' files against the group's start: the
+        # same on every call, so a resume derives it again.
+        prints = await asyncio.to_thread(_heldout_fingerprints, staging,
+                                         staged, pre_sha)
+    w0 = _worker_seconds()
+
+    def result(stop: bool) -> dict:
+        return {"F": F, "H": H, "H_known": H_known,
+                "ids_before": ids_before, "stop": stop}
+
+
+    post_sha = vrec["drive_sha"]
+    ge["post_sha"] = post_sha
+    if not post_sha or post_sha == pre_sha:
+        ge["no_change"] = True
+    else:
+        # A run-written case the item wins is changed in the
+        # same round, never dropped from the round's failures:
+        # the group's implementer is driven once more on its
+        # commit, and that commit is measured from the start
+        # (DESIGN §8 *A test the run wrote is judged too*).
+        followed = False
+        while True:
+            # Every commit's files, not the net diff: a set file
+            # committed and then deleted is still in the history.
+            changed = _redrive_git(staging, "log", "--format=",
+                                   "--name-only", "-m",
+                                   f"{pre_sha}..{post_sha}").split()
+            committed = sorted(set(changed) & {
+                f for s_ in staged for f in s_["files"]})
+            committed = sorted(set(committed) | set(
+                await asyncio.to_thread(
+                    _history_heldout_hits, staging, pre_sha, post_sha,
+                    staged, prints)))
+            ge["committed_staged"] = committed
+            F1, unm = await _redrive_step(st, rec, vrec, "shown", post_sha,
+                lambda: measure(shown, f"redrive-r{rnd}g{gi}"), decode=tuple)
+            F1 = _redrive_carry(F, F1, unm)
+            # Each shown probe the group was handed, on its commit
+            # (rule 4): a case of its progress, and what a conflict
+            # with an existing test is measured against.
+            probes_after = await _redrive_step(st, rec, vrec, "probes", post_sha,
+                lambda: _redrive_probe_verdicts(
+                    st, caps, staging, probe_sets,
+                    f"redrive-r{rnd}g{gi}-probes", rev=post_sha),
+                decode=_redrive_probe_verdicts_decoded)
+            if probes_after:
+                ge["probes_after"] = {str(i): v for i, v
+                                      in sorted(probes_after.items())}
+            H1 = None
+            if held_mode:
+                H1, unm_h = await _redrive_step(st, rec, vrec, "held", post_sha,
+                    lambda: measure(held, f"redrive-r{rnd}g{gi}-held"),
+                    decode=tuple)
+                H1 = (None if unm_h and len(unm_h) == len(held)
+                      else _redrive_carry(H, H1, unm_h))
+            if bf_live:
+                # Whether the group made its base-form cases pass, as
+                # the base wrote them, against the run's base, having
+                # failed on its start. First: a group that restored
+                # a regression may be kept with a break, so it is
+                # measured as a kept group is (rule 4).
+                async def base_form() -> dict:
+                    bf_now: dict = {}
+                    fixed = await _redrive_base_form_fixed(
+                        st, caps, staging, bf_live,
+                        label=f"redrive-r{rnd}g{gi}-base-form",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        start=bf_start, measured_out=bf_now)
+                    return {"fixed": fixed, "now": bf_now}
+                bf = await _redrive_step(st, rec, vrec, "base_form", post_sha,
+                                        base_form)
+                ge["base_form_fixed"] = bf["fixed"]
+                _redrive_base_form_remember(rec, bf["now"])
+            may_keep = bool(ge.get("base_form_fixed"))
+            # A test an earlier attempt broke is the round's to keep
+            # passing, whatever its distance from this diff.
+            ids_after = None
+            newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
+                lambda: _near_rejection(
+                    st, caps, staging, pre_sha, post_sha, ids_before,
+                    label=f"redrive-r{rnd}g{gi}",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                    named=[str(n["test"]).split(" :: ")[0]
+                           for n in rec.get("pending_controls") or []
+                           if " :: " in str(n.get("test") or "")]))
+            if newv is None:
+                ids_after = await _redrive_step(st, rec, vrec, "ids", post_sha,
+                    lambda: _redrive_test_ids(
+                        st, caps, staging, f"redrive-r{rnd}g{gi}-ids"))
+                newv = await _redrive_step(st, rec, vrec, "exec", post_sha,
+                    lambda: _ratchet_exec(
+                        st, caps, staging, pre_sha, ids_before, ids_after,
+                        label=f"redrive-r{rnd}g{gi}",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        base_form=True, models=models, efforts=efforts,
+                        may_keep=may_keep))
+            # A shown probe never forces a change that breaks what an
+            # existing test pins (rule 4): a commit that made a probe
+            # pass and broke such a case contests the probe — measured,
+            # never a worker's say-so — unless every case it broke is
+            # one a required item's probe contradicts: then those cases
+            # are task-required, no longer the commit's base-form
+            # changes, and nothing is contested.
+            probe_fixed = sorted(i for i, x in probes_after.items()
+                                 if x == "pass")
+            # A shown held-out set case the commit made pass is
+            # the other side a run-written case it broke is
+            # judged against, as a passing probe is (DESIGN §8 *A
+            # held-out set case the run's test contradicts is
+            # judged the same way*).
+            set_sides = _redrive_set_sides(F, F1, by_index)
+            breaks = (_redrive_pinned_breaks(
+                _run_repo(st), _diff_base(st) or "", post_sha, newv,
+                pre_sha=pre_sha)
+                if probe_fixed or set_sides else [])
+            # A test the run wrote is never noted as an existing
+            # one (`_redrive_break_note`).
+            run_written = {str(c["id"]) for c in breaks
+                           if c.get("form") == "run"}
+            # Only a passing probe can be contested by what it
+            # broke; a set case's break is the trade rule's.
+            pinned = breaks if probe_fixed else []
+            settled: dict[str, dict] = {}
+            if breaks:
+                shown_probes = {
+                    n["item_index"]: n["probe"] for n in live
+                    if n["kind"] == "unmet_item"
+                    and n.get("item_index") in probe_fixed
+                    and isinstance(n.get("probe"), dict)}
+                # A test the run wrote is judged against every probe
+                # the group was handed, a keep-both swing's too; a
+                # base case keeps `unmet_item` probes only.
+                run_probes = {
+                    n["item_index"]: n["probe"] for n in live
+                    if n["kind"] in ("unmet_item", "keep_both_case")
+                    and n.get("item_index") in probe_fixed
+                    and isinstance(n.get("probe"), dict)}
+                async def task_required() -> dict:
+                    try:
+                        return await _redrive_task_required(
+                            st, caps, models, efforts, staging, rec,
+                            breaks, shown_probes, rnd=rnd, gi=gi,
+                            run_probes=run_probes,
+                            set_sides=set_sides)
+                    except Exception as e:
+                        log(f"  delivery re-drive r{rnd} g{gi}: "
+                            f"contradiction judge raised "
+                            f"{type(e).__name__}: {e} — the conflict "
+                            "rule stands")
+                        return {}
+                settled = await _redrive_step(st, rec, vrec, "task_required",
+                                             post_sha, task_required)
+            if settled:
+                ge["task_required"] = [
+                    {"id": c, "item_index": v["item_index"],
+                     **({"set_case": v["set_case"]}
+                        if v.get("set_case") else {}),
+                     **({"form": "run"} if v.get("form") == "run"
+                        else {})}
+                    for c, v in sorted(settled.items())]
+                newv["base_form_changed"] = [
+                    c for c in newv.get("base_form_changed") or []
+                    if c not in settled]
+                pinned = []
+                log(f"  delivery re-drive r{rnd} g{gi}: "
+                    f"{len(settled)} pinned case(s) a required "
+                    "item's probe or a held-out case contradicts — "
+                    "task-required, not a conflict")
+            licensed = _redrive_run_test_licence(
+                newv, settled, committed)
+            if not licensed or followed:
+                break
+            followed = True
+            moved = await _redrive_step(st, rec, vrec, "run_test_change", post_sha,
+                lambda: _redrive_run_test_change(
+                    leerie_dir, st, caps, drive_models, staging,
+                    members, licensed, normalized, ge, effort=effort,
+                    label=label, pre_sha=pre_sha, post_sha=post_sha),
+                moves_to=lambda m: m)
+            if not moved:
+                break
+            post_sha = moved
+            ge["post_sha"] = post_sha
+        ge["new_failures"] = newv["new"]
+        if newv.get("base_form_changed"):
+            ge["base_form_changed"] = list(newv["base_form_changed"])
+        if newv.get("intermittent_regression"):
+            ge["intermittent_regression"] = newv[
+                "intermittent_regression"]
+        # Mixed evidence only; a measurement with no verdict is
+        # `unmeasured`, a base failure `pre_existing` (DESIGN §9
+        # *Which failures are new*, step 3).
+        ge["resource_affected"] = list(
+            newv.get("resource_affected") or [])
+        ge["pre_existing"] = list(newv.get("pre_existing") or [])
+        ge["unmeasured"] = (
+            [f"set {i}" for i in unm]
+            + list(newv.get("no_verdict") or [])
+            + (["test ids"] if newv["unmeasured"] else []))
+        # Every group, whatever its notes, is held to one rule
+        # over the tests (DESIGN §8 *No re-drive round changes a
+        # test the run added*): its tests' comment-only changes
+        # the runner agrees with go back unless a merge check
+        # needs them, and the round, from here on, is that
+        # commit (*And the round's comments go back, unless a
+        # merge check needs them*); then a test the run added
+        # may not be changed otherwise, nor deleted — but by the
+        # same-round follow-up a judge and the intent resolver
+        # licensed (*A test the run wrote is judged too*). A
+        # round that weakens one is the round whose own
+        # measurements hold.
+        comment_v = await _redrive_step(st, rec, vrec, "comments", post_sha,
+            lambda: _comment_only_verdicts(
+                st, caps, staging, pre_sha, post_sha,
+                label=f"redrive-r{rnd}g{gi}-comments",
+                log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+        # The lines a located process note handed to this group
+        # cites (#685): there the test is the code at fault, so
+        # its change stays, comments included — the restore
+        # below puts back no file of it.
+        located = set(await asyncio.to_thread(
+            _redrive_located_test_licence, _run_repo(st),
+            pre_sha, post_sha, gnotes))
+        kept_v = {f: v for f, v in comment_v.items()
+                  if f in located}
+        post_sha, comment_v, restored = await _redrive_step(
+            st, rec, vrec, "comment_restore", post_sha, lambda: _comment_only_restore(
+                st, caps, staging, pre_sha, post_sha,
+                {f: v for f, v in comment_v.items()
+                 if f not in located},
+                label=f"redrive-r{rnd}g{gi}-comments",
+                log_path=st.run_dir / "logs" / _REDRIVE_LOG),
+            decode=tuple, moves_to=lambda r: r[0])
+        comment_v = {**comment_v, **kept_v}
+        if restored:
+            ge["comments_restored"] = restored
+        # The run's tests a red merge check handed to this group
+        # locates its fault in (#700): no code change can turn
+        # it green, so a change to their layout alone that their
+        # runner agrees with stays.
+        laid_out = await asyncio.to_thread(
+            _redrive_ci_test_licence, _run_repo(st), pre_sha,
+            post_sha, gnotes,
+            resolve_test_file_globs(st.repo_root))
+        layout_ok = sorted(
+            f for f, ok in (await _redrive_step(
+                st, rec, vrec, "layout", post_sha,
+                lambda: _same_cases_verdicts(
+                    st, caps, staging, pre_sha, post_sha, laid_out,
+                    label=f"redrive-r{rnd}g{gi}-layout",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+            ).items() if ok is True) if laid_out else []
+        if layout_ok:
+            ge["ci_layout_licensed"] = layout_ok
+            log(f"  delivery re-drive r{rnd} g{gi}: "
+                f"{len(layout_ok)} test file(s) the run added "
+                "changed in layout alone, where a red merge "
+                "check located its fault — kept")
+        licensed_files = sorted(set(await asyncio.to_thread(
+            _redrive_licensed_test_files, _run_repo(st), pre_sha,
+            post_sha, ge.get("run_test_change")))
+            | located | set(layout_ok))
+        ge["added_test_breach"] = await asyncio.to_thread(
+            _redrive_added_test_breach, _run_repo(st),
+            _diff_base(st) or "", pre_sha, post_sha,
+            resolve_test_file_globs(st.repo_root), comment_v,
+            licensed_files)
+        if bf_live:
+            ge["test_closure_breach"] = await asyncio.to_thread(
+                _base_form_closure_breach, _run_repo(st),
+                _diff_base(st) or "", pre_sha, post_sha,
+                sorted({n["file"] for n in bf_live}),
+                resolve_test_file_globs(st.repo_root),
+                comment_v, licensed_files)
+            # Whether, putting an original test back, it dropped
+            # a case of the file it found that still holds.
+            dropped = await _redrive_step(st, rec, vrec, "dropped", post_sha,
+                lambda: _redrive_dropped_cases(
+                    st, caps, staging, pre_sha,
+                    label=f"redrive-r{rnd}g{gi}-dropped",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+            ge["dropped_cases"] = (
+                dropped if dropped is not None
+                else ["(not measured)"])
+        v = _redrive_verdict(F, F1, newv["new"],
+                             held=H if held_mode else None,
+                             held_after=H1,
+                             restored=(
+                                 ge.get("base_form_fixed") or ()),
+                             base_form_broke=(
+                                 ge.get("base_form_changed")
+                                 or ()),
+                             load_errors=[
+                                 *(newv.get("load_error") or ()),
+                                 *((newv.get("base_form") or {})
+                                   .get("load_error") or ())])
+        ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
+                                     "fixed_cases", "broke_cases",
+                                     "held_fixed",
+                                     "held_fixed_cases", "held_broke",
+                                     "held_broke_cases",
+                                     "restored", "broken",
+                                     "whole_file_broke",
+                                     "worse", "trade")})
+        void = False
+        if committed:
+            void = True   # a set's source must never reach history
+        # Zero progress: the group had failing set cases it could be
+        # measured on, and fixed none of them — counted in cases,
+        # not files. A change that measurably fixes nothing is
+        # speculative — in a replay two such rounds added defensive
+        # fallbacks the task forbade. A set with no verdict now is
+        # no evidence either way.
+        measured_live = [
+            n for n in live
+            if "set_index" in n and (
+                (n["kind"].startswith("held_") and H1 is not None)
+                or (not n["kind"].startswith("held_")
+                    and n["set_index"] not in unm))]
+        # A shown probe is a case too: one that passes now is
+        # progress, one that still fails is not, and one with no
+        # verdict is no evidence either way (rule 4).
+        measured_probes = [i for i, x in probes_after.items()
+                           if x != "unmeasured"]
+        ge["zero_progress"] = bool(
+            (measured_live or measured_probes or bf_live)
+            and not v["fixed_cases"]
+            and not v["held_fixed_cases"] and not probe_fixed
+            and not ge.get("base_form_fixed"))
+        # A conflict needs no rule of its own to roll the group
+        # back: each pinned case is a confirmed new failure or a
+        # base-form change, both breaks of the verdict's count.
+        # A base-form change is a break of the verdict's one
+        # count (`worse`), which only restored regressions pay.
+        void = (void or ge["zero_progress"]
+                or bool((ge.get("run_test_change") or {})
+                        .get("void"))
+                or bool(ge.get("dropped_cases"))
+                or bool(ge.get("test_closure_breach"))
+                or bool(ge.get("added_test_breach")))
+        if escalate:
+            async def gate() -> dict:
+                async with _exec_lock().shared():
+                    # Off the event loop, as every AST script's
+                    # claim may wait.
+                    return await asyncio.to_thread(
+                        _redrive_escalation_gate,
+                        staging, pre_sha, post_sha,
+                        grants=_measurement_grants(st, staging))
+            eg = await _redrive_step(st, rec, vrec, "gate", post_sha, gate)
+            ge["gate"] = eg
+            void = void or eg["void"]
+        rat: dict = {}
+        if not (v["worse"] or void):
+            # The delivery ratchet (DESIGN §8 *A repair that
+            # regresses met work is rolled back*): the items met
+            # before this group are re-verified on its tree, and
+            # its merge checks run even when it broke a case,
+            # since restored regressions may keep it.
+            async def ratchet() -> dict:
+                try:
+                    return await _delivery_ratchet(
+                        st, caps, models, efforts, staging, pre_sha,
+                        post_sha, exec_result=newv,
+                        label=f"redrive-r{rnd}g{gi}",
+                        breaks_may_be_kept=True)
+                except Exception as e:
+                    return _ratchet_raised(
+                        st, e, label=f"redrive-r{rnd}g{gi}")
+            rat = await _redrive_step(st, rec, vrec, "ratchet", post_sha,
+                                      ratchet)
+            ge["ratchet"] = rat
+            if rat.get("regressed"):
+                ge["ratchet_regressed"] = list(rat["regressed"])
+                void = True
+            if rat.get("watch_unchecked"):
+                # The watch raised: not kept unchecked against a
+                # measured pass.
+                ge["watch_unchecked"] = list(
+                    rat["watch_unchecked"])
+                void = True
+            if rat.get("watch_unmeasured"):
+                # No verdict decides nothing (DESIGN §8 *A probe
+                # that gives no verdict decides nothing*).
+                ge["watch_unmeasured"] = list(
+                    rat["watch_unmeasured"])
+            if rat.get("merge_checks_broke"):
+                ge["merge_checks_broke"] = [
+                    b["id"] for b in rat["merge_checks_broke"]]
+                void = True
+        if v["worse"] or void:
+            contested: list[dict] = []
+            withdrawn: set[int] = set()
+            if pinned and not _redrive_break_judged(pinned):
+                # A break too wide for the judge to read is no
+                # evidence of a conflict: the commit's regression,
+                # rolled back with its new failures handed on, and
+                # the items driven again (DESIGN §8 *A break too
+                # wide to judge contests nothing*).
+                ge["pinned_unjudged"] = {"items": list(probe_fixed),
+                                         "cases": len(pinned)}
+                log(f"  delivery re-drive r{rnd} g{gi}: probe(s) of "
+                    f"item(s) {probe_fixed} made to pass, but the "
+                    f"change broke {len(pinned)} pinned case(s), "
+                    "more than the contradiction judge reads — a "
+                    "regression of this change, not a conflict: "
+                    "rolled back, driven again")
+            elif pinned:
+                # A probe the intent resolver found the task does
+                # not ask for is no evidence: no swing for it, no
+                # contest, and its item is re-judged without it
+                # once the rollback lands (DESIGN §8 *A probe the
+                # task does not ask for is withdrawn*).
+                withdrawn = _redrive_withdraw_probes(
+                    st, rec, probe_fixed, pinned, probe_sets,
+                    rnd=rnd, gi=gi)
+                if withdrawn:
+                    ge["probe_withdrawn"] = sorted(withdrawn)
+                    _save()
+                    for i in sorted(withdrawn):
+                        log(f"  delivery re-drive r{rnd} g{gi}: "
+                            f"probe of item {i} withdrawn — the "
+                            "intent resolver found the task does "
+                            "not ask for what it asserts; not "
+                            "contested, the item is re-judged "
+                            "without it")
+                live_fixed = [i for i in probe_fixed
+                              if i not in withdrawn]
+                # A probe whose made-to-pass form broke only pinned
+                # cases a judge found reconcilable (`both_can_hold`)
+                # gets one escalated keep-both swing before it is
+                # contested (DESIGN §8 *A keep-both swing before a
+                # reconcilable probe is contested*). Only a group
+                # that is rolled back schedules one or contests: a
+                # group its restored regressions keep (rule 4) is
+                # neither, its broken pinned cases handed on. The
+                # swing is the next round's escalated
+                # `keep_both_case` note on opus/high.
+                kb_sched = _redrive_keep_both_schedule(
+                    rec, live, live_fixed, pinned, rnd=rnd, gi=gi)
+                if kb_sched:
+                    ge["keep_both_scheduled"] = sorted(kb_sched)
+                    _save()
+                    for i in sorted(kb_sched):
+                        log(f"  delivery re-drive r{rnd} g{gi}: probe "
+                            f"of item {i} broke only reconcilable "
+                            "(both_can_hold) pinned case(s) — one "
+                            "keep-both swing scheduled on opus/high, "
+                            "not contested")
+                contest = [i for i in live_fixed if i not in kb_sched]
+                if contest:
+                    ge["probe_conflict"] = {
+                        "items": contest, "tests": pinned}
+                    by_item = {p_["item_index"]: p_
+                               for p_ in probe_sets}
+                    contested = [{
+                        "item_index": i,
+                        "probe_test_file":
+                            by_item[i]["defect_files"][0],
+                        "tests": pinned,
+                        "round": rnd, "group": gi} for i in contest]
+            for c_ in contested:
+                rec["contested_probes"].append(c_)
+                log(f"  delivery re-drive r{rnd} g{gi}: probe of "
+                    f"item {c_['item_index']} contested — making "
+                    f"it pass broke {len(c_['tests'])} case(s) "
+                    "existing tests pin; rolled back, not driven "
+                    "again")
+            # An item's handed probe made to pass by turning
+            # its watched probe from passing to failing: a
+            # trade between the two, and the same pair twice
+            # contests the item's probe (DESIGN §8 *A confirmed
+            # probe's reading is the task's to settle*, point 3).
+            own_pairs = _redrive_own_probe_pairs(
+                rat, live, ge.get("probes_after") or {},
+                _ratchet_watch(st))
+            if own_pairs:
+                ge["own_probe_trade"] = [list(p_)
+                                         for p_ in own_pairs]
+            again_own = [p_ for p_ in own_pairs
+                         if p_ in trade_pairs]
+            trade_pairs |= set(own_pairs)
+            rec["trade_pairs"] = [list(p_) for p_ in
+                                  sorted(trade_pairs)]
+            for c_ in _redrive_own_probe_contests(
+                    again_own, rat, live, rnd=rnd, gi=gi):
+                if c_["item_index"] in _redrive_contests_by_item(
+                        rec["contested_probes"]):
+                    continue
+                rec["contested_probes"].append(c_)
+                log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
+                    + _redrive_contest_text(c_))
+            ge["rollback_reason"] = _redrive_rollback_reason(ge)
+            ok = await _roll_back_round(
+                st, staging, pre_sha, worker="delivery re-drive",
+                label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
+                where="re-drive rollback",
+                branch=_compute_run_branch(st.run_id))
+            ge["rolled_back"] = ok
+            passed = (_redrive_passing_rollback(ge, live)
+                      if ok else [])
+            if passed:
+                # It fixed these items and was undone for harm
+                # elsewhere: the first time, their keys read
+                # unhanded again, and the next note hands on the
+                # commit and why (DESIGN §8 rule 8).
+                ge["rollback_pass"] = [i for i, _k in passed]
+                rp = rec.setdefault("rollback_passes", {})
+                handed = set(rec["evidence_handed"])
+                for i, keys in passed:
+                    for k in keys:
+                        hk = f"{i}:{k}"
+                        rp.setdefault(hk, []).append({
+                            "round": rnd, "group": gi,
+                            "commit": post_sha,
+                            "reason": ge["rollback_reason"]})
+                        if len(rp[hk]) == 1:
+                            handed.discard(hk)
+                rec["evidence_handed"] = sorted(handed)
+            if ok and withdrawn:
+                # The evidence changed, not the tree: no re-read
+                # the tree's moves trigger reaches these items, so
+                # they are read now without the withdrawn probe.
+                now_sha = await _branch_head_sha(str(staging))
+                if now_sha:
+                    ver = await _redrive_recheck_items(
+                        leerie_dir, st, caps, models, efforts,
+                        staging, sorted(withdrawn))
+                    _redrive_apply_read(
+                        st, ver, now_sha,
+                        await _committed_tree_sha(str(staging)))
+                    _save()
+            if not ok:
+                ge["rollback_failed"] = True
+                log("  WARNING: delivery re-drive: stopping with the "
+                    "group's commits on staging")
+                rec["rollback_failed"] = True
+                _close_round_charge(st, (rec.pop(
+                    "in_flight", None) or {}).get("charge"))
+                _settle(st, "redrive")
+                _charge_redrive_time(st, _worker_seconds() - w0)
+                _save()
+                return result(stop=True)
+            have = {n["key"] for n in rec["pending_controls"]}
+            for k in newv["new"]:
+                if k not in have:
+                    rec["pending_controls"].append(
+                        _redrive_break_note(k, settled, run_written,
+                                            kept=False))
+            for k in v["ctl_new"]:
+                if k not in have:
+                    rec["pending_controls"].append(
+                        set_note(k, F1[k], "control_regression"))
+            for b in rat.get("merge_checks_broke") or []:
+                key = f"ci-{b['id']}"
+                if key in have:
+                    continue
+                rec["pending_controls"].append(
+                    _redrive_merge_check_note(b))
+            watched = _ratchet_watch(st)
+            for i in ge.get("ratchet_regressed") or []:
+                key = f"met-item-{i}"
+                if key in have or i >= len(normalized):
+                    continue
+                if i in (rat.get("watch_flipped") or []) \
+                        and i in watched:
+                    rec["pending_controls"].append(
+                        _redrive_flip_note(
+                            i, normalized[i]["item"],
+                            watched[i]["sample"]))
+                    continue
+                rec["pending_controls"].append({
+                    "kind": "control_regression", "key": key,
+                    "test": f"required item {i}", "detail": (
+                        "an earlier re-drive attempt made this "
+                        "required item, verified met before it, "
+                        "unmet again and was reverted. Keep it met: "
+                        + normalized[i]["item"][:400])})
+        else:
+            F = F1
+            if pinned:
+                log(f"  delivery re-drive r{rnd} g{gi}: kept — "
+                    f"it restored {v.get('restored', 0)} "
+                    "regression(s) of existing tests for "
+                    f"{v.get('broken', 0)} broken case(s); its "
+                    "breaks are handed on to later rounds")
+            # What a kept group broke is handed on as a
+            # rolled-back group's breaks are (DESIGN §8 rule 4):
+            # restored regressions paid for it, they did not
+            # make it right. A pinned case it changed is
+            # base-form work again (it opens a round, with the
+            # base to read); a new failure or control rides
+            # along with later rounds as a control.
+            have = {n["key"] for n in rec["pending_controls"]}
+            _redrive_reopen_base_forms(
+                rec, newv, _diff_base(st) or "")
+            for k in newv.get("new", []):
+                if k not in have:
+                    have.add(k)
+                    rec["pending_controls"].append(
+                        _redrive_break_note(k, settled, run_written,
+                                            kept=True))
+            for k in v.get("ctl_new") or []:
+                if k not in have:
+                    have.add(k)
+                    rec["pending_controls"].append(
+                        set_note(k, F1[k], "control_regression"))
+            if rat and not rat.get("error"):
+                _ratchet_kept(st, rat)
+            # A probe this kept group made pass is watched from
+            # it on (DESIGN §8 *An item's confirmed probe that a
+            # kept repair made pass is watched from that repair
+            # on*): only a measured `pass` joins.
+            rows_ = {r.get("item_index"): r for r in (
+                st.data.get("delivery_gate") or {}).get("items")
+                or [] if isinstance(r, dict)}
+            handed = {p_["item_index"]: p_
+                      for p_ in probe_sets}
+            _ratchet_watch_join(st, {
+                i: smp for i, x in probes_after.items()
+                if x == "pass" for smp in [_redrive_handed_sample(
+                    rows_.get(i), handed.get(i))] if smp},
+                post_sha, f"re-drive group r{rnd}g{gi}")
+            if rat:
+                _ratchet_mark_unverified(
+                    st, _ratchet_unverified(st, rat), post_sha,
+                    f"re-drive group r{rnd}g{gi}")
+            if newv.get("budget_short_unsettled"):
+                # Not a confirmed regression, so the group is kept
+                # (DESIGN §9 step 4) — but never silently.
+                ge["kept_unsettled"] = list(
+                    newv["budget_short_unsettled"])
+                rec.setdefault("kept_unsettled", []).append({
+                    "group": f"r{rnd}g{gi}",
+                    "ids": list(newv["budget_short_unsettled"]),
+                    "sized_out": list(newv.get("sized_out") or []),
+                    "files": dict(newv.get("unsettled_files") or {}),
+                    "unchecked_items": list(
+                        rat.get("exec_unchecked") or [])})
+                _set_redrive_unsettled_gap(
+                    st, rec["kept_unsettled"], normalized)
+            if held_mode and H1 is not None:
+                H = H1
+                H_known = H1
+            if ids_after is not None:
+                ids_before = ids_after
+        if v["trade"]:
+            # A broken case the judge settled for what the commit
+            # fixed is task-required, not half of a trade (rule
+            # 5).
+            pairs = {tuple(p) for p in v["pairs"]
+                     if p[1] not in settled}
+            known = {tuple(p) for c_ in _redrive_conflicts(rec)
+                     for p in c_.get("pairs") or []}
+            again = sorted((pairs & trade_pairs) - known)
+            trade_pairs |= pairs
+            rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
+            if again:
+                a, b = again[0]
+                reason = (
+                    "the delivery re-drive declared a conflict: "
+                    f"fixing {_redrive_key_text(a)} broke "
+                    f"{_redrive_key_text(b)} again after the earlier "
+                    "attempt that broke it was rolled back — both "
+                    "cannot hold with the approaches tried, so "
+                    + ", ".join(_redrive_key_text(x) for x in sorted(
+                        {p[0] for p in again}))
+                    + " is not driven again")
+                rec["conflicts"].append(
+                    {"pairs": [list(p) for p in again],
+                     "round": rnd, "reason": reason})
+                own = _acceptance_own_start(st)
+                files = newv.get("files") or {}
+                for fa, fb in again:
+                    f = files.get(fb)
+                    if f and own and _redrive_exists_at(
+                            st.repo_root, own, f):
+                        rec["contradictions"].append(
+                            {"fixed": fa, "tracked_test": fb,
+                             "file": f, "round": rnd})
+                log(f"  WARNING: {reason}")
+    _redrive_base_form_settled(rec, bf_live, ge)
+    _redrive_keep_both_settled(rec, kb_live, ge)
+    if not ge.get("rolled_back"):
+        handed = [n["key"] for n in live
+                  if n["kind"] == "solution_defect"]
+        if handed:
+            ge["defects_driven"] = handed
+        rec["defects_driven"] += [
+            k for k in handed if k not in rec["defects_driven"]]
+    _charge_redrive_time(st, _worker_seconds() - w0)
+    _close_round_charge(
+        st, (rec.pop("in_flight", None) or {}).get("charge"))
+    _settle(st, "redrive")
+    _save()
+    return result(stop=False)
+
+
+def _redraw_round_charge(st: "State", cells: list[dict]) -> str | None:
+    """Draw the same counts again for a round finished from its record
+    (DESIGN §13 *A round finished from its record draws its count again*):
+    each counter goes back to the count the round drew (a load that handed
+    it back lowered it), and the round's record opens again for its verdict
+    to close. None, drawing nothing, for no cells. The caller saves."""
+    if not cells:
+        return None
+    for c in cells:
+        box, key = _round_counter_box(st.data, list(c["path"]), create=True)
+        box[key] = max(int(box.get(key) or 0), int(c["n"]))
+    ident = "+".join(sorted(_round_draw_id(c["path"], int(c["n"]))
+                            for c in cells))
+    st.data.setdefault("round_charges", {})[ident] = {
+        "cells": [{"path": list(c["path"]), "n": int(c["n"])}
+                  for c in cells]}
+    return ident
+
+
+async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
+                                    models: dict, efforts: dict,
+                                    staging: Path, rec: dict,
+                                    flight: dict) -> bool:
+    """Finish a delivery re-drive group a resume found in flight from its
+    record, when staging's state matches it (DESIGN §6 *A delivery re-drive
+    group whose commit is on record is finished, never redone*): its
+    `verdict` record is there, and staging's HEAD is that record's `head`
+    or descends from it — commits past `head` are an unfinished step's
+    partial output, taken back first — and the tree is then clean on it
+    (`_tree_dirt`). A finish cut off by anything but
+    leerie's own account pause is not finished again (DESIGN §13). False
+    when it is not to be finished or when its verdict raised (after
+    whatever the verdict recorded); the caller then rolls it back."""
+    vrec = flight.get("verdict")
+    if not isinstance(vrec, dict):
+        return False
+    label = f"r{vrec.get('round')}g{vrec.get('group')}"
+    paused = flight.get("paused")
+    if int(vrec.get("finishes") or 0) >= 1 and not paused:
+        log(f"  delivery re-drive {label}: its finish from its record was "
+            "cut off — not finished again")
+        return False
+    want = str(vrec.get("head") or "")
+    head = await _branch_head_sha(str(staging))
+    if not want or not head:
+        return False
+    if head != want:
+        anc = await _run_proc(["git", *_tree_git_args(staging), "merge-base",
+                               "--is-ancestor", want, head])
+        if anc.returncode != 0:
+            return False
+        if not await _roll_back_round(
+                st, staging, want, worker="delivery re-drive", label=label,
+                reason="a step of its verdict was cut off before it was "
+                       "recorded",
+                where="re-drive resume",
+                branch=_compute_run_branch(st.run_id)):
+            return False
+    # Only a clean tree on the recorded commit matches the record: what
+    # stands beside it (a verdict step that raised in this process leaves
+    # its files; no resume reset them) is unknown, so the group is undone.
+    dirt = await _tree_dirt(staging, branch=_compute_run_branch(st.run_id),
+                            base=want)
+    if dirt != []:
+        log(f"  delivery re-drive {label}: staging is not clean on its "
+            "recorded commit — rolled back, not finished")
+        return False
+    if paused:
+        flight.pop("paused", None)
+    else:
+        vrec["finishes"] = int(vrec.get("finishes") or 0) + 1
+    flight["charge"] = _redraw_round_charge(st, vrec.get("charge_cells")
+                                            or [])
+    st.data["delivery_redrive"] = rec
+    st.save()
+    log(f"  delivery re-drive {label}: its commit "
+        f"{str(vrec.get('drive_sha'))[:12]} is on record — its verdict is "
+        "finished from the record, not driven again")
+    basis = _redrive_basis(st)
+    basis["graph"] = (_js_source_graph(_run_repo(st), vrec["pre_sha"])
+                      if basis["sets"] else {})
+    try:
+        await _redrive_group_verdict(leerie_dir, st, caps, models, efforts,
+                                     staging, rec, vrec, basis)
+    except Exception as e:
+        log(f"  delivery re-drive {label}: finishing its verdict raised "
+            f"{type(e).__name__}: {e} — rolled back")
+        return False
+    return True
+
+
+async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
+                                     caps: dict, models: dict, efforts: dict,
+                                     staging: Path) -> bool:
+    """Settle a delivery re-drive group a crash interrupted, before any
+    phase-5 judge reads the tree: finished from its record when its commit
+    is on record and staging matches it (`_redrive_finish_in_flight`), else
+    undone (rolled back to its `pre_sha`, self-check dirs removed,
+    `in_flight` popped). Idempotent: a no-op (False) when nothing is in
+    flight."""
     rec = dict(st.data.get("delivery_redrive") or {})
     flight = rec.get("in_flight")
     if not isinstance(flight, dict):
         return False
-    # A crash mid-group: what it left is unknown, so it is undone; its
-    # self-check directory (never in staging) goes too.
+    # Its self-check directory (never in staging) goes either way: the
+    # drive that used it is over.
     _rmtree_owned(st.run_dir / "selfcheck")
     _rmtree_owned(_run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
+    if await _redrive_finish_in_flight(leerie_dir, st, caps, models, efforts,
+                                       staging, rec, flight):
+        return True
+    rec = dict(st.data.get("delivery_redrive") or rec)
+    flight = rec.get("in_flight") or flight
+    # What it left is unknown, or cannot be matched to its record: undone.
     if flight.get("pre_sha"):
         await _roll_back_round(
             st, staging, flight["pre_sha"],
@@ -85178,8 +91468,19 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
     # No verdict: the group's evidence keys are handed back once per draw
     # (#544), and its round charge once (a no-op when the load that found it
     # open already did; #505). Each bounds a different budget; both apply.
-    _redrive_refund_handed(rec, flight.get("handed"))
+    _redrive_refund_handed(rec, flight.get("handed"), flight.get("paused"))
     _refund_round_charge(st, flight.get("charge"))
+    # The group's entry records whether its draws were handed back, read
+    # from the counters they drew (a draw handed back left its counter below
+    # it), so the round ceiling counts what the members' counters count
+    # (DESIGN §13 *A round handed back spends no budget of any kind*; #704).
+    for rd in rec.get("rounds") or []:
+        for ge in rd.get("groups") or []:
+            if (rd.get("round"), ge.get("group")) == (flight.get("round"),
+                                                      flight.get("group")):
+                ge["interrupted"] = {"refunded": all(
+                    not _round_draw_stands(st, d["path"], int(d["n"]))
+                    for d in ge.get("charge_draws") or [])}
     rec.pop("in_flight", None)
     _settle(st, "redrive")
     st.data["delivery_redrive"] = rec
@@ -85272,15 +91573,17 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
 
 async def _settle_delivery_verdict(leerie_dir: Path, st: "State", caps: dict,
                                    models: dict, efforts: dict) -> None:
-    """After the delivery re-drive, however it ended: undo a round it left in
-    flight (`_resolve_in_flight_redrive`), so no half-done group is ever
+    """After the delivery re-drive, however it ended: settle a round it left in
+    flight (`_resolve_in_flight_redrive`: finished from its record, or
+    undone), so no half-done group is ever
     judged, then make the verdict of the tree that ships
     (`_restamp_verdict_on_head`). Advisory: an exception is logged and
     finalize proceeds."""
     staging = (_staging_path(leerie_dir)).resolve()
     try:
         if staging.is_dir():
-            await _resolve_in_flight_redrive(st, staging)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging)
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts,
                                        staging)
     except Exception as e:
@@ -85308,7 +91611,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         st.data["delivery_redrive"] = rec
         st.save()
 
-    if await _resolve_in_flight_redrive(st, staging):
+    if await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                        efforts, staging):
         rec = dict(st.data.get("delivery_redrive") or {})
     head = await _branch_head_sha(str(staging))
     if not head:
@@ -85320,28 +91624,37 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("rounds", [])
     rec.setdefault("pending_controls", [])
     rec.setdefault("trade_pairs", [])
+    rec.setdefault("conflicts", [])
     rec.setdefault("contradictions", [])
     rec.setdefault("defects_driven", [])
+    rec.setdefault("defects_handed", [])
     rec.setdefault("contested_probes", [])
     rec.setdefault("contradiction_verdicts", [])
     rec.setdefault("keep_both_open", [])
     rec.setdefault("keep_both_driven", {})
     rec.setdefault("probe_objections", [])
+    # A withdrawn probe's item whose re-judge an interruption cut off still
+    # reads unmet by that probe: it is read first, on the tree staging is
+    # on, as the group would have (DESIGN §8 *A probe the task does not ask
+    # for is withdrawn*) — before anything decides what is left to drive.
+    dg0 = st.data.get("delivery_gate") or {}
+    rows0 = {r.get("item_index"): r for r in dg0.get("items") or []
+             if isinstance(r, dict)}
+    owed = sorted(u["item_index"] for u in dg0.get("unmet_final") or []
+                  if isinstance(u, dict) and "falsifier" in (u.get("by") or [])
+                  and _falsifier_withdrawn(rows0.get(u.get("item_index"))))
+    if owed:
+        _redrive_apply_read(st, await _redrive_recheck_items(
+            leerie_dir, st, caps, models, efforts, staging, owed), head,
+            await _committed_tree_sha(str(staging)))
     # The browser suite's prerequisites run in staging once per pass.
     suite_prepared: set[str] = set()
     st.data["current_phase"] = "phase 5: delivery re-drive"
     acc = st.data.get("acceptance") or {}
-    all_sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
-    sets = [s_ for s_ in all_sets if not _acceptance_set_broken(s_)]
-    # Every valid set, broken ones included: a result is looked up in it,
-    # and a broken set's own record is what says it is not work (DESIGN §8
-    # *Delivery re-drive* rule 1).
-    by_index = {s_.get("index"): s_ for s_ in all_sets}
-    # Split over every valid set, broken ones included, so the held-back
-    # identity is the one the run held back all along (I3).
-    shown_idx = _acceptance_shown_indices(all_sets) if all_sets else set()
-    shown = [s_ for s_ in sets if s_.get("index") in shown_idx]
-    held = [s_ for s_ in sets if s_.get("index") not in shown_idx]
+    basis = _redrive_basis(st)
+    all_sets, sets = basis["all_sets"], basis["sets"]
+    by_index, shown_idx = basis["by_index"], basis["shown_idx"]
+    shown, held = basis["shown"], basis["held"]
     held_idx = {s_.get("index") for s_ in held}
     gate = acc.get("gate") or {}
     try:
@@ -85369,8 +91682,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                      and spec.get("change_kind") == "fix"
                      and ((spec.get("claims") or {}).get("sites")
                           if isinstance(spec.get("claims"), dict) else None)]
-    items = st.data.get("required_items") or []
-    normalized = [_delivery_norm_item(it) for it in items]
+    normalized = basis["normalized"]
 
     def probe_owners(p_: dict) -> list[str]:
         # A process item's probe names the failing code: its owners are the
@@ -85452,6 +91764,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             argv = u.get("argv")
             out.append({"kind": "ci_check", "key": f"ci-{u.get('id')}",
                         "id": u.get("id"), "why": u.get("why"),
+                        "cwd": u.get("cwd"),
                         "command": (shlex.join(str(a) for a in argv)
                                     if isinstance(argv, list) else None),
                         "diagnostics": list(u.get("diagnostics") or []),
@@ -85459,15 +91772,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return out
 
     def open_defects() -> list[dict]:
-        # The final conformance's residual solution defects (DESIGN §8
-        # *Delivery re-drive* rule 1), each until a kept group drove it.
-        fin = (st.data.get("conformance") or {}).get("_final")
-        rows = fin.get("residual_defects") if isinstance(fin, dict) else None
+        # The solution defects the latest judgment reports (DESIGN §8
+        # *Delivery re-drive* rule 1): the final conformance's residue, or
+        # its re-decision on the tree the re-drive works on — each until a
+        # kept group drove it, and again once a re-decision reports it again.
+        got = _final_defects_record(st)
+        rows = got[0].get("residual_defects") if got else None
         allf = sorted({f for fs in subfiles.values() for f in fs})
         out = []
-        for j, d in enumerate(rows or []):
-            key = _solution_defect_key(j)
-            if not isinstance(d, dict) or key in rec["defects_driven"]:
+        for d in rows or []:
+            if not isinstance(d, dict):
+                continue
+            key = _solution_defect_key(d)
+            if key in rec["defects_driven"]:
                 continue
             f = _solution_defect_file(d.get("where") or "", allf)
             out.append({"kind": "solution_defect", "key": key,
@@ -85508,15 +91825,23 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     def open_keep_both() -> list[dict]:
         return _redrive_keep_both_open(rec)
 
+    async def judge_defects() -> None:
+        # The re-decision is the re-drive's judgment of solution defects, on
+        # the tree it works on (DESIGN §8 *Delivery re-drive* rule 1, §9
+        # *Where it runs, and what it starts from*). It reads and updates
+        # this record, which `_save` makes the state's own: a defect it
+        # reports again leaves `defects_driven`, so it is open again.
+        _save()
+        await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
+
+    def never_handed(notes: list[dict]) -> bool:
+        return _redrive_never_handed(notes, rec["evidence_handed"],
+                                     rec["defects_handed"])
+
     async def measure(subset: list[dict], label: str
                       ) -> tuple[dict[str, dict], list]:
-        if not subset:
-            return {}, []
-        sha = await _branch_head_sha(str(staging))
-        res = await _evaluate_acceptance_sets(
-            st, caps, str(staging), subset, label, rev=sha or "HEAD")
-        return _redrive_failing(res, all_sets,
-                                {s_["index"] for s_ in subset})
+        return await _redrive_measure(st, caps, staging, all_sets, subset,
+                                      label)
 
     if gate.get("final_sha") and gate.get("final_sha") == head and isinstance(
             gate.get("final"), list):
@@ -85531,6 +91856,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("items_budget_skipped", [])
     rec.setdefault("evidence_handed", [])
     stopped_on_budget = False
+    # Solution defects are judged on the tree this pass starts from before
+    # anything decides there is no work (DESIGN §8 rule 1; #608).
+    await judge_defects()
     if not (F or (held and H_known is None) or H_known or open_items()
             or open_checks() or open_defects() or open_base_forms()
             or open_keep_both()):
@@ -85557,7 +91885,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                        DEFAULT_CAPS["subtask_redrive_rounds"]))
     budget = float(caps.get("redrive_budget_sec",
                             DEFAULT_CAPS["redrive_budget_sec"]))
-    graph = _js_source_graph(_run_repo(st), head) if sets else {}
+    basis["graph"] = _js_source_graph(_run_repo(st), head) if sets else {}
     shape = (st.data.get("defect_scope") or {}).get("defect_shape") or ""
     async with _exec_lock().shared():
         # Off the event loop, as every AST script's claim may wait.
@@ -85580,12 +91908,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rechecked_sha = rec.get("items_rechecked_sha") or det_sha or None
 
     def set_note(k: str, v: dict, kind: str) -> dict:
-        s_ = by_index[v["set_index"]]
-        return {"kind": kind, "key": k, "set_index": v["set_index"],
-                "file": v["file"],
-                "cases": list((s_.get("cases") or {}).get(v["file"], [])),
-                "exercised": _redrive_exercised(graph, s_, v["file"])}
+        return _redrive_set_note(basis, k, v, kind)
 
+    # The round's ordinal, its labels' `r<rnd>`: its position in `rounds`.
+    # The ceiling counts only the rounds whose members' draws stand
+    # (`_redrive_rounds_spent`).
     rnd = len(rec["rounds"])
     max_rounds = cap * max(1, len(subfiles)) + 1
     # The unreproducible items too: never driven, but their saved probe is
@@ -85658,37 +91985,46 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     while True:
         # Whether any group drove this pass: the outer re-entry below re-enters
         # only after real work (a drive always charges the budget), so a pass
-        # that drives nothing — a conflict, a failed rollback, a head it could
-        # not read, every group skipped — cannot spin here.
+        # that drives nothing — a failed rollback, a head it could not read,
+        # every group skipped, no open work left — cannot spin here.
         drove_this_pass = False
-        while not rec.get("conflict") and not rec.get("rollback_failed"):
+        while not rec.get("rollback_failed"):
             if float(st.data.get("redrive_spent_sec") or 0.0) >= budget:
                 log("  delivery re-drive: redrive_budget_sec spent — stopping")
                 stopped_on_budget = True
                 break
             rnd += 1
-            if (rnd > max_rounds
-                    and not _redrive_never_handed(open_items(),
-                                                  rec["evidence_handed"])
+            if (_redrive_rounds_spent(rec) >= max_rounds
+                    and not never_handed(open_items() + open_defects())
                     and not _redrive_escalation_open(open_base_forms()
                                                      + open_keep_both())):
-                # Every driven round spends a member's counter, so this never
-                # binds while the budget check holds; it keeps a broken one
-                # from spinning. A drivable item whose evidence no worker was
-                # handed is the exception (DESIGN §8 rule 8): it takes its
-                # swing whatever the count, bounded only by the budget check
-                # above — the count must not stop a first attempt. So is a
+                # Every round counted here drew a member's counter, and only
+                # those — a round cut off and handed back, or an escalation
+                # that draws none, is counted by neither (DESIGN §13 *A round
+                # handed back spends no budget of any kind*; #704) — so this
+                # never binds while the budget check holds; it keeps
+                # a broken one from spinning. A drivable item whose evidence
+                # no worker was handed is the exception (DESIGN §8 rule 8): it
+                # takes its swing whatever the count, bounded only by the
+                # budget check above — the count must not stop a first
+                # attempt. So is a
                 # scheduled escalation not yet attempted (rule 8's second
                 # exception): its own record bounds it.
                 log("  delivery re-drive: round ceiling reached — stopping")
                 break
             held_mode = False
             H: dict[str, dict] = {}
-            if not F and held and not rec.get("held_round_done"):
+            # A conflict stops only its pair's work (rule 5): its fixed set
+            # file is handed to no group; everything else keeps its rounds.
+            conflicted = _redrive_conflicted(rec)
+            F_open = {k: v for k, v in F.items() if k not in conflicted}
+            if not F_open and held and not rec.get("held_round_done"):
                 if H_known is None:
                     H_known, _u = await measure(held, f"redrive-r{rnd}-held")
+                # Every held-back file stays in the verdict's before-state;
+                # only a conflicted one is handed to no group.
                 H = dict(H_known)
-                if H:
+                if any(k not in conflicted for k in H):
                     held_mode = True
                     rec["held_round_done"] = True
             items_open = open_items()
@@ -85698,18 +92034,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             defects_open = open_defects()
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()
-            if not held_mode and not (F or items_open or checks_open
+            if not held_mode and not (F_open or items_open or checks_open
                                       or defects_open or base_forms_open
                                       or keep_both_open):
                 rnd -= 1
                 break
             if held_mode:
-                notes = [set_note(k, v, "held_" + v["kind"]) for k, v in H.items()]
+                notes = [set_note(k, v, "held_" + v["kind"])
+                         for k, v in H.items() if k not in conflicted]
                 fallback = prior_members or site_claimers
             else:
                 notes = [set_note(k, v, "defect" if v["kind"] == "defect"
                                   else "control_regression")
-                         for k, v in F.items()]
+                         for k, v in F_open.items()]
                 fallback = site_claimers
             notes += (items_open + checks_open + defects_open
                       + base_forms_open + keep_both_open)
@@ -85786,10 +92123,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     _save()
                     continue
                 # A scheduled escalation (`live` is narrowed to it above) is
-                # bounded by its own record and the wall clock, never by its
-                # owners' counters: the round that scheduled it has just drawn
-                # them, and drawing one more would take the round their other
-                # work still needs (DESIGN §8 rule 8's second exception).
+                # bounded by its own record and the re-drive time budget,
+                # never by its owners' counters: the round that scheduled it
+                # has just drawn them, and drawing one more would take the
+                # round their other work still needs (DESIGN §8 rule 8's
+                # second exception).
                 escalation_group = _redrive_escalation_open(live)
                 if escalation_group:
                     members = (list(g["members"])
@@ -85801,14 +92139,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                if _redrive_allowed(st, caps, m)]
                 if (not members and not escalation_group
                         and _redrive_time_left(st, caps)
-                        and _redrive_never_handed(live, rec["evidence_handed"])):
+                        and never_handed(live)):
                     # Its owners' shared counters are spent, but it still
                     # holds a drivable evidence key no worker was handed: one
                     # swing before the run is declared unconverged, bounded
-                    # only by the wall clock (DESIGN §8 rule 8). Without it the
-                    # item is deferred to a whole new run when one more round
-                    # could have attempted it. The swing draws past the cap
-                    # like any other round; the driven key joins
+                    # only by the re-drive time budget (DESIGN §8 rule 8).
+                    # Without it the item is deferred to a whole new run when
+                    # one more round could have attempted it. The swing draws
+                    # past the cap like any other round; the driven key joins
                     # `evidence_handed` as the group is driven and never
                     # re-grants a swing (a kill hands it back once per draw).
                     members = list(g["members"])
@@ -85839,6 +92177,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # draw on resume (DESIGN §8 rule 8; #544).
                 rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi,
                                     "handed": _redrive_charge_handed(rec, live)}
+                # A solution defect's key is charged handed with it, kept or
+                # rolled back (DESIGN §8 rule 8).
+                rec["defects_handed"] += [
+                    n["key"] for n in live if n["kind"] == "solution_defect"
+                    and n["key"] not in rec["defects_handed"]]
                 # Saved with `in_flight`: the group's commits are not brought
                 # back before its verdict (DESIGN §6 *Only a settled tip is
                 # brought back*).
@@ -85850,12 +92193,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # hands its charge back, once*); the verdict closes it.
                     rec["in_flight"]["charge"] = _charge_round(
                         st, [["redrive_rounds", m] for m in members])
+                    # Its draws, kept on its entry: a crash that cuts it off
+                    # reads from them whether they were handed back
+                    # (`_resolve_in_flight_redrive`; DESIGN §13).
+                    ge["charge_draws"] = [
+                        dict(c) for c in st.data["round_charges"][
+                            rec["in_flight"]["charge"]]["cells"]]
                 bf_live = [n for n in live if n["kind"] == "base_form_case"]
                 round_bf |= {n["key"] for n in bf_live}
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
                 round_kb |= {n["key"] for n in kb_live}
                 _save()
-                t0 = time.monotonic()
+                # The group's charge is its workers' time, never the
+                # measurements around them (DESIGN §13 *The re-drive budget
+                # is worker time, not wall time*).
+                w0 = _worker_seconds()
                 bf_start: dict | None = None
                 if bf_live:
                     # The base form on the group's start, before its worker
@@ -85996,7 +92348,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     drove = True
                     prior_members += [m for m in members
                                       if m not in prior_members]
-                    _charge_redrive_time(st, time.monotonic() - t0)
+                    _charge_redrive_time(st, _worker_seconds() - w0)
                     _close_round_charge(
                         st, (rec.pop("in_flight", None) or {}).get("charge"))
                     _settle(st, "redrive")
@@ -86022,549 +92374,38 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                              | routed_items)
                 routed_checks = routed_checks or any(n["kind"] == "ci_check"
                                                      for n in live)
-                post_sha = await _branch_head_sha(str(staging))
-                ge["post_sha"] = post_sha
-                if not post_sha or post_sha == pre_sha:
-                    ge["no_change"] = True
-                else:
-                    # A run-written case the item wins is changed in the
-                    # same round, never dropped from the round's failures:
-                    # the group's implementer is driven once more on its
-                    # commit, and that commit is measured from the start
-                    # (DESIGN §8 *A test the run wrote is judged too*).
-                    followed = False
-                    while True:
-                        # Every commit's files, not the net diff: a set file
-                        # committed and then deleted is still in the history.
-                        changed = _redrive_git(staging, "log", "--format=",
-                                               "--name-only", "-m",
-                                               f"{pre_sha}..{post_sha}").split()
-                        committed = sorted(set(changed) & {
-                            f for s_ in staged for f in s_["files"]})
-                        committed = sorted(set(committed) | set(
-                            await asyncio.to_thread(
-                                _history_heldout_hits, staging, pre_sha, post_sha,
-                                staged, prints)))
-                        ge["committed_staged"] = committed
-                        F1, unm = await measure(shown, f"redrive-r{rnd}g{gi}")
-                        F1 = _redrive_carry(F, F1, unm)
-                        # Each shown probe the group was handed, on its commit
-                        # (rule 4): a case of its progress, and what a conflict
-                        # with an existing test is measured against.
-                        probes_after = await _redrive_probe_verdicts(
-                            st, caps, staging, probe_sets,
-                            f"redrive-r{rnd}g{gi}-probes", rev=post_sha)
-                        if probes_after:
-                            ge["probes_after"] = {str(i): v for i, v
-                                                  in sorted(probes_after.items())}
-                        H1 = None
-                        if held_mode:
-                            H1, unm_h = await measure(held, f"redrive-r{rnd}g{gi}-held")
-                            H1 = (None if unm_h and len(unm_h) == len(held)
-                                  else _redrive_carry(H, H1, unm_h))
-                        if bf_live:
-                            # Whether the group made its base-form cases pass, as
-                            # the base wrote them, against the run's base, having
-                            # failed on its start. First: a group that restored
-                            # a regression may be kept with a break, so it is
-                            # measured as a kept group is (rule 4).
-                            bf_now: dict = {}
-                            ge["base_form_fixed"] = await _redrive_base_form_fixed(
-                                st, caps, staging, bf_live,
-                                label=f"redrive-r{rnd}g{gi}-base-form",
-                                log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                                start=bf_start, measured_out=bf_now)
-                            _redrive_base_form_remember(rec, bf_now)
-                        may_keep = bool(ge.get("base_form_fixed"))
-                        # A test an earlier attempt broke is the round's to keep
-                        # passing, whatever its distance from this diff.
-                        ids_after = None
-                        newv = None if may_keep else await _near_rejection(
-                            st, caps, staging, pre_sha, post_sha, ids_before,
-                            label=f"redrive-r{rnd}g{gi}",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                            named=[str(n["test"]).split(" :: ")[0]
-                                   for n in rec.get("pending_controls") or []
-                                   if " :: " in str(n.get("test") or "")])
-                        if newv is None:
-                            ids_after = await _redrive_test_ids(
-                                st, caps, staging, f"redrive-r{rnd}g{gi}-ids")
-                            newv = await _ratchet_exec(
-                                st, caps, staging, pre_sha, ids_before, ids_after,
-                                label=f"redrive-r{rnd}g{gi}",
-                                log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                                base_form=True, models=models, efforts=efforts,
-                                may_keep=may_keep)
-                        # A shown probe never forces a change that breaks what an
-                        # existing test pins (rule 4): a commit that made a probe
-                        # pass and broke such a case contests the probe — measured,
-                        # never a worker's say-so — unless every case it broke is
-                        # one a required item's probe contradicts: then those cases
-                        # are task-required, no longer the commit's base-form
-                        # changes, and nothing is contested.
-                        probe_fixed = sorted(i for i, x in probes_after.items()
-                                             if x == "pass")
-                        pinned = (_redrive_pinned_breaks(
-                            _run_repo(st), _diff_base(st) or "", post_sha, newv,
-                            pre_sha=pre_sha)
-                            if probe_fixed else [])
-                        settled: dict[str, dict] = {}
-                        if pinned:
-                            shown_probes = {
-                                n["item_index"]: n["probe"] for n in live
-                                if n["kind"] == "unmet_item"
-                                and n.get("item_index") in probe_fixed
-                                and isinstance(n.get("probe"), dict)}
-                            # A test the run wrote is judged against every probe
-                            # the group was handed, a keep-both swing's too; a
-                            # base case keeps `unmet_item` probes only.
-                            run_probes = {
-                                n["item_index"]: n["probe"] for n in live
-                                if n["kind"] in ("unmet_item", "keep_both_case")
-                                and n.get("item_index") in probe_fixed
-                                and isinstance(n.get("probe"), dict)}
-                            try:
-                                settled = await _redrive_task_required(
-                                    st, caps, models, efforts, staging, rec,
-                                    pinned, shown_probes, rnd=rnd, gi=gi,
-                                    run_probes=run_probes)
-                            except Exception as e:
-                                log(f"  delivery re-drive r{rnd} g{gi}: "
-                                    f"contradiction judge raised "
-                                    f"{type(e).__name__}: {e} — the conflict "
-                                    "rule stands")
-                            _save()
-                        if settled:
-                            ge["task_required"] = [
-                                {"id": c, "item_index": v["item_index"],
-                                 **({"form": "run"} if v.get("form") == "run"
-                                    else {})}
-                                for c, v in sorted(settled.items())]
-                            newv["base_form_changed"] = [
-                                c for c in newv.get("base_form_changed") or []
-                                if c not in settled]
-                            pinned = []
-                            log(f"  delivery re-drive r{rnd} g{gi}: "
-                                f"{len(settled)} pinned case(s) a required "
-                                "item's probe contradicts — task-required, not "
-                                "a conflict")
-                        licensed = _redrive_run_test_licence(
-                            newv, settled, committed)
-                        if not licensed or followed:
-                            break
-                        followed = True
-                        moved = await _redrive_run_test_change(
-                            leerie_dir, st, caps, drive_models, staging,
-                            members, licensed, normalized, ge, effort=effort,
-                            label=label, pre_sha=pre_sha, post_sha=post_sha)
-                        if not moved:
-                            break
-                        post_sha = moved
-                        ge["post_sha"] = post_sha
-                    ge["new_failures"] = newv["new"]
-                    if newv.get("base_form_changed"):
-                        ge["base_form_changed"] = list(newv["base_form_changed"])
-                    if newv.get("intermittent_regression"):
-                        ge["intermittent_regression"] = newv[
-                            "intermittent_regression"]
-                    # Mixed evidence only; a measurement with no verdict is
-                    # `unmeasured`, a base failure `pre_existing` (DESIGN §9
-                    # *Which failures are new*, step 3).
-                    ge["resource_affected"] = list(
-                        newv.get("resource_affected") or [])
-                    ge["pre_existing"] = list(newv.get("pre_existing") or [])
-                    ge["unmeasured"] = (
-                        [f"set {i}" for i in unm]
-                        + list(newv.get("no_verdict") or [])
-                        + (["test ids"] if newv["unmeasured"] else []))
-                    # Every group, whatever its notes, is held to one rule
-                    # over the tests (DESIGN §8 *No re-drive round changes a
-                    # test the run added*): its tests' comment-only changes
-                    # the runner agrees with go back unless a merge check
-                    # needs them, and the round, from here on, is that
-                    # commit (*And the round's comments go back, unless a
-                    # merge check needs them*); then a test the run added
-                    # may not be changed otherwise, nor deleted — but by the
-                    # same-round follow-up a judge and the intent resolver
-                    # licensed (*A test the run wrote is judged too*). A
-                    # round that weakens one is the round whose own
-                    # measurements hold.
-                    comment_v = await _comment_only_verdicts(
-                        st, caps, staging, pre_sha, post_sha,
-                        label=f"redrive-r{rnd}g{gi}-comments",
-                        log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                    post_sha, comment_v, restored = (
-                        await _comment_only_restore(
-                            st, caps, staging, pre_sha, post_sha, comment_v,
-                            label=f"redrive-r{rnd}g{gi}-comments",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG))
-                    if restored:
-                        ge["comments_restored"] = restored
-                    licensed_files = await asyncio.to_thread(
-                        _redrive_licensed_test_files, _run_repo(st), pre_sha,
-                        post_sha, ge.get("run_test_change"))
-                    ge["added_test_breach"] = await asyncio.to_thread(
-                        _redrive_added_test_breach, _run_repo(st),
-                        _diff_base(st) or "", pre_sha, post_sha,
-                        resolve_test_file_globs(st.repo_root), comment_v,
-                        licensed_files)
-                    if bf_live:
-                        ge["test_closure_breach"] = await asyncio.to_thread(
-                            _base_form_closure_breach, _run_repo(st),
-                            _diff_base(st) or "", pre_sha, post_sha,
-                            sorted({n["file"] for n in bf_live}),
-                            resolve_test_file_globs(st.repo_root),
-                            comment_v, licensed_files)
-                        # Whether, putting an original test back, it dropped
-                        # a case of the file it found that still holds.
-                        dropped = await _redrive_dropped_cases(
-                            st, caps, staging, pre_sha,
-                            label=f"redrive-r{rnd}g{gi}-dropped",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                        ge["dropped_cases"] = (
-                            dropped if dropped is not None
-                            else ["(not measured)"])
-                    v = _redrive_verdict(F, F1, newv["new"],
-                                         held=H if held_mode else None,
-                                         held_after=H1,
-                                         restored=(
-                                             ge.get("base_form_fixed") or ()),
-                                         base_form_broke=(
-                                             ge.get("base_form_changed")
-                                             or ()),
-                                         load_errors=[
-                                             *(newv.get("load_error") or ()),
-                                             *((newv.get("base_form") or {})
-                                               .get("load_error") or ())])
-                    ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
-                                                 "fixed_cases", "broke_cases",
-                                                 "held_fixed",
-                                                 "held_fixed_cases", "held_broke",
-                                                 "held_broke_cases",
-                                                 "restored", "broken",
-                                                 "whole_file_broke",
-                                                 "worse", "trade")})
-                    void = False
-                    if committed:
-                        void = True   # a set's source must never reach history
-                    # Zero progress: the group had failing set cases it could be
-                    # measured on, and fixed none of them — counted in cases,
-                    # not files. A change that measurably fixes nothing is
-                    # speculative — in a replay two such rounds added defensive
-                    # fallbacks the task forbade. A set with no verdict now is
-                    # no evidence either way.
-                    measured_live = [
-                        n for n in live
-                        if "set_index" in n and (
-                            (n["kind"].startswith("held_") and H1 is not None)
-                            or (not n["kind"].startswith("held_")
-                                and n["set_index"] not in unm))]
-                    # A shown probe is a case too: one that passes now is
-                    # progress, one that still fails is not, and one with no
-                    # verdict is no evidence either way (rule 4).
-                    measured_probes = [i for i, x in probes_after.items()
-                                       if x != "unmeasured"]
-                    ge["zero_progress"] = bool(
-                        (measured_live or measured_probes or bf_live)
-                        and not v["fixed_cases"]
-                        and not v["held_fixed_cases"] and not probe_fixed
-                        and not ge.get("base_form_fixed"))
-                    # A conflict needs no rule of its own to roll the group
-                    # back: each pinned case is a confirmed new failure or a
-                    # base-form change, both breaks of the verdict's count.
-                    # A base-form change is a break of the verdict's one
-                    # count (`worse`), which only restored regressions pay.
-                    void = (void or ge["zero_progress"]
-                            or bool((ge.get("run_test_change") or {})
-                                    .get("void"))
-                            or bool(ge.get("dropped_cases"))
-                            or bool(ge.get("test_closure_breach"))
-                            or bool(ge.get("added_test_breach")))
-                    if escalate:
-                        async with _exec_lock().shared():
-                            # Off the event loop, as every AST script's
-                            # claim may wait.
-                            eg = await asyncio.to_thread(
-                                _redrive_escalation_gate,
-                                staging, pre_sha, post_sha,
-                                grants=_measurement_grants(st, staging))
-                        ge["gate"] = eg
-                        void = void or eg["void"]
-                    rat: dict = {}
-                    if not (v["worse"] or void):
-                        # The delivery ratchet (DESIGN §8 *A repair that
-                        # regresses met work is rolled back*): the items met
-                        # before this group are re-verified on its tree, and
-                        # its merge checks run even when it broke a case,
-                        # since restored regressions may keep it.
-                        try:
-                            rat = await _delivery_ratchet(
-                                st, caps, models, efforts, staging, pre_sha,
-                                post_sha, exec_result=newv,
-                                label=f"redrive-r{rnd}g{gi}",
-                                breaks_may_be_kept=True)
-                        except Exception as e:
-                            rat = _ratchet_raised(
-                                st, e, label=f"redrive-r{rnd}g{gi}")
-                        ge["ratchet"] = rat
-                        if rat.get("regressed"):
-                            ge["ratchet_regressed"] = list(rat["regressed"])
-                            void = True
-                        if rat.get("watch_unchecked"):
-                            # The watch raised: not kept unchecked against a
-                            # measured pass.
-                            ge["watch_unchecked"] = list(
-                                rat["watch_unchecked"])
-                            void = True
-                        if rat.get("watch_unmeasured"):
-                            # No verdict decides nothing (DESIGN §8 *A probe
-                            # that gives no verdict decides nothing*).
-                            ge["watch_unmeasured"] = list(
-                                rat["watch_unmeasured"])
-                        if rat.get("merge_checks_broke"):
-                            ge["merge_checks_broke"] = [
-                                b["id"] for b in rat["merge_checks_broke"]]
-                            void = True
-                    if v["worse"] or void:
-                        contested: list[dict] = []
-                        if pinned:
-                            # A probe whose made-to-pass form broke only pinned
-                            # cases a judge found reconcilable (`both_can_hold`)
-                            # gets one escalated keep-both swing before it is
-                            # contested (DESIGN §8 *A keep-both swing before a
-                            # reconcilable probe is contested*). Only a group
-                            # that is rolled back schedules one or contests: a
-                            # group its restored regressions keep (rule 4) is
-                            # neither, its broken pinned cases handed on. The
-                            # swing is the next round's escalated
-                            # `keep_both_case` note on opus/high.
-                            kb_sched = _redrive_keep_both_schedule(
-                                rec, live, probe_fixed, pinned, rnd=rnd, gi=gi)
-                            if kb_sched:
-                                ge["keep_both_scheduled"] = sorted(kb_sched)
-                                _save()
-                                for i in sorted(kb_sched):
-                                    log(f"  delivery re-drive r{rnd} g{gi}: probe "
-                                        f"of item {i} broke only reconcilable "
-                                        "(both_can_hold) pinned case(s) — one "
-                                        "keep-both swing scheduled on opus/high, "
-                                        "not contested")
-                            contest = [i for i in probe_fixed if i not in kb_sched]
-                            if contest:
-                                ge["probe_conflict"] = {
-                                    "items": contest,
-                                    "tests": pinned[:_REDRIVE_CONTEST_TESTS_MAX]}
-                                by_item = {p_["item_index"]: p_
-                                           for p_ in probe_sets}
-                                contested = [{
-                                    "item_index": i,
-                                    "probe_test_file":
-                                        by_item[i]["defect_files"][0],
-                                    "tests": pinned[:_REDRIVE_CONTEST_TESTS_MAX],
-                                    "round": rnd, "group": gi} for i in contest]
-                        for c_ in contested:
-                            rec["contested_probes"].append(c_)
-                            log(f"  delivery re-drive r{rnd} g{gi}: probe of "
-                                f"item {c_['item_index']} contested — making "
-                                f"it pass broke {len(c_['tests'])} case(s) "
-                                "existing tests pin; rolled back, not driven "
-                                "again")
-                        ge["rollback_reason"] = _redrive_rollback_reason(ge)
-                        ok = await _roll_back_round(
-                            st, staging, pre_sha, worker="delivery re-drive",
-                            label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
-                            where="re-drive rollback",
-                            branch=_compute_run_branch(st.run_id))
-                        ge["rolled_back"] = ok
-                        passed = (_redrive_passing_rollback(ge, live)
-                                  if ok else [])
-                        if passed:
-                            # It fixed these items and was undone for harm
-                            # elsewhere: the first time, their keys read
-                            # unhanded again, and the next note hands on the
-                            # commit and why (DESIGN §8 rule 8).
-                            ge["rollback_pass"] = [i for i, _k in passed]
-                            rp = rec.setdefault("rollback_passes", {})
-                            handed = set(rec["evidence_handed"])
-                            for i, keys in passed:
-                                for k in keys:
-                                    hk = f"{i}:{k}"
-                                    rp.setdefault(hk, []).append({
-                                        "round": rnd, "group": gi,
-                                        "commit": post_sha,
-                                        "reason": ge["rollback_reason"]})
-                                    if len(rp[hk]) == 1:
-                                        handed.discard(hk)
-                            rec["evidence_handed"] = sorted(handed)
-                        if not ok:
-                            ge["rollback_failed"] = True
-                            log("  WARNING: delivery re-drive: stopping with the "
-                                "group's commits on staging")
-                            rec["rollback_failed"] = True
-                            _close_round_charge(st, (rec.pop(
-                                "in_flight", None) or {}).get("charge"))
-                            _settle(st, "redrive")
-                            _charge_redrive_time(st, time.monotonic() - t0)
-                            _save()
-                            break
-                        have = {n["key"] for n in rec["pending_controls"]}
-                        for k in newv["new"]:
-                            if k not in have:
-                                rec["pending_controls"].append({
-                                    "kind": "control_regression", "key": k,
-                                    "test": k, "detail": (
-                                        _redrive_task_required_detail(
-                                            settled[k]) if k in settled else
-                                        "an earlier re-drive attempt broke this "
-                                        "existing test (confirmed against the tree "
-                                        "before it) and was reverted. Keep it "
-                                        "passing.")})
-                        for k in v["ctl_new"]:
-                            if k not in have:
-                                rec["pending_controls"].append(
-                                    set_note(k, F1[k], "control_regression"))
-                        for b in rat.get("merge_checks_broke") or []:
-                            key = f"ci-{b['id']}"
-                            if key in have:
-                                continue
-                            rec["pending_controls"].append(
-                                _redrive_merge_check_note(b))
-                        watched = _ratchet_watch(st)
-                        for i in ge.get("ratchet_regressed") or []:
-                            key = f"met-item-{i}"
-                            if key in have or i >= len(normalized):
-                                continue
-                            if i in (rat.get("watch_flipped") or []) \
-                                    and i in watched:
-                                rec["pending_controls"].append(
-                                    _redrive_flip_note(
-                                        i, normalized[i]["item"],
-                                        watched[i]["sample"]))
-                                continue
-                            rec["pending_controls"].append({
-                                "kind": "control_regression", "key": key,
-                                "test": f"required item {i}", "detail": (
-                                    "an earlier re-drive attempt made this "
-                                    "required item, verified met before it, "
-                                    "unmet again and was reverted. Keep it met: "
-                                    + normalized[i]["item"][:400])})
-                    else:
-                        F = F1
-                        if pinned:
-                            log(f"  delivery re-drive r{rnd} g{gi}: kept — "
-                                f"it restored {v.get('restored', 0)} "
-                                "regression(s) of existing tests for "
-                                f"{v.get('broken', 0)} broken case(s); its "
-                                "breaks are handed on to later rounds")
-                        # What a kept group broke is handed on as a
-                        # rolled-back group's breaks are (DESIGN §8 rule 4):
-                        # restored regressions paid for it, they did not
-                        # make it right. A pinned case it changed is
-                        # base-form work again (it opens a round, with the
-                        # base to read); a new failure or control rides
-                        # along with later rounds as a control.
-                        have = {n["key"] for n in rec["pending_controls"]}
-                        _redrive_reopen_base_forms(
-                            rec, newv, _diff_base(st) or "")
-                        for k in newv.get("new", []):
-                            if k not in have:
-                                have.add(k)
-                                rec["pending_controls"].append({
-                                    "kind": "control_regression", "key": k,
-                                    "test": k, "detail": (
-                                        _redrive_task_required_detail(
-                                            settled[k], kept=True)
-                                        if k in settled else
-                                        "the re-drive kept the change that "
-                                        "broke this existing test (confirmed "
-                                        "against the tree before it) because "
-                                        "it restored more regressions than it "
-                                        "broke. Make it pass again without "
-                                        "undoing what was restored.")})
-                        for k in v.get("ctl_new") or []:
-                            if k not in have:
-                                have.add(k)
-                                rec["pending_controls"].append(
-                                    set_note(k, F1[k], "control_regression"))
-                        if rat and not rat.get("error"):
-                            _ratchet_kept(st, rat)
-                        # A probe this kept group made pass is watched from
-                        # it on (DESIGN §8 *An item's confirmed probe that a
-                        # kept repair made pass is watched from that repair
-                        # on*): only a measured `pass` joins.
-                        rows_ = {r.get("item_index"): r for r in (
-                            st.data.get("delivery_gate") or {}).get("items")
-                            or [] if isinstance(r, dict)}
-                        handed = {p_["item_index"]: p_
-                                  for p_ in probe_sets}
-                        _ratchet_watch_join(st, {
-                            i: smp for i, x in probes_after.items()
-                            if x == "pass" for smp in [_redrive_handed_sample(
-                                rows_.get(i), handed.get(i))] if smp},
-                            post_sha, f"re-drive group r{rnd}g{gi}")
-                        if rat:
-                            _ratchet_mark_unverified(
-                                st, _ratchet_unverified(st, rat), post_sha,
-                                f"re-drive group r{rnd}g{gi}")
-                        if newv.get("budget_short_unsettled"):
-                            # Not a confirmed regression, so the group is kept
-                            # (DESIGN §9 step 4) — but never silently.
-                            ge["kept_unsettled"] = list(
-                                newv["budget_short_unsettled"])
-                            rec.setdefault("kept_unsettled", []).append({
-                                "group": f"r{rnd}g{gi}",
-                                "ids": list(newv["budget_short_unsettled"]),
-                                "sized_out": list(newv.get("sized_out") or []),
-                                "files": dict(newv.get("unsettled_files") or {}),
-                                "unchecked_items": list(
-                                    rat.get("exec_unchecked") or [])})
-                            _set_redrive_unsettled_gap(
-                                st, rec["kept_unsettled"], normalized)
-                        if held_mode and H1 is not None:
-                            H = H1
-                            H_known = H1
-                        if ids_after is not None:
-                            ids_before = ids_after
-                    if v["trade"]:
-                        pairs = {tuple(p) for p in v["pairs"]}
-                        again = sorted(pairs & trade_pairs)
-                        trade_pairs |= pairs
-                        rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
-                        if again:
-                            a, b = again[0]
-                            reason = (
-                                "the delivery re-drive stopped on a conflict: "
-                                f"fixing {_redrive_key_text(a)} broke "
-                                f"{_redrive_key_text(b)} again after the earlier "
-                                "attempt that broke it was rolled back — both "
-                                "cannot hold with the approaches tried")
-                            rec["conflict"] = {"pairs": [list(p) for p in again],
-                                               "round": rnd, "reason": reason}
-                            own = _acceptance_own_start(st)
-                            files = newv.get("files") or {}
-                            for fa, fb in again:
-                                f = files.get(fb)
-                                if f and own and _redrive_exists_at(
-                                        st.repo_root, own, f):
-                                    rec["contradictions"].append(
-                                        {"fixed": fa, "tracked_test": fb,
-                                         "file": f, "round": rnd})
-                            log(f"  WARNING: {reason}")
-                _redrive_base_form_settled(rec, bf_live, ge)
-                _redrive_keep_both_settled(rec, kb_live, ge)
-                if not ge.get("rolled_back"):
-                    handed = [n["key"] for n in live
-                              if n["kind"] == "solution_defect"]
-                    if handed:
-                        ge["defects_driven"] = handed
-                    rec["defects_driven"] += [
-                        k for k in handed if k not in rec["defects_driven"]]
-                _charge_redrive_time(st, time.monotonic() - t0)
-                _close_round_charge(
-                    st, (rec.pop("in_flight", None) or {}).get("charge"))
-                _settle(st, "redrive")
+                # The group's commit is on record from here: a resume
+                # finishes its verdict from this record rather than undoing
+                # it (DESIGN §6 *A delivery re-drive group whose commit is on
+                # record is finished, never redone*). Its drive's worker time
+                # is charged now, the verdict's as it runs.
+                _charge_redrive_time(st, _worker_seconds() - w0)
+                drive_sha = await _branch_head_sha(str(staging))
+                charge_id = rec["in_flight"].get("charge")
+                vrec = {
+                    "round": rnd, "group": gi, "members": members,
+                    "live": live, "gnotes": gnotes, "bf_live": bf_live,
+                    "kb_live": kb_live, "probe_sets": probe_sets,
+                    "staged": staged, "bf_start": bf_start,
+                    "escalate": escalate, "effort": effort,
+                    "model": drive_models.get("implementer", MODEL_DEFAULT),
+                    "label": label, "pre_sha": pre_sha,
+                    "held_mode": held_mode, "H": H, "F": F,
+                    "H_known": H_known, "ids_before": ids_before,
+                    "charge_cells": [dict(c) for c in ((st.data.get(
+                        "round_charges") or {}).get(charge_id) or {}).get(
+                        "cells") or []] if charge_id else [],
+                    "trade_pairs": [list(p) for p in sorted(trade_pairs)],
+                    "drive_sha": drive_sha, "head": drive_sha, "steps": {}}
+                rec["in_flight"]["verdict"] = vrec
                 _save()
-                if rec.get("conflict"):
+                got = await _redrive_group_verdict(
+                    leerie_dir, st, caps, models, efforts, staging, rec, vrec,
+                    basis, prints=prints)
+                F, H, H_known = got["F"], got["H"], got["H_known"]
+                ids_before = got["ids_before"]
+                trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
+                if got["stop"]:
                     break
             if not drove:
                 break
@@ -86587,10 +92428,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # After a flip's rollback the verdicts describe a tree that no
         # longer ships, whatever commit staging is back on.
         if final and (final != rec["start_sha"] or reread):
-            if all_sets:
-                await _acceptance_remeasure_final(st, caps, str(staging),
-                                                  all_sets, final,
-                                                  "redrive-final")
+            # A verdict the gate already recorded for `final` is reused, and
+            # only the sets it lacks are measured (DESIGN §8 *A finished
+            # verdict is reused only on the commit it was measured on*): a
+            # re-drive that drove nothing ends on the commit the gate measured.
+            await _acceptance_final_cover(st, caps, str(staging), final,
+                                          "redrive-final")
             await _run_ci_parity_final(leerie_dir, st, caps)
             await _redrive_refresh_test_id_diff(leerie_dir, st, caps, staging)
             final_tree = await _committed_tree_sha(str(staging))
@@ -86698,8 +92541,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # time left, when this pass drove work (progress: a drive charged the
         # budget, so re-entry is bounded by it; a pass that drove nothing cannot
         # spin here) and a never-handed drivable key remains. Else stop.
+        # The solution defects are judged again on the tree this pass leaves
+        # (DESIGN §8 rule 1): one it finds that no worker was handed is
+        # drivable work, and gets its swing here like a never-handed key.
+        await judge_defects()
         if (_redrive_time_left(st, caps) and drove_this_pass
-                and _redrive_never_handed(open_items(), rec["evidence_handed"])):
+                and never_handed(open_items() + open_defects())):
             reread = True
             continue
         break
@@ -86708,8 +92555,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec["done"] = True
     _save()
     log("  delivery re-drive: done"
-        + (f" — conflict: {rec['conflict']['reason']}"
-           if rec.get("conflict") else ""))
+        + "".join(f" — conflict: {c_['reason']}"
+                  for c_ in _redrive_conflicts(rec)))
 
 
 def _final_axes_log(leerie_dir: Path, rnd: int) -> Path:
@@ -86729,7 +92576,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             defect_feedback: str | None,
                             keep_pr_ids: set[str] | None = None,
                             extra_findings: list[tuple[str, dict]] | None
-                            = None) -> list[str]:
+                            = None,
+                            tree_sha: str | None = None) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
     on the tree that ships (`_redecide_final_defects`) build it here, so the
@@ -86762,7 +92610,7 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
     pr_section = _format_pr_review_section(st, keep_pr_ids, extra_findings)
     if pr_section:
         up.append(pr_section)
-    _append_conformer_context_sections(up, pre or {}, "full", st)
+    _append_conformer_context_sections(up, pre or {}, "full", st, tree_sha=tree_sha)
     if blt_feedback is not None:
         up.append(blt_feedback)
     if defect_feedback is not None:
@@ -86977,7 +92825,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             st, leerie_dir, working_branch, rules_paths_str, pre,
             unmet_required_items,
             _gate_contract if _gate_contract.get("verdict") == "unmet"
-            else None, blt_feedback, defect_feedback)
+            else None, blt_feedback, defect_feedback, tree_sha=pre_tree)
 
         try:
             st.bump_workers(caps)
@@ -87311,17 +93159,18 @@ def _format_final_defects_note(defects: list[dict]) -> str:
 
 
 def _final_defects_record(st: "State") -> tuple[dict, str] | None:
-    """The record of the final conformance's residual solution defects that
-    the outcome reads, with the tree it is of (DESIGN §9 *The final
-    conformance's verdict is of the tree that ships*): its re-decision on
-    the tree that ships (`conformance._shipped`, `_redecide_final_defects`)
-    when that record is of the tree that ships and did not crash, else the
-    pass's own (`conformance._final`, stamped `tree_sha`). None when there
-    is neither."""
+    """The latest judgment of the run's solution defects, with the tree it
+    is of (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*, *Where it runs, and what it starts from*): the latest
+    re-decision (`conformance._shipped`, `_redecide_final_defects`) when it
+    did not crash, whatever tree it read — the outcome words one of another
+    tree as of its own — else the pass's own (`conformance._final`, stamped
+    `tree_sha`). The outcome, the delivery re-drive's open defects and the
+    next re-decision's standing defects all read it. None when there is
+    neither."""
     conf = st.data.get("conformance") or {}
     shipped = conf.get("_shipped")
-    if (isinstance(shipped, dict) and "error" not in shipped
-            and _of_shipping(shipped.get("tree"), _shipping_tree(st))):
+    if isinstance(shipped, dict) and "error" not in shipped:
         return shipped, str(shipped.get("tree") or "")
     fin = conf.get("_final")
     if isinstance(fin, dict):
@@ -87354,10 +93203,9 @@ def _residual_defects_reason(st: "State") -> str | None:
                 f"found by the final conformance decided again there{after}: "
                 f"{shown}{more}")
     rd = st.data.get("delivery_redrive")
-    driven = set((rd or {}).get("defects_driven") or []
+    handed = set((rd or {}).get("defects_handed") or []
                  if isinstance(rd, dict) else [])
-    n_driven = sum(1 for j in range(len(rows))
-                   if _solution_defect_key(j) in driven)
+    n_driven = sum(1 for d in rows if _solution_defect_key(d) in handed)
     return (f"{len(rows)} solution defect(s) the final conformance left "
             f"unfixed after its last round ({n_driven} of them driven by the "
             f"delivery re-drive, none re-verified): {shown}{more}")
@@ -87463,14 +93311,19 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                   ) -> dict | None:
     """The final conformance's verdict decided again on the tree that ships
     (DESIGN §9 *The final conformance's verdict is of the tree that
-    ships*), after the last step that commits. It first makes the review of
-    the tree that ships (`_run_shipping_pr_review`, idempotent; a raise is
-    logged), so that review's findings are in before the decision. It runs
-    when `_final` (stamped `tree_sha`) left residual solution defects and
-    either that stamp is not the tree that ships or the delivery re-drive was
-    handed one of them (`delivery_redrive.defects_driven`), whatever that
-    round committed; or when the review of the tree that ships has a verified
-    finding the first review did not make (`_shipped_review_new_findings`).
+    ships*): the delivery re-drive's judgment of solution defects, made at
+    its start and after each of its passes (`_run_delivery_redrive`), and
+    once more after the last step that commits (DESIGN §9 *Where it runs,
+    and what it starts from*). It first makes the review of the tree that
+    ships (`_run_shipping_pr_review`, idempotent; a raise is logged), so
+    that review's findings are in before the decision. Its standing defects
+    are the latest judgment's (`_final_defects_record`: the latest
+    `_shipped` that did not crash, else `_final`). It runs when they are
+    not empty and either that judgment's tree is not the tree that ships or
+    a kept re-drive group was handed one of them since it was made (still in
+    `delivery_redrive.defects_driven`), whatever that round committed; or
+    when the review of the tree that ships has a verified finding the first
+    review did not make (`_shipped_review_new_findings`).
 
     One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)
@@ -87484,20 +93337,23 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     `_latest_contract_verdict` still calls it unmet; the shipped review's
     own findings and the standing defects never scoped — the same model,
     effort and tools, the shipped tree's measured axes, and the pass's
-    set-aside adjudication (`_adjudicate_set_asides(reuse_only=True)`) re-run
-    on the result — on the run branch's head, in a ref-less clone of its own
+    set-aside adjudication (`_adjudicate_set_asides(shipping_tree=True)`,
+    which asks the resolver what no settled verdict answers) re-run on the
+    result — on the run branch's head, in a ref-less clone of its own
     (`_ref_less_clone`) removed afterwards, so nothing it commits ships.
     Every actionable defect it reports, `fixed` or not, is of the tree that
     ships. A standing defect it does not report again stays unless
     `_standing_defect_cleared` names evidence about the tree that ships.
     Persists `conformance._shipped` `{sha, tree, result, residual_defects,
-    error?}` and returns it; `_final_defects_record` reads it for the outcome.
+    open_set_asides, error?}` and returns it; `_final_defects_record` reads
+    it for the outcome.
 
     None, with nothing run, when none of the three holds, `_final` has no
-    stamp, the run branch cannot be read, or the base or staging is absent. A
-    resume returns the record while it is of that tree. A crash is the
-    record's `error`: the outcome then reads `_final`, worded as of its own
-    tree."""
+    stamp, the run branch cannot be read, or the base or staging is absent.
+    The `_shipped` record of that tree is returned as it is while it crashed
+    or no standing defect was handed since it was made (a resume, or a call
+    on a tree nothing moved). A crash is the record's `error`: the outcome
+    then reads `_final`, worded as of its own tree."""
     conf = st.data.get("conformance") or {}
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
@@ -87510,20 +93366,25 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     except Exception as e:
         log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
             "— the re-decision judges without it")
-    standing = [d for d in fin.get("residual_defects") or []
+    # The standing defects are the latest judgment's (DESIGN §9 *Where it
+    # runs, and what it starts from*): this runs inside the delivery re-drive
+    # and again after it, so an earlier re-decision may have judged them.
+    # Never None here: `_final` is a dict.
+    latest, latest_tree = _final_defects_record(st)  # type: ignore[misc]
+    standing = [d for d in latest.get("residual_defects") or []
                 if isinstance(d, dict)]
     rd = st.data.get("delivery_redrive")
     driven = set((rd or {}).get("defects_driven") or []
                  if isinstance(rd, dict) else [])
-    handed = any(_solution_defect_key(j) in driven
-                 for j in range(len(standing)))
-    moved = fin["tree_sha"] != tree
+    handed = any(_solution_defect_key(d) in driven for d in standing)
+    prev = conf.get("_shipped")
+    if (isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree)
+            and ("error" in prev or not handed)):
+        return prev
+    moved = latest_tree != tree
     new_findings = _shipped_review_new_findings(st)
     if not ((standing and (moved or handed)) or new_findings):
         return None
-    prev = conf.get("_shipped")
-    if isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree):
-        return prev
     working_branch = _diff_base(st)
     staging = (_staging_path(leerie_dir)).resolve()
     if not working_branch or not staging.is_dir():
@@ -87532,7 +93393,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                "the re-drive was handed its defects" if standing and handed
                else "the review of that tree has new findings")
     log(f"phase 5: final conformance decided again on the tree that ships — "
-        f"its verdict is of tree {str(fin['tree_sha'])[:12]}, {why_now} "
+        f"its verdict is of tree {str(latest_tree)[:12]}, {why_now} "
         "(DESIGN §9)")
     st.data["current_phase"] = "phase 5: final conformance on the shipping tree"
     st.save()
@@ -87624,7 +93485,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             pre, unmet, contract_unmet, None,
             _format_standing_defects_note(standing) if standing else None,
             keep_pr_ids=None if still_unmet is None else keep_pr_ids,
-            extra_findings=new_findings)
+            extra_findings=new_findings, tree_sha=tree if pre else None)
         st.bump_workers(caps)
         res = await claude_p(
             user_prompt="\n".join(up),
@@ -87638,18 +93499,18 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         err = _validate_conformance_result(res, str(wt))
         if err:
             raise WorkerError(f"malformed result: {err}")
-        # The pass's set-aside adjudication, re-run here but REUSE-ONLY: a
-        # set-aside of a task-required finding is an unfixed defect, decided
-        # from the verdict the pass already settled for that same finding and
-        # reason (`_settled_set_aside_question`). It asks nothing new
-        # (`reuse_only`), so this re-decision — which runs after the last
-        # intent stop — opens no question at outcome time. A set-aside no
-        # settled verdict answers is unresolved: on an item still unmet on the
-        # shipping tree, which `_decide_outcome` already vetoes, it adds
-        # nothing; any other is an unfixed defect, never a `done`.
-        await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts, reuse_only=True,
-                                     vetoed_items=still_unmet or set())
+        # The pass's set-aside adjudication, re-run here: a set-aside of a
+        # task-required finding is an unfixed defect. A verdict already
+        # settled for the same finding and reason decides it
+        # (`_settled_set_aside_question`); any other is asked of the
+        # resolver, as the pass asks it (#638). One the resolver leaves open
+        # is unresolved: on an item still unmet on the shipping tree, which
+        # `_decide_outcome` already vetoes, it adds nothing; any other is an
+        # unfixed defect, never a `done`, until the operator's answer at the
+        # stop after this re-decision is applied to this record.
+        opened = await _adjudicate_set_asides(
+            st, res, shown_findings, caps, models, efforts,
+            shipping_tree=True, vetoed_items=still_unmet or set())
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
@@ -87664,7 +93525,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         for j, d in enumerate(standing):
             if _defect_identity(d) in again:
                 continue
-            gone = _standing_defect_cleared(st, j, d, res, fin["tree_sha"],
+            gone = _standing_defect_cleared(st, j, d, res, latest_tree,
                                             commit)
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
@@ -87677,6 +93538,19 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 f"[{d.get('kind')}] {d.get('where')} stays — not reported "
                 "again, and nothing shows it does not hold on this tree")
         record["residual_defects"] = rows
+        record["open_set_asides"] = [
+            {**o, "row": None if o["row"] is None else
+             {k: str(o["row"].get(k) or "").strip()
+              for k in ("kind", "where", "concrete_case",
+                        "why_ships_a_defect")}}
+            for o in opened]
+        # `defects_driven` is what a kept group was handed since the latest
+        # judgment: one this judgment reports again is open again (DESIGN §8
+        # *Delivery re-drive* rule 1).
+        if isinstance(rd, dict):
+            again_keys = {_solution_defect_key(d) for d in rows}
+            rd["defects_driven"] = [k for k in rd.get("defects_driven") or []
+                                    if k not in again_keys]
     finally:
         _remove_acceptance_checkout(st, wt)
     st.data.setdefault("conformance", {})["_shipped"] = record
@@ -87691,8 +93565,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     return record
 
 
-def _solution_defect_key(j: int) -> str:
-    return f"solution-defect-{j}"
+def _solution_defect_key(d: dict) -> str:
+    """A solution defect's re-drive key: of its identity (`_defect_identity`:
+    kind, where, case), so the same defect in the pass's record and in a
+    re-decision's is one key (DESIGN §8 *Delivery re-drive* rule 1)."""
+    ident = json.dumps(list(_defect_identity(d)), ensure_ascii=False)
+    return ("solution-defect-"
+            + hashlib.sha256(ident.encode("utf-8")).hexdigest()[:16])
 
 
 def _solution_defect_file(where: str, files: Iterable[str]) -> str | None:
@@ -87775,15 +93654,15 @@ def _settle_already_satisfied(sid: str, drop: dict, st: State, *,
 
 # --- Shared re-drive budget (DESIGN §13 *One re-drive budget per subtask*) --
 #
-# When the in-settle re-drive clock of each subtask opened, keyed by
-# (run id, sid). Module-level, not State: a per-process timing fact, closed
-# by the wave loop when the settle returns; a crash loses at most the time
-# of one interrupted re-drive.
-_REDRIVE_CLOCKS: dict[tuple[str, str], float] = {}
+# The worker clock each subtask's in-settle re-drive reads and its reading
+# when that re-drive opened, keyed by (run id, sid). Module-level, not State:
+# a per-process timing fact, closed by the wave loop when the settle returns;
+# a crash loses at most the time of one interrupted re-drive.
+_REDRIVE_CLOCKS: dict[tuple[str, str], tuple[_WorkerClock, float]] = {}
 
 
 def _redrive_time_left(st: "State", caps: dict) -> bool:
-    """Whether the run has re-drive wall time left: `redrive_spent_sec`
+    """Whether the run has re-drive worker time left: `redrive_spent_sec`
     under `redrive_budget_sec`, the hard stop every re-drive kind shares."""
     spent = float(st.data.get("redrive_spent_sec") or 0.0)
     budget = float(caps.get("redrive_budget_sec",
@@ -87807,6 +93686,31 @@ def _consume_redrive(st: "State", sid: str) -> int:
     interrupted hands its charge back, once*). Returns the count drawn."""
     _charge_round(st, [["redrive_rounds", sid]])
     return int(st.data["redrive_rounds"][sid])
+
+
+def _coverage_draw_path(sid: str) -> list:
+    """The coverage re-drive's own counter for `sid`: never the shared
+    `redrive_rounds[sid]`, which the re-drives whose residual can stop the
+    run need (DESIGN §13 *One re-drive budget per subtask*)."""
+    return ["coverage_redrive", sid, "drawn"]
+
+
+def _coverage_redrive_allowed(st: "State", caps: dict, sid: str) -> bool:
+    """Whether `sid` may take one more coverage re-drive round: its own
+    coverage counter is under `coverage_redrive_rounds` and the run has
+    re-drive time left."""
+    drawn = int(((st.data.get("coverage_redrive") or {}).get(sid) or {})
+                .get("drawn") or 0)
+    cap = int(caps.get("coverage_redrive_rounds",
+                       DEFAULT_CAPS["coverage_redrive_rounds"]))
+    return drawn < cap and _redrive_time_left(st, caps)
+
+
+def _consume_coverage_redrive(st: "State", sid: str) -> int:
+    """Draw one coverage round on `sid` through `_charge_round` (its crash
+    refund is every round's). Returns the count drawn."""
+    _charge_round(st, [_coverage_draw_path(sid)])
+    return int(st.data["coverage_redrive"][sid]["drawn"])
 
 
 # --- Round charges (DESIGN §13 *A round a crash interrupted hands its charge
@@ -87884,11 +93788,23 @@ def _round_draw_refunded(st: "State", path: list, n: int) -> bool:
     return _round_draw_id(path, n) in (st.data.get("round_refunds") or {})
 
 
+def _round_draw_stands(st: "State", path: list, n: int) -> bool:
+    """Whether the draw of count `n` from `path` is spent now: its counter
+    still reads `n` or more. A draw handed back left the counter at `n - 1`
+    (`_refund_round_charge`), and only a later draw raises it again."""
+    got = _round_counter_box(st.data, list(path))
+    return got is not None and int(got[0].get(got[1]) or 0) >= int(n)
+
+
 def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
     """Hand back the charge of a round a crash interrupted before its
     verdict — the one refund path of every round-charged loop. Each draw is
     handed back once: a draw already handed back (`round_refunds`), or whose
-    counter a later draw moved, stays spent. A record whose `undecided`
+    counter a later draw moved, stays spent. A record leerie's own account
+    pause marked (`paused`, `_mark_round_charges_paused`) is handed back
+    however often, and never counts toward the once: the pause is the
+    account's standing, never the round's doing (DESIGN §13 *An account
+    pause is not charged*). A record whose `undecided`
     (`{path, equals}`: the state value that stands for its round having no
     verdict yet) no longer holds was decided, and is closed spent.
     Idempotent: a record already settled is gone. Returns the draws handed
@@ -87903,27 +93819,62 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
         got = _round_counter_box(st.data, list(und.get("path") or []))
         if got is None or got[0].get(got[1]) != und.get("equals"):
             return []
+    paused = rec.get("paused")
     refunds = st.data.setdefault("round_refunds", {})
     back: list[str] = []
     for c in rec.get("cells") or []:
         did = _round_draw_id(c["path"], int(c["n"]))
         got = _round_counter_box(st.data, list(c["path"]))
-        if did in refunds:
-            log(f"  round {did} was interrupted again — its charge stays "
-                "spent")
+        if did in refunds and not paused:
+            _log_refund_once(st, f"  round {did} was interrupted again — its "
+                             "charge stays spent")
             continue
         if got is None or int(got[0].get(got[1]) or 0) != int(c["n"]):
             # A later draw moved the counter and stays spent (refunds run
             # newest first, `_refund_round_charges`): this one is spent.
             continue
         got[0][got[1]] = int(c["n"]) - 1
-        refunds[did] = now()
         back.append(did)
-        log(f"  round {did} was interrupted before it reached a verdict — "
-            "its charge is handed back")
+        if paused:
+            _log_refund_once(st, f"  round {did} was cut off by leerie's own "
+                             f"{paused} pause — its charge is handed back, "
+                             "uncounted")
+            continue
+        refunds[did] = now()
+        _log_refund_once(st, f"  round {did} was interrupted before it "
+                         "reached a verdict — its charge is handed back")
     if not refunds:
         st.data.pop("round_refunds", None)
     return back
+
+
+def _log_refund_once(st: "State", line: str) -> None:
+    """Log a hand-back once per owner: a resume reads `state.json` several
+    times before it writes (`_refuse_other_run_layout` must run before
+    anything is written), and every read replays the same hand-back of what
+    was left open on disk (DESIGN §13 *Each hand-back is announced once*)."""
+    notes = getattr(st, "_refund_notes", None)
+    if notes is None:
+        notes = set()
+        st._refund_notes = notes
+    if line not in notes:
+        notes.add(line)
+        log(line)
+
+
+def _mark_round_charges_paused(st: "State", reason: str) -> None:
+    """Leerie's own account pause (`reason`: `login`, `out_of_credits`,
+    `rate_limit`) cut the run off: every round still open — its record in
+    `round_charges`, and a delivery group's in-flight key charge — reached
+    no verdict through nothing it did, so each is marked `paused` and the
+    load hands it back uncounted (DESIGN §13 *An account pause is not
+    charged*). The caller's save writes the marks."""
+    for rec in (st.data.get("round_charges") or {}).values():
+        if isinstance(rec, dict):
+            rec["paused"] = reason
+    flight = (st.data.get("delivery_redrive") or {}).get("in_flight")
+    if isinstance(flight, dict):
+        flight["paused"] = reason
 
 
 def _refund_round_charges(st: "State", idents: list[str]) -> list[str]:
@@ -87955,15 +93906,18 @@ def _refund_open_round_charges(st: "State") -> None:
 
 
 def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
-                            rnd: int, status: str | None) -> None:
+                            rnd: int, status: str | None,
+                            path: list | None = None) -> None:
     """Write-ahead for a re-drive round on `sid`'s branch (DESIGN §6 *A
     re-drive interrupted mid-round is undone, never integrated*): the commit
     and status the round started from, and `charges`, the round's draw
-    (`rnd` on the shared counter) plus any a completeness re-drive inside
-    it adds. The caller saves it before any settle runs."""
+    (`rnd` on `path`, the counter it drew from: the shared counter unless
+    given) plus any a completeness re-drive inside it adds. The caller saves
+    it before any settle runs."""
     st.data.setdefault("redrive_in_flight", {})[sid] = {
         "kind": kind, "pre_sha": pre_sha or "", "round": rnd,
-        "status": status, "charges": [_redrive_draw_id(sid, rnd)]}
+        "status": status,
+        "charges": [_round_draw_id(path or ["redrive_rounds", sid], rnd)]}
 
 
 def _clear_redrive_in_flight(st: "State", sid: str) -> None:
@@ -88084,14 +94038,76 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
 
 
 def _open_redrive_clock(st: "State", sid: str) -> None:
-    _REDRIVE_CLOCKS.setdefault((str(st.run_id), sid), time.monotonic())
+    """Mark the worker clock of `sid`'s settle (`settle_one`'s scope) at its
+    first in-settle re-drive."""
+    clocks = _WORKER_CLOCKS.get()
+    clock = clocks[-1] if clocks else _WORKER_ROOT_CLOCK
+    _REDRIVE_CLOCKS.setdefault((str(st.run_id), sid),
+                               (clock, clock.seconds()))
 
 
 def _close_redrive_clock(st: "State", sid: str) -> float:
-    """Seconds since `sid`'s in-settle re-drive clock opened (0.0 when it
-    never did), closing it."""
-    t0 = _REDRIVE_CLOCKS.pop((str(st.run_id), sid), None)
-    return 0.0 if t0 is None else max(0.0, time.monotonic() - t0)
+    """Worker seconds since `sid`'s in-settle re-drive clock opened (0.0
+    when it never did), closing it (DESIGN §13 *The re-drive budget is
+    worker time, not wall time*)."""
+    opened = _REDRIVE_CLOCKS.pop((str(st.run_id), sid), None)
+    if opened is None:
+        return 0.0
+    clock, at = opened
+    return max(0.0, clock.seconds() - at)
+
+
+# The rule each persisted accounting value is charged under now (DESIGN §13
+# *A persisted accounting value carries the rule it was charged under*).
+# Change what a value means -> give it a new rule name here, and a resume
+# drops (or re-derives) the value charged under the old one.
+ACCOUNTING_RULES: dict[str, str] = {
+    # Each re-drive window's worker time (#604), since 0.113.48; before it,
+    # the window's wall time.
+    "redrive_spent_sec": "worker_time",
+}
+# For a value the `accounting_rules` record does not name (a state made
+# before the record, or before the value joined it): the first release that
+# charged each value under its current rule.
+_ACCOUNTING_RULE_SINCE: dict[str, tuple[int, int, int]] = {
+    "redrive_spent_sec": (0, 113, 48),
+}
+
+
+def _accounting_rule_charged(st: "State", key: str) -> str | None:
+    """The rule `st.data[key]` was charged under: the one `accounting_rules`
+    records for it; for a state whose record does not name it (made before
+    the record, or before `key` joined it), the current rule when every
+    leerie version that ran the run is a release of it, else None (an
+    earlier rule's charge is in the value)."""
+    recorded = st.data.get("accounting_rules")
+    if isinstance(recorded, dict) and key in recorded:
+        return recorded[key]
+    since = _ACCOUNTING_RULE_SINCE[key]
+    versions = [st.data.get("leerie_version"),
+                *(e.get("version") if isinstance(e, dict) else None
+                  for e in st.data.get("leerie_versions") or [])]
+    releases = [_parse_claude_version(v) if isinstance(v, str) else None
+                for v in versions]
+    if all(r is not None and r >= since for r in releases):
+        return ACCOUNTING_RULES[key]
+    return None
+
+
+def _reconciled_accounting_rules(st: "State") -> dict[str, str]:
+    """Drop each persisted accounting value charged under a rule other than
+    the current one, and return the rules to record (DESIGN §13 *A
+    persisted accounting value carries the rule it was charged under*).
+    No value has a re-derivation from the run's records — no re-drive
+    record carries a time, and a call record names no re-drive window — so
+    such a value starts again at zero. Read before anything charges."""
+    for key, rule in ACCOUNTING_RULES.items():
+        charged = _accounting_rule_charged(st, key)
+        if charged != rule and key in st.data:
+            log(f"WARNING: {key} = {st.data.pop(key)} was charged under "
+                f"{charged or 'an earlier rule'}, not {rule}; it is not read "
+                f"as {rule} and starts again at zero")
+    return dict(ACCOUNTING_RULES)
 
 
 def _charge_redrive_time(st: "State", seconds: float) -> None:
@@ -88191,13 +94207,16 @@ async def _redrive_blocked_subtasks(
         st: "State", caps: dict, leerie_dir: Path) -> None:
     """Re-drive this wave's `blocked` subtasks from the shared budget, in
     rounds, until none is blocked or none may be re-driven. `settle(sid,
-    note)` runs one re-driven settle. Each round's wall time is charged to
-    `redrive_spent_sec` (siblings re-drive in parallel, so a round costs its
-    longest settle). `failed` subtasks are not re-driven: `failed_retries`
-    already spent their retries, and the two-tier policy does not re-run a
+    note)` runs one re-driven settle. Each round's worker time is charged
+    to `redrive_spent_sec`: the time any of its settles has a worker
+    running (siblings re-drive in parallel, so overlapping workers count
+    once), never its measurements or waits (DESIGN §13 *The re-drive budget
+    is worker time, not wall time*). `failed` subtasks are not re-driven:
+    `failed_retries` already spent their retries, and the two-tier policy does not re-run a
     broken worker. Each round is written ahead
-    (`_mark_redrive_in_flight`), so a crash mid-round is undone on resume.
-    Mutates `results` in place."""
+    (`_mark_redrive_in_flight`), so a crash mid-round is undone on resume;
+    each subtask's marker clears as its own settle returns, so a crash
+    undoes only the rounds with no verdict. Mutates `results` in place."""
     while True:
         due = [s for s, r in results.items()
                if r.get("status") == "blocked" and _redrive_allowed(st, caps, s)]
@@ -88219,12 +94238,19 @@ async def _redrive_blocked_subtasks(
                     str(_subtask_worktree_path(leerie_dir, s))), n,
                 (st.data.get("subtask_status") or {}).get(s) or "blocked")
         st.save()
-        t0 = time.monotonic()
-        pairs = await _gather_or_cancel(*(settle(s, notes[s]) for s in due))
-        _charge_redrive_time(st, time.monotonic() - t0)
-        for s, r in zip(due, pairs):
-            results[s] = r
+
+        async def decide(s: str) -> None:
+            # This round's verdict is on disk once its settle returns: its
+            # marker ends now, not when the slowest sibling does, or a stop
+            # meanwhile undoes a settled round (DESIGN §6 *A re-drive
+            # interrupted mid-round is undone, never integrated*).
+            results[s] = await settle(s, notes[s])
             _clear_redrive_in_flight(st, s)
+            st.save()
+
+        with _worker_clock() as clock:
+            await _gather_or_cancel(*(decide(s) for s in due))
+        _charge_redrive_time(st, clock.seconds())
         st.save()
 
 
@@ -88293,8 +94319,9 @@ def _cases_base_lock() -> asyncio.Lock:
 # test does*).
 _CASE_EVIDENCE = frozenset({"fails", "new_on_head", "unchanged"})
 # The rule a memoised measurement was made under: one an earlier build
-# memoised has no `unchanged`, and is not reused.
-_CASES_BASE_RULE = 2
+# memoised has no `unchanged` (1), or had every status voided by one base
+# rerun with no report (2, #610), and is not reused.
+_CASES_BASE_RULE = 3
 
 
 def _load_error_files(cases: dict, case_files: dict) -> set[str]:
@@ -88436,7 +94463,10 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     report (`_case_status_over_reruns`): a load error or a case the base
     never collected is `not_run`, never `fails`. A file that failed to load
     there can stop the runner for every file (pytest's collection error):
-    the files that then never ran are measured again without it.
+    the files that then never ran are measured again without it. A
+    status reads the base reruns that finished with a report: one with
+    none (the budget cut it, or the runner gave no verdict) is no run and
+    counts neither way.
 
     A file the base could not load gets one more B* pass over its cases
     alone, its head side really rerun, interleaved with the base's (DESIGN
@@ -88451,13 +94481,15 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     A case the run left as it was — its block the same in the base's file
     and the tree's (`_unchanged_case_ids`, from the two texts) — is listed
     in its file's `unchanged`: it counts as an existing test does (DESIGN
-    §8 *A case the run left as it was counts as an existing test does*).
+    §8 *A case the run left as it was counts as an existing test does*),
+    read before any base rerun and never rerun there: B*'s candidates are
+    the other cases only.
 
     Returns `{measured, why?, base, commit, files: {file: {blob, cases:
     {case id: status}, unchanged, head_load_error?, base_load_error?,
-    head?}}}`; a case with fewer base reruns than B* required has no
-    status. A measurement that ran logs its elapsed seconds. Unmeasured (`measured`
-    False, `why` the reason) when no
+    head?}}}`; a case no finished base rerun measured — one the run left
+    as it was among them — has no status. A measurement that ran logs its
+    elapsed seconds. Unmeasured (`measured` False, `why` the reason) when no
     scoped test command resolves, the tree's own run gives no report, or
     the base has no checkout or install: nothing is excluded on an
     unmeasured base. Memoised per commit, command and file set in state
@@ -88540,14 +94572,18 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 res[f]["head_load_error"] = True
             # The cases the run left as it was count as existing tests do
             # (DESIGN §8 *A case the run left as it was counts as an
-            # existing test does*): read from the two texts, no run.
+            # existing test does*): read from the two texts, no run — and
+            # never rerun on the base, where nothing they do can change
+            # how they count.
             for f in files:
                 res[f]["unchanged"] = sorted(await asyncio.to_thread(
                     _unchanged_in_file, _run_repo(st), base_sha, f,
                     blobs.get(f, ""),
                     sorted(c for c in seen if file_of[c] == f)))
+            as_was = {c for f in files for c in res[f]["unchanged"]}
+            written = sorted(c for c in seen if c not in as_was)
             unloaded: set[str] = set()
-            todo = sorted(seen)
+            todo = list(written)
             while todo:
                 run_files = sorted({file_of[c] for c in todo})
                 reports: list = []
@@ -88566,12 +94602,15 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                                   if verdict.get("base_install_failed") else
                                   "no checkout of the base")
                     return out
-                need = int(verdict.get("pairs_required") or 0)
+                # Every base rerun that finished with a report: one with
+                # none is no run and takes nothing from the others (DESIGN
+                # §8 *A run-written case counts as evidence only if it
+                # fails on the base*).
                 for c in todo:
                     f = file_of[c]
                     runs = [cases.get(c) for units, cases, _f in reports
                             if units is None or f in units]
-                    if need and len(runs) >= need:
+                    if runs:
                         res[f]["cases"][c] = _case_status_over_reruns(runs)
                 # A file that failed to load on the base can end the whole
                 # run there (a runner that stops at a collection error): the
@@ -88591,31 +94630,31 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             noload = sorted(f for f in unloaded if res[f]["cases"] and all(
                 v == "not_run" for v in res[f]["cases"].values()))
             if noload:
-                cands = sorted(c for c in seen if file_of[c] in noload)
+                cands = sorted(c for c in written if file_of[c] in noload)
                 b2: list = []
                 h2: list = []
-                v2 = await _confirm_against_base(
-                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
-                    candidates=cands, id_files={c: file_of[c] for c in cands},
-                    label=label, log_path=log_path, worktree="cases-base",
-                    deps_label=f"{label}-base", deps_log="cases base",
-                    run_prefix=f"{label}-unloaded",
-                    confirm_label=f"{label} cases the base cannot load",
-                    files_default=noload, say_unavailable=True, reuse=True,
-                    memoize=False, base_reports=b2, final_reports=h2)
-                need = int(v2.get("pairs_required") or 0)
-                if need and not v2.get("base_unavailable"):
+                with _command_purpose(reason="unloaded_rerun"):
+                    v2 = await _confirm_against_base(
+                        st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
+                        candidates=cands, id_files={c: file_of[c] for c in cands},
+                        label=label, log_path=log_path, worktree="cases-base",
+                        deps_label=f"{label}-base", deps_log="cases base",
+                        run_prefix=f"{label}-unloaded",
+                        confirm_label=f"{label} cases the base cannot load",
+                        files_default=noload, say_unavailable=True, reuse=True,
+                        memoize=False, base_reports=b2, final_reports=h2)
+                if not v2.get("base_unavailable"):
                     for f in noload:
                         bruns = [r for r in b2 if r[0] is None or f in r[0]]
                         hruns = [r for r in h2 if r[0] is None or f in r[0]]
-                        res[f]["base_load_error"] = len(bruns) >= need and all(
+                        res[f]["base_load_error"] = bool(bruns) and all(
                             f in _load_error_files(cs, cf)
                             for _u, cs, cf in bruns)
                         res[f]["head"] = (
                             {c: _case_status_over_reruns(
                                 [cs.get(c) for _u, cs, _cf in hruns])
                              for c in res[f]["cases"]}
-                            if len(hruns) >= need else {})
+                            if hruns else {})
             out.update(measured=True, files=res)
             n = {k: 0 for k in CASE_BASE_STATUSES}
             admitted = kept = 0
@@ -88704,14 +94743,15 @@ async def _cov_contained(argv: list[str], *, tree: Path, st: "State",
         async with _leaves_tree_as_found(root, f"coverage {tag}",
                                          f"coverage {sid}"), \
                 _build_class_slot(st, label=f"coverage {sid} {tag}"):
-            run = await _run_contained(
-                argv, grants=_measurement_grants(st, root, kind),
-                cwd=str(tree),
-                name=name, run_id=st.run_id,
-                memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
-                pids_max=int(caps.get("worker_pids_max") or 0),
-                timeout=max(1.0, timeout), log_path=log_path,
-                label=f"coverage {sid} {tag}", env=env)
+            with _command_purpose("coverage"):
+                run = await _run_contained(
+                    argv, grants=_measurement_grants(st, root, kind),
+                    cwd=str(tree),
+                    name=name, run_id=st.run_id,
+                    memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
+                    pids_max=int(caps.get("worker_pids_max") or 0),
+                    timeout=max(1.0, timeout), log_path=log_path,
+                    label=f"coverage {sid} {tag}", env=env)
         out.update(rc=run["rc"], timed_out=run["timed_out"],
                    tail=run.get("tail") or "")
     except OSError as e:
@@ -89194,13 +95234,16 @@ async def _redrive_uncovered_subtasks(
         evaluated: dict[str, dict] | None = None) -> None:
     """Re-drive this wave's `complete` subtasks whose changed lines no test
     executes, or whose `test_missing` / `test_weak` risks are unsettled
-    (DESIGN §9 *Changed lines no test executes are re-driven*), from the
-    shared budget, before integration. Fires when the unexecuted share is
-    at least `coverage_uncovered_share` or a typed gap is open. A re-drive
+    (DESIGN §9 *Changed lines no test executes are re-driven*), from their
+    own coverage counter (`coverage_redrive_rounds`; never the shared
+    `redrive_rounds`, DESIGN §13), before integration. Fires when the
+    unexecuted share is at least `coverage_uncovered_share` or a typed gap
+    is open. A re-drive
     that does not end `complete` is rolled back to the pre-re-drive commit
     and its earlier result restored; one a crash interrupts is rolled back
-    on resume (`_mark_redrive_in_flight`). Persists `coverage_redrive[sid]`
-    `{rounds[], final}`; `final` is `covered` (nothing fires),
+    on resume (`_mark_redrive_in_flight`), each subtask's marker clearing
+    as its own round is decided. Persists `coverage_redrive[sid]`
+    `{rounds[], drawn, final}`; `final` is `covered` (nothing fires),
     `untested` (still firing when the budget is spent — listed in the PR,
     never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
     `results`. `evaluated` holds a first evaluation made as a subtask
@@ -89210,8 +95253,8 @@ async def _redrive_uncovered_subtasks(
     evaluated = dict(evaluated or {})
     share_min = float(caps.get("coverage_uncovered_share",
                                DEFAULT_CAPS["coverage_uncovered_share"]))
-    cap = int(caps.get("subtask_redrive_rounds",
-                       DEFAULT_CAPS["subtask_redrive_rounds"]))
+    cap = int(caps.get("coverage_redrive_rounds",
+                       DEFAULT_CAPS["coverage_redrive_rounds"]))
     redrive_changed: dict[str, set[str]] = {}
 
     async def evaluate(sid: str) -> dict:
@@ -89246,7 +95289,7 @@ async def _redrive_uncovered_subtasks(
                 entry["final"] = ("covered" if rec.get("measured")
                                   or rec.get("gaps") else "unmeasured")
                 entry["uncovered"] = rec.get("uncovered") or {}
-            elif _redrive_allowed(st, caps, s):
+            elif _coverage_redrive_allowed(st, caps, s):
                 due.append(s)
                 continue
             else:
@@ -89262,7 +95305,7 @@ async def _redrive_uncovered_subtasks(
         notes: dict[str, str] = {}
         pre: dict[str, str] = {}
         for s in due:
-            n = _consume_redrive(st, s)
+            n = _consume_coverage_redrive(st, s)
             notes[s] = _coverage_note(recs[s], n, cap, previous.get(s))
             # Read in the run repository, where leerie took the branch: the
             # tree went when the subtask settled.
@@ -89276,17 +95319,25 @@ async def _redrive_uncovered_subtasks(
                  "pre_sha": pre[s]})
             # The status stays `complete` through the session: without
             # this, a crash in it merged its commits unverified on resume.
-            _mark_redrive_in_flight(st, s, "coverage", pre[s], n, "complete")
+            _mark_redrive_in_flight(st, s, "coverage", pre[s], n, "complete",
+                                    path=_coverage_draw_path(s))
             log(f"  {s}: coverage — re-driving (round {n} of {cap}): share "
                 f"{float(recs[s].get('share') or 0.0):.2f} of changed "
                 "executable lines unexecuted, "
                 f"{records[s]['rounds'][-1]['gaps_open']} typed gap(s) open")
         st.save()
-        t0 = time.monotonic()
-        outs = await _gather_or_cancel(*(settle(s, notes[s]) for s in due))
-        _charge_redrive_time(st, time.monotonic() - t0)
-        nxt: list[str] = []
-        for s, r in zip(due, outs):
+
+        def finish(s: str, keep: bool) -> bool:
+            # This round's verdict is recorded: its marker ends now, not
+            # when the slowest sibling does, or a stop meanwhile undoes a
+            # decided round (DESIGN §6 *A re-drive interrupted mid-round is
+            # undone, never integrated*).
+            _clear_redrive_in_flight(st, s)
+            st.save()
+            return keep
+
+        async def decide(s: str) -> bool:
+            r = await settle(s, notes[s])
             previous[s] = recs[s]
             if r.get("status") == "complete":
                 results[s] = r
@@ -89298,8 +95349,7 @@ async def _redrive_uncovered_subtasks(
                              f"{_compute_subtask_branch(st.run_id, s)}"])
                     redrive_changed.setdefault(s, set()).update(
                         diff.stdout.split())
-                nxt.append(s)
-                continue
+                return finish(s, True)
             # Adding tests must never cost finished work: back to the
             # commit the subtask completed at, and its earlier result.
             tree = _subtask_worktree_path(leerie_dir, s)
@@ -89328,10 +95378,13 @@ async def _redrive_uncovered_subtasks(
             log(f"  {s}: coverage re-drive ended {r.get('status')} — "
                 f"rolled back to {pre[s][:12] or '?'}; the subtask stays "
                 "complete")
-        for s in due:
-            _clear_redrive_in_flight(st, s)
+            return finish(s, False)
+
+        with _worker_clock() as clock:
+            keeps = await _gather_or_cancel(*(decide(s) for s in due))
+        _charge_redrive_time(st, clock.seconds())
         st.save()
-        pending = nxt
+        pending = [s for s, keep in zip(due, keeps) if keep]
 
 
 # --- E4: settle by execution (DESIGN §8 *Settled by execution*) ----------
@@ -89389,8 +95442,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     """Run `subtask`'s `verify` argvs in `worktree` and decide its claim
     (DESIGN §8 *Settled by execution*). Each argv is exec'd directly —
     never through a shell — inside a capped broker cgroup at the worker
-    caps, spawn-held (`_run_contained`); one that is the repo's build or
-    test command holds a host build slot. A command passes on exit 0; one
+    caps, spawn-held (`_run_contained`), in the environment the
+    repository's CI declares for it (`_ci_argv_env`); one that is the
+    repo's build or test command holds a host build slot. A command passes on exit 0; one
     that fails is re-checked under B* (`_confirm_gate`, then up to
     `confirm_pairs` / `confirm_pairs_escalated` reruns inside
     `confirm_budget_sec`), any exit 0 passing it as `resource_affected`. A
@@ -89472,6 +95526,12 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         nonlocal seq
         seq += 1
         label = f"settle-exec {sid}: {shlex.join(argv)}"
+        # The argv runs in the environment the repository's CI declares for
+        # that same command, as its merge check does (DESIGN §9 *A command
+        # runs in the environment its merge check declares, whoever runs
+        # it*): run without it, a command that needs CI's variables fails
+        # on every tree, and refutes a claim no worker could make good.
+        env = _with_ci_env(None, _ci_argv_env(st, argv, blt))
         # Raises ForbiddenByTask past the loop below: the strip and the
         # check above already refused these, so a hit here is a defect
         # upstream, and it is still never run.
@@ -89480,11 +95540,13 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
             async with (_build_class_slot(st, label=label)
                         if _is_blt_build_test_argv(argv, blt)
                         else contextlib.nullcontext()):
-                return await _run_contained(
-                    argv, grants=grants, cwd=worktree,
-                    name=f"exec-{name_sid}-{seq}",
-                    run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
-                    timeout=max(1.0, limit), log_path=log_path, label=label)
+                with _command_purpose("verify"):
+                    return await _run_contained(
+                        argv, grants=grants, cwd=worktree,
+                        name=f"exec-{name_sid}-{seq}",
+                        run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
+                        timeout=max(1.0, limit), log_path=log_path, label=label,
+                        env=env)
         except OSError as e:
             # Not runnable at all (a missing executable): a real failure.
             return {"rc": None, "tail": f"{type(e).__name__}: {e}",
@@ -92501,7 +98563,7 @@ async def _integration_judge_verdict(
     merge of a repaired tree over both parents re-judges it whole, with no
     prior findings shown). `(gating, advisories)`, or None when the judge
     crashed every round."""
-    repo = _sid_repo(st.path.parent, sid)
+    repo = _sid_repo(st.run_dir, sid)
     repo_root = Path(_recorded_repo_roots(st).get(repo) or st.repo_root)
     sys_prompt_judge = _load_prompt("integration_judge")
     merge_diff = (await _run_proc(["git", *_tree_git_args(staging), "show", "--format=%B", rev],
@@ -92853,9 +98915,12 @@ async def _run_integration_judge_gate(
     if p1 and head != merge_sha:
         judged = await _synthetic_merge(staging, head, p1, p2,
                                         merge_sha) or head
-    verdict = await _integration_judge_verdict(
-        sid, staging, judged, incoming_subtask, integrated_so_far, caps, st,
-        models, efforts)
+    # The calls this verdict rests on, for the verdict ledger (DESIGN §14
+    # *The verdict ledger*).
+    with _calls_collected() as judge_calls:
+        verdict = await _integration_judge_verdict(
+            sid, staging, judged, incoming_subtask, integrated_so_far, caps,
+            st, models, efforts)
     if verdict is None:
         # Infrastructure, not a verdict: the merge passed the mechanical
         # checks, so degrade rather than undo it. Nothing new is persisted.
@@ -92884,7 +98949,8 @@ async def _run_integration_judge_gate(
     # statement about the result is keyed to the commit it was made on*).
     rec.update({"defects": [_integration_defect_label(d) for d in gating],
                 "advisories": advisories, "merge_commit_sha": merge_sha,
-                "judged_sha": judged, "accepted": not gating})
+                "judged_sha": judged, "accepted": not gating,
+                "call_ids": judge_calls})
     if gating and p1:
         # A rejection whose back-out is already certain is saved with the
         # intent to back out, in one save: no saved state reads "rejected"
@@ -92935,15 +99001,15 @@ async def _run_integration_judge_gate(
         if _round_draw_refunded(st, counter, done + 1):
             rec["in_round"]["refunded"] = True
         _persist()
-        t0 = time.monotonic()
-        try:
-            outcome = await _integration_repair_round(
-                sid, staging, merge_sha, p1, p2, findings, stale,
-                incoming_subtask, integrated_so_far, caps, st, models,
-                efforts, rec=rec, log_path=log_path,
-                parent_cache=parent_cache)
-        finally:
-            _charge_redrive_time(st, time.monotonic() - t0)
+        with _worker_clock() as clock:
+            try:
+                outcome = await _integration_repair_round(
+                    sid, staging, merge_sha, p1, p2, findings, stale,
+                    incoming_subtask, integrated_so_far, caps, st, models,
+                    efforts, rec=rec, log_path=log_path,
+                    parent_cache=parent_cache)
+            finally:
+                _charge_redrive_time(st, clock.seconds())
         rec.pop("in_round", None)
         _close_round_charge(st, charge)
         _persist()
@@ -92952,8 +99018,10 @@ async def _run_integration_judge_gate(
                 f"integrator {outcome['verdict']} during repair: "
                 f"{outcome.get('diagnosis') or 'no diagnosis'}")
         if outcome.get("judged"):
-            # The verdict below is the round's re-judge, of this commit.
+            # The verdict below is the round's re-judge, of this commit, by
+            # these calls.
             rec["judged_sha"] = outcome["judged"]
+            rec["call_ids"] = list(outcome.get("call_ids") or [])
         if outcome["verdict"] == "pass":
             rec.update({"accepted": True, "outcome": "repaired",
                         "defects": []})
@@ -92992,7 +99060,7 @@ async def _integration_repair_round(
         dropped["lines"], stale)
     sys_prompt = _load_prompt("integrator")
 
-    repo = _sid_repo(st.path.parent, sid)
+    repo = _sid_repo(st.run_dir, sid)
     repair_feedback: list[str] = []
 
     async def _invoke_repair() -> dict:
@@ -93087,9 +99155,10 @@ async def _integration_repair_round(
             f"({tests['skipped']})")
     synthetic = await _synthetic_merge(staging, head, p1, p2, merge_sha)
     judged = synthetic or head
-    verdict = await _integration_judge_verdict(
-        sid, staging, judged, incoming, integrated_so_far, caps,
-        st, models, efforts)
+    with _calls_collected() as judge_calls:
+        verdict = await _integration_judge_verdict(
+            sid, staging, judged, incoming, integrated_so_far, caps,
+            st, models, efforts)
     if verdict is None:
         # The re-judge crashed: the round reached no verdict on the repair.
         entry["verdict"] = "rejudge_crashed"
@@ -93099,9 +99168,11 @@ async def _integration_repair_round(
     if not gating and not tests["test_failure"] \
             and not tests["stale_by_other_side"]:
         entry["verdict"] = "pass"
-        return {"verdict": "pass", "judged": judged}
+        return {"verdict": "pass", "judged": judged,
+                "call_ids": judge_calls}
     entry["verdict"] = "checked"
     return {"verdict": "checked", "judged": judged,
+            "call_ids": judge_calls,
             "findings": gating + [_integration_test_defect(t)
                                   for t in tests["test_failure"]],
             "stale": tests["stale_by_other_side"]}
@@ -93830,6 +99901,19 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                 f"({type(e).__name__}: {e}); continuing")
 
         if not st.data.get("skip_base_baseline"):
+            # Discovery first: an axis command a merge check runs is
+            # measured in the environment that check declares, from the
+            # baseline on (DESIGN §9 *An axis command runs in the environment
+            # its merge check declares*). Advisory, like the rest of CI
+            # parity.
+            try:
+                await _discover_ci_checks(leerie_dir, st, caps, models,
+                                          efforts)
+            except WorkerError:
+                raise
+            except Exception as e:
+                log(f"phase 4: CI parity discovery errored "
+                    f"({type(e).__name__}: {e}); proceeding without it")
             try:
                 await _capture_conformance_baseline(leerie_dir, st, caps)
             except Exception as e:
@@ -93896,19 +99980,24 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
 
         async def settle_one(sid: str,
                              note: str | None = None) -> tuple[str, dict]:
+            # The settle's own worker clock: its in-settle re-drive is
+            # charged the time this subtask's workers run, not its siblings'
+            # (DESIGN §13 *The re-drive budget is worker time, not wall
+            # time*).
             async with sem:
                 # The settle boundary: everything one subtask's settle does,
                 # through its recorded head and released trees, acts on
                 # its repository.
                 with _bound_subtask(leerie_dir, sid):
                     try:
-                        if note is None:
-                            r = await _settle_subtask(
-                                sid, leerie_dir, caps, st, models, efforts)
-                        else:
-                            r = await _settle_subtask(
-                                sid, leerie_dir, caps, st, models, efforts,
-                                redrive_note=note)
+                        with _worker_clock():
+                            if note is None:
+                                r = await _settle_subtask(
+                                    sid, leerie_dir, caps, st, models, efforts)
+                            else:
+                                r = await _settle_subtask(
+                                    sid, leerie_dir, caps, st, models, efforts,
+                                    redrive_note=note)
                     finally:
                         elapsed = _close_redrive_clock(st, sid)
                         if note is None:
@@ -94495,27 +100584,31 @@ def _record_run_health(st: "State") -> None:
 
 def _final_conformance_payload(st: "State",
                                shipping_tree: str) -> dict | None:
-    """Compact view of the final-tree conformer pass for the pr_writer
-    payload. Returns None when there is nothing advisory to say —
-    pass was skipped, crashed without recording, or returned a fully
-    clean result with no warnings — so the field is simply absent
-    from the payload (the prompt treats absence as "nothing to add").
+    """Compact view of the final conformance's latest judgment for the
+    pr_writer payload: the record `_final_defects_record` names — the
+    re-decision on the tree that ships (`conformance._shipped`) when it did
+    not crash, else the pass's own (`_final`) — the same record the outcome
+    reads (DESIGN §9 final-tree pass, *Every test outcome the PR states was
+    measured on the tree that ships*). Its failed axes, residuals and
+    warnings are that record's alone. Returns None when there is nothing
+    advisory to say — no record, or a fully clean result with no warnings —
+    so the field is simply absent from the payload (the prompt treats
+    absence as "nothing to add").
 
-    None too when the record is not of `shipping_tree`, the tree the run
-    branch holds (DESIGN §9 final-tree pass, *Every test outcome the PR
-    states was measured on the tree that ships*): an acceptance repair
-    round or a re-drive group committed after the pass, so its failed
-    axes, residuals and warnings describe a tree the PR does not ship. An
-    unknown tree on either side is not shown to be the shipping one.
+    None too when that record is not of `shipping_tree`, the tree the run
+    branch holds: a step committed after it, so it describes a tree the PR
+    does not ship. An unknown tree on either side is not shown to be the
+    shipping one.
 
     The serialized JSON is bounded by
     `PR_WRITER_FINAL_CONFORMANCE_MAX_BYTES`. A pathological run that
     produces many residuals / many warnings would otherwise add an
     unbounded field to the pr_writer worker's LLM context (the payload
     travels over stdin, not argv — see PR_WRITER_* caps above)."""
-    block = (st.data.get("conformance") or {}).get("_final")
-    if not block:
+    got = _final_defects_record(st)
+    if got is None:
         return None
+    block, measured_on = got
     res = block.get("result") or {}
     residuals = [
         {"rule": (r.get("rule") or "").strip(),
@@ -94535,7 +100628,6 @@ def _final_conformance_payload(st: "State",
     warnings = [w for w in (block.get("warnings") or []) if w]
     if not residuals and not failed_axes and not warnings:
         return None
-    measured_on = str(block.get("tree_sha") or "")
     if not _of_shipping(measured_on, shipping_tree):
         log("pr_writer: final conformance notes left out — measured on "
             f"tree {measured_on[:12] or '(unrecorded)'}, the run ships "
@@ -94709,9 +100801,9 @@ async def _compose_pr_via_llm(st: "State",
         effort = efforts.get("pr_writer")
         # Pre-check the worker budget. If the run already saturated
         # max_total_workers in execution, bump_workers() would raise
-        # WorkerError — which the fail-open except below would catch
-        # and log as "composition failed (WorkerError: ...)", which is
-        # misleading (the worker never ran; the budget said no). Skip
+        # WorkerBudgetExhausted, which stops the run (DESIGN §13 *An
+        # exhausted budget stops the run*) — at finalize, after the work is
+        # done, for a PR body the launcher composes without it. Skip
         # cleanly and let the launcher's deterministic fallback run.
         wc = st.data.get("worker_count", 0)
         if wc >= caps["max_total_workers"]:
@@ -95301,7 +101393,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # a crash. Capture is best-effort; catch them so it never blocks the run.
     except (Exception, KeyboardInterrupt, TerminalAuthFailure,
             RateLimitedExit, ContextOverflow, DiskLowSpace,
-            ConfinementRefused) as _cap_exc:
+            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
         log(f"capture: {_capture_failure_note(_cap_exc)} during dep capture "
             f"({_cap_exc}); "
             "continuing")
@@ -95350,7 +101442,9 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # DESIGN §9 *A stale finding is not a bug*. Only the actionable finding is
     # surfaced here: `NO_SYMPTOM_EVIDENCE` is worker hygiene and would fire on
     # most runs until the field is adopted, and a summary line that fires
-    # every run is how a warning stops being read.
+    # every run is how a warning stops being read. `SYMPTOM_NOT_ATTEMPTED` is
+    # hygiene too, and not a stale finding: a base nobody ran says nothing
+    # about whether the defect is still there (#679).
     _stale = sorted(
         sid for sid, findings in (st.data.get("symptom_findings") or {}).items()
         if any(f.startswith("SYMPTOM_DID_NOT_REPRODUCE") for f in findings))
@@ -95816,6 +101910,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "commit": os.environ.get("LEERIE_COMMIT") or None,
             "at": now(),
         })
+        # Before anything below charges a persisted accounting value: one
+        # charged under another rule is never read in this one's unit.
+        st.data["accounting_rules"] = _reconciled_accounting_rules(st)
         st.save()
         # Fail-closed containment gate + recording, now that st.data is
         # loaded and this resume is past the completed/no-work short-
@@ -95925,6 +102022,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                    # directory of another layout would pass for this one
                    # (`_refuse_other_run_layout`).
                    "run_layout": _run_layout_for(len(_repo_aliases())),
+                   # The rule each accounting value is charged under
+                   # (`_reconciled_accounting_rules` on every resume).
+                   "accounting_rules": dict(ACCOUNTING_RULES),
                    "leerie_version": _read_version(),
                    # Must stay beside leerie_version in BOTH branches: the
                    # resume path above sets these as subscript assignments,
@@ -95993,6 +102093,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             st, "provision", "setup_hook", "toolchain_install",
             "dependency_install", "repository_image_inputs",
             "held_out_acceptance", "satisfied_subtask_sweep")
+    # DESIGN §12 *Judgment-worker isolation* (L2): the judgment worktree is a
+    # filesystem fact an abnormal exit removes, not run state, and judgment
+    # workers run in every phase — contract-literal extraction, the re-plan
+    # judges and the satisfied-probe after `waves` exists, the held-out
+    # re-measure below — so every entry establishes it, before any branch
+    # that can spawn one. Inside the `waves` guard, a run resumed past
+    # planning spawned them into a missing cwd (#611).
+    await _ensure_planning_worktree(st)
     # The toolchains are the host's, not run state: every entry makes sure
     # they are installed (idempotent), outside the `waves` and recipe
     # guards, before any phase that measures.
@@ -96015,15 +102123,6 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     if args.resume and _acceptance_unfinished(st.data.get("acceptance")):
         await _acceptance_measure_unmeasured(task, st, caps, models, efforts)
     if "waves" not in st.data:
-        # DESIGN §12 *Judgment-worker isolation*. Deliberately here — inside
-        # the `waves` guard (a run resumed into execution spawns no judgment
-        # worker and needs neither) but ABOVE the `plans_after_classify`
-        # guard, so EVERY planning resume re-establishes it at whichever
-        # `plans_after_*` cursor it re-enters. Nesting it one level deeper is
-        # the N8 trap this function's own header comment documents: work
-        # placed inside the inner guard silently stops happening on every
-        # resume past classify, which is the common case.
-        await _ensure_planning_worktree(st)
         # Baseline for the sentinel. Guarded on absence, so it is captured
         # once and kept across resumes: a later pass must compare against the
         # tree as it was before ANY judgment worker ran, or a modification
@@ -96070,8 +102169,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 for alias in _repo_aliases():
                     with _bound_repo(alias):
                         head_proc = await _run_proc(
-                            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                            cwd=str(st.repo_root))
+                            ["git", *_git_at(st.repo_root), "rev-parse",
+                             "--abbrev-ref", "HEAD"])
                         working_branch = (head_proc.stdout.strip()
                                           if head_proc.returncode == 0 else "")
                         st.repo_set("working_branch", working_branch)
@@ -96703,12 +102802,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # confirmed-unmet items to the final-conformer pass below. Advisory
     # at this call site for the same reason as the conformance pass.
     unmet_delivery: list[dict] = []
-    # A re-drive round a crash interrupted is undone before ANY phase-5
+    # A re-drive round a crash interrupted is settled (finished from its
+    # record, or undone) before ANY phase-5
     # judge reads the tree (prejudge, recheck, acceptance, detection).
     try:
         staging_wt0 = (_staging_path(leerie_dir)).resolve()
         if staging_wt0.is_dir():
-            await _resolve_in_flight_redrive(st, staging_wt0)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging_wt0)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, continuing")
@@ -96771,13 +102872,15 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     except Exception as e:
         log(f"acceptance gate raised {type(e).__name__}: {e} — surfaced as "
             "advisory, finalize proceeds")
-    # A re-drive round a crash interrupted is undone before anything judges
+    # A re-drive round a crash interrupted is settled (finished from its
+    # record, or undone) before anything judges
     # the tree, so detection's verdict is of the head that is kept.
     try:
         staging_wt = (_staging_path(leerie_dir)).resolve()
         if staging_wt.is_dir() and not (st.data.get("delivery_redrive")
                                         or {}).get("done"):
-            await _resolve_in_flight_redrive(st, staging_wt)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging_wt)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, finalize proceeds")
@@ -96825,7 +102928,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # *Delivery re-drive*): failing sets, unmet items, red merge checks,
     # existing tests failing in their base form.
     try:
-        await _run_delivery_redrive(leerie_dir, st, caps, models, efforts)
+        # Its groups are charged the worker time of this scope's workers
+        # (DESIGN §13 *The re-drive budget is worker time, not wall time*).
+        with _worker_clock():
+            await _run_delivery_redrive(leerie_dir, st, caps, models,
+                                        efforts)
     except Exception as e:
         log(f"delivery re-drive raised {type(e).__name__}: {e} — surfaced as "
             "advisory, finalize proceeds")
@@ -96848,17 +102955,21 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     await _check_existing_behaviour(leerie_dir, st, caps, models, efforts)
     # No intent question is left open when the PR is written (DESIGN §11).
     _stop_for_intent_questions(st)
+    _apply_shipped_set_aside_answers(st)
     # The final conformance's residual defects are of the tree that ships
-    # (DESIGN §9): decided again there when a step after the pass moved the
-    # run branch, when the re-drive was handed one, or when the review of
-    # that tree, which it makes first, has new findings. Nothing after this
-    # commits.
+    # (DESIGN §9): the re-drive judged them on the tree it left, and drove
+    # what that found (`judge_defects`); this reuses that record unless a
+    # step since moved the run branch. Nothing after this commits.
     try:
         await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
     except Exception as e:
         log(f"final conformance on the shipping tree raised "
             f"{type(e).__name__}: {e} — the outcome reads the pass's own "
             "verdict, of its own tree")
+    # A set-aside that re-decision's resolver left open is asked now, and
+    # the answer applied to its record (DESIGN §11 step 4, #638).
+    _stop_for_intent_questions(st)
+    _apply_shipped_set_aside_answers(st)
     # The review the PR shows is of the tree that ships (DESIGN §9): made
     # again when a step after it moved the run branch — by the re-decision
     # above when it ran, so this returns its record. Nothing after this
@@ -97575,10 +103686,16 @@ def main() -> int | None:
     # the verbs that spawn workers in an existing run directory (`--phase`
     # names its run with `--run-id`, so `st` is that run). No state.json:
     # each says so itself further on.
+    # A run directory of an older layout that has the steps for it is
+    # carried forward first, at the same point and under the same lock (DESIGN
+    # §6 *A run directory is continued only by a leerie of its layout*).
     if (args.resume or args.phase) and st.load():
         verb = "resume" if args.resume else f"--phase {args.phase}"
-        _refuse_other_run_layout(st, verb)
+        # The workspace first: a layout step acts on the run's own
+        # repositories, which a launch over others does not name.
         _refuse_other_workspace(st, verb)
+        _migrate_run_layout(st, verb)
+        _refuse_other_run_layout(st, verb)
     # The run's invocation is this process's from here: every exit of
     # `main()` below, whichever statement it comes from, is seen by the one
     # owner of the death record (DESIGN §6 *A run that died says so*). Not a
@@ -98036,7 +104153,7 @@ def main() -> int | None:
     try:
         asyncio.run(_orchestrate(args, caps, st.run_dir, st,
                                 sot_pref, verbosity, models, efforts))
-    except WorkerError as e:
+    except (WorkerError, WorkerBudgetExhausted) as e:
         abnormal = True
         full_purge = False
         _save_state_best_effort(st, "WorkerError exit")
@@ -98165,6 +104282,9 @@ def main() -> int | None:
         # (state + run branch preserved), a resume hint, and
         # EXIT_LOCKED — the launcher's preserve-state pause pivot.
         full_purge = False
+        # The rounds it cut off are not charged (DESIGN §13 *An account
+        # pause is not charged*).
+        _mark_round_charges_paused(st, "login")
         _save_state_best_effort(st, "TerminalAuthFailure exit")
         log(f"auth session locked — {e.raw_message}")
         log(f"  run `claude /login` (or refresh CLAUDE_CODE_OAUTH_TOKEN), "
@@ -98205,6 +104325,8 @@ def main() -> int | None:
         # BaseException guard kills the rate-limited claude -p child; sibling
         # wave-tasks cancel through gather.
         full_purge = False
+        _mark_round_charges_paused(
+            st, "out_of_credits" if e.out_of_credits else "rate_limit")
         _save_state_best_effort(st, "RateLimitedExit exit")
         if e.out_of_credits:
             # Pause-and-surface. Run worktree-only cleanup directly here (state

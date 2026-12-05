@@ -19,6 +19,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from tests.stub_helpers import _falsifier_checked_item
 from tests.test_delivery_detection import (EFFORTS, MODELS, PASSING_PROBE_SRC,
                                            PROBE_REL, PROBE_SRC, _claim,
                                            _detection_env, _falsifier_stub)
@@ -53,7 +54,7 @@ def test_a_part_the_sentence_omits_is_probed_and_confirmed(
     head, st, caps = _whole(leerie, tmp_path, monkeypatch)
 
     def behave(kw, n):
-        if PART in kw["user_prompt"]:
+        if PART in _falsifier_checked_item(kw["user_prompt"]):
             _write(kw, PROBE_SRC)
             return _claim(item_span_quote="returns 5 for every caller")
         return _claim(verdict="could_not_demonstrate", probe_path="")

@@ -69,7 +69,7 @@ def redriven(leerie, tmp_path, monkeypatch):
     log = st.run_dir / "logs" / "t.log"
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(staging), CMD, st, caps, log_path=log,
-        label="m"))
+        label="m", timeout=600))
     v = asyncio.run(leerie._confirm_final_test_failures(
         st, caps, str(staging), post, log_path=log, label="final-r0"))
     assert len(v["new"]) == 1

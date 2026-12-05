@@ -135,11 +135,11 @@ def test_apply_recheck_replaces_stale_locations(leerie, tmp_path):
 
 def test_second_hand_of_same_item_and_key_grants_no_swing(leerie):
     a = _notes(leerie, _u(locations=LOCS))[0]
-    assert leerie._redrive_never_handed(a, [])
+    assert leerie._redrive_never_handed(a, [], [])
     handed = [f"0:{k}" for k in a[0]["evidence_keys"]]
     b = _notes(leerie, _u(locations=[{"path": "cmd/main.go",
                                       "start_line": 3}]))[0]
-    assert not leerie._redrive_never_handed(b, handed)
+    assert not leerie._redrive_never_handed(b, handed, [])
 
 
 # --- line-level ownership against real git ---------------------------------
@@ -189,10 +189,14 @@ def test_real_git_location_without_lines_falls_back_to_whole_file(
     assert _lo(leerie, r, [{"path": "svc/handler.py"}]) == ["s1"]
 
 
-def test_real_git_test_file_citation_never_routes(leerie, tmp_path):
+def test_real_git_test_file_citation_routes_by_line_only(leerie, tmp_path):
+    # A cited test line is owned by who wrote it, like any other (#685);
+    # a test location naming no line names no writer.
     r = _run_repo(tmp_path)
     assert _lo(leerie, r, [{"path": "tests/test_h.py", "start_line": 2,
-                            "end_line": 2}]) == []
+                            "end_line": 2}]) == ["s1"]
+    assert _lo(leerie, r, [{"path": "tests/test_h.py", "start_line": 1,
+                            "end_line": 1}]) == []
     assert _lo(leerie, r, [{"path": "tests/test_h.py"}]) == []
 
 
@@ -305,13 +309,18 @@ def test_real_git_unlisted_language_whole_file_fallback(leerie, tmp_path):
                 files={"s1": [], "s2": []}) == ["s2"]
 
 
-def test_real_git_vendored_and_test_paths_never_route(leerie, tmp_path):
+def test_real_git_vendored_paths_never_route_test_paths_by_line(
+        leerie, tmp_path):
     r, base = _lang_repo(tmp_path)
     files = {"s1": ["node_modules/p/i.js", ".venv/v.c", "tests/t.c"]}
     for p in ("node_modules/p/i.js", ".venv/v.c", "tests/t.c"):
+        assert _own(leerie, r, [{"path": p}], base, files=files) == []
+    for p in ("node_modules/p/i.js", ".venv/v.c"):
         assert _own(leerie, r, [{"path": p, "start_line": 2}], base,
                     files=files) == []
-        assert _own(leerie, r, [{"path": p}], base, files=files) == []
+    # s1 wrote line 2 of the test file: it owns it (#685).
+    assert _own(leerie, r, [{"path": "tests/t.c", "start_line": 2}], base,
+                files=files) == ["s1"]
 
 
 def test_real_git_outside_subtask_commit_routes_to_no_one(leerie, tmp_path):

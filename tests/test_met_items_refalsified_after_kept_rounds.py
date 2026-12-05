@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.stub_helpers import _prompt_checklists
+from tests.stub_helpers import _falsifier_checked_item, _prompt_checklists
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
                                            _facts_for, _placed, _st, _staging)
 
@@ -172,7 +172,8 @@ class Replay:
                     for i, entries in sorted(
                         _prompt_checklists(kw["user_prompt"]).items())]}
             assert key == "falsifier", key
-            if falsify0 and ITEM0 in kw["user_prompt"]:
+            if falsify0 and ITEM0 in _falsifier_checked_item(
+                    kw["user_prompt"]):
                 p = Path(kw["cwd"]) / PROBE_REL
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(probe0)
@@ -193,7 +194,7 @@ class Replay:
     def falsified(self, i: int) -> list[dict]:
         item = ITEM0 if i == 0 else ITEM1
         return [c for c in self.calls if c["schema_key"] == "falsifier"
-                and item in c["user_prompt"]]
+                and item in _falsifier_checked_item(c["user_prompt"])]
 
 
 def _fix_mul_undo_add(staging: Path) -> None:
@@ -229,7 +230,12 @@ def test_a_kept_group_that_undoes_a_met_item_is_falsified_on_its_tree(
     gate = r.st.data["delivery_gate"]
     row0 = next(x for x in gate["items"] if x["item_index"] == 0)
     assert row0["verdict"] == "met"
-    assert row0["redrive_recheck"] == {"sha": final, "not_inspected": False}
+    # The stamp names the tree it read and the calls that read it (the
+    # verdict ledger's record, DESIGN §14); the judge here is a stub
+    # that records no call.
+    assert row0["redrive_recheck"] == {
+        "sha": final, "tree": _git(r.staging, "rev-parse", f"{final}^{{tree}}"),
+        "call_ids": [], "not_inspected": False}
     assert 0 not in [u["item_index"] for u in gate["unmet_final"]]
 
 
@@ -247,8 +253,12 @@ def test_a_kept_group_that_keeps_the_met_item_leaves_it_met_on_final(
     gate = r.st.data["delivery_gate"]
     row0 = next(x for x in gate["items"] if x["item_index"] == 0)
     assert row0["verdict"] == "met"
-    assert row0["redrive_recheck"] == {"sha": final, "unmet_parts": [],
-                                      "not_inspected": False}
+    # The stamp names the tree it read and the calls that read it (the
+    # verdict ledger's record, DESIGN §14); the judge here is a stub
+    # that records no call.
+    assert row0["redrive_recheck"] == {
+        "sha": final, "tree": _git(r.staging, "rev-parse", f"{final}^{{tree}}"),
+        "call_ids": [], "unmet_parts": [], "not_inspected": False}
     assert gate["unmet_final"] == []
     assert gate["final_sha"] == final
 

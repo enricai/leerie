@@ -75,8 +75,10 @@ def test_preflight_names_the_dirty_repository(
     seen: list[str] = []
 
     async def run_proc(cmd, cwd=None, **_):
-        seen.append(cwd)
-        dirty = "status" in cmd and cwd.endswith("beta")
+        # The repository each command names (`_git_at`: `-C <checkout>`).
+        at = cmd[cmd.index("-C") + 1]
+        seen.append(at)
+        dirty = "status" in cmd and at.endswith("beta")
         return types.SimpleNamespace(
             returncode=1 if "show-ref" in cmd else 0, stderr="",
             stdout=" M f" if dirty else ("" if "status" in cmd else "x"))

@@ -70,9 +70,11 @@ def _run_real_config_arm_with_state(
         "PATH": f"{_PYBIN}:/usr/bin:/bin:/usr/local/bin",
         "HOME": str(tmp_path / "home"),
         "USER_REPO": str(user_repo),
-        # The alias workspace resolution set, which the arm hands the
-        # orchestrator it loads (DESIGN §6 *The workspace*).
-        "REPO_ALIAS": "app",
+        # The aliases the launcher exports where it resolves the workspace,
+        # which the orchestrator the arm loads inherits (DESIGN §6 *The
+        # workspace*): the one alias and the list of every alias, here the one.
+        "LEERIE_REPO_ALIAS": "app",
+        "LEERIE_REPO_ALIASES": "app",
         "LEERIE_REPO": str(REPO_ROOT),
         "CLAUDE_LOG": str(tmp_path / "claude.log"),
     }

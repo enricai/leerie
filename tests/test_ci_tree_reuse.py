@@ -137,6 +137,7 @@ def ci(leerie, env):
     yield env
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
+              leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
         d.clear()
     leerie._DEPS_INSTALLED.clear()
@@ -220,7 +221,7 @@ def test_a_red_round_confirms_on_a_kept_base(pin, leerie, ci):
     assert [b["id"] for b in out2["broke"]] == ["check"], out2
     assert out2["pre_existing"] == out1["pre_existing"] == []
     assert same()          # the same install
-    assert _count(cb) == count + 1                  # incremental, not cold
+    assert _count(cb) == count                      # same base: not run again
     # The base tree's first check run in this confirm (its set-up) found
     # nothing the first confirm's runs left; its reruns passed (no BROKEN).
     assert _obs(ci, "r2-confirm-base-setup-check") == [

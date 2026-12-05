@@ -46,19 +46,22 @@ The orchestrator gives you, in your prompt:
   authoritative; do not look for additional ones.
 - A `BLT_RESULTS:` block — the orchestrator ran build, lint and tests in
   **this worktree, immediately before this round**, and is handing you
-  what it observed: the exact command, whether it passed, and an output
-  tail for anything that failed. This is ground truth. You did not run
-  them and **must not** re-run a full axis. The block also states a
-  `scope:` — `full` when the canonical repo command ran, `scoped` when a
-  cheaper diff-scoped proxy ran instead, `deferred` when the diff had no
-  proxy and the tests were left to the whole-tree pass (see §4). An axis
+  what it observed: the exact command, whether it passed, and for a
+  failed axis its failing test cases (each ID with its message) or, when
+  no case was named, an output tail. A failing case leerie's reruns gave
+  no verdict on is listed apart, and is not a failure. This is ground
+  truth. You did not run them and **must not** re-run a full axis. The
+  block also states a `scope:` — `full` when the canonical repo command
+  ran, `scoped` when a cheaper diff-scoped proxy ran instead, `deferred`
+  when the diff had no proxy and the tests were left to the whole-tree
+  pass (see §4). An axis
   reported `not applicable` has no command in this repo; one reported
   `deferred to the whole-tree pass` was deliberately not measured for this
   subtask and is not yours to run; one reported `UNMEASURED` timed out within
-  the orchestrator's budget: it has no verdict and is not yours to run,
-  measure or attribute. One reported `COULD NOT MEASURE` had its
-  runner missing from PATH, and only for that axis should you attribute
-  failures yourself.
+  the orchestrator's budget, or its only failing test cases had no verdict:
+  it has no verdict and is not yours to run, measure or attribute. One
+  reported `COULD NOT MEASURE` had its runner missing from PATH, and only
+  for that axis should you attribute failures yourself.
 - `DIFF_BASE` — the git ref (typically a branch name like
   `leerie/runs/<run-id>`, but may be a commit SHA) the subtask
   branched from. The diff you are reviewing is `git diff

@@ -293,13 +293,15 @@ def test_a_word_in_a_string_or_comment_is_not_a_reference(leerie, tmp_path):
                    "tests/test_limit.py": ["area"]}
 
 
-def test_a_changed_file_is_read_by_its_path_never_by_a_word_or_a_directory(
+def test_a_changed_file_is_read_by_its_path_or_its_listing_never_a_word(
         leerie, tmp_path):
     """`bin/area` (a launcher named like the function two tests reference)
-    and `scripts/run.sh` change. Those tests hold the word `area`, and two
-    more name the `scripts` directory without naming the changed script.
-    Only the tests naming a changed file by its path, or by a file name
-    that is no word of code, are its readers."""
+    and `scripts/run.sh` change. Those tests hold the word `area`, and one
+    more names the `scripts` directory only as the start of a path to
+    another script. Only the tests naming a changed file by its path, or by
+    a file name that is no word of code, are its readers, and the test
+    listing `scripts` whole (`os.listdir('scripts')`) reads every script
+    there, the changed one included (#670)."""
     root = tmp_path / "repo"
     use = "import core\n\n"
     extra = {"bin/area": "#!/bin/sh\necho area\n",
@@ -338,8 +340,13 @@ def test_a_changed_file_is_read_by_its_path_never_by_a_word_or_a_directory(
     head = _git(root, "rev-parse", "HEAD")
     got = leerie._name_coupled_tests(root, base, head,
                                      ["bin/area", "scripts/run.sh"])
+    # The guard imports nothing of the product: whatever it names, every
+    # change couples it (#605). `test_each_script` lists `scripts` (#670);
+    # `test_other_script` names only another file there.
     assert got == {"tests/test_launcher.py": ["bin/area"],
-                   "tests/test_run_script.py": ["scripts/run.sh"]}
+                   "tests/test_run_script.py": ["scripts/run.sh"],
+                   "tests/test_each_script.py": ["scripts/run.sh"],
+                   GUARD: ["bin/area", "scripts/run.sh"]}
     assert leerie._path_needles("bin/area") == ["bin/area"]
     assert leerie._path_needles("area") == []
     assert leerie._path_needles("scripts/run.sh") == ["scripts/run.sh",

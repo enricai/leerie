@@ -91,6 +91,7 @@ def test_integrator_and_conformer_require_repo(leerie, key):
 
 def _conformer_result():
     return {
+        "repo": "svc-a",
         "rules_files_read": [{"repo": "svc-a", "path": "CLAUDE.md"},
                              {"repo": "svc-b", "path": "OTHER.md"}],
         "file_updates": [{"repo": "svc-b", "kind": "docs", "path": "x.md",
@@ -202,8 +203,7 @@ def test_deferred_schema_is_not_spawned(leerie, two_repos):
             effort=None, sid="provision"))
 
 
-def test_resend_keeps_a_second_defect_at_a_restated_location():
-    import leerie
+def test_resend_keeps_a_second_defect_at_a_restated_location(leerie):
     first = {"where": "a.py:1", "concrete_case": "empty input"}
     second = {"where": "a.py:1", "concrete_case": "missing guard"}
     restated = {"where": "a.py:1", "concrete_case": "empty list input"}

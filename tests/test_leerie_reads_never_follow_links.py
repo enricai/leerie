@@ -458,6 +458,7 @@ _LEERIE_OWN = {
     "load", "main", "_write_run_json", "_read_run_json_sidecar",
     "_record_run_health", "_compose_pr_via_llm", "_discover_runs",
     "_live_duplicate_runs", "_report_run", "_aggregate_calls",
+    "_derive_run_report", "_report_json_file",
     "_iter_ndjson_records", "_memory_peak", "_iter_transcript_events",
     "_registered_transcripts", "_ci_log_text", "_tsc_lists_paths",
     "_heal_replay_patched", "_extract_contract_literals",
@@ -494,6 +495,10 @@ _LEERIE_OWN = {
     # The host CPU ledger's records, in the host directory, which no grant
     # names for writing (DESIGN §6 *CPU is one host-wide budget*).
     "_cpu_records",
+    # A subtask's repository, from the run directory's `plan.json` and
+    # `subtasks/<sid>.json`, and the aliases its per-repo siblings are named
+    # for (names only): leerie's own, which no grant names for writing.
+    "_provider_repos", "_sid_repo", "_run_dir_aliases",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.
@@ -503,6 +508,9 @@ _SYSTEM = {
     "_disk_place",
     # The process's own umask, from `/proc/self/status`.
     "_checkout_dir_mode",
+    # A worker descendant's start time, from `/proc/<pid>/stat` (DESIGN §6
+    # *A reaped descendant is the process that was observed*).
+    "_proc_start_time",
 }
 _OPERATOR = {
     # A file the operator named: `--answers`, host settings, a task file

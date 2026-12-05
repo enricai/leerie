@@ -43,8 +43,11 @@ remote_log() { echo "[leerie] $*" >&2; }
 
 nerdctl() {
   # leerie names its namespace on every call (LEERIE_IMAGE_NS).
-  if [ "${1:-}" = "--namespace" ]; then shift 2; fi
+  local _sns=""
+  if [ "${1:-}" = "--namespace" ]; then _sns="$2"; shift 2; fi
   local cmd="${1:-}"; shift || true
+  # A build export (`_stub_export`, tests/repo_image_block_extract.py).
+  _stub_export "$_sns" "$cmd" "$@" && return "$_STUB_RC"
   case "$cmd" in
     image)  _stub_image_inspect "$@" && return 0; return "${NERDCTL_INSPECT_RC:-0}" ;;
     build)  _stub_build_done "$@"; return "${NERDCTL_BUILD_RC:-0}" ;;

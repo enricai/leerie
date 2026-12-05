@@ -112,8 +112,9 @@ def test_a_criterion_the_base_fails_keeps_the_subtask(
         "at_assertion": True}
     # Its probe is kept under the sweep's own directory, never detection's.
     saved = s0["probe_saved"]
-    assert Path(saved["dir"]) == (st.run_dir / "satisfied-probe" / "probes"
-                                  / "base-t-1")
+    assert Path(saved["dir"]) == (
+        st.run_dir / "satisfied-probe" / "probes"
+        / f"base-t-1-{leerie._probe_digest(PROBE_REL, PROBE_SRC.encode())}")
     assert Path(saved["dir"], saved["file"]).read_text() == PROBE_SRC
     assert not (st.run_dir / "acceptance" / "probes").exists()
     assert "delivery_gate" not in st.data

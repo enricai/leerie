@@ -190,6 +190,9 @@ NOT_A_ROUND = {
     "_restart_integration_merge": "a merge restarted for a retried worker",
     "_run_integration_judge_gate": "a resume dropping dirt or restoring the "
                                    "recorded merge",
+    "_comment_only_restore": "moves staging forward to the round's own "
+                             "commit with its tests' comments put back; "
+                             "the round's work is kept",
 }
 
 

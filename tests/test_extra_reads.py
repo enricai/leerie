@@ -82,8 +82,12 @@ def run(leerie, tmp_path, monkeypatch):
         env.setdefault(var, str(worker / "cache" / var.lower()))
     for p in env.values():
         Path(p).mkdir(parents=True, exist_ok=True)
+    # The checkouts a run of several records (`repos[<alias>].root`), as
+    # `State` does.
+    recorded = {a: {"root": str(tmp_path / a)} for a in ("api", "web")}
     return {"run_dir": run_dir, "repos": repos, "env": env, "own": own,
-            "planning": planning, "peer": peer, "sibling": sibling}
+            "planning": planning, "peer": peer, "sibling": sibling,
+            "recorded": recorded}
 
 
 def _worker(leerie, run, **kw):
@@ -126,7 +130,7 @@ def test_claude_p_hands_the_views_to_the_worker_grant(leerie, run,
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     st = _St(run["run_dir"])
-    st.repo_root = tmp_path / "web"
+    st.data["repos"] = run["recorded"]
     st.path = run["run_dir"] / "state.json"
     real, got = leerie._worker_grants, []
 

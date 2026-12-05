@@ -157,8 +157,8 @@ def test_probe_crash_fails_safe_to_none(leerie, tmp_path, monkeypatch):
 
 
 def test_budget_exhaustion_propagates(leerie, tmp_path, monkeypatch):
-    # bump_workers' WorkerError (budget exhaustion) is the hard backstop and
-    # must propagate, not be swallowed into a silent no-rescue. Mirrors
+    # bump_workers' WorkerBudgetExhausted is the hard backstop and must
+    # propagate, not be swallowed into a silent no-rescue. Mirrors
     # test_filter_satisfied_subtasks.py's budget test.
     st = _make_state(leerie, tmp_path / "run")
     caps = {"max_parallel": 4, "max_total_workers": 0}
@@ -172,9 +172,9 @@ def test_budget_exhaustion_propagates(leerie, tmp_path, monkeypatch):
         _run(leerie._probe_criteria_satisfied_on_head(
             _sub("test-003"), str(tmp_path / "wt"), st, caps, _MODELS, _EFFORTS))
         raised = False
-    except leerie.WorkerError:
+    except leerie.WorkerBudgetExhausted:
         raised = True
-    assert raised, "budget-exhaustion WorkerError must propagate"
+    assert raised, "budget exhaustion must propagate"
 
 
 # ---------------------------------------------------------------------------

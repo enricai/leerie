@@ -117,7 +117,10 @@ _LEERIE_BUILD = re.compile(
 
 
 def _fns() -> str:
-    return repo_build_functions(_text())
+    # The launcher sources scripts/dockerfile-frontend.sh before these
+    # functions, which call its helpers (`_repo_build_done` ends a build's
+    # export, `leerie_export_end`).
+    return FRONTEND_SH_SOURCE + repo_build_functions(_text())
 
 
 def _launcher_fn(name: str) -> str:
@@ -207,14 +210,22 @@ def test_a_context_is_dated_at_one_moment_no_committer_chose(tmp_path):
 _RECORD = r'''
 nerdctl() {
   echo "$*" >> "$NERDCTL_LOG"
-  [ "${1:-}" = "--namespace" ] && shift 2
+  local _sns=""
+  if [ "${1:-}" = "--namespace" ]; then _sns="$2"; shift 2; fi
   local _c="${1:-}"; shift || true
+  # A build export (`_stub_export`, tests/repo_image_block_extract.py).
+  _stub_export "$_sns" "$_c" "$@" && return "$_STUB_RC"
   case "$_c" in
     image) _stub_image_inspect "$@" && return 0; return "${NERDCTL_INSPECT_RC:-1}" ;;
     build) _stub_build_done "$@"; return 0 ;;
   esac
   return 0
 }
+# The launcher's host directory, which holds each build export's lock
+# (`leerie_export_begin`), and the code snapshot's cleanup the base build's
+# EXIT trap calls: both defined before these blocks in the launcher.
+_leerie_host_dir="$TMPDIR/host"
+_code_snapshot_done() { :; }
 '''
 
 
@@ -243,13 +254,20 @@ def test_leeries_base_build_reuses_no_cache(tmp_path):
                      + extract_block(_text(), *BASE_BLOCK), {
         "IMAGE_TAG": "leerie:9.9.9", "LEERIE_REPO": str(tmp_path),
         "LEERIE_STATE_HOST_DIR": str(state)})
-    assert len(builds) == 1 and "-t leerie:9.9.9" in builds[0], builds
+    # Exported as an image under an export name, then tagged the base in
+    # leerie's namespace (DESIGN §6 *A build's result is an image the moment
+    # BuildKit writes it…*).
+    m = re.search(r" -o type=image,unpack=false -t "
+                  r"(docker\.io/leerie-export/[0-9a-f]{32}:build) ", builds[0]) \
+        if len(builds) == 1 else None
+    assert m, builds
     assert _LEERIE_BUILD.match(builds[0]), builds
     assert _pinned(builds[0]), builds
     calls = (tmp_path / "nerdctl.log").read_text().splitlines()
     pull = f"--namespace default pull -q {_frontend()}"
     assert pull in calls and calls.index(pull) < calls.index(builds[0]), \
         calls
+    assert f"--namespace leerie tag {m.group(1)} leerie:9.9.9" in calls, calls
 
 
 def test_both_builds_of_a_repository_image_reuse_no_cache(tmp_path):
@@ -763,6 +781,7 @@ nerdctl() {
   esac
   return 0
 }
+_leerie_host_dir="$LEERIE_STATE_HOST_DIR/host"
 '''
 
 
@@ -819,6 +838,7 @@ nerdctl() {
   esac
   return 0
 }
+_leerie_host_dir="$TMPDIR/host"
 """
 
 
@@ -1297,7 +1317,8 @@ _OTHER_NS = {
     '"$_stop_cns"': "stop, from _container_ns",
     '"$_kill_cns"': "kill, from _container_ns",
     '"$_ns"': ("leerie_reap_old_images: $LEERIE_IMAGE_NS, or, with `worker`, "
-               "a namespace BuildKit's worker reads other than it"),
+               "a namespace BuildKit's worker reads other than it; "
+               "leerie_image_archive_bytes: the namespace its caller names"),
     "$_w": "the refusal's instruction to the operator",
 }
 
@@ -1347,8 +1368,11 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # `ps`, `inspect` and `rm`: the launch's removal of its own container
     # and of what dead launches left (DESIGN §6 *A container a launch
     # starts never outlives that launch*), in leerie's namespace only.
-    assert verbs == ["build", "image", "inspect", "kill", "ps", "rm", "run",
-                     "save"], verbs
+    # `load` and `tag`: a build's export moved into leerie's namespace
+    # (DESIGN §6 *A build's result is an image the moment BuildKit writes
+    # it, so its export outlives BuildKit's hour*).
+    assert verbs == ["build", "image", "inspect", "kill", "load", "ps", "rm",
+                     "run", "save", "tag"], verbs
     # 22: `_remove_launch_container`'s bounded `rm -f`, for a runtime that
     # stopped answering after the run ended (DESIGN §6 *A launch's
     # host-side work starts when its run has ended*), is a site of its own.
@@ -1356,7 +1380,13 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # base's copy is sized by (DESIGN §6 *The base a repository's build
     # reads is where BuildKit reads it, with the base's id, or the launch
     # stops*).
-    assert len(own) == 23, own
+    # 26: that read is now `leerie_image_archive_bytes`', on the namespace
+    # its caller names ("$_ns", one fewer here), and `leerie_export_take`'s
+    # load, tag and two removals of the export name are four more.
+    # 27: the read of the base image's id the run's container is named by
+    # (`_run_image_id`, `LEERIE_IMAGE_ID`; DESIGN §8 *A kept tree's install
+    # survives a resume*).
+    assert len(own) == 27, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2

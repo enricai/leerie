@@ -16,6 +16,7 @@ their self-check; both changed nothing. Rule 4 now covers every note.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import types
 
@@ -111,12 +112,14 @@ def test_the_round_ceiling_is_non_binding_for_never_handed_work(
     assert rec["items_driven"] == [0]
 
 
-def test_wall_clock_is_the_only_backstop_against_a_fresh_key_each_check(
+def test_time_budget_is_the_only_backstop_against_a_fresh_key_each_check(
         leerie, tmp_path, monkeypatch):
     """Termination rests solely on `redrive_budget_sec`. A non-deterministic
     falsifier minting a fresh evidence key every re-check keeps
     `_redrive_never_handed` True forever, so the round count never stops the
-    loop; only the wall clock does, after one charged swing. With the budget
+    loop; only the time budget does, after one charged swing — charged with
+    the swing's worker time (DESIGN §13 *The re-drive budget is worker time,
+    not wall time*), so the stub worker runs as a worker session. With the budget
     all but spent on entry, exactly one swing runs, then the budget check
     breaks — never a runaway."""
     w = _world(leerie, tmp_path, monkeypatch, "unconverged")
@@ -135,6 +138,15 @@ def test_wall_clock_is_the_only_backstop_against_a_fresh_key_each_check(
     w.st.data["redrive_spent_sec"] = budget - 0.001
     w.st.save()
     w.edits = [lambda w: w.write("export const a = 1; // tried\n")]
+    worker = leerie.claude_p
+
+    async def session(**kw):
+        # What `_invoke` does for a real worker: its process exists for a
+        # while, on the worker clocks.
+        with leerie._worker_session():
+            await asyncio.sleep(0.2)
+            return await worker(**kw)
+    monkeypatch.setattr(leerie, "claude_p", session)
     w.run()
     rec = w.st.data["delivery_redrive"]
     assert len(w.calls) == 1

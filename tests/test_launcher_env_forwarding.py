@@ -115,6 +115,7 @@ REPO_IMAGE_TAG=""
 IMAGE_TAG=leerie:test
 _leerie_env_args=()
 _leerie_host_dir=/home/test/.leerie/.host
+_run_image_id=sha256:test
 
 # ---- _run_argv, extracted verbatim from the launcher --------------------
 __RUN_ARGV__
@@ -339,6 +340,12 @@ _JUSTIFIED_DENYLISTED = {
     # (DESIGN §6 *The workspace*), passed with its own `-e`. A host value
     # would name a run layout the launcher did not mount.
     "LEERIE_REPO_ALIAS",
+    # Launcher-computed: the image the container runs, by content, which a
+    # kept tree's persisted install record is read back under (DESIGN §8 *A
+    # kept tree's install survives a resume*). A host value would name an
+    # image the launcher did not start, and a resume could then reuse an
+    # install made on another toolchain.
+    "LEERIE_IMAGE_ID",
     # Likewise launcher-computed: the workspace's alias list and a manifest's
     # per-repository PR bases, each passed with its own `-e`.
     "LEERIE_REPO_ALIASES",

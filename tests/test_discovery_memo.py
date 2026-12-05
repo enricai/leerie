@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 
-from tests.test_discovery_budget import _MEASURED, _caps, hub  # noqa: F401
+from tests.test_discovery_budget import (  # noqa: F401
+    _MEASURED, _caps, _every_file_a_suspect, hub)
 
 
 def _arm(leerie, hub, monkeypatch, tree: dict) -> None:
@@ -26,6 +27,7 @@ def _arm(leerie, hub, monkeypatch, tree: dict) -> None:
 def _discover(leerie, hub, *, base="base", partial_ok=True, **caps):
     return asyncio.run(leerie._intermittent_discovery(
         hub["st"], _caps(leerie, **caps), str(hub["staging"]), "x", base,
+        suspects=_every_file_a_suspect(hub["files"]),
         log_path=hub["st"].run_dir / "t.log", label="t", clock=hub["clock"],
         partial_ok=partial_ok))
 
@@ -117,9 +119,14 @@ def test_a_dirty_tree_is_neither_served_nor_stored(leerie, hub, monkeypatch):
 
 def test_memo_key_names_every_input(leerie):
     k = leerie._discovery_memo_key
-    base = k("t", "b", "c", 20, 1800.0)
-    assert base == k("t", "b", "c", 20, 1800)
-    assert len({base, k("t2", "b", "c", 20, 1800.0),
-                k("t", "b2", "c", 20, 1800.0), k("t", "b", "c2", 20, 1800.0),
-                k("t", "b", "c", 10, 1800.0),
-                k("t", "b", "c", 20, 900.0)}) == 6
+    f = ["a", "b"]
+    base = k("t", "b", "c", f, 20, 1800.0)
+    assert base == k("t", "b", "c", f, 20, 1800)
+    # The files it reruns are an input; their order is not.
+    assert base == k("t", "b", "c", ["b", "a"], 20, 1800.0)
+    assert len({base, k("t2", "b", "c", f, 20, 1800.0),
+                k("t", "b2", "c", f, 20, 1800.0),
+                k("t", "b", "c2", f, 20, 1800.0),
+                k("t", "b", "c", ["a"], 20, 1800.0),
+                k("t", "b", "c", f, 10, 1800.0),
+                k("t", "b", "c", f, 20, 900.0)}) == 7

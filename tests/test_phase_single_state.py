@@ -23,8 +23,8 @@ from tests.test_main_exception_arms import repo  # noqa: F401  (fixture)
 
 
 class _FirstSpawn(BaseException):
-    """Out of every `except Exception` between `main()` and the spawn —
-    `_replay_and_judge_sample` swallows a replay's `Exception`."""
+    """Out of every `except` between `main()` and the spawn —
+    `_replay_and_judge_sample` swallows a replay's `WorkerError`."""
 
 
 def _seed(leerie, repo, run_id: str):
@@ -34,7 +34,7 @@ def _seed(leerie, repo, run_id: str):
         {"task": "a trivial task", "run_layout": leerie.RUN_LAYOUT_VERSION}))
     (run_dir / "calls.ndjson").write_text(json.dumps(
         {"call_id": "c1", "call_type": "planner", "system_prompt": "s",
-         "user_prompt": "u", "response_content": "{}"}) + "\n")
+         "user_content": "u", "response_content": "{}"}) + "\n")
     return run_dir
 
 
@@ -53,6 +53,10 @@ def _arm(leerie, monkeypatch):
 
     async def claude_p(*a, **kw):
         spawns.append(kw)
+        if isinstance(kw.get("st"), leerie._ReplayState):
+            # A heal replay runs on its own throwaway state, never the run's:
+            # fail it as a worker fails, so the sample is judged.
+            raise leerie.WorkerError("replay stub")
         raise _FirstSpawn()
     monkeypatch.setattr(leerie, "claude_p", claude_p)
     return opened, spawns
@@ -83,7 +87,8 @@ def test_phase_judge_reaches_its_first_worker(leerie, monkeypatch, repo):
 
 def test_phase_heal_reaches_its_first_worker(leerie, monkeypatch, repo):
     """With a failing verdict already indexed, heal skips the judge phase and
-    its baseline reaches a worker carrying the State `main()` holds."""
+    its baseline replays the capture (on the replay's own state) and reaches
+    a worker carrying the State `main()` holds."""
     run_dir = _seed(leerie, repo, "phase-heal")
     (run_dir / leerie.JUDGE_DIR_DEFAULT).mkdir()
     (run_dir / leerie.JUDGE_DIR_DEFAULT / "INDEX.json").write_text(json.dumps(
@@ -94,6 +99,8 @@ def test_phase_heal_reaches_its_first_worker(leerie, monkeypatch, repo):
     assert got != ("exit", leerie.EXIT_LOCKED)
     assert got == ("spawned", None)
     assert [st.run_id for st in opened] == ["phase-heal"]
+    assert isinstance(spawns[0]["st"], leerie._ReplayState)
+    assert spawns[0]["schema_key"] == "planner"
     assert spawns[-1]["st"] is opened[0]
 
 

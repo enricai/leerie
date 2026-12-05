@@ -89,7 +89,9 @@ def test_synthesised_subtask_takes_the_one_repo_or_declines(leerie, two_repos):
 
 
 class _SplitState:
-    def __init__(self):
+    def __init__(self, run_dir):
+        # The judgment cwd of a run of several repositories is beneath it.
+        self.run_dir = run_dir
         self.data = {"worker_count": 0, "planning_worktree": "/nonexistent",
                      "repos": {a: {"root": f"/nonexistent/{a}"}
                                for a in ("svc-a", "svc-b")}}
@@ -121,7 +123,7 @@ def test_splitter_repo_mismatch_is_fed_back_then_refused(
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     parent = _sub("bugfix-001", "svc-b")
     leaves = asyncio.run(leerie._recursive_decompose(
-        parent, 0, _SplitState(), {**leerie.DEFAULT_CAPS,
+        parent, 0, _SplitState(tmp_path), {**leerie.DEFAULT_CAPS,
                                    "judgment_check_rounds": 3},
         {}, {}, tmp_path))
     assert len(prompts) == calls
@@ -144,7 +146,7 @@ def test_splitter_off_repo_child_is_fed_back_then_stops_the_run(
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     with pytest.raises(SystemExit):
         asyncio.run(leerie._recursive_decompose(
-            _sub("bugfix-001", "svc-b"), 0, _SplitState(),
+            _sub("bugfix-001", "svc-b"), 0, _SplitState(tmp_path),
             {**leerie.DEFAULT_CAPS, "judgment_check_rounds": 2},
             {}, {}, tmp_path))
     assert len(prompts) == 2

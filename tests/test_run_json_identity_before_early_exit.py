@@ -75,8 +75,11 @@ class TestRunJsonIdentityPrecedesClassificationGate:
         # Slice a generous window after the call site to the closing paren
         # region; the call spans several kwarg lines.
         window = src[i_write:i_write + 700]
-        for field in ("run_id=", "branch=", "working_branch=",
-                      "pr_base_branch=", "started_at=", "task="):
+        # The two per-repository branches are passed for a run of one
+        # repository, as keys of the mapping a run of several leaves empty
+        # (IMPLEMENTATION §0.5 *Stage 2: the boundary at N>1*).
+        for field in ("run_id=", "branch=", '"working_branch":',
+                      '"pr_base_branch":', "started_at=", "task="):
             assert field in window, (
                 f"_write_run_json call is missing {field!r} — an "
                 "early-exit run.json would be incomplete")

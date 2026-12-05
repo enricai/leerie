@@ -196,7 +196,9 @@ def test_the_shipping_review_never_reaches_a_fixer(env, monkeypatch):  # noqa: F
     at = src.index("await _run_shipping_pr_review(")
     assert src.rindex("await _run_delivery_redrive(") < at
     assert src.rindex("await _check_existing_behaviour(") < at
-    assert src.index("await phase_finalize(") > at
-    assert "await " not in src[src.index("\n", at):src.index(
+    # The delivering path's finalize, the last: a run of several
+    # repositories finalizes earlier, on a path that runs no review.
+    assert src.rindex("await phase_finalize(") > at
+    assert "await " not in src[src.index("\n", at):src.rindex(
         "await phase_finalize(")].replace("await _run_shipping_pr_review(",
                                           "")

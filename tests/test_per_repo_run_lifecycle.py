@@ -4,18 +4,18 @@ repositories (DESIGN §6 *The workspace*, *Per-repo state*, I4).
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import run_git_out
+
 ALIASES = ("svc-a", "svc-b")
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(cwd), *args], check=True,
-                   capture_output=True)
+_git = functools.partial(run_git_out, config=("user.email=t@example.com", "user.name=t"))
 
 
 @pytest.fixture

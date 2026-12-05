@@ -125,7 +125,8 @@ def _final(leerie, w, files):
                                              "files": list(files)}}}
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(w["staging"]), cmd, st, w["caps"],
-        log_path=w["run_dir"] / "logs" / "t.log", label="t"))
+        log_path=w["run_dir"] / "logs" / "t.log", label="t",
+        timeout=600))
     return post
 
 
@@ -252,7 +253,8 @@ def test_a_base_with_no_verdict_is_never_pre_existing(leerie, tmp_path,
 
     async def measure(tree, axes, st, caps, **k):
         if str(k.get("label_prefix", "")).endswith("-scoped-base"):
-            caps = {**caps, "worker_timeout_sec": budget["sec"]}
+            caps = {**caps, "measurement_budget_floor_sec": budget["sec"],
+                    "measurement_budget_max_sec": budget["sec"]}
             base_runs.append(budget["sec"])
         return await real_measure(tree, axes, st, caps, **k)
     monkeypatch.setattr(leerie, "_measure_axes", measure)
@@ -294,7 +296,8 @@ def test_a_timed_out_base_is_measured_again_under_a_larger_budget(
 
     async def measure(tree, axes, st, caps, **k):
         if str(k.get("label_prefix", "")).endswith("-scoped-base"):
-            caps = {**caps, "worker_timeout_sec": budget["sec"]}
+            caps = {**caps, "measurement_budget_floor_sec": budget["sec"],
+                    "measurement_budget_max_sec": budget["sec"]}
             base_runs.append(budget["sec"])
         return await real_measure(tree, axes, st, caps, **k)
     monkeypatch.setattr(leerie, "_measure_axes", measure)

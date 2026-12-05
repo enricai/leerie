@@ -224,3 +224,16 @@ def _prompt_checklists(user_prompt: str) -> dict[int, list[int]]:
     return {e["item_index"]: [c["checklist_index"]
                               for c in e.get("checklist") or []]
             for e in entries}
+
+
+def _falsifier_checked_item(user_prompt: str) -> str:
+    """The JSON of THE ITEM TO CHECK in a falsifier prompt: what a stub
+    falsifier keys its answer on. The prompt also lists the task's other
+    required items (DESIGN §8 *What ships is what was measured*, item 9), so
+    an item's words anywhere in the prompt do not say which item it checks.
+    Parses the JSON the prompt embeds, never its prose."""
+    import json
+    head = user_prompt.index("THE ITEM TO CHECK:")
+    start = user_prompt.index("\n", head) + 1
+    item, _ = json.JSONDecoder().raw_decode(user_prompt, start)
+    return json.dumps(item, ensure_ascii=False)

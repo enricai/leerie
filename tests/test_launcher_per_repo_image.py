@@ -50,8 +50,11 @@ remote_log() { echo "[leerie] $*" >&2; }
 # Stub nerdctl: dispatch on first two words of subcommand.
 nerdctl() {
   # leerie names its namespace on every call (LEERIE_IMAGE_NS).
-  if [ "${1:-}" = "--namespace" ]; then shift 2; fi
+  local _sns=""
+  if [ "${1:-}" = "--namespace" ]; then _sns="$2"; shift 2; fi
   local cmd="${1:-}"; shift || true
+  # A build export (`_stub_export`, tests/repo_image_block_extract.py).
+  _stub_export "$_sns" "$cmd" "$@" && return "$_STUB_RC"
   case "$cmd" in
     image)
       _stub_image_inspect "$@" && return 0

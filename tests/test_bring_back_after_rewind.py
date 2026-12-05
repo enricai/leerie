@@ -46,11 +46,14 @@ _STUBBED_STEPS = (
     "_run_delivery_prejudge", "phase_finalize", "_select_active_oauth_token")
 
 
-def _run_stage(leerie, monkeypatch, st, staging: Path, kill_when=None) -> None:
+def _run_stage(leerie, monkeypatch, st, staging: Path, kill_when=None, *,
+               before: bool = False) -> None:
     """The real `_run_phases` from the waves on: the delivery re-drive and its
     resume are real, the stage's other steps return nothing. With
     `kill_when(registry, head)`, the process dies right after the first save
-    for which it is true (`registry` read back from disk, `head` staging's)."""
+    for which it is true (`registry` read back from disk, `head` staging's);
+    with `before`, right before it (`registry` the one that save would
+    write), so that save never reaches the disk."""
     def step(name):
         async def f(*a, **k):
             return [] if name == "_run_delivery_prejudge" else None
@@ -65,8 +68,12 @@ def _run_stage(leerie, monkeypatch, st, staging: Path, kill_when=None) -> None:
     real_save = type(st).save
 
     def save(self):
+        if kill_when is not None and before and kill_when(
+                dict(self.data.get("unsettled") or {}),
+                _git(staging, "rev-parse", "HEAD")):
+            raise _Kill
         real_save(self)
-        if kill_when is None:
+        if kill_when is None or before:
             return
         reg = json.loads(Path(self.path).read_text()).get("unsettled") or {}
         if kill_when(reg, _git(staging, "rev-parse", "HEAD")):
@@ -125,16 +132,19 @@ def _after_the_rollback():
 def test_a_round_in_flight_at_the_exit_is_rewound_and_the_result_delivered(
         leerie, tmp_path, monkeypatch):
     """The issue's sequence. The exit comes while a re-drive round is in
-    flight; the resume rolls that round back, so the run branch is
-    rewritten below the tip the container left. The mid-run bring-back
-    published the round's start, not the round, and the final bring-back
-    delivers the run's final tip: rc 0, no "does not descend"."""
+    flight, after its implementer committed and before the save that would
+    record that commit (#703): the resume rolls that round back, so the run
+    branch is rewritten below the tip the container left. The mid-run
+    bring-back published the round's start, not the round, and the final
+    bring-back delivers the run's final tip: rc 0, no "does not descend"."""
     r = _setup(leerie, tmp_path, monkeypatch)
     st, staging, user = r.st, r.staging, Path(r.st.repo_root)
     integrated = _git(staging, "rev-parse", "HEAD")
     with pytest.raises(_Kill):
         _run_stage(leerie, monkeypatch, st, staging,
-                   kill_when=_round_in_flight)
+                   kill_when=_round_in_flight, before=True)
+    assert "verdict" not in json.loads(Path(st.path).read_text())[
+        "delivery_redrive"]["in_flight"]
     left = _git(staging, "rev-parse", "HEAD")
     assert left != integrated
     reg = json.loads(Path(st.path).read_text())["unsettled"]
@@ -161,6 +171,47 @@ def test_a_round_in_flight_at_the_exit_is_rewound_and_the_result_delivered(
     # round: rc 2, its commit held back.
     assert (mid_rc, published) == (2, integrated), mid_err
     assert "no verdict yet" in mid_err
+    assert _is_ancestor(staging, published, final)
+    st2.release_lock()
+
+
+@needs_jq
+def test_a_round_on_record_at_the_exit_is_finished_and_the_result_delivered(
+        leerie, tmp_path, monkeypatch):
+    """The exit comes once the round's commit is on record: the resume
+    finishes that round from its record rather than rewinding it (#703), so
+    the tip the container left stays in the run. The mid-run bring-back
+    still published the round's start, and the final bring-back delivers
+    the run's final tip."""
+    r = _setup(leerie, tmp_path, monkeypatch)
+    st, staging, user = r.st, r.staging, Path(r.st.repo_root)
+    integrated = _git(staging, "rev-parse", "HEAD")
+    with pytest.raises(_Kill):
+        _run_stage(leerie, monkeypatch, st, staging,
+                   kill_when=_round_in_flight)
+    left = _git(staging, "rev-parse", "HEAD")
+    assert left != integrated
+    flight = json.loads(Path(st.path).read_text())["delivery_redrive"][
+        "in_flight"]
+    assert flight["verdict"]["drive_sha"] == left
+    mid_rc, published, mid_err = _bring_back(st.run_dir, user)
+
+    st2 = _resume(leerie, st)
+    _run_stage(leerie, monkeypatch, st2, staging)
+    final = _git(staging, "rev-parse", "HEAD")
+    assert "unsettled" not in json.loads(Path(st2.path).read_text())
+    rec = st2.data["delivery_redrive"]
+    g = next(g for x in rec["rounds"] for g in x["groups"]
+             if g.get("pre_sha") == flight["pre_sha"]
+             and g.get("post_sha") == left)
+    assert "worse" in g      # its verdict ran, on the commit on record
+    assert not [x for x in st2.data.get("round_rollbacks") or []
+                if x.get("reason") == "interrupted before it reached a verdict"]
+
+    rc, ref, err = _bring_back(st2.run_dir, user)
+    assert "does not descend" not in err, err
+    assert (rc, ref) == (0, final), err
+    assert (mid_rc, published) == (2, integrated), mid_err
     assert _is_ancestor(staging, published, final)
     st2.release_lock()
 

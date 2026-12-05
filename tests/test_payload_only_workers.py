@@ -121,7 +121,7 @@ def test_judge_runs_payload_only(leerie, tmp_path, monkeypatch):
     from test_phase_judge import _JUDGE_ENVELOPE, _make_records
     monkeypatch.chdir(tmp_path)                   # a cwd it must not use
     seen = _capture_invokes(leerie, monkeypatch, _JUDGE_ENVELOPE)
-    st = _judge_state(leerie, tmp_path / "run")
+    st = _judge_state(leerie, tmp_path / "state" / "runs" / "run")
     asyncio.run(leerie._judge_capture(
         _make_records(1)[0], {"judge": "sonnet"}, {"judge": None},
         dict(leerie.DEFAULT_CAPS), st))
@@ -139,7 +139,7 @@ def test_patch_generator_runs_payload_only(leerie, tmp_path, monkeypatch):
         "strategy": "clarify", "pivot_reason": None}}
     monkeypatch.chdir(tmp_path)
     seen = _capture_invokes(leerie, monkeypatch, env)
-    st = _judge_state(leerie, tmp_path / "run")
+    st = _judge_state(leerie, tmp_path / "state" / "runs" / "run")
     hs = leerie.HealState(tmp_path / "heal", "classifier")
     hs.failing_samples = [{"call_id": "c1", "call_type": "classifier",
                            "response_content": "x"}]

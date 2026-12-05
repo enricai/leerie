@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -1127,3 +1128,92 @@ def test_observed_cli_surface_init_event_stays_silent(leerie, leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
     out = capsys.readouterr().out
     assert "unexpected tool" not in out, out
+
+
+# ----- #667: a rejected window served from overage is not a limit hit ------
+
+# The issue's captured payload: an account past its seven-day cap with extra
+# usage enabled. Every call carries `status:"rejected"` for the seven_day
+# window, yet the CLI serves it from overage and says so (`isUsingOverage`,
+# which it sets exactly when the window is rejected and `overageStatus` is
+# allowed). The worker's own result is a success.
+_SEVEN_DAY_RESETS_AT = 1796250000
+
+_SEVEN_DAY_SERVED_FROM_OVERAGE = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected", "resetsAt": _SEVEN_DAY_RESETS_AT,
+        "rateLimitType": "seven_day", "overageStatus": "allowed",
+        "isUsingOverage": True, "overageInUse": True,
+        "unifiedWindows": {"seven_day": {
+            "utilization": 1, "status": "rejected",
+            "resetsAt": _SEVEN_DAY_RESETS_AT}},
+    },
+}
+
+# The same window with overage unavailable, as the CLI derives it:
+# `overageStatus:"rejected"` → `isUsingOverage:false`. This refuses the call.
+_SEVEN_DAY_REFUSED = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected", "resetsAt": _SEVEN_DAY_RESETS_AT,
+        "rateLimitType": "seven_day", "overageStatus": "rejected",
+        "overageDisabledReason": "org_level_disabled",
+        "isUsingOverage": False,
+    },
+}
+
+
+def _invoke_stream(leerie, leerie_dir, monkeypatch, events):
+    monkeypatch.setattr("asyncio.create_subprocess_exec",
+                        _make_subprocess_exec_mock(
+                            [json.dumps(e) for e in events]))
+    return asyncio.run(leerie._invoke(
+        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
+        timeout=60, sid="implementer", leerie_dir=leerie_dir,
+        verbosity="stream", grants=leerie.WorkerGrants(("/",), ())))
+
+
+def test_invoke_seven_day_rejected_served_from_overage_returns_envelope(
+        leerie, leerie_dir, monkeypatch):
+    """#667: the run continues. `_invoke` returns the worker's success
+    envelope rather than raising RateLimitedExit (on main it raised, and a
+    ~70 h reset past the 6 h ceiling paused every run with exit 75)."""
+    result = _invoke_stream(leerie, leerie_dir, monkeypatch, [
+        {"type": "system", "subtype": "init", "model": "sonnet"},
+        _SEVEN_DAY_SERVED_FROM_OVERAGE,
+        {"type": "result", "subtype": "success", "num_turns": 4,
+         "total_cost_usd": 0.07, "structured_output": {"ok": True},
+         "is_error": False},
+    ])
+    assert result["type"] == "result"
+    assert result["is_error"] is False
+    assert result["structured_output"] == {"ok": True}
+
+
+def test_invoke_seven_day_rejected_without_overage_raises_ratelimited(
+        leerie, leerie_dir, monkeypatch):
+    """Control: the same rejected window with no overage serving it still
+    refuses the call — RateLimitedExit carrying the window's reset and type,
+    not the out-of-credits disposition."""
+    with pytest.raises(leerie.RateLimitedExit) as ei:
+        _invoke_stream(leerie, leerie_dir, monkeypatch, [
+            {"type": "system", "subtype": "init", "model": "sonnet"},
+            _SEVEN_DAY_REFUSED,
+        ])
+    assert ei.value.reset_at == datetime.fromtimestamp(
+        _SEVEN_DAY_RESETS_AT, tz=timezone.utc)
+    assert ei.value.limit_type == "seven_day"
+    assert ei.value.out_of_credits is False
+
+
+@pytest.mark.parametrize("info, refuses", [
+    (_SEVEN_DAY_SERVED_FROM_OVERAGE["rate_limit_info"], False),
+    (_SEVEN_DAY_REFUSED["rate_limit_info"], True),
+    ({"status": "rejected", "rateLimitType": "five_hour"}, True),
+    ({"status": "allowed", "isUsingOverage": False}, False),
+    ({"status": "allowed_warning", "isUsingOverage": False}, False),
+    ({}, False),
+])
+def test_rate_limit_refuses_request(leerie, info, refuses):
+    assert leerie._rate_limit_refuses_request(info) is refuses

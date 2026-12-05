@@ -311,10 +311,15 @@ def test_claude_p_builds_the_bytecode_before_the_worker_starts(
 
 
 @pytest.mark.skipif(_abi() < 3, reason="the host kernel has no Landlock ABI 3")
-def test_a_confined_workers_hook_runs_the_bytecode(leerie, run, tmp_path):
+def test_a_confined_workers_hook_runs_the_bytecode(leerie, run, tmp_path,
+                                                    monkeypatch):
     """The hook as a confined implementer's CLI runs it, under that worker's
     grant (`_worker_grants`): it reads the bytecode directory, cannot write
     it, and runs leerie from the bytecode, compiling nothing from source."""
+    # The copy stands where the image's code does, outside the container's
+    # `/tmp`, which no worker reads (`_reads_outside(tmp=False)` drops all of
+    # it when the state root lies there, as pytest's tmp_path does on CI).
+    monkeypatch.setattr(leerie, "SHARED_TMP", tmp_path / "no-shared-tmp")
     copy = _code_copy(tmp_path / "code")
     try:
         hook = _hook_module(copy / "scripts" / "forbidden-command-hook.py")

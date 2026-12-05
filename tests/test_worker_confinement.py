@@ -284,12 +284,16 @@ def test_a_read_only_worker_runs_git_in_a_tree_of_its_own_repository(
     (`<run>/tree-repos/<tree>/`, DESIGN §6 *A repository per committing tree
     (I6)*) reads that repository, so its `git` works there; it writes
     nothing of it (review round 30 execution: a satisfied probe's `git
-    status` failed with "not a git repository")."""
+    status` failed with "not a git repository"). A base-tree reader reads
+    none of the run's repositories but its own (DESIGN §8 *A base-tree
+    reader's repository holds only the commits it is given*,
+    tests/test_base_tree_reader_repo.py), so the reader here is one on the
+    inspect list."""
     rd, wt = run["run_dir"], run["wts"]["wt-a"]
     tr = leerie._run_tree_repos(rd) / "wt-a"
     g = leerie._worker_grants(
-        run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key="satisfied_probe", cwd=wt,
-        allowed_tools=leerie.SATISFIED_PROBE_TOOLS, env=run["env"])
+        run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key="integration_judge", cwd=wt,
+        allowed_tools=leerie.INSPECT_TOOLS, env=run["env"])
     assert str(tr.resolve()) in g.ro
     assert not [p for p in g.rw if Path(p).is_relative_to(tr.resolve())]
     got = _probe(leerie, g, f"""
@@ -335,9 +339,14 @@ own tmp|sort -o $TMPDIR/s {wt}/app.py
         (wt / name).unlink()
     g = leerie._worker_grants(
         run_dir=rd, state_root=Path(rd).resolve().parent.parent, state={}, schema_key=schema_key, cwd=wt,
-        allowed_tools=leerie.TREE_READER_TOOLS, env=run["env"])
+        allowed_tools=leerie.TREE_READER_TOOLS, env=run["env"],
+        checkouts=[run["user"]])
     got = _probe(leerie, g, script, run["env"])
-    assert got == {"reads its tree": True, "git grep": True,
+    # Not isolated here, so no reader repository is laid over the tree, and
+    # the grant reads no repository of the run: its git finds none (DESIGN
+    # §8 *A base-tree reader's repository holds only the commits it is
+    # given*; tests/test_base_tree_reader_repo.py is its git).
+    assert got == {"reads its tree": True, "git grep": False,
                    "awk system": False, "awk redirect": False,
                    "sed w": False, "sort -o": False, "git grep -O": False,
                    "run state": False, "tree repo": False, "own tmp": True}

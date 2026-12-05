@@ -84,7 +84,7 @@ def _later(leerie, tmp_path, cmd):
     tree.mkdir(parents=True)
     st = _state(tmp_path, tmp_path / "repo")
     return asyncio.run(leerie._measure_axes(
-        str(tree), {"tests": cmd}, st, {"worker_timeout_sec": 60},
+        str(tree), {"tests": cmd}, st, {"measurement_budget_floor_sec": 60, "measurement_budget_max_sec": 60},
         log_path=st.run_dir / "logs" / "m.log", verbosity="quiet",
         memo=False, measure_peak=False))["tests"]
 
