@@ -27291,11 +27291,13 @@ encoded as a verdict (`measured: True`, `passed: False`). No reader infers
 a timeout from summary text; every reader judges by the typed field. Four
 consequences hold for every axis, in every tree and for every project:
 
-- the same command is never re-run unchanged on the same tree with the
-  same budget (it would spend the budget again and end the same way): the
-  repeat is served from a timeout record keyed by axis, command, tree and
-  budget. A changed tree or a larger budget is a different key and
-  measures again;
+- the same command is never re-run unchanged on the same tree under a
+  budget it already timed out under (it would spend the budget again and
+  end the same way): the repeat is served from a timeout record keyed by
+  axis, command and tree, which keeps the budget it spent, whenever that
+  budget is at least the one the command would get now (*A measurement's
+  budget is its own command's recorded time*, below). A changed tree, or a
+  larger budget, measures again;
 - a timed-out axis never starts a conformer or repair round (no defect
   exists to repair), and is never counted as a pass;
 - the final outcome names the axis unmeasured (timed out), with the
@@ -27317,6 +27319,43 @@ consequences hold for every axis, in every tree and for every project:
   from the last measurement of each axis, not from the round's briefing;
 - a baseline axis that timed out is unmeasured, so it forgives nothing on
   the final tree, as with *A failed install is no measurement* below.
+
+**A measurement's budget is its own command's recorded time.** How long a
+build, lint or tests command may run is never a constant shared with
+workers: a worker's ceiling bounds a model's session, and says nothing about
+how long a repository's suite takes on this host. Every axis run that ends
+with a verdict, or times out, records its wall time under its command — the
+axis, the command as the axis names it (before a scoped replacement or a
+carried selection narrows it to some test files), and its CI environment —
+with the number of test files it ran when that is known. The next run of
+that command gets a budget derived from those records:
+
+- each record is scaled to the number of test files this run covers when
+  both counts are known (a scoped replacement grows as the run's changes
+  reach more tests), else taken as it is;
+- the budget is the longest scaled run that finished, with headroom
+  (`MEASUREMENT_BUDGET_HEADROOM`, for the host's load, which moves the same
+  command's time between runs), and never less than the floor
+  (`measurement_budget_floor_sec`) a command with no record gets;
+- a timeout says only that the command needs more than its budget. When a
+  scaled timeout is at least the budget the finished runs give, nothing
+  recorded says that budget can finish, so the next run gets the most leerie
+  allows (`measurement_budget_max_sec`): one run, not a ladder of retries;
+- no budget exceeds `measurement_budget_max_sec`. A run that times out at
+  it names the time it would need (`needs_sec`, the headroom over the
+  longer of what it spent and the longest scaled finished run), so the
+  record says why the tree has no verdict, and the same tree is served from
+  the timeout record from then on.
+
+The report run that takes a failed axis's failing IDs is the same command
+on the same tree, so it gets the same budget. Nothing here reads a runner's
+output or knows a language: the time is the process's own wall clock, and
+the file count is the one the scoped replacement and the carried selection
+already hold. Measured (#711): a scoped replacement over 440 to 661 test
+files timed out, then took 80 and 88 minutes on one host, every run under
+the same 90-minute worker ceiling, so the next one ran out of budget and
+its tree had no test verdict for the rest of the run; derived from its own
+records, the budgets would have been 90, 180, 139 and 141 minutes.
 
 **A command that could not be started is no verdict, and never reads as an
 axis the repository does not define.** When leerie's own launch of a

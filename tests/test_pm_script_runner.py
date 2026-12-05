@@ -143,7 +143,8 @@ def test_the_axis_ids_are_captured_through_the_script(leerie, tmp_path):
            "summary": "1 failed"}
     ok = asyncio.run(leerie._attach_failing_ids(
         res, str(tree), "pnpm run test", st, dict(leerie.DEFAULT_CAPS),
-        log_path=st.run_dir / "logs" / "t.log", label="base-baseline"))
+        log_path=st.run_dir / "logs" / "t.log", label="base-baseline",
+        timeout=600))
     assert ok is True
     assert res["failing_ids"] == [WANT]
     assert res["failing_id_files"] == {WANT: "src/password.test.ts"}

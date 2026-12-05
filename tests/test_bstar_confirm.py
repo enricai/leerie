@@ -736,7 +736,7 @@ def test_e3_confirms_the_real_regression_and_types_the_flake(
                       "command": CMD, "summary": ""}}
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(staging), CMD, st, _caps(leerie),
-        log_path=st.run_dir / "logs" / "t.log", label="t"))
+        log_path=st.run_dir / "logs" / "t.log", label="t", timeout=600))
     stable = "tests/test_suite.py :: tests.test_suite.test_stable"
     flaky = "tests/test_suite.py :: tests.test_suite.test_flaky"
     assert set(post["tests"]["failing_ids"]) >= {stable}

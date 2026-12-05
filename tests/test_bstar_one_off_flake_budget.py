@@ -86,7 +86,8 @@ def test_a_one_off_flake_the_budget_cut_is_unsettled_not_new(
     # the final measurement: the flake fails this once
     assert asyncio.run(leerie._attach_failing_ids(
         post["tests"], str(staging), CMD, st, caps,
-        log_path=st.run_dir / "logs" / "t.log", label="m"))
+        log_path=st.run_dir / "logs" / "t.log", label="m",
+        timeout=600))
     flaky = [i for i in post["tests"]["failing_ids"] if "test_flaky" in i]
     assert flaky, post
     v = asyncio.run(leerie._confirm_final_test_failures(

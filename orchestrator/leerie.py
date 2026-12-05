@@ -392,6 +392,13 @@ DEFAULT_CAPS = {
     "implementer_confidence_retries": 2,  # separate from subtask_continuations
     "planner_samples": 3,           # multi-sample; set to 1 to disable
     "worker_timeout_sec": 5400,     # 90 minutes per worker process
+    # A build/lint/test axis run's budget is derived from its own command's
+    # recorded durations (`_measurement_budget`, DESIGN §9 *A measurement's
+    # budget is its own command's recorded time*), never from the worker
+    # ceiling above. The floor is the budget of a command with no record; the
+    # ceiling bounds one that keeps timing out.
+    "measurement_budget_floor_sec": 5400,
+    "measurement_budget_max_sec": 10800,
     # Held-out acceptance sets written per run (DESIGN §8 *Held-out
     # acceptance tests*). Five so the last two can stay unseen by the
     # repair rounds while three are shown (by case name only).
@@ -874,7 +881,7 @@ STATE_FIELDS = (
     # BEFORE `conformance` rather than between it and `unreviewed_subtasks`:
     # those two carry a documented adjacency pin (one records the review, the
     # other its absence) and must not be separated.
-    "blt_results", "blt_timeouts",
+    "blt_results", "blt_timeouts", "blt_durations",
     "conformance",
     # Subtask ids whose conformer produced no result (crash / timeout), so a
     # subtask that was never reviewed is distinguishable from one that
@@ -52482,13 +52489,20 @@ def _unmeasured_reason_text(ax: dict) -> str:
     the container's limits killing it, leerie's launch of it failing (with
     why), its run running no test (with its tail), or its runner missing.
     A record from before `unmeasured_reason` was typed is read by the same
-    predicates `_measure_blt` types it with, on what it kept (`summary`)."""
+    predicates `_measure_blt` types it with, on what it kept (`summary`).
+    A timeout that carries `needs_sec` names it too."""
     if ax.get("deps_failed"):
         return "the dependency install failed"
     if _axis_timed_out(ax):
         t = ax.get("timeout_sec")
-        return (f"timed out within the {int(t)}s budget" if t
-                else "timed out within the budget")
+        # A timeout at the measurement ceiling names what it would need
+        # (DESIGN §9 *A measurement's budget is its own command's recorded
+        # time*).
+        need = ax.get("needs_sec")
+        return ((f"timed out within the {int(t)}s budget" if t
+                 else "timed out within the budget")
+                + (f"; it would need at least {int(need)}s" if need
+                   else ""))
     if _axis_forbidden(ax):
         return "the task forbids it"
     if not ax.get("ran") and not str(ax.get("command") or "").strip():
@@ -54537,6 +54551,10 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         # cgroup's kill counters*). The name is unique per call, since one
         # axis can be measured in several trees at once and a cgroup's
         # destroy kills whatever is in it.
+        # Its wall time is what the next run's budget is derived from
+        # (DESIGN §9 *A measurement's budget is its own command's recorded
+        # time*).
+        started = time.monotonic()
         ran = await _run_contained(
             argv, grants=grants, cwd=str(tree),
             name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
@@ -54579,12 +54597,14 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                     "command": cmd, "summary": summary,
                     "unmeasured_reason": ("runner_missing"
                                           if _runner_missing(full)
-                                          else "resource_killed")}
+                                          else "resource_killed"),
+                    "duration_sec": round(time.monotonic() - started, 3)}
         res = {
             "ran": True, "measured": True, "passed": rc == 0,
             "command": cmd,
             # Keep a short tail for the RED warning / conformer context.
             "summary": summary,
+            "duration_sec": round(time.monotonic() - started, 3),
         }
         if peak is not None:
             res["peak"] = peak
@@ -54600,6 +54620,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         rec = {"ran": True, "measured": False, "passed": None,
                "command": cmd, "unmeasured_reason": "timed_out",
                "timeout_sec": int(timeout),
+               "duration_sec": round(float(timeout), 3),
                "summary": f"timed out after {int(timeout)}s"}
         if peak is not None:
             rec["peak"] = peak
@@ -55028,6 +55049,64 @@ def _blt_memo_key(axis: str, cmd: str, tree_sha: str,
         (f"{axis}\x00{cmd}\x00{tree_sha}"
          + (f"\x00{json.dumps(sorted(env.items()))}" if env else "")
          ).encode()).hexdigest()[:32]
+
+
+# Headroom over a command's longest recorded run: the host's load moves the
+# same command's time between runs (DESIGN §9 *A measurement's budget is its
+# own command's recorded time*).
+MEASUREMENT_BUDGET_HEADROOM = 1.5
+
+
+def _duration_family(axis: str, cmd: str,
+                     env: dict[str, str] | None = None) -> str:
+    """Key of one axis command's recorded durations in `blt_durations`: the
+    axis, the command as the axis names it (before a scoped replacement or a
+    carried selection narrows it, whose command changes with its files) and
+    its CI environment. No tree: the durations describe the command."""
+    return hashlib.sha256(
+        (f"{axis}\x00{cmd}"
+         + (f"\x00{json.dumps(sorted(env.items()))}" if env else "")
+         ).encode()).hexdigest()[:32]
+
+
+def _scaled_durations(records: Iterable[dict], files: int | None
+                      ) -> tuple[float, float]:
+    """(longest finished, longest timed-out) of `records`, each scaled to
+    `files` test files when both it and the record know a count."""
+    fin = to = 0.0
+    for r in records:
+        sec = float(r.get("sec") or 0.0)
+        n = r.get("files")
+        if files and n:
+            sec = sec * files / n
+        if r.get("timed_out"):
+            to = max(to, sec)
+        else:
+            fin = max(fin, sec)
+    return fin, to
+
+
+def _measurement_budget(records: Iterable[dict], files: int | None,
+                        floor: float, ceiling: float) -> float:
+    """The budget of the next run of a command whose recorded runs are
+    `records` (`{sec, files, timed_out}`), covering `files` test files
+    (DESIGN §9 *A measurement's budget is its own command's recorded
+    time*): the longest finished run with headroom, at least `floor`; the
+    ceiling when a timeout already reached that, since nothing recorded says
+    it can finish; never above `ceiling`."""
+    fin, to = _scaled_durations(records, files)
+    budget = max(float(floor), math.ceil(MEASUREMENT_BUDGET_HEADROOM * fin))
+    if to and to >= budget:
+        budget = float(ceiling)
+    return min(budget, float(ceiling))
+
+
+def _measurement_need(records: Iterable[dict], files: int | None,
+                      spent: float) -> int:
+    """What a run that timed out at the ceiling would need: the headroom
+    over the longer of what it spent and the longest finished run."""
+    fin, _ = _scaled_durations(records, files)
+    return math.ceil(MEASUREMENT_BUDGET_HEADROOM * max(float(spent), fin))
 
 
 # The committed view of each worker tree measured in this process:
@@ -56360,7 +56439,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     Each axis runs in the environment the repository's CI gives the axis's
     command (`_ci_axis_env`, DESIGN §9 *An axis command runs in the
     environment its merge check declares*), whatever form of it is passed:
-    the whole command or a scoped one."""
+    the whole command or a scoped one.
+
+    Each run's budget, and its failing-ID report run's, is derived from the
+    axis command's own recorded durations (`_measurement_budget` over
+    `st.data["blt_durations"]`), never the worker ceiling; every run that
+    ends with a verdict or times out adds its own (DESIGN §9 *A
+    measurement's budget is its own command's recorded time*)."""
     results: dict[str, dict] = {}
     # A worker tree is measured in its committed view, installed there below
     # (DESIGN §8 *Every measurement reads the committed view*).
@@ -56370,6 +56455,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     tree_sha = await _worktree_tree_sha(tree) if memo else None
     store = st.data.setdefault("blt_results", {}) if memo else {}
     timeouts = st.data.setdefault("blt_timeouts", {}) if memo else {}
+    durations = st.data.setdefault("blt_durations", {})
+    floor = float(caps.get("measurement_budget_floor_sec")
+                  or DEFAULT_CAPS["measurement_budget_floor_sec"])
+    ceiling = max(floor, float(caps.get("measurement_budget_max_sec")
+                               or DEFAULT_CAPS["measurement_budget_max_sec"]))
     installed = False
     deps_ok = True
     dirty = False
@@ -56380,6 +56470,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # The axis's CI environment, whatever scoped or selected form of its
         # command runs below.
         ci_env = _ci_axis_env(st, axis)
+        # The command as the axis names it, before a scoped replacement or a
+        # selection narrows it: what its durations are recorded under.
+        family_key = _duration_family(axis, cmd, ci_env)
+        family = list(durations.get(family_key) or [])
         if not cmd:
             results[axis] = await _measure_blt(
                 axis, "", tree, grants=WorkerGrants((), ()), timeout=0.0,
@@ -56425,7 +56519,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     and await _attach_failing_ids(
                         results[axis], tree,
                         results[axis].get("command") or cmd, st, caps,
-                        log_path=log_path, label=f"{label_prefix}-{axis}")):
+                        log_path=log_path, label=f"{label_prefix}-{axis}",
+                        timeout=_measurement_budget(
+                            family,
+                            len((replacement or {}).get("files") or ())
+                            or None, floor, ceiling))):
                 store[key] = dict(results[axis])
                 st.save()
             continue
@@ -56473,13 +56571,21 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             st.save()
             continue
         run_cmd = selection["command"] if selection is not None else cmd
-        budget = float(caps.get("worker_timeout_sec")
-                       or DEFAULT_CAPS["worker_timeout_sec"])
+        # The test files this run covers, when known: what its recorded
+        # durations are scaled by.
+        n_files = (len(selection["files"]) if selection is not None
+                   else len((replacement or {}).get("files") or ())) or None
+        budget = _measurement_budget(family, n_files, floor, ceiling)
+        # Keyed without the budget: the record keeps the one it spent, and
+        # serves every budget no larger (DESIGN §9 *A timeout is no
+        # verdict*).
         to_key = hashlib.sha256((
-            f"{axis}\x00{run_cmd}\x00{tree_sha}\x00{int(budget)}"
+            f"{axis}\x00{run_cmd}\x00{tree_sha}"
             + (f"\x00{json.dumps(sorted(ci_env.items()))}" if ci_env else "")
         ).encode()).hexdigest()[:32]
-        if memo and tree_sha and deps_ok and to_key in timeouts:
+        spent = (timeouts.get(to_key) or {}).get("timeout_sec")
+        if (memo and tree_sha and deps_ok and spent is not None
+                and int(spent) >= int(budget)):
             res = dict(timeouts[to_key])
             if replacement is not None:
                 res["scoped_replacement"] = replacement
@@ -56487,8 +56593,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 res["whole_command"] = whole_cmd
                 res["carried"] = selection["carried"]
             results[axis] = res
-            log(f"  {log_prefix}: {axis} timed out on this tree under the "
-                f"same {int(budget)}s budget — not re-running")
+            log(f"  {log_prefix}: {axis} timed out on this tree under a "
+                f"{int(spent)}s budget, at least the {int(budget)}s its "
+                "recorded durations give — not re-running")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
@@ -56503,8 +56610,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         else contextlib.nullcontext()):
                 res = await _measure_blt(
                     axis, run_cmd, tree, grants=_measurement_grants(st, tree),
-                    timeout=float(caps.get("worker_timeout_sec")
-                                  or DEFAULT_CAPS["worker_timeout_sec"]),
+                    timeout=budget,
                     log_path=log_path, verbosity=verbosity,
                     label_prefix=label_prefix, measure_peak=measure_peak,
                     run_id=getattr(st, "run_id", None), forbidden=forbidden,
@@ -56530,10 +56636,27 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                    "summary": ("not measured: the dependency install "
                                "failed — "
                                + str(res.get("summary") or "")).strip()}
+        timed_out = res.get("unmeasured_reason") == "timed_out"
+        if deps_ok and (res.get("measured") or timed_out) \
+                and res.get("duration_sec") is not None:
+            durations.setdefault(family_key, []).append(
+                {"sec": res["duration_sec"], "files": n_files,
+                 "timed_out": timed_out})
+            if timed_out and budget >= ceiling:
+                # No larger budget remains: the record names what it would
+                # need (DESIGN §9 *A measurement's budget is its own
+                # command's recorded time*).
+                need = _measurement_need(family, n_files, budget)
+                res = {**res, "needs_sec": need,
+                       "summary": f"{res.get('summary') or ''} — would need "
+                                  f"at least {need}s, over the "
+                                  f"{int(ceiling)}s measurement ceiling"}
+            st.save()
         if axis in failing_ids_axes and "failing_ids" not in res:
             await _attach_failing_ids(res, tree, run_cmd, st, caps,
                                       log_path=log_path,
-                                      label=f"{label_prefix}-{axis}")
+                                      label=f"{label_prefix}-{axis}",
+                                      timeout=budget)
         if replacement is not None:
             res["scoped_replacement"] = replacement
         if selection is not None:
@@ -58978,11 +59101,12 @@ async def _no_rerun(_timeout: float) -> set[str] | None:
 
 async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
                               caps: dict, *, log_path: Path,
-                              label: str) -> bool:
+                              label: str, timeout: float) -> bool:
     """Add `failing_ids` / `failing_id_files` to a measured axis result in
     place; True when it did. A passing axis has none; a failed one needs a
-    report run; an unmeasured or timed-out one gets nothing (no verdict, so
-    no IDs either)."""
+    report run, under `timeout`, the budget of the axis run it repeats
+    (`_measurement_budget`); an unmeasured or timed-out one gets nothing (no
+    verdict, so no IDs either)."""
     if not res.get("ran") or not res.get("measured"):
         return False
     if res.get("passed"):
@@ -58990,8 +59114,7 @@ async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
         return True
     got = await _capture_failing_test_ids(
         tree, cmd, st, caps, label=label, log_path=log_path,
-        timeout=float(caps.get("worker_timeout_sec")
-                      or DEFAULT_CAPS["worker_timeout_sec"]))
+        timeout=timeout)
     if got is None:
         return False
     res["failing_ids"], res["failing_id_files"] = got["ids"], got["files"]
@@ -59221,8 +59344,6 @@ async def _capture_conformance_baseline(
     log("phase 4: capturing base-tree health baseline on staging")
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
     log_path = st.run_dir / "logs" / "base-baseline.log"
-    timeout = float(caps.get("worker_timeout_sec")
-                    or DEFAULT_CAPS["worker_timeout_sec"])
 
     # Install the provision recipe into staging so the suite can run.
     # Deps live only in worktrees (§6½); staging starts bare. Failure to
@@ -59245,7 +59366,7 @@ async def _capture_conformance_baseline(
         str(staging),
         {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
          for axis in ("build", "lint", "tests")},
-        st, {**caps, "worker_timeout_sec": timeout},
+        st, caps,
         log_path=log_path, verbosity=verbosity,
         label_prefix="baseline", log_prefix="base-baseline",
         failing_ids_axes={"tests"}, measure_peak=True)

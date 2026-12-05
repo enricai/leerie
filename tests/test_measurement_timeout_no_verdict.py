@@ -102,7 +102,8 @@ def test_read_axis_report_and_attach_failing_ids_spawn_nothing(
     res = dict(ax)
     assert leerie._read_axis_report(st, str(repo), res, None) is None
     got = _run(leerie._attach_failing_ids(
-        res, str(repo), SLEEP, st, {}, log_path=tmp_path / "l", label="x"))
+        res, str(repo), SLEEP, st, {}, log_path=tmp_path / "l", label="x",
+        timeout=600))
     assert got is False and "failing_ids" not in res and not spawned
 
 
@@ -158,7 +159,8 @@ def _spy(leerie, monkeypatch, repo):
 def _go(leerie, repo, st, budget, axes=None):
     return asyncio.run(leerie._measure_axes(
         str(repo), axes or {"tests": SLEEP}, st,
-        {"worker_timeout_sec": budget}, log_path=None, verbosity="quiet"))
+        {"measurement_budget_floor_sec": budget,
+         "measurement_budget_max_sec": budget}, log_path=None, verbosity="quiet"))
 
 
 def test_same_tree_same_budget_runs_once_then_remeasures_on_change(
