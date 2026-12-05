@@ -1383,7 +1383,10 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # 26: that read is now `leerie_image_archive_bytes`', on the namespace
     # its caller names ("$_ns", one fewer here), and `leerie_export_take`'s
     # load, tag and two removals of the export name are four more.
-    assert len(own) == 26, own
+    # 27: the read of the base image's id the run's container is named by
+    # (`_run_image_id`, `LEERIE_IMAGE_ID`; DESIGN §8 *A kept tree's install
+    # survives a resume*).
+    assert len(own) == 27, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2

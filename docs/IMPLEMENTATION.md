@@ -3648,6 +3648,7 @@ track them (same section).
 | Env var | `leerie.toml` key | Description |
 |---------|---------------------|-------------|
 | `LEERIE_STATE_DIR` | — | Override the per-repo run state directory. A location, so no `leerie.toml` key: a `state_dir` there stops the launcher (§2 *Repository configuration names no location*). Never at, inside or above the checkout. Unset → default `$HOME/.leerie/<basename>/` (outside the repo; no `.gitignore` entry needed in target projects). Cross-repo basename collisions are caught at use time via an `.owner` sidecar inside the dir. Set once in your shell profile for a global directory across all repos. |
+| `LEERIE_IMAGE_ID` | — | Not a setting: launcher-computed, deny-listed from the `LEERIE_*` forward and passed after it (`-e LEERIE_IMAGE_ID=…`, after `LEERIE_HOST_DIR`), so a host variable of that name never reaches the container. The image the container runs, by content: `REPO_IMAGE_REF` (a repository image's `name@sha256:…` reference) when set, else `nerdctl image inspect -f '{{.Id}}' "$IMAGE_TAG"`; empty when that cannot be read. Part of `_install_toolchain_identity`: unset or empty (Fly, EC2), no kept tree's install record is persisted or read (DESIGN §8 *A kept tree's install survives a resume*). |
 | `LEERIE_HOST_DIR` | — | Not a setting: set on the host (to any value, empty included) it stops the launcher with exit 1, before any image step, naming `~/.leerie/.host` as the one host-wide directory. That directory holds the guards of resources every launch on the host shares (the build slots, the toolchain-install lock, the per-tag image build and copy locks, the image lock and the image holds), so no launch repoints it (DESIGN §6 *A guard on a host-wide resource lives at that resource's scope, which no launch repoints*). Inside the container the launcher sets `LEERIE_HOST_DIR=/leerie-host`, the mount point `_host_shared_dir` reads. |
 | `LEERIE_SOURCE_OF_TRUTH` | `source_of_truth` | Sticky source-of-truth preference (`codebase` / `research` / `both`). Overridden by `--source-of-truth`. Unset → default `both`. |
 | `LEERIE_RUNTIME` | — (operator only) | Execution backend for per-subtask worker containers (`local` / `fly` / `ec2`). Overridden by `--runtime`. Unset → default `local`. |
@@ -3842,6 +3843,7 @@ orchestrator, which continues its record. No host-side reader rewrites
 | verbs and selectors | `task`, `resume`, `list`, `--run-id`, `--status`, `--report`, `--phase`, `--judge-dir`, `--heal-dir`, `--heal-max-rounds`, `--heal-success-threshold` | `LEERIE_JUDGE_DIR`, `LEERIE_HEAL_DIR`, `LEERIE_HEAL_MAX_ROUNDS` / `heal_max_rounds`, `LEERIE_HEAL_SUCCESS_THRESHOLD` / `heal_success_threshold` | per-invocation | say what this invocation does, or tune a post-run `--phase` analysis that never continues the run |
 | the workspace | `--repo` | — | per-invocation | resolved by the launcher at every invocation before anything else (§0.5 *Workspace model*); the workspace names the state root a run is found in, so a resume that names another repository does not find the run, and nothing is recorded to continue (DESIGN §6 *The workspace*) |
 | launcher and resume modifiers | `--shell`, `--auto-finalize`, `--no-re-seed`, `--state-dir`, `--no-runtime-install`, `--no-auto-publish`, `--local-build` | `LEERIE_STATE_DIR`, `LEERIE_HOST_DIR` (refused on the host), `LEERIE_NO_RUNTIME_INSTALL`, `LEERIE_NO_AUTO_PUBLISH`, `LEERIE_LOCAL_BUILD`, `LEERIE_NONINTERACTIVE`, `LEERIE_SKIP_FRESHNESS_CHECK`, `LEERIE_WORKER_DEBUG`, `LEERIE_CAPTURE_DEPS`, `LEERIE_PAUSE_NOTIFY_CMD`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | per-invocation | how this invocation starts and reports, or host-wide setup |
+| the image the container runs | — | `LEERIE_IMAGE_ID` (launcher-computed) | per-invocation | named by the launcher at every invocation, never recorded: a resume on another image is another toolchain, under which no kept tree's persisted install is read (DESIGN §8 *A kept tree's install survives a resume*) |
 | the launcher's wait on a run that has ended | — | `LEERIE_RUN_END_GRACE_S` | per-invocation | how long this host's launcher waits on its container runtime (DESIGN §6 *A launch's host-side work starts when its run has ended*); nothing in the run reads it |
 | how often the launcher relays the host's login | — | `LEERIE_LOGIN_RELAY_SEC` | per-invocation | how often this host's launcher re-reads the host's Claude login while its container runs (DESIGN §6 *The host refreshes; the run follows*); nothing in the run reads it |
 | runtime and remote provisioning | `--runtime`, `--fly-app`, `--fly-disk-gb`, `--aws-region`, `--aws-profile`, `--ec2-ami`, `--ec2-instance-type`, `--ec2-key-name`, `--ec2-security-group`, `--ec2-subnet-id`, `--ec2-instance-profile` | `LEERIE_RUNTIME`, `LEERIE_FLY_APP`, `FLY_VM_DISK_GB`, `LEERIE_REGION`, `LEERIE_AWS_REGION`, `LEERIE_AWS_PROFILE`, `LEERIE_EC2_AMI`, `LEERIE_EC2_INSTANCE_TYPE`, `LEERIE_EC2_KEY_NAME`, `LEERIE_EC2_SECURITY_GROUP`, `LEERIE_EC2_SUBNET_ID`, `LEERIE_EC2_INSTANCE_PROFILE`, `LEERIE_EC2_SSH_KEY_FILE`, `LEERIE_EC2_SSH_CIDR`, `LEERIE_EC2_IAM_RETRY_S`, `LEERIE_EC2_IAM_RETRY_BUDGET_S`, `LEERIE_EC2_AMI_WAIT_S`, `LEERIE_EC2_BAKE_BASE_AMI`, `LEERIE_EC2_BAKE_SSH_RETRIES`, `LEERIE_EC2_BAKE_POLL_S`, `LEERIE_EC2_BAKE_WAIT_TRIES`, `LEERIE_SEED_TIMEOUT_S`, `LEERIE_PROGRESS_INTERVAL_S`, `LEERIE_MACHINE_START_TIMEOUT` | sidecar | a resume finds the run's runtime and machine from `fly-machine.json` / `ec2-instance.json` (`_auto_detect_run_runtime`) and provisions nothing |
@@ -7214,7 +7216,13 @@ exception, or `RateLimitedExit` — route through
 `_cleanup_on_abnormal_exit(st, full_purge=False)`. **State.json, the
 run branch, per-subtask branches, and implementer checkpoints all
 survive**; only worktrees are removed (and re-created idempotently on
-`resume` via `scripts/new-worktree.sh`).
+`resume` via `scripts/new-worktree.sh`). Without `full_purge`, an entry of
+`_run_worktrees(st.run_dir)` that is a directory (not a link) with a
+persisted install record (`_kept_install_record_path(entry).is_file()`) is
+kept, and, when any is, `.stores` (`STORES_HOME_NAME`) with it, logged
+`  cleanup: keeping <n> kept tree(s) with a recorded install, and the run's
+stores, for the resume` (DESIGN §8 *A kept tree's install survives a
+resume*); every other entry is removed as below.
 
 Worktree removal has a 240s timeout **shared across the whole loop**, not
 re-granted per entry: a single deadline is computed once at loop entry
@@ -10562,11 +10570,40 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     recipe, reads)` from that entry's `(repo, tip)` and stores
     `(key, _INSTALL_OUTPUTS[view_key], reads, <tracked-listing key>)` in
     `_KEPT_INSTALLS` (and records nothing for a non-view, non-kept tree).
-    `_forget_installs` also drops the `_KEPT_INSTALLS`/`_KEPT_TREES` entries
-    and the tree's `_DEPS_REUSED` membership.
+    `_forget_installs` also drops the `_KEPT_INSTALLS`/`_KEPT_TREES` entries,
+    the tree's `_DEPS_REUSED` membership and its persisted record.
+    A kept tree's install record is persisted for a resumed process (DESIGN
+    §8 *A kept tree's install survives a resume*):
+    `_kept_install_record_path(tree) -> Path | None` is
+    `<run-dir>/kept-installs.<alias>/<tree name>.json` (`KEPT_INSTALLS_NAME
+    = "kept-installs"`) for a tree whose parent is `worktrees.<alias>`, else
+    None. `_install_toolchain_identity(st) -> str | None` is the sha256 of
+    the JSON `[_read_version(), $LEERIE_COMMIT, $LEERIE_IMAGE_ID,
+    provision.mise_versions]` (sorted keys), None when `LEERIE_IMAGE_ID`
+    (`IMAGE_ID_ENV`) is unset or empty. `_persist_kept_install(st,
+    tree_key)` writes (`_mkdir_private`, `_write_beneath`, mode 0600)
+    `{"toolchain": <identity>, "install": [key, [outputs, <listing,
+    base64>, digest], [sorted files, sorted dirs], <every further element
+    of the record>], "clone_cache": <_CLONE_CACHES entry relative to
+    _stores_home(run_dir), or null>, "clone_times": <_CLONE_TIMES entry or
+    null>, "recipe": <_KEYED_INPUTS[key]'s recipe or null>}`, or, with no
+    `_KEPT_INSTALLS` entry or no identity, drops the record; it is called by
+    `_record_view_install` after it records a kept tree's install and by
+    `_reuse_or_rebuild_kept_tree` after a successful move.
+    `_drop_kept_install_record(tree)` unlinks it (`_unlink_beneath`), called
+    by `_forget_installs`, `_remove_acceptance_checkout` and
+    `_ensure_worktree_deps` where it drops `_KEPT_INSTALLS` before running
+    the recipe. `_load_kept_install(st, tree_key)` reads it back
+    (`_read_text_beneath`, `READ_LIMIT_LARGE`) when the identities are equal
+    — restoring `_KEPT_INSTALLS`, `_TREE_INSTALL_KEYS[tree_key]`,
+    `_KEYED_INPUTS[key]` (when a recipe was recorded), `_CLONE_CACHES`
+    (re-rooted at this run's stores home) and `_CLONE_TIMES` — and drops it
+    when they differ; nothing when either is absent.
     `async _reuse_or_rebuild_kept_tree(st, repo, wt, tip, *,
     writer_checkout=False, writer=None) -> CompletedProcess | None` is the
-    shared reuse step: when `wt` is a directory and
+    shared reuse step: first, when this process has no
+    `_KEPT_INSTALLS[realpath(wt)]` and `wt` is a directory,
+    `_load_kept_install(st, realpath(wt))`; then, when `wt` is a directory and
     `_KEPT_INSTALLS[realpath(wt)]` holds a key equal to `_install_key(repo,
     tip, recipe, <its reads>)` and `_move_view(repo, wt, tip, <its
     snapshot>)` succeeds, the install is kept (`_DEPS_INSTALLED`/`_DEPS_FAILED`
