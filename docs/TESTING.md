@@ -11093,3 +11093,28 @@ version histories (one pre-0.113.48 entry or one unparseable entry makes it
 None) and over a record that does not name the key (the version history
 decides). With the resume branch recording the rules without reconciling,
 the wall-time and other-rule cases fail.
+
+## The existing-behaviour record is saved before anything consumes it
+
+`_check_existing_behaviour` wrote its record once, after the cause
+classification, its questions and the task-contradiction judges had all run
+on it: a rate-limit pause during the judges left nothing on disk, and the
+resume measured the same commit again, about 40 minutes each time, replacing
+the earlier record with one that disagreed (#709).
+`tests/test_existing_behaviour_saved_before_consumers.py` drives the real
+`_check_existing_behaviour`, `_base_form_regressions` (real git, a real
+confined pytest, B*) and `_task_contradiction_verdict` on
+`tests/test_task_contradiction_judge.py`'s World, a tree breaking one pinned
+case in each of two test files, with only `claude_p` stubbed; the stop is the
+real `RateLimitedExit`, and the resume reads `state.json` back from disk.
+`test_a_pause_during_the_judges_keeps_the_measurement`: stopped at the second
+judge call, the record on disk is of the measured tree with both cases
+`changed` and the first verdict; the resume makes no second measurement and
+one judge call, for the case with no verdict, and keeps the measured commit.
+`test_a_pause_during_the_classification_resumes_it_on_the_saved_record`:
+stopped inside `_base_form_classify`, the record on disk carries
+`classify_pending: True`; the resume classifies it once, clears the flag (on
+disk too), judges both cases, and never measures again, and a later call on
+the same commit classifies nothing. On origin/main both fail (no
+`existing_behaviour` on disk after the stop); with the store moved back after
+the consumers, both fail the same way.
