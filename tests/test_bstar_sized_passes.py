@@ -64,7 +64,8 @@ def _final(leerie, st, staging, caps, durations, *, env=None,
         for k, v in env.items():
             monkeypatch.setenv(k, v)
     assert asyncio.run(leerie._attach_failing_ids(
-        post["tests"], str(staging), CMD, st, caps, log_path=log, label="m"))
+        post["tests"], str(staging), CMD, st, caps, log_path=log, label="m",
+        timeout=600))
     for k in env or {}:
         monkeypatch.delenv(k)
     st.data["test_file_durations"] = dict(durations)
