@@ -15597,7 +15597,21 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   5 L3: a compound item read `met` while its "no regressions" part was
   unknown, though the gap was written). The row also says its other parts
   were met, so the delivery ratchet keeps protecting them, and like a pure
-  test-outcome item it never reaches `unmet_final`. In a replayed run (barnacle 45fa4253,
+  test-outcome item it never reaches `unmet_final`. "The other parts are
+  met" is a judge's reading that they are, on that tree — never the
+  absence of anything that made the row unmet. A row whose latest read is
+  `unknown` (no sample inspected the item, a met resting only on a
+  worker's run, a part nothing here can observe) is not settled: it keeps
+  that `unknown`, carries no claim that its other parts were met, and no
+  later re-reading of the diff raises it, so a run an unread item blocks
+  stays blocked (*A subtask that did not converge is reported, not a
+  veto*). Measured (leerie 0.113.84, issue #702): a re-check that
+  inspected a mixed item in no sample wrote it `unknown` with nothing in
+  its `by`; the settlement read that as "nothing else made it unmet",
+  stamped its other parts met, and once the diff of the tree that ships
+  read met the row was restored to `met` — the run ended `done` on an item
+  no judge held met on any commit, while its PR listed the same item as
+  not inspected. In a replayed run (barnacle 45fa4253,
   pass 1) the judges held an item unmet on its "no regressions: the
   final-tree full test run must not show new failures" part, read from a
   record that said only "red", and the delivery re-drive spent its whole

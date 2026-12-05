@@ -63213,12 +63213,14 @@ def _met_except_reason(parts: list[str], part: dict) -> str:
 
 def _settle_test_outcome_part(row: dict) -> dict:
     """`row` with its test-outcome part's verdict (`test_outcome_part`)
-    applied when nothing else made it unmet: never `met` over a part B*
-    did not settle (DESIGN §8 *A test outcome is the failing-test-ID
-    diff's to settle*; review round 5 L3). `other_parts: "met"` keeps the
-    delivery ratchet protecting the parts the judge held met."""
+    applied when a judge held its other parts met (`verdict` `met`): never
+    `met` over a part B* did not settle (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*; review round 5 L3). `other_parts:
+    "met"` keeps the delivery ratchet protecting the parts the judge held
+    met. An `unknown` row's empty `by` says nothing was judged, not that
+    the other parts are met: it is returned unchanged (issue #702)."""
     part = row.get("test_outcome_part")
-    if (not isinstance(part, dict) or row.get("by")
+    if (not isinstance(part, dict) or row.get("verdict") != "met"
             or part.get("verdict") not in ("unknown", "unmet")):
         return row
     return {**row, "verdict": part["verdict"], "by": ["test_id_diff"],
@@ -86163,8 +86165,9 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
     item typed `test_id_diff` takes the verdict whole, unless its falsifier
     made it unmet (`falsifier` in `by`), which it stays; a mixed item's
     `test_outcome_part` is rewritten (dropped when met) and settled again,
-    after a row the part alone made unmet (`by == ["test_id_diff"]`) is
-    restored to met. The "Needs human verification" test-outcome and
+    after a row the part alone made unmet (`by == ["test_id_diff"]`, which
+    `_settle_test_outcome_part` writes only over a judge's met) is restored
+    to met. The "Needs human verification" test-outcome and
     regression-base gaps are rewritten to match."""
     gate = st.data.get("delivery_gate")
     items = st.data.get("required_items") or []

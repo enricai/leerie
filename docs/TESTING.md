@@ -7015,7 +7015,11 @@ not measured (also on a row the re-drive re-judged) or no item met or
 unmet, a ratchet-unverified row (through the real
 `_ratchet_mark_unverified`, over an earlier re-check's stamp), a stamp written before `not_inspected`
 existed, an unreadable tree that ships, a worker-only or unobservable row
-on an item with a test-outcome part the diff left unsettled; an unobservable
+on an item with a test-outcome part the diff left unsettled, a mixed item no
+re-check sample inspected (its row stays `unknown`: `_settle_test_outcome_part`
+returns an `unknown` row unchanged and the met diff of the tree that ships
+does not raise it, issue #702), against a judged-met re-check settled and
+restored to met; an unobservable
 or worker-only item counted as read, an external one ignored; another veto
 still deciding — and the PR end-state section it leads to: its
 `_PR_UNCONVERGED_NOT_IN_PR` line ordered before each subtask and, on a
