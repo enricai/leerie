@@ -7586,6 +7586,30 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
+`tests/test_falsifier_reading_settled.py` (11 tests; DESIGN §8 *A
+confirmed probe's reading is the task's to settle*, #699), through the real
+`_run_delivery_detection` and `_falsify_items`: the falsifier's payload
+lists every other required item and not its own, and a single-item payload
+is unchanged; a sample whose probe fails under B\* but whose
+`reading_settled` is false is an intent question (source `reading`) naming
+the probe and every item, and the resolver's settled `no` leaves it
+unconfirmed and the item out of `unmet_final`; a verified `conflicts_with`
+quote of another item asks too, and `yes` keeps it confirmed; a settled
+reading whose conflicts do not check (a fabricated quote, its own item, an
+index out of range) asks nothing; an open question exits
+`EXIT_NEEDS_ANSWERS` with it pending, and a resume with the user's `yes`
+reads the same sample confirmed with no new falsifier call;
+`_falsifier_reading_conflicts` keeps only quotes of another named item; the
+same-item trade helpers and their contest's words. With the reading gate
+disabled, 3 of 11 fail (the asking, conflict and open-question cases).
+`tests/test_ratchet_watches_probe_made_pass.py::test_an_items_two_probes_traded_twice_contest_its_probe`
+drives the real re-drive: round 1 fixes `mul` and item 1's probe is
+watched, the re-check confirms a second probe of item 1 that reads it the
+other way, rounds 2 and 3 each make it pass by flipping the watched one —
+round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
+(`own_probes`) and no later group is handed it. With
+`_redrive_own_probe_pairs` returning nothing it fails.
+
 ## The rev 9 redesign's other new and rewritten test files
 
 - `tests/test_resume_staging_is_reset.py` (7 tests, DESIGN §8 *The final

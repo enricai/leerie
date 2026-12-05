@@ -16627,6 +16627,15 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      entry point could assert and its probe did not — and the prompt's
      Output section names both (*One re-ask* below says what code does
      with them). Not benched; the Q2 numbers do not describe it.
+  9. its input lists the task's other required items, each with its
+     parts, after THE ITEM TO CHECK (absent when there is none), and its
+     output carries `reading_settled` — whether the item's own words settle
+     the reading its probe asserts — and `conflicts_with`, each other
+     required item whose stated behaviour cannot hold together with what
+     the probe asserts, with a verbatim quote of that item; the prompt's
+     Output section names both (*A confirmed probe's reading is the
+     task's to settle* below says what code does with them, #699). Not
+     benched; the Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -17191,7 +17200,11 @@ regression sample's scratch store for its base check (*A test outcome is
 the failing-test-ID diff's to settle*), which no record keeps.
 
 **A probe that breaks another part of its own item is a contested reading,
-not a finding.** *Status: designed, not built — see the last paragraph.*
+not a finding.** *Status: partly built — the falsifier sees every other
+required item and types its reading, and a contested one goes to the
+intent resolver (*A confirmed probe's reading is the task's to settle*,
+below); the classifier's `alternatives` and `minimum` (point 1) and
+`other_parts_held` (point 2) are designed, not built.*
 An item is the classifier's one-sentence wording of a span of the source,
 with `parts`; the falsifier is handed the sentence and its `source_ref`
 only, and told not to reinterpret it from other documents. So it cannot
@@ -17232,6 +17245,65 @@ breaking the default. The design:
    that satisfies one by breaking the other is a trade (rule 5,
    `trade_pairs`); the same pair twice is the re-drive's `conflict`, the
    run `unconverged`, and the PR a draft that names both readings.
+
+**A confirmed probe's reading is the task's to settle.** A falsifier
+sample was confirmed on execution alone: its probe failed under B\*, at
+its assertion, with no coupling, so the item was unmet. What the probe
+asserts was never compared with what the task asks. Measured on two runs
+of one repository (leerie 0.113.84, #699). In the first, an item gave
+"for example one fired about 10 s after" as an example, and another item
+capped the settle "at about 15 s"; once a round made the 10-second case
+pass, the next re-check's confirmed probe asserted a request fired 20 s
+after, which only breaking the other item's cap can capture, and each
+later re-check could pick 25 s, 30 s. In the second, two confirmed
+samples' own reasons said "the item doesn't settle that reading", in
+prose code may not read (§12), and a round that made the new probe pass
+flipped an earlier confirmed probe of the same item that read it the
+other way, was rolled back, and the pair alternated. Each fresh probe is
+a fresh evidence key, so rule 8 handed every one a swing, and the
+re-drive was bounded only by its time budget. So:
+
+1. *The falsifier sees the task's other required items and types its
+   reading.* Its input lists every other required item with its parts
+   (*What ships is what was measured*, item 9), and its output carries
+   `reading_settled`, whether the item's own words settle the reading
+   its probe asserts or it picked one of several the words leave open,
+   and `conflicts_with[]` (`{item_index, item_quote}`), each other item
+   whose stated behaviour cannot hold together with what the probe
+   asserts. Code checks each conflict's quote verbatim (whitespace
+   collapsed) against the named item's sentence or one of its parts, and
+   drops one that fails or names the probed item itself.
+2. *A contested reading is the intent resolver's question.* A sample the
+   gates confirmed (and, for a "no regressions" item, whose probe passed
+   on the run's start) whose `reading_settled` is false or that names a
+   verified conflict is not confirmed by that: its probe is saved, and it
+   becomes an intent question (§11, source (e)) naming the item, the
+   probe's case and assertion, the conflicts with their quotes and every
+   required item in its words: does the task require the behaviour this
+   probe asserts? Only `yes`, a settled trusted verdict or the user's,
+   confirms it. `no` leaves it unconfirmed, no evidence for any reader,
+   and the item's other samples run as before. An open question is asked
+   once the item's samples have run (unattended: exit 10, as source (c)),
+   and the answer decides the same sample: the question keeps the sample
+   and the commit it was taken on, so a resume — whatever its caller
+   kept of its progress — reads the answered sample for that item and
+   commit instead of running a new one. A sample whose reading is settled
+   and names no conflict is confirmed as before: the resolver is asked
+   only where the falsifier itself says the item's words do not decide.
+3. *An item's two probes that cannot both pass are a trade.* A group
+   handed one of an item's confirmed probes that makes it pass and turns
+   the same item's watched confirmed probe from passing to failing is
+   rolled back as before (*An item's confirmed probe that a kept repair
+   made pass is watched from that repair on*), and the pair — the handed
+   probe's evidence key, the watched probe's — is a trade pair (rule 5,
+   `trade_pairs`). The same pair twice contests the item's probe, as a
+   measured conflict with a pinned test does (`contested_probes`, kind
+   `own_probes`, naming both probes): it is not driven again, the item
+   stays unmet, and the outcome names both readings for a person to
+   decide.
+
+The same holds for any language and any kind of item: a probe that picks
+a stricter reading than the task cannot re-open an item on its own.
 
 **A report-pointer task's no-work confirmation includes the report's own
 repro, executed.** *Status: designed, not built.* The `no_work_judge`
@@ -28363,7 +28435,7 @@ the evidence, and its answer is applied by code:
    `high` answered report-wins or unsettled 6/6, sonnet 2/6; the band-aid
    and responsive-header questions and four narrow controls 6/6 each, every
    code/task/report quote verifying. So it runs on opus at `high` (§12).
-2. **Four sources ask it.**
+2. **Five sources ask it.**
    - **(a) The plan against the items, explicit conflicts only.** Once the
      plan is scheduled and before its specs are written, a tool-less
      `plan_item_checker` on opus at `high` reads the required items and
@@ -28442,6 +28514,15 @@ the evidence, and its answer is applied by code:
      form of it still asserts the new behaviour; `no` keeps it a
      regression; an open question keeps it from any round and is asked
      before finalize.
+   - **(e) A falsifier's contested reading** (§8 *A confirmed probe's
+     reading is the task's to settle*). A confirmed sample whose falsifier
+     typed its reading unsettled by the item's words, or named another
+     required item its probe cannot hold together with (quote verified),
+     asks: does the task require the behaviour this probe asserts? — with
+     the probe's case and assertion, the conflicts and every required item
+     in its words. Only `yes` confirms the sample; `no` leaves it
+     unconfirmed; an open question is asked once the item's samples have
+     run, and the answer decides the same sample on a resume.
 3. **A settled verdict is applied.** For (a), `yes` amends the plan: each
    conflicting quoted span is struck from its field and replaced by the
    ruling, and a `verify` criterion containing it is dropped, before the

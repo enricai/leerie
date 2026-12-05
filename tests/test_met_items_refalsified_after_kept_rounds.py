@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.stub_helpers import _prompt_checklists
+from tests.stub_helpers import _falsifier_checked_item, _prompt_checklists
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
                                            _facts_for, _placed, _st, _staging)
 
@@ -172,7 +172,8 @@ class Replay:
                     for i, entries in sorted(
                         _prompt_checklists(kw["user_prompt"]).items())]}
             assert key == "falsifier", key
-            if falsify0 and ITEM0 in kw["user_prompt"]:
+            if falsify0 and ITEM0 in _falsifier_checked_item(
+                    kw["user_prompt"]):
                 p = Path(kw["cwd"]) / PROBE_REL
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(probe0)
@@ -193,7 +194,7 @@ class Replay:
     def falsified(self, i: int) -> list[dict]:
         item = ITEM0 if i == 0 else ITEM1
         return [c for c in self.calls if c["schema_key"] == "falsifier"
-                and item in c["user_prompt"]]
+                and item in _falsifier_checked_item(c["user_prompt"])]
 
 
 def _fix_mul_undo_add(staging: Path) -> None:

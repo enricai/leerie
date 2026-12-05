@@ -36,19 +36,32 @@ CONCESSION_OUTPUT_LINES = """- `observed_deviation`: what the finished tree does
   none)
 """
 
+# DESIGN §8 *What ships is what was measured*, item 9 (#699): the two Output
+# lines naming the sample's reading, as data. Not benched.
+READING_OUTPUT_LINES = """- `reading_settled`: true when the item's own words settle the behaviour
+  your probe asserts; false when they leave it open and your probe picks
+  one of the readings they allow (a value given only as an example, a
+  case the item does not mention either way)
+- `conflicts_with`: each OTHER REQUIRED ITEM whose stated behaviour cannot
+  hold together with what your probe asserts, as `item_index` and
+  `item_quote`, the span of that item copied verbatim ([] if none)
+"""
+
 
 def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
     """The frozen F+ text but for the leads directory, bench SW's step-1
-    sentence on the item's parts and the concession Output lines — each edit
-    present exactly once."""
+    sentence on the item's parts, the concession Output lines and the
+    reading Output lines — each edit present exactly once."""
     shipped = (ROOT / "prompts" / "falsifier.md").read_text()
     lead = leerie.FALSIFIER_LEADS_DIR + "/"
     assert shipped.count(lead) == 2
     assert shipped.count(SW_STEP_1_TAIL) == 1
     assert shipped.count(CONCESSION_OUTPUT_LINES) == 1
+    assert shipped.count(READING_OUTPUT_LINES) == 1
     frozen = (shipped.replace(lead, ".q2ctx/")
               .replace(SW_STEP_1_TAIL, F_PLUS_STEP_1_TAIL)
-              .replace(CONCESSION_OUTPUT_LINES, ""))
+              .replace(CONCESSION_OUTPUT_LINES, "")
+              .replace(READING_OUTPUT_LINES, ""))
     assert hashlib.sha256(frozen.encode()).hexdigest() == FROZEN_SHA256
 
 

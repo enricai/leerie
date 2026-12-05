@@ -3393,7 +3393,8 @@ INTENT_ANSWERS = ("yes", "no")
 # free-text `no_reason` struck a required, unmet item in 1 of 6 samples; the
 # typed facts struck it in 0 of 18).
 INTENT_TASK_ASKS = ("all", "part", "none")
-INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form")
+INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form",
+                  "reading")
 INTENT_EVIDENCE_SOURCES = ("code", "history", "task", "report", "web")
 # The evidence sources code checks verbatim; `web` is not checked.
 INTENT_CHECKED_SOURCES = ("code", "history", "task", "report")
@@ -5420,7 +5421,8 @@ SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
                      "item_span_quote", "entry_point", "observed_deviation",
-                     "untested_scope", "reason"],
+                     "untested_scope", "reading_settled", "conflicts_with",
+                     "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -5442,6 +5444,24 @@ SCHEMAS: dict[str, dict] = {
             # (`_falsifier_conceded`).
             "observed_deviation": {"type": "string"},
             "untested_scope": {"type": "array", "items": {"type": "string"}},
+            # The sample's reading, as data (DESIGN §8 *A confirmed probe's
+            # reading is the task's to settle*, #699): whether the item's own
+            # words settle what the probe asserts, and each other required
+            # item whose stated behaviour cannot hold together with it, with
+            # a verbatim quote code checks (`_falsifier_reading_conflicts`).
+            "reading_settled": {"type": "boolean"},
+            "conflicts_with": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["item_index", "item_quote"],
+                    "properties": {
+                        "item_index": {"type": "integer", "minimum": 0},
+                        "item_quote": {"type": "string"},
+                    },
+                },
+            },
             "reason": {"type": "string"},
         },
     },
@@ -76777,7 +76797,8 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                            suite: dict | None = None, *,
                            base_claim: bool = False,
                            outcome_note: str = "",
-                           leads: str = "") -> str:
+                           leads: str = "",
+                           others: Iterable[tuple[int, dict]] = ()) -> str:
     """The falsifier's payload: the frozen F+ user prompt line for line
     (DESIGN §8 *What ships is what was measured* — the differences are
     the ones listed there: an unknown start commit, the item's span as its
@@ -76790,7 +76811,11 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
     `_FALSIFIER_BASE_CLOSE`), the rest is unchanged. `outcome_note` (an
     item carrying a test outcome, `_test_outcome_note`) and then `leads` (a
     regression item's, `_regression_leads`) follow the reviewer's parts;
-    "" leaves the payload unchanged."""
+    "" leaves the payload unchanged. `others` (`(item_index, item)` of the
+    task's other required items) follow THE ITEM TO CHECK, each with its
+    parts, so the sample can name one its probe cannot hold together with
+    (DESIGN §8 *What ships is what was measured*, item 9); none leaves the
+    payload unchanged."""
     lines = ["TASK:", task, "",
              "Files the task references:",
              *[f"- {r}" for r in refs], "",
@@ -76801,6 +76826,15 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
                          **({"parts": _falsifier_item_parts(item)}
                             if _falsifier_item_parts(item) else {})},
                         indent=1), ""]
+    other = [{"item_index": j, "item": it.get("item", ""),
+              **({"parts": _falsifier_item_parts(it)}
+                 if _falsifier_item_parts(it) else {})}
+             for j, it in others]
+    if other:
+        lines += ["OTHER REQUIRED ITEMS of this task (not yours to check; "
+                  "name in `conflicts_with` any whose stated behaviour "
+                  "cannot hold together with what your probe asserts):",
+                  json.dumps(other, indent=1), ""]
     if base_claim:
         lines += [_FALSIFIER_BASE_START, ""]
     elif own:
@@ -77412,6 +77446,116 @@ def _falsifier_persist_final(st: "State", progress: dict) -> None:
     st.save()
 
 
+def _falsifier_reading_conflicts(res: dict, normalized: list[dict],
+                                 i: int) -> list[dict]:
+    """The sample's `conflicts_with` entries that check (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*): another item of
+    `normalized` than `i`, whose quote, whitespace collapsed, is inside that
+    item's sentence or one of its parts. Each is `{item_index, item_quote}`,
+    once per item and quote."""
+    out: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+    for c in res.get("conflicts_with") or []:
+        j = c.get("item_index") if isinstance(c, dict) else None
+        if (not isinstance(j, int) or isinstance(j, bool) or j == i
+                or not 0 <= j < len(normalized)):
+            continue
+        q = _ws_norm(str(c.get("item_quote") or ""))
+        text, parts = _item_text_parts(normalized[j])
+        if not q or not any(q in _ws_norm(t) for t in [text, *parts]):
+            continue
+        if (j, q) not in seen:
+            seen.add((j, q))
+            out.append({"item_index": j, "item_quote": str(c["item_quote"])})
+    return out
+
+
+def _falsifier_reading_contested(res: dict, normalized: list[dict],
+                                 i: int) -> dict | None:
+    """`{reading_settled, conflicts}` when the sample's own typed facts
+    contest its reading — the item's words do not settle what its probe
+    asserts (`reading_settled` false), or another item's stated behaviour
+    cannot hold together with it (a verified conflict) — else None. Read
+    from the fields only, never the sample's prose (§12)."""
+    conflicts = _falsifier_reading_conflicts(res, normalized, i)
+    unsettled = res.get("reading_settled") is False
+    if not (unsettled or conflicts):
+        return None
+    return {"reading_settled": not unsettled, "conflicts": conflicts}
+
+
+def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
+                                contested: dict, *,
+                                base_claim: bool = False) -> str:
+    """The intent question a contested sample asks (DESIGN §11, source
+    (e)): the item, the probe's case and assertion, what contests it, and
+    every item in its words. With `base_claim` the probe ran on the tree the
+    run starts from, not the finished one."""
+    text, _ = _item_text_parts(normalized[i])
+    why: list[str] = []
+    if not contested.get("reading_settled"):
+        why.append("the falsifier judged that the item's own words do not "
+                   "settle the reading its probe asserts")
+    for c in contested.get("conflicts") or []:
+        other, _ = _item_text_parts(normalized[c["item_index"]])
+        why.append(f"the falsifier found its probe cannot hold together "
+                   f"with item {c['item_index']} (\"{other}\"), which says "
+                   f"\"{c['item_quote']}\"")
+    tree = ("the tree the run starts from" if base_claim
+            else "the finished tree")
+    lines = [f"A falsifier's probe fails on {tree} for required "
+             f"item {i} (\"{text}\"), but " + "; and ".join(why) + ".",
+             f"The probe's case: \"{rec.get('case_name') or ''}\".",
+             f"Its failing assertion: {rec.get('assertion_quote') or ''}",
+             f"The span of the item it tests: "
+             f"\"{rec.get('item_span_quote') or ''}\".",
+             f"The falsifier's reason: {rec.get('reason') or ''}",
+             "Every required item, in its words:"]
+    for j, it in enumerate(normalized):
+        t, parts = _item_text_parts(it)
+        lines.append(f"[item {j}] {t}")
+        lines += [f"    part: {p_}" for p_ in parts]
+    lines.append("Does the task require the behaviour this probe asserts, so "
+                 "the code must change until it passes?")
+    return "\n".join(lines)
+
+
+def _falsifier_reading_questions(st: "State", name: str,
+                                 sha: str) -> list[tuple[str, dict]]:
+    """`(qid, question)` of every reading question (source `reading`) asked
+    of a sample named `name` on the commit `sha`, in qid order: the samples
+    a resume reads instead of running new ones (DESIGN §8 *A confirmed
+    probe's reading is the task's to settle*)."""
+    return [(qid, q) for qid, q in sorted(
+                (st.data.get("intent_questions") or {}).items())
+            if isinstance(q, dict) and q.get("source") == "reading"
+            and (q.get("context") or {}).get("name") == name
+            and (q.get("context") or {}).get("sha") == sha
+            and isinstance((q.get("context") or {}).get("sample"), dict)]
+
+
+def _falsifier_apply_readings(st: "State", done: dict) -> bool:
+    """Read every contested sample of `done` (`progress["items"]`) against
+    its question's decision now: `yes` confirms it, and its item; anything
+    else leaves it unconfirmed. Returns whether any is still open."""
+    open_ = False
+    for rec in done.values():
+        if not isinstance(rec, dict):
+            continue
+        for s_ in rec.get("samples") or []:
+            rd = s_.get("reading") if isinstance(s_, dict) else None
+            if not isinstance(rd, dict) or not rd.get("qid"):
+                continue
+            d = _intent_decision(st, rd["qid"])
+            rd["decision"] = d
+            open_ = open_ or d is None
+            s_["confirmed"] = d == "yes"
+            rec["confirmed"] = any(
+                isinstance(x, dict) and x.get("confirmed")
+                for x in rec.get("samples") or [])
+    return open_
+
+
 async def _falsify_items(st: "State", caps: dict, models: dict,
                          efforts: dict, *, sha: str, normalized: list[dict],
                          indices: list[int], parts_by_idx: dict[int, list],
@@ -77449,6 +77593,17 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     if not resolve_test_files_scoped(st.repo_root):
         return {"enabled": False, "skipped": "no scoped test runner"}
     done = progress.setdefault("items", {})
+
+    def _settle_readings() -> None:
+        # A contested sample's question is asked once its item's samples
+        # have run, and its answer decides that sample (DESIGN §8 *A
+        # confirmed probe's reading is the task's to settle*).
+        if _falsifier_apply_readings(st, done):
+            _stop_for_intent_questions(st)
+            _falsifier_apply_readings(st, done)
+        if persist is not None and done:
+            persist(st, progress)
+    _settle_readings()
     todo = [i for i in indices if str(i) not in done]
     if not todo:
         return {"enabled": True}
@@ -77553,7 +77708,10 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                                       outcome_note=(
                                           "" if base_claim
                                           else _test_outcome_note(item)),
-                                      leads=leads if leads_for else "")
+                                      leads=leads if leads_for else "",
+                                      others=[(j, it) for j, it in
+                                              enumerate(normalized)
+                                              if j != i])
         sid = f"falsifier-{_name(i)}-s{n}"
         common = dict(system_prompt=_load_prompt("falsifier"),
                       schema_key="falsifier", cwd=str(lane),
@@ -77597,7 +77755,8 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         rec.update({key: res.get(key) for key in (
             "verdict", "probe_path", "case_name", "assertion_quote",
             "item_span_quote", "entry_point", "observed_deviation",
-            "untested_scope", "reason")})
+            "untested_scope", "reading_settled", "conflicts_with",
+            "reason")})
         # A probe of the item's test outcome — the whole item, or the part
         # its quote lies in — asserts a regression, whatever the item's
         # shape (#698).
@@ -77659,12 +77818,63 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 if own_store:
                     with contextlib.suppress(OSError):
                         _rmtree_owned(Path(own_store["dir"]))
+        contested = (_falsifier_reading_contested(res, normalized, i)
+                     if rec.get("confirmed") else None)
+        if contested:
+            # Confirmed by execution, contested by its own reading: the
+            # task's to settle, never a confirmed unmet on its own (DESIGN
+            # §8 *A confirmed probe's reading is the task's to settle*). The
+            # question keeps the sample and its commit, so a resume reads
+            # the answered sample rather than running a new one.
+            qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
+            rec["reading"] = {**contested, "qid": qid}
+            _register_intent_question(
+                st, qid, "reading",
+                _falsifier_reading_question(normalized, i, rec, contested,
+                                            base_claim=base_claim),
+                {"name": _name(i), "sha": sha, "item_index": i,
+                 "sample": json.loads(json.dumps(rec))})
+            await _settle_intent_question(st, qid, caps, models, efforts)
+            d = _intent_decision(st, qid)
+            rec["reading"]["decision"] = d
+            rec["confirmed"] = d == "yes"
+            log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
+                "probe fails, but its reading is contested ("
+                + ("unsettled by the item's words"
+                   if not contested["reading_settled"] else "")
+                + ("; " if not contested["reading_settled"]
+                   and contested["conflicts"] else "")
+                + (f"conflicts with item(s) "
+                   f"{sorted({c['item_index'] for c in contested['conflicts']})}"
+                   if contested["conflicts"] else "")
+                + f") — {qid} "
+                + {"yes": "settled yes: confirmed",
+                   "no": "settled no: not confirmed"}.get(
+                       str(d), "open: not confirmed until answered"))
         return rec
 
     async def _item(i: int) -> None:
         samples: list[dict] = []
         confirmed = False
-        for n in range(k):
+        # A sample whose reading a question asked on this commit is that
+        # sample, its confirmation the answer (a resume after the question
+        # was asked).
+        for qid, q in _falsifier_reading_questions(st, _name(i), sha):
+            rec = json.loads(json.dumps(q["context"]["sample"]))
+            await _settle_intent_question(st, qid, caps, models, efforts)
+            d = _intent_decision(st, qid)
+            rec.setdefault("reading", {"qid": qid})["decision"] = d
+            rec["confirmed"] = d == "yes"
+            samples.append(rec)
+            if rec["confirmed"]:
+                confirmed = True
+                break
+        # New samples are numbered after the replayed ones, so no new
+        # sample takes a replayed one's question.
+        start = max((int(x.get("sample") or 0) + 1 for x in samples),
+                    default=0)
+        for n in range(start, start + (0 if confirmed
+                                       else k - len(samples))):
             lane = await lanes.get()
             try:
                 rec = await _sample(i, n, lane)
@@ -77692,6 +77902,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
         f"{k} sample(s) each, {lanes.qsize()} checkout(s)")
     await _gather_or_cancel(*[_item(i) for i in todo])
+    _settle_readings()
     return {"enabled": True, "lanes": n_lanes}
 
 
@@ -79324,8 +79535,68 @@ def _redrive_objections_by_item(raw: object) -> dict[int, list[dict]]:
     return out
 
 
+def _redrive_own_probe_pairs(rat: object, live: Iterable[dict],
+                             after: dict, watched: dict[int, dict]
+                             ) -> list[tuple[str, str]]:
+    """The `(handed, watched)` evidence-key pairs of a group (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*, point 3): for each
+    `unmet_item` note of `live` whose probe read `pass` on the group's
+    commit (`after`, `probes_after`) and whose item's watched probe the
+    ratchet saw flip (`rat["watch"]`), the note's falsifier key against the
+    watched sample's (`_redrive_probe_key`), both as
+    `"<item_index>:<key>"`."""
+    rows = rat.get("watch") if isinstance(rat, dict) else None
+    flipped = {w["item_index"] for w in rows or []
+               if isinstance(w, dict) and w.get("flip")
+               and isinstance(w.get("item_index"), int)}
+    out: set[tuple[str, str]] = set()
+    for n in live:
+        i = n.get("item_index")
+        if (n.get("kind") != "unmet_item" or i not in flipped
+                or after.get(str(i)) != "pass"):
+            continue
+        smp = (watched.get(i) or {}).get("sample")
+        wk = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+        for k in n.get("evidence_keys") or ():
+            if str(k).startswith("falsifier") and str(k) != wk:
+                out.add((f"{i}:{k}", f"{i}:{wk}"))
+    return sorted(out)
+
+
+def _redrive_own_probe_contests(pairs: Iterable[tuple[str, str]],
+                                rat: object, live: Iterable[dict], *,
+                                rnd: int, gi: int) -> list[dict]:
+    """A `contested_probes` record per item of `pairs` (a same-item trade
+    pair met a second time): kind `own_probes`, the handed probe's file and
+    the watched probe's case, so the item's probe is not driven again and
+    the outcome names both."""
+    rows = rat.get("watch") if isinstance(rat, dict) else None
+    cases = {w["item_index"]: str(w.get("case_id") or "")
+             for w in rows or [] if isinstance(w, dict) and w.get("flip")
+             and isinstance(w.get("item_index"), int)}
+    files = {n.get("item_index"): str((n.get("probe") or {}).get("file")
+                                      or "")
+             for n in live if n.get("kind") == "unmet_item"}
+    out: list[dict] = []
+    for i in sorted({int(a.split(":", 1)[0]) for a, _b in pairs}):
+        out.append({"item_index": i, "kind": "own_probes",
+                    "probe_test_file": files.get(i, ""),
+                    "watched_case": cases.get(i, ""), "tests": [],
+                    "round": rnd, "group": gi})
+    return out
+
+
 def _redrive_contest_text(c: dict) -> str:
     """A contested probe in words, for the outcome's reasons."""
+    if c.get("kind") == "own_probes":
+        return (f"item {c.get('item_index')}: two of its confirmed falsifier "
+                f"probes cannot both pass with the approaches tried — making "
+                f"{c.get('probe_test_file')} pass turned its watched probe "
+                f"case {c.get('watched_case')} from passing to failing twice "
+                f"(the last in round {c.get('round')}, group "
+                f"{c.get('group')}); each change was rolled back and the "
+                "probe is not driven again — the item reads two ways, a "
+                "person decides; the item stays unmet")
     tests = [str(x.get("id")) for x in c.get("tests") or []
              if isinstance(x, dict)]
     shown = tests[:5]
@@ -88514,6 +88785,30 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                 f"it pass broke {len(c_['tests'])} case(s) "
                                 "existing tests pin; rolled back, not driven "
                                 "again")
+                        # An item's handed probe made to pass by turning
+                        # its watched probe from passing to failing: a
+                        # trade between the two, and the same pair twice
+                        # contests the item's probe (DESIGN §8 *A confirmed
+                        # probe's reading is the task's to settle*, point 3).
+                        own_pairs = _redrive_own_probe_pairs(
+                            rat, live, ge.get("probes_after") or {},
+                            _ratchet_watch(st))
+                        if own_pairs:
+                            ge["own_probe_trade"] = [list(p_)
+                                                     for p_ in own_pairs]
+                        again_own = [p_ for p_ in own_pairs
+                                     if p_ in trade_pairs]
+                        trade_pairs |= set(own_pairs)
+                        rec["trade_pairs"] = [list(p_) for p_ in
+                                              sorted(trade_pairs)]
+                        for c_ in _redrive_own_probe_contests(
+                                again_own, rat, live, rnd=rnd, gi=gi):
+                            if c_["item_index"] in _redrive_contests_by_item(
+                                    rec["contested_probes"]):
+                                continue
+                            rec["contested_probes"].append(c_)
+                            log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
+                                + _redrive_contest_text(c_))
                         ge["rollback_reason"] = _redrive_rollback_reason(ge)
                         ok = await _roll_back_round(
                             st, staging, pre_sha, worker="delivery re-drive",
