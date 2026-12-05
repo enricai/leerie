@@ -343,6 +343,13 @@ DEFAULT_CAPS = {
     # the failure modes the prior art names; 0 of 2,745 measured worker
     # sessions ended dirty, so it almost never fires.
     "clean_tree_reasks": 2,
+    # How many times a round's worker whose commit turned a gating merge
+    # check red (`_merge_check_gate`, B* against the round's start) is
+    # re-asked — its own session resumed with each check's command and first
+    # error lines — before the ratchet decides the round (DESIGN §8 *A
+    # round's worker sees the merge checks its commit broke*). Each re-ask is
+    # a worker; the ratchet still rolls back a final commit left red.
+    "merge_check_reasks": 2,
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
     # human — never `met` with no read of the commit (review round 13
@@ -54187,16 +54194,19 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
     under the worker's own system prompt, schema and model. Its structured
     result is not read — only the tree is. Raises WorkerError when no
     session is recorded (nothing to resume); every other failure is
-    `claude_p`'s own."""
+    `claude_p`'s own. `kind` names the re-ask in its sid
+    (`<log_sid>-<kind><n>`): `clean` for I1, `checks` for
+    `_merge_check_gate`; one reasker serves both, so each re-ask resumes the
+    newest session whichever gate asked last."""
     last = [log_sid]
 
-    async def reask(note: str) -> None:
+    async def reask(note: str, kind: str = "clean") -> None:
         session = _log_session_id(
             _worker_log_path(st.run_dir, last[-1], schema_key))
         if not session:
             raise WorkerError(f"no session recorded in {last[-1]}.log to "
                               "re-ask")
-        sid = f"{log_sid}-clean{len(last)}"
+        sid = f"{log_sid}-{kind}{len(last)}"
         st.bump_workers(caps)
         await claude_p(user_prompt=note, system_prompt=system_prompt,
                        schema_key=schema_key, cwd=cwd,
@@ -63841,6 +63851,109 @@ def _ci_broke_text(broke: list[dict]) -> str:
     return "; ".join(
         f"{b.get('id')}" + (f" ({b['lines'][0][:200]})" if b.get("lines")
                             else "") for b in broke)
+
+
+# DESIGN §8 *A round's worker sees the merge checks its commit broke*: the
+# one message a round's worker is re-asked with when its commit turned a
+# gating merge check red. It carries what leerie measured (each check's
+# command, directory and first error lines) and allows one act: fix it in
+# the change, never by weakening the check.
+MERGE_CHECK_REASK_NOTE = (
+    "Your commit turned the repository's merge check(s) below red. Leerie "
+    "ran them on your commit in a clean checkout of it and against the "
+    "commit this round started from ({base}): what each reports below is "
+    "new with your commit. Leerie rolls the whole round back when its final "
+    "commit leaves any of them red.\n{checks}\n"
+    "Fix what each reports, inside your change, and commit. Never make a "
+    "check pass by disabling, skipping or weakening it, its rules or its "
+    "configuration, and keep the rest of your change. Run each command "
+    "above in its directory, confirm it passes, then return the JSON object "
+    "per your schema.")
+
+
+def _merge_check_reask_note(mc: dict) -> str:
+    """`MERGE_CHECK_REASK_NOTE` for `_ci_round_regressions`' result `mc`:
+    one row per check it `broke` — id, why, command (`shlex.join` of its
+    argv) and directory — then its first error lines, each indented."""
+    rows: list[str] = []
+    for b in mc.get("broke") or []:
+        argv = b.get("argv")
+        cmd = (shlex.join(str(a) for a in argv)
+               if isinstance(argv, list) and argv else "")
+        rows.append(f"  - `{b.get('id')}` ({b.get('why')})"
+                    + (f": run `{cmd}` in `{b.get('cwd') or '.'}`"
+                       if cmd else ""))
+        rows += [f"      {ln}" for ln in b.get("lines") or []]
+    return MERGE_CHECK_REASK_NOTE.format(
+        base=str(mc.get("pre_sha") or "")[:12], checks="\n".join(rows))
+
+
+async def _merge_check_gate(st: "State", caps: dict, tree: Path,
+                            pre_sha: str, *, label: str,
+                            reask: Callable[..., Awaitable[None]]
+                            ) -> tuple[dict, list[dict]]:
+    """DESIGN §8 *A round's worker sees the merge checks its commit broke*,
+    called right after a round's worker returned and its tree passed I1.
+    Nothing when the run has no gating check or the round's commit (`tree`'s
+    HEAD) is its start `pre_sha`. Else `_ci_round_regressions(st, caps,
+    tree, pre_sha, HEAD, label=)` — the ratchet's own measurement, B*
+    against the round's start — and, while it `broke` a check and fewer than
+    `caps["merge_check_reasks"]` re-asks were spent, `reask(
+    _merge_check_reask_note(mc), "checks")` (the same worker,
+    `_clean_tree_reasker`); a re-ask that raises spends its attempt. A
+    re-ask that moved HEAD is measured again (label `<label>-checks<n>`),
+    one that did not leaves the last measurement standing. Returns `(mc,
+    reasks)`: `mc` the last measurement (of HEAD, carrying `pre_sha` and
+    `post_sha`, which the ratchet reads as its own when they are its
+    commits; `{}` when nothing was measured; `{"error"}` when the
+    measurement raised — it decides nothing and re-asks nobody), `reasks`
+    one `{post_sha, broke[ids], error?}` per re-ask. The caller checks I1
+    again after any re-ask."""
+    if not _ci_gating_recs(st) or not pre_sha:
+        return {}, []
+    cap = int(caps.get("merge_check_reasks",
+                       DEFAULT_CAPS["merge_check_reasks"]))
+    mc: dict = {}
+    asked: list[dict] = []
+    while True:
+        head = await _branch_head_sha(str(tree))
+        if not head or head == pre_sha:
+            return {}, asked
+        if mc.get("post_sha") != head:
+            try:
+                mc = await _ci_round_regressions(
+                    st, caps, tree, pre_sha, head,
+                    label=(f"{label}-checks{len(asked)}" if asked
+                           else label))
+            except Exception as e:
+                mc = {"error": f"{type(e).__name__}: {e}"[:300]}
+                log(f"  {label}: the merge checks raised {mc['error']} — "
+                    "not measured; nobody is re-asked")
+                return mc, asked
+        if not mc.get("broke") or len(asked) >= cap:
+            return mc, asked
+        ids = [str(b.get("id")) for b in mc["broke"]]
+        asked.append({"post_sha": head, "broke": ids})
+        log(f"  {label}: its commit turned {len(ids)} merge check(s) red "
+            f"({', '.join(ids)}) — re-asking its worker to fix them "
+            f"({len(asked)}/{cap})")
+        try:
+            await reask(_merge_check_reask_note(mc), "checks")
+        except Exception as e:
+            asked[-1]["error"] = _brief_worker_exc(e)
+            log(f"  {label}: the re-ask failed ({asked[-1]['error']})")
+
+
+def _merge_checks_of(mc: object, pre_sha: str, post_sha: str) -> dict | None:
+    """`mc` (a `_merge_check_gate` measurement) when it is of the round
+    `pre_sha`..`post_sha` — then the ratchet reads it as its own `steps
+    ["merge_checks"]` — else None: the commit moved after it, or nothing
+    was measured."""
+    if (isinstance(mc, dict) and pre_sha and post_sha
+            and mc.get("pre_sha") == pre_sha
+            and mc.get("post_sha") == post_sha):
+        return mc
+    return None
 
 
 def _format_unmet_required_items_section(
@@ -75330,8 +75443,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 if isinstance(before, dict) and before.get("unmeasured"):
                     before = None
                 # Its merge checks run before any of its tests that cost
-                # more (DESIGN §8 *A round's checks run cheapest first*).
+                # more (DESIGN §8 *A round's checks run cheapest first*); a
+                # measurement its worker's gate already made of this commit
+                # is that early result, whatever it cost (DESIGN §8 *A
+                # round's worker sees the merge checks its commit broke*).
                 held: dict = {}
+                known = _merge_checks_of(steps.get("merge_checks"), pre, post)
+                if known is not None:
+                    held["merge_checks"] = known
                 ahead = _merge_checks_ahead(st, caps, staging, pre, post,
                                             label=label, held=held)
                 ex = await _near_rejection(st, caps, staging, pre, post,
@@ -75367,6 +75486,11 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             fixes nothing is speculative, and worse is counted in cases).
             The decision is on disk before the reset."""
             nonlocal final, final_sha
+            asked = ((gate.get("round_pre") or {}).get("worker")
+                     or {}).get("merge_check_reasks")
+            if asked and (gate.get("round_pre") or {}).get(
+                    "round") == entry.get("round"):
+                entry["merge_check_reasks"] = list(asked)
             pre = entry.get("pre_sha") or ""
             moved = bool(entry.get("results")) and entry.get("sha") != pre
             if moved and pre:
@@ -75434,19 +75558,17 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             _save_gate()
 
         async def _round_unclean(rnd: int, round_pre: str | None,
-                                 prev: list[dict], prev_sha: str) -> bool:
+                                 prev: list[dict], prev_sha: str,
+                                 reask: Callable[..., Awaitable[None]],
+                                 asked: list[dict] | None = None) -> bool:
             """I1 (DESIGN §8 *A worker leaves its tree clean*) after a
             round's worker, crashed or not, before the round is measured:
             still dirty after the re-asks, the round is rolled back to its
-            start by `_settle_round`'s own rule and recorded. True then."""
+            start by `_settle_round`'s own rule and recorded, with the
+            merge-check re-asks `asked` that came before. True then."""
             unclean = await _clean_tree_gate(
                 staging, caps=caps, label=f"acceptance repair round {rnd}",
-                reask=_clean_tree_reasker(
-                    st, caps, log_sid=f"acceptance-repair-r{rnd}",
-                    cwd=str(staging), schema_key="conformer",
-                    system_prompt=_load_prompt("conformer"),
-                    model=models.get("conformer", MODEL_DEFAULT),
-                    effort=EFFORT_ACCEPTANCE_REPAIR, max_turns=120),
+                reask=reask,
                 branch=_compute_run_branch(st.run_id), base=round_pre)
             if not unclean:
                 return False
@@ -75456,7 +75578,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 {"round": rnd, "pre_sha": round_pre,
                  "unclean_tree": unclean[:_UNCLEAN_LINES_MAX],
                  "rollback_reason": "left its tree unclean",
-                 "rollback_causes": ["unclean_tree"]},
+                 "rollback_causes": ["unclean_tree"],
+                 **({"merge_check_reasks": list(asked)} if asked else {})},
                 prev, prev_sha)
             return True
 
@@ -75488,11 +75611,16 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
 
         async def _round_worker(rnd: int, round_pre: str | None,
                                 prev: list[dict], prev_sha: str
-                                ) -> tuple[bool, str | None]:
-            """Round `rnd`'s worker, then I1 on its tree. `(True, None)` when
-            the tree stayed unclean (the round is then recorded rolled back
-            by `_round_unclean`), else `(False, error)` — `error` the
-            worker's failure, None when it returned."""
+                                ) -> tuple[bool, str | None, dict,
+                                           list[dict]]:
+            """Round `rnd`'s worker, then I1 on its tree, then the merge
+            checks its commit broke back to it (`_merge_check_gate`, DESIGN
+            §8 *A round's worker sees the merge checks its commit broke*)
+            and I1 again after a re-ask. `(True, None, {}, reasks)` when the
+            tree stayed unclean (the round is then recorded rolled back by
+            `_round_unclean`), else `(False, error, mc, reasks)` — `error`
+            the worker's failure, None when it returned; `mc` the gate's
+            last measurement."""
             up = [
                 "Run the acceptance repair pass on the merged run branch.",
                 f"LEERIE_DIR is {leerie_dir} (absolute).",
@@ -75531,9 +75659,21 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # and after an earlier round's commit that must not skip the
                 # rollback check.
                 error = _brief_worker_exc(e)
-            if await _round_unclean(rnd, round_pre, prev, prev_sha):
-                return True, None
-            return False, error
+            reask = _clean_tree_reasker(
+                st, caps, log_sid=f"acceptance-repair-r{rnd}",
+                cwd=str(staging), schema_key="conformer",
+                system_prompt=_load_prompt("conformer"),
+                model=models.get("conformer", MODEL_DEFAULT),
+                effort=EFFORT_ACCEPTANCE_REPAIR, max_turns=120)
+            if await _round_unclean(rnd, round_pre, prev, prev_sha, reask):
+                return True, None, {}, []
+            mc, asked = await _merge_check_gate(
+                st, caps, staging, round_pre or "",
+                label=f"acceptance-r{rnd}", reask=reask)
+            if asked and await _round_unclean(rnd, round_pre, prev,
+                                              prev_sha, reask, asked):
+                return True, None, {}, asked
+            return False, error, mc, asked
 
         # A round decided rolled back before a crash finishes its reset.
         last = gate["rounds"][-1] if gate["rounds"] else {}
@@ -75580,13 +75720,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             if done is not None:
                 error = done.get("error")
             else:
-                unclean, error = await _round_worker(rnd, round_pre, prev,
-                                                     prev_sha)
+                unclean, error, mc, asked = await _round_worker(
+                    rnd, round_pre, prev, prev_sha)
                 if unclean:
                     break
-                flight["worker"] = {
-                    "sha": await _branch_head_sha(str(staging)),
-                    "error": error}
+                head = await _branch_head_sha(str(staging))
+                flight["worker"] = {"sha": head, "error": error}
+                if asked:
+                    flight["worker"]["merge_check_reasks"] = asked
+                known = _merge_checks_of(mc, round_pre or "", head)
+                if known is not None:
+                    # A step of the worker's commit, as every step the
+                    # round's record holds: the ratchet reads it as its
+                    # own (`_delivery_ratchet(steps=)`).
+                    flight["merge_checks"] = known
                 # A resume continues the round from this record: the same
                 # attempt (DESIGN §14 *The round ledger*).
                 _round_continues(st, f"acceptance repair round {rnd}")
@@ -84067,14 +84214,29 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
         leerie_dir, st, caps, models, staging, members,
         _redrive_run_test_note(licensed, files, items), effort=effort,
         label=f"{label}-run-test")
+    reask = _clean_tree_reasker(
+        st, caps, log_sid=f"{label}-run-test", cwd=str(staging),
+        schema_key="implementer", system_prompt=_load_prompt("implementer"),
+        model=models.get("implementer", MODEL_DEFAULT), effort=effort,
+        max_turns=120)
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"{label} run-test follow-up",
-        reask=_clean_tree_reasker(
-            st, caps, log_sid=f"{label}-run-test", cwd=str(staging),
-            schema_key="implementer", system_prompt=_load_prompt("implementer"),
-            model=models.get("implementer", MODEL_DEFAULT), effort=effort,
-            max_turns=120),
-        branch=_compute_run_branch(st.run_id), base=pre_sha)
+        reask=reask, branch=_compute_run_branch(st.run_id), base=pre_sha)
+    if not unclean:
+        # Its commit is the round's the ratchet gates: the merge checks it
+        # broke go back to it first (DESIGN §8 *A round's worker sees the
+        # merge checks its commit broke*), then I1 again.
+        mc, asked = await _merge_check_gate(
+            st, caps, staging, pre_sha, label=f"{label}-run-test",
+            reask=reask)
+        if mc:
+            rec_["merge_checks"] = mc
+        if asked:
+            rec_["merge_check_reasks"] = asked
+            unclean = await _clean_tree_gate(
+                staging, caps=caps, label=f"{label} run-test follow-up",
+                reask=reask, branch=_compute_run_branch(st.run_id),
+                base=pre_sha)
     if unclean:
         rec_["void"] = _unclean_reason("its run-test follow-up", unclean)
         _record_unclean_tree(st, "delivery re-drive implementer",
@@ -85896,12 +86058,16 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     `unverified` the prior met items no route read on `post_sha` (a
     failed classifier or judge pack, or an execution item its ID diff did
     not measure — `exec_unchecked`), which the caller marks unknown
-    (`_ratchet_mark_unverified`), never keeps met. `steps`, a dict inside
-    `st.data` recording a round's progress (the acceptance gate's
-    `round_pre`), holds the merge checks once measured: a resume reads them
-    there instead of measuring `post_sha` again (DESIGN §8 *A repair
-    round's progress is recorded step by step, and a resume continues
-    it*)."""
+    (`_ratchet_mark_unverified`), never keeps met. `steps` holds the
+    round's merge checks once measured, read instead of measuring
+    `post_sha` again: the acceptance gate's `round_pre` (a dict inside
+    `st.data`, where a measurement is stored and saved, so a resume reads it
+    — DESIGN §8 *A repair round's progress is recorded step by step, and a
+    resume continues it*; the round's `_merge_check_gate` may already have
+    put it there), or the re-drive's `{"merge_checks": <its gate's
+    measurement>}`, passed only when that measurement is of
+    `pre_sha`..`post_sha`, so never written (DESIGN §8 *A round's worker
+    sees the merge checks its commit broke*)."""
     ex = exec_result or {}
     out: dict = {"pre_sha": pre_sha, "post_sha": post_sha, "prior_met": [],
                  "untouched": [], "commands": [], "execution": [], "exec_flagged": [],
@@ -91472,10 +91638,23 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             checks_first: dict = vrec.setdefault("steps", {}).setdefault(
                 f"merge_checks_first@{post_sha}", {})
             ahead = None
-            if _ci_recorded_sec(st) is not None and not (
-                    await asyncio.to_thread(
-                        _comment_only_files, _run_repo(st), pre_sha,
-                        post_sha, resolve_test_file_globs(st.repo_root))):
+            ships = not await asyncio.to_thread(
+                _comment_only_files, _run_repo(st), pre_sha, post_sha,
+                resolve_test_file_globs(st.repo_root))
+            if ships and "merge_checks" not in checks_first:
+                # A measurement the round's gate already made of this
+                # commit is its early result, whatever it cost (DESIGN §8 *A
+                # round's worker sees the merge checks its commit broke*):
+                # the drive's, or its follow-up's once that moved it.
+                gated = [m for m in (
+                    _merge_checks_of(vrec.get("merge_checks"), pre_sha,
+                                     post_sha),
+                    _merge_checks_of((ge.get("run_test_change") or {})
+                                     .get("merge_checks"), pre_sha,
+                                     post_sha)) if m is not None]
+                if gated:
+                    checks_first["merge_checks"] = gated[-1]
+            if _ci_recorded_sec(st) is not None and ships:
                 ahead = _merge_checks_ahead(
                     st, caps, staging, pre_sha, post_sha,
                     label=f"redrive-r{rnd}g{gi}", held=checks_first)
@@ -91776,12 +91955,24 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # its merge checks run even when it broke a case,
             # since restored regressions may keep it.
             async def ratchet() -> dict:
+                # The merge checks a gate already measured on this very
+                # round are the ratchet's own (DESIGN §8 *A round's worker
+                # sees the merge checks its commit broke*): the drive's, or
+                # its run-test follow-up's when that moved the commit.
+                known = [m for m in (
+                    _merge_checks_of(vrec.get("merge_checks"), pre_sha,
+                                     post_sha),
+                    _merge_checks_of((ge.get("run_test_change") or {})
+                                     .get("merge_checks"), pre_sha,
+                                     post_sha)) if m is not None]
                 try:
                     return await _delivery_ratchet(
                         st, caps, models, efforts, staging, pre_sha,
                         post_sha, exec_result=newv,
                         label=f"redrive-r{rnd}g{gi}",
-                        breaks_may_be_kept=True)
+                        breaks_may_be_kept=True,
+                        steps=({"merge_checks": known[-1]} if known
+                               else None))
                 except Exception as e:
                     return _ratchet_raised(
                         st, e, label=f"redrive-r{rnd}g{gi}")
@@ -93139,15 +93330,32 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # this sees exactly what the implementer left. Still dirty after
                 # the re-asks, the group is rolled back like any other and
                 # recorded.
+                reask = _clean_tree_reasker(
+                    st, caps, log_sid=label,
+                    cwd=str(staging), schema_key="implementer",
+                    system_prompt=_load_prompt("implementer"),
+                    model=drive_models.get("implementer", MODEL_DEFAULT),
+                    effort=effort, max_turns=120)
                 unclean = await _clean_tree_gate(
                     staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
-                    reask=_clean_tree_reasker(
-                        st, caps, log_sid=label,
-                        cwd=str(staging), schema_key="implementer",
-                        system_prompt=_load_prompt("implementer"),
-                        model=drive_models.get("implementer", MODEL_DEFAULT),
-                        effort=effort, max_turns=120),
+                    reask=reask,
                     branch=_compute_run_branch(st.run_id), base=pre_sha)
+                drive_mc: dict = {}
+                if not unclean:
+                    # The merge checks its commit broke go back to the same
+                    # worker before the verdict (DESIGN §8 *A round's worker
+                    # sees the merge checks its commit broke*), then I1 again.
+                    drive_mc, asked = await _merge_check_gate(
+                        st, caps, staging, pre_sha,
+                        label=f"redrive-r{rnd}g{gi}", reask=reask)
+                    if asked:
+                        ge["merge_check_reasks"] = asked
+                        unclean = await _clean_tree_gate(
+                            staging, caps=caps,
+                            label=f"delivery re-drive r{rnd} g{gi}",
+                            reask=reask,
+                            branch=_compute_run_branch(st.run_id),
+                            base=pre_sha)
                 if unclean:
                     ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
                     _record_unclean_tree(st, "delivery re-drive implementer",
@@ -93215,7 +93423,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "round_charges") or {}).get(charge_id) or {}).get(
                         "cells") or []] if charge_id else [],
                     "trade_pairs": [list(p) for p in sorted(trade_pairs)],
-                    "drive_sha": drive_sha, "head": drive_sha, "steps": {}}
+                    "drive_sha": drive_sha, "head": drive_sha, "steps": {},
+                    "merge_checks": drive_mc}
                 rec["in_flight"]["verdict"] = vrec
                 # A resume finishes this group from its record: the same
                 # attempt (DESIGN §14 *The round ledger*).

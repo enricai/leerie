@@ -9663,7 +9663,10 @@ measured for real, so `test_file_durations` holds the slow file's seconds; the
 checks' is the baseline's (`base.wall_sec`, set as the baseline writes it) in
 the acceptance case and a real final pass's in the re-drive case. A cheap red
 check rejects the round with no test run under its label and one measurement of
-its commit; a check recorded dearer than the tests keeps its place; a re-drive
+its commit; a check recorded dearer than the tests keeps its place when the
+round worker's gate (#745) measured nothing of the commit (its measurement made
+to raise), and decides first, its tests never run, when the gate measured it
+(`test_a_check_its_gate_measured_decides_first_whatever_it_costs`); a re-drive
 group that changed a test's comments alone takes no check first, which needs the
 parser (`HAS_TREESITTER`). A re-drive group killed by a real SIGKILL inside the
 ratchet, after a check rejected it first, is finished on resume from its record
@@ -11669,3 +11672,37 @@ it `rolled_back` with the rollback's causes.
 With `_ledger_rollback` not marking the open round, the conformer's round not
 opened, the resume sweep a no-op, or `_flush_round_events` not skipping the
 `seq`s the stream holds, the matching tests fail.
+
+## A round's worker sees the merge checks its commit broke (#745)
+
+A re-drive group or acceptance repair round whose commit turned a gating
+merge check red was rolled back whole, though its worker had never been
+shown the check's diagnostic: only the ratchet measured the checks, after
+the worker ended. `tests/test_round_worker_fixes_its_merge_checks.py` drives
+the real `_run_delivery_redrive` and `_run_acceptance_gate` over a real git
+repo with real check scripts and real B\* reruns; only `claude_p` (each call
+writing the registered transcript a real worker leaves, so its session can be
+resumed), the broker cgroup and the host-pressure gate are stubbed. Pinned: a
+re-drive worker whose commit broke the typecheck is re-asked once, its own
+session resumed (`…-checks1`), with the check, its command and the
+compiler's first error line, fixes it, and the group is kept in round 1 with
+the ratchet reading the gate's second measurement rather than measuring
+again (`test_a_redrive_worker_fixes_the_check_its_commit_broke_in_the_round`);
+a check already red at the round's start re-asks nobody
+(`test_a_check_already_red_at_the_rounds_start_re_asks_nobody`); a worker
+that never fixes it is re-asked `merge_check_reasks` times, each re-ask
+resuming the newest session, nothing measured again, and the round still
+rolled back named
+(`test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back`);
+an acceptance round that broke the build fixes it on its re-ask and is kept
+with one repair round
+(`test_an_acceptance_round_fixes_the_build_its_commit_broke_in_the_round`);
+the re-drive's same-round follow-up (`_redrive_run_test_change`) is re-asked
+the same way and records the gate's measurement of its new head
+(`test_a_run_test_follow_up_fixes_the_check_its_commit_broke`); plus the
+note's rendering and `_merge_checks_of`'s commit match. On origin/main all
+seven fail (the re-drive loses round 1 to round 2, the acceptance round and
+the follow-up have no re-ask); with `_merge_check_gate` disabled the five
+behaviour tests fail; with only the follow-up's gate call removed, its
+test fails; with the ratchet's reuse removed three fail, each on the
+measurement the ratchet then repeats.
