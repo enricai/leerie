@@ -69,6 +69,7 @@ def env(leerie, tmp_path, monkeypatch):
     yield st, staging, caps
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
+              leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS):
         d.clear()
 
@@ -114,8 +115,9 @@ def _is_held(fd: int, p: Path) -> bool:
 
 def test_reuse_keeps_the_install_across_evaluations(leerie, env, hold):
     """A later evaluation at a new commit with the same install inputs keeps
-    the install on disk (the same file) and re-runs the recipe incrementally
-    over it — never a cold reinstall, and the tree is never torn down."""
+    the install on disk (the same file) and does not run it again (the
+    tip's tracked paths are unchanged, #701) — never a cold reinstall, and
+    the tree is never torn down."""
     st, staging, caps = env
     a = _commit(leerie, staging, {"src/a.txt": "2"})
     status, wt = _prepare(leerie, st, caps, a)
@@ -133,9 +135,9 @@ def test_reuse_keeps_the_install_across_evaluations(leerie, env, hold):
     assert wt2.is_dir()
     assert _git(wt2, "rev-parse", "HEAD") == b     # moved to the new commit
     assert _is_held(held, dep)                     # the install was kept
-    assert _count(wt2) == 2                         # re-run incrementally
-    # The kept dependency was found in place, not rewritten: the incremental
-    # install did near-zero work — the saving this change exists for.
+    assert _count(wt2) == 1                         # not run again (#701)
+    # The kept dependency was found in place, not rewritten: the install's
+    # tracked paths are unchanged, so it is not run again at all.
     assert os.stat(dep).st_mtime_ns == dep_mtime
     assert _git(wt2, "status", "--porcelain") == ""
 

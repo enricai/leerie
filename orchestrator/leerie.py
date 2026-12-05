@@ -7948,6 +7948,7 @@ def _forget_installs(tree: Path) -> None:
                  _DEPS_KEPT, _INSTALL_OUTPUTS):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
+    _DEPS_REUSED.discard(real)
 
 
 async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> None:
@@ -53371,20 +53372,34 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # confirm worktree is kept across the run's confirms*).
     is_view = (key in {os.path.realpath(v) for _tip, v in _VIEWS.values()}
                or key in _KEPT_TREES)
-    kept = _DEPS_KEPT.pop(key, ())
-    made: set[str] | None = set(kept) if is_view else None
+    # A view moved, its install kept, to a tip where nothing the install
+    # could observe differs (`_kept_install_moved`) is not installed again:
+    # only its `build` entries run, and its install's record, snapshot and
+    # keys stand as the move verified them (DESIGN §8 *A view moves to the
+    # next tip when the install's inputs are unchanged*; #701).
+    reused = key in _DEPS_REUSED
+    _DEPS_REUSED.discard(key)
+    if reused:
+        log(f"  {log_prefix}: install inputs and tracked paths unchanged "
+            "since leerie's install here — kept, not run again")
+    made: set[str] | None = None
     # In a view, what its `install` entries open there (`_watch_reads`):
     # the install key is read from it. None once an open may have been
     # missed.
-    files: set[str] | None = set() if is_view else None
+    files: set[str] | None = None
     opened: set[str] = set()
-    _INSTALL_OUTPUTS.pop(key, None)
-    _VIEW_INSTALLS.pop(key, None)
-    # A kept helper tree's memo is dropped at the start of a run of the
-    # recipe too, and re-recorded only on a successful install
-    # (`_record_view_install`), so a failed install leaves no stale reuse
-    # entry for the next evaluation or confirm (parity with `_VIEW_INSTALLS`).
-    _KEPT_INSTALLS.pop(key, None)
+    if not reused:
+        kept = _DEPS_KEPT.pop(key, ())
+        made = set(kept) if is_view else None
+        files = set() if is_view else None
+        _INSTALL_OUTPUTS.pop(key, None)
+        _VIEW_INSTALLS.pop(key, None)
+        # A kept helper tree's memo is dropped at the start of a run of the
+        # recipe too, and re-recorded only on a successful install
+        # (`_record_view_install`), so a failed install leaves no stale
+        # reuse entry for the next evaluation or confirm (parity with
+        # `_VIEW_INSTALLS`).
+        _KEPT_INSTALLS.pop(key, None)
     snap_due = False
 
     async def _snap() -> None:
@@ -53414,6 +53429,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         for e in recipe:
             if (e.get("kind") not in ("install", "build")
                     or not e.get("command")):
+                continue
+            if reused and e.get("kind") == "install":
                 continue
             if snap_due and e.get("kind") == "build":
                 await _snap()
@@ -54918,10 +54935,12 @@ _VIEWS: dict[str, tuple[str, Path]] = {}
 # paths its `install` entries made, the listing of every entry under them
 # (zlib, NUL-separated) and a digest of each entry's state.
 InstallSnapshot = tuple[tuple[str, ...], bytes, str]
-# view realpath -> (install key, its install's snapshot, what it read):
-# what the view's install was made from and what it made (DESIGN §8 *A view
-# moves to the next tip when the install's inputs are unchanged*).
-_VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
+# view realpath -> (install key, its install's snapshot, what it read, its
+# tracked-listing key): what the view's install was made from and what it
+# made (DESIGN §8 *A view moves to the next tip when the install's inputs are
+# unchanged*; `_install_keys`).
+_VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
+                                str]] = {}
 # A kept helper tree, kept across a run and moved to the next commit with its
 # install kept the way a view is: one mechanism (`_reuse_or_rebuild_kept_tree`,
 # whose docstring lists every consumer), first made for two — the held-out
@@ -54934,13 +54953,21 @@ _VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
 # `_KEPT_TREES` opts a tree into the view snapshot/key recording that is
 # otherwise `_VIEWS`-only: realpath -> (run repository, tip) its commits live
 # in, so `_install_key` can read the tip's blobs. `_KEPT_INSTALLS` is its
-# `_VIEW_INSTALLS`: realpath -> (install key, snapshot, reads).
+# `_VIEW_INSTALLS`: realpath -> (install key, snapshot, reads,
+# tracked-listing key).
 _KEPT_TREES: dict[str, tuple[Path, str]] = {}
-_KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads"]] = {}
+_KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
+                                str]] = {}
 # view realpath -> the outputs of the install it was moved with, to a new
-# tip: the recipe runs there again in full, and the install finds them in
-# place.
+# tip whose tracked listing differs: the recipe runs there again in full,
+# and the install finds them in place.
 _DEPS_KEPT: dict[str, tuple[str, ...]] = {}
+# The views moved, their install kept, to a tip with both of the install's
+# keys (`_install_keys`): nothing the install could observe differs, so its
+# `install` entries do not run there again, only its `build` entries (DESIGN
+# §8 *A view moves to the next tip when the install's inputs are unchanged*;
+# #701).
+_DEPS_REUSED: set[str] = set()
 # tree realpath -> the snapshot of what its `install` entries made, the last
 # time leerie ran them there and they succeeded (a build's outputs are not
 # among them).
@@ -55030,13 +55057,24 @@ def _drain_reads(w: _ReadWatch) -> bool:
 
 def _install_key(repo: Path, tip: str, recipe: list,
                  reads: InstallReads) -> str | None:
-    """The install key of `tip` (DESIGN §8 *A view moves to the next tip
-    when the install's inputs are unchanged*): the recipe's `install`
-    entries (command, working directory, environment) and, read from the
-    run repository at `tip`, the entry of each file in `reads` (absent:
-    `-`) and the tracked names, with their modes, in each directory in
-    `reads` or holding a file in it. None when git cannot list the tip, a
-    listing that timed out included (a key no install can match)."""
+    """The install key of `tip` (`_install_keys`' first), or None."""
+    keys = _install_keys(repo, tip, recipe, reads)
+    return keys[0] if keys is not None else None
+
+
+def _install_keys(repo: Path, tip: str, recipe: list,
+                  reads: InstallReads) -> tuple[str, str] | None:
+    """The install key of `tip` and its tracked-listing key, from one
+    listing (DESIGN §8 *A view moves to the next tip when the install's
+    inputs are unchanged*). The install key: the recipe's `install` entries
+    (command, working directory, environment) and, read from the run
+    repository at `tip`, the entry of each file in `reads` (absent: `-`)
+    and the tracked names, with their modes, in each directory in `reads`
+    or holding a file in it. The tracked-listing key: the install key and
+    every tracked path of `tip` with its mode, no content — every file the
+    install could only have tested for. A view moved with both equal is not
+    installed again. None when git cannot list the tip, a listing that
+    timed out included (a key no install can match)."""
     try:
         r = subprocess.run(["git", *_git_at(repo), "ls-tree", "-r", "-t",
                             "-z", "--full-tree", tip], capture_output=True,
@@ -55069,7 +55107,12 @@ def _install_key(repo: Path, tip: str, recipe: list,
     for d in sorted(set(opened) | {f.rpartition("/")[0] for f in files}):
         h.update(b"d " + os.fsencode(d) + b"\0"
                  + b"\0".join(sorted(names_in.get(d, []))) + b"\0\0")
-    return h.hexdigest()
+    key = h.hexdigest()
+    whole = hashlib.sha256(key.encode() + b"\0")
+    for path in sorted(meta_of):
+        whole.update(os.fsencode(path) + b"\0"
+                     + meta_of[path].split(b" ", 1)[0] + b"\0")
+    return key, whole.hexdigest()
 
 
 def _ignored_paths(tree: str | Path) -> set[str] | None:
@@ -55635,6 +55678,27 @@ def _view_repo(st: "State", tree: str | Path) -> Path | None:
     return None
 
 
+def _kept_install_moved(tree_key: str,
+                        made: tuple[str, InstallSnapshot, "InstallReads",
+                                    str],
+                        now: tuple[str, str]) -> None:
+    """The tree at `tree_key` was moved with its install `made` kept, to a
+    tip whose keys are `now` (`_install_keys`; the install keys equal). When
+    the tracked-listing keys are equal too, nothing the install could
+    observe differs: its record stands and only its builds run there
+    (`_DEPS_REUSED`). Else the recipe runs there again in full, over the
+    install's outputs in place (`_DEPS_KEPT`). DESIGN §8 *A view moves to
+    the next tip when the install's inputs are unchanged*."""
+    _DEPS_INSTALLED.discard(tree_key)
+    _DEPS_FAILED.pop(tree_key, None)
+    if now[1] == made[3]:
+        _DEPS_REUSED.add(tree_key)
+        _DEPS_KEPT.pop(tree_key, None)
+    else:
+        _DEPS_REUSED.discard(tree_key)
+        _DEPS_KEPT[tree_key] = made[1][0]
+
+
 async def _record_view_install(st: "State", view_key: str,
                                reads: InstallReads) -> None:
     """Record, for the committed view at `view_key`, the install key of its
@@ -55653,10 +55717,12 @@ async def _record_view_install(st: "State", view_key: str,
     if kept_entry is not None:
         reg, tip = kept_entry
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        ikey = await asyncio.to_thread(_install_key, reg, tip, recipe, reads)
+        keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
+                                       reads)
         snap = _INSTALL_OUTPUTS.get(view_key)
-        if ikey is not None and snap is not None:
-            _KEPT_INSTALLS[view_key] = (ikey, snap, reads)
+        if keys is not None and snap is not None:
+            ikey = keys[0]
+            _KEPT_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
             _KEYED_INPUTS[ikey] = (list(recipe), reads)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
@@ -55666,12 +55732,13 @@ async def _record_view_install(st: "State", view_key: str,
             continue
         recipe = (st.data.get("provision") or {}).get("recipe") or []
         reg = await asyncio.to_thread(_view_repo, st, tree_key)
-        ikey = (await asyncio.to_thread(_install_key, reg, tip, recipe,
+        keys = (await asyncio.to_thread(_install_keys, reg, tip, recipe,
                                         reads)
                 if reg is not None else None)
         snap = _INSTALL_OUTPUTS.get(view_key)
-        if ikey is not None and snap is not None:
-            _VIEW_INSTALLS[view_key] = (ikey, snap, reads)
+        if keys is not None and snap is not None:
+            ikey = keys[0]
+            _VIEW_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
             _KEYED_INPUTS[ikey] = (list(recipe), reads)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
@@ -55724,8 +55791,10 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     outputs are leerie's, made in it from the commit (`_measured_tree`).
     Kept while the tip stands. When it moves, the view is moved to the new
     tip with its install kept if the install's inputs are the same there
-    (`_install_key`, `_move_view`), else replaced; either way its install
-    memo is dropped, so the recipe runs there again in full. None when
+    (`_install_keys`, `_move_view`), else replaced. A moved view whose tip
+    also has the tracked listing the install was made at is not installed
+    again (`_DEPS_REUSED`: only its builds run); one whose listing differs
+    has the recipe run there again in full, over the kept install. None when
     `tree` is no worker tree: the caller measures it as it is. A worker
     tree whose branch or checkout cannot be had stops the run (`die`):
     measuring the tree itself would be measuring what may not ship, the
@@ -55754,14 +55823,12 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     made = _VIEW_INSTALLS.get(os.path.realpath(wt))
     if have and have[1].is_dir() and made is not None:
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        now_key = await asyncio.to_thread(_install_key, reg, tip, recipe,
-                                          made[2])
-        if now_key is not None and now_key == made[0] and \
+        now = await asyncio.to_thread(_install_keys, reg, tip, recipe,
+                                      made[2])
+        if now is not None and now[0] == made[0] and \
                 await asyncio.to_thread(_move_view, reg, wt, tip, made[1]):
             _VIEWS[key] = (tip, wt)
-            _DEPS_INSTALLED.discard(os.path.realpath(wt))
-            _DEPS_FAILED.pop(os.path.realpath(wt), None)
-            _DEPS_KEPT[os.path.realpath(wt)] = made[1][0]
+            _kept_install_moved(os.path.realpath(wt), made, now)
             return wt
     _VIEW_INSTALLS.pop(os.path.realpath(wt), None)
 
@@ -55778,6 +55845,7 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     await asyncio.to_thread(_remove)
     _VIEWS.pop(key, None)
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
+    _DEPS_REUSED.discard(os.path.realpath(wt))
     _DEPS_FAILED.pop(os.path.realpath(wt), None)
     add = await _worktree_add_detached_async(st, wt, tip, repo=reg)
     if add.returncode != 0:
@@ -68958,8 +69026,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     `is_view` in `_ensure_worktree_deps` and by `_record_view_install`) —
     but on a failed add it is not, so nothing records an install for a tree
     that is not there. The caller still runs `_ensure_worktree_deps` in `wt`:
-    a kept install finds its own output in place and does only what `tip`
-    needs."""
+    at a `tip` with the tracked listing the install was made at, only the
+    builds run (`_kept_install_moved`, `_DEPS_REUSED`); at another, a kept
+    install finds its own output in place and does only what `tip` needs."""
     key = os.path.realpath(wt)
     made = _KEPT_INSTALLS.get(key)
     # A writer's checkout installed on one side's cache set is not the
@@ -68976,13 +69045,11 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         made = None
     if wt.is_dir() and made is not None:
         recipe = (st.data.get("provision") or {}).get("recipe") or []
-        now_key = await asyncio.to_thread(_install_key, repo, tip, recipe,
-                                          made[2])
-        if now_key is not None and now_key == made[0] and \
+        now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
+                                      made[2])
+        if now is not None and now[0] == made[0] and \
                 await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
-            _DEPS_INSTALLED.discard(key)
-            _DEPS_FAILED.pop(key, None)
-            _DEPS_KEPT[key] = made[1][0]
+            _kept_install_moved(key, made, now)
             _KEPT_TREES[key] = (repo, tip)
             return None
     if writer_checkout:

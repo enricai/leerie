@@ -56,6 +56,7 @@ def env(leerie, tmp_path, monkeypatch):
     yield st, staging, caps
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
+              leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._CLONE_CACHES,
               leerie._CLONE_TIMES):
         d.clear()
@@ -114,9 +115,9 @@ def _like_a_fresh_clone(leerie, wt: Path, tip: str) -> None:
                                          ("falsifier-lane0", "falsifier")])
 def test_a_later_call_keeps_the_install(pin, leerie, env, name, writer):
     """A later call at a new commit with the same install inputs moves the
-    checkout there with its install in place (the same file, the recipe
-    rerun incrementally over it), as a fresh clone of the new commit would
-    present it, with the lane's worker cache recorded again."""
+    checkout there with its install in place (the same file, not run again:
+    the tracked paths are unchanged, #701), as a fresh clone of the new
+    commit would present it, with the lane's worker cache recorded again."""
     st, staging, caps = env
     a = _commit(leerie, staging, {"src/a.txt": "2"})
     wt = _prepare(leerie, st, caps, name, a, writer=writer)
@@ -127,7 +128,7 @@ def test_a_later_call_keeps_the_install(pin, leerie, env, name, writer):
     wt2 = _prepare(leerie, st, caps, name, b, writer=writer)
     assert wt2 == wt
     assert same()            # the install was kept
-    assert _count(wt) == 2                            # rerun over it
+    assert _count(wt) == 1                            # not run again (#701)
     assert (wt / "src" / "a.txt").read_text() == "3"
     _like_a_fresh_clone(leerie, wt, b)
     key = os.path.realpath(wt)
@@ -513,7 +514,8 @@ def test_falsify_items_keeps_its_checkouts_across_calls(
         pin, leerie, tmp_path, monkeypatch):
     """The real `_falsify_items`, called twice on one commit (phase 3's
     drop check, then detection): the second call finds both checkouts it
-    left, moves them and reruns the install over the one already there."""
+    left and moves them with the install already there, not run again —
+    the same commit, nothing the install could observe differs (#701)."""
     from tests.test_delivery_detection import (
         EFFORTS, ITEM, MODELS, _claim, _falsifier_stub, _repo, _st, _staging)
     repo, _ = _repo(tmp_path)
@@ -548,12 +550,13 @@ def test_falsify_items_keeps_its_checkouts_across_calls(
         assert [_count(t) for t in trees] == [1, 1]
         assert call()["enabled"] is True
         assert all(p() for p in pins)              # the installs were kept
-        assert [_count(t) for t in trees] == [2, 2]
+        assert [_count(t) for t in trees] == [1, 1]  # not run again
         for t in trees:
             _like_a_fresh_clone(leerie, t, head)
     finally:
         for d in (leerie._KEPT_TREES, leerie._KEPT_INSTALLS,
-                  leerie._DEPS_KEPT, leerie._INSTALL_OUTPUTS,
+                  leerie._DEPS_KEPT, leerie._DEPS_REUSED,
+                  leerie._INSTALL_OUTPUTS,
                   leerie._CLONE_CACHES, leerie._CLONE_TIMES):
             d.clear()
 
