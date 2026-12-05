@@ -9505,6 +9505,29 @@ later round runs the file. The re-drive case stubs `_ratchet_test_ids` and
 (the controls named, the rollback, the control added), the rest being pinned on
 real runs by the others.
 
+`tests/test_merge_checks_run_first.py` (DESIGN §8 *A round's checks run
+cheapest first*, issue #710) drives the real acceptance gate and the real
+re-drive, built from `test_kept_rounds_keep_merge_checks_green.py`'s worlds, with
+one slow pytest file as the closure and real merge-check scripts confirmed under
+real B\*. It observes through pass-throughs of `_measure_blt` (which test runs
+happened, by label) and `_ci_measure` (which check measurements happened), not
+by stubbing either. The closure's cost is what the run recorded: the start is
+measured for real, so `test_file_durations` holds the slow file's seconds; the
+checks' is the baseline's (`base.wall_sec`, set as the baseline writes it) in
+the acceptance case and a real final pass's in the re-drive case. A cheap red
+check rejects the round with no test run under its label and one measurement of
+its commit; a check recorded dearer than the tests keeps its place; a re-drive
+group that changed a test's comments alone takes no check first, which needs the
+parser (`HAS_TREESITTER`). A re-drive group killed by a real SIGKILL inside the
+ratchet, after a check rejected it first, is finished on resume from its record
+(DESIGN §6 *A delivery re-drive group whose commit is on record is finished,
+never redone*): the record holds `merge_checks_first@<sha>` with the four broken
+checks and `near` as None, and the resume runs neither the checks nor the tests
+under its label. On `origin/main` 5 of its 6 fail (the dearer-check case passes
+there, as it should); with the `ahead` call in `_measure_axes` disabled the two
+rejection cases and the resume case fail; with `checks_first` a plain dict, not
+`vrec.steps`, the resume case fails.
+
 `tests/test_ratchet_ids_behind_a_wrapper_script.py` (DESIGN §9 *Which failures
 are new*) extends the same `Run` with a test command leerie cannot see a runner
 in: a shell script that runs pytest, as `web`'s `pnpm run test` runs

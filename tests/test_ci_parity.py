@@ -464,7 +464,11 @@ def test_the_plain_check_gates_when_its_strict_form_is_untraced(
     # never run (it cannot be traced to anything the CI runs).
     assert lint["selected"] is True
     assert lint["gate"] == "plain"
-    assert lint["base"] == {"rc": 0, "dirty": False}
+    # Its wall is what it costs to reach a verdict (DESIGN §8 *A round's
+    # checks run cheapest first*).
+    base = dict(lint["base"])
+    assert isinstance(base.pop("wall_sec"), float)
+    assert base == {"rc": 0, "dirty": False}
     assert "ratchet" not in lint
     out = capsys.readouterr()
     assert ("lint runs on its plain argv — its strict form is dropped: "

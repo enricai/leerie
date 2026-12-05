@@ -610,7 +610,7 @@ def test_the_execution_route_measures_staging_at_its_commit(
     w = World(leerie, tmp_path)
     seen: list[tuple[str, bool]] = []
 
-    async def ids(st, caps, tree, *, label, log_path):
+    async def ids(st, caps, tree, *, label, log_path, **_kw):
         seen.append((tree, (Path(tree) / "src" / "leftover.ts").exists()))
         return {"ids": [], "files": {}, "command": "t"}
     monkeypatch.setattr(leerie, "_ratchet_test_ids", ids)

@@ -615,7 +615,7 @@ def _reporting_world(leerie, tmp_path, monkeypatch, kind: str,
     boundary here)."""
     w = _restoring_world(leerie, tmp_path, monkeypatch)
 
-    async def ids(st, caps, staging, label):
+    async def ids(st, caps, staging, label, **_kw):
         data = report_of(_git(staging, "show", "HEAD:src/a.ts"))
         cases = leerie._runner_report_cases(kind, data, str(staging)) or []
         failing = leerie._runner_report_failing_ids(kind, data, str(staging))

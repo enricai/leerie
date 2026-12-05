@@ -19463,6 +19463,52 @@ duration. And the replay's distances are over the import graphs of recorded
 trees, so a test reached only by a mention of a changed file's name counts as far
 (none of the verdicts here was).
 
+**A round's checks run cheapest first.** *Issue #710.* The invariant: *a
+round's decisive checks run in order of what they cost to reach a verdict,
+measured from their own recorded durations on this run, so a round a cheap
+check rejects never pays for an expensive one; the tree that ships still has
+every check's result exactly once.* The ordering above covers the test stages
+only. The repository's merge checks (*A kept repair keeps the repository's
+merge checks green*) had a fixed place after them, though a check confirmed
+red alone rolls the round back and is often the cheapest evidence the round
+has. Three rounds in three runs (TypeScript repositories, leerie 0.113.79 and
+0.113.84) were rolled back only for a red lint or typecheck that took
+minutes, after their test closures had run for 68 minutes, 76 minutes and
+2 hours 26 minutes; none of that measurement fed the verdict.
+
+*The rule.* Just before a round's test stage runs (its near stage or its
+closure, when there is something to run), its cost is the sum of the
+recorded durations of the files it will run (every recorded file for a whole
+run; a file with none counts nothing, so the figure is a lower bound, the
+one discovery already sizes by, §9 *Discovery on a tree that may not ship*).
+The merge checks' cost is their own recorded wall time on this run: each
+check's on the newest measured commit that ran them all, else at the
+baseline, plus the preparation of their tree recorded with it. When the
+merge checks cost less, they run there, once, on the round's commit, as the
+ratchet would run them. A check they confirm red rejects the round: the test
+stage, and everything after it (the closure, the base form, B\*, discovery),
+does not run, and the round's test record says it was not measured because a
+merge check rejected the round first. Otherwise their result is the round's:
+the ratchet reads it rather than measuring the same commit again. Either cost
+unknown (nothing recorded yet) leaves the order as it was. No table names a
+tool or a language: the order comes from what this run measured.
+
+*Only a verdict on the commit that ships decides.* An acceptance repair
+round's commit is the one its tests and its checks measure. A re-drive
+group's commit can still move after its tests: its tests' comment-only
+changes go back (*And the round's comments go back, unless a merge check
+needs them*), and that is measured against the merge checks, because a
+comment can be what a check reads (`@ts-expect-error`, a lint suppression).
+So a group takes the merge checks first only when it changed no test file's
+comments alone (`_comment_only_files` is empty); otherwise they keep their
+place after its tests. A group whose commit moves after an early green
+measurement (the same-round follow-up of a test the run wrote) is measured
+again on its new commit by the ratchet, as any new commit is. The early
+result is a measurement of the group's commit like its tests', so it is one
+of the steps the group's record keeps (§6 *A delivery re-drive group whose
+commit is on record is finished, never redone*): a resume reads it, and
+neither runs the checks again nor, when one rejected the group, its tests.
+
 **Every post-execution verdict is of the committed tree.** The invariant:
 *a verdict becomes `met` only on a read of a commit, or on a measurement
 the orchestrator itself made of the committed tree.* Review round 9
@@ -23367,7 +23413,10 @@ note: the check, its command, and the first error lines of its red run.
 That is the kind for behaviour an earlier attempt broke and was reverted,
 so the note says to keep the check passing. A round its tests already
 reject runs no check, and a round rolled back for a check runs no item
-judge, since the tree will not stand. A measurement that raises, or a
+judge, since the tree will not stand. When the checks cost less than the
+round's test stage, they run before it instead (*A round's checks run
+cheapest first*), and the ratchet reads their result: a round they reject
+pays for no test stage, and no commit's checks run twice. A measurement that raises, or a
 worktree that cannot be made, decides nothing and the round is kept, as an
 unsettled test candidate is kept (§9 *Which failures are new*, step 4).
 The tree that ships is still measured before the outcome.
