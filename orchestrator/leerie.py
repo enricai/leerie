@@ -31599,6 +31599,300 @@ def _capture_call(run_dir: Path, record: dict) -> None:
         f.write(line)
         f.flush()
         os.fsync(f.fileno())
+    # The next verdict event names the calls captured since the previous
+    # one (DESIGN §14 *The verdict ledger*), so the runtime never reads
+    # calls.ndjson back.
+    _CALLS_SINCE_VERDICT.setdefault(Path(run_dir), []).append(
+        record["call_id"])
+
+
+# --- The verdict ledger (DESIGN §14 *The verdict ledger*) ------------------
+
+VERDICT_LEDGER = "verdicts.ndjson"
+# {run_dir: [call_id]}: calls captured since that run's last verdict event.
+_CALLS_SINCE_VERDICT: dict[Path, list[str]] = {}
+# Evidence texts are excerpts, never a worker's whole output.
+_VERDICT_TEXT_MAX = 600
+
+
+def _verdict_text(v: object) -> str:
+    return str(v)[:_VERDICT_TEXT_MAX]
+
+
+def _verdict_checks(row: dict) -> list[str]:
+    """The checks recorded on a `delivery_gate.items` row. A re-drive's
+    re-read supersedes the detection judge whose record the row still
+    carries."""
+    out: list[str] = []
+    if isinstance(row.get("redrive_recheck"), dict):
+        out.append("redrive_recheck")
+    elif isinstance(row.get("judge"), dict):
+        out.append(str(row["judge"].get("settled_by") or "judge"))
+    if isinstance(row.get("falsifier"), dict):
+        out.append("falsifier")
+    if isinstance(row.get("test_outcome_part"), dict):
+        out.append("test_id_diff")
+    return out
+
+
+def _verdict_item_evidence(row: dict) -> dict:
+    ev: dict = {}
+    judge = row.get("judge")
+    if isinstance(judge, dict):
+        ev["judge_samples"] = judge.get("samples")
+    rr = row.get("redrive_recheck")
+    nis = (rr if isinstance(rr, dict) else judge
+           if isinstance(judge, dict) else {}).get("not_inspected")
+    if nis is not None:
+        ev["not_inspected"] = bool(nis)
+    fal = row.get("falsifier")
+    if isinstance(fal, dict):
+        ev["falsifier_confirmed"] = bool(fal.get("confirmed"))
+        paths = sorted({str(s["probe_path"])
+                        for s in fal.get("samples") or []
+                        if isinstance(s, dict) and s.get("probe_path")})
+        if paths:
+            ev["probe_paths"] = paths
+    if row.get("new"):
+        ev["new_tests"] = [str(t) for t in row["new"]]
+    if row.get("locations"):
+        ev["locations"] = row["locations"]
+    return ev
+
+
+def _verdict_round(data: dict) -> dict | None:
+    rec = data.get("delivery_redrive")
+    if not isinstance(rec, dict):
+        return None
+    fl = rec.get("in_flight")
+    if isinstance(fl, dict) and "round" in fl:
+        return {"round": fl.get("round"), "group": fl.get("group")}
+    done = [r.get("round") for r in rec.get("rounds") or []
+            if isinstance(r, dict) and isinstance(r.get("round"), int)]
+    return {"round": done[-1], "group": None} if done else None
+
+
+def _verdict_projection(data: dict) -> dict[str, dict]:
+    """The verdicts a state holds, one entry per item, subtask and the task
+    (DESIGN §14 *The verdict ledger*). Pure: what each verdict's own record
+    says — its checks, commit, evidence and reason — never inferred."""
+    out: dict[str, dict] = {}
+    gate = data.get("delivery_gate")
+    redrive_round = _verdict_round(data)
+    if isinstance(gate, dict):
+        final_sha = gate.get("final_sha")
+        for row in gate.get("items") or []:
+            if not (isinstance(row, dict)
+                    and isinstance(row.get("item_index"), int)):
+                continue
+            rr = row.get("redrive_recheck")
+            commit = (rr.get("sha") if isinstance(rr, dict) else final_sha)
+            out[f"item:{row['item_index']}"] = {
+                "kind": "item", "id": row["item_index"],
+                "verdict": row.get("verdict"),
+                "by": list(row.get("by") or []),
+                "checks": _verdict_checks(row),
+                "commit": commit,
+                "tree": (gate.get("final_tree")
+                         if commit is not None and commit == final_sha
+                         else None),
+                "evidence": _verdict_item_evidence(row),
+                "reason": _verdict_text(row.get("reason") or ""),
+                "round": redrive_round,
+            }
+    status = data.get("subtask_status")
+    status = status if isinstance(status, dict) else {}
+    dropped = data.get("dropped_subtasks")
+    dropped = dropped if isinstance(dropped, dict) else {}
+    registries = {k: (data.get(k) if isinstance(data.get(k), dict) else {})
+                  for k in ("blocked", "unconverged_subtasks",
+                            "accepted_blocked", "integration_gate")}
+    for sid in sorted(set(status) | set(dropped), key=str):
+        ev: dict = {}
+        checks: list[str] = []
+        reason = ""
+        drop = dropped.get(sid)
+        if isinstance(drop, dict):
+            checks.append(str(drop.get("reason") or "dropped"))
+            if drop.get("evidence"):
+                ev["evidence"] = _verdict_text(drop["evidence"])
+            if drop.get("checked"):
+                ev["checked"] = [_verdict_text(c) for c in drop["checked"]]
+        if sid in registries["blocked"]:
+            reason = _verdict_text(registries["blocked"][sid])
+            ev["blocked"] = reason
+        unc = registries["unconverged_subtasks"].get(sid)
+        if isinstance(unc, dict):
+            reason = _verdict_text(unc.get("reason") or "")
+            if unc.get("kind"):
+                ev["unconverged_kind"] = unc["kind"]
+        acc = registries["accepted_blocked"].get(sid)
+        if isinstance(acc, dict):
+            checks.append("operator")
+            ev["accepted"] = {"at": acc.get("at"),
+                              "previous_status": acc.get("previous_status"),
+                              "blocker": _verdict_text(
+                                  acc.get("blocker") or ""),
+                              "forced": acc.get("forced")}
+            reason = "accepted by the operator (accept-blocked)"
+        gate_entry = registries["integration_gate"].get(sid)
+        if isinstance(gate_entry, dict):
+            ev["integration"] = {
+                **{k: gate_entry.get(k) for k in
+                   ("outcome", "accepted", "accepted_at")},
+                "defects": len(gate_entry.get("defects") or [])}
+            if gate_entry.get("accepted"):
+                checks.append("operator")
+                reason = ("integration finding accepted by the operator "
+                          "(accept-integration)")
+        rounds = data.get("redrive_rounds")
+        out[f"subtask:{sid}"] = {
+            "kind": "subtask", "id": sid,
+            "verdict": status.get(sid, "dropped"),
+            "by": [], "checks": checks, "commit": None, "tree": None,
+            "evidence": ev, "reason": reason,
+            "round": (rounds.get(sid) if isinstance(rounds, dict)
+                      else None),
+        }
+    # The run-level "no work" decision, one entry per decider, each read from
+    # its own record (DESIGN §8 *No work is declared on executed evidence*).
+    def task(decider: str, verdict: str, evidence: dict,
+             commit: str | None = None) -> None:
+        out[f"task:{decider}"] = {
+            "kind": "task", "id": decider, "verdict": verdict, "by": [],
+            "checks": [decider], "commit": commit, "tree": None,
+            "evidence": evidence, "reason": "", "round": None}
+
+    if "likely_already_satisfied" in data:
+        text = data.get("likely_already_satisfied_evidence") or ""
+        task("classifier",
+             "already_satisfied" if data.get("likely_already_satisfied")
+             else "not_satisfied",
+             {"evidence": _verdict_text(text)} if text else {})
+    judged = data.get("no_work_dispute")
+    verdict = "disputed"
+    if not isinstance(judged, dict):
+        judged, verdict = data.get("no_work_confirmation"), "confirmed"
+    if isinstance(judged, dict):
+        task("no_work_judge", verdict, {
+            "evidence": _verdict_text(judged.get("judge_evidence") or ""),
+            "checked": [_verdict_text(c)
+                        for c in judged.get("checked") or []]})
+    fal = data.get("no_work_falsifier")
+    if isinstance(fal, dict):
+        shown = [d for d in fal.get("confirmed") or [] if isinstance(d, dict)]
+        task("no_work_falsifier",
+             "skipped" if fal.get("skipped") and not shown
+             else "falsified" if shown else "not_falsified",
+             {"probe_paths": sorted({str(d.get("probe") or "")
+                                     for d in shown} - {""}),
+              "items": sorted({d.get("item_index") for d in shown
+                               if isinstance(d.get("item_index"), int)}),
+              **({"skipped": _verdict_text(fal["skipped"])}
+                 if fal.get("skipped") else {})},
+             commit=fal.get("sha"))
+    acc = data.get("no_work_acceptance")
+    if isinstance(acc, dict) and acc.get("verdict"):
+        task("no_work_acceptance", str(acc["verdict"]),
+             {k: acc[k] for k in ("cases", "advisory") if k in acc})
+    if "no_work_required" in data:
+        reasons = data.get("no_work_reasons")
+        task("no_work",
+             "no_work" if data.get("no_work_required") else "work_required",
+             {"reasons": {str(k): _verdict_text(v)
+                          for k, v in reasons.items()}}
+             if isinstance(reasons, dict) and reasons else {})
+    # An entry with no verdict yet is no verdict: never an event.
+    return {k: v for k, v in out.items() if v["verdict"] is not None}
+
+
+def _fold_verdict_ledger(run_dir: Path) -> dict[str, dict]:
+    """The last event body per key of a run's verdict ledger, null verdicts
+    removed: what `_verdict_projection` of the state its last save wrote
+    gives."""
+    path = Path(run_dir) / VERDICT_LEDGER
+    seen: dict[str, dict] = {}
+    if not path.is_file():
+        return seen
+    for ev in _iter_ndjson_records(path):
+        key = ev.get("key")
+        if not isinstance(key, str):
+            continue
+        if ev.get("verdict") is None:
+            seen.pop(key, None)
+        else:
+            seen[key] = {k: ev.get(k) for k in _VERDICT_BODY_KEYS}
+    return seen
+
+
+# The fields an event's comparison is over: a verdict, its checks, commit,
+# evidence or reason changing is a new verdict event; its calls and round
+# describe when it happened, not what it is.
+_VERDICT_BODY_KEYS = ("kind", "id", "verdict", "by", "checks", "commit",
+                      "tree", "evidence", "reason")
+
+
+def _record_verdict_transitions(st: "State") -> None:
+    """Append one `verdicts.ndjson` event per verdict this save persists
+    that the ledger does not already hold (DESIGN §14 *The verdict
+    ledger*). Called only by `State.save()`, after the state is written:
+    the ledger may lag the state by one save, never lead it."""
+    path = st.run_dir / VERDICT_LEDGER
+    if st._verdicts_seen is None:
+        # A process compares against the ledger, never against the state
+        # it loaded: a verdict that reached state.json without an event (a
+        # crash between the two writes, an operator verb the launcher
+        # applied) is recorded now.
+        st._verdicts_seen = _fold_verdict_ledger(st.run_dir)
+        st._verdict_seq = (sum(1 for _ in _iter_ndjson_records(path))
+                           if path.is_file() else 0)
+    projection = _verdict_projection(st.data)
+    # Bodies compared as JSON holds them, so a value the save serialised
+    # differently (a tuple, an int key) is no new verdict.
+    current = {k: json.loads(json.dumps(
+        {f: v.get(f) for f in _VERDICT_BODY_KEYS}))
+        for k, v in projection.items()}
+    events: list[dict] = []
+    for key in sorted(set(st._verdicts_seen) | set(current)):
+        prev, body = st._verdicts_seen.get(key), current.get(key)
+        if body == prev:
+            continue
+        if body is None:
+            body = {**prev, "verdict": None,
+                    "reason": ("verdict_dropped" if prev["kind"] == "item"
+                               else "removed")}
+        events.append({"key": key, **body,
+                       "prev": prev["verdict"] if prev else None,
+                       "round": json.loads(json.dumps(
+                           projection.get(key, {}).get("round")))})
+    if not events:
+        return
+    calls = _CALLS_SINCE_VERDICT.get(Path(st.run_dir), [])
+    ts = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+          + "Z")
+    lines = [json.dumps({"ts": ts, "run_id": st.run_id,
+                         "seq": st._verdict_seq + n, **ev, "calls": calls},
+                        separators=(",", ":")) + "\n"
+             for n, ev in enumerate(events, start=1)]
+    try:
+        with path.open("a") as f:
+            f.write("".join(lines))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno in _OUT_OF_SPACE_ERRNOS:
+            raise DiskLowSpace(
+                f"verdict ledger append failed: {os.strerror(e.errno)} "
+                f"writing {path}") from e
+        raise
+    _CALLS_SINCE_VERDICT.pop(Path(st.run_dir), None)
+    st._verdict_seq += len(events)
+    for ev in events:
+        if ev["verdict"] is None:
+            st._verdicts_seen.pop(ev["key"], None)
+        else:
+            st._verdicts_seen[ev["key"]] = {
+                f: ev[f] for f in _VERDICT_BODY_KEYS}
 
 
 def _collect_memory_sample(st: "State") -> dict:
@@ -37144,6 +37438,11 @@ class State:
     with different run_ids share no on-disk state. See DESIGN.md §6
     and §10."""
 
+    # What the verdict ledger holds and how many events it has, seeded from
+    # it on this process's first save (`_record_verdict_transitions`).
+    _verdicts_seen: dict[str, dict] | None = None
+    _verdict_seq: int = 0
+
     def __init__(
         self,
         leerie_root: Path,
@@ -37303,6 +37602,9 @@ class State:
                     f"{self.path}"
                 ) from e
             raise
+        # Every verdict this save persists is an event in the ledger, here
+        # and nowhere else (DESIGN §14 *The verdict ledger*).
+        _record_verdict_transitions(self)
 
     def bump_workers(self, caps: dict) -> None:
         self.data["worker_count"] = self.data.get("worker_count", 0) + 1

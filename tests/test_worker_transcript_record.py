@@ -273,7 +273,7 @@ LINE_JSON_READERS = {
     "_read_stream": "`claude -p`'s live stdout, which it writes to the "
                     "transcript",
     "_registered_transcripts": "`transcripts.ndjson`, leerie's registry",
-    "_iter_ndjson_records": "`calls.ndjson`",
+    "_iter_ndjson_records": "`calls.ndjson`, `verdicts.ndjson`",
     "_aggregate_calls": "`calls.ndjson`",
     "_memory_peak": "`memory.ndjson`",
     "_selfcheck_calls": "the held-out self-check's `calls.ndjson`",

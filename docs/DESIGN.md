@@ -29722,6 +29722,63 @@ replay the call against a patched prompt (`system_prompt`, `user_content`).
 The `call_type` field is how the judge and heal skills partition their input —
 they always operate on one call_type at a time, matching Beacon's design.
 
+### The verdict ledger: every verdict is an event, written where state is saved
+
+`state.json` holds each verdict's latest value only: a required item's row in
+`delivery_gate.items`, a subtask's `subtask_status`, a subtask dropped before it
+ran (`dropped_subtasks`), and each decider of a run-level "no work" — the
+classifier's claim, the no-work judge, its falsifier, the held-out check and
+the run's final `no_work_required` with its reasons. Every
+writer overwrites in place, so how an item reached its verdict — which check,
+on which tree, with what evidence, after which earlier verdicts — is gone by
+the end of the run. A `met` no check read on the shipped tree (#702) or a false
+"already satisfied" (mode 3) can then be found only by a hand audit, never
+counted across runs.
+
+So every verdict leerie persists is also appended, as one JSON line, to
+
+```
+<state-root>/runs/<run-id>/verdicts.ndjson
+```
+
+**Written at one place, never per caller.** Item verdicts are written by
+detection, the ratchet, the re-drive's re-read and the test-outcome
+re-settlement, and subtask statuses by a dozen sites; every one of them reaches
+the run's record through `State.save()`, and that is where the ledger is
+written. Each save projects the state's verdicts (one entry per `item:<n>`,
+`subtask:<id>` and `task:<decider>`; an entry with no verdict yet is none)
+and appends an event for every entry that differs
+from the last one the ledger holds — a new verdict, or the same verdict on
+another tree, by another check or with other evidence. An entry that
+disappears (a verdict of a tree that no longer ships, dropped) is an event with
+a null verdict. A writer that wants its verdict in the ledger therefore has
+nothing to call: persisting it is recording it.
+
+**Each event carries what produced the verdict, read from the verdict's own
+record:** the previous and new verdict; `by`, the checks that decided an unmet;
+`checks`, the checks recorded on it (a re-drive re-read supersedes the
+detection judge; the falsifier; the failing-test-ID diff); the commit it was
+read on and, when that commit is the one that ships, its tree; the evidence ids
+(falsifier probe files, new failing test ids, judged locations, a satisfied
+subtask's evidence, an operator's acceptance record); the re-drive round and
+group; and the reason of a verdict no check produced (a promotion, a
+settlement, an operator acceptance, a drop). Its `calls` are the `call_id`s of
+the worker calls captured since the previous verdict event, which link it to
+`calls.ndjson` without the runtime ever reading that file.
+
+**The ledger agrees with `state.json`.** Folding it — the last event per entry,
+null entries removed — gives exactly the state's projection. A process seeds
+what it compares against from that fold, never from `state.json`, so a resume
+continues the ledger, and a verdict that reached `state.json` without an event —
+a crash between the state write and the ledger append, or an operator verb the
+launcher applies to `state.json` directly (`accept-blocked`,
+`accept-integration`) — is recorded at the run's next save, with the operator's
+record as its evidence. The state is written first: the ledger can lag it by
+one save, never lead it.
+
+It carries verdicts, ids, paths and short reasons only — no prompt, response or
+credential — and nothing in it depends on the repository's language.
+
 ### §12 applied — prompts are advisory, code enforces
 
 §12 governs this subsystem the same way it governs everything else:
