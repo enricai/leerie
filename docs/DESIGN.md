@@ -29658,6 +29658,21 @@ the same round counts it as spent.**
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the
   subtask is still `in_progress`.
+- **A round handed back spends no budget of any kind.** Every bound on a
+  loop's rounds reads the same draws the owners' counters do, so one round
+  is never spent by one counter and free by another. The delivery
+  re-drive's round ceiling (§8 rule 8) counts a round only when one of its
+  groups drew its members' round and that draw stands: it reached its
+  verdict, or was cut off with a draw that stays spent (a second
+  interruption of the same draw). The group cut off records which, in the
+  save that undoes it: its draws are handed back when each counter it drew
+  reads below its draw. A round that drew nothing — a scheduled
+  escalation, which its own record bounds (§8 rule 8's second exception),
+  or one whose groups were all skipped — spends none of the ceiling
+  either. The ceiling used to count every round on record: in one run,
+  seven of nine rounds were cut off and handed back, the last two were
+  escalations, the ceiling stopped the re-drive with an item unmet, and two
+  of the three members still had a round (#704).
 
 Replayed on the measured run's state, the rule leaves that subtask 1 round
 of 2 after its two interruptions — both hit the same round, one group with

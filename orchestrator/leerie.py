@@ -86820,6 +86820,21 @@ def _redrive_items_unread(st: "State", indices: Iterable[int], sha: str,
                         or {}).get("sha", det_sha) != sha})
 
 
+def _redrive_rounds_spent(rec: dict) -> int:
+    """The delivery re-drive rounds whose charge stands: a round counts when
+    one of its groups drew its members' round (`charge_draws`) and was not
+    cut off with those draws handed back (`interrupted.refunded`). A round
+    that drew nothing — an escalation, which its own record bounds, or one
+    whose groups were all skipped — spends no member's round, so it spends
+    none of the ceiling either: the ceiling and the members' counters count
+    the same draws (DESIGN §13 *A round handed back spends no budget of any
+    kind*; #704)."""
+    return sum(1 for rd in rec.get("rounds") or [] if isinstance(rd, dict)
+               and any(isinstance(ge, dict) and ge.get("charge_draws")
+                       and not (ge.get("interrupted") or {}).get("refunded")
+                       for ge in rd.get("groups") or []))
+
+
 def _redrive_kept_groups(rec: dict) -> list[tuple[int, int, dict]]:
     """`(round, group, entry)` for every re-drive group still in staging's
     history, in the order they landed: it committed (`post_sha` other than
@@ -87808,6 +87823,17 @@ async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
     # open already did; #505). Each bounds a different budget; both apply.
     _redrive_refund_handed(rec, flight.get("handed"), flight.get("paused"))
     _refund_round_charge(st, flight.get("charge"))
+    # The group's entry records whether its draws were handed back, read
+    # from the counters they drew (a draw handed back left its counter below
+    # it), so the round ceiling counts what the members' counters count
+    # (DESIGN §13 *A round handed back spends no budget of any kind*; #704).
+    for rd in rec.get("rounds") or []:
+        for ge in rd.get("groups") or []:
+            if (rd.get("round"), ge.get("group")) == (flight.get("round"),
+                                                      flight.get("group")):
+                ge["interrupted"] = {"refunded": all(
+                    not _round_draw_stands(st, d["path"], int(d["n"]))
+                    for d in ge.get("charge_draws") or [])}
     rec.pop("in_flight", None)
     _settle(st, "redrive")
     st.data["delivery_redrive"] = rec
@@ -88251,6 +88277,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 "cases": list((s_.get("cases") or {}).get(v["file"], [])),
                 "exercised": _redrive_exercised(graph, s_, v["file"])}
 
+    # The round's ordinal, its labels' `r<rnd>`: its position in `rounds`.
+    # The ceiling counts only the rounds whose members' draws stand
+    # (`_redrive_rounds_spent`).
     rnd = len(rec["rounds"])
     max_rounds = cap * max(1, len(subfiles)) + 1
     # The unreproducible items too: never driven, but their saved probe is
@@ -88332,16 +88361,20 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 stopped_on_budget = True
                 break
             rnd += 1
-            if (rnd > max_rounds
+            if (_redrive_rounds_spent(rec) >= max_rounds
                     and not never_handed(open_items() + open_defects())
                     and not _redrive_escalation_open(open_base_forms()
                                                      + open_keep_both())):
-                # Every driven round spends a member's counter, so this never
-                # binds while the budget check holds; it keeps a broken one
-                # from spinning. A drivable item whose evidence no worker was
-                # handed is the exception (DESIGN §8 rule 8): it takes its
-                # swing whatever the count, bounded only by the budget check
-                # above — the count must not stop a first attempt. So is a
+                # Every round counted here drew a member's counter, and only
+                # those — a round cut off and handed back, or an escalation
+                # that draws none, is counted by neither (DESIGN §13 *A round
+                # handed back spends no budget of any kind*; #704) — so this
+                # never binds while the budget check holds; it keeps
+                # a broken one from spinning. A drivable item whose evidence
+                # no worker was handed is the exception (DESIGN §8 rule 8): it
+                # takes its swing whatever the count, bounded only by the
+                # budget check above — the count must not stop a first
+                # attempt. So is a
                 # scheduled escalation not yet attempted (rule 8's second
                 # exception): its own record bounds it.
                 log("  delivery re-drive: round ceiling reached — stopping")
@@ -88527,6 +88560,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # hands its charge back, once*); the verdict closes it.
                     rec["in_flight"]["charge"] = _charge_round(
                         st, [["redrive_rounds", m] for m in members])
+                    # Its draws, kept on its entry: a crash that cuts it off
+                    # reads from them whether they were handed back
+                    # (`_resolve_in_flight_redrive`; DESIGN §13).
+                    ge["charge_draws"] = [
+                        dict(c) for c in st.data["round_charges"][
+                            rec["in_flight"]["charge"]]["cells"]]
                 bf_live = [n for n in live if n["kind"] == "base_form_case"]
                 round_bf |= {n["key"] for n in bf_live}
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
@@ -90738,6 +90777,14 @@ def _close_round_charge(st: "State", ident: str | None) -> None:
 def _round_draw_refunded(st: "State", path: list, n: int) -> bool:
     """Whether the draw of count `n` from `path` was handed back once."""
     return _round_draw_id(path, n) in (st.data.get("round_refunds") or {})
+
+
+def _round_draw_stands(st: "State", path: list, n: int) -> bool:
+    """Whether the draw of count `n` from `path` is spent now: its counter
+    still reads `n` or more. A draw handed back left the counter at `n - 1`
+    (`_refund_round_charge`), and only a later draw raises it again."""
+    got = _round_counter_box(st.data, list(path))
+    return got is not None and int(got[0].get(got[1]) or 0) >= int(n)
 
 
 def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
