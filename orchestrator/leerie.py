@@ -71816,21 +71816,31 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             re-verified."""
             label = f"acceptance-r{entry['round']}"
             pre, post = entry["pre_sha"], entry["sha"]
-            before = (gate.get("test_ids") or {}).get(pre)
-            if isinstance(before, dict) and before.get("unmeasured"):
-                before = None
-            ex = await _near_rejection(st, caps, staging, pre, post, before,
-                                       label=label, log_path=repair_log)
+            # The round's own record: each step it holds is of `post`, the
+            # commit its worker left (`_round_resume`).
+            steps = gate.get("round_pre") or {}
+            ex = steps.get("exec")
             if ex is None:
-                after = await _ids_at(post, f"{label}-ids")
-                ex = await _ratchet_exec(st, caps, staging, pre, before,
-                                         after, label=label,
-                                         log_path=repair_log,
-                                         base_form=True, models=models,
-                                         efforts=efforts)
+                before = (gate.get("test_ids") or {}).get(pre)
+                if isinstance(before, dict) and before.get("unmeasured"):
+                    before = None
+                ex = await _near_rejection(st, caps, staging, pre, post,
+                                           before, label=label,
+                                           log_path=repair_log)
+                if ex is None:
+                    after = await _ids_at(post, f"{label}-ids")
+                    ex = await _ratchet_exec(st, caps, staging, pre, before,
+                                             after, label=label,
+                                             log_path=repair_log,
+                                             base_form=True, models=models,
+                                             efforts=efforts)
+                if steps:
+                    steps["exec"] = ex
+                    _save_gate()
             return await _delivery_ratchet(st, caps, models, efforts,
                                            staging, pre, post,
-                                           exec_result=ex, label=label)
+                                           exec_result=ex, label=label,
+                                           steps=steps or None)
 
         async def _settle_round(entry: dict, prev: list[dict],
                                 prev_sha: str) -> None:
@@ -71920,6 +71930,81 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 prev, prev_sha)
             return True
 
+        async def _round_resume(flight: dict, rnd: int,
+                                round_pre: str | None) -> dict | None:
+            """The worker end `flight` (round `rnd`'s record) holds, when
+            staging is still what that worker left: HEAD the recorded commit
+            and a clean tree. The round then continues from there and its
+            recorded steps are reused (DESIGN §8 *A repair round's progress
+            is recorded step by step, and a resume continues it*). Else
+            None, with every step dropped: they describe a tree that is not
+            staging's."""
+            done = flight.get("worker")
+            if (isinstance(done, dict) and done.get("sha")
+                    and await _branch_head_sha(str(staging)) == done["sha"]
+                    and await _tree_dirt(
+                        staging, branch=_compute_run_branch(st.run_id),
+                        base=round_pre) == []):
+                log(f"  acceptance repair round {rnd}: its worker already "
+                    f"finished on {done['sha'][:12]} — continuing the round "
+                    "from its record")
+                return done
+            stale = [k for k in flight if k not in ("round", "sha")]
+            if stale:
+                for k in stale:
+                    flight.pop(k)
+                _save_gate()
+            return None
+
+        async def _round_worker(rnd: int, round_pre: str | None,
+                                prev: list[dict], prev_sha: str
+                                ) -> tuple[bool, str | None]:
+            """Round `rnd`'s worker, then I1 on its tree. `(True, None)` when
+            the tree stayed unclean (the round is then recorded rolled back
+            by `_round_unclean`), else `(False, error)` — `error` the
+            worker's failure, None when it returned."""
+            up = [
+                "Run the acceptance repair pass on the merged run branch.",
+                f"LEERIE_DIR is {leerie_dir} (absolute).",
+                "Your current working directory IS the integrated staging "
+                "worktree. Make and commit any fixes here. Every commit "
+                "subject must start with `conformer:`.",
+                f"DIFF_BASE: {_diff_base(st)} (compare with "
+                f"`git diff {_diff_base(st)}..HEAD`)",
+                _format_acceptance_task_section(
+                    st.data.get("task", ""),
+                    st.data.get("required_items") or []),
+                *_task_files_section(st),
+                _format_acceptance_failures_section(
+                    final, sets, shown, rnd, shape, rounds,
+                    held_back=bool(hidden)),
+            ]
+            error: str | None = None
+            try:
+                # An exhausted worker budget is no `Exception`: it stops the
+                # run here (DESIGN §13 *An exhausted budget stops the run*).
+                # Every round already committed has had its rollback check —
+                # each round's runs before the next round counts its worker.
+                st.bump_workers(caps)
+                await claude_p(
+                    user_prompt="\n".join(up),
+                    system_prompt=_load_prompt("conformer"),
+                    schema_key="conformer", cwd=str(staging),
+                    allowed_tools=ACT_TOOLS, max_turns=120,
+                    autonomous=True, caps=caps, st=st,
+                    model=models.get("conformer", MODEL_DEFAULT),
+                    effort=EFFORT_ACCEPTANCE_REPAIR,
+                    sid=f"acceptance-repair-r{rnd}")
+            except Exception as e:
+                # Any failure, not only WorkerError/timeout: `claude_p` lets
+                # an OSError spawning the worker (EAGAIN) through unchanged,
+                # and after an earlier round's commit that must not skip the
+                # rollback check.
+                error = _brief_worker_exc(e)
+            if await _round_unclean(rnd, round_pre, prev, prev_sha):
+                return True, None
+            return False, error
+
         # A round decided rolled back before a crash finishes its reset.
         last = gate["rounds"][-1] if gate["rounds"] else {}
         if (last.get("rollback_reason") and "rolled_back" not in last
@@ -71943,6 +72028,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 round_pre = await _branch_head_sha(str(staging))
                 gate["round_pre"] = {"round": rnd, "sha": round_pre}
                 _save_gate()
+            flight = gate["round_pre"]
             # The ratchet's ID diff needs the round's start measured before
             # its worker changes the tree.
             if round_pre:
@@ -71952,46 +72038,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     log(f"  acceptance repair round {rnd}: test IDs at its "
                         f"start not measured ({type(e).__name__}: {e})")
             prev, prev_sha = final, final_sha
-            up = [
-                "Run the acceptance repair pass on the merged run branch.",
-                f"LEERIE_DIR is {leerie_dir} (absolute).",
-                "Your current working directory IS the integrated staging "
-                "worktree. Make and commit any fixes here. Every commit "
-                "subject must start with `conformer:`.",
-                f"DIFF_BASE: {_diff_base(st)} (compare with "
-                f"`git diff {_diff_base(st)}..HEAD`)",
-                _format_acceptance_task_section(
-                    st.data.get("task", ""),
-                    st.data.get("required_items") or []),
-                *_task_files_section(st),
-                _format_acceptance_failures_section(
-                    final, sets, shown, rnd, shape, rounds,
-                    held_back=bool(hidden)),
-            ]
-            try:
-                # An exhausted worker budget is no `Exception`: it stops the
-                # run here (DESIGN §13 *An exhausted budget stops the run*).
-                # Every round already committed has had its rollback check —
-                # each round's runs before the next round counts its worker.
-                st.bump_workers(caps)
-                await claude_p(
-                    user_prompt="\n".join(up),
-                    system_prompt=_load_prompt("conformer"),
-                    schema_key="conformer", cwd=str(staging),
-                    allowed_tools=ACT_TOOLS, max_turns=120,
-                    autonomous=True, caps=caps, st=st,
-                    model=models.get("conformer", MODEL_DEFAULT),
-                    effort=EFFORT_ACCEPTANCE_REPAIR,
-                    sid=f"acceptance-repair-r{rnd}")
-            except Exception as e:
-                # Any failure, not only WorkerError/timeout: `claude_p` lets
-                # an OSError spawning the worker (EAGAIN) through unchanged,
-                # and after an earlier round's commit that must not skip the
-                # rollback check below.
-                if await _round_unclean(rnd, round_pre, prev, prev_sha):
+            done = await _round_resume(flight, rnd, round_pre)
+            if done is not None:
+                error = done.get("error")
+            else:
+                unclean, error = await _round_worker(rnd, round_pre, prev,
+                                                     prev_sha)
+                if unclean:
                     break
-                entry = {"round": rnd, "error": _brief_worker_exc(e),
-                         "pre_sha": round_pre}
+                flight["worker"] = {
+                    "sha": await _branch_head_sha(str(staging)),
+                    "error": error}
+                _save_gate()
+            if error is not None:
+                entry = {"round": rnd, "error": error, "pre_sha": round_pre}
                 # A worker can commit and then fail (a schema miss, a
                 # timeout) — or an interrupted earlier attempt at this round
                 # committed before the resume: when HEAD is not the commit
@@ -71999,32 +72059,45 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # Compared against the verdict's sha, not the HEAD at the
                 # round's start, which already includes a lost attempt's
                 # commits. An unreadable HEAD counts as moved.
-                now = await _branch_head_sha(str(staging))
-                if not now or now != final_sha:
-                    final, final_sha = await _measure(f"gate-r{rnd}")
-                    entry["results"] = final
-                    entry["sha"] = final_sha
+                if "results" in flight:
+                    final, final_sha = flight["results"], flight["results_sha"]
+                    entry.update(results=final, sha=final_sha)
+                else:
+                    now = await _branch_head_sha(str(staging))
+                    if not now or now != final_sha:
+                        final, final_sha = await _measure(f"gate-r{rnd}")
+                        entry.update(results=final, sha=final_sha)
+                        flight.update(results=final, results_sha=final_sha)
+                        _save_gate()
                 await _settle_round(entry, prev, prev_sha)
                 break
-            if await _round_unclean(rnd, round_pre, prev, prev_sha):
-                break
-            # `_evaluate_acceptance_sets` turns a set it cannot place into
-            # no evidence rather than raising, so the rollback check below
-            # always runs on what this round committed.
-            final, final_sha = await _measure(f"gate-r{rnd}")
-            entry = {"round": rnd, "results": final, "sha": final_sha,
-                     "pre_sha": round_pre}
-            if (not _acceptance_measured(final)
-                    and _acceptance_measured(prev)):
-                # Every evaluation installs afresh, so a one-off failure (a
-                # network blip) reads as "nothing measured" — and the loop
-                # stops on a verdict that cannot fail, losing the rounds
-                # left. Measure once more before trusting it.
-                retry, retry_sha = await _measure(f"gate-r{rnd}-retry")
-                entry["retried"] = True
-                if _acceptance_measured(retry):
-                    final, final_sha = retry, retry_sha
-                    entry.update(results=final, sha=final_sha)
+            if "results" in flight:
+                final, final_sha = flight["results"], flight["results_sha"]
+                entry = {"round": rnd, "results": final, "sha": final_sha,
+                         "pre_sha": round_pre}
+                if flight.get("retried"):
+                    entry["retried"] = True
+            else:
+                # `_evaluate_acceptance_sets` turns a set it cannot place
+                # into no evidence rather than raising, so the rollback check
+                # below always runs on what this round committed.
+                final, final_sha = await _measure(f"gate-r{rnd}")
+                entry = {"round": rnd, "results": final, "sha": final_sha,
+                         "pre_sha": round_pre}
+                if (not _acceptance_measured(final)
+                        and _acceptance_measured(prev)):
+                    # Every evaluation installs afresh, so a one-off failure
+                    # (a network blip) reads as "nothing measured" — and the
+                    # loop stops on a verdict that cannot fail, losing the
+                    # rounds left. Measure once more before trusting it.
+                    retry, retry_sha = await _measure(f"gate-r{rnd}-retry")
+                    entry["retried"] = True
+                    if _acceptance_measured(retry):
+                        final, final_sha = retry, retry_sha
+                        entry.update(results=final, sha=final_sha)
+                flight.update(results=final, results_sha=final_sha,
+                              retried=bool(entry.get("retried")))
+                _save_gate()
             # Saved per round: a crash before the rollback check must not
             # lose a spent round, or a resume would run it past the cap.
             await _settle_round(entry, prev, prev_sha)
@@ -81388,7 +81461,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
                             efforts: dict, staging: Path, pre_sha: str,
                             post_sha: str, *, exec_result: dict | None,
                             label: str,
-                            breaks_may_be_kept: bool = False) -> dict:
+                            breaks_may_be_kept: bool = False,
+                            steps: dict | None = None) -> dict:
     """Re-verify the previously met required items after one repair
     (`pre_sha`..`post_sha`, staging at `post_sha`). An item with
     `untouched_paths` is settled in code (`_d1_untouched_verdict`); the
@@ -81408,7 +81482,12 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     `unverified` the prior met items no route read on `post_sha` (a
     failed classifier or judge pack, or an execution item its ID diff did
     not measure — `exec_unchecked`), which the caller marks unknown
-    (`_ratchet_mark_unverified`), never keeps met."""
+    (`_ratchet_mark_unverified`), never keeps met. `steps`, a dict inside
+    `st.data` recording a round's progress (the acceptance gate's
+    `round_pre`), holds the merge checks once measured: a resume reads them
+    there instead of measuring `post_sha` again (DESIGN §8 *A repair
+    round's progress is recorded step by step, and a resume continues
+    it*)."""
     ex = exec_result or {}
     out: dict = {"pre_sha": pre_sha, "post_sha": post_sha, "prior_met": [],
                  "untouched": [], "commands": [], "execution": [], "exec_flagged": [],
@@ -81426,8 +81505,14 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         # green*); a round its tests already reject pays for none, but one
         # that may be kept with its breaks is not rejected by them.
         try:
-            mc = await _ci_round_regressions(st, caps, staging, pre_sha,
-                                             post_sha, label=label)
+            if steps is not None and "merge_checks" in steps:
+                mc = steps["merge_checks"]
+            else:
+                mc = await _ci_round_regressions(st, caps, staging, pre_sha,
+                                                 post_sha, label=label)
+                if steps is not None:
+                    steps["merge_checks"] = mc
+                    st.save()
         except Exception as e:
             mc = {"error": f"{type(e).__name__}: {e}"[:300]}
             log(f"  delivery ratchet {label}: the merge checks raised "

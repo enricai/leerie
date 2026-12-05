@@ -11196,3 +11196,26 @@ disk too), judges both cases, and never measures again, and a later call on
 the same commit classifies nothing. On origin/main both fail (no
 `existing_behaviour` on disk after the stop); with the store moved back after
 the consumers, both fail the same way.
+
+## A repair round's progress is recorded step by step, and a resume continues it (#706)
+
+An acceptance repair round reached `state.json` only when it was settled, so
+every stop after its worker finished (a rate-limit pause, a restart, a login
+expiry) re-ran the worker on top of its own commit and re-measured
+everything. `tests/test_acceptance_round_resume.py` drives the real
+`_run_acceptance_gate` (real git, the real held-out evaluation, the real
+delivery ratchet; only `claude_p` stubbed), stops the process with a
+`BaseException` at one step, reloads `state.json` and runs the gate again.
+Pinned: a stop in the round's evaluation does not re-run its worker, and the
+round settles on the commit that worker left
+(`test_a_stop_in_the_rounds_evaluation_does_not_rerun_its_worker`); a stop
+after the merge checks calls neither the worker, the `gate-r1` evaluation,
+`_near_rejection`, `_ratchet_exec` nor `_ci_round_regressions` again
+(`test_a_stop_after_the_merge_checks_reuses_every_recorded_step`); a worker
+that committed and then raised is not re-run and its error is recorded
+(`test_a_worker_that_committed_then_failed_is_not_rerun`); a record HEAD no
+longer matches runs the worker again
+(`test_a_record_that_does_not_match_staging_redoes_the_round`). On
+origin/main's `leerie.py` all four fail; with `_round_resume`'s match
+disabled the first three fail, each on the worker being run again, and the
+fourth passes.

@@ -22578,6 +22578,28 @@ on the finished task with wrong held-out tests: the repair conformer
 changed code in 3/3 trials, but 0 of the task's 247 regression tests
 and 0 attributable scraper tests (of 1,605) regressed.
 
+**A repair round's progress is recorded step by step, and a resume
+continues it.** *Built 2026-12-05 (#706).* **Invariant:** a resume never
+runs a repair round's worker again when the round's record names the commit
+that worker left and that commit is staging's HEAD with a clean tree. The
+round's record, on disk from its start, gains each step as it ends: the
+worker's end and the commit it left (and its failure, when it failed), then
+each measurement of that commit — the held-out sets, the ratchet's test-axis
+route (near tests, ID closure, base form), the repository's merge checks. A
+resume continues the round at its first step with no record and reuses every
+step it has. A round is redone only when its state on disk cannot be matched
+to its record (HEAD is not the recorded commit, or the tree is not clean, or
+no worker end was recorded); then every recorded step is dropped with it, so
+no measurement of one commit is read as another's. Before this, the round
+reached disk only when it was settled — after the worker, the evaluation and
+the whole ratchet — so every stop in between (a rate-limit pause, a restart
+onto a new release, a login expiry) threw the finished worker away and spent
+another on top of its commit: two runs resumed several times discarded six
+finished repair workers and 1.5–3 h of measurement each, and sat in the gate
+for about 15 hours on round 1. The same shape in the other loops that run a
+worker and then measure its commit (the final conformer, the delivery and
+blocked re-drives) is tracked on its own.
+
 **A repair round that fixes nothing, or makes the verdict worse, is rolled
 back.** Each round is also
 judged on its own, against the verdict before it: a round that committed
