@@ -125,13 +125,9 @@ def test_plain_run_unverified_item_read_on_head_is_no_longer_unverified(
     _assert_no_mismatch(leerie, r)
 
 
-def test_a_pass_that_raises_mid_group_is_undone_before_any_read(
-        leerie, tmp_path, monkeypatch):
-    """The re-drive raises while a group is in flight on a moved HEAD. The
-    phase's exit undoes that round first: staging returns to the group's
-    `pre_sha`, and no item is read on the half-done tree."""
-    r = Replay(leerie, tmp_path, monkeypatch, edit=_fix_mul)
-    # Die on the first save after the kept group moved HEAD.
+def _raised_mid_group(leerie, r) -> tuple[str, dict]:
+    """The re-drive raises on the first save after its group moved HEAD:
+    the group is left in flight. Returns (staging's HEAD, its flight)."""
     real_save = type(r.st).save
     state = {"armed": True}
 
@@ -146,7 +142,20 @@ def test_a_pass_that_raises_mid_group_is_undone_before_any_read(
     r.st.save = real_save.__get__(r.st)
     half_done = _head(r)
     assert half_done != r.head
-    flight = r.st.data["delivery_redrive"]["in_flight"]
+    return half_done, r.st.data["delivery_redrive"]["in_flight"]
+
+
+def test_a_pass_that_raises_mid_group_is_undone_before_any_read(
+        leerie, tmp_path, monkeypatch):
+    """The re-drive raises while a group with no record of its commit is in
+    flight on a moved HEAD (its implementer's partial commit). The phase's
+    exit undoes that round first: staging returns to the group's `pre_sha`,
+    and no item is read on the half-done tree."""
+    r = Replay(leerie, tmp_path, monkeypatch, edit=_fix_mul)
+    half_done, flight = _raised_mid_group(leerie, r)
+    # No record of its commit: the save that would write it never ran.
+    flight.pop("verdict", None)
+    r.st.save()
     reads: list = []
 
     async def no_read(_ld, _st, _c, _m, _e, _s, idx):
@@ -158,6 +167,38 @@ def test_a_pass_that_raises_mid_group_is_undone_before_any_read(
     assert "in_flight" not in r.st.data["delivery_redrive"]
     assert _head(r) == flight["pre_sha"] != half_done
     assert all(h != half_done for h, _ in reads), reads
+    gate = r.st.data["delivery_gate"]
+    assert gate["final_sha"] == _head(r)
+    assert "verdict_dropped" not in gate
+    _assert_no_mismatch(leerie, r)
+
+
+def test_a_pass_that_raises_on_a_recorded_group_finishes_it_before_any_read(
+        leerie, tmp_path, monkeypatch):
+    """The same raise after the group's commit was recorded: the phase's exit
+    finishes the group from its record (#703) — its verdict decides the
+    tree — and nothing is read while it is still in flight."""
+    r = Replay(leerie, tmp_path, monkeypatch, edit=_fix_mul)
+    half_done, flight = _raised_mid_group(leerie, r)
+    assert flight["verdict"]["drive_sha"] == half_done
+    reads: list = []
+
+    async def no_read(_ld, _st, _c, _m, _e, _s, idx):
+        reads.append(("in_flight" in (r.st.data.get("delivery_redrive")
+                                      or {}), list(idx)))
+        return {i: {"unmet": False, "by": [], "evidence": ""} for i in idx}
+    monkeypatch.setattr(leerie, "_redrive_recheck_items", no_read)
+    asyncio.run(leerie._settle_delivery_verdict(
+        r.st.run_dir, r.st, r.caps, MODELS, EFFORTS))
+    rec = r.st.data["delivery_redrive"]
+    assert "in_flight" not in rec
+    assert not any(during for during, _ in reads), reads
+    g = leerie._redrive_group_entry(rec, flight["round"], flight["group"])
+    assert g["post_sha"] == half_done
+    assert _head(r) == (flight["pre_sha"] if g.get("rolled_back")
+                        else half_done)
+    assert not [x for x in r.st.data.get("round_rollbacks") or []
+                if x.get("reason") == "interrupted before it reached a verdict"]
     gate = r.st.data["delivery_gate"]
     assert gate["final_sha"] == _head(r)
     assert "verdict_dropped" not in gate
