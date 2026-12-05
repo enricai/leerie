@@ -95,6 +95,10 @@ def test_a_met_recheck_records_that_its_judge_found_nothing(
         leerie, tmp_path, monkeypatch):
     row, st, head = _recheck(leerie, tmp_path, monkeypatch, met=True)
     assert row["verdict"] == "met"
-    assert row["redrive_recheck"] == {"sha": head, "unmet_parts": [],
+    # `head` is a commit of the judged tree, not of the run's repository
+    # this harness never made, so the stamp's tree is empty; the stub judge
+    # records no call.
+    assert row["redrive_recheck"] == {"sha": head, "tree": "", "call_ids": [],
+                                     "unmet_parts": [],
                                      "not_inspected": False}
     assert st.data["delivery_gate"]["unmet_final"] == []

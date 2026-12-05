@@ -154,8 +154,12 @@ def test_an_unrouted_item_is_read_on_the_tree_the_verdict_is_keyed_to(
     row2 = _row(gate, 2)
     # Its judge typed no part unmet (DESIGN §8 *A re-check keeps what its
     # judge showed*).
-    assert row2["redrive_recheck"] == {"sha": final, "unmet_parts": [],
-                                      "not_inspected": False}
+    # The stamp names the tree it read and the calls that read it (the
+    # verdict ledger's record, DESIGN §14); the judge here is a stub
+    # that records no call.
+    assert row2["redrive_recheck"] == {
+        "sha": final, "tree": _git(staging, "rev-parse", "HEAD^{tree}"),
+        "call_ids": [], "unmet_parts": [], "not_inspected": False}
     assert row2["verdict"] == ("met" if item2_met_when_fixed else "unmet")
     assert ([u["item_index"] for u in gate["unmet_final"]]
             == ([] if item2_met_when_fixed else [2]))

@@ -197,12 +197,16 @@ def test_uncached_sid_probed_once_and_verdict_persisted_both_outcomes(
         "checked": ["a.py"], "base_sha": sha,
         "unsatisfied_reason": None, "equivalent_coverage_exists": None,
         "sibling_invalidation_risk": None,
+        # The stub probe records no call (DESIGN §14 verdict ledger).
+        "call_ids": [],
     }
     assert cache["feat-unsat"] == {
         "satisfied": False, "evidence": "not yet",
         "checked": [], "base_sha": sha,
         "unsatisfied_reason": None, "equivalent_coverage_exists": None,
         "sibling_invalidation_risk": None,
+        # The stub probe records no call (DESIGN §14 verdict ledger).
+        "call_ids": [],
     }
 
 
@@ -305,6 +309,8 @@ def test_verdict_reaches_disk_before_the_sweep_completes(
         "checked": ["a.py"], "base_sha": sha,
         "unsatisfied_reason": None, "equivalent_coverage_exists": None,
         "sibling_invalidation_risk": None,
+        # The stub probe records no call (DESIGN §14 verdict ledger).
+        "call_ids": [],
     }
 
 

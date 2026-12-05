@@ -2663,9 +2663,9 @@ in-flight resolution; no `unverified` clear). Resume rolling back an
 in-flight round before any judge is pinned through the real `_run_phases` in
 `tests/test_resume_interrupted_redrive.py`.
 
-### Every verdict is an event in the verdict ledger (#713)
+### Every verdict is an event in the verdict ledger (#713, #715)
 
-`tests/test_verdict_ledger.py` (11 tests) pins DESIGN §14 *The verdict
+`tests/test_verdict_ledger.py` (19 tests) pins DESIGN §14 *The verdict
 ledger*: every verdict a `State.save()` persists is one `verdicts.ndjson`
 event, and the ledger's fold (`_fold_verdict_ledger`) equals the projection
 of what `state.json` holds. It drives the real `_redrive_apply_item_verdicts`,
@@ -2673,7 +2673,9 @@ of what `state.json` holds. It drives the real `_redrive_apply_item_verdicts`,
 and `_capture_call` on a real `State`, and asserts each event's values. Paths
 covered: the first save's events with their checks, commit, tree and
 evidence; a save changing no verdict appends nothing; a re-drive re-read
-linked to the calls captured since the previous event and to its round; the
+linked to its re-judge's calls (and not to an unrelated call before it) and
+to its round, and the ratchet's downgrade credited to `delivery_ratchet` on
+its commit with no calls; the
 same verdict on another tree; a dropped final verdict as a null event; a
 satisfied subtask and a plan-time drop with their evidence; each decider of a
 run-level no work, through `_finish_no_work_run`, and a later dispute; a row
@@ -2682,6 +2684,27 @@ records the launcher's `accept-blocked` and `accept-integration`, applied to
 `state.json` outside any `State`. On origin/main all 11 fail (no ledger). With the save hook removed
 all 11 fail; with the call link removed 1 fails; seeded from `state.json`
 instead of the ledger 9 fail; without the null-verdict skip 1 fails.
+
+#715 made each event name the calls that reached it (`_calls_collected`,
+a `ContextVar` scope `_capture_call` appends to) and added the detection
+passes (`item:<n>:before`/`:after`), the satisfied probe (`satisfied:<id>`)
+and the integration judge (`integration:<id>`) as entries. Eight more
+tests: the real `claude_p` (`_invoke` stubbed) fills exactly its scope,
+nested and gathered; the real `_filter_satisfied_subtasks` gives each of two
+concurrent probes its own call and base; the real `_delivery_judge_unmet`
+puts the calls `calls.ndjson` holds on the item's detail and the
+`item:0:after` event; both passes' readings, each on its own commit; a
+re-check's own commit, tree and calls; a final verdict's judge-then-falsifier
+call order; a judge's acceptance is not credited to the operator; and the
+real `_run_integration_judge_gate` (reject, repair, re-judge) names the first
+judge call on the rejection and the re-judge's on the acceptance. On
+origin/main 10 of the 19 fail (the 8 new and the 2 whose contract changed).
+Mutations: without the scope append 4 fail; without the pass entries 2;
+without the satisfied/integration entries 4; without the ratchet branch 1;
+without the integration judge's `call_ids` 1; operator credit on `accepted`
+instead of `accepted_at` 1; without the re-check's tree the producer stamps
+in `tests/test_recheck_keeps_judge_parts.py` (1) and
+`tests/test_crashed_rejudge_reads_nothing.py` (2) fail.
 
 ### AWS credentials, EC2 preflight, and the release workflow
 

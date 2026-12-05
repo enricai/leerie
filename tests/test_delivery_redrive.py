@@ -1133,7 +1133,7 @@ def test_falsifier_probe_saved_and_rechecked(leerie, tmp_path, monkeypatch):
     assert st.data["delivery_gate"]["unmet_final"] == []
     row = st.data["delivery_gate"]["items"][0]
     assert row["verdict"] == "met" and row["redrive_recheck"] == {
-        "sha": "sha1", "not_inspected": False}
+        "sha": "sha1", "tree": "", "call_ids": [], "not_inspected": False}
 
     async def unmeasured(st_, caps, tree, sets, label, **kw):
         return [{"index": sets[0]["index"], "passed": False,
