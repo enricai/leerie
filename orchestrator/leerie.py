@@ -1095,6 +1095,10 @@ STATE_FIELDS = (
     # result}.
     # Absent until one is kept.
     "discovery_memo",
+    # Clean held-out discovery reruns kept by their inputs (DESIGN §8 *A
+    # rerun already paid for on a tree is not paid for again*):
+    # {_acceptance_discovery_key(...): count}. Absent until one is kept.
+    "acceptance_discovery_kept",
     # Every test ID a final-side measurement of a run tree failed that its
     # base did not and no B* verdict settled, {id: file} (DESIGN §9
     # *Discovery reruns what the run saw fail*): what makes a coupled file
@@ -69909,7 +69913,9 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                 if pending:
                     discovery = await _acceptance_discover(
                         st, caps, wt, pending, log_path, label,
-                        place, _note, index=s_["index"], suite=suite)
+                        place, _note, index=s_["index"], suite=suite,
+                        keys=await _acceptance_discovery_keys(
+                            st, wt, s_, pending, place, suite))
                     failing += [r for r in pending if r in asserted]
                 for rel in ran:
                     if rel not in failing and seen.get(rel):
@@ -70116,13 +70122,69 @@ def _acceptance_held_signals(set_: dict, rel: str, obs: dict
 _ACCEPTANCE_INTERMITTENT_MAX = 10
 
 
+def _acceptance_discovery_key(tree: str, cmd: str, rel: str,
+                              placed: dict[str, str],
+                              held: Iterable[str]) -> str:
+    """The inputs a held-out discovery rerun of `rel` depends on (DESIGN §8
+    *A rerun already paid for on a tree is not paid for again*): the
+    evaluation tree's committed tree, the command the file runs through,
+    the file, `{placed path: content SHA-256}` over every file the set
+    places, and its held cases; as a hex SHA-256."""
+    payload = json.dumps({"tree": tree, "cmd": cmd, "rel": rel,
+                          "placed": placed, "held": sorted(held)},
+                         sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def _acceptance_discovery_keys(st: "State", wt: Path, s_: dict,
+                                     rels: list[str],
+                                     place: tuple[tuple[str, str], ...],
+                                     suite: dict | None) -> dict[str, str]:
+    """`{rel: _acceptance_discovery_key(...)}` for each of `rels` in the
+    evaluation tree `wt`: none when the tree's commit cannot be read or a
+    placed file cannot be (nothing is then credited or kept), and none for
+    a file with no command."""
+    tree = await _committed_tree_sha(str(wt))
+    if not tree:
+        return {}
+    placed: dict[str, str] = {}
+    for src, r in place:
+        try:
+            data = _read_beneath(Path(s_["dir"]), Path(src),
+                                 limit=READ_LIMIT_TEXT)
+        except OSError:
+            return {}
+        placed[r] = hashlib.sha256(data).hexdigest()
+    keys: dict[str, str] = {}
+    for rel in rels:
+        cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
+               else _acceptance_cmd(st, [rel], str(wt),
+                                    {r: src for src, r in place}))
+        if cmd:
+            keys[rel] = _acceptance_discovery_key(
+                tree, cmd, rel, placed, _acceptance_held_cases(s_, rel))
+    return keys
+
+
+def _keep_acceptance_discovery_run(st: "State", key: str) -> None:
+    """Count one clean discovery rerun under `key`, saved at once so an
+    interruption keeps it."""
+    kept = st.data.get("acceptance_discovery_kept")
+    if not isinstance(kept, dict):
+        kept = {}
+        st.data["acceptance_discovery_kept"] = kept
+    kept[key] = int(kept.get(key) or 0) + 1
+    st.save()
+
+
 async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                                rels: list[str], log_path: Path, label: str,
                                place: tuple[tuple[str, str], ...] | None,
                                note: Callable[[str, dict], bool], *,
                                index: object = None,
                                clock: Callable[[], float] | None = None,
-                               suite: dict | None = None
+                               suite: dict | None = None,
+                               keys: dict[str, str] | None = None
                                ) -> dict:
     """Discovery for held cases (DESIGN §8 *A held case that fails again*,
     rule 2): rerun each of `rels` — defect files with held cases that did
@@ -70132,20 +70194,26 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
     records each failing run and is True when a held case failed with no
     resource signature; such a file is not rerun again. Returns `{files,
     repeats_required, repeats_run, budget_exhausted, found[], incomplete,
-    reason, disabled?}`: `incomplete` when the budget left files pending
-    after fewer than the required rounds (`reason: budget_exhausted`) — so
-    a set never rerun is never read as one rerun clean; `disabled` (and
+    reason, kept_runs, disabled?}` (`kept_runs{file: n}`: the rounds each
+    file was credited from earlier measurements of the same inputs, a
+    credited round counting in `repeats_run`): `incomplete` when the
+    budget left files pending after fewer than the required rounds
+    (`reason: budget_exhausted`) — so a set never rerun is never read as one rerun clean; `disabled` (and
     `reason: disabled`, never incomplete) when the operator set the repeats
     to 0 (DESIGN §8 *A held case that fails again*, rule 2). `place`: the
     set's files, placed in each rerun's sandbox (`_run_acceptance_file`);
-    `suite`: the channel the set's files run through (`_acceptance_set_suite`)."""
+    `suite`: the channel the set's files run through (`_acceptance_set_suite`).
+    `keys` (`_acceptance_discovery_keys`): each keyed file is credited the
+    clean reruns already kept under its key (`kept_runs`), runs only the
+    rounds still owed, and keeps each clean rerun it adds (DESIGN §8 *A
+    rerun already paid for on a tree is not paid for again*)."""
     reps = max(0, min(int(caps.get(
         "acceptance_intermittent_repeats",
         DEFAULT_CAPS["acceptance_intermittent_repeats"])),
         _ACCEPTANCE_INTERMITTENT_MAX))
     out: dict = {"files": list(rels), "repeats_required": reps,
                  "repeats_run": 0, "budget_exhausted": False, "found": [],
-                 "incomplete": False, "reason": ""}
+                 "incomplete": False, "reason": "", "kept_runs": {}}
     if not rels:
         return out
     if reps == 0:
@@ -70153,7 +70221,18 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
         out.update(disabled=True, reason="disabled")
         return out
     clock = clock or time.monotonic
-    pending = list(rels)
+    keys = keys or {}
+    store = st.data.get("acceptance_discovery_kept")
+    store = store if isinstance(store, dict) else {}
+    # The rounds each file already holds on these inputs: rounds of the
+    # tree, not of this measurement.
+    done = {rel: (min(int(store.get(keys[rel]) or 0), reps)
+                  if rel in keys else 0) for rel in rels}
+    out["kept_runs"] = {rel: n for rel, n in done.items() if n}
+    pending = [rel for rel in rels if done[rel] < reps]
+    out["repeats_run"] = min(done[rel] for rel in pending) if pending else reps
+    if not pending:
+        return out
     async with _confirm_hold():
         budget = float(caps.get("confirm_budget_sec",
                                 DEFAULT_CAPS["confirm_budget_sec"]))
@@ -70161,10 +70240,13 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
             await _confirm_gate(caps)
         # After the gate, which its own cap bounds (DESIGN §9 step 2).
         t0 = clock()
-        for i in range(reps):
+        for i in range(min(done[rel] for rel in pending), reps):
             if not pending:
                 break
             for rel in list(pending):
+                if done[rel] > i:
+                    # Credited this round from an earlier measurement.
+                    continue
                 left = budget - (clock() - t0)
                 if left <= 0:
                     out["budget_exhausted"] = True
@@ -70182,6 +70264,8 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                 if v is False and note(rel, obs):
                     pending.remove(rel)
                     out["found"].append(rel)
+                elif v is True and not obs.get("resource") and rel in keys:
+                    _keep_acceptance_discovery_run(st, keys[rel])
             if out["budget_exhausted"]:
                 # A round the budget cut short is not a round run.
                 break

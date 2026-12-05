@@ -22650,6 +22650,34 @@ non-resource reason is the reported defect showing, however rarely. So:
    whatever else it says: run state saved before that change carries
    `incomplete` (reason `repeats_disabled`) for the same setting, and a
    resumed run finalizing over it would otherwise still list it.
+   *A rerun already paid for on a tree is not paid for again.* What a
+   discovery rerun shows depends on nothing but its inputs: the tree
+   measured (its committed content — the evaluation tree is leerie's own,
+   moved to that commit, and what is untracked there its own runs of the
+   commit wrote), the command or channel the file runs through, the file,
+   the content of every file the set places, and the held cases. So every
+   rerun that finished clean — its verdict passing, no resource signature
+   — is kept by those inputs, and a later discovery with the same inputs
+   credits it and runs only the rounds still owed; a file already credited
+   every round is not rerun. The rounds required are rounds of the tree,
+   not of one measurement: a measurement's budget is a slice of that
+   tree's discovery, so a file slower than a tenth of the budget, which no
+   single measurement can finish, finishes across the measurements of its
+   tree instead of starting again at round 0 each time with the same budget
+   and the same shortfall (§9 *A timeout is no verdict*: a measurement is
+   never re-run unchanged with the same budget). A run that showed a held
+   case failing, whatever its signature, is never kept: rule 3 reads only
+   the runs of the measurement it decides. No credit crosses trees — a
+   changed tree is new inputs, and crediting by import closure was measured
+   and rejected (§9 *A tree already discovered is not discovered again*) —
+   and nothing is deferred: a held case is the reported defect, and a
+   partial discovery still catches one failing half the runs. Measured
+   (#738, 0.113.84): a delivery re-drive stopped short on set 2 in rounds
+   r7, r8, r9 and r10 (6 to 9 of 10 rounds each, 1800 s each) and on set 3
+   in r9, every one from round 0; the same tree is measured again at the
+   re-drive's end (`redrive-final`, the commit its last kept round
+   measured), by each held-back measurement of a group after the first,
+   and after a rollback or a resume.
 3. *A held case that failed is never unmeasured.* A set whose held case
    failed at least once, but only with resource signatures (or none
    readable), and that neither rule settled, is not "no evidence": it is
