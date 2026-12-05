@@ -9922,6 +9922,20 @@ group's charges, its round (`in_flight.charge`) and its evidence keys
 (`in_flight.handed`, #544), each once: dropping either call fails it
 (`redrive_rounds` reads `{'s1': 2}`, or `evidence_handed` keeps `0:judge`),
 and it fails on the code before #505, which has no `_charge_round`.
+`tests/test_redrive_marker_clears_per_round.py` (DESIGN §6 *A re-drive
+interrupted mid-round is undone, never integrated*; #707) pins that a
+wave-end round's in-flight marker ends with that subtask's own verdict, not
+its slowest sibling's: the real `phase_execute`, both wave-end re-drives and
+the real resume (`State.load`, `_undo_interrupted_redrives`) over a real
+repo, with only `_settle_subtask` and the coverage measurement scripted.
+Two subtasks are re-driven in one round; `a`'s round settles (blocked:
+`unconverged`; coverage: `complete`), then `b`'s session dies. Reloaded from
+disk, only `b` is still marked, `a`'s count stays spent (`redrive_rounds`,
+`coverage_redrive[a].drawn` read 1), and the resume re-drives `b` alone —
+`a` keeps its status, its coverage round is not marked interrupted and its
+re-drive commit is merged. Both tests fail on the pre-fix code (both
+subtasks marked; `a`'s count handed back to 0), and each fails alone with
+only its own loop's fix undone.
 `tests/test_round_charge_pause.py` (DESIGN §13 *An account pause is not
 charged*, *Each hand-back is announced once*; #639) drives the real `main()`
 with only `_orchestrate` stubbed — it draws a round on the run's `State`,
