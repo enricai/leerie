@@ -83,7 +83,9 @@ def test_a_rollback_is_saved_even_when_its_entry_is_already_there(
     for _ in range(2):
         before = _inode(st)
         leerie._record_round_rollback(st, "implementer", "round 1",
-                                      "broke a test", pre_sha="abc")
+                                      "broke a test",
+                                      causes=["broke_existing_test"],
+                                      pre_sha="abc")
         assert _inode(st) != before
     assert [e["source"] for e in _on_disk(st)] == ["round_rolled_back"]
 

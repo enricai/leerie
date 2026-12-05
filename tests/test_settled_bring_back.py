@@ -534,7 +534,8 @@ def test_a_rollback_that_does_not_land_leaves_no_entry(leerie, tmp_path,
     monkeypatch.setattr(leerie, "_restore_tree", no_land)
     ok = asyncio.run(leerie._roll_back_round(
         st, staging, p1, worker="final conformer", label="round 1",
-        reason="r", where="w", branch=_branch(st.run_id)))
+        reason="r", causes=["unclean_tree"], where="w",
+        branch=_branch(st.run_id)))
     assert ok is False
     assert seen == [{"rewind": p1}]       # written ahead, on disk
     assert "unsettled" not in _disk(st)   # and gone: nothing pinned
@@ -875,8 +876,8 @@ def test_the_primitives_write_ahead_on_disk(leerie, tmp_path, monkeypatch):
                                             branch=_branch(st.run_id)))
     leerie._rewind_done(st)
     assert asyncio.run(leerie._roll_back_round(
-        st, staging, p1, worker="w", label="l", reason="r", where="t",
-        branch=_branch(st.run_id)))
+        st, staging, p1, worker="w", label="l", reason="r",
+        causes=["unclean_tree"], where="t", branch=_branch(st.run_id)))
     assert seen == [{"rewind": p1}, {"rewind": p1}]
     assert "unsettled" not in _disk(st)
     st.release_lock()

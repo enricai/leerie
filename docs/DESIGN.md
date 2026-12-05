@@ -20052,7 +20052,15 @@ repair round, whatever rolled it back, a crash included — is recorded with
 its reason in three places from one call: the run's state
 (`round_rollbacks`), the log, and the PR's *Not verified by this run*. The
 reason is an argument of the operation that rolls the round back
-(`_roll_back_round`), so a new rollback cannot be written without one. Run
+(`_roll_back_round`), so a new rollback cannot be written without one, and
+so is its typed cause — one or more of a closed set (interrupted, an
+unclean tree, a protected path, the implementer's work clobbered, the
+worker failed, no progress, unfinished, a held-out case broken, an existing
+test broken, a met item regressed, a merge check turned red, a met item left
+unchecked, held-out evidence leaked into a commit, a test gate voided, the
+held-out sets left unmeasurable). The
+words and the causes come from one builder, so they cannot disagree; the
+cause is what the round ledger (§14 *The round ledger*) counts. Run
 d7c06fe3 drove this: its only delivery re-drive group fixed six held-back
 cases and was reset for a span of its regression test, and neither the log
 nor the group's record said so; the reason had to be reconstructed by
@@ -30466,6 +30474,93 @@ It carries:
 Like the ledgers it carries verdicts, ids, counts and short reasons, no
 prompt, response or credential, and nothing in it depends on the repository's
 language.
+
+Every structured stream of a run — `calls.ndjson`, `commands.ndjson`,
+`verdicts.ndjson`, `rounds.ndjson` and any stream after them — is one file in
+the run directory, append-only, one complete JSON object per line, each line
+fsynced, written through one appender (`_append_ndjson`), whose full disk is
+the same resumable pause as the state file's. No stream carries a secret or
+an environment value.
+
+### The round ledger
+
+Why a run does not converge is a question about its rounds: the delivery
+re-drive's groups, the subtask re-drives (blocked, completeness, coverage),
+the integration repair rounds, the held-out acceptance repair rounds and the
+conformers' rounds. Until #716 the only record of one was free text in the
+log, a `round_rollbacks` row when it was rolled back, and a charge record
+deleted at its verdict — every audit reconstructed rounds from log lines,
+and convergence could not be measured across runs.
+
+**Every round leaves one `begin` and one `end` event in `rounds.ndjson`,
+made where it opens and where it settles, never per call site.** A
+round opens where its loop writes the round's start to disk (the write-ahead
+a resume reads: a delivery group's `in_flight`, a subtask re-drive's
+`redrive_in_flight`, an acceptance round's `round_pre`, an integration
+round's `in_round`) or, for a conformer round, where its worker is about to
+run; it settles where that write-ahead is cleared. The round's id is the
+pair its rollback already names (§8 *A rollback says why*):
+`"<worker> <label>"`, so a rollback, an open round and a resume's take-back
+of it are one round in the ledger.
+
+- `begin`: the round id, its kind, group and targeted items with their
+  verdict at its start, the commit it started from, its charge (the draws it
+  took from its counters).
+- `end`: the outcome — `kept`, `rolled_back` (with the rollback's typed
+  causes and its words) or `interrupted` (a pause, or a process that ended
+  before the verdict) — the start and end commits, the charge and what was
+  handed back, every repository command it ran and every measurement it was
+  served from the memo, each `kept` or `discarded` with the round, and its
+  items' verdicts now with their changes (`from` → `to`).
+- `rollback`: every rollback recorded (`_record_round_rollback`), with its
+  causes, words, start and end commits and whether it landed — the one place
+  discarded work is counted, whether the round was open (its `end` then says
+  `rolled_back`), already kept (a later round's regression undoing it), or a
+  span of several (the acceptance gate's own reset). A rollback to a commit
+  the open round itself made — past its start — takes away only what came
+  after that commit (a resume undoing a step cut off past a group's recorded
+  commit): the round goes on, and its `end` says how it ended.
+
+**Each event is written once, and never ahead of the state.** An event is
+numbered (`seq`, run-wide) and queued in the state; `State.save()` appends
+the queue after the state is on disk, as it does the verdict ledger, and
+skips every `seq` the stream already holds. A crash before the append leaves
+the events queued in the saved state, and the next save appends them; a crash
+after it leaves them in both, and the `seq` keeps them from being appended
+twice. So the ledger lags the state by at most one save and never says a
+round opened or ended that the state does not.
+
+**A label is a slot; an attempt is its `begin`.** A round a crash or a pause
+cut off is run again under the same label (its counter was handed back, or
+its write-ahead resumed), so the id alone does not tell two attempts apart:
+every `end` and `rollback` names the `seq` of the `begin` it belongs to.
+
+What a round ran is attributed by the round being open in the coroutine
+that runs it, never by matching a tree path: a held-out evaluation runs in a
+helper tree at the round's commit, not in the round's tree.
+
+**A round a resume continues is the same attempt; one it redoes or hands back
+was interrupted.** Some rounds are finished from their record after a crash —
+a delivery group whose commit is on record (§6 *A delivery re-drive group
+whose commit is on record is finished, never redone*), an acceptance round
+whose worker's result is on record — and the round is marked so where that
+record is written. An account pause marks every open round. The one place a
+resumed run takes the run back (`_run_phases`' resume, after its last load
+and before any round can open again) ends every open round not so marked
+`interrupted` — `paused` with its reason, else `process_ended` — with the
+draws the load handed back. A marked round stays open: the code that
+finishes it closes it, and if that code redoes it after all (its record no
+longer matches the tree) or hands it back, the attempt ends `interrupted`
+there, before any new attempt under its label begins.
+
+**A round and the verdict ledger name the same things.** A round's items are
+keyed as the verdict ledger keys its entries (`item:<n>`, `subtask:<id>`, and
+for what only a round targets, `case:<key>`, `set:<n>`, `axis:<name>`), and
+every verdict event names the rounds its save holds that target its entry
+(open, or ending in that save) by id and `begin`. A verdict change and the
+round it happened in are then one join, by key and round, with no inference.
+Rounds per item, the kept/rolled-back ratio and the work a pause lost are
+queries over the two files.
 
 ### §12 applied — prompts are advisory, code enforces
 
