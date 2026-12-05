@@ -706,12 +706,16 @@ def test_verdicts_persisted_for_both_outcomes(leerie, tmp_path, monkeypatch):
         "checked": ["a.py"], "base_sha": sha,
         "unsatisfied_reason": None, "equivalent_coverage_exists": None,
         "sibling_invalidation_risk": None,
+        # The stub probe records no call (DESIGN §14 verdict ledger).
+        "call_ids": [],
     }
     assert cache["feat-002"] == {
         "satisfied": False, "evidence": "not yet",
         "checked": [], "base_sha": sha,
         "unsatisfied_reason": None, "equivalent_coverage_exists": None,
         "sibling_invalidation_risk": None,
+        # The stub probe records no call (DESIGN §14 verdict ledger).
+        "call_ids": [],
     }
 
 

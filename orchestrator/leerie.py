@@ -21751,15 +21751,16 @@ async def _filter_satisfied_subtasks(
             # Only a claude_p failure is caught below as the fail-safe.
             st.bump_workers(caps)
             try:
-                out = await claude_p(
-                    user_prompt=user_prompt, system_prompt=sys_prompt,
-                    schema_key="satisfied_probe", cwd=_judgment_cwd(st),
-                    allowed_tools=TREE_READER_TOOLS, max_turns=20,
-                    autonomous=False, caps=caps, st=st,
-                    model=models["satisfied_probe"],
-                    effort=efforts["satisfied_probe"],
-                    sid=f"satisfied_probe-{sid}",
-                )
+                with _calls_collected() as call_ids:
+                    out = await claude_p(
+                        user_prompt=user_prompt, system_prompt=sys_prompt,
+                        schema_key="satisfied_probe", cwd=_judgment_cwd(st),
+                        allowed_tools=TREE_READER_TOOLS, max_turns=20,
+                        autonomous=False, caps=caps, st=st,
+                        model=models["satisfied_probe"],
+                        effort=efforts["satisfied_probe"],
+                        sid=f"satisfied_probe-{sid}",
+                    )
             except (WorkerError, subprocess.TimeoutExpired) as e:
                 # A probe crash (e.g. claude_p schema failure twice) must
                 # NOT drop the subtask — fail safe toward keeping the work.
@@ -21796,6 +21797,8 @@ async def _filter_satisfied_subtasks(
             "sibling_invalidation_risk": out.get(
                 "sibling_invalidation_risk"),
             "base_sha": base_sha,
+            # The call that reached it (DESIGN §14 *The verdict ledger*).
+            "call_ids": call_ids,
         }
         st.save()
         fresh_reason = _probe_drop_reason(out)
@@ -31840,24 +31843,62 @@ def _capture_call(run_dir: Path, record: dict) -> None:
         f.write(line)
         f.flush()
         os.fsync(f.fileno())
-    # The next verdict event names the calls captured since the previous
-    # one (DESIGN §14 *The verdict ledger*), so the runtime never reads
-    # calls.ndjson back.
-    _CALLS_SINCE_VERDICT.setdefault(Path(run_dir), []).append(
-        record["call_id"])
+    # The one place a call is recorded is the one place its id reaches the
+    # check that made it (DESIGN §14 *The verdict ledger*), so the runtime
+    # never reads calls.ndjson back.
+    for ids in _CALL_SCOPES.get():
+        ids.append(record["call_id"])
+
+
+# The open call scopes of the running task (`_calls_collected`): each a list
+# every worker call beneath it adds its `call_id` to. asyncio copies the
+# context into the tasks a scope gathers, so a scope sees its own calls —
+# its samples', its chunks', its follow-up checks' — and none of a sibling's.
+_CALL_SCOPES: contextvars.ContextVar[tuple[list[str], ...]] = (
+    contextvars.ContextVar("leerie_call_scopes", default=()))
+
+
+@contextlib.contextmanager
+def _calls_collected() -> Iterator[list[str]]:
+    """A scope collecting the `call_id` of every worker call made beneath
+    it, in the order calls.ndjson records them: what a check stores with
+    the verdict it reaches, for the verdict ledger to name."""
+    ids: list[str] = []
+    token = _CALL_SCOPES.set(_CALL_SCOPES.get() + (ids,))
+    try:
+        yield ids
+    finally:
+        _CALL_SCOPES.reset(token)
 
 
 # --- The verdict ledger (DESIGN §14 *The verdict ledger*) ------------------
 
 VERDICT_LEDGER = "verdicts.ndjson"
-# {run_dir: [call_id]}: calls captured since that run's last verdict event.
-_CALLS_SINCE_VERDICT: dict[Path, list[str]] = {}
 # Evidence texts are excerpts, never a worker's whole output.
 _VERDICT_TEXT_MAX = 600
 
 
 def _verdict_text(v: object) -> str:
     return str(v)[:_VERDICT_TEXT_MAX]
+
+
+def _verdict_calls(*records: object) -> list[str]:
+    """The `call_ids` the records name, in order, each once."""
+    out: list[str] = []
+    for r in records:
+        if isinstance(r, dict):
+            for c in r.get("call_ids") or []:
+                if isinstance(c, str) and c not in out:
+                    out.append(c)
+    return out
+
+
+def _falsifier_calls(fal: object) -> list[str]:
+    """The calls of a falsifier record's samples, in sample order."""
+    if not isinstance(fal, dict):
+        return []
+    return _verdict_calls(*(s for s in fal.get("samples") or []
+                            if isinstance(s, dict)))
 
 
 def _verdict_checks(row: dict) -> list[str]:
@@ -31913,6 +31954,96 @@ def _verdict_round(data: dict) -> dict | None:
     return {"round": done[-1], "group": None} if done else None
 
 
+def _verdict_pass_entries(stage: str, judged: object) -> dict[str, dict]:
+    """The verdicts one delivery-judge pass (`judged_before` /
+    `judged_after`) reached, keyed `item:<n>:<stage>`, by the rule every
+    reader of a pass applies: confirmed unmet, else unknown with
+    `_judged_unknown_reason`, else met for an item the pass has a detail
+    for."""
+    if not isinstance(judged, dict):
+        return {}
+    unmet = {u.get("item_index"): u for u in judged.get("unmet") or []
+             if isinstance(u, dict)}
+    out: dict[str, dict] = {}
+    for d in judged.get("details") or []:
+        if not (isinstance(d, dict) and isinstance(d.get("item_index"), int)):
+            continue
+        i = d["item_index"]
+        u = unmet.get(i)
+        why = None if u is not None else _judged_unknown_reason(d)
+        locations = _delivery_unmet_locations(d.get("unmet_parts"))
+        out[f"item:{i}:{stage}"] = {
+            "kind": "item", "id": i, "stage": stage,
+            "verdict": "unmet" if u is not None else
+            "unknown" if why else "met",
+            "by": [str(u.get("settled_by") or "judge")] if u else [],
+            "checks": [str((u or {}).get("settled_by") or "judge")],
+            "commit": judged.get("sha") or None,
+            "tree": judged.get("tree") or None,
+            "evidence": {"judge_samples": d.get("samples"),
+                         "unmet_votes": d.get("unmet_votes"),
+                         **({"locations": locations} if locations else {})},
+            "reason": _verdict_text(why or ""),
+            "calls": _verdict_calls(d), "round": None}
+    return out
+
+
+def _verdict_subtask_check_entries(data: dict) -> dict[str, dict]:
+    """A subtask's satisfied-probe decision (`satisfied:<id>`) and its
+    integration verdict (`integration:<id>`): checks of their own, each with
+    the calls, commit and evidence its record holds."""
+    out: dict[str, dict] = {}
+    cache = data.get("satisfied_probe_cache")
+    for sid, c in (cache.items() if isinstance(cache, dict) else ()):
+        if not isinstance(c, dict):
+            continue
+        fal = c.get("falsifier")
+        paths = sorted({str(x["probe_path"])
+                        for x in (fal or {}).get("samples") or []
+                        if isinstance(x, dict) and x.get("probe_path")}
+                       ) if isinstance(fal, dict) else []
+        out[f"satisfied:{sid}"] = {
+            "kind": "satisfied", "id": sid, "stage": None,
+            "verdict": ("already_satisfied" if c.get("satisfied")
+                        else "not_satisfied"),
+            "by": [],
+            "checks": ["satisfied_probe"] + (["falsifier"]
+                                             if isinstance(fal, dict) else []),
+            "commit": c.get("base_sha") or None, "tree": None,
+            "evidence": {
+                **({"evidence": _verdict_text(c["evidence"])}
+                   if c.get("evidence") else {}),
+                **({"checked": [_verdict_text(x) for x in c["checked"]]}
+                   if c.get("checked") else {}),
+                **({"falsifier_confirmed": bool(fal.get("confirmed"))}
+                   if isinstance(fal, dict) else {}),
+                **({"probe_paths": paths} if paths else {})},
+            "reason": _verdict_text(c.get("unsatisfied_reason") or ""),
+            "calls": _verdict_calls(c) + _falsifier_calls(fal),
+            "round": None}
+    gates = data.get("integration_gate")
+    for sid, g in (gates.items() if isinstance(gates, dict) else ()):
+        if not isinstance(g, dict) or "accepted" not in g:
+            continue
+        by_operator = bool(g.get("accepted_at"))
+        out[f"integration:{sid}"] = {
+            "kind": "integration", "id": sid, "stage": None,
+            "verdict": "accepted" if g.get("accepted") else "not_accepted",
+            "by": [],
+            "checks": ["operator"] if by_operator else ["integration_judge"],
+            "commit": g.get("judged_sha") or g.get("merge_commit_sha") or None,
+            "tree": None,
+            "evidence": {"outcome": g.get("outcome"),
+                         "defects": len(g.get("defects") or [])},
+            "reason": ("integration finding accepted by the operator "
+                       "(accept-integration)" if by_operator
+                       else _verdict_text(g.get("fallback_reason") or "")),
+            # An operator's acceptance stands on the judge's reading, whose
+            # calls the record keeps.
+            "calls": _verdict_calls(g), "round": None}
+    return out
+
+
 def _verdict_projection(data: dict) -> dict[str, dict]:
     """The verdicts a state holds, one entry per item, subtask and the task
     (DESIGN §14 *The verdict ledger*). Pure: what each verdict's own record
@@ -31922,23 +32053,51 @@ def _verdict_projection(data: dict) -> dict[str, dict]:
     redrive_round = _verdict_round(data)
     if isinstance(gate, dict):
         final_sha = gate.get("final_sha")
+        ratchet = data.get("delivery_ratchet")
+        unverified = ((ratchet.get("unverified") or {})
+                      if isinstance(ratchet, dict) else {})
+        for stage in ("before", "after"):
+            out.update(_verdict_pass_entries(stage,
+                                             gate.get(f"judged_{stage}")))
         for row in gate.get("items") or []:
             if not (isinstance(row, dict)
                     and isinstance(row.get("item_index"), int)):
                 continue
+            i = row["item_index"]
+            down = unverified.get(str(i))
+            if row.get("verdict") == "unknown" and isinstance(down, dict):
+                # The ratchet took a met back for want of a read of this
+                # commit: no check read it, and the detection records the
+                # row still carries are not this verdict's.
+                out[f"item:{i}"] = {
+                    "kind": "item", "id": i, "stage": None,
+                    "verdict": "unknown", "by": [],
+                    "checks": ["delivery_ratchet"],
+                    "commit": down.get("sha"), "tree": None,
+                    "evidence": {"label": _verdict_text(
+                        down.get("label") or "")},
+                    "reason": _verdict_text(row.get("reason") or ""),
+                    "calls": [], "round": redrive_round}
+                continue
             rr = row.get("redrive_recheck")
             commit = (rr.get("sha") if isinstance(rr, dict) else final_sha)
-            out[f"item:{row['item_index']}"] = {
-                "kind": "item", "id": row["item_index"],
+            out[f"item:{i}"] = {
+                "kind": "item", "id": i, "stage": None,
                 "verdict": row.get("verdict"),
                 "by": list(row.get("by") or []),
                 "checks": _verdict_checks(row),
                 "commit": commit,
-                "tree": (gate.get("final_tree")
+                # A re-check records the tree it read; final detection's is
+                # the gate's.
+                "tree": (rr.get("tree") or None if isinstance(rr, dict)
+                         else gate.get("final_tree")
                          if commit is not None and commit == final_sha
                          else None),
                 "evidence": _verdict_item_evidence(row),
                 "reason": _verdict_text(row.get("reason") or ""),
+                "calls": (_verdict_calls(rr) if isinstance(rr, dict)
+                          else _verdict_calls(row.get("judge")))
+                + _falsifier_calls(row.get("falsifier")),
                 "round": redrive_round,
             }
     status = data.get("subtask_status")
@@ -31982,27 +32141,28 @@ def _verdict_projection(data: dict) -> dict[str, dict]:
                 **{k: gate_entry.get(k) for k in
                    ("outcome", "accepted", "accepted_at")},
                 "defects": len(gate_entry.get("defects") or [])}
-            if gate_entry.get("accepted"):
+            if gate_entry.get("accepted_at"):
                 checks.append("operator")
                 reason = ("integration finding accepted by the operator "
                           "(accept-integration)")
         rounds = data.get("redrive_rounds")
         out[f"subtask:{sid}"] = {
-            "kind": "subtask", "id": sid,
+            "kind": "subtask", "id": sid, "stage": None,
             "verdict": status.get(sid, "dropped"),
             "by": [], "checks": checks, "commit": None, "tree": None,
-            "evidence": ev, "reason": reason,
+            "evidence": ev, "reason": reason, "calls": [],
             "round": (rounds.get(sid) if isinstance(rounds, dict)
                       else None),
         }
+    out.update(_verdict_subtask_check_entries(data))
     # The run-level "no work" decision, one entry per decider, each read from
     # its own record (DESIGN §8 *No work is declared on executed evidence*).
     def task(decider: str, verdict: str, evidence: dict,
              commit: str | None = None) -> None:
         out[f"task:{decider}"] = {
-            "kind": "task", "id": decider, "verdict": verdict, "by": [],
-            "checks": [decider], "commit": commit, "tree": None,
-            "evidence": evidence, "reason": "", "round": None}
+            "kind": "task", "id": decider, "stage": None, "verdict": verdict,
+            "by": [], "checks": [decider], "commit": commit, "tree": None,
+            "evidence": evidence, "reason": "", "calls": [], "round": None}
 
     if "likely_already_satisfied" in data:
         text = data.get("likely_already_satisfied_evidence") or ""
@@ -32069,8 +32229,8 @@ def _fold_verdict_ledger(run_dir: Path) -> dict[str, dict]:
 # The fields an event's comparison is over: a verdict, its checks, commit,
 # evidence or reason changing is a new verdict event; its calls and round
 # describe when it happened, not what it is.
-_VERDICT_BODY_KEYS = ("kind", "id", "verdict", "by", "checks", "commit",
-                      "tree", "evidence", "reason")
+_VERDICT_BODY_KEYS = ("kind", "id", "stage", "verdict", "by", "checks",
+                      "commit", "tree", "evidence", "reason")
 
 
 def _record_verdict_transitions(st: "State") -> None:
@@ -32102,17 +32262,19 @@ def _record_verdict_transitions(st: "State") -> None:
             body = {**prev, "verdict": None,
                     "reason": ("verdict_dropped" if prev["kind"] == "item"
                                else "removed")}
+        entry = projection.get(key, {})
         events.append({"key": key, **body,
                        "prev": prev["verdict"] if prev else None,
-                       "round": json.loads(json.dumps(
-                           projection.get(key, {}).get("round")))})
+                       "round": json.loads(json.dumps(entry.get("round"))),
+                       # The calls its own record names: the check's, never
+                       # whatever ran since the previous event.
+                       "calls": list(entry.get("calls") or [])})
     if not events:
         return
-    calls = _CALLS_SINCE_VERDICT.get(Path(st.run_dir), [])
     ts = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
           + "Z")
     lines = [json.dumps({"ts": ts, "run_id": st.run_id,
-                         "seq": st._verdict_seq + n, **ev, "calls": calls},
+                         "seq": st._verdict_seq + n, **ev},
                         separators=(",", ":")) + "\n"
              for n, ev in enumerate(events, start=1)]
     try:
@@ -32126,7 +32288,6 @@ def _record_verdict_transitions(st: "State") -> None:
                 f"verdict ledger append failed: {os.strerror(e.errno)} "
                 f"writing {path}") from e
         raise
-    _CALLS_SINCE_VERDICT.pop(Path(st.run_dir), None)
     st._verdict_seq += len(events)
     for ev in events:
         if ev["verdict"] is None:
@@ -64768,7 +64929,7 @@ async def _delivery_judge_unmet(
                 + "; ".join(f"item {i}: {len(ms)} member(s)"
                             for i, ms in sorted(members.items())))
 
-    async def _judge_pack(p: int, pack: list[int]) -> list[dict]:
+    async def _judge_pack_samples(p: int, pack: list[int]) -> list[dict]:
         with_contract = contract_ctx is not None and p == 0
         members = sum(1 for i in pack for e in checklists.get(i) or ()
                       if "member_of" in e)
@@ -65027,9 +65188,24 @@ async def _delivery_judge_unmet(
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
+    # The worker calls each item's verdict rests on: its packs' enumerator
+    # and judge calls, every sample, chunk, re-ask and break check among
+    # them (DESIGN §14 *The verdict ledger*).
+    item_calls: dict[int, list[str]] = {}
+
+    async def _judge_pack(p: int, pack: list[int]) -> list[dict]:
+        with _calls_collected() as ids:
+            samples = await _judge_pack_samples(p, pack)
+        for i in pack:
+            item_calls.setdefault(i, []).extend(ids)
+        return samples
+
     async def _enumerate_limited(p: int, pack: list[int]) -> None:
         async with limit:
-            await _enumerate(p, pack)
+            with _calls_collected() as ids:
+                await _enumerate(p, pack)
+        for i in pack:
+            item_calls.setdefault(i, []).extend(ids)
 
     async with _judge_checkout(st, staging, "delivery-judge") as cwd:
         judge_cwd[0] = cwd
@@ -65062,7 +65238,8 @@ async def _delivery_judge_unmet(
             for i in pack:
                 d = {"item_index": i, "samples": len(samples),
                      "unmet_votes": 0, "rejected": 0, "unmet_parts": [],
-                     "met_evidence": ""}
+                     "met_evidence": "",
+                     "call_ids": list(item_calls.get(i) or [])}
                 if abstained[i]:
                     d["uninspected"] = abstained[i]
                 if i in unread:
@@ -78223,20 +78400,25 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         for n in range(start, start + (0 if confirmed
                                        else k - len(samples))):
             lane = await lanes.get()
-            try:
-                rec = await _sample(i, n, lane)
-            except (WorkerError, subprocess.TimeoutExpired) as e:
-                rec = {"sample": n, "error": _brief_worker_exc(e),
-                       "confirmed": False}
-            except Exception as e:
-                # One sample's local failure (a copy, a git call) is no
-                # evidence either way; the item's other samples still run.
-                log(f"  delivery detection: falsifier sample "
-                    f"{_name(i)}-s{n} raised {type(e).__name__}: {e}")
-                rec = {"sample": n, "error": f"{type(e).__name__}: {e}",
-                       "confirmed": False}
-            finally:
-                lanes.put_nowait(lane)
+            with _calls_collected() as call_ids:
+                try:
+                    rec = await _sample(i, n, lane)
+                except (WorkerError, subprocess.TimeoutExpired) as e:
+                    rec = {"sample": n, "error": _brief_worker_exc(e),
+                           "confirmed": False}
+                except Exception as e:
+                    # One sample's local failure (a copy, a git call) is no
+                    # evidence either way; the item's other samples still
+                    # run.
+                    log(f"  delivery detection: falsifier sample "
+                        f"{_name(i)}-s{n} raised {type(e).__name__}: {e}")
+                    rec = {"sample": n, "error": f"{type(e).__name__}: {e}",
+                           "confirmed": False}
+                finally:
+                    lanes.put_nowait(lane)
+            # The calls this sample made, its re-ask's included (DESIGN §14
+            # *The verdict ledger*).
+            rec["call_ids"] = call_ids
             samples.append(rec)
             if rec.get("confirmed"):
                 # Any-of-k: a later sample cannot change the verdict.
@@ -86634,6 +86816,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                 if isinstance(details.get(i), dict):
                     out[i]["unmet_parts"] = list(
                         details[i].get("unmet_parts") or [])
+                    out[i]["call_ids"] = list(
+                        details[i].get("call_ids") or [])
                 if u is not None:
                     out[i]["locations"] = _delivery_unmet_locations(
                         out[i].get("unmet_parts"))
@@ -87430,6 +87614,7 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                           **({"locations": list(v["locations"])}
                              if v.get("locations") else {})})
     rows = []
+    recheck_tree = _commit_tree(st, sha)
     for r in gate.get("items") or []:
         if isinstance(r, dict) and r.get("item_index") in verdicts:
             v = verdicts[r["item_index"]]
@@ -87438,6 +87623,11 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                  "by": v["by"] if v["unmet"] else [],
                  "redrive_recheck": {
                      "sha": sha,
+                     # The tree read and the calls that read it: the
+                     # verdict ledger's record of this reading (DESIGN §14
+                     # *The verdict ledger*).
+                     "tree": recheck_tree,
+                     "call_ids": list(v.get("call_ids") or []),
                      **({"unmet_parts": list(v["unmet_parts"])}
                         if isinstance(v.get("unmet_parts"), list) else {}),
                      # Always written: a stamp without it is of an older
@@ -95855,9 +96045,12 @@ async def _run_integration_judge_gate(
     if p1 and head != merge_sha:
         judged = await _synthetic_merge(staging, head, p1, p2,
                                         merge_sha) or head
-    verdict = await _integration_judge_verdict(
-        sid, staging, judged, incoming_subtask, integrated_so_far, caps, st,
-        models, efforts)
+    # The calls this verdict rests on, for the verdict ledger (DESIGN §14
+    # *The verdict ledger*).
+    with _calls_collected() as judge_calls:
+        verdict = await _integration_judge_verdict(
+            sid, staging, judged, incoming_subtask, integrated_so_far, caps,
+            st, models, efforts)
     if verdict is None:
         # Infrastructure, not a verdict: the merge passed the mechanical
         # checks, so degrade rather than undo it. Nothing new is persisted.
@@ -95886,7 +96079,8 @@ async def _run_integration_judge_gate(
     # statement about the result is keyed to the commit it was made on*).
     rec.update({"defects": [_integration_defect_label(d) for d in gating],
                 "advisories": advisories, "merge_commit_sha": merge_sha,
-                "judged_sha": judged, "accepted": not gating})
+                "judged_sha": judged, "accepted": not gating,
+                "call_ids": judge_calls})
     if gating and p1:
         # A rejection whose back-out is already certain is saved with the
         # intent to back out, in one save: no saved state reads "rejected"
@@ -95954,8 +96148,10 @@ async def _run_integration_judge_gate(
                 f"integrator {outcome['verdict']} during repair: "
                 f"{outcome.get('diagnosis') or 'no diagnosis'}")
         if outcome.get("judged"):
-            # The verdict below is the round's re-judge, of this commit.
+            # The verdict below is the round's re-judge, of this commit, by
+            # these calls.
             rec["judged_sha"] = outcome["judged"]
+            rec["call_ids"] = list(outcome.get("call_ids") or [])
         if outcome["verdict"] == "pass":
             rec.update({"accepted": True, "outcome": "repaired",
                         "defects": []})
@@ -96079,9 +96275,10 @@ async def _integration_repair_round(
             f"({tests['skipped']})")
     synthetic = await _synthetic_merge(staging, head, p1, p2, merge_sha)
     judged = synthetic or head
-    verdict = await _integration_judge_verdict(
-        sid, staging, judged, incoming, integrated_so_far, caps,
-        st, models, efforts)
+    with _calls_collected() as judge_calls:
+        verdict = await _integration_judge_verdict(
+            sid, staging, judged, incoming, integrated_so_far, caps,
+            st, models, efforts)
     if verdict is None:
         # The re-judge crashed: the round reached no verdict on the repair.
         entry["verdict"] = "rejudge_crashed"
@@ -96091,9 +96288,11 @@ async def _integration_repair_round(
     if not gating and not tests["test_failure"] \
             and not tests["stale_by_other_side"]:
         entry["verdict"] = "pass"
-        return {"verdict": "pass", "judged": judged}
+        return {"verdict": "pass", "judged": judged,
+                "call_ids": judge_calls}
     entry["verdict"] = "checked"
     return {"verdict": "checked", "judged": judged,
+            "call_ids": judge_calls,
             "findings": gating + [_integration_test_defect(t)
                                   for t in tests["test_failure"]],
             "stale": tests["stale_by_other_side"]}
