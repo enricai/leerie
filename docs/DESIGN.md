@@ -20521,7 +20521,10 @@ decides by running the commands itself, instead of asking a reader:
 
 are settled by executing each `argv` — never through `bash -c`, so a path
 like `src/app/[locale]/…` is a literal argument — in the subtask's
-worktree, as `leerie`, inside a capped broker cgroup, spawn-held (§6). A
+worktree, as `leerie`, inside a capped broker cgroup, spawn-held (§6), in
+the environment the repository's CI declares for that same command (§9
+*A command runs in the environment its merge check declares, whoever runs
+it*). A
 command passes on exit 0; a command that fails is re-checked under B\*
 (§9 *Which failures are new*: the host-pressure gate, then up to
 `confirm_pairs` reruns, any exit 0 passing it as `resource_affected`).
@@ -27769,6 +27772,36 @@ it: a report request that adds to a variable the CI sets (pytest's
 report run would collect what the verdict run does not. So discovery runs first, before the base-health baseline. The
 environment is part of a measurement's identity, so a remembered result is
 keyed by it too. An axis no check runs keeps running as before.
+
+**A command runs in the environment its merge check declares, whoever runs
+it.** *Decided 2026-12-05, from issue #708.* The rule above keyed the CI's
+environment by axis, so it reached only the runs leerie makes *as* an axis. A
+subtask's `verify` argv was `pnpm run build`, word for word the argv of a
+merge check whose workflow sets three asset-storage variables; CI parity ran
+that check green at the baseline, and settle-by-execution (§8 *Settled by
+execution*) ran the same argv with no environment of its own. It failed at
+config load for want of the variables on every run, a `nothing_to_change`
+claim was refuted by it, re-driven, and settled `unconverged`
+(`no_op_refuted`) — a failure no worker could prevent, spent two rounds and
+ten B\* reruns on. **Root cause:** the environment belongs to the *command*,
+and a runner that is not an axis had no way to look it up, so one command ran
+under two environments again. **Invariant: every run of a repository command
+takes the environment the repository's CI declares for that same command,
+whoever runs it.** Mechanical and language-agnostic, with the same match as
+above: the run's argv is, word for word, a recorded check's argv at the
+repository root, with a merge-gating trigger, a non-empty environment and its
+provenance holding on the run's staging tree; failing that, a run whose argv
+begins with an axis command's words is a form of that axis and takes the
+axis's environment, as every form of the axis does; failing both, the run
+keeps the process's own. It is read from the recorded checks themselves
+(`ci_parity.checks`, or the discovery's before the baseline records them), so
+there is one source for it. What the run sets itself is composed onto it, as
+above. The settle's B\* re-check keeps no base side: a `verify` argv states
+what must hold once the subtask is done, a required-behaviour check like a
+held-out set, so a failure the base shares still refutes the claim — a
+subtask planned to fix that very failure must not settle by doing nothing.
+The #708 failure was never the base's: in the environment its check
+declares, the command passes on the base and on the subtask's tree alike.
 
 **A merge check that needs the network runs.** *Decided 2026-11-22, with
 *A measurement reaches its inputs too* (§6), from reading the rule; no run

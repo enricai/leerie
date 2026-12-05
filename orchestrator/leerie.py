@@ -59180,6 +59180,38 @@ def _ci_axis_env(st: "State", axis: str) -> dict[str, str]:
     return dict(got) if isinstance(got, dict) else {}
 
 
+def _ci_argv_env(st: "State", argv: list[str],
+                 blt: dict[str, str]) -> dict[str, str]:
+    """The environment the repository's CI declares for `argv`, run by a
+    runner that is not an axis (DESIGN §9 *A command runs in the environment
+    its merge check declares, whoever runs it*): the recorded check that
+    runs exactly `argv` (`_ci_command_env_map`, its provenance read on the
+    staging tree); else the axis environment of the axis command whose words
+    `argv` begins with, longest first, since every form of an axis takes it;
+    else {}. Mechanical: argv words, typed fields."""
+    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    ci = ci if isinstance(ci, dict) else {}
+    checks = ci.get("checks")
+    if checks is None:
+        disc = ci.get("discovery")
+        checks = disc.get("checks") if isinstance(disc, dict) else None
+    if checks:
+        cmd = shlex.join(argv)
+        got = _ci_command_env_map(checks, [cmd], _staging_path(st.run_dir))
+        if cmd in got:
+            return got[cmd]
+    best: tuple[int, str] | None = None
+    for axis, key in _AXIS_CMD_KEY.items():
+        try:
+            words = shlex.split((blt.get(key) or "").strip())
+        except ValueError:
+            continue
+        if (words and list(argv[:len(words)]) == words
+                and (best is None or len(words) > best[0])):
+            best = (len(words), axis)
+    return _ci_axis_env(st, best[1]) if best else {}
+
+
 def _with_ci_env(env: dict[str, str] | None,
                  ci_env: dict[str, str]) -> dict[str, str] | None:
     """`env` (a run's whole environment, None for the process's own) with
@@ -91161,8 +91193,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     """Run `subtask`'s `verify` argvs in `worktree` and decide its claim
     (DESIGN §8 *Settled by execution*). Each argv is exec'd directly —
     never through a shell — inside a capped broker cgroup at the worker
-    caps, spawn-held (`_run_contained`); one that is the repo's build or
-    test command holds a host build slot. A command passes on exit 0; one
+    caps, spawn-held (`_run_contained`), in the environment the
+    repository's CI declares for it (`_ci_argv_env`); one that is the
+    repo's build or test command holds a host build slot. A command passes on exit 0; one
     that fails is re-checked under B* (`_confirm_gate`, then up to
     `confirm_pairs` / `confirm_pairs_escalated` reruns inside
     `confirm_budget_sec`), any exit 0 passing it as `resource_affected`. A
@@ -91239,6 +91272,12 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         nonlocal seq
         seq += 1
         label = f"settle-exec {sid}: {shlex.join(argv)}"
+        # The argv runs in the environment the repository's CI declares for
+        # that same command, as its merge check does (DESIGN §9 *A command
+        # runs in the environment its merge check declares, whoever runs
+        # it*): run without it, a command that needs CI's variables fails
+        # on every tree, and refutes a claim no worker could make good.
+        env = _with_ci_env(None, _ci_argv_env(st, argv, blt))
         # Raises ForbiddenByTask past the loop below: the strip and the
         # check above already refused these, so a hit here is a defect
         # upstream, and it is still never run.
@@ -91251,7 +91290,8 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                     argv, grants=grants, cwd=worktree,
                     name=f"exec-{name_sid}-{seq}",
                     run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
-                    timeout=max(1.0, limit), log_path=log_path, label=label)
+                    timeout=max(1.0, limit), log_path=log_path, label=label,
+                    env=env)
         except OSError as e:
             # Not runnable at all (a missing executable): a real failure.
             return {"rc": None, "tail": f"{type(e).__name__}: {e}",
