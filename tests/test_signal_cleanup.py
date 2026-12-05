@@ -20,6 +20,7 @@ import os
 import re
 import signal as _signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1056,8 +1057,9 @@ def test_terminate_proc_tree_swallows_signal_and_wait_failures(leerie, monkeypat
 # --- Success-path cleanup via _DescendantTracker ---------------------------
 
 @pytest.mark.skipif(
-    os.name == "nt",
-    reason="POSIX-only test.",
+    not _sys0.platform.startswith("linux"),
+    reason="the tracker records a descendant by its /proc start time and "
+           "signals it through a pidfd, both Linux-only",
 )
 def test_descendant_tracker_reaps_orphaned_backgrounded_subprocess(leerie):
     """Even on a clean leader exit, Claude Code's `run_in_background:
@@ -1222,8 +1224,9 @@ def test_descendant_tracker_is_safe_on_nonexistent_pid(leerie):
 
 
 @pytest.mark.skipif(
-    os.name == "nt",
-    reason="POSIX-only test.",
+    not _sys0.platform.startswith("linux"),
+    reason="the tracker records a descendant by its /proc start time and "
+           "signals it through a pidfd, both Linux-only",
 )
 def test_descendant_tracker_records_descendants_during_lifetime(leerie):
     """Verify the tracker actually accumulates PIDs across multiple poll
@@ -1259,6 +1262,168 @@ def test_descendant_tracker_records_descendants_during_lifetime(leerie):
         )
 
     asyncio.run(_run())
+
+
+# --- A reaped descendant is the process that was observed (#712) -----------
+# DESIGN §6 *A reaped descendant is the process that was observed, and the
+# count is what was alive*. The tracker used to SIGKILL every PID it had ever
+# seen and report that lifetime count as "survived `claude -p` exit": a worker
+# that ran a handful of short commands and left one process behind reported
+# them all, and a PID reissued to an unrelated process was killed.
+
+
+def _kill_if_still(pid: int, start: int | None) -> None:
+    """Test cleanup: kill `pid` only while it is still the process started
+    by this test (never a PID the kernel has since reissued)."""
+    if start is not None and leerie._proc_start_time(pid) == start:
+        os.kill(pid, _signal.SIGKILL)
+
+
+@pytest.mark.skipif(not _sys0.platform.startswith("linux"),
+                    reason="/proc and pidfds are Linux-only")
+def test_stop_and_reap_counts_only_the_survivor_not_every_command_run(leerie):
+    """A worker that ran several short commands, all exited, and left one
+    backgrounded process alive reaps exactly that one — and the count it
+    returns (what `_invoke` logs as survivors) is 1, not every descendant
+    the tracker ever observed."""
+    import asyncio
+
+    survivor: list[tuple[int, int | None]] = []
+
+    async def _run() -> int:
+        # Each short command outlives a 0.5 s poll, so the tracker observes
+        # all three; the setsid'd sleep is the one process left behind.
+        proc = await asyncio.create_subprocess_exec(
+            "bash", "-c",
+            "sleep 0.8; sleep 0.8; sleep 0.8; "
+            "setsid sleep 47474 </dev/null >/dev/null 2>&1 & echo $!; "
+            "sleep 1.2",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        tracker = leerie._DescendantTracker(proc.pid)
+        tracker.start()
+        pid = int((await proc.stdout.readline()).strip())
+        survivor.append((pid, leerie._proc_start_time(pid)))
+        await proc.wait()
+        await asyncio.sleep(0.1)
+        return await tracker.stop_and_reap()
+
+    try:
+        reaped = asyncio.run(_run())
+        pid, start = survivor[0]
+        assert start is not None, "the backgrounded sleep was never alive"
+        assert reaped == 1, (
+            f"stop_and_reap reported {reaped} survivors; exactly one process "
+            "(the backgrounded sleep) outlived the worker — the three exited "
+            "`sleep 0.8` commands are not survivors")
+        deadline = time.monotonic() + 5
+        while (leerie._proc_start_time(pid) == start
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
+        assert leerie._proc_start_time(pid) != start, (
+            f"survivor {pid} is still alive after stop_and_reap")
+    finally:
+        for pid, start in survivor:
+            _kill_if_still(pid, start)
+
+
+@pytest.mark.skipif(not _sys0.platform.startswith("linux"),
+                    reason="/proc and pidfds are Linux-only")
+def test_stop_and_reap_never_signals_a_pid_now_naming_another_process(leerie):
+    """A recorded PID whose process is no longer the one observed — here a
+    live, unrelated process recorded under a start time it does not have,
+    which is exactly what a reissued PID looks like — is not signalled and
+    not counted; the same process recorded under its real start time is."""
+    import asyncio
+
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        start = leerie._proc_start_time(other.pid)
+        assert start is not None
+
+        async def _reap(recorded_start: int) -> int:
+            tracker = leerie._DescendantTracker(999_999_999)
+            tracker._seen = {other.pid: recorded_start}
+            return await tracker.stop_and_reap()
+
+        assert asyncio.run(_reap(start + 1)) == 0
+        assert other.poll() is None, (
+            "a process whose start time differs from the recorded one was "
+            "SIGKILLed: the PID was reused, it is not the observed process")
+        # Positive control: the observed process itself IS reaped.
+        assert asyncio.run(_reap(start)) == 1
+        assert other.wait(timeout=5) == -_signal.SIGKILL
+    finally:
+        if other.poll() is None:
+            other.kill()
+            other.wait()
+
+
+@pytest.mark.skipif(not _sys0.platform.startswith("linux"),
+                    reason="/proc and pidfds are Linux-only")
+def test_mid_run_reaper_never_signals_a_pid_now_naming_another_process(
+        leerie, monkeypatch):
+    """The pressure-gated mid-run reaper has the same identity rule: an
+    orphan candidate (alive, ppid == the orchestrator, old enough) recorded
+    under a start time its process does not have is not killed. After the
+    subreaper, every worker's orphans have the orchestrator as parent, so a
+    bare PID match would take another worker's process."""
+    import asyncio
+
+    other = subprocess.Popen(["sleep", "30"])  # ppid == os.getpid()
+    try:
+        start = leerie._proc_start_time(other.pid)
+        assert start is not None
+        monkeypatch.setattr(leerie, "_enumerate_descendants",
+                            lambda pid: set())
+        monkeypatch.setattr(leerie, "_cgroup_stat",
+                            lambda sid: (95, 100, 0, 0))  # critical pressure
+        monkeypatch.setattr(leerie, "_PID_REAP_CRITICAL_AGE_SEC", 0)
+
+        async def _run() -> None:
+            tracker = leerie._DescendantTracker(999_999_999,
+                                                cgroup_sid="cg-reused")
+            tracker._seen = {other.pid: start + 1}
+            tracker.start()
+            await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 3)
+            tracker._stopped = True
+            tracker._task.cancel()
+
+        asyncio.run(_run())
+        assert other.poll() is None, (
+            "the mid-run reaper SIGKILLed a process whose start time differs "
+            "from the recorded one")
+    finally:
+        if other.poll() is None:
+            other.kill()
+            other.wait()
+
+
+@pytest.mark.skipif(not _sys0.platform.startswith("linux"),
+                    reason="/proc is Linux-only")
+def test_proc_start_time_is_the_live_processes_stat_field_22(leerie):
+    """A live process's start time is `/proc/<pid>/stat` field 22; a zombie
+    or a PID with no process has none."""
+    live = subprocess.Popen(["sleep", "30"])
+    zombie = subprocess.Popen(["true"])
+    try:
+        stat = Path(f"/proc/{live.pid}/stat").read_text()
+        expected = int(stat[stat.rindex(")") + 2:].split()[19])
+        assert leerie._proc_start_time(live.pid) == expected
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            zstat = Path(f"/proc/{zombie.pid}/stat").read_text()
+            if zstat[zstat.rindex(")") + 2:].split()[0] == "Z":
+                break
+            time.sleep(0.02)
+        assert leerie._proc_start_time(zombie.pid) is None
+        assert leerie._proc_start_time(2**30) is None
+    finally:
+        live.kill()
+        live.wait()
+        zombie.wait()
 
 
 # --- _signal_pids unit tests ------------------------------------------------
@@ -1409,10 +1574,11 @@ def test_poll_loop_no_reaping_without_cgroup_sid(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_enumerate_descendants",
                         lambda pid: set())
 
-    def fake_signal_pids(pids, s):
+    def fake_signal_observed(pids, s):
         kill_calls.extend(pids)
+        return set(pids)
 
-    monkeypatch.setattr(leerie, "_signal_pids", fake_signal_pids)
+    monkeypatch.setattr(leerie, "_signal_observed", fake_signal_observed)
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid=None)
@@ -1464,12 +1630,16 @@ def test_poll_loop_reaps_above_high_water(leerie, monkeypatch):
         return (70, 100, 0, 0)       # below low-water: stop
 
     monkeypatch.setattr(leerie, "_cgroup_stat", fake_cgroup_stat)
-    monkeypatch.setattr(leerie, "_signal_pids",
-                        lambda pids, s: killed.extend(pids))
+    # Every fake PID is "alive as itself" under one start time, so the
+    # tracker's identity check keeps it (DESIGN §6 *A reaped descendant is
+    # the process that was observed*).
+    monkeypatch.setattr(leerie, "_proc_start_time", lambda pid: 1)
+    monkeypatch.setattr(leerie, "_signal_observed",
+                        lambda pids, s: killed.extend(pids) or set(pids))
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid="test-cgroup")
-        tracker._seen = {500, 501}
+        tracker._seen = dict.fromkeys({500, 501}, 1)
         tracker.start()
         await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 2)
         # Snapshot BEFORE stop_and_reap: that path SIGKILLs everything in
@@ -1522,14 +1692,19 @@ def test_poll_loop_below_high_water_kills_nothing(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_cgroup_stat",
                         lambda sid: (58, 100, 0, 0))
 
+    # Every fake PID is "alive as itself" under one start time, so the
+    # tracker's identity check keeps it (DESIGN §6 *A reaped descendant is
+    # the process that was observed*).
+    monkeypatch.setattr(leerie, "_proc_start_time", lambda pid: 1)
     def track_kills(pids, s):
         mid_run_killed.extend(pids)
+        return set(pids)
 
-    monkeypatch.setattr(leerie, "_signal_pids", track_kills)
+    monkeypatch.setattr(leerie, "_signal_observed", track_kills)
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid="cg-below")
-        tracker._seen = set(range(400, 450))
+        tracker._seen = dict.fromkeys(range(400, 450), 1)
         tracker.start()
         await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 2)
         # Stop without calling stop_and_reap (which would SIGKILL _seen at exit)
@@ -1579,12 +1754,16 @@ def test_poll_loop_young_orphan_not_reaped(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_PID_REAP_CRITICAL_WATER", 0.98)
     monkeypatch.setattr(leerie, "_cgroup_stat",
                         lambda sid: (95, 100, 0, 0))  # >= high, < critical
-    monkeypatch.setattr(leerie, "_signal_pids",
-                        lambda pids, s: killed.extend(pids))
+    # Every fake PID is "alive as itself" under one start time, so the
+    # tracker's identity check keeps it (DESIGN §6 *A reaped descendant is
+    # the process that was observed*).
+    monkeypatch.setattr(leerie, "_proc_start_time", lambda pid: 1)
+    monkeypatch.setattr(leerie, "_signal_observed",
+                        lambda pids, s: killed.extend(pids) or set(pids))
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid="cg-young")
-        tracker._seen = {700}
+        tracker._seen = dict.fromkeys({700}, 1)
         tracker.start()
         await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 2)
         tracker._stopped = True
@@ -1620,12 +1799,16 @@ def test_poll_loop_attached_pid_not_reaped(leerie, monkeypatch):
                         lambda pid: {800})
     monkeypatch.setattr(leerie, "_cgroup_stat",
                         lambda sid: (95, 100, 0, 0))  # above high-water
-    monkeypatch.setattr(leerie, "_signal_pids",
-                        lambda pids, s: killed.extend(pids))
+    # Every fake PID is "alive as itself" under one start time, so the
+    # tracker's identity check keeps it (DESIGN §6 *A reaped descendant is
+    # the process that was observed*).
+    monkeypatch.setattr(leerie, "_proc_start_time", lambda pid: 1)
+    monkeypatch.setattr(leerie, "_signal_observed",
+                        lambda pids, s: killed.extend(pids) or set(pids))
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid="cg-attached")
-        tracker._seen = {800}
+        tracker._seen = dict.fromkeys({800}, 1)
         tracker.start()
         await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 2)
         tracker._stopped = True
@@ -1675,12 +1858,16 @@ def test_poll_loop_young_orphan_reaped_at_critical_pressure(leerie, monkeypatch)
     # 95% >= critical water (0.90): the critical tier arms.
     monkeypatch.setattr(leerie, "_cgroup_stat",
                         lambda sid: (95, 100, 0, 0))
-    monkeypatch.setattr(leerie, "_signal_pids",
-                        lambda pids, s: killed.extend(pids))
+    # Every fake PID is "alive as itself" under one start time, so the
+    # tracker's identity check keeps it (DESIGN §6 *A reaped descendant is
+    # the process that was observed*).
+    monkeypatch.setattr(leerie, "_proc_start_time", lambda pid: 1)
+    monkeypatch.setattr(leerie, "_signal_observed",
+                        lambda pids, s: killed.extend(pids) or set(pids))
 
     async def _run():
         tracker = leerie._DescendantTracker(99999, cgroup_sid="cg-crit")
-        tracker._seen = {900}
+        tracker._seen = dict.fromkeys({900}, 1)
         tracker.start()
         await asyncio.sleep(leerie._DESCENDANT_POLL_SEC * 2)
         # Assert BEFORE stop_and_reap — that path kills `_seen` wholesale and
