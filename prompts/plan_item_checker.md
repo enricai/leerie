@@ -25,7 +25,7 @@ What is NOT a conflict (do not report these):
 
 When in doubt whether the plan's words actually contradict the item's words, do not report it.
 
-Quoting rules (these are checked mechanically; a conflict whose quotes fail the check is discarded):
+Quoting rules (these are checked mechanically; a conflict whose quote fails the check is sent back to you, named in an orchestrator check — copy the quote exactly or drop the conflict — and a conflict whose quotes still fail is discarded):
 
 - `item_quote` must be copied character-for-character from the text or a part of the item at `item_index` (a contiguous span, no ellipses, no paraphrase, no added or changed characters). Quote the words that demand the thing the plan contradicts.
 - `plan_quote` must be copied character-for-character from the named `field` of the subtask `subtask_id` (contiguous, no ellipses, no paraphrase). Quote the words that contradict the item.

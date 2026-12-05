@@ -86,7 +86,8 @@ CONFLICTS = [
      "subtask_id": "bugfix-001", "field": "verify",
      "plan_quote": "pinned: npx vitest run redirect.test.ts",
      "kind": "pinned_test_contradicts", "test_file": "redirect.test.ts"},
-    # A quote the plan does not hold: dropped, never asked.
+    # A quote the plan does not hold: sent back, and dropped when it is
+    # repeated — never asked.
     {"item_index": 0, "item_quote": "across 301/302/303 redirects",
      "subtask_id": "bugfix-001", "field": "intent",
      "plan_quote": "Keep 303 as a GET.", "kind": "preserve_vs_change",
@@ -161,7 +162,14 @@ def test_a_settled_yes_amends_the_spec_the_implementer_reads(
 
     check = st.data["plan_item_check"]
     assert len(check["conflicts"]) == 2 and check["rejected"] == 1
-    (chk,) = [c for c in calls if c["schema_key"] == "plan_item_checker"]
+    # The conflict whose plan quote does not hold is sent back once, named
+    # (DESIGN §8 *A check that decides whether an output is used runs in
+    # its loop*); repeated unchanged, it is dropped.
+    chk, again = [c for c in calls if c["schema_key"] == "plan_item_checker"]
+    assert "ORCHESTRATOR MECHANICAL CHECK" not in chk["user_prompt"]
+    assert ("UNVERIFIED_QUOTE: conflict on item 0, subtask 'bugfix-001', "
+            "field 'intent', plan_quote \"Keep 303 as a GET.\"") \
+        in again["user_prompt"]
     assert (chk["model"], chk["effort"]) == ("opus", "high")
     assert chk["allowed_tools"] == leerie.PAYLOAD_ONLY_TOOLS
     assert "[item 0] preserves method" in chk["user_prompt"]

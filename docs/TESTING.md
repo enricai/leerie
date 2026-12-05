@@ -2602,6 +2602,28 @@ with `_intent_quote_holds` matching the raw text only, both fail; with the
 column stripped from every line rather than only hunk lines, the second
 fails.
 
+### A quote that fails verification goes back to its worker (#747)
+
+`tests/test_intent_quote_feedback.py` pins DESIGN §8 *A check that decides
+whether an output is used runs in its loop* for the `intent_resolver` and the
+`plan_item_checker`, driving the real `_plan_intent_check` (real git, State
+and checkout, real quote verification; only `claude_p` stubbed). A settled
+`no` whose task quote carries a stray backtick is re-asked once with an
+`UNVERIFIED_QUOTE` finding naming that quote and its locator (and not the
+code quote that held); the corrected answer is trusted and decides, so
+nothing is asked. A resolver repeating the failing quote stops at the second
+call and stays untrusted, asked as before; an unsettled verdict with a
+failing quote is asked once; a settled web-only verdict is re-asked with
+`NO_CHECKABLE_QUOTE`. A plan conflict with a mis-copied plan quote is sent
+back named and the corrected conflict is kept; repeated, it is dropped. One
+unit test ties `_intent_verdict_trusted` / `_verify_plan_conflict` to the
+emptiness of `_intent_evidence_issues` / `_plan_conflict_issues`.
+`tests/test_intent_resolver.py::test_a_settled_yes_amends_the_spec_the_implementer_reads`
+now expects the checker's second call, carrying the finding for its
+fixture's misquoted conflict. On origin/main 6 of the 7 new tests fail (the
+unsettled case passes by design); with the two loop checks reverted and the
+helpers kept, 5 new tests and the updated one fail.
+
 ### Delivery verdict is of the tree that ships
 
 `tests/test_delivery_verdict_tree.py` pins DESIGN §6 *Every statement

@@ -78606,21 +78606,48 @@ def _plan_item_check_prompt(items: list, subtasks: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def _verify_plan_conflict(c: dict, items: list, subtasks: dict) -> bool:
-    """B1's mechanical check: both quotes, whitespace-collapsed, inside the
-    item (its text or one part) and the named field of the named subtask."""
+def _plan_conflict_issues(c: dict, items: list, subtasks: dict) -> list[str]:
+    """B1's mechanical check, as findings the checker is sent back: both
+    quotes, whitespace-collapsed, inside the item (its text or one part) and
+    the named field of the named subtask. Each finding names the conflict
+    and the quote that did not hold."""
     i = c.get("item_index")
+    sid, field = c.get("subtask_id"), c.get("field")
+    who = f"conflict on item {i!r}, subtask {sid!r}, field {field!r}"
+    out: list[str] = []
     if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(items):
-        return False
-    text, parts = _item_text_parts(items[i])
-    iq = _ws_norm(str(c.get("item_quote") or ""))
-    if not iq or not any(iq in _ws_norm(t) for t in [text, *parts]):
-        return False
-    sub = subtasks.get(c.get("subtask_id"))
-    if not isinstance(sub, dict) or c.get("field") not in PLAN_CONFLICT_FIELDS:
-        return False
-    pq = _ws_norm(str(c.get("plan_quote") or ""))
-    return bool(pq) and pq in _ws_norm(_plan_field_text(sub, c["field"]))
+        out.append(f"BAD_CONFLICT_REF: {who} — item_index is not one of the "
+                   f"{len(items)} required items")
+    else:
+        text, parts = _item_text_parts(items[i])
+        iq = _ws_norm(str(c.get("item_quote") or ""))
+        if not iq or not any(iq in _ws_norm(t) for t in [text, *parts]):
+            out.append(
+                f"UNVERIFIED_QUOTE: {who}, item_quote "
+                f"{json.dumps(c.get('item_quote'), ensure_ascii=False)} — not "
+                f"found verbatim (whitespace collapsed) in item {i}'s text or "
+                "parts; copy it character for character from the item, or "
+                "drop the conflict")
+    sub = subtasks.get(sid)
+    if not isinstance(sub, dict) or field not in PLAN_CONFLICT_FIELDS:
+        out.append(f"BAD_CONFLICT_REF: {who} — no such subtask, or a field "
+                   f"other than {', '.join(PLAN_CONFLICT_FIELDS)}")
+    else:
+        pq = _ws_norm(str(c.get("plan_quote") or ""))
+        if not pq or pq not in _ws_norm(_plan_field_text(sub, field)):
+            out.append(
+                f"UNVERIFIED_QUOTE: {who}, plan_quote "
+                f"{json.dumps(c.get('plan_quote'), ensure_ascii=False)} — not "
+                f"found verbatim (whitespace collapsed) in subtask {sid}'s "
+                f"{field}; copy it character for character from that field, "
+                "or drop the conflict")
+    return out
+
+
+def _verify_plan_conflict(c: dict, items: list, subtasks: dict) -> bool:
+    """Both quotes of a conflict hold (`_plan_conflict_issues` finds
+    nothing)."""
+    return not _plan_conflict_issues(c, items, subtasks)
 
 
 async def _run_plan_item_check(st: "State", subtasks: dict, caps: dict,
@@ -78659,12 +78686,17 @@ async def _run_plan_item_check(st: "State", subtasks: dict, caps: dict,
                 caps=caps, st=st, model=rec["model"], effort=rec["effort"],
                 sid="plan_item_checker")
 
-        # An off-repo path is sent back for a re-ask; what is left after
-        # the rounds is dropped per conflict below.
+        # An off-repo path and a conflict whose quote does not hold are sent
+        # back for a re-ask (DESIGN §8 *A check that decides whether an
+        # output is used runs in its loop*); what is left after the rounds
+        # is dropped per conflict below.
         out, _w = await _run_checked_loop(
             invoke=_once,
             check=lambda r: _planning_path_issues(
-                "plan_item_checker", r or {}, st),
+                "plan_item_checker", r or {}, st) + [
+                    issue for c in (r or {}).get("conflicts") or []
+                    if isinstance(c, dict)
+                    for issue in _plan_conflict_issues(c, items, subtasks)],
             name="plan_item_checker",
             propagate_errors=True,
             max_rounds=caps.get("judgment_check_rounds",
@@ -78871,10 +78903,40 @@ def _verify_repo_evidence(st: "State", item: dict, *, task_files: list[Path],
         files_root=files_root, tree=tree, base=base)
 
 
-def _intent_verdict_trusted(evidence: list[dict]) -> bool:
-    """At least one checkable quote, and every checkable quote held."""
+def _intent_checked_evidence(st: "State", out: dict | None, *,
+                             task_files: list[Path], files_root: Path,
+                             tree: Path | None,
+                             base: str | None) -> list[dict]:
+    """The resolver's evidence items, each with `ok`: its quote's
+    `_verify_repo_evidence` result."""
+    return [{**e, "ok": _verify_repo_evidence(
+                st, e, task_files=task_files, files_root=files_root,
+                tree=tree, base=base)}
+            for e in (out or {}).get("evidence") or []
+            if isinstance(e, dict)]
+
+
+def _intent_evidence_issues(evidence: list[dict]) -> list[str]:
+    """What keeps a verdict from being trusted, as findings the resolver is
+    sent back: each checkable quote that did not hold, named with its source
+    and locator, and a verdict with no checkable quote."""
     checked = [e for e in evidence if e.get("source") in INTENT_CHECKED_SOURCES]
-    return bool(checked) and all(e.get("ok") is True for e in checked)
+    if not checked:
+        return ["NO_CHECKABLE_QUOTE: evidence — no quote from the task, its "
+                "files, the code at the base or its history; a settled "
+                "verdict is trusted only on one that holds"]
+    return [f"UNVERIFIED_QUOTE: {e.get('source')} quote "
+            f"{json.dumps(e.get('quote'), ensure_ascii=False)} at "
+            f"{json.dumps(e.get('locator'), ensure_ascii=False)} — not found "
+            "verbatim (whitespace collapsed) in that source; copy it "
+            "character for character from the source, or drop it"
+            for e in checked if e.get("ok") is not True]
+
+
+def _intent_verdict_trusted(evidence: list[dict]) -> bool:
+    """At least one checkable quote, and every checkable quote held
+    (`_intent_evidence_issues` finds nothing)."""
+    return not _intent_evidence_issues(evidence)
 
 
 def _intent_base(st: "State", tree: Path | None) -> str | None:
@@ -78954,21 +79016,27 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                     effort=rec["effort"], sid=f"intent-resolver-{qid}",
                     add_dirs=[str(files_root)] if files else None)
 
-            # Off-repo evidence paths are sent back for a re-ask.
+            def _evidence(r: dict | None) -> list[dict]:
+                return _intent_checked_evidence(
+                    st, r, task_files=files, files_root=files_root,
+                    tree=Path(cwd), base=base)
+
+            # Off-repo evidence paths, and a settled verdict's quotes that do
+            # not hold, are sent back for a re-ask (DESIGN §8 *A check that
+            # decides whether an output is used runs in its loop*); trust
+            # decides nothing for an unsettled verdict, so it is not.
             out, _w = await _run_checked_loop(
                 invoke=_once,
                 check=lambda r: _planning_path_issues(
-                    "intent_resolver", r or {}, st),
+                    "intent_resolver", r or {}, st) + (
+                    _intent_evidence_issues(_evidence(r))
+                    if (r or {}).get("status") == "settled" else []),
                 name="intent_resolver",
                 propagate_errors=True,
                 max_rounds=caps.get("judgment_check_rounds",
                                     DEFAULT_CAPS["judgment_check_rounds"]),
                 make_feedback_prompt=_fb)
-            ev = [{**e, "ok": _verify_repo_evidence(
-                      st, e, task_files=files, files_root=files_root,
-                      tree=Path(cwd), base=base)}
-                  for e in (out or {}).get("evidence") or []
-                  if isinstance(e, dict)]
+            ev = _evidence(out)
             rec.update(decision=str((out or {}).get("decision") or ""),
                        answer=(out or {}).get("answer"),
                        task_asks=(out or {}).get("task_asks"),

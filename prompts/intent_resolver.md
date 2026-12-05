@@ -78,5 +78,8 @@ Decide the two facts first; your answer follows from them.
 
 Every `code`, `task` and `report` quote is checked mechanically against the
 file it names: a quote that does not appear there verbatim is discarded, and a
-decision whose quotes fail is not trusted. Include the quotes that show the
-other side too when the status is `unsettled`.
+decision whose quotes fail is not trusted. When a settled answer's quote fails,
+or it has no `code`, `history`, `task` or `report` quote, you are asked again
+with an orchestrator check naming what failed: copy the quote exactly from its
+source, or drop it. Include the quotes that show the other side too when the
+status is `unsettled`.

@@ -24297,6 +24297,24 @@ prescribed commands cannot be wrong about intent, depends on the plan's
 current sinks (acyclic by construction), and schedules alone in the final
 wave.
 
+**A check that decides whether an output is used runs in its loop.** When
+code checks a judgment worker's output and the result decides whether that
+output is used — a quote checked verbatim against the source it names, for
+one — the check runs inside the worker's checked loop, and what it finds
+goes back to the worker naming what failed, within `judgment_check_rounds`.
+The decision is then made on the final answer with the same check, so what
+still fails after the rounds is refused exactly as before. A check run only
+after the loop turns a mechanical, deterministic finding the worker could
+have corrected — one mis-copied character in an otherwise correct quote —
+into a refused answer: on an unattended run, a question for the user that
+stops it (exit 10) for a decision the worker had already reached. Nothing is
+loosened to get there: the matching rule is unchanged, and a worker that
+cannot produce a quote that holds is still not trusted. Measured instance:
+an `intent_resolver` verdict settled `no` on five quotes, one of them the
+task's title line copied with a stray backtick; untrusted, it was asked, and
+the run sat stopped until the operator answered `no` (§11 *Intent conflicts
+are settled with evidence, else asked*).
+
 **A declared command must also have been executed — the settle-time half.**
 The floor above only proves some subtask *declares* each prescribed
 command; nothing verified the declaring subtask ever *ran* it. Measured
@@ -28799,7 +28817,13 @@ the evidence, and its answer is applied by code:
    line outside a hunk is changed, so a quote the source does not contain
    still fails. A verdict is trusted
    only when it carries at least one checkable quote and every checkable
-   quote holds: an untrusted verdict is `unsettled`. Measured (bench B2,
+   quote holds: an untrusted verdict is `unsettled`. The check runs inside
+   the resolver's checked loop (§8 *A check that decides whether an output
+   is used runs in its loop*): a settled verdict with a checkable quote that
+   does not hold, or with none, goes back to the resolver naming each
+   failing quote and its source, within `judgment_check_rounds`, and trust
+   is decided on its final answer. An unsettled verdict is not sent back,
+   since trust decides nothing for it. Measured (bench B2,
    six samples per question): on 5ddc1d67's 303 question opus at effort
    `high` answered report-wins or unsettled 6/6, sonnet 2/6; the band-aid
    and responsive-header questions and four narrow controls 6/6 each, every
@@ -28811,8 +28835,11 @@ the evidence, and its answer is applied by code:
      every subtask's `intent`, `scope_note`, `investigation_notes`,
      `success_criteria_seed` and `verify`, and returns each place the
      plan's words contradict an item's, with both quotes; code checks each
-     quote against the item and the named field and drops a conflict whose
-     quotes fail. Measured (bench B1): explicit conflicts — a subtask told
+     quote against the item and the named field, inside the checker's
+     checked loop, so a conflict whose quote fails goes back to the checker
+     naming it (§8 *A check that decides whether an output is used runs in
+     its loop*), and drops a conflict whose quotes still fail after the
+     rounds. Measured (bench B1): explicit conflicts — a subtask told
      to keep a behaviour an item says to change, or told not to run what an
      item requires — found 12/12 on opus, with no conflict on any of 30
      control samples of faithful plans. A narrowing the plan never states,
