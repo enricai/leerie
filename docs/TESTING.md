@@ -713,6 +713,23 @@ SIGKILLs `_seen` wholesale, so it passed without any mid-run reap firing).
 Both traps are fixed and pinned; snapshot `killed` *before*
 `stop_and_reap` in any new test here.
 
+A reaped descendant is the process that was observed (DESIGN §6 *A reaped
+descendant is the process that was observed, and the count is what was
+alive*; #712) is pinned on real processes in `tests/test_signal_cleanup.py`:
+`test_stop_and_reap_counts_only_the_survivor_not_every_command_run` (a worker
+runs three short commands and backgrounds one survivor; the reap returns
+exactly 1 — origin/main's lifetime set returned more than 1, 4 in one run —
+and the survivor dies),
+`test_stop_and_reap_never_signals_a_pid_now_naming_another_process` and
+`test_mid_run_reaper_never_signals_a_pid_now_naming_another_process` (a live
+unrelated process recorded under a start time it does not have — the shape
+of a reissued PID — survives both the exit reap and an armed critical-tier
+mid-run reap; recorded under its real start time it is reaped), and
+`test_proc_start_time_is_the_live_processes_stat_field_22`. Putting
+origin/main's `_DescendantTracker` back fails the first three. The poll-loop
+tests stub `_proc_start_time` and record kills through `_signal_observed`,
+since a fake PID is no process and the identity check would forget it.
+
 Zombie reaping (DESIGN §6 *Zombie reaping* — the container PID 1 is
 `runuser`/idle `sleep`, not a reaping init, so orphaned git/ssh-agent
 descendants would pile up as `<defunct>` against `pids.max`) is tested in

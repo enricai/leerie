@@ -72,8 +72,8 @@ import weakref
 import xml.etree.ElementTree as ElementTree
 import zlib
 from collections import Counter, deque
-from collections.abc import (AsyncIterator, Awaitable, Callable, Iterable,
-                             Iterator, Mapping, MutableMapping)
+from collections.abc import (AsyncIterator, Awaitable, Callable, Collection,
+                             Iterable, Iterator, Mapping, MutableMapping)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, NoReturn, TextIO
@@ -6680,6 +6680,58 @@ def _signal_pids(pids: set[int], sig: int) -> None:
             pass
 
 
+def _proc_start_time(pid: int) -> int | None:
+    """The kernel's start time of live process `pid` (`/proc/<pid>/stat`
+    field 22, clock ticks since boot), or None when no such process exists
+    or it is a zombie.
+
+    PID plus start time is a process's identity: the kernel reissues a PID
+    once its process exits, never the start time it carried (DESIGN §6 *A
+    reaped descendant is the process that was observed*). The fields are
+    read after the LAST `)` because field 2, the command name, may itself
+    contain spaces and parentheses; field 3 (state) is then the first."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    fields = data[data.rindex(b")") + 2:].split()
+    if fields[0] in (b"Z", b"X"):
+        return None
+    return int(fields[19])
+
+
+def _signal_observed(observed: dict[int, int], sig: int) -> set[int]:
+    """Send `sig` to each observed process (PID -> start time) that is still
+    that very process, and return the PIDs actually signalled.
+
+    The pidfd is opened first and the start time re-read while it is held:
+    a pidfd names one process for its whole life, so a PID reissued to some
+    other process — another worker's, or one of leerie's own measurements,
+    in the run's shared PID namespace — fails the comparison and is never
+    signalled, and nothing can take the PID between the check and the
+    signal (DESIGN §6 *A reaped descendant is the process that was
+    observed*). A process that has exited, or is a zombie, is not
+    signalled and not counted. Like `_signal_pids`, it never waits: the
+    zombie reaper is the single reaping point."""
+    signalled: set[int] = set()
+    for pid, start in observed.items():
+        try:
+            pidfd = os.pidfd_open(pid)
+        except OSError:
+            continue
+        try:
+            if _proc_start_time(pid) != start:
+                continue
+            signal.pidfd_send_signal(pidfd, sig)
+            signalled.add(pid)
+        except OSError:
+            continue
+        finally:
+            os.close(pidfd)
+    return signalled
+
+
 # Mid-run reaping thresholds (DESIGN §6 *Mid-run PID reaping*).
 # High-water: arm reaping when pids.current/pids.max reaches this ratio.
 # Low-water: stop killing once pressure drops below this ratio (hysteresis).
@@ -6701,7 +6753,7 @@ _PID_REAP_CRITICAL_WATER = 0.90
 _PID_REAP_CRITICAL_AGE_SEC = 5
 
 
-def _reparented_orphans(seen: set[int],
+def _reparented_orphans(seen: Collection[int],
                         min_age: int | None = None) -> list[int]:
     """Return PIDs from `seen` that are currently alive, reparented to
     init (ppid==1), and older than `min_age` seconds — sorted oldest-first
@@ -6784,8 +6836,9 @@ _PID_EXHAUSTION_ERROR_THRESHOLD = 3
 
 
 class _DescendantTracker:
-    """Background poller that accumulates every PID ever observed as a
-    descendant of `leader_pid` during the leader's lifetime.
+    """Background poller that records every descendant of `leader_pid` it
+    observes during the leader's lifetime, by identity (PID and start time),
+    for as long as that process lives.
 
     Why this is needed (DESIGN §6): Claude Code's Bash tool uses
     `run_in_background: true` to fire-and-forget long-running commands
@@ -6801,10 +6854,13 @@ class _DescendantTracker:
     orphans of init. A snapshot taken at exit-time finds nothing.
 
     Fix: take snapshots THROUGHOUT the worker's life, while the PPID
-    chain is still intact, and remember every PID we ever saw. At exit
-    time, SIGKILL the accumulated set. Anything that died naturally
-    yields ProcessLookupError (swallowed); anything still alive gets
-    reaped.
+    chain is still intact, and remember each descendant as PID -> start
+    time. Each poll forgets a descendant that is no longer the process it
+    observed (exited, or its PID reissued), so `_seen` is what is still
+    alive. At exit time, SIGKILL what remains through `_signal_observed`,
+    which signals a PID only while it is still the recorded process, and
+    report how many were signalled (DESIGN §6 *A reaped descendant is the
+    process that was observed, and the count is what was alive*).
 
     Polling cost is negligible: ~10ms per `ps` call every 500ms ≈ 2%
     CPU during a worker's run. There is one tracker instance per
@@ -6816,7 +6872,12 @@ class _DescendantTracker:
                  cgroup_sid: str | None = None):
         self._leader_pid = leader_pid
         self._cgroup_sid = cgroup_sid
-        self._seen: set[int] = set()
+        # PID -> start time (`_proc_start_time`) of each observed
+        # descendant still alive as itself.
+        self._seen: dict[int, int] = {}
+        # Whether any descendant was ever observed: drives the poll-rate
+        # slowdown, which `_seen` cannot once exited descendants leave it.
+        self._observed_any = False
         self._task: asyncio.Task | None = None
         self._stopped = False
 
@@ -6825,11 +6886,29 @@ class _DescendantTracker:
         if self._task is None:
             self._task = asyncio.create_task(self._poll_loop())
 
+    def _observe(self, descendants: set[int]) -> None:
+        """Record `descendants` by identity and forget every recorded one
+        that is no longer the process observed. A descendant enumerated
+        anew is recorded with its current start time; a recorded one
+        absent from this snapshot (typically a reparented orphan) stays
+        only while its start time still matches."""
+        current: dict[int, int] = {}
+        for pid in descendants:
+            start = _proc_start_time(pid)
+            if start is not None:
+                current[pid] = start
+        for pid, start in self._seen.items():
+            if pid not in current and _proc_start_time(pid) == start:
+                current[pid] = start
+        self._seen = current
+        if descendants:
+            self._observed_any = True
+
     async def _poll_loop(self) -> None:
         try:
             while not self._stopped:
                 descendants = _enumerate_descendants(self._leader_pid)
-                self._seen.update(descendants)
+                self._observe(descendants)
                 # Publish to the zombie reaper's allowlist (DESIGN §6 *Zombie
                 # reaping*). These PIDs are observed descendants of a worker
                 # we spawned — never asyncio's own children — so reaping them
@@ -6860,7 +6939,6 @@ class _DescendantTracker:
                                 else _PID_REAP_MIN_AGE_SEC)
                             candidates = _reparented_orphans(
                                 self._seen, min_age)
-                            killed: set[int] = set()
                             for pid in candidates:
                                 recheck = _cgroup_stat(self._cgroup_sid)
                                 if recheck is None:
@@ -6868,18 +6946,22 @@ class _DescendantTracker:
                                 rc, rm, _, _ = recheck
                                 if rm <= 0 or rc / rm < _PID_REAP_LOW_WATER:
                                     break
-                                _signal_pids({pid}, signal.SIGKILL)
-                                killed.add(pid)
-                            # Prune killed PIDs from _seen so stop_and_reap
-                            # doesn't double-signal them (harmless but noisy).
-                            self._seen -= killed
-                if not descendants and self._seen:
+                                # Identity-checked: a candidate whose PID now
+                                # names another process (after the subreaper,
+                                # every worker's orphans share our ppid) is
+                                # not signalled.
+                                _signal_observed({pid: self._seen[pid]},
+                                                 signal.SIGKILL)
+                                # Forgotten either way: signalled, or no
+                                # longer the process observed.
+                                del self._seen[pid]
+                if not descendants and self._observed_any:
                     # Worker has been alive long enough to spawn at
                     # least one descendant AND that descendant is now
                     # gone (reparented to init, or naturally exited).
                     # Slow down to save ps calls during the worker's
-                    # winding-down phase — our accumulated `_seen` set
-                    # already holds the orphan PIDs we'll SIGKILL at
+                    # winding-down phase — `_seen` already holds the
+                    # orphans still alive that we'll SIGKILL at
                     # stop_and_reap.
                     await asyncio.sleep(_DESCENDANT_POLL_SEC * 2)
                 else:
@@ -6893,14 +6975,16 @@ class _DescendantTracker:
             return
 
     async def stop_and_reap(self) -> int:
-        """Stop polling, SIGKILL every accumulated PID, return the
-        count signaled. Safe to call multiple times. Always runs at
-        worker exit, success-path AND failure-path."""
+        """Stop polling, SIGKILL every observed descendant still alive as
+        the process observed, and return how many were signalled — the
+        processes that survived the worker, not every one it ever ran.
+        Safe to call multiple times. Always runs at worker exit,
+        success-path AND failure-path."""
         self._stopped = True
         if self._task is not None:
             # One final snapshot to catch anything spawned since the
             # last poll cycle (still cheap — one `ps` call).
-            self._seen.update(_enumerate_descendants(self._leader_pid))
+            self._observe(_enumerate_descendants(self._leader_pid))
             # Fire-and-forget cancel: the poll loop notices `_stopped`
             # at its next iteration and exits cleanly. We don't `await`
             # the cancelled task here because doing so would block at
@@ -6911,9 +6995,9 @@ class _DescendantTracker:
             # reaps it on shutdown.
             self._task.cancel()
             self._task = None
-        if self._seen:
-            _signal_pids(self._seen, signal.SIGKILL)
-        return len(self._seen)
+        signalled = _signal_observed(self._seen, signal.SIGKILL)
+        self._seen = {}
+        return len(signalled)
 
 
 async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:

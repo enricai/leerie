@@ -503,6 +503,9 @@ _SYSTEM = {
     "_disk_place",
     # The process's own umask, from `/proc/self/status`.
     "_checkout_dir_mode",
+    # A worker descendant's start time, from `/proc/<pid>/stat` (DESIGN §6
+    # *A reaped descendant is the process that was observed*).
+    "_proc_start_time",
 }
 _OPERATOR = {
     # A file the operator named: `--answers`, host settings, a task file

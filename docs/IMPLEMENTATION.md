@@ -7063,8 +7063,18 @@ Subprocess cleanup is four-layered, addressing two leak classes plus mid-run pre
 
 1. **Lifetime descendant tracking (`_DescendantTracker`).** A per-worker
    asyncio task polls `_enumerate_descendants(proc.pid)` every ~0.5s and
-   accumulates every PID ever observed as a descendant. On every exit
-   path, `stop_and_reap()` SIGKILLs the accumulated set. This is the
+   records each observed descendant by identity in `_seen: dict[int, int]`
+   (PID → start time, `_proc_start_time(pid) -> int | None`: field 22 of
+   `/proc/<pid>/stat`, parsed after the last `)`; `None` for a process that
+   is gone or a zombie). Each poll forgets an entry whose PID is no longer
+   the recorded process, so `_seen` holds only observed descendants still
+   alive. On every exit path, `stop_and_reap()` SIGKILLs them through
+   `_signal_observed(observed, sig) -> set[int]` — per PID, `os.pidfd_open`,
+   then the start time re-read with the pidfd held, then
+   `signal.pidfd_send_signal` only on a match — and returns the number it
+   actually signalled, which `_invoke` logs as processes that survived
+   `claude -p` exit (nothing when zero). DESIGN §6 *A reaped descendant is
+   the process that was observed, and the count is what was alive*. This is the
    load-bearing fix for Claude Code's Bash tool with `run_in_background:
    true`: the tool wrapper spawns the user command in a detached POSIX
    session and can exit while the command keeps running; by the time
@@ -7095,7 +7105,8 @@ away). Neither alone is sufficient.
    cycle, when set, computes the pressure ratio `pids.current / pids.max`
    via `_cgroup_stat`. Reaping arms at `_PID_REAP_HIGH_WATER = 0.90`, then
    `_reparented_orphans(self._seen, min_age)` SIGKILLs the killable set
-   oldest-first until the ratio drops below `_PID_REAP_LOW_WATER = 0.75`.
+   oldest-first, each through `_signal_observed({pid: start}, SIGKILL)`,
+   until the ratio drops below `_PID_REAP_LOW_WATER = 0.75`.
    `_reparented_orphans(seen, min_age=None) -> list[int]` snapshots `ps
    -eo pid,ppid,etimes` (raises on failure → `[]`, never parses garbage)
    and returns, oldest-first, PIDs from `seen` that are alive, reparented

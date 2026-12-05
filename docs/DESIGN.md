@@ -11324,10 +11324,40 @@ populated cgroup and its `rmdir` fails `EBUSY`. The timeout and abort
 paths always reaped first; the success path did not, and that asymmetry
 was the dominant source of leaked `leerie-w-*` directories. Measured over
 1801 workers: conformers are 8% of all workers but 88% of destroy
-failures, with a median backgrounded-subprocess count of 984 against 12
-for everything else. The broker's drain (below) remains the backstop for
+failures, with a median of 984 descendants observed over a worker's life
+against 12 for everything else — the count then logged as "backgrounded
+subprocesses that survived", which it was not (*A reaped descendant is the
+process that was observed, and the count is what was alive*, below). The
+broker's drain (below) remains the backstop for
 the residual race; the ordering fix is pinned by a source-coupled test,
 since an ordering is invisible to a behavioural one.
+
+**A reaped descendant is the process that was observed, and the count is
+what was alive.** A PID is a number the kernel hands out again once its
+process has exited, and every worker, every confined command and leerie
+itself share one PID namespace. A tracker that remembered bare PIDs — every
+PID it ever saw under the worker, none removed when its process exited —
+SIGKILLed that whole lifetime set at the worker's end and logged its size as
+processes "that survived `claude -p` exit". The number was every short-lived
+`bash`, `grep` and test runner the worker had ever started (a repair worker
+"reaped 742"; a worker that failed authentication on its first turn
+"reaped 8"), read in an audit as a leak that did not happen; and a PID freed
+hours earlier could by then name another worker's process or one of leerie's
+own measurements, which the kill reached. The mid-run reducer below had the
+same hole: after `_become_subreaper` every worker's orphans have the
+orchestrator as parent, so a recycled PID passes its orphan filter too.
+
+**Invariant: leerie signals a worker's descendant only if it is the very
+process it observed, and reports as survivors only the processes that were
+alive at the worker's end.** A descendant is recorded by its identity — its
+PID *and* the kernel's start time for it (`/proc/<pid>/stat`, field 22),
+which no later process with the same PID shares. Leerie signals a recorded
+descendant only through a pidfd opened on the PID, after confirming, with
+that pidfd held, that the process behind it still has the recorded start
+time and is not a zombie: the pidfd pins one process, so the signal reaches
+the observed process or nothing. The tracker forgets a descendant once it
+is no longer that process, so what it holds is what is still alive, and a
+worker that left nothing behind reaps — and logs — nothing.
 
 **Prevention is not reclamation, so the broker also sweeps.** Worker
 cgroups live on the *host* hierarchy (`--cgroupns=host`), so they outlive
@@ -12199,13 +12229,16 @@ as their authoritative source.
 `_PID_REAP_HIGH_WATER` (0.90) — a timer would fire under zero pressure
 (pure downside, could kill a live background test, zero upside).
 
-*Target — the safest killable set.* From `_seen` (every PID the tracker
-has observed), the reaper selects those that are simultaneously alive,
+*Target — the safest killable set.* From `_seen` (every descendant the
+tracker has observed that is still the process it observed, by PID and
+start time — *A reaped descendant is the process that was observed*), the
+reaper selects those that are simultaneously alive,
 reparented to init (`ppid == 1`), and older than `_PID_REAP_MIN_AGE_SEC`
 (60 s). PIDs are killed oldest-first, stopping once
 `pids.current / pids.max` drops below `_PID_REAP_LOW_WATER` (0.75) —
-hysteresis so one pass does not over-kill. Killed PIDs are pruned from
-`_seen`; exit-time `stop_and_reap` is unchanged. The age floor matters
+hysteresis so one pass does not over-kill. Each kill goes through the
+same identity-checked pidfd signal as the exit-time reap, and killed PIDs
+are pruned from `_seen`. The age floor matters
 because a background test the worker just launched has also reparented
 to init (`ppid == 1` alone cannot distinguish it from a leaked orphan),
 but it is young, so the floor protects it while a forgotten orphan (old)
