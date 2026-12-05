@@ -59,7 +59,8 @@ def _spy(leerie, monkeypatch) -> tuple[list[tuple[str, str]], list[str]]:
     return tests, checks
 
 
-def _acceptance(leerie, tmp_path, monkeypatch, *, check_wall: float):
+def _acceptance(leerie, tmp_path, monkeypatch, *, check_wall: float,
+                gate_raises: bool = False):
     repo, _ = _repo(tmp_path)
     (repo / "test_slow.py").write_text(SLOW_TEST)
     _git(repo, "add", "-A")
@@ -98,6 +99,20 @@ def _acceptance(leerie, tmp_path, monkeypatch, *, check_wall: float):
         fixers.pop(0)(Path(kw["cwd"]))
         return {}
     monkeypatch.setattr(leerie, "claude_p", workers)
+    if gate_raises:
+        # The round worker's gate (DESIGN §8 *A round's worker sees the
+        # merge checks its commit broke*) is the first measurement of round
+        # 1's commit; it raising leaves that commit unmeasured.
+        real_round = leerie._ci_round_regressions
+        calls: list[str] = []
+
+        async def round_checks(st, caps, staging, pre, post, *, label):
+            calls.append(label)
+            if calls == ["acceptance-r1"]:
+                raise OSError("no worktree")
+            return await real_round(st, caps, staging, pre, post,
+                                    label=label)
+        monkeypatch.setattr(leerie, "_ci_round_regressions", round_checks)
     tests, checks = _spy(leerie, monkeypatch)
     asyncio.run(leerie._run_acceptance_gate(
         st.run_dir, st, caps, {"conformer": "sonnet"}, {"conformer": "low"}))
@@ -135,8 +150,11 @@ def test_a_cheap_red_check_rejects_an_acceptance_round_before_its_tests(
 
 def test_a_check_that_costs_more_than_the_tests_keeps_its_place(
         leerie, tmp_path, monkeypatch):
+    # The order is a question only for a commit nothing has measured yet:
+    # here the round's gate raised on it.
     st, _staging_, tests, checks = _acceptance(leerie, tmp_path, monkeypatch,
-                                               check_wall=10_000.0)
+                                               check_wall=10_000.0,
+                                               gate_raises=True)
     r1 = st.data["acceptance"]["gate"]["rounds"][0]
     # Rolled back for the same check, after its tests, as before.
     assert r1["rolled_back"] is True
@@ -144,6 +162,23 @@ def test_a_check_that_costs_more_than_the_tests_keeps_its_place(
         "turned the repository's merge check(s) red: build")
     assert _round_runs(tests, "acceptance-r1") != []
     assert checks.count("acceptance-r1-post") == 1
+
+
+def test_a_check_its_gate_measured_decides_first_whatever_it_costs(
+        leerie, tmp_path, monkeypatch):
+    """The round worker's gate already measured the commit (DESIGN §8 *A
+    round's worker sees the merge checks its commit broke*): its red check is
+    the early result at no further cost, so the round's tests never run,
+    however much the check cost."""
+    st, _staging_, tests, checks = _acceptance(leerie, tmp_path, monkeypatch,
+                                               check_wall=10_000.0)
+    r1 = st.data["acceptance"]["gate"]["rounds"][0]
+    assert r1["rolled_back"] is True
+    assert r1["rollback_reason"].startswith(
+        "turned the repository's merge check(s) red: build")
+    assert _round_runs(tests, "acceptance-r1") == []
+    assert checks.count("acceptance-r1-post") == 1
+    assert r1["ratchet"]["merge_checks"]["post_sha"] == r1["sha"]
 
 
 def test_the_recorded_cost_is_the_newest_measurement_else_the_baseline(

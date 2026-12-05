@@ -19522,6 +19522,16 @@ the ratchet reads it rather than measuring the same commit again. Either cost
 unknown (nothing recorded yet) leaves the order as it was. No table names a
 tool or a language: the order comes from what this run measured.
 
+*A commit its round's gate measured needs no ordering.* Since #745 every
+round's commit has its merge checks measured right after its worker, before
+any test stage, so its worker can fix what it broke (*A round's worker sees
+the merge checks its commit broke*). That measurement is the round's, at no
+further cost: when it is of the commit the stage measures, it is the early
+result above whatever the recorded costs say — a check it confirms red
+rejects the round before its test stage, and a green one is read by the
+ratchet. The cost comparison decides only for a commit the gate did not
+measure (its measurement raised).
+
 *Only a verdict on the commit that ships decides.* An acceptance repair
 round's commit is the one its tests and its checks measure. A re-drive
 group's commit can still move after its tests: its tests' comment-only
@@ -19846,7 +19856,10 @@ The gate:
   with `git checkout`). A branch line allows one: check the branch out and
   put the commits that belong in the change on it. At most `clean_tree_reasks` (2) re-asks; each is a
   worker and counts against `max_total_workers`. A re-ask that crashes,
-  or a worker with no session to resume, spends its attempt.
+  or a worker with no session to resume, spends its attempt. The same
+  re-ask carries a round worker's broken merge checks (§8 *A round's
+  worker sees the merge checks its commit broke*), after which I1 is
+  checked again.
 - *Exhaustion is unfinished work, never a guess.* When the tree is still
   dirty after the last re-ask, the worker's round is rolled back by the
   rule that already undoes that round — a subtask is settled `unconverged`
@@ -23452,12 +23465,14 @@ restore, with a reason naming each check and its first error line.
 In a re-drive the group's later groups get a typed `control_regression`
 note: the check, its command, and the first error lines of its red run.
 That is the kind for behaviour an earlier attempt broke and was reverted,
-so the note says to keep the check passing. A round its tests already
-reject runs no check, and a round rolled back for a check runs no item
-judge, since the tree will not stand. When the checks cost less than the
-round's test stage, they run before it instead (*A round's checks run
-cheapest first*), and the ratchet reads their result: a round they reject
-pays for no test stage, and no commit's checks run twice. A measurement that raises, or a
+so the note says to keep the check passing. A round rolled back for a
+check runs no item judge, since the tree will not stand. The checks
+measured on the round's commit by its worker's gate (*A round's worker
+sees the merge checks its commit broke*, below) are the ratchet's: a
+round they reject pays for no test stage, and no commit's checks run
+twice. A commit the gate did not measure has them run before its test
+stage when they cost less (*A round's checks run cheapest first*), else
+after it. A measurement that raises, or a
 worktree that cannot be made, decides nothing and the round is kept, as an
 unsettled test candidate is kept (§9 *Which failures are new*, step 4).
 The tree that ships is still measured before the outcome.
@@ -23472,6 +23487,61 @@ and the final conformer have no rollback rule that reads tests either, and
 the final pass measures the tree they leave. A check they broke is red
 there and goes to the re-drive as a `ci_check` note (§9). That is
 measured once and routed, as before.
+
+**A round's worker sees the merge checks its commit broke, and fixes them
+in the round.** *Issue #745.* **Invariant:** every gating merge check a
+round's commit turned red goes back to that round's worker, with its
+diagnostic, before the ratchet decides the round, for as long as its
+`merge_check_reasks` re-asks last. A check still red after the last
+re-ask, or one no re-ask could show (no session to resume, a re-ask that
+crashed), rolls the round back as before.
+
+*Root cause.* The rule above measured the checks only to reject a round,
+after its worker had ended. The worker was asked to run the repository's
+lint (advice, §12), and the one party that saw the red check's first
+error lines was the ratchet. In three runs on 0.113.x, four re-drive
+rounds were rolled back for a lint error the round's own worker never saw,
+one rule twice in one run; #710 records three more, lint and typecheck.
+Each loss cost the round's session, its whole test measurement and a slot
+under the round ceiling. A cheap, deterministic signal existed before the
+verdict and was kept from the only worker who could act on it — the
+CRITIC gap `_run_checked_loop` and I1 (§8 *A worker leaves its tree
+clean*) close for other mechanical checks.
+
+*The rule.* Right after a round's worker returns and its tree is clean
+(I1), when its commit moved from the round's start and the run has gating
+checks, leerie measures the round's merge checks on that commit exactly as
+the ratchet does (`_merge_check_gate` over `_ci_round_regressions`: B\*
+against the round's start, so a check already red there is not the
+round's). For each check the round broke, the same worker is asked again —
+its CLI session resumed, one note naming each check, its command and
+directory, and the first error lines of its red run: fix it in the change,
+never by disabling, skipping or weakening the check or its configuration,
+and commit. At most `merge_check_reasks` (2) re-asks; each is a worker,
+and a re-ask that crashes, or a worker with no session, spends its
+attempt. A re-ask that moved the commit is measured again; one that did
+not leaves the last measurement standing. After a re-ask the tree is
+checked clean again (I1). It applies to every worker session whose commit
+the ratchet gates: an acceptance repair round, a re-drive group, and a
+re-drive group's run-test follow-up (*A test the run wrote is judged too*).
+The note shows the worker only what leerie measured, never a held-out set.
+
+*The ratchet is unchanged.* The gate's last measurement is of the round's
+final commit. When it is of the same start and commit the round's tests
+measure, it is the round's early merge-check result (*A round's checks run
+cheapest first*): a check still red rejects the round before its test
+stage, and the ratchet reads it rather than measuring again. A commit that
+moved after it (a re-drive group's comment restore or same-round
+follow-up, when the follow-up's own gate did not measure it) is measured
+again. A final commit still red rolls the round back, named, as before. A
+measurement that raises decides nothing and re-asks nobody, as the
+ratchet's does.
+
+*What it costs.* A kept round pays nothing more: the ratchet reads the
+gate's measurement. A round its checks reject pays for no test stage,
+whatever the checks cost; a round its tests reject now pays one
+measurement it skipped before. A re-ask pays a worker turn and, when it
+commits, one more measurement. A run with no gating check pays nothing.
 
 **Cost, and what makes it cheaper.** Each commit's raw measurement is kept
 (`ci_parity.measured`, the last four commits). The next round's start and
