@@ -12336,13 +12336,20 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `falsifier` in `by` (its probe re-run passing) returns it to the
   diff's verdict. A row for any other item with `_test_outcome_parts`, when
   the test-outcome verdict is not `met`, carries `test_outcome_part:
-  {parts, verdict, new[], reason}`; when nothing else made it unmet
-  (`by` empty) it is settled by `_settle_test_outcome_part(row)`:
+  {parts, verdict, new[], reason}`; when a judge held its other parts met
+  (the row's `verdict` is `met`) it is settled by
+  `_settle_test_outcome_part(row)`:
   `verdict` becomes the part's (`unknown` / `unmet`), `by:
   ["test_id_diff"]`, `other_parts: "met"`, `reason: "met except: <parts>,
   <verdict> — <why>"` (`_met_except_reason`), and it is still never added
-  to `unmet_final`. `_redrive_apply_item_verdicts`' row rewrite reapplies
-  `_settle_test_outcome_part` to a rechecked-met row, and
+  to `unmet_final`. Any other row — `unmet`, or `unknown` with `by` empty
+  (not inspected, worker-only, unobservable) — is returned unchanged: an
+  empty `by` is never read as "the other parts are met" (DESIGN §8, issue
+  #702). `_redrive_apply_item_verdicts`' row rewrite reapplies
+  `_settle_test_outcome_part` to a rechecked row (settling only a met
+  one), so a mixed row with `by: ["test_id_diff"]` — the one shape
+  `_resettle_test_outcome_rows` restores to `met` before re-reading its
+  part — is always one the settlement lowered from a judge's met, and
   `_ratchet_prior_met` counts a row with `other_parts: "met"` as met. `_set_test_outcome_gap(st, items, reason="")` keeps at most
   one `needs_human_verification` entry `{source: "test_outcome", detail}`
   naming the items whose verdict is `unknown` and the verdict's `reason`

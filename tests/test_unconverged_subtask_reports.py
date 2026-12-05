@@ -296,3 +296,71 @@ def test_an_unconverged_subtask_with_no_record_is_still_named(leerie, st):
     section = leerie._format_pr_end_state_section(st.data)
     assert (section.index(leerie._PR_UNCONVERGED_NOT_IN_PR)
             < section.index("- **feat-002**: no reason recorded"))
+
+
+PART = "no test newly fails"
+
+
+def _mixed_recheck_on_a_met_diff(leerie, st, verdict: dict) -> dict:
+    """Issue #702's chain, through the real writers: detection held the mixed
+    item 1 unmet on an earlier tree, whose failing-test-ID diff left its test
+    outcome unknown (`test_outcome_part`); the re-drive's re-check of the
+    tree that ships writes `verdict`, and the diff of that tree reads met."""
+    st.data["required_items"] = [{"item": "a"}, MIXED]
+    _judged(st, {"item_index": 1, "verdict": "unmet", "by": ["judge"],
+                 "judge": {"item_index": 1},
+                 "test_outcome_part": {"parts": [PART], "verdict": "unknown",
+                                       "new": [], "reason": "not measured"}})
+    st.data["delivery_gate"]["unmet_final"] = [
+        {"item_index": 1, "item": "x", "by": ["judge"], "evidence": "e"}]
+    tree = _ship_tree(st)
+    st.data["test_id_diff"] = {"tree_sha": tree, "new": [], "candidates": []}
+    st.save()
+    assert leerie._test_outcome_verdict(st, tree)["verdict"] == "met"
+    leerie._redrive_apply_item_verdicts(
+        st, {1: {"unmet": False, "by": [], "evidence": "", **verdict}},
+        "f" * 40, tree)
+    return st.data["delivery_gate"]["items"][1]
+
+
+def test_an_uninspected_mixed_item_is_never_settled_met(leerie, st):
+    """No sample inspected item 1 on the re-check: the test-outcome
+    settlement does not read its empty `by` as "the other parts are met",
+    and the met diff does not raise it (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*, issue #702). It stays unknown and
+    unread, so the unconverged subtask still vetoes."""
+    row = _mixed_recheck_on_a_met_diff(
+        leerie, st, {"unknown": True, "not_inspected": True,
+                     "unmet_parts": ["a bare catch", "an early return"]})
+    assert row["verdict"] == "unknown"
+    assert row["by"] == []
+    assert row.get("other_parts") is None
+    assert row["redrive_recheck"]["not_inspected"] is True
+    assert leerie._ratchet_prior_met_all(st, st.data["required_items"]) == {
+        0: ""}
+    assert leerie._required_items_read_on_shipping_tree(st) is False
+    assert leerie._decide_outcome(st, any_commits=True) == "unconverged"
+    assert st.data["outcome_reasons"] == [
+        "1 subtask(s) unconverged: feat-002"]
+
+
+def test_an_uninspected_mixed_item_keeps_the_diffs_unknown_part(leerie, st):
+    """An unknown row (`by` empty) beside a test-outcome part the diff left
+    unknown: the settlement returns it unchanged, claiming no met other
+    parts."""
+    row = {"item_index": 1, "verdict": "unknown", "by": [],
+           "judge": {"item_index": 1},
+           "test_outcome_part": {"parts": [PART], "verdict": "unknown",
+                                 "new": [], "reason": "not measured"}}
+    assert leerie._settle_test_outcome_part(row) == row
+
+
+def test_a_judged_met_mixed_item_is_settled_and_restored(leerie, st):
+    """The counterpart: a re-check whose judge read item 1 met is settled
+    by the diff, and the diff of the tree that ships reading met restores
+    it to met."""
+    row = _mixed_recheck_on_a_met_diff(leerie, st, {})
+    assert (row["verdict"], row["by"]) == ("met", [])
+    assert "test_outcome_part" not in row
+    assert row["redrive_recheck"]["not_inspected"] is False
+    assert leerie._decide_outcome(st, any_commits=True) == "done"
