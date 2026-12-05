@@ -49,7 +49,8 @@ def _process(w, edits: list) -> None:
 def _resume_undo(w) -> None:
     """What the next process does first: undo the round left in flight
     (`_resolve_in_flight_redrive`, idempotent; the re-drive runs it too)."""
-    asyncio.run(w.L._resolve_in_flight_redrive(w.st, w.staging))
+    asyncio.run(w.L._resolve_in_flight_redrive(
+        w.dir, w.st, w.caps, {}, {}, w.staging))
 
 
 def _owner_with_two_rounds(leerie, tmp_path, monkeypatch):

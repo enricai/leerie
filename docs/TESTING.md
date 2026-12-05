@@ -2651,9 +2651,11 @@ staging (the `Replay` harness of
 - a plain run whose kept group leaves an item unverified, with the read on
   HEAD failing (the verdict is dropped in its own words) and succeeding
   (the item is no longer listed unverified);
-- a pass that raises mid-group, through `_settle_delivery_verdict`: the
-  round is rolled back to its `pre_sha` and nothing is read on the half-done
-  commit;
+- a pass that raises mid-group, through `_settle_delivery_verdict`: with
+  no record of the group's commit, the round is rolled back to its
+  `pre_sha` and nothing is read on the half-done commit; with its commit on
+  record, the group is finished from the record (#703) and nothing is read
+  while it is still in flight;
 - detection that cannot judge the moved head;
 - `_acceptance_item_flips` returning early on a moved head (re-read and
   re-stamped).
@@ -7834,14 +7836,16 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   named (two runs: the older one, which it ran, is finalized), and its own
   traps bring the branch back under SIGINT (round 17 M2). Real git, real
   bash, `jq`.
-- `tests/test_bring_back_after_rewind.py` (3 tests, `HAS_JQ`, #574): a
+- `tests/test_bring_back_after_rewind.py` (4 tests, `HAS_JQ`, #574): a
   rewind leerie makes after a mid-run bring-back never strands the run's
   result. The real `_run_phases` delivery stage (real `_run_delivery_redrive`,
   `_resolve_in_flight_redrive`, `host_bring_back_run_branch`) is killed at a
   save picked by what it recorded, not by its index: with a re-drive round in
-  flight (the resume rolls it back, so the branch is rewritten below the tip
-  the container left), and after the rollback with the delivery stage still
-  open. Brought back, resumed to its end and brought back again, the final
+  flight whose commit is not yet on record (killed just before the save that
+  records it; the resume rolls it back, so the branch is rewritten below the
+  tip the container left), with the round's commit on record (the resume
+  finishes it rather than rewinding, #703), and after the rollback with the
+  delivery stage still open. Brought back, resumed to its end and brought back again, the final
   bring-back delivers the final tip (rc 0, `brought_back_sha`, no "does not
   descend"), because the mid-run one published the round's start; plus an
   uninterrupted control. With `_host_settled_tip` returning the raw tip (the
@@ -10052,6 +10056,37 @@ nothing. The first fails with the ceiling back on `len(rounds)` (the
 re-drive stops after round 3 with a round left, #704's shape); the first
 two fail with the mark removed; the last two fail with a round counted by
 its driven groups (`pre_sha`) instead of its draws.
+`tests/test_redrive_round_finished_from_record.py` (9 tests, #703) pins
+DESIGN §6 *A delivery re-drive group whose commit is on record is finished,
+never redone* and §13 *A round finished from its record draws its count
+again*, on the real `_run_delivery_redrive` and `_resolve_in_flight_redrive`
+over a real staging tree (the `World` of `tests/test_delivery_redrive.py`),
+killed by a real SIGKILL in a forked child: a group killed after its commit
+is finished on resume with one implementer session, its commit shipped and
+its count drawn once; a measurement recorded for the commit is not taken
+again; the first resolution (as `_run_phases` makes it) finishes the group;
+commits past the record are taken back and only that step redone; staging
+that does not descend from the record, or is not clean on it, is rolled
+back and redriven; a finish
+cut off again is rolled back with its count spent; and a finish cut off by
+leerie's own pause, however often, is still finished. Six fail on the
+pre-fix code and with the finish disabled (the implementer is driven twice);
+the other two pin the rollback branches both keep. The group killed after
+its commit and the finish cut off again also read the round ceiling's count (`_redrive_rounds_spent`, DESIGN §13 *A round
+handed back spends no budget of any kind*): a group finished from its record
+carries no `interrupted` mark and counts as one spent round, and a finish cut
+off again is marked `{refunded: false}` and counts with its redo, as the
+owner's counter does; the first fails with a finished group marked handed
+back.
+Its ninth drives the real re-drive over the #699 own-probe trade
+(`tests/test_ratchet_watches_probe_made_pass.py`'s replay) and ends the
+process between round 2's rollback write-ahead (`_rewind_ahead`) and its
+reset: the resume finishes the group from its record, rolls it back for the
+trade and records the pair once, and contests nothing, because the verdict
+reads earlier groups' trades from `in_flight.verdict.trade_pairs`. Read from
+the running record instead, the replay meets the group's own pair as an
+earlier group's and contests item 1's probe on a single trade. It fails on
+origin/main too, where nothing is finished from a record.
 `tests/test_round_charge_refund.py` drives every round-charged repair loop
 for real (DESIGN §13 *A round a crash interrupted hands its charge back,
 once*) — the wave-end blocked and coverage re-drives (each read on the

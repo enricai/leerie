@@ -283,8 +283,9 @@ def test_a_kept_groups_unsettled_candidates_are_listed(leerie):
 
 def test_the_redrive_records_a_kept_groups_unsettled_candidates(leerie):
     """Structure, paired with the substance test above: the kept branch
-    records and lists them; the rollback branch does not."""
-    src = inspect.getsource(leerie._run_delivery_redrive)
+    records and lists them; the rollback branch does not. Both branches are
+    the group's verdict, `_redrive_group_verdict` (#703)."""
+    src = inspect.getsource(leerie._redrive_group_verdict)
     i_keep = src.index("_ratchet_kept(st, rat)")
     i_rec = src.index('rec.setdefault("kept_unsettled", [])')
     i_gap = src.index("_set_redrive_unsettled_gap(")

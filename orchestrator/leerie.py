@@ -88071,19 +88071,951 @@ def _redrive_rollback_reason(ge: dict) -> str:
                               "fixed no held-back case or broke a control")
 
 
-async def _resolve_in_flight_redrive(st: "State", staging: Path) -> bool:
-    """Undo a delivery re-drive round a crash interrupted (rolled back to
-    its `pre_sha`, self-check dirs removed, `in_flight` popped). Runs before
-    any phase-5 judging so detection reads the kept tree. Idempotent: a
-    no-op (False) when nothing is in flight."""
+def _redrive_basis(st: "State") -> dict:
+    """What a delivery re-drive pass reads of the run's held-out sets and
+    required items, from its state alone, so a group finished from its record
+    reads the same (DESIGN §6 *A delivery re-drive group whose commit is on
+    record is finished, never redone*): `{all_sets, sets, by_index,
+    shown_idx, shown, held, normalized}`; the caller adds `graph`."""
+    acc = st.data.get("acceptance") or {}
+    all_sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
+    sets = [s_ for s_ in all_sets if not _acceptance_set_broken(s_)]
+    # Split over every valid set, broken ones included, so the held-back
+    # identity is the one the run held back all along (I3); every valid set
+    # is looked up by index, since a broken set's own record is what says it
+    # is not work (DESIGN §8 *Delivery re-drive* rule 1).
+    shown_idx = _acceptance_shown_indices(all_sets) if all_sets else set()
+    return {"all_sets": all_sets, "sets": sets,
+            "by_index": {s_.get("index"): s_ for s_ in all_sets},
+            "shown_idx": shown_idx,
+            "shown": [s_ for s_ in sets if s_.get("index") in shown_idx],
+            "held": [s_ for s_ in sets if s_.get("index") not in shown_idx],
+            "normalized": [_delivery_norm_item(it) for it in
+                           st.data.get("required_items") or []]}
+
+
+async def _redrive_measure(st: "State", caps: dict, staging: Path,
+                           all_sets: list[dict], subset: list[dict],
+                           label: str) -> tuple[dict[str, dict], list]:
+    """The failing files of `subset` on staging's HEAD
+    (`_redrive_failing`), and the sets with no verdict."""
+    if not subset:
+        return {}, []
+    sha = await _branch_head_sha(str(staging))
+    res = await _evaluate_acceptance_sets(
+        st, caps, str(staging), subset, label, rev=sha or "HEAD")
+    return _redrive_failing(res, all_sets, {s_["index"] for s_ in subset})
+
+
+def _redrive_set_note(basis: dict, k: str, v: dict, kind: str) -> dict:
+    """A re-drive note for a set file `v` failing under key `k`."""
+    s_ = basis["by_index"][v["set_index"]]
+    return {"kind": kind, "key": k, "set_index": v["set_index"],
+            "file": v["file"],
+            "cases": list((s_.get("cases") or {}).get(v["file"], [])),
+            "exercised": _redrive_exercised(basis.get("graph") or {}, s_,
+                                            v["file"])}
+
+
+def _redrive_group_entry(rec: dict, rnd: int, gi: int) -> dict:
+    """The `rounds[].groups[]` entry of group `gi` of round `rnd`."""
+    entry = next(r for r in rec.get("rounds") or []
+                 if isinstance(r, dict) and r.get("round") == rnd)
+    return entry["groups"][gi]
+
+
+async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
+                        sha: str, run: Callable[[], Awaitable[object]], *,
+                        decode: Callable[[object], object] | None = None,
+                        moves_to: Callable[[object], str | None] | None = None
+                        ) -> object:
+    """One step of a re-drive group's verdict that measures, judges or
+    commits, recorded for the commit `sha` it was taken on, in the save
+    after it finishes (DESIGN §6 *A delivery re-drive group whose commit is
+    on record is finished, never redone*): a recorded step is read, never
+    run again (`decode` puts back what JSON does not keep — a tuple, an int
+    key). A step that commits names the commit it left (`moves_to`), which
+    becomes the group's `head` in the same save."""
+    key = f"{name}@{sha}"
+    steps = vrec.setdefault("steps", {})
+    if key not in steps:
+        got = await run()
+        steps[key] = json.loads(json.dumps(got))
+        if moves_to is not None:
+            vrec["head"] = moves_to(got) or vrec.get("head")
+        st.data["delivery_redrive"] = rec
+        st.save()
+        return got
+    val = json.loads(json.dumps(steps[key]))
+    return decode(val) if decode else val
+
+
+def _redrive_probe_verdicts_decoded(v: dict) -> dict[int, str]:
+    return {int(k): x for k, x in v.items()}
+
+
+async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
+                                 models: dict, efforts: dict, staging: Path,
+                                 rec: dict, vrec: dict, basis: dict, *,
+                                 prints: dict | None = None) -> dict:
+    """One delivery re-drive group's verdict, from its record (DESIGN §6 *A
+    delivery re-drive group whose commit is on record is finished, never
+    redone*): `vrec` is `delivery_redrive.in_flight.verdict`, written once
+    the group's implementer finished and its tree was clean. The group loop
+    calls it for every group, and `_resolve_in_flight_redrive` calls it for
+    a group a resume finds on record, so a resume runs the same code. Each
+    step that measures, judges or commits is read from `vrec.steps` when it
+    was recorded for its commit (`_redrive_step`), so a replay walks the
+    path the group took from `drive_sha` and measures only on HEAD. Closes
+    the group's charge, settles and pops `in_flight`. Returns the pass state
+    the loop carries to its next group: `{F, H, H_known, ids_before, stop}`
+    (`stop`: a rollback that did not land)."""
+
+    def _save() -> None:
+        st.data["delivery_redrive"] = rec
+        st.save()
+
+    shown, held = basis["shown"], basis["held"]
+    by_index, normalized = basis["by_index"], basis["normalized"]
+
+    async def measure(subset: list[dict], label: str
+                      ) -> tuple[dict[str, dict], list]:
+        return await _redrive_measure(st, caps, staging, basis["all_sets"],
+                                      subset, label)
+
+    def set_note(k: str, v: dict, kind: str) -> dict:
+        return _redrive_set_note(basis, k, v, kind)
+
+    rnd, gi = int(vrec["round"]), int(vrec["group"])
+    ge = _redrive_group_entry(rec, rnd, gi)
+    members = list(vrec["members"])
+    live, gnotes = vrec["live"], vrec["gnotes"]
+    bf_live, kb_live = vrec["bf_live"], vrec["kb_live"]
+    probe_sets, staged = vrec["probe_sets"], vrec["staged"]
+    bf_start, escalate = vrec["bf_start"], bool(vrec["escalate"])
+    effort, label, pre_sha = vrec["effort"], vrec["label"], vrec["pre_sha"]
+    held_mode = bool(vrec["held_mode"])
+    F, H, H_known = vrec["F"], vrec["H"], vrec["H_known"]
+    ids_before = vrec["ids_before"]
+    drive_models = {**models, "implementer": vrec["model"]}
+    # The trades earlier groups recorded, as they stood when the verdict was
+    # written ahead: a finish from the record never reads a pair its own
+    # interrupted verdict already saved as an earlier group's.
+    trade_pairs = {tuple(p) for p in vrec["trade_pairs"]}
+    if prints is None:
+        # A digest of the shown sets' files against the group's start: the
+        # same on every call, so a resume derives it again.
+        prints = await asyncio.to_thread(_heldout_fingerprints, staging,
+                                         staged, pre_sha)
+    w0 = _worker_seconds()
+
+    def result(stop: bool) -> dict:
+        return {"F": F, "H": H, "H_known": H_known,
+                "ids_before": ids_before, "stop": stop}
+
+
+    post_sha = vrec["drive_sha"]
+    ge["post_sha"] = post_sha
+    if not post_sha or post_sha == pre_sha:
+        ge["no_change"] = True
+    else:
+        # A run-written case the item wins is changed in the
+        # same round, never dropped from the round's failures:
+        # the group's implementer is driven once more on its
+        # commit, and that commit is measured from the start
+        # (DESIGN §8 *A test the run wrote is judged too*).
+        followed = False
+        while True:
+            # Every commit's files, not the net diff: a set file
+            # committed and then deleted is still in the history.
+            changed = _redrive_git(staging, "log", "--format=",
+                                   "--name-only", "-m",
+                                   f"{pre_sha}..{post_sha}").split()
+            committed = sorted(set(changed) & {
+                f for s_ in staged for f in s_["files"]})
+            committed = sorted(set(committed) | set(
+                await asyncio.to_thread(
+                    _history_heldout_hits, staging, pre_sha, post_sha,
+                    staged, prints)))
+            ge["committed_staged"] = committed
+            F1, unm = await _redrive_step(st, rec, vrec, "shown", post_sha,
+                lambda: measure(shown, f"redrive-r{rnd}g{gi}"), decode=tuple)
+            F1 = _redrive_carry(F, F1, unm)
+            # Each shown probe the group was handed, on its commit
+            # (rule 4): a case of its progress, and what a conflict
+            # with an existing test is measured against.
+            probes_after = await _redrive_step(st, rec, vrec, "probes", post_sha,
+                lambda: _redrive_probe_verdicts(
+                    st, caps, staging, probe_sets,
+                    f"redrive-r{rnd}g{gi}-probes", rev=post_sha),
+                decode=_redrive_probe_verdicts_decoded)
+            if probes_after:
+                ge["probes_after"] = {str(i): v for i, v
+                                      in sorted(probes_after.items())}
+            H1 = None
+            if held_mode:
+                H1, unm_h = await _redrive_step(st, rec, vrec, "held", post_sha,
+                    lambda: measure(held, f"redrive-r{rnd}g{gi}-held"),
+                    decode=tuple)
+                H1 = (None if unm_h and len(unm_h) == len(held)
+                      else _redrive_carry(H, H1, unm_h))
+            if bf_live:
+                # Whether the group made its base-form cases pass, as
+                # the base wrote them, against the run's base, having
+                # failed on its start. First: a group that restored
+                # a regression may be kept with a break, so it is
+                # measured as a kept group is (rule 4).
+                async def base_form() -> dict:
+                    bf_now: dict = {}
+                    fixed = await _redrive_base_form_fixed(
+                        st, caps, staging, bf_live,
+                        label=f"redrive-r{rnd}g{gi}-base-form",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        start=bf_start, measured_out=bf_now)
+                    return {"fixed": fixed, "now": bf_now}
+                bf = await _redrive_step(st, rec, vrec, "base_form", post_sha,
+                                        base_form)
+                ge["base_form_fixed"] = bf["fixed"]
+                _redrive_base_form_remember(rec, bf["now"])
+            may_keep = bool(ge.get("base_form_fixed"))
+            # A test an earlier attempt broke is the round's to keep
+            # passing, whatever its distance from this diff.
+            ids_after = None
+            newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
+                lambda: _near_rejection(
+                    st, caps, staging, pre_sha, post_sha, ids_before,
+                    label=f"redrive-r{rnd}g{gi}",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                    named=[str(n["test"]).split(" :: ")[0]
+                           for n in rec.get("pending_controls") or []
+                           if " :: " in str(n.get("test") or "")]))
+            if newv is None:
+                ids_after = await _redrive_step(st, rec, vrec, "ids", post_sha,
+                    lambda: _redrive_test_ids(
+                        st, caps, staging, f"redrive-r{rnd}g{gi}-ids"))
+                newv = await _redrive_step(st, rec, vrec, "exec", post_sha,
+                    lambda: _ratchet_exec(
+                        st, caps, staging, pre_sha, ids_before, ids_after,
+                        label=f"redrive-r{rnd}g{gi}",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        base_form=True, models=models, efforts=efforts,
+                        may_keep=may_keep))
+            # A shown probe never forces a change that breaks what an
+            # existing test pins (rule 4): a commit that made a probe
+            # pass and broke such a case contests the probe — measured,
+            # never a worker's say-so — unless every case it broke is
+            # one a required item's probe contradicts: then those cases
+            # are task-required, no longer the commit's base-form
+            # changes, and nothing is contested.
+            probe_fixed = sorted(i for i, x in probes_after.items()
+                                 if x == "pass")
+            # A shown held-out set case the commit made pass is
+            # the other side a run-written case it broke is
+            # judged against, as a passing probe is (DESIGN §8 *A
+            # held-out set case the run's test contradicts is
+            # judged the same way*).
+            set_sides = _redrive_set_sides(F, F1, by_index)
+            breaks = (_redrive_pinned_breaks(
+                _run_repo(st), _diff_base(st) or "", post_sha, newv,
+                pre_sha=pre_sha)
+                if probe_fixed or set_sides else [])
+            # A test the run wrote is never noted as an existing
+            # one (`_redrive_break_note`).
+            run_written = {str(c["id"]) for c in breaks
+                           if c.get("form") == "run"}
+            # Only a passing probe can be contested by what it
+            # broke; a set case's break is the trade rule's.
+            pinned = breaks if probe_fixed else []
+            settled: dict[str, dict] = {}
+            if breaks:
+                shown_probes = {
+                    n["item_index"]: n["probe"] for n in live
+                    if n["kind"] == "unmet_item"
+                    and n.get("item_index") in probe_fixed
+                    and isinstance(n.get("probe"), dict)}
+                # A test the run wrote is judged against every probe
+                # the group was handed, a keep-both swing's too; a
+                # base case keeps `unmet_item` probes only.
+                run_probes = {
+                    n["item_index"]: n["probe"] for n in live
+                    if n["kind"] in ("unmet_item", "keep_both_case")
+                    and n.get("item_index") in probe_fixed
+                    and isinstance(n.get("probe"), dict)}
+                async def task_required() -> dict:
+                    try:
+                        return await _redrive_task_required(
+                            st, caps, models, efforts, staging, rec,
+                            breaks, shown_probes, rnd=rnd, gi=gi,
+                            run_probes=run_probes,
+                            set_sides=set_sides)
+                    except Exception as e:
+                        log(f"  delivery re-drive r{rnd} g{gi}: "
+                            f"contradiction judge raised "
+                            f"{type(e).__name__}: {e} — the conflict "
+                            "rule stands")
+                        return {}
+                settled = await _redrive_step(st, rec, vrec, "task_required",
+                                             post_sha, task_required)
+            if settled:
+                ge["task_required"] = [
+                    {"id": c, "item_index": v["item_index"],
+                     **({"set_case": v["set_case"]}
+                        if v.get("set_case") else {}),
+                     **({"form": "run"} if v.get("form") == "run"
+                        else {})}
+                    for c, v in sorted(settled.items())]
+                newv["base_form_changed"] = [
+                    c for c in newv.get("base_form_changed") or []
+                    if c not in settled]
+                pinned = []
+                log(f"  delivery re-drive r{rnd} g{gi}: "
+                    f"{len(settled)} pinned case(s) a required "
+                    "item's probe or a held-out case contradicts — "
+                    "task-required, not a conflict")
+            licensed = _redrive_run_test_licence(
+                newv, settled, committed)
+            if not licensed or followed:
+                break
+            followed = True
+            moved = await _redrive_step(st, rec, vrec, "run_test_change", post_sha,
+                lambda: _redrive_run_test_change(
+                    leerie_dir, st, caps, drive_models, staging,
+                    members, licensed, normalized, ge, effort=effort,
+                    label=label, pre_sha=pre_sha, post_sha=post_sha),
+                moves_to=lambda m: m)
+            if not moved:
+                break
+            post_sha = moved
+            ge["post_sha"] = post_sha
+        ge["new_failures"] = newv["new"]
+        if newv.get("base_form_changed"):
+            ge["base_form_changed"] = list(newv["base_form_changed"])
+        if newv.get("intermittent_regression"):
+            ge["intermittent_regression"] = newv[
+                "intermittent_regression"]
+        # Mixed evidence only; a measurement with no verdict is
+        # `unmeasured`, a base failure `pre_existing` (DESIGN §9
+        # *Which failures are new*, step 3).
+        ge["resource_affected"] = list(
+            newv.get("resource_affected") or [])
+        ge["pre_existing"] = list(newv.get("pre_existing") or [])
+        ge["unmeasured"] = (
+            [f"set {i}" for i in unm]
+            + list(newv.get("no_verdict") or [])
+            + (["test ids"] if newv["unmeasured"] else []))
+        # Every group, whatever its notes, is held to one rule
+        # over the tests (DESIGN §8 *No re-drive round changes a
+        # test the run added*): its tests' comment-only changes
+        # the runner agrees with go back unless a merge check
+        # needs them, and the round, from here on, is that
+        # commit (*And the round's comments go back, unless a
+        # merge check needs them*); then a test the run added
+        # may not be changed otherwise, nor deleted — but by the
+        # same-round follow-up a judge and the intent resolver
+        # licensed (*A test the run wrote is judged too*). A
+        # round that weakens one is the round whose own
+        # measurements hold.
+        comment_v = await _redrive_step(st, rec, vrec, "comments", post_sha,
+            lambda: _comment_only_verdicts(
+                st, caps, staging, pre_sha, post_sha,
+                label=f"redrive-r{rnd}g{gi}-comments",
+                log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+        # The lines a located process note handed to this group
+        # cites (#685): there the test is the code at fault, so
+        # its change stays, comments included — the restore
+        # below puts back no file of it.
+        located = set(await asyncio.to_thread(
+            _redrive_located_test_licence, _run_repo(st),
+            pre_sha, post_sha, gnotes))
+        kept_v = {f: v for f, v in comment_v.items()
+                  if f in located}
+        post_sha, comment_v, restored = await _redrive_step(
+            st, rec, vrec, "comment_restore", post_sha, lambda: _comment_only_restore(
+                st, caps, staging, pre_sha, post_sha,
+                {f: v for f, v in comment_v.items()
+                 if f not in located},
+                label=f"redrive-r{rnd}g{gi}-comments",
+                log_path=st.run_dir / "logs" / _REDRIVE_LOG),
+            decode=tuple, moves_to=lambda r: r[0])
+        comment_v = {**comment_v, **kept_v}
+        if restored:
+            ge["comments_restored"] = restored
+        # The run's tests a red merge check handed to this group
+        # locates its fault in (#700): no code change can turn
+        # it green, so a change to their layout alone that their
+        # runner agrees with stays.
+        laid_out = await asyncio.to_thread(
+            _redrive_ci_test_licence, _run_repo(st), pre_sha,
+            post_sha, gnotes,
+            resolve_test_file_globs(st.repo_root))
+        layout_ok = sorted(
+            f for f, ok in (await _redrive_step(
+                st, rec, vrec, "layout", post_sha,
+                lambda: _same_cases_verdicts(
+                    st, caps, staging, pre_sha, post_sha, laid_out,
+                    label=f"redrive-r{rnd}g{gi}-layout",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+            ).items() if ok is True) if laid_out else []
+        if layout_ok:
+            ge["ci_layout_licensed"] = layout_ok
+            log(f"  delivery re-drive r{rnd} g{gi}: "
+                f"{len(layout_ok)} test file(s) the run added "
+                "changed in layout alone, where a red merge "
+                "check located its fault — kept")
+        licensed_files = sorted(set(await asyncio.to_thread(
+            _redrive_licensed_test_files, _run_repo(st), pre_sha,
+            post_sha, ge.get("run_test_change")))
+            | located | set(layout_ok))
+        ge["added_test_breach"] = await asyncio.to_thread(
+            _redrive_added_test_breach, _run_repo(st),
+            _diff_base(st) or "", pre_sha, post_sha,
+            resolve_test_file_globs(st.repo_root), comment_v,
+            licensed_files)
+        if bf_live:
+            ge["test_closure_breach"] = await asyncio.to_thread(
+                _base_form_closure_breach, _run_repo(st),
+                _diff_base(st) or "", pre_sha, post_sha,
+                sorted({n["file"] for n in bf_live}),
+                resolve_test_file_globs(st.repo_root),
+                comment_v, licensed_files)
+            # Whether, putting an original test back, it dropped
+            # a case of the file it found that still holds.
+            dropped = await _redrive_step(st, rec, vrec, "dropped", post_sha,
+                lambda: _redrive_dropped_cases(
+                    st, caps, staging, pre_sha,
+                    label=f"redrive-r{rnd}g{gi}-dropped",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+            ge["dropped_cases"] = (
+                dropped if dropped is not None
+                else ["(not measured)"])
+        v = _redrive_verdict(F, F1, newv["new"],
+                             held=H if held_mode else None,
+                             held_after=H1,
+                             restored=(
+                                 ge.get("base_form_fixed") or ()),
+                             base_form_broke=(
+                                 ge.get("base_form_changed")
+                                 or ()),
+                             load_errors=[
+                                 *(newv.get("load_error") or ()),
+                                 *((newv.get("base_form") or {})
+                                   .get("load_error") or ())])
+        ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
+                                     "fixed_cases", "broke_cases",
+                                     "held_fixed",
+                                     "held_fixed_cases", "held_broke",
+                                     "held_broke_cases",
+                                     "restored", "broken",
+                                     "whole_file_broke",
+                                     "worse", "trade")})
+        void = False
+        if committed:
+            void = True   # a set's source must never reach history
+        # Zero progress: the group had failing set cases it could be
+        # measured on, and fixed none of them — counted in cases,
+        # not files. A change that measurably fixes nothing is
+        # speculative — in a replay two such rounds added defensive
+        # fallbacks the task forbade. A set with no verdict now is
+        # no evidence either way.
+        measured_live = [
+            n for n in live
+            if "set_index" in n and (
+                (n["kind"].startswith("held_") and H1 is not None)
+                or (not n["kind"].startswith("held_")
+                    and n["set_index"] not in unm))]
+        # A shown probe is a case too: one that passes now is
+        # progress, one that still fails is not, and one with no
+        # verdict is no evidence either way (rule 4).
+        measured_probes = [i for i, x in probes_after.items()
+                           if x != "unmeasured"]
+        ge["zero_progress"] = bool(
+            (measured_live or measured_probes or bf_live)
+            and not v["fixed_cases"]
+            and not v["held_fixed_cases"] and not probe_fixed
+            and not ge.get("base_form_fixed"))
+        # A conflict needs no rule of its own to roll the group
+        # back: each pinned case is a confirmed new failure or a
+        # base-form change, both breaks of the verdict's count.
+        # A base-form change is a break of the verdict's one
+        # count (`worse`), which only restored regressions pay.
+        void = (void or ge["zero_progress"]
+                or bool((ge.get("run_test_change") or {})
+                        .get("void"))
+                or bool(ge.get("dropped_cases"))
+                or bool(ge.get("test_closure_breach"))
+                or bool(ge.get("added_test_breach")))
+        if escalate:
+            async def gate() -> dict:
+                async with _exec_lock().shared():
+                    # Off the event loop, as every AST script's
+                    # claim may wait.
+                    return await asyncio.to_thread(
+                        _redrive_escalation_gate,
+                        staging, pre_sha, post_sha,
+                        grants=_measurement_grants(st, staging))
+            eg = await _redrive_step(st, rec, vrec, "gate", post_sha, gate)
+            ge["gate"] = eg
+            void = void or eg["void"]
+        rat: dict = {}
+        if not (v["worse"] or void):
+            # The delivery ratchet (DESIGN §8 *A repair that
+            # regresses met work is rolled back*): the items met
+            # before this group are re-verified on its tree, and
+            # its merge checks run even when it broke a case,
+            # since restored regressions may keep it.
+            async def ratchet() -> dict:
+                try:
+                    return await _delivery_ratchet(
+                        st, caps, models, efforts, staging, pre_sha,
+                        post_sha, exec_result=newv,
+                        label=f"redrive-r{rnd}g{gi}",
+                        breaks_may_be_kept=True)
+                except Exception as e:
+                    return _ratchet_raised(
+                        st, e, label=f"redrive-r{rnd}g{gi}")
+            rat = await _redrive_step(st, rec, vrec, "ratchet", post_sha,
+                                      ratchet)
+            ge["ratchet"] = rat
+            if rat.get("regressed"):
+                ge["ratchet_regressed"] = list(rat["regressed"])
+                void = True
+            if rat.get("watch_unchecked"):
+                # The watch raised: not kept unchecked against a
+                # measured pass.
+                ge["watch_unchecked"] = list(
+                    rat["watch_unchecked"])
+                void = True
+            if rat.get("watch_unmeasured"):
+                # No verdict decides nothing (DESIGN §8 *A probe
+                # that gives no verdict decides nothing*).
+                ge["watch_unmeasured"] = list(
+                    rat["watch_unmeasured"])
+            if rat.get("merge_checks_broke"):
+                ge["merge_checks_broke"] = [
+                    b["id"] for b in rat["merge_checks_broke"]]
+                void = True
+        if v["worse"] or void:
+            contested: list[dict] = []
+            withdrawn: set[int] = set()
+            if pinned and not _redrive_break_judged(pinned):
+                # A break too wide for the judge to read is no
+                # evidence of a conflict: the commit's regression,
+                # rolled back with its new failures handed on, and
+                # the items driven again (DESIGN §8 *A break too
+                # wide to judge contests nothing*).
+                ge["pinned_unjudged"] = {"items": list(probe_fixed),
+                                         "cases": len(pinned)}
+                log(f"  delivery re-drive r{rnd} g{gi}: probe(s) of "
+                    f"item(s) {probe_fixed} made to pass, but the "
+                    f"change broke {len(pinned)} pinned case(s), "
+                    "more than the contradiction judge reads — a "
+                    "regression of this change, not a conflict: "
+                    "rolled back, driven again")
+            elif pinned:
+                # A probe the intent resolver found the task does
+                # not ask for is no evidence: no swing for it, no
+                # contest, and its item is re-judged without it
+                # once the rollback lands (DESIGN §8 *A probe the
+                # task does not ask for is withdrawn*).
+                withdrawn = _redrive_withdraw_probes(
+                    st, rec, probe_fixed, pinned, probe_sets,
+                    rnd=rnd, gi=gi)
+                if withdrawn:
+                    ge["probe_withdrawn"] = sorted(withdrawn)
+                    _save()
+                    for i in sorted(withdrawn):
+                        log(f"  delivery re-drive r{rnd} g{gi}: "
+                            f"probe of item {i} withdrawn — the "
+                            "intent resolver found the task does "
+                            "not ask for what it asserts; not "
+                            "contested, the item is re-judged "
+                            "without it")
+                live_fixed = [i for i in probe_fixed
+                              if i not in withdrawn]
+                # A probe whose made-to-pass form broke only pinned
+                # cases a judge found reconcilable (`both_can_hold`)
+                # gets one escalated keep-both swing before it is
+                # contested (DESIGN §8 *A keep-both swing before a
+                # reconcilable probe is contested*). Only a group
+                # that is rolled back schedules one or contests: a
+                # group its restored regressions keep (rule 4) is
+                # neither, its broken pinned cases handed on. The
+                # swing is the next round's escalated
+                # `keep_both_case` note on opus/high.
+                kb_sched = _redrive_keep_both_schedule(
+                    rec, live, live_fixed, pinned, rnd=rnd, gi=gi)
+                if kb_sched:
+                    ge["keep_both_scheduled"] = sorted(kb_sched)
+                    _save()
+                    for i in sorted(kb_sched):
+                        log(f"  delivery re-drive r{rnd} g{gi}: probe "
+                            f"of item {i} broke only reconcilable "
+                            "(both_can_hold) pinned case(s) — one "
+                            "keep-both swing scheduled on opus/high, "
+                            "not contested")
+                contest = [i for i in live_fixed if i not in kb_sched]
+                if contest:
+                    ge["probe_conflict"] = {
+                        "items": contest, "tests": pinned}
+                    by_item = {p_["item_index"]: p_
+                               for p_ in probe_sets}
+                    contested = [{
+                        "item_index": i,
+                        "probe_test_file":
+                            by_item[i]["defect_files"][0],
+                        "tests": pinned,
+                        "round": rnd, "group": gi} for i in contest]
+            for c_ in contested:
+                rec["contested_probes"].append(c_)
+                log(f"  delivery re-drive r{rnd} g{gi}: probe of "
+                    f"item {c_['item_index']} contested — making "
+                    f"it pass broke {len(c_['tests'])} case(s) "
+                    "existing tests pin; rolled back, not driven "
+                    "again")
+            # An item's handed probe made to pass by turning
+            # its watched probe from passing to failing: a
+            # trade between the two, and the same pair twice
+            # contests the item's probe (DESIGN §8 *A confirmed
+            # probe's reading is the task's to settle*, point 3).
+            own_pairs = _redrive_own_probe_pairs(
+                rat, live, ge.get("probes_after") or {},
+                _ratchet_watch(st))
+            if own_pairs:
+                ge["own_probe_trade"] = [list(p_)
+                                         for p_ in own_pairs]
+            again_own = [p_ for p_ in own_pairs
+                         if p_ in trade_pairs]
+            trade_pairs |= set(own_pairs)
+            rec["trade_pairs"] = [list(p_) for p_ in
+                                  sorted(trade_pairs)]
+            for c_ in _redrive_own_probe_contests(
+                    again_own, rat, live, rnd=rnd, gi=gi):
+                if c_["item_index"] in _redrive_contests_by_item(
+                        rec["contested_probes"]):
+                    continue
+                rec["contested_probes"].append(c_)
+                log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
+                    + _redrive_contest_text(c_))
+            ge["rollback_reason"] = _redrive_rollback_reason(ge)
+            ok = await _roll_back_round(
+                st, staging, pre_sha, worker="delivery re-drive",
+                label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
+                where="re-drive rollback",
+                branch=_compute_run_branch(st.run_id))
+            ge["rolled_back"] = ok
+            passed = (_redrive_passing_rollback(ge, live)
+                      if ok else [])
+            if passed:
+                # It fixed these items and was undone for harm
+                # elsewhere: the first time, their keys read
+                # unhanded again, and the next note hands on the
+                # commit and why (DESIGN §8 rule 8).
+                ge["rollback_pass"] = [i for i, _k in passed]
+                rp = rec.setdefault("rollback_passes", {})
+                handed = set(rec["evidence_handed"])
+                for i, keys in passed:
+                    for k in keys:
+                        hk = f"{i}:{k}"
+                        rp.setdefault(hk, []).append({
+                            "round": rnd, "group": gi,
+                            "commit": post_sha,
+                            "reason": ge["rollback_reason"]})
+                        if len(rp[hk]) == 1:
+                            handed.discard(hk)
+                rec["evidence_handed"] = sorted(handed)
+            if ok and withdrawn:
+                # The evidence changed, not the tree: no re-read
+                # the tree's moves trigger reaches these items, so
+                # they are read now without the withdrawn probe.
+                now_sha = await _branch_head_sha(str(staging))
+                if now_sha:
+                    ver = await _redrive_recheck_items(
+                        leerie_dir, st, caps, models, efforts,
+                        staging, sorted(withdrawn))
+                    _redrive_apply_read(
+                        st, ver, now_sha,
+                        await _committed_tree_sha(str(staging)))
+                    _save()
+            if not ok:
+                ge["rollback_failed"] = True
+                log("  WARNING: delivery re-drive: stopping with the "
+                    "group's commits on staging")
+                rec["rollback_failed"] = True
+                _close_round_charge(st, (rec.pop(
+                    "in_flight", None) or {}).get("charge"))
+                _settle(st, "redrive")
+                _charge_redrive_time(st, _worker_seconds() - w0)
+                _save()
+                return result(stop=True)
+            have = {n["key"] for n in rec["pending_controls"]}
+            for k in newv["new"]:
+                if k not in have:
+                    rec["pending_controls"].append(
+                        _redrive_break_note(k, settled, run_written,
+                                            kept=False))
+            for k in v["ctl_new"]:
+                if k not in have:
+                    rec["pending_controls"].append(
+                        set_note(k, F1[k], "control_regression"))
+            for b in rat.get("merge_checks_broke") or []:
+                key = f"ci-{b['id']}"
+                if key in have:
+                    continue
+                rec["pending_controls"].append(
+                    _redrive_merge_check_note(b))
+            watched = _ratchet_watch(st)
+            for i in ge.get("ratchet_regressed") or []:
+                key = f"met-item-{i}"
+                if key in have or i >= len(normalized):
+                    continue
+                if i in (rat.get("watch_flipped") or []) \
+                        and i in watched:
+                    rec["pending_controls"].append(
+                        _redrive_flip_note(
+                            i, normalized[i]["item"],
+                            watched[i]["sample"]))
+                    continue
+                rec["pending_controls"].append({
+                    "kind": "control_regression", "key": key,
+                    "test": f"required item {i}", "detail": (
+                        "an earlier re-drive attempt made this "
+                        "required item, verified met before it, "
+                        "unmet again and was reverted. Keep it met: "
+                        + normalized[i]["item"][:400])})
+        else:
+            F = F1
+            if pinned:
+                log(f"  delivery re-drive r{rnd} g{gi}: kept — "
+                    f"it restored {v.get('restored', 0)} "
+                    "regression(s) of existing tests for "
+                    f"{v.get('broken', 0)} broken case(s); its "
+                    "breaks are handed on to later rounds")
+            # What a kept group broke is handed on as a
+            # rolled-back group's breaks are (DESIGN §8 rule 4):
+            # restored regressions paid for it, they did not
+            # make it right. A pinned case it changed is
+            # base-form work again (it opens a round, with the
+            # base to read); a new failure or control rides
+            # along with later rounds as a control.
+            have = {n["key"] for n in rec["pending_controls"]}
+            _redrive_reopen_base_forms(
+                rec, newv, _diff_base(st) or "")
+            for k in newv.get("new", []):
+                if k not in have:
+                    have.add(k)
+                    rec["pending_controls"].append(
+                        _redrive_break_note(k, settled, run_written,
+                                            kept=True))
+            for k in v.get("ctl_new") or []:
+                if k not in have:
+                    have.add(k)
+                    rec["pending_controls"].append(
+                        set_note(k, F1[k], "control_regression"))
+            if rat and not rat.get("error"):
+                _ratchet_kept(st, rat)
+            # A probe this kept group made pass is watched from
+            # it on (DESIGN §8 *An item's confirmed probe that a
+            # kept repair made pass is watched from that repair
+            # on*): only a measured `pass` joins.
+            rows_ = {r.get("item_index"): r for r in (
+                st.data.get("delivery_gate") or {}).get("items")
+                or [] if isinstance(r, dict)}
+            handed = {p_["item_index"]: p_
+                      for p_ in probe_sets}
+            _ratchet_watch_join(st, {
+                i: smp for i, x in probes_after.items()
+                if x == "pass" for smp in [_redrive_handed_sample(
+                    rows_.get(i), handed.get(i))] if smp},
+                post_sha, f"re-drive group r{rnd}g{gi}")
+            if rat:
+                _ratchet_mark_unverified(
+                    st, _ratchet_unverified(st, rat), post_sha,
+                    f"re-drive group r{rnd}g{gi}")
+            if newv.get("budget_short_unsettled"):
+                # Not a confirmed regression, so the group is kept
+                # (DESIGN §9 step 4) — but never silently.
+                ge["kept_unsettled"] = list(
+                    newv["budget_short_unsettled"])
+                rec.setdefault("kept_unsettled", []).append({
+                    "group": f"r{rnd}g{gi}",
+                    "ids": list(newv["budget_short_unsettled"]),
+                    "sized_out": list(newv.get("sized_out") or []),
+                    "files": dict(newv.get("unsettled_files") or {}),
+                    "unchecked_items": list(
+                        rat.get("exec_unchecked") or [])})
+                _set_redrive_unsettled_gap(
+                    st, rec["kept_unsettled"], normalized)
+            if held_mode and H1 is not None:
+                H = H1
+                H_known = H1
+            if ids_after is not None:
+                ids_before = ids_after
+        if v["trade"]:
+            # A broken case the judge settled for what the commit
+            # fixed is task-required, not half of a trade (rule
+            # 5).
+            pairs = {tuple(p) for p in v["pairs"]
+                     if p[1] not in settled}
+            known = {tuple(p) for c_ in _redrive_conflicts(rec)
+                     for p in c_.get("pairs") or []}
+            again = sorted((pairs & trade_pairs) - known)
+            trade_pairs |= pairs
+            rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
+            if again:
+                a, b = again[0]
+                reason = (
+                    "the delivery re-drive declared a conflict: "
+                    f"fixing {_redrive_key_text(a)} broke "
+                    f"{_redrive_key_text(b)} again after the earlier "
+                    "attempt that broke it was rolled back — both "
+                    "cannot hold with the approaches tried, so "
+                    + ", ".join(_redrive_key_text(x) for x in sorted(
+                        {p[0] for p in again}))
+                    + " is not driven again")
+                rec["conflicts"].append(
+                    {"pairs": [list(p) for p in again],
+                     "round": rnd, "reason": reason})
+                own = _acceptance_own_start(st)
+                files = newv.get("files") or {}
+                for fa, fb in again:
+                    f = files.get(fb)
+                    if f and own and _redrive_exists_at(
+                            st.repo_root, own, f):
+                        rec["contradictions"].append(
+                            {"fixed": fa, "tracked_test": fb,
+                             "file": f, "round": rnd})
+                log(f"  WARNING: {reason}")
+    _redrive_base_form_settled(rec, bf_live, ge)
+    _redrive_keep_both_settled(rec, kb_live, ge)
+    if not ge.get("rolled_back"):
+        handed = [n["key"] for n in live
+                  if n["kind"] == "solution_defect"]
+        if handed:
+            ge["defects_driven"] = handed
+        rec["defects_driven"] += [
+            k for k in handed if k not in rec["defects_driven"]]
+    _charge_redrive_time(st, _worker_seconds() - w0)
+    _close_round_charge(
+        st, (rec.pop("in_flight", None) or {}).get("charge"))
+    _settle(st, "redrive")
+    _save()
+    return result(stop=False)
+
+
+def _redraw_round_charge(st: "State", cells: list[dict]) -> str | None:
+    """Draw the same counts again for a round finished from its record
+    (DESIGN §13 *A round finished from its record draws its count again*):
+    each counter goes back to the count the round drew (a load that handed
+    it back lowered it), and the round's record opens again for its verdict
+    to close. None, drawing nothing, for no cells. The caller saves."""
+    if not cells:
+        return None
+    for c in cells:
+        box, key = _round_counter_box(st.data, list(c["path"]), create=True)
+        box[key] = max(int(box.get(key) or 0), int(c["n"]))
+    ident = "+".join(sorted(_round_draw_id(c["path"], int(c["n"]))
+                            for c in cells))
+    st.data.setdefault("round_charges", {})[ident] = {
+        "cells": [{"path": list(c["path"]), "n": int(c["n"])}
+                  for c in cells]}
+    return ident
+
+
+async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
+                                    models: dict, efforts: dict,
+                                    staging: Path, rec: dict,
+                                    flight: dict) -> bool:
+    """Finish a delivery re-drive group a resume found in flight from its
+    record, when staging's state matches it (DESIGN §6 *A delivery re-drive
+    group whose commit is on record is finished, never redone*): its
+    `verdict` record is there, and staging's HEAD is that record's `head`
+    or descends from it — commits past `head` are an unfinished step's
+    partial output, taken back first — and the tree is then clean on it
+    (`_tree_dirt`). A finish cut off by anything but
+    leerie's own account pause is not finished again (DESIGN §13). False
+    when it is not to be finished or when its verdict raised (after
+    whatever the verdict recorded); the caller then rolls it back."""
+    vrec = flight.get("verdict")
+    if not isinstance(vrec, dict):
+        return False
+    label = f"r{vrec.get('round')}g{vrec.get('group')}"
+    paused = flight.get("paused")
+    if int(vrec.get("finishes") or 0) >= 1 and not paused:
+        log(f"  delivery re-drive {label}: its finish from its record was "
+            "cut off — not finished again")
+        return False
+    want = str(vrec.get("head") or "")
+    head = await _branch_head_sha(str(staging))
+    if not want or not head:
+        return False
+    if head != want:
+        anc = await _run_proc(["git", *_tree_git_args(staging), "merge-base",
+                               "--is-ancestor", want, head])
+        if anc.returncode != 0:
+            return False
+        if not await _roll_back_round(
+                st, staging, want, worker="delivery re-drive", label=label,
+                reason="a step of its verdict was cut off before it was "
+                       "recorded",
+                where="re-drive resume",
+                branch=_compute_run_branch(st.run_id)):
+            return False
+    # Only a clean tree on the recorded commit matches the record: what
+    # stands beside it (a verdict step that raised in this process leaves
+    # its files; no resume reset them) is unknown, so the group is undone.
+    dirt = await _tree_dirt(staging, branch=_compute_run_branch(st.run_id),
+                            base=want)
+    if dirt != []:
+        log(f"  delivery re-drive {label}: staging is not clean on its "
+            "recorded commit — rolled back, not finished")
+        return False
+    if paused:
+        flight.pop("paused", None)
+    else:
+        vrec["finishes"] = int(vrec.get("finishes") or 0) + 1
+    flight["charge"] = _redraw_round_charge(st, vrec.get("charge_cells")
+                                            or [])
+    st.data["delivery_redrive"] = rec
+    st.save()
+    log(f"  delivery re-drive {label}: its commit "
+        f"{str(vrec.get('drive_sha'))[:12]} is on record — its verdict is "
+        "finished from the record, not driven again")
+    basis = _redrive_basis(st)
+    basis["graph"] = (_js_source_graph(_run_repo(st), vrec["pre_sha"])
+                      if basis["sets"] else {})
+    try:
+        await _redrive_group_verdict(leerie_dir, st, caps, models, efforts,
+                                     staging, rec, vrec, basis)
+    except Exception as e:
+        log(f"  delivery re-drive {label}: finishing its verdict raised "
+            f"{type(e).__name__}: {e} — rolled back")
+        return False
+    return True
+
+
+async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
+                                     caps: dict, models: dict, efforts: dict,
+                                     staging: Path) -> bool:
+    """Settle a delivery re-drive group a crash interrupted, before any
+    phase-5 judge reads the tree: finished from its record when its commit
+    is on record and staging matches it (`_redrive_finish_in_flight`), else
+    undone (rolled back to its `pre_sha`, self-check dirs removed,
+    `in_flight` popped). Idempotent: a no-op (False) when nothing is in
+    flight."""
     rec = dict(st.data.get("delivery_redrive") or {})
     flight = rec.get("in_flight")
     if not isinstance(flight, dict):
         return False
-    # A crash mid-group: what it left is unknown, so it is undone; its
-    # self-check directory (never in staging) goes too.
+    # Its self-check directory (never in staging) goes either way: the
+    # drive that used it is over.
     _rmtree_owned(st.run_dir / "selfcheck")
     _rmtree_owned(_run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
+    if await _redrive_finish_in_flight(leerie_dir, st, caps, models, efforts,
+                                       staging, rec, flight):
+        return True
+    rec = dict(st.data.get("delivery_redrive") or rec)
+    flight = rec.get("in_flight") or flight
+    # What it left is unknown, or cannot be matched to its record: undone.
     if flight.get("pre_sha"):
         await _roll_back_round(
             st, staging, flight["pre_sha"],
@@ -88200,15 +89132,17 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
 
 async def _settle_delivery_verdict(leerie_dir: Path, st: "State", caps: dict,
                                    models: dict, efforts: dict) -> None:
-    """After the delivery re-drive, however it ended: undo a round it left in
-    flight (`_resolve_in_flight_redrive`), so no half-done group is ever
+    """After the delivery re-drive, however it ended: settle a round it left in
+    flight (`_resolve_in_flight_redrive`: finished from its record, or
+    undone), so no half-done group is ever
     judged, then make the verdict of the tree that ships
     (`_restamp_verdict_on_head`). Advisory: an exception is logged and
     finalize proceeds."""
     staging = (_staging_path(leerie_dir)).resolve()
     try:
         if staging.is_dir():
-            await _resolve_in_flight_redrive(st, staging)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging)
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts,
                                        staging)
     except Exception as e:
@@ -88236,7 +89170,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         st.data["delivery_redrive"] = rec
         st.save()
 
-    if await _resolve_in_flight_redrive(st, staging):
+    if await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                        efforts, staging):
         rec = dict(st.data.get("delivery_redrive") or {})
     head = await _branch_head_sha(str(staging))
     if not head:
@@ -88275,17 +89210,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     suite_prepared: set[str] = set()
     st.data["current_phase"] = "phase 5: delivery re-drive"
     acc = st.data.get("acceptance") or {}
-    all_sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
-    sets = [s_ for s_ in all_sets if not _acceptance_set_broken(s_)]
-    # Every valid set, broken ones included: a result is looked up in it,
-    # and a broken set's own record is what says it is not work (DESIGN §8
-    # *Delivery re-drive* rule 1).
-    by_index = {s_.get("index"): s_ for s_ in all_sets}
-    # Split over every valid set, broken ones included, so the held-back
-    # identity is the one the run held back all along (I3).
-    shown_idx = _acceptance_shown_indices(all_sets) if all_sets else set()
-    shown = [s_ for s_ in sets if s_.get("index") in shown_idx]
-    held = [s_ for s_ in sets if s_.get("index") not in shown_idx]
+    basis = _redrive_basis(st)
+    all_sets, sets = basis["all_sets"], basis["sets"]
+    by_index, shown_idx = basis["by_index"], basis["shown_idx"]
+    shown, held = basis["shown"], basis["held"]
     held_idx = {s_.get("index") for s_ in held}
     gate = acc.get("gate") or {}
     try:
@@ -88313,8 +89241,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                      and spec.get("change_kind") == "fix"
                      and ((spec.get("claims") or {}).get("sites")
                           if isinstance(spec.get("claims"), dict) else None)]
-    items = st.data.get("required_items") or []
-    normalized = [_delivery_norm_item(it) for it in items]
+    normalized = basis["normalized"]
 
     def probe_owners(p_: dict) -> list[str]:
         # A process item's probe names the failing code: its owners are the
@@ -88472,13 +89399,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
 
     async def measure(subset: list[dict], label: str
                       ) -> tuple[dict[str, dict], list]:
-        if not subset:
-            return {}, []
-        sha = await _branch_head_sha(str(staging))
-        res = await _evaluate_acceptance_sets(
-            st, caps, str(staging), subset, label, rev=sha or "HEAD")
-        return _redrive_failing(res, all_sets,
-                                {s_["index"] for s_ in subset})
+        return await _redrive_measure(st, caps, staging, all_sets, subset,
+                                      label)
 
     if gate.get("final_sha") and gate.get("final_sha") == head and isinstance(
             gate.get("final"), list):
@@ -88522,7 +89444,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                        DEFAULT_CAPS["subtask_redrive_rounds"]))
     budget = float(caps.get("redrive_budget_sec",
                             DEFAULT_CAPS["redrive_budget_sec"]))
-    graph = _js_source_graph(_run_repo(st), head) if sets else {}
+    basis["graph"] = _js_source_graph(_run_repo(st), head) if sets else {}
     shape = (st.data.get("defect_scope") or {}).get("defect_shape") or ""
     async with _exec_lock().shared():
         # Off the event loop, as every AST script's claim may wait.
@@ -88545,11 +89467,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rechecked_sha = rec.get("items_rechecked_sha") or det_sha or None
 
     def set_note(k: str, v: dict, kind: str) -> dict:
-        s_ = by_index[v["set_index"]]
-        return {"kind": kind, "key": k, "set_index": v["set_index"],
-                "file": v["file"],
-                "cases": list((s_.get("cases") or {}).get(v["file"], [])),
-                "exercised": _redrive_exercised(graph, s_, v["file"])}
+        return _redrive_set_note(basis, k, v, kind)
 
     # The round's ordinal, its labels' `r<rnd>`: its position in `rounds`.
     # The ceiling counts only the rounds whose members' draws stand
@@ -89015,663 +89933,39 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                              | routed_items)
                 routed_checks = routed_checks or any(n["kind"] == "ci_check"
                                                      for n in live)
-                post_sha = await _branch_head_sha(str(staging))
-                ge["post_sha"] = post_sha
-                if not post_sha or post_sha == pre_sha:
-                    ge["no_change"] = True
-                else:
-                    # A run-written case the item wins is changed in the
-                    # same round, never dropped from the round's failures:
-                    # the group's implementer is driven once more on its
-                    # commit, and that commit is measured from the start
-                    # (DESIGN §8 *A test the run wrote is judged too*).
-                    followed = False
-                    while True:
-                        # Every commit's files, not the net diff: a set file
-                        # committed and then deleted is still in the history.
-                        changed = _redrive_git(staging, "log", "--format=",
-                                               "--name-only", "-m",
-                                               f"{pre_sha}..{post_sha}").split()
-                        committed = sorted(set(changed) & {
-                            f for s_ in staged for f in s_["files"]})
-                        committed = sorted(set(committed) | set(
-                            await asyncio.to_thread(
-                                _history_heldout_hits, staging, pre_sha, post_sha,
-                                staged, prints)))
-                        ge["committed_staged"] = committed
-                        F1, unm = await measure(shown, f"redrive-r{rnd}g{gi}")
-                        F1 = _redrive_carry(F, F1, unm)
-                        # Each shown probe the group was handed, on its commit
-                        # (rule 4): a case of its progress, and what a conflict
-                        # with an existing test is measured against.
-                        probes_after = await _redrive_probe_verdicts(
-                            st, caps, staging, probe_sets,
-                            f"redrive-r{rnd}g{gi}-probes", rev=post_sha)
-                        if probes_after:
-                            ge["probes_after"] = {str(i): v for i, v
-                                                  in sorted(probes_after.items())}
-                        H1 = None
-                        if held_mode:
-                            H1, unm_h = await measure(held, f"redrive-r{rnd}g{gi}-held")
-                            H1 = (None if unm_h and len(unm_h) == len(held)
-                                  else _redrive_carry(H, H1, unm_h))
-                        if bf_live:
-                            # Whether the group made its base-form cases pass, as
-                            # the base wrote them, against the run's base, having
-                            # failed on its start. First: a group that restored
-                            # a regression may be kept with a break, so it is
-                            # measured as a kept group is (rule 4).
-                            bf_now: dict = {}
-                            ge["base_form_fixed"] = await _redrive_base_form_fixed(
-                                st, caps, staging, bf_live,
-                                label=f"redrive-r{rnd}g{gi}-base-form",
-                                log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                                start=bf_start, measured_out=bf_now)
-                            _redrive_base_form_remember(rec, bf_now)
-                        may_keep = bool(ge.get("base_form_fixed"))
-                        # A test an earlier attempt broke is the round's to keep
-                        # passing, whatever its distance from this diff.
-                        ids_after = None
-                        newv = None if may_keep else await _near_rejection(
-                            st, caps, staging, pre_sha, post_sha, ids_before,
-                            label=f"redrive-r{rnd}g{gi}",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                            named=[str(n["test"]).split(" :: ")[0]
-                                   for n in rec.get("pending_controls") or []
-                                   if " :: " in str(n.get("test") or "")])
-                        if newv is None:
-                            ids_after = await _redrive_test_ids(
-                                st, caps, staging, f"redrive-r{rnd}g{gi}-ids")
-                            newv = await _ratchet_exec(
-                                st, caps, staging, pre_sha, ids_before, ids_after,
-                                label=f"redrive-r{rnd}g{gi}",
-                                log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                                base_form=True, models=models, efforts=efforts,
-                                may_keep=may_keep)
-                        # A shown probe never forces a change that breaks what an
-                        # existing test pins (rule 4): a commit that made a probe
-                        # pass and broke such a case contests the probe — measured,
-                        # never a worker's say-so — unless every case it broke is
-                        # one a required item's probe contradicts: then those cases
-                        # are task-required, no longer the commit's base-form
-                        # changes, and nothing is contested.
-                        probe_fixed = sorted(i for i, x in probes_after.items()
-                                             if x == "pass")
-                        # A shown held-out set case the commit made pass is
-                        # the other side a run-written case it broke is
-                        # judged against, as a passing probe is (DESIGN §8 *A
-                        # held-out set case the run's test contradicts is
-                        # judged the same way*).
-                        set_sides = _redrive_set_sides(F, F1, by_index)
-                        breaks = (_redrive_pinned_breaks(
-                            _run_repo(st), _diff_base(st) or "", post_sha, newv,
-                            pre_sha=pre_sha)
-                            if probe_fixed or set_sides else [])
-                        # A test the run wrote is never noted as an existing
-                        # one (`_redrive_break_note`).
-                        run_written = {str(c["id"]) for c in breaks
-                                       if c.get("form") == "run"}
-                        # Only a passing probe can be contested by what it
-                        # broke; a set case's break is the trade rule's.
-                        pinned = breaks if probe_fixed else []
-                        settled: dict[str, dict] = {}
-                        if breaks:
-                            shown_probes = {
-                                n["item_index"]: n["probe"] for n in live
-                                if n["kind"] == "unmet_item"
-                                and n.get("item_index") in probe_fixed
-                                and isinstance(n.get("probe"), dict)}
-                            # A test the run wrote is judged against every probe
-                            # the group was handed, a keep-both swing's too; a
-                            # base case keeps `unmet_item` probes only.
-                            run_probes = {
-                                n["item_index"]: n["probe"] for n in live
-                                if n["kind"] in ("unmet_item", "keep_both_case")
-                                and n.get("item_index") in probe_fixed
-                                and isinstance(n.get("probe"), dict)}
-                            try:
-                                settled = await _redrive_task_required(
-                                    st, caps, models, efforts, staging, rec,
-                                    breaks, shown_probes, rnd=rnd, gi=gi,
-                                    run_probes=run_probes,
-                                    set_sides=set_sides)
-                            except Exception as e:
-                                log(f"  delivery re-drive r{rnd} g{gi}: "
-                                    f"contradiction judge raised "
-                                    f"{type(e).__name__}: {e} — the conflict "
-                                    "rule stands")
-                            _save()
-                        if settled:
-                            ge["task_required"] = [
-                                {"id": c, "item_index": v["item_index"],
-                                 **({"set_case": v["set_case"]}
-                                    if v.get("set_case") else {}),
-                                 **({"form": "run"} if v.get("form") == "run"
-                                    else {})}
-                                for c, v in sorted(settled.items())]
-                            newv["base_form_changed"] = [
-                                c for c in newv.get("base_form_changed") or []
-                                if c not in settled]
-                            pinned = []
-                            log(f"  delivery re-drive r{rnd} g{gi}: "
-                                f"{len(settled)} pinned case(s) a required "
-                                "item's probe or a held-out case contradicts — "
-                                "task-required, not a conflict")
-                        licensed = _redrive_run_test_licence(
-                            newv, settled, committed)
-                        if not licensed or followed:
-                            break
-                        followed = True
-                        moved = await _redrive_run_test_change(
-                            leerie_dir, st, caps, drive_models, staging,
-                            members, licensed, normalized, ge, effort=effort,
-                            label=label, pre_sha=pre_sha, post_sha=post_sha)
-                        if not moved:
-                            break
-                        post_sha = moved
-                        ge["post_sha"] = post_sha
-                    ge["new_failures"] = newv["new"]
-                    if newv.get("base_form_changed"):
-                        ge["base_form_changed"] = list(newv["base_form_changed"])
-                    if newv.get("intermittent_regression"):
-                        ge["intermittent_regression"] = newv[
-                            "intermittent_regression"]
-                    # Mixed evidence only; a measurement with no verdict is
-                    # `unmeasured`, a base failure `pre_existing` (DESIGN §9
-                    # *Which failures are new*, step 3).
-                    ge["resource_affected"] = list(
-                        newv.get("resource_affected") or [])
-                    ge["pre_existing"] = list(newv.get("pre_existing") or [])
-                    ge["unmeasured"] = (
-                        [f"set {i}" for i in unm]
-                        + list(newv.get("no_verdict") or [])
-                        + (["test ids"] if newv["unmeasured"] else []))
-                    # Every group, whatever its notes, is held to one rule
-                    # over the tests (DESIGN §8 *No re-drive round changes a
-                    # test the run added*): its tests' comment-only changes
-                    # the runner agrees with go back unless a merge check
-                    # needs them, and the round, from here on, is that
-                    # commit (*And the round's comments go back, unless a
-                    # merge check needs them*); then a test the run added
-                    # may not be changed otherwise, nor deleted — but by the
-                    # same-round follow-up a judge and the intent resolver
-                    # licensed (*A test the run wrote is judged too*). A
-                    # round that weakens one is the round whose own
-                    # measurements hold.
-                    comment_v = await _comment_only_verdicts(
-                        st, caps, staging, pre_sha, post_sha,
-                        label=f"redrive-r{rnd}g{gi}-comments",
-                        log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                    # The lines a located process note handed to this group
-                    # cites (#685): there the test is the code at fault, so
-                    # its change stays, comments included — the restore
-                    # below puts back no file of it.
-                    located = set(await asyncio.to_thread(
-                        _redrive_located_test_licence, _run_repo(st),
-                        pre_sha, post_sha, gnotes))
-                    kept_v = {f: v for f, v in comment_v.items()
-                              if f in located}
-                    post_sha, comment_v, restored = (
-                        await _comment_only_restore(
-                            st, caps, staging, pre_sha, post_sha,
-                            {f: v for f, v in comment_v.items()
-                             if f not in located},
-                            label=f"redrive-r{rnd}g{gi}-comments",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG))
-                    comment_v = {**comment_v, **kept_v}
-                    if restored:
-                        ge["comments_restored"] = restored
-                    # The run's tests a red merge check handed to this group
-                    # locates its fault in (#700): no code change can turn
-                    # it green, so a change to their layout alone that their
-                    # runner agrees with stays.
-                    laid_out = await asyncio.to_thread(
-                        _redrive_ci_test_licence, _run_repo(st), pre_sha,
-                        post_sha, gnotes,
-                        resolve_test_file_globs(st.repo_root))
-                    layout_ok = sorted(
-                        f for f, ok in (await _same_cases_verdicts(
-                            st, caps, staging, pre_sha, post_sha, laid_out,
-                            label=f"redrive-r{rnd}g{gi}-layout",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                        ).items() if ok is True) if laid_out else []
-                    if layout_ok:
-                        ge["ci_layout_licensed"] = layout_ok
-                        log(f"  delivery re-drive r{rnd} g{gi}: "
-                            f"{len(layout_ok)} test file(s) the run added "
-                            "changed in layout alone, where a red merge "
-                            "check located its fault — kept")
-                    licensed_files = sorted(set(await asyncio.to_thread(
-                        _redrive_licensed_test_files, _run_repo(st), pre_sha,
-                        post_sha, ge.get("run_test_change")))
-                        | located | set(layout_ok))
-                    ge["added_test_breach"] = await asyncio.to_thread(
-                        _redrive_added_test_breach, _run_repo(st),
-                        _diff_base(st) or "", pre_sha, post_sha,
-                        resolve_test_file_globs(st.repo_root), comment_v,
-                        licensed_files)
-                    if bf_live:
-                        ge["test_closure_breach"] = await asyncio.to_thread(
-                            _base_form_closure_breach, _run_repo(st),
-                            _diff_base(st) or "", pre_sha, post_sha,
-                            sorted({n["file"] for n in bf_live}),
-                            resolve_test_file_globs(st.repo_root),
-                            comment_v, licensed_files)
-                        # Whether, putting an original test back, it dropped
-                        # a case of the file it found that still holds.
-                        dropped = await _redrive_dropped_cases(
-                            st, caps, staging, pre_sha,
-                            label=f"redrive-r{rnd}g{gi}-dropped",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
-                        ge["dropped_cases"] = (
-                            dropped if dropped is not None
-                            else ["(not measured)"])
-                    v = _redrive_verdict(F, F1, newv["new"],
-                                         held=H if held_mode else None,
-                                         held_after=H1,
-                                         restored=(
-                                             ge.get("base_form_fixed") or ()),
-                                         base_form_broke=(
-                                             ge.get("base_form_changed")
-                                             or ()),
-                                         load_errors=[
-                                             *(newv.get("load_error") or ()),
-                                             *((newv.get("base_form") or {})
-                                               .get("load_error") or ())])
-                    ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
-                                                 "fixed_cases", "broke_cases",
-                                                 "held_fixed",
-                                                 "held_fixed_cases", "held_broke",
-                                                 "held_broke_cases",
-                                                 "restored", "broken",
-                                                 "whole_file_broke",
-                                                 "worse", "trade")})
-                    void = False
-                    if committed:
-                        void = True   # a set's source must never reach history
-                    # Zero progress: the group had failing set cases it could be
-                    # measured on, and fixed none of them — counted in cases,
-                    # not files. A change that measurably fixes nothing is
-                    # speculative — in a replay two such rounds added defensive
-                    # fallbacks the task forbade. A set with no verdict now is
-                    # no evidence either way.
-                    measured_live = [
-                        n for n in live
-                        if "set_index" in n and (
-                            (n["kind"].startswith("held_") and H1 is not None)
-                            or (not n["kind"].startswith("held_")
-                                and n["set_index"] not in unm))]
-                    # A shown probe is a case too: one that passes now is
-                    # progress, one that still fails is not, and one with no
-                    # verdict is no evidence either way (rule 4).
-                    measured_probes = [i for i, x in probes_after.items()
-                                       if x != "unmeasured"]
-                    ge["zero_progress"] = bool(
-                        (measured_live or measured_probes or bf_live)
-                        and not v["fixed_cases"]
-                        and not v["held_fixed_cases"] and not probe_fixed
-                        and not ge.get("base_form_fixed"))
-                    # A conflict needs no rule of its own to roll the group
-                    # back: each pinned case is a confirmed new failure or a
-                    # base-form change, both breaks of the verdict's count.
-                    # A base-form change is a break of the verdict's one
-                    # count (`worse`), which only restored regressions pay.
-                    void = (void or ge["zero_progress"]
-                            or bool((ge.get("run_test_change") or {})
-                                    .get("void"))
-                            or bool(ge.get("dropped_cases"))
-                            or bool(ge.get("test_closure_breach"))
-                            or bool(ge.get("added_test_breach")))
-                    if escalate:
-                        async with _exec_lock().shared():
-                            # Off the event loop, as every AST script's
-                            # claim may wait.
-                            eg = await asyncio.to_thread(
-                                _redrive_escalation_gate,
-                                staging, pre_sha, post_sha,
-                                grants=_measurement_grants(st, staging))
-                        ge["gate"] = eg
-                        void = void or eg["void"]
-                    rat: dict = {}
-                    if not (v["worse"] or void):
-                        # The delivery ratchet (DESIGN §8 *A repair that
-                        # regresses met work is rolled back*): the items met
-                        # before this group are re-verified on its tree, and
-                        # its merge checks run even when it broke a case,
-                        # since restored regressions may keep it.
-                        try:
-                            rat = await _delivery_ratchet(
-                                st, caps, models, efforts, staging, pre_sha,
-                                post_sha, exec_result=newv,
-                                label=f"redrive-r{rnd}g{gi}",
-                                breaks_may_be_kept=True)
-                        except Exception as e:
-                            rat = _ratchet_raised(
-                                st, e, label=f"redrive-r{rnd}g{gi}")
-                        ge["ratchet"] = rat
-                        if rat.get("regressed"):
-                            ge["ratchet_regressed"] = list(rat["regressed"])
-                            void = True
-                        if rat.get("watch_unchecked"):
-                            # The watch raised: not kept unchecked against a
-                            # measured pass.
-                            ge["watch_unchecked"] = list(
-                                rat["watch_unchecked"])
-                            void = True
-                        if rat.get("watch_unmeasured"):
-                            # No verdict decides nothing (DESIGN §8 *A probe
-                            # that gives no verdict decides nothing*).
-                            ge["watch_unmeasured"] = list(
-                                rat["watch_unmeasured"])
-                        if rat.get("merge_checks_broke"):
-                            ge["merge_checks_broke"] = [
-                                b["id"] for b in rat["merge_checks_broke"]]
-                            void = True
-                    if v["worse"] or void:
-                        contested: list[dict] = []
-                        withdrawn: set[int] = set()
-                        if pinned and not _redrive_break_judged(pinned):
-                            # A break too wide for the judge to read is no
-                            # evidence of a conflict: the commit's regression,
-                            # rolled back with its new failures handed on, and
-                            # the items driven again (DESIGN §8 *A break too
-                            # wide to judge contests nothing*).
-                            ge["pinned_unjudged"] = {"items": list(probe_fixed),
-                                                     "cases": len(pinned)}
-                            log(f"  delivery re-drive r{rnd} g{gi}: probe(s) of "
-                                f"item(s) {probe_fixed} made to pass, but the "
-                                f"change broke {len(pinned)} pinned case(s), "
-                                "more than the contradiction judge reads — a "
-                                "regression of this change, not a conflict: "
-                                "rolled back, driven again")
-                        elif pinned:
-                            # A probe the intent resolver found the task does
-                            # not ask for is no evidence: no swing for it, no
-                            # contest, and its item is re-judged without it
-                            # once the rollback lands (DESIGN §8 *A probe the
-                            # task does not ask for is withdrawn*).
-                            withdrawn = _redrive_withdraw_probes(
-                                st, rec, probe_fixed, pinned, probe_sets,
-                                rnd=rnd, gi=gi)
-                            if withdrawn:
-                                ge["probe_withdrawn"] = sorted(withdrawn)
-                                _save()
-                                for i in sorted(withdrawn):
-                                    log(f"  delivery re-drive r{rnd} g{gi}: "
-                                        f"probe of item {i} withdrawn — the "
-                                        "intent resolver found the task does "
-                                        "not ask for what it asserts; not "
-                                        "contested, the item is re-judged "
-                                        "without it")
-                            live_fixed = [i for i in probe_fixed
-                                          if i not in withdrawn]
-                            # A probe whose made-to-pass form broke only pinned
-                            # cases a judge found reconcilable (`both_can_hold`)
-                            # gets one escalated keep-both swing before it is
-                            # contested (DESIGN §8 *A keep-both swing before a
-                            # reconcilable probe is contested*). Only a group
-                            # that is rolled back schedules one or contests: a
-                            # group its restored regressions keep (rule 4) is
-                            # neither, its broken pinned cases handed on. The
-                            # swing is the next round's escalated
-                            # `keep_both_case` note on opus/high.
-                            kb_sched = _redrive_keep_both_schedule(
-                                rec, live, live_fixed, pinned, rnd=rnd, gi=gi)
-                            if kb_sched:
-                                ge["keep_both_scheduled"] = sorted(kb_sched)
-                                _save()
-                                for i in sorted(kb_sched):
-                                    log(f"  delivery re-drive r{rnd} g{gi}: probe "
-                                        f"of item {i} broke only reconcilable "
-                                        "(both_can_hold) pinned case(s) — one "
-                                        "keep-both swing scheduled on opus/high, "
-                                        "not contested")
-                            contest = [i for i in live_fixed if i not in kb_sched]
-                            if contest:
-                                ge["probe_conflict"] = {
-                                    "items": contest, "tests": pinned}
-                                by_item = {p_["item_index"]: p_
-                                           for p_ in probe_sets}
-                                contested = [{
-                                    "item_index": i,
-                                    "probe_test_file":
-                                        by_item[i]["defect_files"][0],
-                                    "tests": pinned,
-                                    "round": rnd, "group": gi} for i in contest]
-                        for c_ in contested:
-                            rec["contested_probes"].append(c_)
-                            log(f"  delivery re-drive r{rnd} g{gi}: probe of "
-                                f"item {c_['item_index']} contested — making "
-                                f"it pass broke {len(c_['tests'])} case(s) "
-                                "existing tests pin; rolled back, not driven "
-                                "again")
-                        # An item's handed probe made to pass by turning
-                        # its watched probe from passing to failing: a
-                        # trade between the two, and the same pair twice
-                        # contests the item's probe (DESIGN §8 *A confirmed
-                        # probe's reading is the task's to settle*, point 3).
-                        own_pairs = _redrive_own_probe_pairs(
-                            rat, live, ge.get("probes_after") or {},
-                            _ratchet_watch(st))
-                        if own_pairs:
-                            ge["own_probe_trade"] = [list(p_)
-                                                     for p_ in own_pairs]
-                        again_own = [p_ for p_ in own_pairs
-                                     if p_ in trade_pairs]
-                        trade_pairs |= set(own_pairs)
-                        rec["trade_pairs"] = [list(p_) for p_ in
-                                              sorted(trade_pairs)]
-                        for c_ in _redrive_own_probe_contests(
-                                again_own, rat, live, rnd=rnd, gi=gi):
-                            if c_["item_index"] in _redrive_contests_by_item(
-                                    rec["contested_probes"]):
-                                continue
-                            rec["contested_probes"].append(c_)
-                            log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
-                                + _redrive_contest_text(c_))
-                        ge["rollback_reason"] = _redrive_rollback_reason(ge)
-                        ok = await _roll_back_round(
-                            st, staging, pre_sha, worker="delivery re-drive",
-                            label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
-                            where="re-drive rollback",
-                            branch=_compute_run_branch(st.run_id))
-                        ge["rolled_back"] = ok
-                        passed = (_redrive_passing_rollback(ge, live)
-                                  if ok else [])
-                        if passed:
-                            # It fixed these items and was undone for harm
-                            # elsewhere: the first time, their keys read
-                            # unhanded again, and the next note hands on the
-                            # commit and why (DESIGN §8 rule 8).
-                            ge["rollback_pass"] = [i for i, _k in passed]
-                            rp = rec.setdefault("rollback_passes", {})
-                            handed = set(rec["evidence_handed"])
-                            for i, keys in passed:
-                                for k in keys:
-                                    hk = f"{i}:{k}"
-                                    rp.setdefault(hk, []).append({
-                                        "round": rnd, "group": gi,
-                                        "commit": post_sha,
-                                        "reason": ge["rollback_reason"]})
-                                    if len(rp[hk]) == 1:
-                                        handed.discard(hk)
-                            rec["evidence_handed"] = sorted(handed)
-                        if ok and withdrawn:
-                            # The evidence changed, not the tree: no re-read
-                            # the tree's moves trigger reaches these items, so
-                            # they are read now without the withdrawn probe.
-                            now_sha = await _branch_head_sha(str(staging))
-                            if now_sha:
-                                ver = await _redrive_recheck_items(
-                                    leerie_dir, st, caps, models, efforts,
-                                    staging, sorted(withdrawn))
-                                _redrive_apply_read(
-                                    st, ver, now_sha,
-                                    await _committed_tree_sha(str(staging)))
-                                _save()
-                        if not ok:
-                            ge["rollback_failed"] = True
-                            log("  WARNING: delivery re-drive: stopping with the "
-                                "group's commits on staging")
-                            rec["rollback_failed"] = True
-                            _close_round_charge(st, (rec.pop(
-                                "in_flight", None) or {}).get("charge"))
-                            _settle(st, "redrive")
-                            _charge_redrive_time(st, _worker_seconds() - w0)
-                            _save()
-                            break
-                        have = {n["key"] for n in rec["pending_controls"]}
-                        for k in newv["new"]:
-                            if k not in have:
-                                rec["pending_controls"].append(
-                                    _redrive_break_note(k, settled, run_written,
-                                                        kept=False))
-                        for k in v["ctl_new"]:
-                            if k not in have:
-                                rec["pending_controls"].append(
-                                    set_note(k, F1[k], "control_regression"))
-                        for b in rat.get("merge_checks_broke") or []:
-                            key = f"ci-{b['id']}"
-                            if key in have:
-                                continue
-                            rec["pending_controls"].append(
-                                _redrive_merge_check_note(b))
-                        watched = _ratchet_watch(st)
-                        for i in ge.get("ratchet_regressed") or []:
-                            key = f"met-item-{i}"
-                            if key in have or i >= len(normalized):
-                                continue
-                            if i in (rat.get("watch_flipped") or []) \
-                                    and i in watched:
-                                rec["pending_controls"].append(
-                                    _redrive_flip_note(
-                                        i, normalized[i]["item"],
-                                        watched[i]["sample"]))
-                                continue
-                            rec["pending_controls"].append({
-                                "kind": "control_regression", "key": key,
-                                "test": f"required item {i}", "detail": (
-                                    "an earlier re-drive attempt made this "
-                                    "required item, verified met before it, "
-                                    "unmet again and was reverted. Keep it met: "
-                                    + normalized[i]["item"][:400])})
-                    else:
-                        F = F1
-                        if pinned:
-                            log(f"  delivery re-drive r{rnd} g{gi}: kept — "
-                                f"it restored {v.get('restored', 0)} "
-                                "regression(s) of existing tests for "
-                                f"{v.get('broken', 0)} broken case(s); its "
-                                "breaks are handed on to later rounds")
-                        # What a kept group broke is handed on as a
-                        # rolled-back group's breaks are (DESIGN §8 rule 4):
-                        # restored regressions paid for it, they did not
-                        # make it right. A pinned case it changed is
-                        # base-form work again (it opens a round, with the
-                        # base to read); a new failure or control rides
-                        # along with later rounds as a control.
-                        have = {n["key"] for n in rec["pending_controls"]}
-                        _redrive_reopen_base_forms(
-                            rec, newv, _diff_base(st) or "")
-                        for k in newv.get("new", []):
-                            if k not in have:
-                                have.add(k)
-                                rec["pending_controls"].append(
-                                    _redrive_break_note(k, settled, run_written,
-                                                        kept=True))
-                        for k in v.get("ctl_new") or []:
-                            if k not in have:
-                                have.add(k)
-                                rec["pending_controls"].append(
-                                    set_note(k, F1[k], "control_regression"))
-                        if rat and not rat.get("error"):
-                            _ratchet_kept(st, rat)
-                        # A probe this kept group made pass is watched from
-                        # it on (DESIGN §8 *An item's confirmed probe that a
-                        # kept repair made pass is watched from that repair
-                        # on*): only a measured `pass` joins.
-                        rows_ = {r.get("item_index"): r for r in (
-                            st.data.get("delivery_gate") or {}).get("items")
-                            or [] if isinstance(r, dict)}
-                        handed = {p_["item_index"]: p_
-                                  for p_ in probe_sets}
-                        _ratchet_watch_join(st, {
-                            i: smp for i, x in probes_after.items()
-                            if x == "pass" for smp in [_redrive_handed_sample(
-                                rows_.get(i), handed.get(i))] if smp},
-                            post_sha, f"re-drive group r{rnd}g{gi}")
-                        if rat:
-                            _ratchet_mark_unverified(
-                                st, _ratchet_unverified(st, rat), post_sha,
-                                f"re-drive group r{rnd}g{gi}")
-                        if newv.get("budget_short_unsettled"):
-                            # Not a confirmed regression, so the group is kept
-                            # (DESIGN §9 step 4) — but never silently.
-                            ge["kept_unsettled"] = list(
-                                newv["budget_short_unsettled"])
-                            rec.setdefault("kept_unsettled", []).append({
-                                "group": f"r{rnd}g{gi}",
-                                "ids": list(newv["budget_short_unsettled"]),
-                                "sized_out": list(newv.get("sized_out") or []),
-                                "files": dict(newv.get("unsettled_files") or {}),
-                                "unchecked_items": list(
-                                    rat.get("exec_unchecked") or [])})
-                            _set_redrive_unsettled_gap(
-                                st, rec["kept_unsettled"], normalized)
-                        if held_mode and H1 is not None:
-                            H = H1
-                            H_known = H1
-                        if ids_after is not None:
-                            ids_before = ids_after
-                    if v["trade"]:
-                        # A broken case the judge settled for what the commit
-                        # fixed is task-required, not half of a trade (rule
-                        # 5).
-                        pairs = {tuple(p) for p in v["pairs"]
-                                 if p[1] not in settled}
-                        known = {tuple(p) for c_ in _redrive_conflicts(rec)
-                                 for p in c_.get("pairs") or []}
-                        again = sorted((pairs & trade_pairs) - known)
-                        trade_pairs |= pairs
-                        rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
-                        if again:
-                            a, b = again[0]
-                            reason = (
-                                "the delivery re-drive declared a conflict: "
-                                f"fixing {_redrive_key_text(a)} broke "
-                                f"{_redrive_key_text(b)} again after the earlier "
-                                "attempt that broke it was rolled back — both "
-                                "cannot hold with the approaches tried, so "
-                                + ", ".join(_redrive_key_text(x) for x in sorted(
-                                    {p[0] for p in again}))
-                                + " is not driven again")
-                            rec["conflicts"].append(
-                                {"pairs": [list(p) for p in again],
-                                 "round": rnd, "reason": reason})
-                            own = _acceptance_own_start(st)
-                            files = newv.get("files") or {}
-                            for fa, fb in again:
-                                f = files.get(fb)
-                                if f and own and _redrive_exists_at(
-                                        st.repo_root, own, f):
-                                    rec["contradictions"].append(
-                                        {"fixed": fa, "tracked_test": fb,
-                                         "file": f, "round": rnd})
-                            log(f"  WARNING: {reason}")
-                _redrive_base_form_settled(rec, bf_live, ge)
-                _redrive_keep_both_settled(rec, kb_live, ge)
-                if not ge.get("rolled_back"):
-                    handed = [n["key"] for n in live
-                              if n["kind"] == "solution_defect"]
-                    if handed:
-                        ge["defects_driven"] = handed
-                    rec["defects_driven"] += [
-                        k for k in handed if k not in rec["defects_driven"]]
+                # The group's commit is on record from here: a resume
+                # finishes its verdict from this record rather than undoing
+                # it (DESIGN §6 *A delivery re-drive group whose commit is on
+                # record is finished, never redone*). Its drive's worker time
+                # is charged now, the verdict's as it runs.
                 _charge_redrive_time(st, _worker_seconds() - w0)
-                _close_round_charge(
-                    st, (rec.pop("in_flight", None) or {}).get("charge"))
-                _settle(st, "redrive")
+                drive_sha = await _branch_head_sha(str(staging))
+                charge_id = rec["in_flight"].get("charge")
+                vrec = {
+                    "round": rnd, "group": gi, "members": members,
+                    "live": live, "gnotes": gnotes, "bf_live": bf_live,
+                    "kb_live": kb_live, "probe_sets": probe_sets,
+                    "staged": staged, "bf_start": bf_start,
+                    "escalate": escalate, "effort": effort,
+                    "model": drive_models.get("implementer", MODEL_DEFAULT),
+                    "label": label, "pre_sha": pre_sha,
+                    "held_mode": held_mode, "H": H, "F": F,
+                    "H_known": H_known, "ids_before": ids_before,
+                    "charge_cells": [dict(c) for c in ((st.data.get(
+                        "round_charges") or {}).get(charge_id) or {}).get(
+                        "cells") or []] if charge_id else [],
+                    "trade_pairs": [list(p) for p in sorted(trade_pairs)],
+                    "drive_sha": drive_sha, "head": drive_sha, "steps": {}}
+                rec["in_flight"]["verdict"] = vrec
                 _save()
+                got = await _redrive_group_verdict(
+                    leerie_dir, st, caps, models, efforts, staging, rec, vrec,
+                    basis, prints=prints)
+                F, H, H_known = got["F"], got["H"], got["H_known"]
+                ids_before = got["ids_before"]
+                trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
+                if got["stop"]:
+                    break
             if not drove:
                 break
             now = await _branch_head_sha(str(staging))
@@ -99784,12 +100078,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # confirmed-unmet items to the final-conformer pass below. Advisory
     # at this call site for the same reason as the conformance pass.
     unmet_delivery: list[dict] = []
-    # A re-drive round a crash interrupted is undone before ANY phase-5
+    # A re-drive round a crash interrupted is settled (finished from its
+    # record, or undone) before ANY phase-5
     # judge reads the tree (prejudge, recheck, acceptance, detection).
     try:
         staging_wt0 = (_staging_path(leerie_dir)).resolve()
         if staging_wt0.is_dir():
-            await _resolve_in_flight_redrive(st, staging_wt0)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging_wt0)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, continuing")
@@ -99852,13 +100148,15 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     except Exception as e:
         log(f"acceptance gate raised {type(e).__name__}: {e} — surfaced as "
             "advisory, finalize proceeds")
-    # A re-drive round a crash interrupted is undone before anything judges
+    # A re-drive round a crash interrupted is settled (finished from its
+    # record, or undone) before anything judges
     # the tree, so detection's verdict is of the head that is kept.
     try:
         staging_wt = (_staging_path(leerie_dir)).resolve()
         if staging_wt.is_dir() and not (st.data.get("delivery_redrive")
                                         or {}).get("done"):
-            await _resolve_in_flight_redrive(st, staging_wt)
+            await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
+                                             efforts, staging_wt)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, finalize proceeds")

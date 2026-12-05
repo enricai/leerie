@@ -174,8 +174,8 @@ def test_a_delivery_group_cut_off_by_a_pause_hands_its_keys_back_every_time(
         w.st.data["delivery_redrive"] = rec
         _pause_like_main(leerie, w, "login")
         _reload_world(leerie, w, tmp_path)
-        assert asyncio.run(leerie._resolve_in_flight_redrive(w.st,
-                                                             w.staging))
+        assert asyncio.run(leerie._resolve_in_flight_redrive(
+            w.dir, w.st, w.caps, {}, {}, w.staging))
         for got in (w.st.data, _disk(w.st)):
             assert got["redrive_rounds"] == {"s1": 1}
             dr = got["delivery_redrive"]

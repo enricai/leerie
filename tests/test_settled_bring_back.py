@@ -147,7 +147,8 @@ def test_an_interrupted_redrive_round_is_never_the_users_ref(
 
     # Resume: the round is rolled back, and the run finishes.
     st2 = _resume(leerie, st)
-    assert asyncio.run(leerie._resolve_in_flight_redrive(st2, staging))
+    assert asyncio.run(leerie._resolve_in_flight_redrive(
+        st2.run_dir, st2, {}, {}, {}, staging))
     assert _git(staging, "rev-parse", "HEAD") == head
     assert "unsettled" not in _disk(st2)
     if shape == "sibling":

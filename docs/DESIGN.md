@@ -7955,13 +7955,48 @@ each is covered:
   unverified; marker on the subtask, rollback of its branch;
 - the *delivery re-drive* (§8) — members stay `complete` while it
   changes the run branch; its own in-flight group marker, rollback of the
-  run branch;
+  run branch — unless the group's commit is on record (below);
 - the *integration repair* (§6 *When integration cannot succeed*) — the
   subtask stays `complete` while the merge is repaired; its in-round
   marker, the round redone from its start;
 - the *held-out acceptance repair* (§8) — on the run branch, after every
   subtask settled; its saved round start, the round measured and rolled
   back by verdict before it is kept.
+
+**A delivery re-drive group whose commit is on record is finished, never
+redone.** The rollback is for work whose state is unknown, and a group's is
+not always unknown. Once its implementer has finished and its tree is clean,
+everything the verdict needs is fixed: the commit, the group's notes and
+members, the trades earlier groups recorded, and the measurements of its
+start. That is written ahead too, in
+the group's in-flight marker, and so is every verdict step that measures,
+judges or commits, under the commit it was taken on, as soon as it finishes.
+The verdict reads earlier groups' trades from that marker, never from the
+run's running record: a rollback writes its target ahead in a save that
+already carries the group's own trade, so a finish that read the running
+record would meet its own pair as an earlier group's, and a single trade
+would contest the item's probe (§8 *A confirmed probe's reading is the
+task's to settle*, point 3).
+A resume that finds such a record and staging clean on its commit
+finishes the
+group's verdict from it: each recorded step is read, never run again, and
+the first unfinished step runs on the commit the record names. Commits past
+that one are an unfinished step's partial output: staging goes back to the
+recorded commit and only that step runs again. Only a group with no such
+record, whose staging does not descend from its record, or whose tree is
+not clean on it, is rolled back to its start. Rolling back every interrupted group measurably redid the same
+fix: in one run, seven of nine rounds of one group were rolled back on
+resume, six of them after the implementer had committed and, for several,
+after every measurement but the last had passed. Each resume drove a new
+implementer from the same start (about 2–3 h of implementer and measurement
+time each), and the round that replaced the first discarded commit took a
+different approach, broke three pinned tests and started an escalation that
+ran to round nine (#703). The group is finished where every in-flight round
+is settled: before anything judges the tree (§8 *A delivery verdict counts
+only on the tree it was measured on*). Finishing is bounded like any
+interrupted round (§13 *A round a crash interrupted hands its charge back,
+once*): a finish cut off by anything but leerie's own account pause is not
+finished again, the group is rolled back, and its charge stays spent.
 
 The completeness re-drive inside a subtask's own attempt sets the status
 back to `in_progress` before it loops, so a resume re-runs the attempt and
@@ -20300,9 +20335,10 @@ the acceptance gate's pre-repair `initial`.
 
 Two rules make that reuse sound. First, every in-flight round is settled
 before anything judges the tree, a resume included: a delivery re-drive's
-`in_flight` (`_run_delivery_redrive`) is resolved, rolled back or verified
-before `_run_delivery_detection` or `_delivery_latest_verdict` read the
-tree. A coverage re-drive's `redrive_in_flight` is not settled by detection:
+`in_flight` (`_run_delivery_redrive`) is resolved, finished from its record
+(§6 *A delivery re-drive group whose commit is on record is finished*) or
+rolled back, before `_run_delivery_detection` or `_delivery_latest_verdict`
+read the tree. A coverage re-drive's `redrive_in_flight` is not settled by detection:
 `_undo_interrupted_redrives` takes it back at the top of the execute wave
 loop, before `subtask_status` is read, so it is gone before the finalize side
 runs — a verdict never describes a tree a half-finished round is still
@@ -29682,6 +29718,15 @@ the same round counts it as spent.**
   once before it writes (the check that refuses another leerie's run
   directory must run before anything is written), and each read replays the
   same hand-back; its owner logs it once.
+- **A round finished from its record draws its count again.** A delivery
+  group whose commit was on record is finished on resume rather than undone
+  (§6 *A delivery re-drive group whose commit is on record is finished*).
+  The load has already handed its draw back, so the finish draws the same
+  count again — the same round — and its verdict closes it like any other.
+  Its evidence keys are never handed back, because the group was driven
+  with them. A finish cut off again by anything but an account pause is the
+  second session of that count: the group is rolled back, and its count
+  stays spent.
 - **A round that reached its verdict is never handed back.** Its record
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the
@@ -29691,7 +29736,8 @@ the same round counts it as spent.**
   is never spent by one counter and free by another. The delivery
   re-drive's round ceiling (§8 rule 8) counts a round only when one of its
   groups drew its members' round and that draw stands: it reached its
-  verdict, or was cut off with a draw that stays spent (a second
+  verdict (a group finished from its record, §6, draws its count again and
+  reaches it), or was cut off with a draw that stays spent (a second
   interruption of the same draw). The group cut off records which, in the
   save that undoes it: its draws are handed back when each counter it drew
   reads below its draw. A round that drew nothing — a scheduled

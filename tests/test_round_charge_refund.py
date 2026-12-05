@@ -744,7 +744,8 @@ def test_a_delivery_group_undone_in_process_hands_back_its_round_and_keys(
     w.write("export const a = 1; // half done\n", "half")
     assert w.st.data["redrive_rounds"] == {"s1": 2}
 
-    assert asyncio.run(leerie._resolve_in_flight_redrive(w.st, w.staging))
+    assert asyncio.run(leerie._resolve_in_flight_redrive(
+        w.dir, w.st, w.caps, {}, {}, w.staging))
 
     assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
                           capture_output=True, text=True
