@@ -2435,9 +2435,10 @@ Telemetry is **always on and not configurable** — there is no enable flag. Per
 DESIGN §14, the orchestrator unconditionally writes a per-run append-only
 `calls.ndjson` (one JSON record per `claude -p` call) at the run root
 `<state-root>/runs/<run-id>/calls.ndjson`, plus a `memory.ndjson` resource-usage
-sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*) and a
+sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*), a
+`run-report.json` derived from them at every exit (§10 *Run report*) and a
 `telemetry` aggregate block in `state.json`
-(`{calls, cost_usd, input_tokens, output_tokens}`). All four live under
+(`{calls, cost_usd, input_tokens, output_tokens}`). All of them live under
 `<state-root>/` (outside the repo), so no `.gitignore` entry is needed. The
 per-record schema is specified in §10; consumers are the `judge`/`heal` phases
 (§14) and the `--report` verb (below).
@@ -17813,6 +17814,8 @@ Two concurrent runs in the same repository share no coordination state.
         ├── calls.ndjson             per-run NDJSON telemetry, one line per claude_p call (DESIGN §14)
         ├── memory.ndjson            orchestrator memory telemetry, one line per ~30s while _orchestrate() is alive (written by `_memory_sampler`)
         ├── verdicts.ndjson          verdict ledger, one line per verdict a `State.save()` persists (`_record_verdict_transitions`; §10 *Verdict ledger*)
+        ├── commands.ndjson          one line per confined repository command, written by its spawner (`_record_command`; §2½ *Telemetry*)
+        ├── run-report.json          the run's report, derived from the streams above at every exit of an invocation (`_write_run_report`; §10 *Run report*)
         └── <heal_subdir>/           heal-loop on-disk state (default: "heal-out/")
             └── <call_type>/         one directory per call_type being healed
                 ├── state.json       heal orchestrator state (history, best, baseline)
@@ -18541,6 +18544,45 @@ Event fields:
 | `calls` | the `call_id`s in `calls.ndjson` of the worker calls the verdict's checks made, read from its record (`_calls_collected`); `[]` for a verdict no worker call produced (a status, a drop, the ratchet's downgrade, the task deciders) |
 
 Pinned by `tests/test_verdict_ledger.py`.
+
+### Run report — `run-report.json`
+
+DESIGN §14 *Every run leaves one report, derived from its records*.
+`<state-root>/runs/<run-id>/run-report.json` (`RUN_REPORT_NAME`), one JSON
+object, rewritten whole (`_write_beneath`, renamed into place) by
+`_write_run_report(run_dir)`, which only `_record_run_report(run_dir)` calls
+(best-effort: a failure is logged, never raised), which only
+`_records_the_run_death` calls — in its `finally`, for an armed invocation
+(`_RUN_DEATH_OWNER`), after the death record. Nothing writes the file
+anywhere else and nothing adds to it while the run goes on.
+
+| Function | Contract |
+|---|---|
+| `_derive_run_report(run_dir) -> dict` | Pure function of the run directory: `verdicts.ndjson`, `rounds.ndjson` (`ROUNDS_STREAM`), `commands.ndjson`, `calls.ndjson` (`_RUN_REPORT_STREAMS`, read through `_iter_ndjson_records`), `run.json`, `state.json`, `orchestrator.exit_code` and the run repository's trees (`_report_trees`). No timestamp of its own: deriving twice gives the same object. |
+| `_report_trees(run_dir, state, commits)` | One `git cat-file --batch-check` in `<run-dir>/<state.run_repo>` (the run's recorded repository, never this process's alias): `refs/heads/leerie/runs/<id>^{tree}` (the tree that ships) and `<commit>^{tree}` of each commit a verdict event names without a tree. `(None, {})` with no repository. |
+| `_report_items(events, fold, shipped, tree_of)` | Per `item:<n>` of `_fold_verdict_ledger`. `met_read_on_shipped_tree`: for a `met`, whether any verdict event of `item:<n>`, `item:<n>:before` or `item:<n>:after` with verdict `met`/`unmet` and non-empty `checks` has `tree` (else its commit's tree) equal to the shipped tree; null for any other verdict or with no shipped tree. |
+| `_report_rounds(rounds, events)` | From `rounds.ndjson`: one attempt per `begin` (by `seq`); its outcome is its `end`'s (`end.begin` names it), `open` with none; a `rollback` with `round_open: false` turns the latest attempt of that round id that ended `kept` into `kept_then_rolled_back` with the rollback's `causes`/`reason`. `per_item`: attempts whose `begin.items` name each key. With no `rounds.ndjson`: `source` `verdicts.ndjson`, `per_item` the number of distinct `round` values on each `item:`/`subtask:` key's events, `by_outcome`/`not_kept` null. |
+| `_report_is_no_work(body)` | Pure. Whether a folded verdict is a no-work decision: kind `task` or `satisfied`, or kind `subtask` with a check other than `operator` (its `dropped_subtasks` reason: a subtask dropped before it ran). |
+| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by (`argv`, `tree`, `placed`, `replaced`) when `tree` is set and `dirty` is `false`; every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]`, most redundant time first. |
+
+Report fields:
+
+| Field | Value |
+|---|---|
+| `run_id` | the run directory's name |
+| `streams` | `{verdicts, rounds, commands, calls}`: the line count, or `"absent"` |
+| `status` | `_derive_run_status(run.json, state.json)` — the `leerie list` status |
+| `outcome`, `outcome_reasons` | `state.json`'s decided outcome (`done` / `unconverged` / `no_work`) and its reasons; null / `[]` when none was decided |
+| `exit_code` | `orchestrator.exit_code`, null when absent |
+| `leerie_versions` | `leerie_version` then each `leerie_versions[].version`, each once, in order |
+| `shipped_tree` | see `_report_trees` |
+| `items` | `{item:<n>: {verdict, checks, by, commit, tree, events, met_read_on_shipped_tree}}` |
+| `rounds` | `{source, per_item, by_outcome, not_kept}` (`_report_rounds`; `not_kept` lists `{begin, round, kind, items, outcome, causes, reason}`) |
+| `commands` | `_report_commands`, or `"absent"` |
+| `calls` | `_aggregate_calls(calls.ndjson)`, or `"absent"` |
+| `no_work` | every folded verdict `_report_is_no_work` keeps — each `task:*` and `satisfied:*`, and each `subtask:*` dropped before it ran (a check other than `operator`: its `dropped_subtasks` reason) — as `{verdict, checks, commit, evidence, reason}` |
+
+Pinned by `tests/test_run_report.py`.
 
 ### Reporting — the `--report` verb
 

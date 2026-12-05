@@ -9254,7 +9254,10 @@ an invocation that has nothing to continue owns no part of it. Armed
 anyway, a no-op resume that died in a resolver (`--worker-memory-max
 bogus`) relabelled a finished run `failed`, and the next no-op resume
 relabelled it `done` (review round 24, L1). So **a run that completed
-stays listed as it completed**, whatever later invocations of it do.
+stays listed as it completed**, whatever later invocations of it do. The
+same owner writes the run's report as the invocation ends, after the death
+record, so the report's status is the one the listing shows (§14 *Every run
+leaves one report, derived from its records*).
 Each armed invocation clears the previous one's `failed_at` as it is
 armed, so a run resumed to completion is not listed `failed`. `leerie list` shows such a
 run `failed`, or `incomplete` when it died mid-wave (the more specific
@@ -30319,6 +30322,68 @@ run whose entry passed the confinement check (*Fail closed, on every
 entry*), so a resumed run appends to the same file, and it outlives the
 process that wrote it: what a run measured is a query over its records,
 never over memory a resume threw away.
+
+### Every run leaves one report, derived from its records
+
+The ledgers say what happened, event by event; scoring a run against the four
+failure modes (false done, never converging, false no work, needless tests)
+asks one summary of them — the outcome, each item's final verdict and the
+check and tree behind it, whether a `met` was read on the tree that ships, how
+many rounds each item took and how they ended, the time each kind of command
+took and how much of it repeated a command already run on the same tree, and
+what decided "no work". Read by hand from `state.json`, the logs and the PR,
+every audit derived those facts again and differently, and no benchmark over
+many runs could score them by code.
+
+So every invocation of a run leaves
+
+```
+<state-root>/runs/<run-id>/run-report.json
+```
+
+**Derived, never maintained.** The report is a pure function of the run
+directory: the verdict ledger, the round ledger, the command record,
+`calls.ndjson`, the run's `run.json` and `state.json`, and the tree of the run
+branch in the run's own repository. Nothing adds to it while the run goes on,
+so it cannot drift from what it summarises: deriving it again from the same
+directory gives the same report (pinned by a test), and a reader that doubts
+one derives it again. A stream the run does not have — a run that died before
+its first worker call, or a run made before that stream existed — is named
+`absent` in the report, never counted as zero.
+
+**Written where the invocation ends, by one writer.** The owner of every exit
+of a run's invocation (*A run that died says so*, §6) writes it, after that
+death record, so a run that completed, stopped unconverged, found no work,
+paused, was interrupted, `die()`d or raised leaves a report whose status is
+the one `leerie list` shows. A process killed outright writes nothing; the
+run's next invocation writes its report when it ends. It lives in the run
+directory, beside the streams it is derived from, so it travels with them
+when a run is wrapped or archived.
+
+It carries:
+
+- the run's status (the `leerie list` rule), its decided outcome and the
+  reasons, the invocation's exit code, and every leerie version that ran it;
+- per required item, its final verdict, the checks that produced it and the
+  commit and tree they read; for each `met`, whether any check read the item
+  on the tree that ships;
+- the rounds: per item, how many targeted it; each round's outcome — kept,
+  rolled back, interrupted, or kept and undone later — with its typed causes,
+  from the round ledger (`rounds.ndjson`: a `begin` and an `end` per round, a
+  `rollback` per rollback); with no round ledger, the rounds each item's
+  verdicts were read in;
+- the repository commands' time by purpose and by how they ended, and the
+  redundant time: each run of a command after the first with the same argv on
+  the same clean tree (and, for a held-out file, the same placed content),
+  split by whether the run asked for it (a recorded re-run reason) or not;
+- the worker calls by type;
+- every no-work decision — the satisfied probes, each subtask dropped before
+  it ran (as already satisfied, settled by execution, or covered by an
+  equivalent) and the run-level deciders — with its evidence.
+
+Like the ledgers it carries verdicts, ids, counts and short reasons, no
+prompt, response or credential, and nothing in it depends on the repository's
+language.
 
 ### §12 applied — prompts are advisory, code enforces
 

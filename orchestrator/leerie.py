@@ -9714,6 +9714,18 @@ def _record_run_died(run_dir: Path) -> None:
         log(f"warning: could not record the run's failure in run.json: {e}")
 
 
+def _record_run_report(run_dir: Path) -> None:
+    """Write the run's report as its invocation ends (`_write_run_report`).
+    Best-effort, like every exit-arm write: a report that cannot be written
+    never replaces the exit it summarises."""
+    try:
+        _write_run_report(run_dir)
+    except Exception as e:  # noqa: BLE001 — an exit arm must not raise
+        log(f"warning: could not write the run's report "
+            f"{_operator_path(Path(run_dir) / RUN_REPORT_NAME)}: "
+            f"{_exc_text(e)}")
+
+
 def _clear_run_died(run_dir: Path) -> None:
     """A new invocation of the run has not died: clear the last one's
     `failed_at`, so a run resumed to completion is not listed `failed`."""
@@ -9802,7 +9814,9 @@ def _records_the_run_death(
     `main()` returns a pause's, an interrupt's or a completion's exit code
     and raises only for a death, an interrupt or a deferred clarification
     (`EXIT_NEEDS_ANSWERS`), so the code it returns is
-    exited with here."""
+    exited with here. Every exit it sees of an armed invocation, after the
+    death record, writes the run's report (`_write_run_report`; DESIGN §14
+    *Every run leaves one report, derived from its records*)."""
     @functools.wraps(main_fn)
     def owner() -> None:
         global _RUN_DEATH_OWNER
@@ -9814,6 +9828,8 @@ def _records_the_run_death(
                 _record_run_died(_RUN_DEATH_OWNER)
             raise
         finally:
+            if _RUN_DEATH_OWNER is not None:
+                _record_run_report(_RUN_DEATH_OWNER)
             _RUN_DEATH_OWNER = None
         if code:
             sys.exit(code)
@@ -32516,6 +32532,267 @@ def _record_verdict_transitions(st: "State") -> None:
         else:
             st._verdicts_seen[ev["key"]] = {
                 f: ev[f] for f in _VERDICT_BODY_KEYS}
+
+
+# --- The run report (DESIGN §14 *Every run leaves one report, derived from
+# its records*) ---------------------------------------------------------------
+
+RUN_REPORT_NAME = "run-report.json"
+# The round ledger's stream (#716): a `begin` and an `end` event per round,
+# a `rollback` event per rollback.
+ROUNDS_STREAM = "rounds.ndjson"
+# The streams a report is derived from, by the name it reports them under.
+_RUN_REPORT_STREAMS = {"verdicts": VERDICT_LEDGER, "rounds": ROUNDS_STREAM,
+                       "commands": COMMANDS_RECORD_NAME,
+                       "calls": "calls.ndjson"}
+
+
+def _report_json_file(path: Path) -> dict | None:
+    """A JSON object file of the run directory; None when it is absent or
+    not one."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _report_trees(run_dir: Path, state: dict,
+                  commits: Collection[str]) -> tuple[str | None,
+                                                     dict[str, str]]:
+    """The tree of the run branch in the run's own repository (the tree that
+    ships, `_shipping_tree`'s ref) and the tree of each of `commits` there;
+    None and {} for a run with no repository yet. The repository is the one
+    the run's state names (`run_repo`), never this process's alias."""
+    name = state.get("run_repo")
+    repo = Path(run_dir) / name if isinstance(name, str) and name else None
+    if repo is None or not (repo / "HEAD").is_file():
+        return None, {}
+    branch = f"refs/heads/{_compute_run_branch(Path(run_dir).name)}"
+    revs = [branch] + sorted(commits)
+    r = subprocess.run(
+        ["git", "--git-dir", str(repo), "cat-file", "--batch-check"],
+        input="".join(f"{rev}^{{tree}}\n" for rev in revs),
+        capture_output=True, text=True, check=False)
+    out: dict[str, str] = {}
+    for rev, line in zip(revs, r.stdout.splitlines()):
+        oid, _, kind = line.partition(" ")
+        if kind.startswith("tree"):
+            out[rev] = oid
+    return out.pop(branch, None), out
+
+
+def _report_items(events: list[dict], fold: dict[str, dict],
+                  shipped: str | None,
+                  tree_of: dict[str, str]) -> dict[str, dict]:
+    """Per required item (`item:<n>`): its final verdict and the checks,
+    commit and tree behind it, how many events reached it, and for a `met`
+    whether a check read the item on the tree that ships — any event of the
+    item or of a detection pass over it that a check decided `met` or
+    `unmet` on that tree (null when no tree ships yet)."""
+    read_on: dict[str, list[str | None]] = {}
+    counts: Counter = Counter()
+    for ev in events:
+        key = ev.get("key")
+        if not (isinstance(key, str) and ev.get("kind") == "item"):
+            continue
+        item = ":".join(key.split(":")[:2])
+        if ev.get("stage") is None:
+            counts[item] += 1
+        if ev.get("verdict") in ("met", "unmet") and ev.get("checks"):
+            read_on.setdefault(item, []).append(
+                ev.get("tree") or tree_of.get(str(ev.get("commit") or "")))
+    out: dict[str, dict] = {}
+    for key, body in fold.items():
+        if body.get("kind") != "item" or body.get("stage") is not None:
+            continue
+        out[key] = {
+            "verdict": body.get("verdict"), "checks": body.get("checks"),
+            "by": body.get("by"), "commit": body.get("commit"),
+            "tree": body.get("tree") or tree_of.get(
+                str(body.get("commit") or "")),
+            "events": counts[key],
+            "met_read_on_shipped_tree": (
+                None if body.get("verdict") != "met" or shipped is None
+                else shipped in read_on.get(key, []))}
+    return out
+
+
+def _report_rounds(rounds: list[dict] | None,
+                   events: list[dict]) -> dict:
+    """The rounds: from the round ledger, each attempt (a `begin`) with the
+    outcome its `end` gives — `kept`, `rolled_back`, `interrupted`, or
+    `open` with no `end` — and `kept_then_rolled_back` when a later
+    `rollback` of its round id undid it after it ended kept; how many
+    attempts targeted each item. With no round ledger, the rounds each
+    item's verdicts were read in (`round` of its verdict events)."""
+    if rounds is None:
+        seen: dict[str, set] = {}
+        for ev in events:
+            key, rnd = ev.get("key"), ev.get("round")
+            if (isinstance(key, str) and ev.get("stage") is None
+                    and ev.get("kind") in ("item", "subtask") and rnd):
+                seen.setdefault(key, set()).add(json.dumps(rnd,
+                                                           sort_keys=True))
+        return {"source": VERDICT_LEDGER,
+                "per_item": {k: len(v) for k, v in sorted(seen.items())},
+                "by_outcome": None, "not_kept": None}
+    attempts: dict[int, dict] = {}
+    latest_ended: dict[str, int] = {}
+    for ev in sorted(rounds, key=lambda e: int(e.get("seq") or 0)):
+        kind, rid = ev.get("event"), str(ev.get("round") or "")
+        if kind == "begin":
+            attempts[int(ev.get("seq") or 0)] = {
+                "round": rid, "kind": ev.get("kind"),
+                "items": sorted(str(k) for k in ev.get("items") or {}),
+                "outcome": "open", "causes": [], "reason": None}
+        elif kind == "end" and ev.get("begin") in attempts:
+            attempts[ev["begin"]].update(
+                outcome=ev.get("outcome"), causes=list(ev.get("causes") or []),
+                reason=ev.get("reason"))
+            latest_ended[rid] = ev["begin"]
+        elif kind == "rollback" and ev.get("round_open") is False:
+            undone = attempts.get(latest_ended.get(rid, -1))
+            if undone is not None and undone["outcome"] == "kept":
+                undone.update(outcome="kept_then_rolled_back",
+                              causes=list(ev.get("causes") or []),
+                              reason=ev.get("reason"))
+    per_item: Counter = Counter(k for a in attempts.values()
+                                for k in a["items"])
+    return {"source": ROUNDS_STREAM,
+            "per_item": dict(sorted(per_item.items())),
+            "by_outcome": dict(sorted(Counter(
+                str(a["outcome"]) for a in attempts.values()).items())),
+            "not_kept": [{"begin": seq, **a}
+                         for seq, a in sorted(attempts.items())
+                         if a["outcome"] != "kept"]}
+
+
+def _report_commands(records: list[dict]) -> dict:
+    """The repository commands' time by purpose and how they ended, and the
+    redundant time: every run of a command after the first (by start) with
+    the same argv on the same clean tree — and, for a held-out file, the same
+    placed and replaced content — split by whether the run asked for it (a
+    recorded `rerun_reasons`) or not. The working directory is no part of
+    "the same": two views of one tree are one tree."""
+    def secs(r: dict) -> float:
+        return float(r.get("duration_sec") or 0.0)
+
+    by_purpose: dict[str, dict] = {}
+    groups: dict[str, list[dict]] = {}
+    for r in records:
+        row = by_purpose.setdefault(str(r.get("purpose")),
+                                    {"count": 0, "seconds": 0.0})
+        row["count"] += 1
+        row["seconds"] += secs(r)
+        if r.get("tree") and r.get("dirty") is False:
+            groups.setdefault(json.dumps(
+                [r.get("argv"), r.get("tree"), r.get("placed"),
+                 r.get("replaced")], sort_keys=True), []).append(r)
+    redundant = {"count": 0, "seconds": 0.0,
+                 "asked": {"count": 0, "seconds": 0.0},
+                 "unasked": {"count": 0, "seconds": 0.0}, "commands": []}
+    for runs in groups.values():
+        if len(runs) < 2:
+            continue
+        runs = sorted(runs, key=lambda r: str(r.get("start") or ""))
+        again = runs[1:]
+        for r in again:
+            side = redundant["asked" if r.get("rerun_reasons") else "unasked"]
+            side["count"] += 1
+            side["seconds"] += secs(r)
+        redundant["count"] += len(again)
+        redundant["seconds"] += sum(secs(r) for r in again)
+        redundant["commands"].append({
+            "argv": runs[0].get("argv"), "tree": runs[0].get("tree"),
+            "purposes": sorted({str(r.get("purpose")) for r in runs}),
+            "runs": len(runs),
+            "redundant_seconds": round(sum(secs(r) for r in again), 3)})
+    redundant["commands"].sort(key=lambda c: (-c["redundant_seconds"],
+                                              json.dumps(c["argv"])))
+    for d in (redundant, redundant["asked"], redundant["unasked"],
+              *by_purpose.values()):
+        d["seconds"] = round(d["seconds"], 3)
+    return {"count": len(records),
+            "seconds": round(sum(secs(r) for r in records), 3),
+            "by_purpose": dict(sorted(by_purpose.items())),
+            "by_outcome": dict(sorted(Counter(
+                str(r.get("outcome")) for r in records).items())),
+            "redundant": redundant}
+
+
+def _report_is_no_work(body: dict) -> bool:
+    """Whether a folded verdict is a decision that work need not be done:
+    the run-level deciders (`task:*`), each satisfied probe
+    (`satisfied:*`), and a subtask dropped before it ran — whose drop
+    reason is among its checks, beside at most the operator's
+    (`_verdict_projection`)."""
+    kind = body.get("kind")
+    return kind in ("task", "satisfied") or (
+        kind == "subtask"
+        and any(c != "operator" for c in body.get("checks") or []))
+
+
+def _derive_run_report(run_dir: Path) -> dict:
+    """The run's report (DESIGN §14 *Every run leaves one report, derived
+    from its records*): a pure function of the run directory — its verdict
+    and round ledgers, its command record, `calls.ndjson`, `run.json`,
+    `state.json` and the run branch's tree. A stream the run does not have
+    is `absent`, never zero."""
+    run_dir = Path(run_dir)
+    state = _report_json_file(run_dir / "state.json") or {}
+    run_json = _report_json_file(run_dir / "run.json")
+    streams: dict[str, list[dict] | None] = {
+        name: (list(_iter_ndjson_records(run_dir / f))
+               if (run_dir / f).is_file() else None)
+        for name, f in _RUN_REPORT_STREAMS.items()}
+    events = streams["verdicts"] or []
+    fold = _fold_verdict_ledger(run_dir)
+    shipped, tree_of = _report_trees(
+        run_dir, state, {str(e["commit"]) for e in events
+                         if e.get("commit") and not e.get("tree")})
+    try:
+        exit_code: int | None = int(
+            (run_dir / "orchestrator.exit_code").read_text().strip())
+    except (OSError, ValueError):
+        exit_code = None
+    versions: list[str] = []
+    for v in [state.get("leerie_version"),
+              *(e.get("version") if isinstance(e, dict) else None
+                for e in state.get("leerie_versions") or [])]:
+        if isinstance(v, str) and v and v not in versions:
+            versions.append(v)
+    return {
+        "run_id": run_dir.name,
+        "streams": {name: ("absent" if recs is None else len(recs))
+                    for name, recs in streams.items()},
+        "status": _derive_run_status(run_json, state or None),
+        "outcome": state.get("outcome"),
+        "outcome_reasons": list(state.get("outcome_reasons") or []),
+        "exit_code": exit_code,
+        "leerie_versions": versions,
+        "shipped_tree": shipped,
+        "items": _report_items(events, fold, shipped, tree_of),
+        "rounds": _report_rounds(streams["rounds"], events),
+        "commands": ("absent" if streams["commands"] is None
+                     else _report_commands(streams["commands"])),
+        "calls": ("absent" if streams["calls"] is None
+                  else _aggregate_calls(run_dir / "calls.ndjson")),
+        "no_work": {k: {f: v.get(f) for f in
+                        ("verdict", "checks", "commit", "evidence", "reason")}
+                    for k, v in sorted(fold.items())
+                    if _report_is_no_work(v)},
+    }
+
+
+def _write_run_report(run_dir: Path) -> None:
+    """Write `run-report.json`, derived again from the run directory
+    (`_derive_run_report`), renamed into place. Called only by the owner of
+    the invocation's exit (`_records_the_run_death`)."""
+    run_dir = Path(run_dir)
+    _write_beneath(run_dir, run_dir / RUN_REPORT_NAME, (json.dumps(
+        _derive_run_report(run_dir), indent=2, sort_keys=True)
+        + "\n").encode(), make=False)
 
 
 def _collect_memory_sample(st: "State") -> dict:

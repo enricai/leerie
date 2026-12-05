@@ -2708,6 +2708,38 @@ instead of `accepted_at` 1; without the re-check's tree the producer stamps
 in `tests/test_recheck_keeps_judge_parts.py` (1) and
 `tests/test_crashed_rejudge_reads_nothing.py` (2) fail.
 
+### Every run leaves one report, derived from its records (#717)
+
+`tests/test_run_report.py` (11 tests) pins DESIGN §14 *Every run leaves one
+report, derived from its records*. Three drive the real `main()` (with
+`_orchestrate` stubbed, through `tests/test_main_exception_arms.py`'s
+`_run_main`) to a `die()`, a completion, an unhandled exception and a pause,
+with the streams made by their real writers (`State.save()`,
+`_record_command`, `_capture_call`). Each asserts the report's values:
+status, exit code, outcome, versions, item verdicts, redundant seconds, calls
+and the classifier's no-work verdict. The `die()` case also re-derives the
+report and asserts it equals the file. The other eight cover:
+- `met_read_on_shipped_tree` against a real run repository: an item read only
+  on an older tree, one read on the shipped tree by a detection pass that
+  names only the commit, and a ratchet take-back that reads nothing;
+- the repository the state names, not the process's alias;
+- the round ledger's outcomes (kept, rolled back, interrupted, open, kept and
+  undone later) and rounds per item;
+- rounds per item from the verdict ledger when no round ledger exists;
+- redundant command time: same argv on the same clean tree, asked or not, a
+  dirty or another tree excluded, and held-out runs told apart by placed
+  content;
+- a subtask dropped before it ran (as already satisfied) in `no_work`, with
+  its evidence, and one that only ran or that only the operator accepted
+  left out;
+- absent streams reported as `absent`;
+- the source rule: one writer, called only by `_records_the_run_death`.
+
+On origin/main all 11 fail. Mutations: no writer call in the exit owner →
+4 fail; the redundancy key without the tree → 1; a `met` read on any tree →
+1; no undo of a kept round by a later rollback → 1; subtask drops left out
+of `no_work` → 1.
+
 ### AWS credentials, EC2 preflight, and the release workflow
 
 The standalone AWS credential/profile/region resolver
