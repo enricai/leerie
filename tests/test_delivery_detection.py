@@ -38,8 +38,8 @@ from unittest import mock
 import pytest
 
 from tests.stub_helpers import (DELIVERY_CITED_FILE, DELIVERY_CITED_LINE,
-                                _delivery_tree, _judge_verdict,
-                                _prompt_checklists)
+                                _delivery_tree, _falsifier_checked_item,
+                                _judge_verdict, _prompt_checklists)
 from tests.conftest import (fake_run_dir, fake_state_root, per_repo,
                             register_worker_transcript, transcript_path)
 from tests.conftest import run_git_out  # noqa: E402
@@ -2079,7 +2079,7 @@ class TestRunDeliveryDetection:
                                                                    os.W_OK),
                 "status": _git(cwd, "status", "--porcelain"),
                 "head": _git(cwd, "rev-parse", "HEAD")})
-            if "add(2, 3)" in kw["user_prompt"]:
+            if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
                 return _demonstrate(kw, n)
             return _claim(verdict="could_not_demonstrate", probe_path="")
         calls = _falsifier_stub(leerie, monkeypatch, st, behave)
@@ -2418,7 +2418,7 @@ def test_falsifier_samples_and_confirm_runs_get_a_fresh_test_database(
     monkeypatch.setattr(leerie, "_test_db_argv", fake_argv)
 
     def behave(kw, n):
-        if "add(2, 3)" in kw["user_prompt"]:
+        if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
             return _demonstrate(kw, n, src=DB_PROBE_SRC)
         return _claim(verdict="could_not_demonstrate", probe_path="")
     calls = _falsifier_stub(leerie, monkeypatch, st, behave)
@@ -2984,7 +2984,7 @@ def test_a_probe_sentinel_never_reaches_a_fixer_and_its_rerun_is_placed(
     src = PROBE_SRC + f"\n# {sentinel}\n"
 
     def behave(kw, n):
-        if "add(2, 3)" in kw["user_prompt"]:
+        if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
             _demonstrate(kw, n, src=src)
             return _claim(reason=f"because {sentinel}",
                           entry_point=f"add {sentinel}")

@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
+from tests.stub_helpers import _falsifier_checked_item
 from tests.test_delivery_detection import (BUGGY, EFFORTS, MODELS, PROBE_REL,
                                            PROBE_SRC, _claim, _facts_for,
                                            _falsifier_stub, _placed, _st,
@@ -172,7 +173,8 @@ def _probe_writer(prompts: dict):
     regression item and demonstrates nothing for any other."""
     def behave(kw, n):
         up = kw["user_prompt"]
-        key = "tid" if TID["item"] in up else "other"
+        key = ("tid" if TID["item"] in _falsifier_checked_item(up)
+               else "other")
         prompts.setdefault(key, []).append(up)
         if key != "tid":
             return _claim(verdict="could_not_demonstrate", probe_path="")
@@ -259,7 +261,7 @@ def test_only_the_regression_item_is_given_the_leads(
         subprocess.run(["git", "--git-dir", str(leerie._run_repo(st)),
                         "diff", "--stat=160", f"{own}..{sha}"],
                        capture_output=True, text=True).stdout,
-        [], [], [])
+        [], [], [], others=[(1, leerie._delivery_norm_item(TID))])
 
 
 # === detection, end to end =================================================
@@ -801,7 +803,8 @@ def _keyed_writer(prompts: dict, probe_for: str,
     demonstrating nothing for any other."""
     def behave(kw, n):
         up = kw["user_prompt"]
-        key = next(k for k, it in _KEYED.items() if it["item"] in up)
+        key = next(k for k, it in _KEYED.items()
+                   if it["item"] in _falsifier_checked_item(up))
         prompts.setdefault(key, []).append(up)
         if key != probe_for:
             return _claim(verdict="could_not_demonstrate", probe_path="")
@@ -866,7 +869,7 @@ def test_a_mixed_items_falsifier_is_told_the_existing_tests_are_leeries(
         subprocess.run(["git", "--git-dir", str(leerie._run_repo(st)),
                         "diff", "--stat=160", f"{own}..{sha}"],
                        capture_output=True, text=True).stdout,
-        [], [], [])
+        [], [], [], others=[(1, leerie._delivery_norm_item(MIXED))])
 
 
 def test_a_whole_regression_item_is_told_so_without_any_leads(
