@@ -75,7 +75,8 @@ def test_no_shell_launch_outside_the_gate():
 # went past it on every run (review r2 H1).
 _SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call",
                "getoutput", "getstatusoutput"}
-_LAUNCH_FUNCS = {"_run_proc", "_run_streaming", "_run_contained"}
+_LAUNCH_FUNCS = {"_run_proc", "_run_streaming", "_run_contained",
+                 "_run_confined_capture"}
 
 # A literal argv led by one of these runs a program leerie itself chose —
 # never a command read from the repository, a CI file, the plan or the
@@ -104,6 +105,8 @@ EXEMPT = {
     "_run_proc": "the launch primitive; its callers are checked",
     "_run_streaming": "the launch primitive; its callers are checked",
     "_run_contained": "the contained-launch primitive; callers are checked",
+    "_run_confined_capture": "the captured-launch primitive; callers are "
+                             "checked",
     "_invoke": "spawns the `claude -p` worker argv `claude_p` builds",
     "_worktree_add_detached": "a `git worktree add` argv",
     "_out": "`_snapshot_repo_state`'s git helper (literal git args)",
@@ -119,14 +122,6 @@ EXEMPT = {
     "_git_z_output": "git commands with `-z` path output, read as bytes",
     "_ts_script_run": "leerie's own AST scripts (`node` + a scripts/ path), "
                       "confined: the argv its callers build is literal",
-    "_run_mise_install": "`mise ls --current --json`, a literal argv, "
-                         "confined through `_confined_argv`",
-    "_mise_registry_names": "`mise registry`, a literal argv naming "
-                            "mise's own listing, confined through "
-                            "`_confined_argv`",
-    "_mise_latest": "`mise latest <tool>@<version>`, a literal argv "
-                    "naming mise's own resolution of a version, confined "
-                    "through `_confined_argv` as the toolchain kind",
     "_enable_corepack_shims": "a Node version's own `corepack enable "
                               "--install-directory <its bin>`, the step "
                               "mise's implicit enable was, confined as "
@@ -248,9 +243,13 @@ def test_the_guard_flags_an_argv_launch_of_a_repo_command():
         "    argv = _blt_shell_argv(cmd, forb)\n"
         "    await _run_contained(argv, cwd='.')\n"
         "async def fixed():\n"
-        "    await _run_proc(['git', 'status'])\n")
+        "    await _run_proc(['git', 'status'])\n"
+        "async def captured(cmd):\n"
+        "    await _run_confined_capture(cmd, cwd='.')\n"
+        "async def query():\n"
+        "    await _run_confined_capture(['mise', 'registry'], cwd='.')\n")
     bad = _repo_command_launches_outside_the_gate(ast.parse(src))
-    assert sorted(b[1] for b in bad) == ["ci", "deps", "raw"]
+    assert sorted(b[1] for b in bad) == ["captured", "ci", "deps", "raw"]
 
 
 def _calls(tree: ast.Module, name: str) -> list[ast.Call]:
