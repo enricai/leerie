@@ -2708,6 +2708,38 @@ instead of `accepted_at` 1; without the re-check's tree the producer stamps
 in `tests/test_recheck_keeps_judge_parts.py` (1) and
 `tests/test_crashed_rejudge_reads_nothing.py` (2) fail.
 
+### Every run leaves one report, derived from its records (#717)
+
+`tests/test_run_report.py` (11 tests) pins DESIGN §14 *Every run leaves one
+report, derived from its records*. Three drive the real `main()` (with
+`_orchestrate` stubbed, through `tests/test_main_exception_arms.py`'s
+`_run_main`) to a `die()`, a completion, an unhandled exception and a pause,
+with the streams made by their real writers (`State.save()`,
+`_record_command`, `_capture_call`). Each asserts the report's values:
+status, exit code, outcome, versions, item verdicts, redundant seconds, calls
+and the classifier's no-work verdict. The `die()` case also re-derives the
+report and asserts it equals the file. The other eight cover:
+- `met_read_on_shipped_tree` against a real run repository: an item read only
+  on an older tree, one read on the shipped tree by a detection pass that
+  names only the commit, and a ratchet take-back that reads nothing;
+- the repository the state names, not the process's alias;
+- the round ledger's outcomes (kept, rolled back, interrupted, open, kept and
+  undone later) and rounds per item;
+- rounds per item from the verdict ledger when no round ledger exists;
+- redundant command time: same argv on the same clean tree, asked or not, a
+  dirty or another tree excluded, and held-out runs told apart by placed
+  content;
+- a subtask dropped before it ran (as already satisfied) in `no_work`, with
+  its evidence, and one that only ran or that only the operator accepted
+  left out;
+- absent streams reported as `absent`;
+- the source rule: one writer, called only by `_records_the_run_death`.
+
+On origin/main all 11 fail. Mutations: no writer call in the exit owner →
+4 fail; the redundancy key without the tree → 1; a `met` read on any tree →
+1; no undo of a kept round by a later rollback → 1; subtask drops left out
+of `no_work` → 1.
+
 ### AWS credentials, EC2 preflight, and the release workflow
 
 The standalone AWS credential/profile/region resolver
@@ -11398,3 +11430,33 @@ longer matches runs the worker again
 origin/main's `leerie.py` all four fail; with `_round_resume`'s match
 disabled the first three fail, each on the worker being run again, and the
 fourth passes.
+
+## Every repository command leaves one record
+
+DESIGN §14 *Every repository command leaves one record* (#717): the facts of
+each command leerie ran — on which tree, with which install, for what, how it
+ended — existed only where it was started, so a re-run on a tree already
+measured could not be counted. `tests/test_command_record.py` (12 tests)
+drives the real spawners (`_run_streaming`, `_run_confined_capture`,
+`_ts_script_run`) on real git trees and reads `commands.ndjson` back: the
+tree against `git rev-parse HEAD^{tree}`, the dirty flag read before the
+command ran (an untracked file reads dirty, and the record never calls
+`_fresh_status`, the rehash whose cost is the tree's size), the exit, a timeout, held-out placed files by SHA-256 (a link
+is never read), reasons stacked outermost first through a task started
+inside, `_forget_installs` leaving nothing stale, and the entry
+(`_require_confinement`) naming the run so a second entry appends. The
+needless-rerun question is pinned as a query over the records: one unasked
+rerun found, a `confirm` rerun and a new commit not. Two rules over the
+source: every call of `_run_streaming` / `_run_contained` /
+`_run_confined_capture` outside the spawners lies inside a
+`_command_purpose(...)` declaring a purpose, and `_confined_argv` is called
+only by the recording spawners, the worker spawn and the entry's probes.
+`tests/test_view_moves.py::test_a_command_records_the_install_its_view_holds`
+drives the real `_measured_tree` twice: the record names the key the real
+install recorded and `install_reused` false at the first tip, true once the
+view moved with its install — and with the record's own git reads inside
+the install's read watch (the first form of this change) the view never
+moved: the reads became the install's inputs, and the test caught it.
+Without the record call the streamed-command tests fail (6); without the
+reason stacking and one purpose declaration, 4; with the reuse flag set
+false, the view-moves test.

@@ -458,6 +458,7 @@ _LEERIE_OWN = {
     "load", "main", "_write_run_json", "_read_run_json_sidecar",
     "_record_run_health", "_compose_pr_via_llm", "_discover_runs",
     "_live_duplicate_runs", "_report_run", "_aggregate_calls",
+    "_derive_run_report", "_report_json_file",
     "_iter_ndjson_records", "_memory_peak", "_iter_transcript_events",
     "_registered_transcripts", "_ci_log_text", "_tsc_lists_paths",
     "_heal_replay_patched", "_extract_contract_literals",
