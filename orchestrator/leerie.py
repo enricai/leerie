@@ -63294,17 +63294,19 @@ REGRESSION_BASE_GAP_SOURCE = "regression_base_unmeasured"
 
 def _set_regression_base_gap(st: "State", rows: list,
                              normalized: list[dict]) -> None:
-    """Keep at most one "Needs human verification" entry naming the "no
-    regressions" items (`_test_id_diff_item`) whose falsifier found a probe
-    failing on the final tree but no sample's base check could be measured
-    (`base_check.passes_on_base` None) and none confirmed: no verdict either
-    way (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*), so a human checks, with each reason. Cleared when none."""
+    """Keep at most one "Needs human verification" entry naming the items
+    carrying a test outcome (`_test_outcome_claim`, a mixed one too: only a
+    regression probe's sample carries `base_check`) whose falsifier found a
+    probe failing on the final tree but no sample's base check could be
+    measured (`base_check.passes_on_base` None) and none confirmed: no
+    verdict either way (DESIGN §8 *A test outcome is the failing-test-ID
+    diff's to settle*), so a human checks, with each reason. Cleared when
+    none."""
     found: list[str] = []
     for r in rows:
         i = r.get("item_index") if isinstance(r, dict) else None
         if not (isinstance(i, int) and 0 <= i < len(normalized)
-                and _test_id_diff_item(normalized[i])):
+                and _test_outcome_claim(normalized[i])):
             continue
         fi = r.get("falsifier")
         if not isinstance(fi, dict) or fi.get("confirmed"):
@@ -76456,13 +76458,30 @@ def _test_outcome_claim(it: object) -> bool:
     return _test_id_diff_item(it) or bool(_test_outcome_parts(it))
 
 
+def _regression_probe(it: object, quote: object) -> bool:
+    """Whether a falsifier sample quoting `quote` (its `item_span_quote`)
+    probes the item's test outcome, so asserts a regression its base check
+    must show: the whole item is a `_test_id_diff_item`, or the quote lies
+    within a part `_test_outcome_parts` names, compared as `_scope_norm`ed
+    strings on the classifier's own part text (DESIGN §8 *A test outcome is
+    the failing-test-ID diff's to settle*, #698). A mixed item's probe of
+    any other part asserts nothing about the start."""
+    if _test_id_diff_item(it):
+        return True
+    q = _scope_norm(quote if isinstance(quote, str) else "")
+    return bool(q) and any(q in _scope_norm(p)
+                           for p in _test_outcome_parts(it))
+
+
 def _test_outcome_note(item: dict) -> str:
     """The falsifier payload's note for an item carrying a test outcome
     (`_test_outcome_claim`), "" for any other: existing tests' outcome on
     the tree is leerie's own measurement, never the falsifier's evidence, so
     it runs none of them, only its one probe (DESIGN §8 *A test outcome is
     the failing-test-ID diff's to settle*; the conformer's *falsify, don't
-    re-run*). For a mixed item the parts it concerns are named."""
+    re-run*). For a mixed item the parts it concerns are named, and a probe
+    of one is asked to quote that part's own words: the quote is what
+    `_regression_probe` keys the base check on."""
     if not _test_outcome_claim(item):
         return ""
     parts = ([] if _test_id_diff_item(item)
@@ -76479,7 +76498,13 @@ def _test_outcome_note(item: dict) -> str:
             "or suites. Run only your one probe (the held-out acceptance "
             f"files under {FALSIFIER_LEADS_DIR}/ are not among those tests: "
             "you may still run them as leads). What is left to you is "
-            "behaviour no existing test pins.")
+            "behaviour no existing test pins."
+            + ("" if not parts else
+               " If your probe asserts one of those parts — behaviour the "
+               "START COMMIT had that this tree lost — copy that part's own "
+               "words as your item_span_quote: leerie then runs your probe "
+               "on the start commit too, and it shows a regression only if "
+               "it passes there."))
 
 
 async def _regression_base_check(st: "State", caps: dict, rec: dict,
@@ -76927,14 +76952,16 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     `{enabled, skipped?, lanes?}`.
 
     A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
-    the regression leads in its payload, and a sample of it the gates
-    confirmed stays confirmed only when its saved probe passes on the run's
-    start and fails on `sha` (`gates.passes_on_base`, through the flip
-    runner): a probe failing on both asserts what the base never had
-    (DESIGN §8 *A test outcome is the failing-test-ID diff's to
-    settle*). Every item carrying a test outcome, a mixed one included
-    (`_test_outcome_claim`, not `base_claim`), is told in its payload that
-    existing tests' outcome is leerie's to measure (`_test_outcome_note`)."""
+    the regression leads in its payload, and a regression probe's sample
+    (`_regression_probe`: that item's, or a mixed item's whose quote lies
+    in its test-outcome part) the gates confirmed stays confirmed only when
+    its saved probe passes on the run's start and fails on `sha`
+    (`gates.passes_on_base`, through the flip runner): a probe failing on
+    both asserts what the base never had (DESIGN §8 *A test outcome is the
+    failing-test-ID diff's to settle*). Every item carrying a test outcome,
+    a mixed one included (`_test_outcome_claim`, not `base_claim`), is told
+    in its payload that existing tests' outcome is leerie's to measure
+    (`_test_outcome_note`)."""
     k = int(caps.get("falsifier_samples", DEFAULT_CAPS["falsifier_samples"]))
     if k <= 0:
         return {"enabled": False, "skipped": "falsifier_samples is 0"}
@@ -77038,14 +77065,16 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     async def _sample_in(i: int, n: int, lane: Path,
                          item: dict) -> dict:
         ctx, refs = _falsifier_place_leads(st, lane, sets, task)
-        is_regression = not base_claim and _test_id_diff_item(item)
+        # The leads go out before the sample answers, so they stay the
+        # whole item's; the base check is decided by its answer below.
+        leads_for = not base_claim and _test_id_diff_item(item)
         user = _falsifier_user_prompt(task, item, own, stat, ctx, refs,
                                       parts_by_idx.get(i) or [],
                                       suite=suite, base_claim=base_claim,
                                       outcome_note=(
                                           "" if base_claim
                                           else _test_outcome_note(item)),
-                                      leads=leads if is_regression else "")
+                                      leads=leads if leads_for else "")
         sid = f"falsifier-{_name(i)}-s{n}"
         common = dict(system_prompt=_load_prompt("falsifier"),
                       schema_key="falsifier", cwd=str(lane),
@@ -77090,6 +77119,11 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             "verdict", "probe_path", "case_name", "assertion_quote",
             "item_span_quote", "entry_point", "observed_deviation",
             "untested_scope", "reason")})
+        # A probe of the item's test outcome — the whole item, or the part
+        # its quote lies in — asserts a regression, whatever the item's
+        # shape (#698).
+        is_regression = not base_claim and _regression_probe(
+            item, res.get("item_span_quote"))
         # A probe the sample ran through the browser suite's runner is
         # confirmed through it; any other through the test command.
         via = None

@@ -12373,7 +12373,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   test file or suite, only its one probe (the held-out acceptance files
   under `FALSIFIER_LEADS_DIR` are named as not among them, still leads it
   may run); for a mixed item the
-  test-outcome parts are named. `_test_outcome_note` is `""` for any other
+  test-outcome parts are named, and a probe of one is asked to quote that
+  part's own words as its `item_span_quote` (leerie runs such a probe on
+  the start commit too). `_test_outcome_note` is `""` for any other
   item, and `""` leaves the payload unchanged.
   **Regression items** (`_test_id_diff_item`, not `base_claim`): the
   payload carries `_regression_leads(st, own, hunks)` after the
@@ -12390,7 +12392,14 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   and `verified` true (at most `REGRESSION_FINDINGS_SHOWN`, `=
   _PR_REVIEW_SHOWN`, 20, the verified findings the final conformer is
   shown; each `{item_id, path, line_start, line_end, quote,
-  explanation}`). A sample of such an item that the gates confirmed is
+  explanation}`). **Regression probes** (not `base_claim`): a sample for
+  which `_regression_probe(item, res["item_span_quote"])` holds — the item
+  is a `_test_id_diff_item`, or the `_scope_norm`ed quote is non-empty and
+  a substring of the `_scope_norm`ed text of some part in
+  `_test_outcome_parts(item)` (DESIGN §8 *A test outcome is the
+  failing-test-ID diff's to settle*, #698); decided per sample, after its
+  last re-ask. A sample of a mixed item quoting any other span keeps no
+  base check. A regression-probe sample that the gates confirmed is
   confirmed only by `_regression_base_check(st, caps, rec, own, sha, *,
   label="fs-<name>-s<n>", lock)` (one at a time under a lock of the call),
   recorded as `rec["base_check"] = {passes_on_base, pre, post,
@@ -12415,7 +12424,8 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   detection and `_resettle_test_outcome_rows`) keeps one
   `REGRESSION_BASE_GAP_SOURCE` (`"regression_base_unmeasured"`, group
   "Regression checks the run could not settle") entry naming each
-  `_test_id_diff_item` row whose falsifier is unconfirmed with a sample
+  `_test_outcome_claim` row (a mixed item's included: only a regression
+  probe's sample carries `base_check`) whose falsifier is unconfirmed with a sample
   whose `base_check.passes_on_base` is None, with the first reason. `_falsify_no_work` leaves a `_test_id_diff_item`
   out. Skipped
   (recorded in `falsifier.skipped`) when `falsifier_samples` is 0, no item

@@ -15525,8 +15525,21 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   already measured. Across the 103 archived runs, 9 of the 18 samples on
   mixed items carrying a test outcome, on 4 of the 6 such items, describe
   running the repository's existing tests. The
-  leads and the base check below stay the whole item's: a mixed item's
-  probe may test another of its parts, which the start need not have had. A probe of this item is confirmed by every gate a falsifier probe
+  leads stay the whole item's: they are given before any sample answers.
+  **The base check below is the probe's, not the item's shape** (#698):
+  a sample's probe asserts a regression when the whole item is this one,
+  or when its `item_span_quote` lies within a part the classifier typed
+  `test_id_diff` — a string comparison on the classifier's own part text,
+  never a reading of the item. A probe of a mixed item's other part keeps
+  no base check: it may test a part the start need not have had. The
+  note names the test-outcome parts and asks that a probe of one quote
+  that part's own words, which the base check is keyed on. Measured
+  before it (a TypeScript run, leerie 0.113.43–0.113.87): a mixed item's
+  sample quoting its "No regressions" part, whose falsifier said the
+  start's behaviour "comes from reading its code, not from running it",
+  was confirmed with no base check; the re-drive's fixer twice measured
+  the probe failing on the start too, and the item stayed unmet to round
+  14. A regression probe is confirmed by every gate a falsifier probe
   meets and one more that code runs: it passes on the run's start and
   fails on the final commit (the saved probe through the pre/post flip
   runner, B\* with the start as the base side). A probe failing on both
@@ -15538,8 +15551,9 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   out or whose worker failed, a check that raised (leerie failing to run
   its own check), or a B\* that gave the case no verdict — is
   no verdict either way (§9 *A timeout is no
-  verdict*): it confirms nothing, and the item is listed under "Needs
-  human verification" with that reason unless another sample confirms. A
+  verdict*): it confirms nothing, and the item — a mixed one too — is
+  listed under "Needs human verification" with that reason unless another
+  sample confirms. A
   sample's probe is base-checked from a scratch store of its own, removed
   when the check ends, and only a confirmed one is kept (*A saved probe is
   never replaced*): a sample the check does not confirm keeps no saved

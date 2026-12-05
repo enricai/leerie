@@ -793,11 +793,12 @@ NOTE_HEAD = "EXISTING TESTS ARE MEASURED BY LEERIE"
 _KEYED = {"mixed": MIXED, "tid": TID, "tree": TREE}
 
 
-def _keyed_writer(prompts: dict, probe_for: str):
+def _keyed_writer(prompts: dict, probe_for: str,
+                  quote: str = "No regressions"):
     """A falsifier sample recording its payload under its item's key,
     writing the probe `add(2, 3) == 5` for the item keyed `probe_for`
-    (quoting its words "No regressions") and demonstrating nothing for any
-    other."""
+    (quoting its words `quote`, by default its "No regressions" part) and
+    demonstrating nothing for any other."""
     def behave(kw, n):
         up = kw["user_prompt"]
         key = next(k for k, it in _KEYED.items() if it["item"] in up)
@@ -807,14 +808,15 @@ def _keyed_writer(prompts: dict, probe_for: str):
         p = Path(kw["cwd"]) / PROBE_REL
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(PROBE_SRC)
-        return _claim(item_span_quote="No regressions")
+        return _claim(item_span_quote=quote)
     return behave
 
 
 def _falsify_keyed(leerie, monkeypatch, st, caps, sha, items, prompts, *,
-                   probe_for: str = "", base_claim: bool = False) -> dict:
+                   probe_for: str = "", base_claim: bool = False,
+                   quote: str = "No regressions") -> dict:
     _falsifier_stub(leerie, monkeypatch, st, _keyed_writer(prompts,
-                                                           probe_for))
+                                                           probe_for, quote))
     progress: dict = {}
     asyncio.run(leerie._falsify_items(
         st, caps, MODELS, EFFORTS, sha=sha,
@@ -828,8 +830,10 @@ def test_a_mixed_items_falsifier_is_told_the_existing_tests_are_leeries(
         leerie, tmp_path, monkeypatch):
     """The mixed item's payload names its test-outcome part and tells the
     worker to run no existing test file or suite; a plain item's payload is
-    byte-for-byte what it was. The mixed item gets no regression leads and
-    its confirmed sample no base check: those stay the whole item's."""
+    byte-for-byte what it was. The mixed item gets no regression leads
+    (they stay the whole item's), but its sample quoting the "No
+    regressions" part is a regression probe and is base-checked (#698):
+    the start added, so it passes there and the sample stays confirmed."""
     _r, own, sha, st, caps = _regression_env(
         leerie, tmp_path, monkeypatch, FIXED, items=(TREE, MIXED))
     prompts: dict = {}
@@ -852,7 +856,9 @@ def test_a_mixed_items_falsifier_is_told_the_existing_tests_are_leeries(
         "Your working directory is a disposable copy of the FINISHED tree")
     assert "CHANGED HUNKS" not in mixed
     (smp,) = got["1"]["samples"]
-    assert smp["confirmed"] is True and "base_check" not in smp
+    assert smp["base_check"]["passes_on_base"] is True
+    assert smp["gates"]["passes_on_base"] is True
+    assert smp["confirmed"] is True
     (tree,) = prompts["tree"]
     assert NOTE_HEAD not in tree
     assert tree == leerie._falsifier_user_prompt(
@@ -903,3 +909,104 @@ def test_the_note_is_for_an_item_carrying_a_test_outcome_only(
         leerie, item, claim):
     assert leerie._test_outcome_claim(item) is claim
     assert bool(leerie._test_outcome_note(item)) is claim
+
+
+# === a mixed item's "no regressions" probe is base-checked too (#698) =======
+#
+# A mixed item's probe whose quote lies in the part the classifier typed
+# `test_id_diff` asserts a regression, so it is confirmed only when it passes
+# on the run's start (measured: a TypeScript run whose such probe failed on
+# the start too stayed unmet to re-drive round 14). A probe of the item's
+# other part keeps no base check: the start need not have had it.
+
+def test_a_mixed_items_regression_probe_failing_on_the_start_is_not_confirmed(
+        leerie, tmp_path, monkeypatch):
+    """The start already subtracted: the probe quoting "No regressions"
+    fails on both trees, so it asserts what the base never had — the
+    sample is not confirmed and keeps no probe a fixer would be handed."""
+    _r, _o, sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, BUGGY, items=(MIXED,))
+    got = _falsify_keyed(leerie, monkeypatch, st, caps, sha, [MIXED], {},
+                         probe_for="mixed")["0"]
+    (smp,) = got["samples"]
+    assert smp["gates"]["fails_under_bstar"] is True
+    assert smp["base_check"]["pre"] == "fail"
+    assert smp["gates"]["passes_on_base"] is False
+    assert smp["confirmed"] is False and got["confirmed"] is False
+    assert "probe_saved" not in smp
+
+
+def test_a_mixed_items_other_part_probe_keeps_no_base_check(
+        leerie, tmp_path, monkeypatch):
+    """The same probe failing on both trees, but quoting the item's other
+    part ("The cause is fixed"): the start need not have had it, so it is
+    confirmed with no base check, its probe kept for the re-drive."""
+    _r, _o, sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, BUGGY, items=(MIXED,))
+    got = _falsify_keyed(leerie, monkeypatch, st, caps, sha, [MIXED], {},
+                         probe_for="mixed", quote="The cause is fixed")["0"]
+    (smp,) = got["samples"]
+    assert "base_check" not in smp
+    assert "passes_on_base" not in smp["gates"]
+    assert smp["confirmed"] is True and got["confirmed"] is True
+    assert smp["probe_saved"]["file"] == PROBE_REL
+
+
+def test_a_mixed_items_unmeasured_base_check_is_listed_for_a_human(
+        leerie, tmp_path, monkeypatch):
+    """Real detection: the flip runner could not measure the start for the
+    mixed item's regression probe — no verdict either way, so the item is
+    named under "Needs human verification" with the reason."""
+    repo, _o, _sha, st, caps = _regression_env(
+        leerie, tmp_path, monkeypatch, FIXED, items=(MIXED,))
+    _tid_diff_met(leerie, st, repo)
+
+    async def flips(_st, _caps, smp, pre, post, *, label):
+        return {"flip": False, "pre": "unmeasured", "post": "fail",
+                "pre_unmeasured": {"reason": "deps_failed"}}
+    monkeypatch.setattr(leerie, "_redrive_probe_flips", flips)
+    _falsifier_stub(leerie, monkeypatch, st, _keyed_writer({}, "mixed"))
+    asyncio.run(leerie._run_delivery_detection(
+        st.run_dir, st, caps, MODELS, EFFORTS))
+    (row,) = st.data["delivery_gate"]["items"]
+    (smp,) = row["falsifier"]["samples"]
+    assert smp["base_check"]["passes_on_base"] is None
+    assert row["falsifier"]["confirmed"] is False
+    (gap,) = [g for g in st.data.get("needs_human_verification") or []
+              if g.get("source") == leerie.REGRESSION_BASE_GAP_SOURCE]
+    assert MIXED["item"] in gap["detail"]
+    assert "the run's start (deps_failed)" in gap["detail"]
+
+
+@pytest.mark.parametrize("item,quote,want", [
+    (TID, "anything at all", True),
+    (MIXED, "No regressions", True),
+    # Whitespace is normalised; a span within the part is the part's.
+    (MIXED, "No   regressions", True),
+    (MIXED, "regressions", True),
+    (MIXED, "The cause is fixed", False),
+    # A span of the sentence the part does not contain is not the part's.
+    (MIXED, "introduce no regressions", False),
+    (MIXED, "", False),
+    (MIXED, None, False),
+    (TREE, "the module keeps its name", False),
+    # A `part_checks` entry naming no declared part types nothing.
+    ({**MIXED, "part_checks": [{"part": "Not a part",
+                                "verifiability": "execution",
+                                "check": "test_id_diff"}]},
+     "Not a part", False)])
+def test_a_regression_probe_is_the_whole_item_or_its_test_outcome_part(
+        leerie, item, quote, want):
+    assert leerie._regression_probe(item, quote) is want
+
+
+def test_the_mixed_note_asks_a_regression_probe_to_quote_its_part(leerie):
+    """The base check is keyed on the quote, so a mixed item's falsifier is
+    asked to quote the part's own words; the whole item needs no such ask."""
+    ask = ("copy that part's own words as your item_span_quote: leerie then "
+           "runs your probe on the start commit too, and it shows a "
+           "regression only if it passes there.")
+    mixed = leerie._test_outcome_note(leerie._delivery_norm_item(MIXED))
+    whole = leerie._test_outcome_note(leerie._delivery_norm_item(TID))
+    assert mixed.endswith(ask)
+    assert "item_span_quote" not in whole

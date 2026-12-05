@@ -10800,7 +10800,7 @@ given flip result or a raise (named in its docstring).
   falsifier payload (#614): existing tests' outcome is leerie's, the
   worker runs none of them, only its probe, and the held-out leads stay
   runnable. A mixed item's note names its test-outcome part, and the item
-  gets neither the regression leads nor the base check. A whole item gets
+  gets no regression leads. A whole item gets
   the note with no hunks and no findings. A plain item's payload is byte
   for byte unchanged, the base-tree falsifier gets no note, and a
   `part_checks` entry naming no declared part types nothing.
@@ -10808,6 +10808,20 @@ given flip result or a raise (named in its docstring).
   are red (the base-tree one holds there too); narrowing
   `_test_outcome_claim` to the whole item turns 2 red; dropping the note
   from `_falsifier_user_prompt` turns 2 red.
+- The base check is the probe's, not the item's shape (#698): a mixed
+  item's sample whose `item_span_quote` lies in its `test_id_diff` part
+  (`_regression_probe`) is base-checked. One failing on the run's start
+  too is not confirmed and keeps no saved probe; one passing there stays
+  confirmed. A probe quoting the other part keeps no base check and stays
+  confirmed. Real detection lists a mixed item whose regression probe's
+  base check is unmeasured under "Needs human verification".
+  `_regression_probe` is pinned on 10 cases (whitespace normalised, a
+  sentence span the part does not contain is not the part's), and the
+  mixed note asks a regression probe to quote its part's words.
+  Against origin/main's `leerie.py` 13 of the 14 new tests are red (the
+  other-part one holds there), and so is the edited #614 mixed test.
+  Mutation-checked: deciding the base check by `_test_id_diff_item` again
+  turns 3 red; the old `_set_regression_base_gap` filter turns 1 red.
 
 ## A restored regression is the one progress that pays for a break
 
