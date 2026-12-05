@@ -87321,23 +87321,35 @@ def _base_form_closure(repo: str | Path, rev: str, case_files: list[str],
 
 def _base_form_case_file_kept(base_text: str, pre_text: str | None,
                               post_text: str | None) -> bool:
-    """Whether a round that left a base-form case file as `post_blob` kept
+    """Whether a round that left a base-form case file as `post_text` kept
     its test (DESIGN §8 *A round changes what the test is run against, never
-    the test*): every line the base's file had is still there, in its order,
-    and every line it has is one the base's file or the round's start had —
-    the round put base lines back or removed the run's, and wrote none of
-    its own. Whole lines with their endings, no parsing: the same for every
-    language."""
+    the test*), judged from the round's start (`pre_text`): read against the
+    base's file, the round's file still has every base line its start had,
+    in the base's order, and each of its lines that is not a base line in
+    its place is one its start had — the round put base lines back or
+    removed the run's, and wrote and moved none. A base line already gone at
+    the start (a case the task changes) is not the round's to keep. Whole
+    lines with their endings, no parsing: the same for every language."""
     if post_text is None:
         return False
     base_lines = base_text.splitlines(keepends=True)
+    pre_lines = (pre_text or "").splitlines(keepends=True)
     post_lines = post_text.splitlines(keepends=True)
-    rest = iter(post_lines)
-    # In order: each base line is found after the one matched before it.
-    if not all(any(p == b for p in rest) for b in base_lines):
+
+    def matched(other: list[str]) -> list[difflib.Match]:
+        return difflib.SequenceMatcher(None, base_lines, other,
+                                       autojunk=False).get_matching_blocks()
+    kept = [base_lines[i] for m in matched(pre_lines)
+            for i in range(m.a, m.a + m.size)]
+    post_match = matched(post_lines)
+    post_base = iter(base_lines[i] for m in post_match
+                     for i in range(m.a, m.a + m.size))
+    # In order: each kept base line is found after the one matched before it.
+    if not all(any(p == k for p in post_base) for k in kept):
         return False
-    had = set(base_lines) | set((pre_text or "").splitlines(keepends=True))
-    return all(p in had for p in post_lines)
+    as_base = {j for m in post_match for j in range(m.b, m.b + m.size)}
+    had = set(pre_lines)
+    return all(p in had for j, p in enumerate(post_lines) if j not in as_base)
 
 
 # DESIGN §8 *A change to a test's comments alone is no change to the test,

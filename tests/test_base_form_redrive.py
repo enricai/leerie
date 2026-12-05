@@ -428,6 +428,82 @@ def test_a_round_that_changes_the_base_case_or_writes_its_own_breaches(
                    "nor the round's start had)"]
 
 
+# A base-form case file of three base cases, two of which the task changes
+# (`exclusive`) and one that must still pass (issue #751): the run rewrote all
+# three, so the two the task changes are gone from every round's start for
+# good. A round that puts the third case's base lines back, or changes
+# nothing, keeps the test; the rule reads the round from its start.
+TRIO_HEAD = "import { a } from './a';\nimport { h } from '../test/helpers/h';\n"
+TRIO_X = "it('x', () => {\n  expect(a).toBe(1);\n});\n"
+TRIO_Y = "it('y', () => {\n  const v = h(a);\n  expect(v).toBe(1);\n});\n"
+TRIO_Z = "it('z', () => {\n  expect(a + 1).toBe(2);\n});\n"
+TRIO_BASE = TRIO_HEAD + TRIO_X + TRIO_Y + TRIO_Z
+TRIO_X_RUN = "it('x now', () => {\n  expect(a).toBe(2);\n});\n"
+TRIO_Y_RUN = "it('y now', () => {\n  expect(h(a)).toBe(2);\n});\n"
+TRIO_Z_RUN = "it('z now', () => {\n  expect(a + 1).toBe(3);\n});\n"
+TRIO_START = TRIO_HEAD + TRIO_X_RUN + TRIO_Y_RUN + TRIO_Z_RUN
+
+
+def _trio(tmp_path) -> tuple:
+    r, git = _repo(tmp_path, {**BASE_FILES, "src/a.test.ts": TRIO_BASE})
+    base = git("rev-parse", "HEAD")
+    start = _commit(r, git, {"src/a.test.ts": TRIO_START,
+                             "src/a.ts": "export const a = 2;\n"})
+    return r, git, base, start
+
+
+def test_a_round_putting_back_the_one_open_case_of_a_changed_file_passes(
+        leerie, tmp_path):
+    r, git, base, start = _trio(tmp_path)
+    post = _commit(r, git, {
+        "src/a.test.ts": TRIO_HEAD + TRIO_X_RUN + TRIO_Y + TRIO_Z_RUN,
+        "src/a.ts": "export const a = 1;\n"})
+    assert leerie._base_form_closure_breach(
+        r, base, start, post, ["src/a.test.ts"]) == []
+
+
+@pytest.mark.parametrize("case_file", [
+    # A base line the round's start still had removed (an import).
+    TRIO_HEAD.split("\n", 1)[1] + TRIO_X_RUN + TRIO_Y + TRIO_Z_RUN,
+    # The open case put back with a line of the round's own.
+    TRIO_HEAD + TRIO_X_RUN + TRIO_Y.replace("toBe(1)", "toBeDefined()")
+    + TRIO_Z_RUN,
+    # The open case put back out of the base's order, above its imports.
+    TRIO_Y + TRIO_HEAD + TRIO_X_RUN + TRIO_Z_RUN,
+    # A line only the base had, written into another case than its own:
+    # every base line the start kept stays in order, but this one is not a
+    # base line in its place.
+    TRIO_HEAD + TRIO_X_RUN.replace("  expect(a).toBe(2);\n",
+                                   "  const v = h(a);\n  expect(a).toBe(2);\n")
+    + TRIO_Y_RUN + TRIO_Z_RUN,
+], ids=["kept-base-line-removed", "own-line", "base-case-moved",
+        "base-line-out-of-place"])
+def test_a_round_on_a_changed_file_still_may_not_change_the_test(
+        leerie, tmp_path, case_file):
+    r, git, base, start = _trio(tmp_path)
+    post = _commit(r, git, {"src/a.test.ts": case_file})
+    assert leerie._base_form_closure_breach(
+        r, base, start, post, ["src/a.test.ts"]) == [
+        "src/a.test.ts (a base-form case file whose base lines were changed "
+        "or removed, or with lines neither the base nor the round's start "
+        "had)"]
+
+
+def test_the_rule_reads_the_round_from_its_start(leerie):
+    kept = leerie._base_form_case_file_kept
+    # Nothing changed: the run's rewrites of the cases the task changes are
+    # the start's, not the round's.
+    assert kept(TRIO_BASE, TRIO_START, TRIO_START)
+    # The open case's base lines back, the changed ones left as the run wrote.
+    assert kept(TRIO_BASE, TRIO_START,
+                TRIO_HEAD + TRIO_X_RUN + TRIO_Y + TRIO_Z_RUN)
+    # Every case put back is putting base lines back too.
+    assert kept(TRIO_BASE, TRIO_START, TRIO_BASE)
+    # A base line the start had, removed.
+    assert not kept(TRIO_BASE, TRIO_START,
+                    TRIO_START.replace("import { a } from './a';\n", ""))
+
+
 @pytest.mark.parametrize("helper", [
     "export const m = 2;\n",                              # edited
     "export const m = 1;\nexport const extra = 2;\n",     # only added to

@@ -21760,15 +21760,18 @@ measurement reads from the tree may be written back exactly as it is at the
 run's base — that is putting the original test back — and nothing else. A
 base-form case file is not read from the tree: the measurement runs the
 base's own content in its place, so nothing a round writes there moves the
-verdict, and what the rule keeps there is the test itself. The round must
-keep every line the base's file had, in its order — it may put the base's
-case back, never change or remove one — and may write no line that neither
-the base's file nor the round's start had: it may undo the run's changes to
-the file or remove the run's own lines, never write test content of its own
-(`_base_form_case_file_kept`). Writing the file back exactly is one such
-round. A test file the run added may not be deleted, and may be changed
-only in its comments, as the rule below allows — by this round or by any
-other (*No re-drive round changes a test the run added*, below;
+verdict, and what the rule keeps there is the test itself. The rule judges
+what the round did, from its start. Read against the base's file line by
+line, the round's file must keep every base line its start still had, in the
+base's order — the round may put a base case back, never change, remove or
+move one — and every line of it that is not one of the base's, in its place,
+must be a line its start had: it may undo the run's changes to the file or
+remove the run's own lines, never write test content of its own
+(`_base_form_case_file_kept`). A base line already gone at the round's start
+is not the round's doing. Writing the file back exactly is one such round. A
+test file the run added may not be deleted, and may be changed only in its
+comments, as the rule below allows — by this round or by any other (*No
+re-drive round changes a test the run added*, below;
 `_base_form_closure_breach` applies the same rule). A round that does
 otherwise is void and rolled back. The rule needs no attribution: in
 T9 bench 4 the two harmful kept rounds changed the test's support (e0d101e3:
@@ -21783,7 +21786,16 @@ for byte and kept the run's cases; the base form passed and so did the
 selfcheck, and both rounds were rolled back because the file was not the
 base's blob. Writing the blob back would have deleted the run's passing
 cases, which the next rule voids, so no round could pass: a run that adds
-cases to the file of a base case it broke could only end unconverged.
+cases to the file of a base case it broke could only end unconverged. Why
+the rule reads the round from its start, not the file from the base: on
+issue #751 (0.113.114) one existing test file held three base cases; the
+contradiction judge ruled two of them changed by the task and one that must
+still pass, and the run had rewritten all three. A sonnet round and then the
+opus round put that one case's base lines back byte for byte and touched
+nothing else, and both were rolled back, because the rule then asked for
+every base line of the file — including the two cases the task rightly
+changed, which no round may restore. Even a round that left the file alone
+failed it, so the run could only end unconverged.
 
 **A change to a test's comments alone is no change to the test, when its
 runner agrees.** *Issue #481.* A round made its item's probe pass, fixed three
