@@ -18824,12 +18824,54 @@ it:
   report a measurement wrote) is removed; and every entry it made must be
   there in the state recorded, with no tracked path changed. Any failure,
   or a different key, and the view is removed and made afresh, as before;
-- either way the recipe then runs again in the view in full — the store
-  fetch, every `install` entry and every `build` entry. A moved view's
-  install finds its own output in place, so the package manager does only
-  what the tip needs, and the repository's own lifecycle scripts (a
-  `prepare`, a `postinstall` generating from the sources) run against the
-  new tip's files as they would in a fresh view. Builds are never reused.
+- a moved view whose tip also has the *tracked listing* the install was
+  made at — every tracked path, with its mode, but no content — is not
+  installed again: its `install` entries do not run, and only its `build`
+  entries do. Nothing the install could have observed differs. Every file
+  it opened has the same blob, by the install key. Every file it could only
+  test for (existence, type, mode, with no open) is a tracked path, by the
+  listing: the view is clean, so the only untracked paths are the install's
+  own outputs, just verified. Its stores and its home layer are kept by the
+  move. The recipe, its environment and the toolchain are the process's
+  own. What the move leaves behind is scratch: the private temp directory
+  (`TMPDIR`, `XDG_CACHE_HOME`) and the state directory come with the new
+  measurement id. These were never the install's output, which no
+  measurement may rely on (an install output lives in a store; a tree's
+  `XDG_CACHE_HOME` is already empty in its held-out sandbox, §8 *A
+  repository's browser suite is a channel the run provisions*). Every
+  install leaves some scratch (measured: node's compile cache, pnpm's
+  state file), so gating the skip on its absence would never let one
+  happen. So within one orchestrator process there is one install per
+  install inputs per tree path: a tree keeps the install leerie made and
+  verified until its inputs change (#701). Across a resume it does not yet:
+  the records are the process's, and an interrupted run's cleanup removes
+  its trees (#714). Before this, the recipe ran again in full on every
+  move. It re-resolved an unchanged lockfile in place: pnpm's "Already up
+  to date", 77 of the 305 root installs in four measured runs. Whatever
+  such a re-run does again lands in one of two places. It can land in the
+  install's outputs, which the move has just verified are as the install
+  left them, from the same inputs. Or it can land in scratch, which is
+  no install output. Package managers differ in what they redo (measured:
+  npm ran a `file:` dependency's `postinstall` again on a second install,
+  pnpm 12 ran no dependency script at all), so the argument rests on where
+  the effects land, not on any manager's behaviour;
+- a moved view whose tracked listing differs (a path added, removed or
+  re-moded, the install key unchanged) has the recipe run again in full:
+  every `install` entry, then every `build` entry. Its install finds its
+  own output in place, so the package manager does only what the tip
+  needs. The repository's own lifecycle scripts (a `prepare`, a
+  `postinstall` generating from the sources) run against the new tip's
+  files as they would in a fresh view, and they read a file the install
+  only tests for there. Builds are never reused.
+
+A tree at another path installs on its own, even when another tree of the
+run holds an install with the same key. An install's in-tree output is
+bound to its path (measured: a venv's `pyvenv.cfg` and pnpm's
+`node_modules/.pnpm-workspace-state-v1.json` both name the tree's absolute
+path), so no rule can carry it to another path for every language. The
+part of an install that can be shared across paths is its output outside
+the tree, and that is already shared by key (*An install's output outside
+the tree is a store keyed by the install inputs*, below).
 
 *An install's output outside the tree is a store keyed by the install
 inputs* (store model). A package manager whose install output lies outside
@@ -18852,11 +18894,13 @@ So what a moved view holds is what a fresh view would: the install's output
 reused is one leerie produced, under the same confinement as any repository
 command it runs, from inputs identical at both tips, and verified untouched
 since; no worker can write a view (I5), and whatever a measurement changed
-under it sends the view back to a fresh one. A file the install reads that
-the key does not name leaves no stale install either: the install runs
-again on the new tip and reads it, over its own earlier output — the package
-manager's incremental install, which is the residual difference from a fresh
-view.
+under it sends the view back to a fresh one. A file the install only tests
+for, which the key does not name, leaves no stale install either. It is a
+tracked path, so a tip where it appeared or went has another tracked
+listing, and there the install runs again and reads it, over its own
+earlier output. That is the package manager's incremental install, the
+residual difference from a fresh view. At a tip with the same listing, the
+install is not run again at all (above).
 
 *The install key is what the install read.* *Designed 2026-11-18 (lane
 S9-R8, B9).* The key named its inputs by a list of file names — the
@@ -18873,8 +18917,9 @@ So the key is derived from what the install did read, observed by the
 kernel. A file read at the tip is keyed whatever its name; a file it only
 tests for, which opens nothing, is keyed through the names of its directory
 when that directory was read or holds a file read — a new `.npmrc` beside a
-`package.json` read. One that is neither is the residual named above: the
-install runs again over the moved view and reads it there, incrementally.
+`package.json` read. One that is neither is a tracked path all the same: a
+tip where it changed has another tracked listing, so the install runs again
+over the moved view and reads it there, incrementally.
 
 *A view lives no longer than its tree.* *Designed 2026-11-03 (the live
 0.43.0 barnacle runs).* A view was replaced or moved only when its tree's
@@ -18903,9 +18948,9 @@ Measured with the confined install, copy import, the store fetch and the
 stores emptied on a move (review round 19), a new tip with unchanged install
 inputs: barnacle 14.6–16.1 s moved against 28.8–34.6 s remade (three of
 each, idle host), funeralworks 24.4–25.6 s against 47.0–47.2 s (two of
-each, load under 9). What a move still pays is the install run again in
-place and the two walks of the install's output (and, through 0.44.3, the
-store fetch).
+each, load under 9). What a move still pays is the two walks of the
+install's output (and, through 0.44.3, the store fetch). The install runs
+again in place only when the tracked listing changed (#701).
 
 What this removes: the measurement no longer depends on I1's reading of
 staging, so the assertion every staging reader made — that staging was

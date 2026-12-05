@@ -10313,11 +10313,15 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     kept (DESIGN §8 *A view moves to the next tip when the install's inputs
     are unchanged*) if `_VIEW_INSTALLS[<view>]` holds an install key equal
     to `_install_key(<run repo>, <new tip>, <recipe>, <its reads>)` and
-    `_move_view` succeeds — its
-    `_DEPS_INSTALLED`/`_DEPS_FAILED` entries dropped and
+    `_move_view` succeeds — `_kept_install_moved(<view>, <record>, <new
+    keys>)`: its `_DEPS_INSTALLED`/`_DEPS_FAILED` entries dropped and, when the
+    record's tracked-listing key (its fourth element) equals the one at the
+    new tip as well, the view added to `_DEPS_REUSED` (its install is not run
+    again, #701; a stale `_DEPS_KEPT[<view>]` dropped), else
     `_DEPS_KEPT[<view>]` set to the install's outputs — else the old one
     removed (`git worktree remove --force`, `_rmtree_owned`), its
-    `_VIEW_INSTALLS`/`_DEPS_INSTALLED`/`_DEPS_FAILED` entries dropped, and
+    `_VIEW_INSTALLS`/`_DEPS_INSTALLED`/`_DEPS_REUSED`/`_DEPS_FAILED` entries
+    dropped, and
     `_worktree_add_detached_async(st, _helper_worktree_path(st,
     "view-<basename>"), <tip>, repo=<run repo>)`.
     Store model (DESIGN §8 *An install's output outside the tree is a store
@@ -10345,10 +10349,19 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `async _measured_tree(st, tree, caps, *, log_path, label) -> str`: the
     view with `_ensure_worktree_deps(<view>, …, label_prefix=label,
     log_prefix=label)` applied (the recipe's `install` and `build` entries,
-    once per view and tip), or `tree` when `_committed_view` is None.
+    once per view and tip, the `install` entries skipped on a view in
+    `_DEPS_REUSED`), or `tree` when `_committed_view` is None.
     The move, all process-level and keyed by the view's realpath:
-    `_install_key(repo, tip, recipe, reads: InstallReads) -> str | None` is
-    a sha256 over each `install` entry's `[command, working_dir, env]`
+    `_install_keys(repo, tip, recipe, reads: InstallReads) -> tuple[str,
+    str] | None` is `(install key, tracked-listing key)` from one listing;
+    `_install_key(...)` is its first element or None. The tracked-listing
+    key
+    is a sha256 over the install key and, NUL-separated, every path of the
+    tip's listing with its mode, sorted by path (DESIGN §8 *A view moves
+    to the next tip when the install's inputs are unchanged*: what the
+    install could only test for).
+    The install key is a sha256 over each `install` entry's
+    `[command, working_dir, env]`
     (JSON, sorted keys) and, from `git ls-tree -r -t -z --full-tree <tip>`
     in the run repository, the path and `<mode> <type> <sha>` (`-` when
     absent) of each file in `reads[0]`, and the sorted `<name> <mode>` of
@@ -10382,10 +10395,14 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_measure_dir_at` starts when it writes a new id (a store's file can be
     a hard link of the install's output); on a
     successful run whose reads are known `_record_view_install(st,
-    view_key, reads)` stores `(_install_key(<run repo of the tree the view
-    shows>, <its tip>, <recipe>, reads), snapshot, reads)` in
-    `_VIEW_INSTALLS[<view>]`. A run of the recipe drops both
-    entries first. `_output_entries(tree, outputs, known=None)`: every
+    view_key, reads)` stores `(<install key>, snapshot, reads, <tracked-listing
+    key>)` (`_install_keys(<run repo of the tree the view shows>, <its tip>,
+    <recipe>, reads)`) in `_VIEW_INSTALLS[<view>]`. A run of the recipe drops
+    both entries first. A tree in `_DEPS_REUSED` (removed as it is read) runs
+    only the `build` entries: no `install` entry, no snapshot, no record
+    dropped or made — the install's record stands as it is, both its keys
+    equal at the new tip and its outputs just verified by the move.
+    `_output_entries(tree, outputs, known=None)`: every
     entry at or under the outputs, links never followed, as `(path,
     _output_state(lstat))` — a file's or link's `mode:ino:size:ctime_ns`,
     a regular file with `st_nlink > 1` `mode:ino:size:m<mtime_ns>`, a
@@ -10496,22 +10513,27 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     process-level dicts, keyed by `realpath(<kept tree>)`: `_KEPT_TREES:
     dict[str, tuple[Path, str]]` — the run repository and the tip of a tree
     opted into snapshot recording — and `_KEPT_INSTALLS: dict[str, tuple[str,
-    InstallSnapshot, InstallReads]]` — its kept install's `(key, snapshot,
-    reads)`, the `_VIEW_INSTALLS` analogue. `_ensure_worktree_deps` treats a
+    InstallSnapshot, InstallReads, str]]` — its kept install's `(key,
+    snapshot, reads, tracked-listing key)`, the `_VIEW_INSTALLS` analogue.
+    `_ensure_worktree_deps` treats a
     `realpath(tree)` in `_KEPT_TREES` as a view (`is_view`), so it collects
     the install's outputs and reads the same way; `_record_view_install`,
-    when `view_key in _KEPT_TREES`, computes `_install_key(<repo>, <tip>,
+    when `view_key in _KEPT_TREES`, computes `_install_keys(<repo>, <tip>,
     recipe, reads)` from that entry's `(repo, tip)` and stores
-    `(key, _INSTALL_OUTPUTS[view_key], reads)` in `_KEPT_INSTALLS` (and
-    records nothing for a non-view, non-kept tree). `_forget_installs` also
-    drops the `_KEPT_INSTALLS`/`_KEPT_TREES` entries.
+    `(key, _INSTALL_OUTPUTS[view_key], reads, <tracked-listing key>)` in
+    `_KEPT_INSTALLS` (and records nothing for a non-view, non-kept tree).
+    `_forget_installs` also drops the `_KEPT_INSTALLS`/`_KEPT_TREES` entries
+    and the tree's `_DEPS_REUSED` membership.
     `async _reuse_or_rebuild_kept_tree(st, repo, wt, tip, *,
     writer_checkout=False, writer=None) -> CompletedProcess | None` is the
     shared reuse step: when `wt` is a directory and
     `_KEPT_INSTALLS[realpath(wt)]` holds a key equal to `_install_key(repo,
     tip, recipe, <its reads>)` and `_move_view(repo, wt, tip, <its
     snapshot>)` succeeds, the install is kept (`_DEPS_INSTALLED`/`_DEPS_FAILED`
-    dropped, `_DEPS_KEPT[realpath(wt)] = <outputs>`, `_KEPT_TREES` set) and it
+    dropped by `_kept_install_moved`; the tree added to `_DEPS_REUSED` when
+    the record's
+    tracked-listing key equals the one at `tip` too, else
+    `_DEPS_KEPT[realpath(wt)] = <outputs>`; `_KEPT_TREES` set) and it
     returns `None`; otherwise `_kept_teardown(repo, wt)` (`git --git-dir
     <repo> worktree remove --force`, `_rmtree_owned`, `_forget_installs`) then
     `_worktree_add_detached_async(st, wt, tip)` — no `repo=`, so the default

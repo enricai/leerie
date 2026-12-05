@@ -100,6 +100,7 @@ def env(leerie, tmp_path, monkeypatch):
     yield st, staging, base, after, caps
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
+              leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS):
         d.clear()
 
@@ -171,7 +172,7 @@ def test_reuse_keeps_the_base_install_across_base_form_confirms(
         pin, leerie, env, observed):
     """Two base-form confirms against the same base keep one worktree with one
     install: the dep is the same file, the costly reinstall never runs again
-    (mtime unchanged, count incremental, not reset), and the verdict is
+    (mtime unchanged, count unchanged: not run again, #701), and the verdict is
     identical — outcome-identity on the reused tree."""
     st, staging, base, after, caps = env
     wt = leerie._helper_worktree_path(st, "base-form-base")
@@ -188,7 +189,7 @@ def test_reuse_keeps_the_base_install_across_base_form_confirms(
     assert wt.is_dir()                         # still kept
     assert same()                              # same install, reused in place
     assert os.stat(_dep(wt)).st_mtime_ns == mtime1   # the reinstall didn't run
-    assert _count(wt) == count1 + 1            # incremental, never a cold reset
+    assert _count(wt) == count1                # not run again (#701)
 
     assert observed and all(o["install_ok"] for o in observed)
     assert all(o["head"] == base for o in observed)
@@ -222,7 +223,7 @@ def test_a_moved_before_with_unchanged_inputs_reuses(
     r2 = _baseform(leerie, st, caps, staging, start, reach_of=start)
     assert _changed(r2) == ["t_pin"]           # outcome-identity on moved base
     assert same()                              # same install, reused in place
-    assert _count(wt) == count1 + 1            # incremental, not a cold reset
+    assert _count(wt) == count1                # not run again (#701)
     # The base side ran on the moved start's checkout with a correct install.
     assert observed and all(o["install_ok"] for o in observed)
     assert all(o["head"] == start for o in observed)

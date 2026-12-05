@@ -99,8 +99,13 @@ def test_a_regression_behind_a_failed_install_is_not_done(
     (staging / "tests" / "test_s.py").write_text(SUITE.format(ok="False"))
     _git(staging, "commit", "-qam", "repair")
     flag.write_text("")                                   # registry down
-    # A resume: a fresh process installs into staging again.
-    leerie._DEPS_INSTALLED.clear()
+    # A resume: a fresh process, which holds no record of any install or
+    # view, installs into staging's view again (an install kept by a move
+    # within one process is not run again, #701).
+    for memo in (leerie._DEPS_INSTALLED, leerie._DEPS_REUSED, leerie._VIEWS,
+                 leerie._VIEW_INSTALLS, leerie._DEPS_KEPT,
+                 leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
+        memo.clear()
     _phase5(leerie, run)
     sec = leerie._format_pr_end_state_section(st.data)
     diff = st.data["test_id_diff"]
