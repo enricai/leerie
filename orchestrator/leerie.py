@@ -57153,7 +57153,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         measure_peak: bool = False,
                         carry: bool = False,
                         near_of: str | None = None,
-                        near_named: Iterable[str] = ()
+                        near_named: Iterable[str] = (),
+                        ahead: Callable[[float], Awaitable[bool]]
+                        | None = None
                         ) -> dict[str, dict]:
     """Measure each axis in `axes` (axis name → command) on `tree`, serving
     repeat measurements of an unchanged tree from `st.data["blt_results"]`.
@@ -57179,6 +57181,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     The result says `near_stage`, is no answer for the tree and is stored in
     no memo: the caller measures again unless the near tests already reject
     the round.
+
+    `ahead`, for a round's tests: awaited with what the `tests` run about to
+    start costs by the recorded durations (`_planned_test_sec`), once it is
+    known there is something to run; True means a cheaper check rejected the
+    round first (`_merge_checks_ahead`, DESIGN §8 *A round's checks run
+    cheapest first*), and the axis is not run: unmeasured, `skip_kind:
+    "rejected_first"`, in no memo and no ledger.
 
     This is what makes measuring before *and* after a conformer round
     affordable: measured across a real 91-subtask run, 182 of 224 conformer
@@ -57365,6 +57374,17 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             log(f"  {log_prefix}: {axis} timed out on this tree under a "
                 f"{int(spent)}s budget, at least the {int(budget)}s its "
                 "recorded durations give — not re-running")
+            continue
+        if ahead is not None and axis == "tests" and await ahead(
+                _planned_test_sec(st, selection["files"]
+                                  if selection is not None
+                                  else (replacement or {}).get("files"))):
+            results[axis] = {
+                "ran": False, "measured": False, "passed": None,
+                "command": run_cmd, "skip_kind": "rejected_first",
+                "summary": "not run: a merge check rejected the round first"}
+            log(f"  {log_prefix}: tests not run — a merge check that costs "
+                "less rejected the round first")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
@@ -58351,6 +58371,19 @@ def _record_test_durations(st: "State", durations: dict[str, float]) -> None:
     save = getattr(st, "save", None)
     if callable(save):
         save()
+
+
+def _planned_test_sec(st: "State", files: Iterable[str] | None) -> float:
+    """What running `files` (every recorded file when None, a whole run)
+    costs by this run's recorded per-file durations (`test_file_durations`),
+    a file with none counting nothing: a lower bound, as discovery sizes its
+    reruns by (DESIGN §8 *A round's checks run cheapest first*)."""
+    known = st.data.get("test_file_durations")
+    known = known if isinstance(known, dict) else {}
+    want = None if files is None else set(files)
+    return sum(float(v) for f, v in known.items()
+               if (want is None or f in want)
+               and isinstance(v, (int, float)))
 
 
 # The newest serial-rerun samples `_rerun_cost` fits; older ones go.
@@ -60877,11 +60910,14 @@ def _ci_log_text(run: dict) -> str:
 
 
 async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
-                      side: str, done: set[str] | None = None) -> None:
+                      side: str, done: set[str] | None = None) -> float:
     """Install deps (the provision recipe) and run every selected check's
     prerequisites, each once, in order — once across calls that share
     `done` (a tree kept for several sized passes). Failures are recorded by
-    the checks that then go red, not here."""
+    the checks that then go red, not here. Returns its wall seconds: part
+    of what the checks cost to reach a verdict (DESIGN §8 *A round's checks
+    run cheapest first*)."""
+    t0 = time.monotonic()
     await _ensure_worktree_deps(
         str(tree), st, caps, log_path=st.run_dir / "logs" / "ci-parity.log",
         verbosity="quiet", label_prefix=f"ci-{side}", log_prefix="ci parity")
@@ -60913,6 +60949,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                           st=st, caps=caps,
                           label=f"{side}-{rec['id']}-pre{j}",
                           kind=INSTALL_KIND)
+    return round(time.monotonic() - t0, 3)
 
 
 async def _ci_discover(staging: Path, st: "State", caps: dict,
@@ -61268,9 +61305,12 @@ async def _capture_ci_parity_baseline(
         sel = []
     try:
         if wt is not None:
-            await _ci_prepare(wt, sel, st, caps, "base")
+            prep = await _ci_prepare(wt, sel, st, caps, "base")
+            if isinstance(prep, (int, float)):
+                ci["prepare_sec"] = prep
         for r in sel:
             base: dict = {}
+            t_rec = time.monotonic()
             run = await _ci_run(r["argv"], tree=wt, rec=r, st=st,
                                 caps=caps, label=f"base-{r['id']}")
             base.update({"rc": run["rc"], "dirty": run["dirty"]})
@@ -61304,6 +61344,10 @@ async def _capture_ci_parity_baseline(
                     r["gate"] = "plain"
                 if not r.get("gate") and not r.get("ratchet"):
                     r["reason"] = "red_at_baseline"
+            # Every run of the check here, its strict form's too: what it
+            # costs to reach a verdict, before any round recorded one
+            # (DESIGN §8 *A round's checks run cheapest first*).
+            base["wall_sec"] = round(time.monotonic() - t_rec, 3)
             r["base"] = base
             log(f"  ci parity: {r['id']} at the baseline: rc {run['rc']}"
                 + (f", strict rc {base.get('strict_rc')}"
@@ -61354,6 +61398,7 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     out: dict[str, dict] = {}
     for r in recs:
         res: dict = {}
+        t_rec = time.monotonic()
         if r.get("gate"):
             t_gate = time.monotonic()
             run = await _ci_run(_ci_gate_argv(r), tree=wt, rec=r, st=st,
@@ -61380,6 +61425,7 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
             res["coverage"] = _ci_coverage_pcts(
                 wt / (r.get("cwd") or ".") / cov.get("summary_path", ""),
                 wt, r.get("cwd") or ".", cov.get("thresholds") or [])
+        res["wall_sec"] = round(time.monotonic() - t_rec, 3)
         out[r["id"]] = res
     return out
 
@@ -61390,11 +61436,12 @@ _CI_MEASURED_KEEP = 4
 
 
 def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
-                 label: str) -> None:
+                 label: str, prepare_sec: float | None = None) -> None:
     """Keep `raw` (`_ci_measure`'s result on commit `sha`) as that commit's
     measurement: the next round starts from it and the final pass reuses
     it (DESIGN §8 *A kept repair keeps the repository's merge checks
-    green*). Saved by the caller."""
+    green*), and its `prepare_sec` (`_ci_prepare`'s wall) with it, read by
+    `_ci_recorded_sec`. Saved by the caller."""
     ci = st.data.get("ci_parity")
     if not isinstance(ci, dict) or not sha:
         return
@@ -61403,6 +61450,8 @@ def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
     memo[sha] = {"label": label, "results": {
         i: {k: v for k, v in r.items() if k != "log"}
         for i, r in raw.items()}}
+    if isinstance(prepare_sec, (int, float)):
+        memo[sha]["prepare_sec"] = prepare_sec
     while len(memo) > _CI_MEASURED_KEEP:
         memo.pop(next(iter(memo)))
     ci["measured"] = memo
@@ -61419,6 +61468,38 @@ def _ci_remembered(st: "State", sha: str,
     if not isinstance(res, dict) or any(r["id"] not in res for r in recs):
         return None
     return res
+
+
+def _ci_recorded_sec(st: "State") -> float | None:
+    """What the gating checks (`_ci_gating_recs`) cost to reach a verdict, as
+    this run recorded it (DESIGN §8 *A round's checks run cheapest first*):
+    the newest kept measurement (`ci_parity.measured`) holding every one of
+    them, its checks' `wall_sec` plus its `prepare_sec`; else the baseline's,
+    each check's `base.wall_sec` plus `ci_parity.prepare_sec`. None when no
+    check gates or neither holds them all."""
+    recs = _ci_gating_recs(st)
+    ci = st.data.get("ci_parity")
+    if not recs or not isinstance(ci, dict):
+        return None
+
+    def total(walls: list, prep: object) -> float | None:
+        if not isinstance(prep, (int, float)) or not all(
+                isinstance(w, (int, float)) for w in walls):
+            return None
+        return float(prep) + sum(float(w) for w in walls)
+
+    memo = ci.get("measured")
+    for got in reversed(list((memo if isinstance(memo, dict)
+                              else {}).values())):
+        res = got.get("results") if isinstance(got, dict) else None
+        if isinstance(res, dict) and all(
+                isinstance(res.get(r["id"]), dict) for r in recs):
+            sec = total([res[r["id"]].get("wall_sec") for r in recs],
+                        got.get("prepare_sec"))
+            if sec is not None:
+                return sec
+    return total([(r.get("base") or {}).get("wall_sec") for r in recs],
+                 ci.get("prepare_sec"))
 
 
 def _ci_new_diagnostics(rec: dict, keys: dict, ref: dict,
@@ -61496,9 +61577,9 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     # `ci-final` is kept for the run and moved by its next use
     # (`_ci_worktree(reuse=True)`), never torn down here.
     if wt is not None:
-        await _ci_prepare(wt, recs, st, caps, "final")
+        prep = await _ci_prepare(wt, recs, st, caps, "final")
         raw = await _ci_measure(st, caps, wt, recs, label="final")
-        _ci_remember(st, sha, raw, "the final pass")
+        _ci_remember(st, sha, raw, "the final pass", prep)
     for r in recs:
         got = (raw or {}).get(r["id"]) or {}
         res: dict = {}
@@ -61772,7 +61853,7 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     # `ci-round` (and `ci-round-pre`) are kept for the run and moved
     # by their next use (`_ci_worktree(reuse=True)`), never torn
     # down here.
-    await _ci_prepare(wt, recs, st, caps, f"{label}-post")
+    prep = await _ci_prepare(wt, recs, st, caps, f"{label}-post")
     raw = await _ci_measure(st, caps, wt, recs, label=f"{label}-post")
     red = [r["id"] for r in recs
            if r.get("gate") and not raw[r["id"]].get("passed")]
@@ -61848,7 +61929,7 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                       f"{f['final']}% (min {f['min']}%,"
                                       f" {f['base']}% at the base)"
                                       for f in fired[:_CI_ERROR_LINES]]})
-    _ci_remember(st, post_sha, raw, f"repair {label}")
+    _ci_remember(st, post_sha, raw, f"repair {label}", prep)
     st.save()
     if out["broke"]:
         log(f"  {label}: {len(out['broke'])} merge check(s) the round turned "
@@ -73303,11 +73384,17 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
 
         repair_log = leerie_dir / "logs" / "acceptance-repair.log"
 
-        async def _ids_at(sha: str, label: str) -> dict | None:
+        async def _ids_at(sha: str, label: str, *,
+                          ahead: Callable[[float], Awaitable[bool]]
+                          | None = None,
+                          held: dict | None = None) -> dict | None:
             """The test axis's failing IDs on staging, which is at `sha` —
             measured once per commit and kept on disk (`gate.test_ids`), so
             a round's start is measured before its worker runs and a resume
-            never re-measures a tree that moved since."""
+            never re-measures a tree that moved since. `ahead`/`held`: the
+            round's `_merge_checks_ahead` and its record; a run a merge
+            check rejected first is no measurement of the tree and is not
+            kept."""
             cache = gate.setdefault("test_ids", {})
             if sha and sha in cache:
                 got = cache[sha]
@@ -73317,7 +73404,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # before a resume): that commit's tree is not measurable here.
                 return None
             got = await _ratchet_test_ids(st, caps, str(staging),
-                                          label=label, log_path=repair_log)
+                                          label=label, log_path=repair_log,
+                                          ahead=ahead)
+            if held is not None and _rejected_first(held):
+                return None
             if sha:
                 cache[sha] = got if got is not None else {"unmeasured": True}
                 _save_gate()
@@ -73338,16 +73428,28 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 before = (gate.get("test_ids") or {}).get(pre)
                 if isinstance(before, dict) and before.get("unmeasured"):
                     before = None
+                # Its merge checks run before any of its tests that cost
+                # more (DESIGN §8 *A round's checks run cheapest first*).
+                held: dict = {}
+                ahead = _merge_checks_ahead(st, caps, staging, pre, post,
+                                            label=label, held=held)
                 ex = await _near_rejection(st, caps, staging, pre, post,
                                            before, label=label,
-                                           log_path=repair_log)
-                if ex is None:
-                    after = await _ids_at(post, f"{label}-ids")
-                    ex = await _ratchet_exec(st, caps, staging, pre, before,
-                                             after, label=label,
-                                             log_path=repair_log,
-                                             base_form=True, models=models,
-                                             efforts=efforts)
+                                           log_path=repair_log, ahead=ahead)
+                if ex is None and not _rejected_first(held):
+                    after = await _ids_at(post, f"{label}-ids", ahead=ahead,
+                                          held=held)
+                    if not _rejected_first(held):
+                        ex = await _ratchet_exec(st, caps, staging, pre,
+                                                 before, after, label=label,
+                                                 log_path=repair_log,
+                                                 base_form=True,
+                                                 models=models,
+                                                 efforts=efforts)
+                if _rejected_first(held):
+                    ex = _merge_checks_rejection(held["merge_checks"])
+                elif "merge_checks" in held:
+                    ex = {**(ex or {}), "merge_checks": held["merge_checks"]}
                 if steps:
                     steps["exec"] = ex
                     _save_gate()
@@ -82541,7 +82643,9 @@ def _history_heldout_hits(staging: Path, pre_sha: str, post_sha: str,
 
 
 async def _redrive_test_ids(st: "State", caps: dict, staging: Path,
-                            label: str) -> dict | None:
+                            label: str, *,
+                            ahead: Callable[[float], Awaitable[bool]]
+                            | None = None) -> dict | None:
     """Failing test IDs of the repo's test command on staging's commit
     (staging asserted clean: HEAD plus ignored files), or None (no command,
     nothing to run, no report: no verdict). The ratchet's own measurement
@@ -82551,7 +82655,7 @@ async def _redrive_test_ids(st: "State", caps: dict, staging: Path,
     forbids*)."""
     log_path = st.run_dir / "logs" / _REDRIVE_LOG
     return await _ratchet_test_ids(st, caps, str(staging), label=label,
-                                   log_path=log_path)
+                                   log_path=log_path, ahead=ahead)
 
 
 async def _redrive_new_failures(st: "State", caps: dict, staging: Path,
@@ -82875,14 +82979,18 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
 async def _ratchet_test_ids(st: "State", caps: dict, tree: str, *,
                             label: str, log_path: Path,
                             near_of: str | None = None,
-                            near_named: Iterable[str] = ()) -> dict | None:
+                            near_named: Iterable[str] = (),
+                            ahead: Callable[[float], Awaitable[bool]]
+                            | None = None) -> dict | None:
     """The test axis's failing IDs on `tree`, measured like every other
     measurement of a tree that ships (`_measure_axes`, `carry`): the same
     tree is never measured twice, a new one only where its change reaches,
     and a command the task forbids is replaced by its scoped run over the
     coupled tests (DESIGN §9 *A command the task forbids*). `near_of`: its
     near tests first, then `near_stage` in the result if anything is left
-    (`_near_rejection`). None: no command, nothing to run, or no report."""
+    (`_near_rejection`). `ahead`: `_measure_axes`'s, the round's cheaper
+    checks first. None: no command, nothing to run, no report, or a cheaper
+    check rejected the round first."""
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"]) or "").strip()
     if not cmd:
         return None
@@ -82891,7 +82999,7 @@ async def _ratchet_test_ids(st: "State", caps: dict, tree: str, *,
         verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
         label_prefix=label, log_prefix="delivery ratchet",
         failing_ids_axes={"tests"}, carry=True, near_of=near_of,
-        near_named=near_named)).get("tests") or {}
+        near_named=near_named, ahead=ahead)).get("tests") or {}
     ids = res.get("failing_ids")
     if not res.get("measured") or not isinstance(ids, list):
         return None
@@ -82920,23 +83028,78 @@ def _ratchet_start(before: dict | None, after: dict | None) -> dict | None:
             "start_unreported": True}
 
 
+def _merge_checks_ahead(st: "State", caps: dict, staging: Path,
+                        pre_sha: str, post_sha: str, *, label: str,
+                        held: dict) -> Callable[[float], Awaitable[bool]]:
+    """The `ahead` of one round's test stages (DESIGN §8 *A round's checks
+    run cheapest first*): awaited with what the stage about to run costs,
+    it runs the round's merge checks first (`_ci_round_regressions` on
+    `post_sha` against `pre_sha`, once) when their recorded cost
+    (`_ci_recorded_sec`) is known and lower, and says whether one broke.
+    Their result is kept in `held["merge_checks"]` for the ratchet, which
+    reads it rather than measuring the commit again; a measurement that
+    raises is kept as `{error, post_sha}`, decides nothing and rejects
+    nothing, as in the ratchet. The caller passes it only when `post_sha`
+    is the commit that ships if the round is kept."""
+    async def ahead(planned_sec: float) -> bool:
+        if "merge_checks" in held:
+            return _rejected_first(held)
+        cost = _ci_recorded_sec(st)
+        if cost is None or cost >= planned_sec:
+            return False
+        log(f"  {label}: merge checks first — {cost:.0f}s recorded, against "
+            f"{planned_sec:.0f}s of tests")
+        try:
+            mc = await _ci_round_regressions(st, caps, staging, pre_sha,
+                                             post_sha, label=label)
+        except Exception as e:
+            mc = {"error": f"{type(e).__name__}: {e}"[:300],
+                  "post_sha": post_sha}
+            log(f"  {label}: the merge checks raised {mc['error']} — not "
+                "measured on this round; the tree that ships is measured "
+                "again before the outcome")
+        held["merge_checks"] = mc
+        return bool(mc.get("broke"))
+    return ahead
+
+
+def _rejected_first(held: dict) -> bool:
+    """Whether `_merge_checks_ahead`'s record `held` holds a merge check the
+    round broke: the round is rejected before its remaining tests."""
+    return bool((held.get("merge_checks") or {}).get("broke"))
+
+
+def _merge_checks_rejection(mc: dict) -> dict:
+    """A round's test record when a merge check rejected it before its tests
+    ran (`_merge_checks_ahead`): nothing measured, the checks' result
+    carried for the ratchet (DESIGN §8 *A round's checks run cheapest
+    first*)."""
+    return {"new": [], "pre_existing": [], "no_verdict": [],
+            "resource_affected": [], "unmeasured": True,
+            "intermittent_regression": [], "merge_checks": mc,
+            "tests_not_run": "a merge check rejected the round first"}
+
+
 async def _near_rejection(st: "State", caps: dict, staging: Path,
                           pre_sha: str, post_sha: str, before: dict | None,
                           *, label: str, log_path: Path,
-                          named: Iterable[str] = ()) -> dict | None:
+                          named: Iterable[str] = (),
+                          ahead: Callable[[float], Awaitable[bool]]
+                          | None = None) -> dict | None:
     """The round's near tests measured first (DESIGN §8 *A round's near tests
     are measured first*): `_ratchet_exec`'s verdict when one of them is
     confirmed new under B*, so the round is rejected with its closure and
     discovery unpaid; None when the round must go on to its closure, which
     then runs only what these did not settle (the ledger holds them). Only
     the round's own tree can reject the round: staging moved past `post_sha`
-    (an interrupted attempt committed before a resume) is None."""
+    (an interrupted attempt committed before a resume) is None. `ahead`:
+    the round's cheaper checks first (`_merge_checks_ahead`)."""
     if not pre_sha or await _branch_head_sha(str(staging)) != post_sha:
         return None
     near = await _ratchet_test_ids(st, caps, str(staging),
                                    label=f"{label}-near-ids",
                                    log_path=log_path, near_of=pre_sha,
-                                   near_named=named)
+                                   near_named=named, ahead=ahead)
     before = _ratchet_start(before, near)
     if (near is None or before is None or not near.get("near_stage")
             or not set(near["ids"]) - set(before.get("ids") or [])):
@@ -83272,7 +83435,11 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     (`_ratchet_rollback_reason`), while a delivery re-drive group, which may
     be kept with them when it restored strictly more regressions
     (`_redrive_verdict`), passes `breaks_may_be_kept`: then the merge checks
-    run whatever the tests found, since the round may still be kept;
+    run whatever the tests found, since the round may still be kept. When
+    they ran before the round's tests, being cheaper (`exec_result`'s
+    `merge_checks` for `post_sha`, `_merge_checks_ahead`), that result is
+    read and nothing runs again (DESIGN §8 *A round's checks run cheapest
+    first*);
     `unverified` the prior met items no route read on `post_sha` (a
     failed classifier or judge pack, or an execution item its ID diff did
     not measure — `exec_unchecked`), which the caller marks unknown
@@ -83292,8 +83459,15 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
                                            or []),
                  "intermittent_regression": list(
                      ex.get("intermittent_regression") or [])}
-    if breaks_may_be_kept or not (out["new_failures"]
-                                  or out["base_form_changed"]):
+    # The merge checks ran before the round's tests when they cost less
+    # (DESIGN §8 *A round's checks run cheapest first*): their result on
+    # this commit is read, never measured again.
+    early = ex.get("merge_checks")
+    mc: dict | None = (dict(early) if isinstance(early, dict)
+                       and early.get("post_sha") == post_sha else None)
+    if mc is None and (breaks_may_be_kept
+                       or not (out["new_failures"]
+                               or out["base_form_changed"])):
         # The repository's merge checks gate a kept round as its tests do
         # (DESIGN §8 *A kept repair keeps the repository's merge checks
         # green*); a round its tests already reject pays for none, but one
@@ -83312,13 +83486,13 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
             log(f"  delivery ratchet {label}: the merge checks raised "
                 f"{mc['error']} — not measured on this round; the tree that "
                 "ships is measured again before the outcome")
-        if mc:
-            out["merge_checks"] = mc
-        if mc.get("broke"):
-            # Rolled back on this alone: the met items of a tree that will
-            # not stand need no read.
-            out["merge_checks_broke"] = [dict(b) for b in mc["broke"]]
-            return out
+    if mc:
+        out["merge_checks"] = mc
+    if mc and mc.get("broke"):
+        # Rolled back on this alone: the met items of a tree that will not
+        # stand need no read.
+        out["merge_checks_broke"] = [dict(b) for b in mc["broke"]]
+        return out
     prior = _ratchet_prior_met(st)
     out["prior_met"] = sorted(prior)
     # The watched probes run before the judge and whatever it says (DESIGN
@@ -88785,6 +88959,26 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # A test an earlier attempt broke is the round's to keep
             # passing, whatever its distance from this diff.
             ids_after = None
+            # Its merge checks run before any of its tests that cost more
+            # (when their cost is recorded), when this commit is the one
+            # that ships if the group is kept: no test file's comments
+            # changed alone, which the restore below would put back,
+            # measured against those checks (DESIGN §8 *A round's checks
+            # run cheapest first*). Their result is a measurement of this
+            # commit, on record with the group's other steps: a resume
+            # reads it, never measures it again (DESIGN §6 *A delivery
+            # re-drive group whose commit is on record is finished, never
+            # redone*).
+            checks_first: dict = vrec.setdefault("steps", {}).setdefault(
+                f"merge_checks_first@{post_sha}", {})
+            ahead = None
+            if _ci_recorded_sec(st) is not None and not (
+                    await asyncio.to_thread(
+                        _comment_only_files, _run_repo(st), pre_sha,
+                        post_sha, resolve_test_file_globs(st.repo_root))):
+                ahead = _merge_checks_ahead(
+                    st, caps, staging, pre_sha, post_sha,
+                    label=f"redrive-r{rnd}g{gi}", held=checks_first)
             newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
                 lambda: _near_rejection(
                     st, caps, staging, pre_sha, post_sha, ids_before,
@@ -88792,18 +88986,26 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     log_path=st.run_dir / "logs" / _REDRIVE_LOG,
                     named=[str(n["test"]).split(" :: ")[0]
                            for n in rec.get("pending_controls") or []
-                           if " :: " in str(n.get("test") or "")]))
-            if newv is None:
+                           if " :: " in str(n.get("test") or "")],
+                    ahead=ahead))
+            if newv is None and not _rejected_first(checks_first):
                 ids_after = await _redrive_step(st, rec, vrec, "ids", post_sha,
                     lambda: _redrive_test_ids(
-                        st, caps, staging, f"redrive-r{rnd}g{gi}-ids"))
-                newv = await _redrive_step(st, rec, vrec, "exec", post_sha,
-                    lambda: _ratchet_exec(
-                        st, caps, staging, pre_sha, ids_before, ids_after,
-                        label=f"redrive-r{rnd}g{gi}",
-                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                        base_form=True, models=models, efforts=efforts,
-                        may_keep=may_keep))
+                        st, caps, staging, f"redrive-r{rnd}g{gi}-ids",
+                        ahead=ahead))
+                if not _rejected_first(checks_first):
+                    newv = await _redrive_step(st, rec, vrec, "exec", post_sha,
+                        lambda: _ratchet_exec(
+                            st, caps, staging, pre_sha, ids_before,
+                            ids_after, label=f"redrive-r{rnd}g{gi}",
+                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                            base_form=True, models=models,
+                            efforts=efforts, may_keep=may_keep))
+            if _rejected_first(checks_first):
+                newv = _merge_checks_rejection(checks_first["merge_checks"])
+            elif "merge_checks" in checks_first:
+                newv = {**(newv or {}),
+                        "merge_checks": checks_first["merge_checks"]}
             # A shown probe never forces a change that breaks what an
             # existing test pins (rule 4): a commit that made a probe
             # pass and broke such a case contests the probe — measured,
@@ -88892,6 +89094,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             post_sha = moved
             ge["post_sha"] = post_sha
         ge["new_failures"] = newv["new"]
+        if newv.get("tests_not_run"):
+            ge["tests_not_run"] = newv["tests_not_run"]
         if newv.get("base_form_changed"):
             ge["base_form_changed"] = list(newv["base_form_changed"])
         if newv.get("intermittent_regression"):
@@ -89061,7 +89265,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ge["gate"] = eg
             void = void or eg["void"]
         rat: dict = {}
-        if not (v["worse"] or void):
+        # A group a merge check rejected before its tests still goes
+        # through the ratchet, which reads that result and names the check
+        # (DESIGN §8 *A round's checks run cheapest first*).
+        if not (v["worse"] or void) or bool(
+                (newv.get("merge_checks") or {}).get("broke")):
             # The delivery ratchet (DESIGN §8 *A repair that
             # regresses met work is rolled back*): the items met
             # before this group are re-verified on its tree, and

@@ -1303,7 +1303,7 @@ def test_a_budget_spent_on_entry_measures_nothing(leerie, tmp_path,
     w.install(monkeypatch)
     labels = []
 
-    async def ids(st, caps, staging, label):
+    async def ids(st, caps, staging, label, **_kw):
         labels.append(label)
         return None
     monkeypatch.setattr(leerie, "_redrive_test_ids", ids)

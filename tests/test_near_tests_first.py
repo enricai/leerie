@@ -394,11 +394,11 @@ def test_a_redrive_group_is_rolled_back_on_its_near_tests_naming_its_controls(
     control = "src/far.test.ts"
     seen: list[dict] = []
 
-    async def ids(st, caps, staging, label):
+    async def ids(st, caps, staging, label, **_kw):
         return {"ids": [], "files": {}, "command": "t"}
 
     async def ratchet_ids(st, caps, tree, *, label, log_path, near_of=None,
-                          near_named=()):
+                          near_named=(), **_kw):
         seen.append({"near_of": near_of, "named": list(near_named)})
         return {"ids": [bad], "files": {bad: "src/a.test.ts"}, "command": "t",
                 "near_stage": {"files": 1, "of": 9}}
