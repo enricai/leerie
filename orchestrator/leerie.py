@@ -3482,6 +3482,12 @@ PLAN_CONFLICT_KINDS = ("preserve_vs_change", "narrowing",
 # Why the final conformer leaves a shown finding unfixed (its `set_aside`).
 SET_ASIDE_REASON_KINDS = ("deliberate", "out_of_scope", "larger_change",
                           "incorrect")
+# The re-decision round's typed answer that standing defect `defect-<j>` still
+# holds (DESIGN §9 *What the re-decision judges, and how a defect leaves it*;
+# #778): a `set_aside` entry by its id, never a restatement matched by words.
+# Not a set-aside reason: no shown finding carries a `defect-<j>` id, so the
+# adjudication never reads it.
+STANDING_DEFECT_HOLDS = "holds"
 CONTRACT_LITERAL_KINDS = ("string_value", "identifier", "route_path",
                           "other")
 # The planner's typed blocker (DESIGN §8 *A partially blocked plan is
@@ -95031,8 +95037,13 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             for j, d in enumerate(defects)]
     return ("UNFIXED SOLUTION DEFECTS: an earlier look at this run's change "
             "reported these solution_defects and the run did not fix them "
-            "then. Judge each on THIS tree. One that still holds: report it "
-            "in solution_defects. One that does not hold on this tree: list "
+            "then. Judge each on THIS tree and answer it by its `defect_id`, "
+            "never by describing it again. One that still holds (whether or "
+            "not you change it in this checkout, which does not ship): list "
+            "it in `set_aside` with its `defect_id` as `finding_id` and "
+            f"`reason_kind` `{STANDING_DEFECT_HOLDS}`, and do not report it "
+            "again in solution_defects — that list is for defects not listed "
+            "here. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             "`reason_kind` `incorrect`, and as `quote` the exact code, in "
             "the file its `file` names, that shows it does not hold. Answer "
@@ -95108,11 +95119,20 @@ def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
                for r in gate.get("items") or [])
 
 
+def _standing_defect_answers(res: dict, j: int) -> list[dict]:
+    """The re-decision round's typed answers to standing defect `j`: its
+    `set_aside` entries whose `finding_id` is `defect-<j>` (DESIGN §9 *What
+    the re-decision judges, and how a defect leaves it*; #778)."""
+    return [e for e in res.get("set_aside") or []
+            if isinstance(e, dict)
+            and str(e.get("finding_id") or "").strip() == f"defect-{j}"]
+
+
 def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
                              pass_tree: str, commit: str) -> str | None:
-    """Why standing defect `j` (`d`, of `_final.residual_defects`) the
-    re-decision's round shown it did not report again leaves the outcome,
-    or None: it stays (DESIGN §9 *The final conformance's verdict is of the
+    """Why standing defect `j` (`d`, of `_final.residual_defects`), whose
+    record the re-decision round's reported rows do not hold, leaves the
+    outcome, or None: it stays (DESIGN §9 *The final conformance's verdict is of the
     tree that ships*). It leaves only on evidence about the tree that ships
     (`commit`): set aside as `incorrect` with a quote that is in the file its
     typed `file` names there; or the code it was found on gone from it — every
@@ -95120,7 +95140,13 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     no review quote there, that file not the one on the pass's own tree
     (`pass_tree`); or, anchored to a required item (no `file`, an `item`),
     that item measured met on the tree that ships (#776). Silence alone never
-    removes it."""
+    removes it, and neither does any of that once the round answers it
+    `STANDING_DEFECT_HOLDS` by its id: a standing defect is answered by its
+    id, never matched by its words (#778), and two answers that disagree are
+    no evidence it left."""
+    answers = _standing_defect_answers(res, j)
+    if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
+        return None
     path, lo, hi = _defect_location(d)
     if not path:
         i = d.get("item")
@@ -95130,10 +95156,8 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
                     "met on the tree that ships")
         return None
     shipped = _blob_at(st, commit, path)
-    for e in res.get("set_aside") or []:
-        if (isinstance(e, dict)
-                and str(e.get("finding_id") or "").strip() == f"defect-{j}"
-                and e.get("reason_kind") == "incorrect" and shipped is not None
+    for e in answers:
+        if (e.get("reason_kind") == "incorrect" and shipped is not None
                 and _ws_norm(str(e.get("quote") or ""))
                 and _ws_norm(str(e.get("quote"))) in _ws_norm(shipped)):
             return "set aside as `incorrect`, its quote in the shipped file"
@@ -95194,8 +95218,11 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     result — on the run branch's head, in a ref-less clone of its own
     (`_ref_less_clone`) removed afterwards, so nothing it commits ships.
     Every actionable defect it reports, `fixed` or not, is of the tree that
-    ships. A standing defect it does not report again stays unless
-    `_standing_defect_cleared` names evidence about the tree that ships.
+    ships. A standing defect is answered by its id, never matched to a
+    reported row by its words (#778): it stays, as its own row, unless
+    `_standing_defect_cleared` names evidence about the tree that ships. A
+    reported row with its very `_solution_defect_key` is that record, not a
+    second one; a row in any other words is never taken for it.
     Persists `conformance._shipped` `{sha, tree, result, residual_defects,
     open_set_asides, error?}` and returns it; `_final_defects_record` reads
     it for the outcome.
@@ -95371,9 +95398,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 for d in (res.get("solution_defects") or [])
                 if isinstance(d, dict) and str(d.get("where") or "").strip()
                 and str(d.get("concrete_case") or "").strip()]
-        again = {_defect_identity(d) for d in rows}
+        # A standing defect is answered by its id (`set_aside`), never
+        # matched to a reported row by its words (#778): one that stays is
+        # its own row, with its own words and so its own re-drive key. A
+        # reported row that IS that record (the same key) holds it already.
+        held = {_solution_defect_key(d) for d in rows}
         for j, d in enumerate(standing):
-            if _defect_identity(d) in again:
+            if _solution_defect_key(d) in held:
                 continue
             gone = _standing_defect_cleared(st, j, d, res, latest_tree,
                                             commit)
@@ -95382,9 +95413,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     f"[{d.get('kind')}] {d.get('where')} left — {gone}")
                 continue
             rows.append(_residual_defect_row(d))
+            held.add(_solution_defect_key(d))
+            answered = any(e.get("reason_kind") == STANDING_DEFECT_HOLDS
+                           for e in _standing_defect_answers(res, j))
             log(f"  final conformance (shipping tree): defect-{j} "
-                f"[{d.get('kind')}] {d.get('where')} stays — not reported "
-                "again, and nothing shows it does not hold on this tree")
+                f"[{d.get('kind')}] {d.get('where')} stays — "
+                + ("the round answers it still holds" if answered else
+                   "not answered, and nothing shows it does not hold on "
+                   "this tree"))
         record["residual_defects"] = rows
         record["open_set_asides"] = [
             {**o, "row": None if o["row"] is None else

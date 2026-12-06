@@ -2592,6 +2592,28 @@ defect has no `item` and `_standing_defect_cleared` returned at `if not
 path`; with the item exit disabled in `_standing_defect_cleared`, the
 replay fails.
 
+### A standing defect is answered by its id, never matched by its words (#778)
+
+`tests/test_standing_defect_answered_by_id.py` pins DESIGN §9 *What the
+re-decision judges, and how a defect leaves it* for #778, on the
+`tests/test_defect_standing_from_shipped_tree.py` harness (real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive` and
+`_redecide_final_defects`; real git, State and run repository; only
+`claude_p` stubbed). Paths covered: a standing defect whose code at its
+location changed and that the round answers `STANDING_DEFECT_HOLDS` by its
+id stays, as the standing row itself with its `_solution_defect_key`
+unchanged, and the outcome is `unconverged` on it; the control, the same
+tree with a silent round, lets it leave (`done`); three re-decisions on
+successively moved trees, each answering `holds`, keep exactly one row with
+one key (#778's growth); `holds` beside an `incorrect` whose quote is in the
+file keeps it, while that `incorrect` alone clears it; and the note
+(`_format_standing_defects_note`) names `STANDING_DEFECT_HOLDS` as the
+still-holds answer, keeps restatement out of `solution_defects`, and gives
+the ids `_standing_defect_answers` matches. On main (the constant written as
+its literal), four of the five fail and the silent control passes; with the
+`holds` check removed from `_standing_defect_cleared`, the three
+`holds`-answer tests fail.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery

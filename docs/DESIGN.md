@@ -27216,10 +27216,21 @@ adjudication below; set aside on no item, the conformer's call.
 
 A standing defect leaves the outcome only through evidence about the tree
 that ships, never through silence alone and never through a worker's report.
-It stays unless one of these holds: the round reports it again (it is then
-the round's defect); the round sets it aside as `incorrect` quoting code
-that is in the shipped file its `file` names; or the round, shown it, does
-not report it and the code it was found on is gone from the shipped tree —
+The round answers each standing defect by its id, never by restating it:
+`set_aside` with `finding_id` `defect-<j>` and `reason_kind` `holds` when
+it still holds on this tree, `incorrect` with a quote when it does not.
+`solution_defects` is for defects not already standing. A defect answered
+`holds` stays as its own row: its words, and so its re-drive key, are the
+standing row's, whatever this round would call it. A reported row that is
+that very record — the same key, the name every store of the run gives a
+defect — is not a second one; that is the record's identity, not a match:
+a row in any other words is never taken for a standing defect. It stays
+unless one of
+these holds: the round sets it aside as `incorrect` quoting code
+that is in the shipped file its `file` names, and does not also answer it
+`holds` (two answers that disagree are no evidence it left); or the round,
+shown it, does not answer it and the code it was found on is gone from the
+shipped tree —
 every verified review quote at its location is no longer in that file or,
 when no review quote is at its location, the file it names differs from the
 file on the pass's own tree; or, for a defect anchored to a required item
@@ -27238,7 +27249,7 @@ evidence is that item's measured verdict. The code exits are mechanical,
 on the typed `file` (and lines, where it has them) and quotes, never on
 `where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
 defect went away (below), which is why it counts only with the round, shown
-that very defect, not reporting it. A defect whose code is unchanged and
+that very defect, not answering it. A defect whose code is unchanged and
 that the round leaves unanswered stays: two readings of one tree that
 disagree keep
 the defect. The gap: a still-present defect in a file that changed elsewhere,
@@ -27249,6 +27260,33 @@ says an unanswered one stays only while the code it was found on is still in
 the tree — a prompt that promised an unanswered defect always stays would
 teach the round that omitting one it is unsure of is safe, when here it is
 how the defect leaves.
+
+Why the answer is a typed id, and why on `set_aside` (#778). The rule this
+replaces had the round report a standing defect that still holds in
+`solution_defects` again, in its own words, and matched that report to the
+standing defect by comparing their `kind`, `where` and `concrete_case` text
+for equality. A report in other words was then a second defect, and the
+standing one stayed too, as unanswered with its code unchanged. Deciding
+"is this the same defect" by the equality of a model's prose is reading
+meaning out of prose (§12 *Language-to-JSON*). It also made the standing
+set only grow: in one unattended run, four standing defects were one finding
+at one site, reworded, and the count went 5 → 7 → 8 over three re-decisions.
+Each rewording is also a new re-drive key, so a never-handed defect, so one
+more re-drive swing (§8 *Delivery re-drive* rule 8): the run did not
+converge in 31 rounds. The answer is therefore a typed reference to the id
+the note gave the defect, and the defect keeps the standing row's words. The
+reference is a `set_aside` entry rather than an id field on a reported
+`solution_defects` row because the conformer schema has no room for one:
+measured, a `defect_id` string property takes the hardened schema from
+3,170 to 3,216 bytes (3,202 named `of`), past the 3,178 at which the
+grammar compiler rejected it (§9 *A defect's location is typed* hit the
+same bound). `set_aside` is already where the round answers a standing
+defect by its id (`incorrect`), and its `reason_kind` carries no enum on
+the wire, so the second answer costs no schema byte. The adjudication never
+asks the resolver about it: a `defect-<j>` id is no shown review finding. A
+round that restates a standing defect in `solution_defects` anyway, against
+the note, still adds a row there, as an id field the round left empty
+would; that is the note's to prevent, not a comparison of words.
 
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and
