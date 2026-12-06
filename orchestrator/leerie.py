@@ -89543,6 +89543,48 @@ def _redrive_defects_unkept(rec: dict) -> None:
                              if k not in gone]
 
 
+def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
+    """A judgment of the solution defects is the verdict on the kept groups
+    handed them since the judgment before (DESIGN §8 *Delivery re-drive* rule
+    1): each kept group not judged yet that was handed a key in `again` (the
+    keys this judgment reports) records it in `defects_refound`, its commit
+    having left that defect standing. Every kept group with handed defects is
+    then judged (`defects_judged`), so a defect that comes back later is never
+    charged to an older attempt."""
+    again = set(again)
+    for rd in rec.get("rounds") or []:
+        if not isinstance(rd, dict):
+            continue
+        for ge in rd.get("groups") or []:
+            if (not isinstance(ge, dict) or ge.get("rolled_back")
+                    or ge.get("defects_judged")
+                    or not ge.get("defects_driven")):
+                continue
+            refound = sorted(set(ge["defects_driven"]) & again)
+            if refound:
+                ge["defects_refound"] = refound
+            ge["defects_judged"] = True
+
+
+def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
+    """The earlier attempts at solution defect `key` that a judgment found
+    did not fix it (`_redrive_defects_refound`), in order: each kept group's
+    `{round, group, pre_sha, post_sha}`. A group rolled back since is not
+    one: its change is gone from the tree (DESIGN §8 rule 1)."""
+    out: list[dict] = []
+    for rd in rec.get("rounds") or []:
+        if not isinstance(rd, dict):
+            continue
+        for ge in rd.get("groups") or []:
+            if (isinstance(ge, dict) and not ge.get("rolled_back")
+                    and key in (ge.get("defects_refound") or [])):
+                out.append({"round": rd.get("round"),
+                            "group": ge.get("group"),
+                            "pre_sha": ge["pre_sha"],
+                            "post_sha": ge["post_sha"]})
+    return out
+
+
 async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                     caps: dict, models: dict,
                                     efforts: dict) -> None:
@@ -90341,10 +90383,19 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                           "why": n.get("why"), "command": n.get("command"),
                           "diagnostics": list(n.get("diagnostics") or [])[:20]})
         elif k == "solution_defect":
-            shown.append({"kind": k, "defect_kind": n.get("defect_kind"),
-                          "where": n.get("where"),
-                          "concrete_case": n.get("concrete_case"),
-                          "why_ships_a_defect": n.get("why")})
+            e_ = {"kind": k, "defect_kind": n.get("defect_kind"),
+                  "where": n.get("where"),
+                  "concrete_case": n.get("concrete_case"),
+                  "why_ships_a_defect": n.get("why")}
+            if n.get("previous_attempts"):
+                e_["previous_attempts"] = [
+                    {"round": a["round"], "group": a["group"],
+                     **({"read_it": f"git diff {a['pre_sha']} "
+                                    f"{a['post_sha']}"}
+                        if a["pre_sha"] != a["post_sha"]
+                        else {"made_no_commit": True})}
+                    for a in n["previous_attempts"]]
+            shown.append(e_)
         elif k == "base_form_case":
             shown.append({"kind": k, "test_file": n.get("file"),
                           "base_form": f"git show {n.get('base')}:"
@@ -90409,6 +90460,17 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "command. Keep what made the probe pass, and make the change "
             "without that harm: the harm is listed among your entries too "
             "and must stay fixed.")
+    if any(n.get("previous_attempts") for n in notes
+           if n["kind"] == "solution_defect"):
+        parts.append(
+            "PREVIOUS ATTEMPTS: a solution_defect with `previous_attempts` "
+            "was handed to an earlier re-drive attempt whose commit was "
+            "kept, and the judgment of the tree after it still holds this "
+            "same defect, at the same `where`, with the same concrete case: "
+            "that attempt did not fix it. Read each attempt with its "
+            "`read_it` command (`made_no_commit` means it changed nothing). "
+            "Find why the concrete case still fails with that change in "
+            "place and fix that cause; do not make the same change again.")
     if any(isinstance(n.get("probe"), dict) for n in notes
            if n["kind"] == "unmet_item"):
         parts.append(
@@ -93284,12 +93346,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if key in rec["defects_driven"]:
                 continue
             f = _solution_defect_file(d.get("where") or "", allf)
-            out.append({"kind": "solution_defect", "key": key,
-                        "defect_kind": d.get("kind"),
-                        "where": d.get("where"),
-                        "concrete_case": d.get("concrete_case"),
-                        "why": d.get("why_ships_a_defect"),
-                        "exercised": [f] if f else []})
+            n = {"kind": "solution_defect", "key": key,
+                 "defect_kind": d.get("kind"),
+                 "where": d.get("where"),
+                 "concrete_case": d.get("concrete_case"),
+                 "why": d.get("why_ships_a_defect"),
+                 "exercised": [f] if f else []}
+            # A kept attempt the judgment after it found did not fix this
+            # defect is handed on with it (rule 1; #763).
+            tried = _redrive_defect_attempts(rec, key)
+            if tried:
+                n["previous_attempts"] = tried
+            out.append(n)
         return out
 
     # The existing tests whose base form fails on the tree this pass starts
@@ -95099,6 +95167,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # *Delivery re-drive* rule 1).
         if isinstance(rd, dict):
             again_keys = {_solution_defect_key(d) for d in rows}
+            # This judgment is also the verdict on what the kept groups
+            # handed those defects did to them (rule 1; #763).
+            _redrive_defects_refound(rd, again_keys)
             rd["defects_driven"] = [k for k in rd.get("defects_driven") or []
                                     if k not in again_keys]
     finally:
