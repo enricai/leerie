@@ -10041,6 +10041,47 @@ pins fact 5's load-bearing clauses inside fact 5 (what makes it true, the three
 ways it is false, no mention of the task); that file's fact-4 slice now ends
 where fact 5 begins.
 
+## A base case the task keeps outranks a test the run wrote
+
+`tests/test_redrive_base_form_outranks_run_test.py` (DESIGN §8 *A base case
+the task keeps outranks a test the run wrote*, issue #750). Its re-drive tests
+drive the real `_run_delivery_redrive` on the base-form World
+(`tests/test_base_form_redrive.py`'s `_world`) plus a test the run itself
+added, `src/companion.test.ts`, whose case fails once `src/a.ts` no longer
+says STORED; stubbed are `claude_p` (implementer, intent resolver), the
+World's base-form measurement, and the ratchet's failing-test IDs
+(`_ratchet_exec` reports the run's case new from staging's content).
+`test_the_run_test_changes_and_the_round_that_keeps_the_base_is_kept`: the
+round restores the base case and breaks only the run's case; the resolver is
+asked once (the question names the run's case, the restored case, the task's
+words the judge read and its joint implementation), the implementer changes
+the run's case in the same-round follow-up, and the group is kept with the
+base case fixed and no opus escalation. On origin/main the same round is
+rolled back "restored 1 regression(s) of existing tests and broke 1 case(s),
+not strictly fewer". `test_a_resolver_no_leaves_the_old_rule` and
+`test_an_unsettled_task_verdict_asks_nothing`: no licence, no follow-up, the
+round rolled back on the counts (no question at all for `unsettled`).
+`test_a_follow_up_that_leaves_the_run_case_red_rolls_back`: the round rolls
+back, the pending note names the existing case the run's case contradicts
+(never "Keep it passing"), and the opus attempt, handed that note, changes
+the run's case under the cached licence and is kept.
+`test_a_follow_up_touching_another_test_file_is_void` pins the stray-file
+void. `test_the_latest_answered_task_verdict_decides` and
+`test_only_a_break_wholly_of_the_run_s_cases_is_licensed` pin
+`_redrive_base_form_run_cases`' values: the latest answered verdict per case,
+and no licence on another test's failure, a base-form change, committed
+held-out material, nothing restored, a restored case with no verdict, or a
+break past `_REDRIVE_CONTEST_TESTS_MAX`.
+`test_the_run_s_rewrite_of_a_base_case_is_named_as_such` pins the question's
+and note's wording for the run's rewrite of a base case (#750's first case).
+The closure tests run the real `_base_form_closure_breach` over a real git
+repository in #750's file shape (the run reformatted a base import line and
+added cases): a follow-up file (`followed`) may write lines of its own
+(`_base_form_case_file_kept(own_lines=True)`), while the same file under
+another licence (`licensed` only) or with no licence breaches; a follow-up
+that changes a base line its start had breaches even when licensed, and one
+need not put back a base line already gone at its start (#751).
+
 ## A trade against the run's own test is judged, and a conflict stops only its pair
 
 `tests/test_redrive_trade_scope.py` (DESIGN §8 *Delivery re-drive* rules 5 and

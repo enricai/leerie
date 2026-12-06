@@ -18186,6 +18186,47 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    group is judged against are bounded like the cases it broke: more than
    `_REDRIVE_CONTEST_TESTS_MAX` and none is judged, the trade rule stands.
 
+   *A base case the task keeps outranks a test the run wrote.* The other
+   side of a run-written break can also be a case an existing test pinned
+   on the base, restored by the group. Measured on a target repository's
+   run (leerie 0.113.115, issue #750): the run added a derived key to an
+   object an existing test pins exactly, rewrote that test's case and added
+   one of its own asserting the key is stored. The task-contradiction judge
+   ruled both broken base cases `both_can_hold` — what the task asks and
+   the pinned behaviour can both hold (derive the key when the file is read
+   back). The opus base-form round found that design and restored both
+   cases; its only new failures were the run's two cases, so it "restored 2
+   and broke 2, not strictly fewer", was rolled back, and the run shipped
+   `unconverged` on the base cases. No round could ever be strictly fewer:
+   the run's own artifact vetoed every fix that keeps the invariant (*What
+   an existing test pins on the base holds on the tree that ships*), and no
+   judge saw it, since only a passing probe or set case opened the
+   run-written rule. So when a group's commit restores base-form cases
+   (`base_form_fixed`), every one of them carries a `both_can_hold` task
+   verdict (`task_contradiction_verdicts`: a verified answer that the base's
+   pinned case and the task both hold), every confirmed new failure is a
+   case of a test the run wrote (`_redrive_pinned_breaks`, `form: run`; at
+   most `_REDRIVE_CONTEST_TESTS_MAX`), and nothing else voids it (no
+   base-form change, no held-out material committed), each run-written case
+   goes to the intent resolver (§11 source (c)) with the base cases it
+   restored, the task's words the judge read against each and its joint
+   implementation, and every required item's words: does the task leave
+   what the existing test pins as it is, so this test the run wrote must
+   change to agree with it — no if it asserts what any required item
+   requires. The run's test may carry out an item, so it
+   is never changed on this rule's say alone. Only when every case is `yes`
+   (`_redrive_base_form_licence`) does the same-round follow-up above run: the
+   group's implementer changes those cases (only those) to agree with the
+   base's test, keeps the production change, and the commit is measured from
+   the start like any round, the ratchet re-verifying every met item. A `no`,
+   an open question or an `unsettled` or failed task verdict leaves today's
+   rule exactly: the cases are regressions and the group rolls back. A case
+   still failing after the follow-up is a new failure, and the next group's
+   note names the base case it contradicts and says it must change. The
+   follow-up's licence holds against the base-form closure rule too (*A
+   round changes what the test is run against, never the test*): a run's
+   case often lives in the base case's own file.
+
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
    by any of this, and no mechanical check is added for it. The candidate
@@ -21769,6 +21810,14 @@ must be a line its start had: it may undo the run's changes to the file or
 remove the run's own lines, never write test content of its own
 (`_base_form_case_file_kept`). A base line already gone at the round's start
 is not the round's doing. Writing the file back exactly is one such round. A
+same-round follow-up licensed to change the run's own cases in that file (§8
+*A test the run wrote is judged too*, *A base case the task keeps outranks a
+test the run wrote*), on a file the group's own commit left alone, is held to
+the first half alone: it keeps every base line its start still had, in the
+base's order, and the lines it writes are its licence
+(`_base_form_case_file_kept(own_lines=True)`). Without it a follow-up could
+only remove the run's cases it was licensed to change, never change them to
+what the base's test and the task both allow. A
 test file the run added may not be deleted, and may be changed only in its
 comments, as the rule below allows — by this round or by any other (*No
 re-drive round changes a test the run added*, below;

@@ -84085,7 +84085,8 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
 
 
 def _redrive_break_note(k: str, settled: dict[str, dict],
-                        run_written: set[str], *, kept: bool) -> dict:
+                        run_written: set[str], *, kept: bool,
+                        keeps: dict[str, dict] | None = None) -> dict:
     """The `control_regression` note for a confirmed new failure `k` a
     re-drive group's commit caused (`kept`: the group was kept for the
     regressions it restored, DESIGN §8 rule 4; else rolled back). A
@@ -84097,9 +84098,27 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
     values to keep it, and to meet the items and commit even if that breaks
     it again — the orchestrator judges which one the task requires (DESIGN
     §8 *"Both can hold" does not keep a run-written case against an item*;
-    #659). Any other case is an existing test's."""
+    #659). A run-written case a base case the group restored outranks
+    (`keeps`, `_redrive_base_form_licence`) is told which existing cases it
+    contradicts and that it must change to agree with them (DESIGN §8 *A
+    base case the task keeps outranks a test the run wrote*). Any other case
+    is an existing test's."""
     if k in settled:
         detail = _redrive_task_required_detail(settled[k], kept=kept)
+    elif k in (keeps or {}):
+        base = ", ".join(f"`{b}`" for b in keeps[k].get("base_cases") or [])
+        detail = ((("the re-drive kept the change that left this test case "
+                    "failing, for the regressions it restored. ") if kept
+                   else "an earlier re-drive attempt left this test case "
+                   "failing and was reverted. ")
+                  + "It is a test this run itself wrote earlier — not a test "
+                  "the repository had at the run's base — and it contradicts "
+                  f"these existing test cases: {base}. A judge found what "
+                  "the task asks and they can both hold, and the task "
+                  "leaves what they pin as it is (intent question "
+                  f"{keeps[k].get('intent_qid')}: yes). Change this test case "
+                  "to agree with the existing test; do not leave it failing, "
+                  "and do not break the existing cases again.")
     elif k in run_written:
         detail = (("the re-drive kept the change that broke this test case "
                    "(confirmed against the tree before it) because it "
@@ -84183,17 +84202,176 @@ def _redrive_run_test_note(licensed: list[tuple[str, dict]],
             "restore the old behaviour.")
 
 
+def _redrive_base_form_run_cases(st: "State", newv: dict,
+                                 restored: Iterable[str],
+                                 breaks: list[dict], committed: list[str]
+                                 ) -> tuple[list[dict], list[dict]]:
+    """`(cases, kept)`: the cases of tests the run wrote (`breaks`'
+    `form: run` entries, `_redrive_pinned_breaks`) that a group's commit
+    left failing while it restored base-form cases (`restored`,
+    `ge["base_form_fixed"]`), and the restored cases' task verdicts — when
+    they are ALL its confirmed new failures, no more than
+    `_redrive_break_judged` reads, nothing else voids it (a base-form
+    change, held-out material committed), and every restored case's latest
+    answered `task_contradiction_verdicts` entry is `both_can_hold`: a
+    verified answer that the base's pinned case and the task both hold
+    (DESIGN §8 *A base case the task keeps outranks a test the run wrote*;
+    #750). Else `([], [])`, and today's rule stands."""
+    new = sorted({str(c) for c in newv.get("new") or []})
+    run = {str(c["id"]): c for c in breaks
+           if c.get("form") == "run" and c.get("rev")}
+    restored = sorted({str(c) for c in restored})
+    if (not restored or not new or committed
+            or newv.get("base_form_changed")
+            or any(c not in run for c in new)):
+        return [], []
+    cases = [run[c] for c in new]
+    if not _redrive_break_judged(cases):
+        return [], []
+    latest: dict[str, dict] = {}
+    for v in st.data.get("task_contradiction_verdicts") or []:
+        if isinstance(v, dict) and v.get("case") and not v.get("error"):
+            latest[str(v["case"])] = v
+    kept = [latest.get(c) for c in restored]
+    if any(v is None or v.get("status") != "both_can_hold" for v in kept):
+        return [], []
+    return cases, [v for v in kept if v is not None]
+
+
+def _redrive_base_form_question(case: dict, kept: list[dict],
+                                items: Iterable[str] = ()) -> str:
+    """The intent question for one case of a test the run wrote that fails
+    once a group restored base cases the task keeps (`kept`, their
+    `both_can_hold` task verdicts): does the task leave what those existing
+    test cases pin as it is, so this case must change to agree with them?
+    With every required item's words: the run's test may carry out one
+    (DESIGN §8 *A base case the task keeps outranks a test the run
+    wrote*)."""
+    base = "; ".join(
+        f"`{v.get('case')}`"
+        + (" (failing line: \""
+           f"{_normalize_risk_text(str(v['line_text']), 200)}\")"
+           if v.get("line_text") else "")
+        + (" — the task's words the judge read against it: \""
+           f"{_normalize_risk_text(str(v['task_quote']), 300)}\""
+           if v.get("task_quote") else "")
+        + (" — the judge's joint implementation: \""
+           f"{_normalize_risk_text(str(v['explanation']), 400)}\""
+           if v.get("explanation") else "")
+        for v in kept)
+    listed = [str(t)[:300] for t in items][:20]
+    # The run's rewrite of a base case carries that case's id: it is the
+    # run's form of it, which the base's form contradicts.
+    rewrite = any(str(v.get("case")) == str(case.get("id")) for v in kept)
+    return ("A test case this run itself wrote earlier — not a test the "
+            f"repository had at the run's base — `{case.get('id')}` in "
+            f"`{case.get('file')}`"
+            + (" (the run's own rewrite of the existing case of that name)"
+               if rewrite else "")
+            + " fails on a change that makes these "
+            "existing test cases, which pin behaviour the repository has at "
+            f"the run's base, pass again as the base wrote them: {base}. An "
+            "independent judge found that what those words of the task ask "
+            "and each existing case can both hold."
+            + (" The task's required items: "
+               + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
+               + "." if listed else "")
+            + " Does the task leave the behaviour those existing test cases "
+            "pin as it is, so that this test case the run wrote must change "
+            "to agree with them? Answer no if this test case asserts what "
+            "the task requires — for any required item. The statement this "
+            "question is about — the one whose task_asks you state — is the "
+            "behaviour this test case the run wrote asserts.")
+
+
+async def _redrive_base_form_licence(st: "State", caps: dict, models: dict,
+                                     efforts: dict, cases: list[dict],
+                                     kept: list[dict]) -> dict[str, dict]:
+    """`{case id: licence}` for the run-written `cases`
+    `_redrive_base_form_run_cases` returned, when the intent resolver
+    (source (c)) answers `yes` to `_redrive_base_form_question` for EVERY
+    one; else {}. Each licence is `{case, file, form: run, rev,
+    base_cases[], intent_qid, intent_decision}`. The question's id is over
+    the case, its file's text where the run wrote it (`rev`) and the
+    restored cases, so it is reused while they are unchanged. An open
+    question stops as `_contradiction_intent`'s does: unattended, the run
+    exits `EXIT_NEEDS_ANSWERS` and a resume decides the same group again."""
+    repo = _run_repo(st)
+    texts = [_item_text_parts(it)[0]
+             for it in st.data.get("required_items") or []]
+    base_cases = sorted(str(v.get("case")) for v in kept)
+    out: dict[str, dict] = {}
+    for c in cases:
+        cid, rel, rev = str(c["id"]), str(c.get("file") or ""), str(c["rev"])
+        text = await asyncio.to_thread(_git_blob_text, repo, rev, rel) or ""
+        digest = hashlib.sha256("\0".join(
+            (cid, rel, text, *base_cases)).encode()).hexdigest()[:8]
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", cid)[:80]
+        qid = f"intent-base-form-run-{slug}-{digest}"
+        d = await resolve_intent_conflict(
+            st, qid, _redrive_base_form_question(c, kept, texts),
+            {"case": cid, "file": rel, "form": "run", "rev": rev,
+             "base_cases": base_cases}, caps, models, efforts)
+        if d is None:
+            _stop_for_intent_questions(st)
+            d = _intent_decision(st, qid)
+        log(f"  base-form licence: {cid} against {len(base_cases)} existing "
+            f"case(s) the task keeps: intent question {qid}: {d}")
+        if d != "yes":
+            return {}
+        out[cid] = {"case": cid, "file": rel, "form": "run", "rev": rev,
+                    "base_cases": base_cases, "intent_qid": qid,
+                    "intent_decision": d}
+    return out
+
+
+def _redrive_base_form_run_note(licensed: list[tuple[str, dict]],
+                                files: dict[str, str]) -> str:
+    """The follow-up note when base cases the group restored outrank the
+    run's own test cases (`licensed`, `_redrive_base_form_licence`): change
+    those cases, nothing else, keeping the base's test whole (DESIGN §8 *A
+    base case the task keeps outranks a test the run wrote*)."""
+    base = sorted({b for _c, v in licensed
+                   for b in v.get("base_cases") or []})
+    rows = [f"  - `{c}` in `{files.get(c) or v.get('file')}`"
+            + (" (your run's rewrite of the existing case of that name: "
+               "put the base's form back)" if c in base else "")
+            for c, v in licensed]
+    return ("SAME-ROUND FOLLOW-UP: your commit made these existing test "
+            "cases — tests the repository had at the run's base — pass again "
+            "as the base wrote them:\n"
+            + "\n".join(f"  - `{b}`" for b in base) + "\n"
+            "and broke only these test cases, which this run itself wrote "
+            "earlier:\n" + "\n".join(rows) + "\n"
+            "A judge found what the task asks and the existing cases can "
+            "both hold, and the task leaves what they pin as it is, so the "
+            "run's cases are what must change. Change each of them to agree "
+            "with the existing test (assert what the base's test and the "
+            "task both allow, or remove a case that asserts only what the "
+            "base's test forbids), keep your production change, and commit. "
+            "In a test file the base had, keep every line of the base's "
+            "file that is still there, in its order, and keep "
+            "this run's other cases that still pass. Change no other test "
+            "file, do not leave these cases failing, and do not break the "
+            "existing cases again.")
+
+
 async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    models: dict, staging: Path,
                                    members: list[str],
                                    licensed: list[tuple[str, dict]],
                                    items: list[dict], ge: dict, *,
                                    effort: str | None, label: str,
-                                   pre_sha: str, post_sha: str) -> str | None:
+                                   pre_sha: str, post_sha: str,
+                                   note: str | None = None,
+                                   base_cases: list[str] | None = None
+                                   ) -> str | None:
     """The same-round follow-up (DESIGN §8 *A test the run wrote is judged
     too*): the group's implementer, on its own commit `post_sha`, changes
     the run-written cases an item's probe or a held-out set case wins
-    (`licensed`). Recorded in
+    (`licensed`) — or, with `note` and `base_cases`, the ones a base case
+    the group restored outranks (*A base case the task keeps outranks a
+    test the run wrote*, `_redrive_base_form_run_note`). Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
     failures), or a void follow-up (`void`: it left its tree unclean, or
@@ -84206,12 +84384,16 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                              if isinstance(v.get("item_index"), int)}),
             "sets": sorted({str(v["set_case"]) for _c, v in licensed
                             if v.get("set_case")}),
-            "from_sha": post_sha}
+            "from_sha": post_sha,
+            **({"base_cases": sorted(base_cases)} if base_cases else {})}
     ge["run_test_change"] = rec_
-    log(f"  {label}: {len(licensed)} case(s) of tests the run wrote are "
-        "task-required — the implementer changes them in this round")
+    log(f"  {label}: {len(licensed)} case(s) of tests the run wrote "
+        + ("contradict existing test case(s) the task keeps"
+           if base_cases else "are task-required")
+        + " — the implementer changes them in this round")
     rec_["implementer"] = await _redrive_drive(
         leerie_dir, st, caps, models, staging, members,
+        note if note is not None else
         _redrive_run_test_note(licensed, files, items), effort=effort,
         label=f"{label}-run-test")
     reask = _clean_tree_reasker(
@@ -87320,7 +87502,8 @@ def _base_form_closure(repo: str | Path, rev: str, case_files: list[str],
 
 
 def _base_form_case_file_kept(base_text: str, pre_text: str | None,
-                              post_text: str | None) -> bool:
+                              post_text: str | None, *,
+                              own_lines: bool = False) -> bool:
     """Whether a round that left a base-form case file as `post_text` kept
     its test (DESIGN §8 *A round changes what the test is run against, never
     the test*), judged from the round's start (`pre_text`): read against the
@@ -87328,7 +87511,10 @@ def _base_form_case_file_kept(base_text: str, pre_text: str | None,
     in the base's order, and each of its lines that is not a base line in
     its place is one its start had — the round put base lines back or
     removed the run's, and wrote and moved none. A base line already gone at
-    the start (a case the task changes) is not the round's to keep. Whole
+    the start (a case the task changes) is not the round's to keep.
+    `own_lines`: a same-round follow-up licensed to change the run's own
+    cases here (`_base_form_closure_breach(followed=)`, #750) is held to
+    the first half alone — the lines it writes are its licence. Whole
     lines with their endings, no parsing: the same for every language."""
     if post_text is None:
         return False
@@ -87347,6 +87533,8 @@ def _base_form_case_file_kept(base_text: str, pre_text: str | None,
     # In order: each kept base line is found after the one matched before it.
     if not all(any(p == k for p in post_base) for k in kept):
         return False
+    if own_lines:
+        return True
     as_base = {j for m in post_match for j in range(m.b, m.b + m.size)}
     had = set(pre_lines)
     return all(p in had for j, p in enumerate(post_lines) if j not in as_base)
@@ -88017,7 +88205,9 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
                               globs: list[str] | None = None,
                               comment_verdicts: dict[str, bool | None]
                               | None = None,
-                              licensed: list[str] | None = None) -> list[str]:
+                              licensed: list[str] | None = None,
+                              followed: list[str] | None = None
+                              ) -> list[str]:
     """What a base-form round (`pre_sha`..`post_sha`) may not have done, in
     words: change a file of its cases' test closure at `pre_sha`
     (`_base_form_closure`) other than by writing it back exactly as it is at
@@ -88026,7 +88216,11 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
     `_base_form_case_file_kept` allows — or modify or delete a test file the
     run added (present at `pre_sha`, absent at `base`;
     `_redrive_added_test_breach`, which every re-drive round is held to,
-    with its `licensed` follow-up files). `[]` when it did neither. A file
+    with its `licensed` files). A base-form case file in `followed` — a
+    same-round follow-up's file the group's own commit left alone
+    (`_redrive_licensed_test_files`), never a located or layout licence — is
+    held to `_base_form_case_file_kept(own_lines=True)`. `[]` when it did
+    neither. A file
     whose change is to comments alone
     (`_comment_only_change`, re-read here) and whose runner reported the
     same cases for both forms (`comment_verdicts[f] is True`, from
@@ -88056,9 +88250,13 @@ def _base_form_closure_breach(repo: str | Path, base: str, pre_sha: str,
         at_base = _redrive_exists_at(repo, base, f)
         if (f in closure and at_base and _base_form_case(f, globs)
                 and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT):
+            # A follow-up licensed to change the run's own cases here (a
+            # file the group's own commit left alone) keeps the base's
+            # test; the lines it writes are its licence (#750).
             if not _base_form_case_file_kept(
                     lossless(base, f) or "", lossless(pre_sha, f),
-                    lossless(post_sha, f)):
+                    lossless(post_sha, f),
+                    own_lines=f in set(followed or ())):
                 out.append(f"{f} (a base-form case file whose base lines "
                            "were changed or removed, or with lines neither "
                            "the base nor the round's start had)")
@@ -91580,6 +91778,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # commit, and that commit is measured from the start
         # (DESIGN §8 *A test the run wrote is judged too*).
         followed = False
+        # The run-written cases a base case the group restored outranks,
+        # licensed by the intent resolver (DESIGN §8 *A base case the task
+        # keeps outranks a test the run wrote*; #750).
+        keeps: dict[str, dict] = {}
         while True:
             # Every commit's files, not the net diff: a set file
             # committed and then deleted is still in the history.
@@ -91712,10 +91914,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # held-out set case the run's test contradicts is
             # judged the same way*).
             set_sides = _redrive_set_sides(F, F1, by_index)
+            # A base case the group restored is a side too: the run's
+            # cases it broke are read for the base-form licence below.
             breaks = (_redrive_pinned_breaks(
                 _run_repo(st), _diff_base(st) or "", post_sha, newv,
                 pre_sha=pre_sha)
-                if probe_fixed or set_sides else [])
+                if probe_fixed or set_sides or ge.get("base_form_fixed")
+                else [])
             # A test the run wrote is never noted as an existing
             # one (`_redrive_break_note`).
             run_written = {str(c["id"]) for c in breaks
@@ -91724,7 +91929,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # broke; a set case's break is the trade rule's.
             pinned = breaks if probe_fixed else []
             settled: dict[str, dict] = {}
-            if breaks:
+            if breaks and (probe_fixed or set_sides):
                 shown_probes = {
                     n["item_index"]: n["probe"] for n in live
                     if n["kind"] == "unmet_item"
@@ -91771,6 +91976,21 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     "task-required, not a conflict")
             licensed = _redrive_run_test_licence(
                 newv, settled, committed)
+            bf_note: str | None = None
+            if not licensed and not followed:
+                bf_cases, bf_kept = _redrive_base_form_run_cases(
+                    st, newv, ge.get("base_form_fixed") or (), breaks,
+                    committed)
+                if bf_cases:
+                    keeps = await _redrive_step(
+                        st, rec, vrec, "base_form_licence", post_sha,
+                        lambda: _redrive_base_form_licence(
+                            st, caps, models, efforts, bf_cases, bf_kept))
+                    licensed = sorted(keeps.items())
+                    if licensed:
+                        bf_note = _redrive_base_form_run_note(
+                            licensed, {c: str(v.get("file") or "")
+                                       for c, v in licensed})
             if not licensed or followed:
                 break
             followed = True
@@ -91778,7 +91998,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 lambda: _redrive_run_test_change(
                     leerie_dir, st, caps, drive_models, staging,
                     members, licensed, normalized, ge, effort=effort,
-                    label=label, pre_sha=pre_sha, post_sha=post_sha),
+                    label=label, pre_sha=pre_sha, post_sha=post_sha,
+                    note=bf_note,
+                    base_cases=sorted({
+                        b for _c, v in licensed
+                        for b in v.get("base_cases") or []})
+                    if bf_note else None),
                 moves_to=lambda m: m)
             if not moved:
                 break
@@ -91861,10 +92086,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 f"{len(layout_ok)} test file(s) the run added "
                 "changed in layout alone, where a red merge "
                 "check located its fault — kept")
-        licensed_files = sorted(set(await asyncio.to_thread(
+        followed_files = await asyncio.to_thread(
             _redrive_licensed_test_files, _run_repo(st), pre_sha,
-            post_sha, ge.get("run_test_change")))
-            | located | set(layout_ok))
+            post_sha, ge.get("run_test_change"))
+        licensed_files = sorted(set(followed_files) | located
+                                | set(layout_ok))
         ge["added_test_breach"] = await asyncio.to_thread(
             _redrive_added_test_breach, _run_repo(st),
             _diff_base(st) or "", pre_sha, post_sha,
@@ -91876,7 +92102,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 _diff_base(st) or "", pre_sha, post_sha,
                 sorted({n["file"] for n in bf_live}),
                 resolve_test_file_globs(st.repo_root),
-                comment_v, licensed_files)
+                comment_v, licensed_files, followed=followed_files)
             # Whether, putting an original test back, it dropped
             # a case of the file it found that still holds.
             dropped = await _redrive_step(st, rec, vrec, "dropped", post_sha,
@@ -92169,7 +92395,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 if k not in have:
                     rec["pending_controls"].append(
                         _redrive_break_note(k, settled, run_written,
-                                            kept=False))
+                                            kept=False, keeps=keeps))
             for k in v["ctl_new"]:
                 if k not in have:
                     rec["pending_controls"].append(
@@ -92222,7 +92448,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     have.add(k)
                     rec["pending_controls"].append(
                         _redrive_break_note(k, settled, run_written,
-                                            kept=True))
+                                            kept=True, keeps=keeps))
             for k in v.get("ctl_new") or []:
                 if k not in have:
                     have.add(k)
