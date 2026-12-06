@@ -65446,12 +65446,45 @@ def _delivery_unmet_parts(v: dict, tree: str | Path, record: str,
                  and _verify_delivery_cite(c, tree, record, cache)
                  in _DELIVERY_CITE_OK | {"record_worker"}
                  | _DELIVERY_CITE_NOT_BASE_FAILING]
-        out.append({"requirement": str(p.get("requirement") or "")[:500],
-                    "kind": p.get("kind"),
-                    "cites": [{k: c.get(k) for k in
-                               ("path", "line_start", "line_end", "quote")}
-                              for c in cites][:5]})
+        part = {"requirement": str(p.get("requirement") or "")[:500],
+                "kind": p.get("kind"),
+                "cites": [{k: c.get(k) for k in
+                           ("path", "line_start", "line_end", "quote")}
+                          for c in cites][:5]}
+        if p.get("fails"):
+            # The confirmed breaks code decided it on: the failing fact
+            # itself, beside its lines (#768).
+            part["fails"] = list(p["fails"])
+        out.append(part)
     return out
+
+
+def _delivery_vote_evidence(v: dict) -> str:
+    """The fact that makes the unmet vote `v` unmet, as the evidence its
+    item hands on (DESIGN §8 *Delivery detection*, #768). A part code
+    decided gives its confirmed breaks (`fails`). A met claim the check
+    rejected gives the rejection, then the claim's prose. A judge's own
+    unmet vote gives its evidence. The judge's prose for a decided part
+    was written for a `met` claim, so a fixer shown only that prose and a
+    line number has nothing to fix."""
+    facts = []
+    for p in v.get("parts") or []:
+        for f in (p.get("fails") or []) if isinstance(p, dict) else []:
+            ex = ", ".join(f"{x[0]}:{x[1]}-{x[2]}"
+                           for x in f.get("excluded") or [])
+            reason = str(f.get("reason") or "").strip()
+            facts.append(
+                f"{f.get('rule')} decision at {f.get('path')}:"
+                f"{f.get('line_start')}-{f.get('line_end')}"
+                + (f" (case ruled out by {ex})" if ex else "")
+                + (f": {reason}" if reason else ""))
+    if facts:
+        return " | ".join(facts)
+    prose = str(v.get("evidence") or "").strip()
+    if v.get("rejected"):
+        return (f"a met claim the check rejected ({v['rejected']})"
+                + (f": {prose}" if prose else ""))
+    return prose
 
 
 def _delivery_unmet_locations(parts: list | None) -> list[dict]:
@@ -66130,11 +66163,13 @@ def _delivery_decide_verdict(v: dict | None, entries: list[dict],
                              asked: Iterable[int], tree: str | Path,
                              record: str, cache: dict | None = None,
                              texts: str = "",
-                             checks: dict[str, bool] | None = None
+                             checks: dict[str, bool] | None = None,
+                             reasons: dict[str, str] | None = None
                              ) -> dict | None:
     """One judge call's verdict `v` for an item, its parts over the run's
     decisions decided by code (`_delivery_decide_hunk`, with `checks` the
-    break checks' answers): a part answering
+    break checks' answers and `reasons` their reasons; a part decided
+    `unmet` carries its confirmed breaks as `fails`): a part answering
     an `asked` entry with `decisions: true` takes code's status (its
     verifying `at` cites added to its `cites`), or is dropped on no
     answer; an extra part (a `checklist_index` no entry of `asked` has)
@@ -66149,11 +66184,29 @@ def _delivery_decide_verdict(v: dict | None, entries: list[dict],
     decided_ids = {id(p) for p, _, _ in pairs}
     by = {e.get("checklist_index"): e for e in entries if isinstance(e, dict)}
 
-    def decided(p: dict, status: str) -> dict:
+    def decided(p: dict, status: str, on: list[dict]) -> dict:
         ats = [d["at"] for d in p.get("decisions") or []
                if isinstance(d, dict) and isinstance(d.get("at"), dict)]
         cites = [c for c in p.get("cites") or [] if isinstance(c, dict)]
-        return {**p, "status": status, "cites": cites + ats}
+        out = {**p, "status": status, "cites": cites + ats}
+        if status != "unmet":
+            return out
+        # The confirmed breaks it is unmet on, with each check's reason:
+        # the failing fact the item hands on, never the judge's prose
+        # about a part it called met (DESIGN §8, #768).
+        fails: dict[str, dict] = {}
+        for e in on:
+            for b in _delivery_breaks(p, e, tree, record, cache, texts,
+                                      entries) or ():
+                k = _delivery_break_key(b)
+                if (checks or {}).get(k) is True and k not in fails:
+                    fails[k] = {"rule": b["rule"], "path": b["path"],
+                                "line_start": b["at"][0],
+                                "line_end": b["at"][1],
+                                "excluded": [list(x) for x in b["excluded"]],
+                                "reason": (reasons or {}).get(k, "")[:500]}
+        out["fails"] = list(fails.values())
+        return out
 
     parts: list[dict] = []
     for p in v.get("parts") or []:
@@ -66170,12 +66223,12 @@ def _delivery_decide_verdict(v: dict | None, entries: list[dict],
             status = _delivery_decide_hunk(p, mine[0][0], tree, record, cache,
                                            texts, entries, checks)
             if status is not None:
-                parts.append(decided(p, status))
+                parts.append(decided(p, status, [mine[0][0]]))
             continue
         if any(_delivery_decide_hunk(p, e, tree, record, cache, texts,
                                      entries, checks) == "unmet"
                for e, _ in mine):
-            parts.append(decided(p, "unmet"))
+            parts.append(decided(p, "unmet", [e for e, _ in mine]))
     return {**v, "parts": parts,
             "met": bool(parts) and all(p.get("status") == "met"
                                        for p in parts)}
@@ -67676,13 +67729,13 @@ async def _delivery_judge_unmet(
                             f"({_brief_worker_exc(e)}) — they stay "
                             "unanswered")
                         return None
-                    checks = await _check_breaks(
+                    checks, reasons = await _check_breaks(
                         _delivery_verdict_breaks(
                             got, entries, chunk, staging, exec_digest,
                             cite_cache, decision_texts), sid)
                     return _delivery_decide_verdict(
                         got, entries, chunk, staging, exec_digest,
-                        cite_cache, decision_texts, checks)
+                        cite_cache, decision_texts, checks, reasons)
 
                 got = await _gather([_one(c, ch)
                                      for c, ch in enumerate(chunks)])
@@ -67770,20 +67823,22 @@ async def _delivery_judge_unmet(
                                         cite_cache, checklists),
                 raw, staging, exec_digest, cite_cache, checklists)
 
-        async def _check_breaks(breaks: list[tuple[dict, dict]],
-                                sid: str) -> dict[str, bool]:
+        async def _check_breaks(breaks: list[tuple[dict, dict]], sid: str
+                                ) -> tuple[dict[str, bool], dict[str, str]]:
             # Each break a judge call's decisions make goes to its own
             # second judgement before it counts (DESIGN §8 *A break stands
             # only when a second judgement of the code shown confirms it*),
             # shown only the rule, the hunk and the cited lines; it runs in
-            # an empty directory. A failed check is no answer.
+            # an empty directory. A failed check is no answer. Each answer's
+            # reason is kept: a confirmed break's is the failing fact its
+            # part hands on (#768).
             if not breaks:
-                return {}
+                return {}, {}
             empty = st.run_dir / "delivery-break-check"
             _mkdir_private(empty, st.run_dir)
 
             async def _one_check(n: int, brk: dict,
-                                 e: dict) -> tuple[str, bool | None]:
+                                 e: dict) -> tuple[str, bool | None, str]:
                 async with limit:
                     _bump_delivery_judge_workers(st, caps)
                     try:
@@ -67803,20 +67858,23 @@ async def _delivery_judge_unmet(
                         log(f"  delivery_break_check ({phase_label}) {sid}"
                             f"-b{n} failed ({_brief_worker_exc(exc)}) — "
                             "its entry is asked again")
-                        return _delivery_break_key(brk), None
+                        return _delivery_break_key(brk), None, ""
                 v = out.get("violates") if isinstance(out, dict) else None
+                why = out.get("reason") if isinstance(out, dict) else None
                 return (_delivery_break_key(brk),
-                        v if isinstance(v, bool) else None)
+                        v if isinstance(v, bool) else None,
+                        why.strip() if isinstance(why, str) else "")
 
             got = await _gather([_one_check(n, b, e)
                                  for n, (b, e) in enumerate(breaks)])
-            checks = {k: v for k, v in got if v is not None}
+            checks = {k: v for k, v, _ in got if v is not None}
+            reasons = {k: why for k, v, why in got if v is not None}
             yes = sum(1 for v in checks.values() if v)
             log(f"  delivery_break_check ({phase_label}) {sid}: "
                 f"{len(breaks)} break(s), {yes} confirmed, "
                 f"{len(checks) - yes} withdrawn, "
                 f"{len(breaks) - len(checks)} failed")
-            return checks
+            return checks, reasons
 
         async def _ask(prompt: str, turns: int, allowed: set[int],
                        sid: str) -> dict:
@@ -67967,7 +68025,7 @@ async def _delivery_judge_unmet(
             for s in reversed(samples):
                 for v in (s.get("verdicts") or []):
                     if v.get("item_index") == i and v.get("met") is False:
-                        evidence = (v.get("evidence") or "").strip()
+                        evidence = _delivery_vote_evidence(v)
                         break
                 if evidence:
                     break
