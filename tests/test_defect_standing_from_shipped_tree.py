@@ -59,6 +59,7 @@ def _section(prompt: str, head: str) -> list[dict]:
 
 def _reported(f: dict) -> dict:
     return {"kind": "bug", "where": f"{f['path']}:{f['line_start']}",
+            "file": f["path"], "line": f["line_start"],
             "concrete_case": f["explanation"], "actionable": True,
             "fixed": False, "why_ships_a_defect": "reported"}
 

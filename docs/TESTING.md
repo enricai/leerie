@@ -2546,6 +2546,29 @@ Mutations: with the resolver call removed, the resolver tests fail, and
 too, since it is now asked and adds no veto on a still-unmet item. With
 `_apply_shipped_set_aside_answers` a no-op, both operator-answer tests fail.
 
+### A defect's location is typed, never read out of its words (#770)
+
+`tests/test_standing_defect_typed_location.py` pins DESIGN §9 *A defect's
+location is typed, never read out of its words* for #770: the real
+`_run_pr_review`, `_run_final_conformance` (which records the defect it
+leaves, with its typed `file`) and `_redecide_final_defects`, on the
+`tests/test_delivery_redrive.py` `World` (real git, State and run
+repository); only `claude_p` is stubbed. Paths covered: the #770 replay (a
+`where` of `<file> <symbol>`, its file changed by a later step, the
+re-decision silent: the defect leaves, logged as "not the file the pass
+found it in"); the same defect with its file unchanged stays; `where` and
+`file` naming different files, where only the typed `file` decides; the
+re-decision's note shows each standing defect with its `file` and `line`;
+the re-drive's routing (`_solution_defect_file`) reads `file`, never
+`where`; a defect built from a review finding's set-aside carries that
+finding's path and line range (`_set_aside_findings`,
+`_unsettled_set_aside_defect`, `_residual_defect_row`, `_defect_location`);
+and the conformer's schema requires `file` while
+`_validate_conformance_result` rejects an empty `file` or a `line` below 1.
+All seven fail on main, where `where` was split on `:`; with that split put
+back in `_defect_location`, the replay, the `where`/`file` disagreement and
+the routing test fail.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery

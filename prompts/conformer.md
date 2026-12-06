@@ -308,6 +308,12 @@ For **each** defect you find, you MUST give:
   dropped and does not gate.** If you cannot name a concrete case, you have not
   found a defect — do not invent one.
 - `where` — the `file:line` or function the diff should have handled it in.
+- `file` — the repository path of the file that location is in, alone: no
+  line, no function name (`orchestrator/leerie.py`, not
+  `orchestrator/leerie.py:120` or `orchestrator/leerie.py _run_checked_loop`).
+  Leerie reads this field, never `where`, to find the code the defect is in.
+- `line` — optional: the line number in `file` the defect is at, when it is
+  at one line (the first line of the code, for a span).
 - `why_ships_a_defect` — one sentence: what goes wrong at runtime.
 - `fixed` — `true` if **you fixed it in this pass**; omit it (or `false`) if
   you are leaving it for someone else. This matters: a defect reported without
@@ -463,8 +469,9 @@ Return your structured output. Be precise:
   repository, which is the `repo` of your
   subtask's spec. Each `file_updates` entry and each `solution_defects` entry
   carries `repo`, and each `rules_files_read` item is `{"repo": "<alias>",
-  "path": "<path>"}` instead of a bare string. Paths, including the file in a
-  `solution_defects` entry's `where`, are relative to that repository. A
+  "path": "<path>"}` instead of a bare string. Paths, including a
+  `solution_defects` entry's `file` and the file in its `where`, are relative
+  to that repository. A
   `repo` other than the subtask's, or a path outside it, is rejected. In a
   single-repository run the schema has no `repo` field: omit it and keep
   `rules_files_read` a list of strings. The examples below show that shape.
@@ -547,11 +554,14 @@ Return your structured output. Be precise:
   implementer's diff, each with `kind` (one of the step-5 enums),
   `concrete_case` (the specific input/path/site — **must be non-empty and
   concrete**, or the entry is rejected), `where` (`file:line` or function —
-  **must be non-empty**), and `why_ships_a_defect` (one sentence). An empty
+  **must be non-empty**), `file` (the repository path of the file the defect
+  is in, nothing else — **must be non-empty**), `line` (optional: the line
+  number in `file` it is at), and `why_ships_a_defect` (one sentence). An empty
   array `[]` is correct and common for a genuinely complete diff; a non-empty
   array gates the subtask (re-drive the implementer with these as mandatory
   criteria, or block). Never emit a bare `{}` or a defect missing
-  `concrete_case`/`where` — those fail JSON validation as a skipped discipline.
+  `concrete_case`/`where`/`file` — those fail JSON validation as a skipped
+  discipline.
 - `confidence` *(required, advisory)* — the §8 discipline record built in
   step 6: `{conformance: <number 1–10>, basis: <string>, falsifiers_tested:
   [<string>, ...], contradictions_reconciled: [<string>, ...]}`.

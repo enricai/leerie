@@ -74,6 +74,7 @@ def _conformer_result(defect: bool) -> dict:
         # pass: an unfixed defect is what the remaining rounds are for).
         res["solution_defects"] = [{
             "kind": "unhandled_case", "where": "calc.py:1",
+            "file": "calc.py", "line": 1,
             "concrete_case": "add(-1, 1)", "actionable": True}]
     return res
 

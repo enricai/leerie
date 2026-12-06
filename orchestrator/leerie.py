@@ -3243,6 +3243,36 @@ _SOLUTION_DEFECT_KINDS = [
 ]
 
 
+def _solution_defect_schema() -> dict:
+    """The conformer's gating `solution_defects` (DESIGN §9 *The one gating
+    axis: solution completeness*). `fixed` is true when the conformer fixed
+    it here; absent means residual (why a bool rather than a status enum:
+    tests/test_conformer_fixed_defects.py). `where` is the location in
+    words; `file`, and `line` when it is at one line, are the location
+    every mechanical check reads, never `where` (DESIGN §9 *A defect's
+    location is typed*, #770). One line, not a range, and no `minimum` on
+    it — `_validate_conformance_result` checks its bound: a second field or
+    the keyword takes the schema past what
+    tests/test_conformer_schema_size.py bounds."""
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["kind", "concrete_case", "where", "file",
+                         "why_ships_a_defect"],
+            "properties": {
+                "fixed": {"type": "boolean"},
+                "kind": {"type": "string", "enum": _SOLUTION_DEFECT_KINDS},
+                "concrete_case": {"type": "string", "minLength": 1},
+                "where": {"type": "string", "minLength": 1},
+                "file": {"type": "string", "minLength": 1},
+                "line": {"type": "integer"},
+                "why_ships_a_defect": {"type": "string", "minLength": 1},
+            },
+        },
+    }
+
+
 def _set_aside_schema() -> dict:
     """The conformer's `set_aside` (DESIGN §11 *Intent conflicts are settled
     with evidence, else asked*): each shown finding it leaves unfixed, typed;
@@ -4617,25 +4647,7 @@ SCHEMAS: dict[str, dict] = {
             "summary": {"type": "string"},
             # Anti-gaming: a defect gates only with a concrete_case + where
             # (_validate_conformance_result drops the rest as non-actionable).
-            "solution_defects": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["kind", "concrete_case", "where",
-                                 "why_ships_a_defect"],
-                    "properties": {
-                        # True when the conformer fixed it here; absent
-                        # means residual. Why it exists, and why a bool rather
-                        # than a status enum: tests/test_conformer_fixed_defects.py.
-                        "fixed": {"type": "boolean"},
-                        "kind": {"type": "string",
-                                 "enum": _SOLUTION_DEFECT_KINDS},
-                        "concrete_case": {"type": "string", "minLength": 1},
-                        "where": {"type": "string", "minLength": 1},
-                        "why_ships_a_defect": {"type": "string", "minLength": 1},
-                    },
-                },
-            },
+            "solution_defects": _solution_defect_schema(),
             # DESIGN §11: a shown finding left unfixed, typed.
             "set_aside": _set_aside_schema(),
             # DESIGN §9 *Self-reported risk is routed, not read*.
@@ -53864,6 +53876,11 @@ def _validate_conformance_result(result: dict, worktree: str) -> str | None:
             return f"solution_defects[{i}] has empty 'concrete_case'"
         if not (item.get("where") or "").strip():
             return f"solution_defects[{i}] has empty 'where'"
+        if not str(item.get("file") or "").strip():
+            return f"solution_defects[{i}] has empty 'file'"
+        if "line" in item and not (type(item["line"]) is int
+                                   and item["line"] >= 1):
+            return f"solution_defects[{i}] has 'line' that is not a line number"
     return None
 
 
@@ -79681,6 +79698,12 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
             "finding_id": fid, "kind": f.get("kind"), "item": item,
             "where": f"{f.get('path')}:{f.get('line_start')}-"
                      f"{f.get('line_end')}",
+            "file": _pr_finding_path(f),
+            **({"line": f["line_start"]}
+               if type(f.get("line_start")) is int else {}),
+            **({"line_end": f["line_end"]}
+               if type(f.get("line_start")) is int
+               and type(f.get("line_end")) is int else {}),
             "quote": f.get("quote") or "",
             "text": str(f.get("explanation") or "")}
     for u in unmet or []:
@@ -79688,12 +79711,14 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
         if isinstance(i, int) and 0 <= i < len(items):
             out[f"unmet-{i}"] = {
                 "finding_id": f"unmet-{i}", "kind": "unmet_required_item",
-                "item": i, "where": f"required item {i}", "quote": "",
+                "item": i, "where": f"required item {i}", "file": "",
+                "quote": "",
                 "text": str(u.get("evidence") or "")}
     if contract_unmet is not None:
         out["unmet-contract"] = {
             "finding_id": "unmet-contract", "kind": "unmet_defect_contract",
-            "item": "contract", "where": "the defect contract", "quote": "",
+            "item": "contract", "where": "the defect contract", "file": "",
+            "quote": "",
             "text": str(contract_unmet.get("evidence") or "")}
     return out
 
@@ -79863,6 +79888,16 @@ def _settled_set_aside_question(st: "State", finding: dict,
     return None
 
 
+def _finding_location(finding: dict) -> dict:
+    """A shown finding's typed location, for a solution defect built from it
+    (DESIGN §9 *A defect's location is typed*): its `file`, and its lines
+    when it has them. A question's finding recorded before findings carried
+    one has `file` "": no location."""
+    return {"file": str(finding.get("file") or "").strip(),
+            **{k: finding[k] for k in ("line", "line_end")
+               if type(finding.get(k)) is int}}
+
+
 def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
     """A set-aside of the shipping-tree re-decision whose question the
     resolver left open, as an unfixed solution defect until the operator's
@@ -79876,7 +79911,8 @@ def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
                                   f"`{entry.get('reason_kind')}` on a "
                                   "required item, and no settled verdict "
                                   "says yet that the task does not require "
-                                  "it"}
+                                  "it",
+            **_finding_location(finding)}
 
 
 def _refused_set_aside_defect(st: "State", qid: str,
@@ -79893,7 +79929,8 @@ def _refused_set_aside_defect(st: "State", qid: str,
             "where": str(f.get("where") or ""),
             "concrete_case": f"[{f.get('finding_id')}] {f.get('text', '')}",
             "why_ships_a_defect": f"set aside, but the task requires it "
-                                  f"({qid}): {why}"}
+                                  f"({qid}): {why}",
+            **_finding_location(f)}
 
 
 def _apply_set_aside_answers(st: "State") -> None:
@@ -79913,9 +79950,7 @@ def _apply_set_aside_answers(st: "State") -> None:
             continue
         d = _refused_set_aside_defect(st, qid)
         fin.setdefault("residual_defects", []).append(
-            {k: str(d.get(k) or "").strip()
-             for k in ("kind", "where", "concrete_case",
-                       "why_ships_a_defect")})
+            _residual_defect_row(d))
         q["driven"] = True
         added += 1
     if added:
@@ -79946,9 +79981,7 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
                         == _defect_identity(o["row"]))]
         if decision == "yes":
             d = _refused_set_aside_defect(st, qid, o.get("finding"))
-            rows.append({k: str(d.get(k) or "").strip()
-                         for k in ("kind", "where", "concrete_case",
-                                   "why_ships_a_defect")})
+            rows.append(_residual_defect_row(d))
             st.data["intent_questions"][qid]["driven"] = True
         rec["residual_defects"] = rows
         applied += 1
@@ -90517,7 +90550,7 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                           "diagnostics": list(n.get("diagnostics") or [])[:20]})
         elif k == "solution_defect":
             e_ = {"kind": k, "defect_kind": n.get("defect_kind"),
-                  "where": n.get("where"),
+                  "where": n.get("where"), "file": n.get("file"),
                   "concrete_case": n.get("concrete_case"),
                   "why_ships_a_defect": n.get("why")}
             if n.get("previous_attempts"):
@@ -93481,10 +93514,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             key = _solution_defect_key(d)
             if key in rec["defects_driven"]:
                 continue
-            f = _solution_defect_file(d.get("where") or "", allf)
+            f = _solution_defect_file(d, allf)
             n = {"kind": "solution_defect", "key": key,
                  "defect_kind": d.get("kind"),
-                 "where": d.get("where"),
+                 "where": d.get("where"), "file": d.get("file"),
                  "concrete_case": d.get("concrete_case"),
                  "why": d.get("why_ships_a_defect"),
                  "exercised": [f] if f else []}
@@ -94872,10 +94905,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         final_rec["unmeasured_axes"] = timed_out_final
     if final_defects:
         final_rec["residual_defects"] = [
-            {k: str(d.get(k) or "").strip()
-             for k in ("kind", "where", "concrete_case",
-                       "why_ships_a_defect")}
-            for d in final_defects]
+            _residual_defect_row(d) for d in final_defects]
     st.data.setdefault("conformance", {})["_final"] = final_rec
     st.save()
     for w in warnings:
@@ -94902,9 +94932,7 @@ def _format_final_defects_note(defects: list[dict]) -> str:
     """The next final-conformer round's note: the previous round's
     solution defects it reported and did not fix, typed (DESIGN §9,
     final-tree pass)."""
-    rows = [{k: str(d.get(k) or "").strip()
-             for k in ("kind", "where", "concrete_case", "why_ships_a_defect")}
-            for d in defects]
+    rows = [_residual_defect_row(d) for d in defects]
     return ("UNFIXED SOLUTION DEFECTS: the previous round of this pass "
             "reported these solution_defects and did not fix them. Fix each "
             "at its root in this round and report it with fixed: true; one "
@@ -94970,10 +94998,7 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
     (DESIGN §9 *The final conformance's verdict is of the tree that
     ships*): each typed, with its id `defect-<j>`, to be judged on this
     tree."""
-    rows = [{"defect_id": f"defect-{j}",
-             **{k: str(d.get(k) or "").strip()
-                for k in ("kind", "where", "concrete_case",
-                          "why_ships_a_defect")}}
+    rows = [{"defect_id": f"defect-{j}", **_residual_defect_row(d)}
             for j, d in enumerate(defects)]
     return ("UNFIXED SOLUTION DEFECTS: an earlier look at this run's change "
             "reported these solution_defects and the run did not fix them "
@@ -94981,28 +95006,39 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "in solution_defects. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             "`reason_kind` `incorrect`, and as `quote` the exact code, in "
-            "the file its `where` names, that shows it does not hold. Answer "
+            "the file its `file` names, that shows it does not hold. Answer "
             "every one explicitly. One you leave unanswered stays a defect "
             "while the code it was found on is still in this tree — the "
             "review's quoted code at its location, or, when no review quoted "
-            "it, the whole file its `where` names unchanged since it was "
+            "it, the whole file its `file` names unchanged since it was "
             "found; once that code has changed, an unanswered one leaves.\n"
             + json.dumps(rows, indent=1))
 
 
-def _defect_location(where: object) -> tuple[str, int | None, int | None]:
-    """The file and line range a solution defect's `where` names
-    (`file:line`, `file:a-b` or a function, per the conformer's schema): a
-    mechanical split of a path string, the lines None when not given."""
-    w = str(where or "").strip()
-    while w.startswith("./"):
-        w = w[2:]
-    path, _, rest = w.partition(":")
-    m = re.match(r"\s*(\d+)(?:\s*-\s*(\d+))?", rest)
-    if not m:
-        return path.strip(), None, None
-    lo = int(m.group(1))
-    return path.strip(), lo, int(m.group(2) or lo)
+def _residual_defect_row(d: dict) -> dict:
+    """A solution defect as every record and note of them keeps it: its
+    words and its typed location (DESIGN §9 *A defect's location is
+    typed*), the lines only when it has them."""
+    return {**{k: str(d.get(k) or "").strip()
+               for k in ("kind", "where", "concrete_case",
+                         "why_ships_a_defect", "file")},
+            **{k: d[k] for k in ("line", "line_end")
+               if type(d.get(k)) is int}}
+
+
+def _defect_location(d: dict) -> tuple[str, int | None, int | None]:
+    """The file and line range a solution defect is at, from its typed
+    `file`, `line` and `line_end` (DESIGN §9 *A defect's location is
+    typed*) — never out of `where`, its words. The lines None when it has
+    none; the path "" when it has no `file`."""
+    path = str(d.get("file") or "").strip()
+    while path.startswith("./"):
+        path = path[2:]
+    lo = d.get("line")
+    if type(lo) is not int:
+        return path, None, None
+    hi = d.get("line_end")
+    return path, lo, hi if type(hi) is int else lo
 
 
 def _blob_at(st: "State", rev: str, path: str) -> str | None:
@@ -95024,11 +95060,11 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     or None: it stays (DESIGN §9 *The final conformance's verdict is of the
     tree that ships*). It leaves only on evidence about the tree that ships
     (`commit`): set aside as `incorrect` with a quote that is in the file its
-    `where` names there; or the code it was found on gone from it — every
+    typed `file` names there; or the code it was found on gone from it — every
     verified review quote at its location no longer in that file, or, with
     no review quote there, that file not the one on the pass's own tree
     (`pass_tree`). Silence alone never removes it."""
-    path, lo, hi = _defect_location(d.get("where"))
+    path, lo, hi = _defect_location(d)
     if not path:
         return None
     shipped = _blob_at(st, commit, path)
@@ -95269,9 +95305,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         record["error"] = _brief_worker_exc(e)
     else:
         record["result"] = res
-        rows = [{k: str(d.get(k) or "").strip()
-                 for k in ("kind", "where", "concrete_case",
-                           "why_ships_a_defect")}
+        rows = [_residual_defect_row(d)
                 for d in (res.get("solution_defects") or [])
                 if isinstance(d, dict) and str(d.get("where") or "").strip()
                 and str(d.get("concrete_case") or "").strip()]
@@ -95285,18 +95319,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 log(f"  final conformance (shipping tree): defect-{j} "
                     f"[{d.get('kind')}] {d.get('where')} left — {gone}")
                 continue
-            rows.append({k: str(d.get(k) or "").strip()
-                         for k in ("kind", "where", "concrete_case",
-                                   "why_ships_a_defect")})
+            rows.append(_residual_defect_row(d))
             log(f"  final conformance (shipping tree): defect-{j} "
                 f"[{d.get('kind')}] {d.get('where')} stays — not reported "
                 "again, and nothing shows it does not hold on this tree")
         record["residual_defects"] = rows
         record["open_set_asides"] = [
             {**o, "row": None if o["row"] is None else
-             {k: str(o["row"].get(k) or "").strip()
-              for k in ("kind", "where", "concrete_case",
-                        "why_ships_a_defect")}}
+             _residual_defect_row(o["row"])}
             for o in opened]
         # `defects_driven` is what a kept group was handed since the latest
         # judgment: one this judgment reports again is open again (DESIGN §8
@@ -95331,19 +95361,13 @@ def _solution_defect_key(d: dict) -> str:
             + hashlib.sha256(ident.encode("utf-8")).hexdigest()[:16])
 
 
-def _solution_defect_file(where: str, files: Iterable[str]) -> str | None:
-    """The file of `files` a solution defect's `where` (`file:line` or a
-    function, per the conformer's schema) names: the whole string, or its
-    part before the first `:` — a path, compared as a path. None when it
-    names none of them."""
-    w = str(where or "").strip()
-    while w.startswith("./"):
-        w = w[2:]
-    cands = {w, w.split(":", 1)[0].strip()}
-    for f in files:
-        if f in cands:
-            return f
-    return None
+def _solution_defect_file(d: dict, files: Iterable[str]) -> str | None:
+    """The file of `files` a solution defect is in: its typed `file`
+    (`_defect_location`), compared as a path — never read out of `where`
+    (DESIGN §9 *A defect's location is typed*). None when it names none of
+    them."""
+    path = _defect_location(d)[0]
+    return path if path and path in set(files) else None
 
 
 def _format_new_failing_ids(id_diff: dict, limit: int = 10) -> str:

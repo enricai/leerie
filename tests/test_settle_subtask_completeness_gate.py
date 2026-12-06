@@ -191,7 +191,8 @@ def _restore_claude_p(leerie):
 
 
 _DEFECT = {"kind": "unhandled_input", "concrete_case": "empty list",
-           "where": "src.py:10", "why_ships_a_defect": "crashes"}
+           "where": "src.py:10", "file": "src.py", "line": 10,
+           "why_ships_a_defect": "crashes"}
 
 
 def _stub_rounds(leerie_mod, results):

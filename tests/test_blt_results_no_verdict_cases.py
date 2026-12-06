@@ -94,6 +94,7 @@ def world(leerie, tmp_path):
 
 
 DEFECT = {"kind": "bug", "where": "tests/test_flaky.py:1",
+          "file": "tests/test_flaky.py", "line": 1,
           "concrete_case": "an unrelated open defect keeps the loop going",
           "actionable": True, "fixed": False,
           "why_ships_a_defect": "reported"}

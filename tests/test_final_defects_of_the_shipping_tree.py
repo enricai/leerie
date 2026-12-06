@@ -22,6 +22,7 @@ from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
 
 DEFECT = {"kind": "unhandled_case", "where": "src.py:1",
+          "file": "src.py", "line": 1,
           "concrete_case": "f(None) returns None", "actionable": True,
           "why_ships_a_defect": "callers read the result"}
 
@@ -231,7 +232,8 @@ def _set_aside_env(env, *, still_unmet: bool):
         "line_start": 1, "line_end": 1, "quote": "",
         "explanation": "children are not priced"}]}
     finding = {"finding_id": "pr-0", "kind": "unmet_requirement", "item": 0,
-               "where": "src.py:1-1", "text": "children are not priced"}
+               "where": "src.py:1-1", "file": "src.py", "line": 1,
+               "line_end": 1, "text": "children are not priced"}
     st.data["intent_questions"] = {"intent-finding-pr-0": {
         "qid": "intent-finding-pr-0", "source": "set_aside",
         "question": "does the task require pr-0?",

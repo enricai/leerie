@@ -37,10 +37,11 @@ def _key(leerie, st) -> str:
         st.data["conformance"]["_final"]["residual_defects"][0])
 
 
-def _residual(where: str) -> dict:
+def _residual(where: str, file: str) -> dict:
     return {"_final": {"result": None, "warnings": [], "blocked": False,
                        "residual_defects": [{
                            "kind": "unhandled_path", "where": where,
+                           "file": file,
                            "concrete_case": CASE,
                            "why_ships_a_defect": "Enter is sent early"}]}}
 
@@ -49,7 +50,7 @@ ITEMS = [{"item": "a is fixed", "span": "S1", "verifiability": "tree"},
          {"item": "b is fixed", "span": "S2", "verifiability": "tree"}]
 
 
-def _world(leerie, tmp_path, monkeypatch, *, where: str,
+def _world(leerie, tmp_path, monkeypatch, *, where: str, file: str,
            s2_item: bool = False) -> World:
     claims = ({"s2": [{"item_index": 1, "kind": "deliverable"}]}
               if s2_item else None)
@@ -57,7 +58,7 @@ def _world(leerie, tmp_path, monkeypatch, *, where: str,
                "evidence": "missing", "by": ["judge"]}] if s2_item else None)
     w = World(leerie, tmp_path, n_sets=0, items=ITEMS if s2_item else None,
               unmet=unmet, claims=claims)
-    w.st.data["conformance"] = _residual(where)
+    w.st.data["conformance"] = _residual(where, file)
     w.st.save()
     w.install(monkeypatch)
     w.caps["subtask_redrive_rounds"] = 1
@@ -81,7 +82,8 @@ def test_a_defect_a_kept_group_drove_is_not_handed_to_the_next_group(
     # `where` names no subtask's file, so rule 2 routes it to every group.
     # Group 0 drives it and is kept; group 1, left only that note, is
     # skipped and draws no round.
-    w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3")
+    w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3",
+               file="src/elsewhere.ts")
     w.edits = [lambda w: w.write("export const a = 1; // guard\n", "guard")]
     w.run()
     rec = w.st.data["delivery_redrive"]
@@ -102,6 +104,7 @@ def test_a_defect_a_kept_group_drove_is_not_handed_to_the_next_group(
 def test_the_next_group_is_driven_on_its_own_work_without_the_defect(
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3",
+               file="src/elsewhere.ts",
                s2_item=True)
 
     def fix_b(w: World) -> None:
@@ -129,7 +132,8 @@ def test_a_rolled_back_group_leaves_the_defect_open_for_the_next(
     # Group 0 leaves its tree dirty past the re-asks, so it is rolled back:
     # its change is gone, the defect is as open on group 1's start as on the
     # round's, and group 1 is handed it.
-    w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3")
+    w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3",
+               file="src/elsewhere.ts")
 
     def dirty(w: World) -> None:
         (w.staging / "src" / "a.ts").write_text("export const a = 9;\n")
@@ -161,7 +165,8 @@ def test_two_owners_of_the_defect_file_drive_it_once_as_one_group(
     # s3 touches src/a.ts as s1 does: both own the defect, and subtasks that
     # share a file are one session, so it is driven once, by both, and s2,
     # whose diff never reaches it, is not handed it at all.
-    w = _world(leerie, tmp_path, monkeypatch, where="src/a.ts:1")
+    w = _world(leerie, tmp_path, monkeypatch, where="src/a.ts:1",
+               file="src/a.ts")
     plan = json.loads((w.dir / "plan.json").read_text())
     plan["subtasks"]["s3"] = {
         "id": "s3", "title": "A2", "intent": "also a", "change_kind": "fix",
@@ -190,7 +195,7 @@ def test_a_group_a_flip_rolls_back_leaves_its_defect_open(
     # is kept, is handed it.
     r = Replay(leerie, tmp_path, monkeypatch, judge_reads_tree=True,
                edit=[_fix_mul_undo_add, _fix_mul])
-    r.st.data["conformance"] = _residual("calc.py:4")
+    r.st.data["conformance"] = _residual("calc.py:4", "calc.py")
     r.st.save()
     r.run()
     rec = r.st.data["delivery_redrive"]
