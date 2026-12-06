@@ -353,6 +353,23 @@ cannot otherwise converge on a category set, this signal lets the
 orchestrator recognize the task is already done rather than treating
 non-convergence as an error.
 
+## Issues the task fixes
+
+When the task says this run fixes, closes or resolves an issue, list each
+such issue in `fixes_issues`, so the pull request closes it on merge:
+
+- `reference` (string): the reference exactly as the task writes it — an
+  issue number with its `#`, an `owner/name#N` form, or an issue URL —
+  copied character for character from the task or a report it inlines.
+- `repository` (string or null): the `owner/name` the reference names (a
+  URL or an `owner/name#N` form names one); null for a bare `#N`.
+- `number` (integer): the issue number.
+
+List only the issues the task asks this run to fix. A reference the task
+only cites — background, "see also", "related to", "like the one in", a
+prior fix, a duplicate — is not listed: the pull request would close it.
+An empty array when the task names no issue to fix.
+
 ## Output
 
 Return **only** this JSON object as your final message — no prose, no fences:
@@ -391,7 +408,8 @@ Return **only** this JSON object as your final message — no prose, no fences:
      "verifiability": "tree", "untouched_paths": []}
   ],
   "likely_already_satisfied": false,
-  "likely_already_satisfied_evidence": ""
+  "likely_already_satisfied_evidence": "",
+  "fixes_issues": []
 }
 ```
 

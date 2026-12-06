@@ -113,11 +113,16 @@ Do **not** write any of these sections yourself: `## Unconverged`,
 `## Untested after re-drive`,
 `## Integration content loss`, `## Repository merge checks still red`,
 `## Existing tests changed by this run`,
-`## Advisory (not verified by this run)` (nor a `## ⚠ Residual risks`
-section). The orchestrator renders them from the run's typed state and
-appends them after your body (DESIGN §6 — the append is code-owned so no
+`## Advisory (not verified by this run)`, `## Issues this PR fixes` (nor a
+`## ⚠ Residual risks` section). The orchestrator renders them from the
+run's typed state and appends them after your body (DESIGN §6 — the append is code-owned so no
 composition step can summarize a caveat away). Writing one yourself would
 render it twice, so any you write is removed.
+
+Do not write an issue-closing line (a closing keyword followed by an issue
+reference) either: the orchestrator writes one for each issue the task says
+this run fixes, under `## Issues this PR fixes`, and never for an issue the
+task only mentions.
 
 ## Output
 
