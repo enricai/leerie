@@ -17674,6 +17674,32 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    fixed it in one commit. A defect the run finds while budget remains is
    driven, wherever it is found; it stays in the outcome's reasons while
    the latest judgment reports it.
+   A kept group's effect on the defects it was handed is part of its
+   verdict, as its effect on a failing case is. Its group is kept whatever
+   its commit did to the defect, because nothing re-verifies a defect
+   mechanically between two judgments. So the next judgment is that
+   verdict: a defect it reports again under the same key, which a kept
+   group was handed since the judgment before, was not fixed by that
+   group's commit. The judgment records this on each such group, once
+   (`defects_refound`). A group judged once is never judged again, so a
+   defect that comes back later is never charged to an older attempt.
+   The defect's next note carries every earlier attempt the judgments
+   found did not fix it, as a range of commits to read, unless its group
+   was rolled back later: then its change is gone from the tree, and
+   nothing is left to read. The next fixer is told that those commits
+   were kept and the same concrete case still holds at the same place,
+   so it looks for why the case still fails rather than re-making the
+   same change. This is the same rule an item's probe-passing rollback
+   follows (rule 8, *A fix that passed is not a fix that did not pass*):
+   a later fixer is told what an earlier attempt did and how it ended.
+   Measured (#763, leerie 0.113.119 and 0.113.121, two unattended runs of
+   a TypeScript repository): in one run, a kept group was handed the same
+   key in rounds 9, 10 and 12 and the judgment after each reported it
+   again; in the other, two keys were driven and kept in round 2,
+   reported again, driven and kept again in round 5, and reported again
+   at the end, which was `unconverged` on 5 solution defects. Each note
+   was the same text as the one before, and no worker was told an earlier
+   kept commit had tried it.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
