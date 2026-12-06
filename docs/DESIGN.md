@@ -19746,6 +19746,21 @@ HEAD (`_ref_less_clone`, §6 *The run's own repository*), made in the
 replay's temporary directory and removed with whatever it made — never
 the checkout itself.
 
+**Such a checkout is one call's own.** Its path names the call, not only
+the kind of worker: two calls of one kind that run at once — falsifier
+probes each asking the `intent_resolver` to settle its reading — each get
+a checkout of their own. A path named after the kind alone was shared by
+every call of that kind, and each call removes its path before adding
+the checkout and again when it is done, so one resolver's set-up deleted
+the tree the other's worker was about to run in; its confined launch then
+found no working directory, which leerie rightly takes as a command it
+cannot confine, and the run stopped on an environment failure of its own
+making (#754). Only one
+orchestrator owns a run directory, so a path a live call holds is never
+reused; the removal before the add now reaches only what a stopped
+process left at that path, and anything else such a process left goes
+with the run's worktrees at its cleanup.
+
 **A worker leaves its tree clean.** The invariant (I1): *after every
 worker that runs in a tree leerie measures, integrates or ships, I1's
 checker (*Exact*, below) reads nothing in that tree, and
