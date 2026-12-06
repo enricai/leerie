@@ -51211,8 +51211,9 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                 elif u.get("reason") == "no_code_target":
                     reasons.append(
                         f"item {i} is a constraint over the whole change "
-                        "whose unmet evidence names no code a subtask "
-                        "changed, so no re-drive worker could be handed it")
+                        "whose unmet evidence names no code this run wrote "
+                        "that a re-drive worker may change, so no re-drive "
+                        "worker could be handed it")
                 elif u.get("reason") == "after_last_round":
                     reasons.append(
                         f"item {i}'s unmet evidence was confirmed on the "
@@ -82550,22 +82551,26 @@ def _redrive_kept_files(staging: Path, rec: dict,
 
 def _redrive_location_owners(staging: Path, rec: dict,
                              subfiles: dict[str, list[str]],
-                             locs: list) -> list[str]:
-    """The subtasks that wrote the lines a judge's typed `locations` cite.
+                             locs: list, base: str) -> list[str]:
+    """The subtasks that own the lines a judge's typed `locations` cite.
 
     A location with `start_line` is blamed at the staging HEAD
     (`git --literal-pathspecs blame -L s,e --porcelain`; SHA-1 or SHA-256
     headers); a blamed commit owns the line for the subtask whose
     `leerie: integrate <sid>` merge (`<merge>^1..<merge>`) or kept re-drive
     group (`pre_sha..post_sha`, members only) contains it.
-    A line blamed to any other commit routes to no one: a pre-run commit,
-    a conformer or acceptance-repair commit, or a subtask no longer
-    routed (blocked, accepted). Ownership is who wrote the line, in any
-    file but a vendored one: a test file's cited lines route too. A
-    location without line numbers falls back to whole-file matching
-    (`subfiles | _redrive_kept_files`, production files only), so a
-    line-less test or vendored location never routes.
-    Git only: no language knowledge."""
+    A blamed commit the run wrote outside every routed subtask's
+    (`base..HEAD`, less a non-routed subtask's integrate merge) — a
+    final-tree conformer or acceptance-repair commit — is the run's own
+    change: its line is owned by the routed subtasks whose diff touches the
+    cited path, else by every routed subtask (DESIGN §8 *Delivery re-drive*
+    rule 2, #772). A line blamed to any other commit routes to no one: a
+    pre-run commit, or a subtask no longer routed (blocked, accepted).
+    Ownership is who wrote the line, in any file but a vendored one: a test
+    file's cited lines route too. A location without line numbers falls
+    back to whole-file matching (`subfiles | _redrive_kept_files`,
+    production files only), so a line-less test or vendored location never
+    routes. Git only: no language knowledge."""
 
     def revs(rng: str) -> set[str]:
         r = subprocess.run(["git", *_tree_git_args(staging), "rev-list",
@@ -82597,6 +82602,36 @@ def _redrive_location_owners(staging: Path, rec: dict,
                             wrote.setdefault(str(m_), set()).update(cs)
         return wrote
 
+    run_own: set[str] | None = None
+
+    def run_written() -> set[str]:
+        """The commits the run wrote that no routed subtask's set holds and
+        no non-routed subtask's integrate merge brought in."""
+        nonlocal run_own
+        if run_own is None:
+            run_own = revs(f"{base}..HEAD")
+            for cs in commits().values():
+                run_own -= cs
+            log_ = subprocess.run(
+                ["git", *_tree_git_args(staging), "log", "--first-parent",
+                 "--format=%H%x09%s", f"{base}..HEAD"],
+                capture_output=True, text=True, check=False).stdout
+            for line in log_.splitlines():
+                sha, _, subject = line.partition("\t")
+                sid = subject.removeprefix("leerie: integrate ")
+                if sid != subject and sid not in subfiles:
+                    run_own -= revs(f"{sha}^1..{sha}")
+        return run_own
+
+    kept_files: dict[str, set[str]] | None = None
+
+    def files_of(sid: str) -> set[str]:
+        nonlocal kept_files
+        if kept_files is None:
+            kept_files = _redrive_kept_files(staging, rec, list(subfiles))
+        return {os.path.normpath(str(f)) for f in
+                set(subfiles[sid]) | kept_files.get(sid, set())}
+
     whole: set[str] = set()
     out: list[str] = []
     for x in locs:
@@ -82623,15 +82658,14 @@ def _redrive_location_owners(staging: Path, rec: dict,
             continue
         blamed = {ln.split()[0] for ln in r.stdout.splitlines()
                   if re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+", ln)}
-        for sid, cs in commits().items():
-            if blamed & cs and sid not in out:
-                out.append(sid)
+        owners = [sid for sid, cs in commits().items() if blamed & cs]
+        if blamed & run_written():
+            owners += ([sid for sid in subfiles if path in files_of(sid)]
+                       or list(subfiles))
+        out += [sid for sid in owners if sid not in out]
     if whole:
-        touched = _redrive_kept_files(staging, rec, list(subfiles))
         for sid in subfiles:
-            fs = {os.path.normpath(str(f)) for f in
-                  set(subfiles[sid]) | touched.get(sid, set())}
-            if whole & fs and sid not in out:
+            if whole & files_of(sid) and sid not in out:
                 out.append(sid)
     return [sid for sid in subfiles if sid in out]
 
@@ -93322,7 +93356,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if ex & (set(subfiles[sid]) | touched.get(sid, set()))]
 
     def location_owners(locs: list) -> list[str]:
-        return _redrive_location_owners(staging, rec, subfiles, locs)
+        # `base_sha` is recorded when the run branch is cut (phase_execute),
+        # long before any re-drive: it is always set here.
+        return _redrive_location_owners(staging, rec, subfiles, locs,
+                                        str(_diff_base(st)))
 
     def item_split() -> tuple[list[dict], list[dict]]:
         dg = st.data.get("delivery_gate") or {}

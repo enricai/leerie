@@ -1565,9 +1565,10 @@ def _prompt_entries(prompt: str) -> list[dict]:
 def test_each_group_is_shown_only_the_lines_its_members_wrote(
         leerie, tmp_path, monkeypatch):
     """One process item cites s1's line, s2's line and a conformer's line.
-    Driven end to end, s1's group is shown only s1's line, s2's only s2's,
-    and the conformer's line reaches no worker (DESIGN §8 *Delivery
-    re-drive* rule 4: a note carries only its recipients' locations)."""
+    Driven end to end, s1's group is shown only s1's line, s2's only s2's
+    (DESIGN §8 *Delivery re-drive* rule 4: a note carries only its
+    recipients' locations), and the conformer's line, the run's own change,
+    reaches s1, whose diff touches src/a.ts, and not s2 (rule 2, #772)."""
     items = [{"item": "no change swallows errors", "span": "S1",
               "verifiability": "tree"}]
     a2 = {"path": "src/a.ts", "start_line": 2, "end_line": 2}
@@ -1606,4 +1607,4 @@ def test_each_group_is_shown_only_the_lines_its_members_wrote(
         shown[sid] = [e.get("locations") for e in
                       _prompt_entries(c["prompt"])
                       if e["kind"] == "unmet_item"]
-    assert shown == {"s1": [[a2]], "s2": [[b2]]}
+    assert shown == {"s1": [[a2, a3]], "s2": [[b2]]}

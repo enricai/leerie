@@ -17770,13 +17770,31 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    line-level. A subtask's diff is its `leerie: integrate <sid>` merge
    and every kept re-drive group it was a member of, since a group's
    commit is its members' change too, and a subtask owns a location when
-   that diff added or changed lines inside the cited range. Ownership is
-   who wrote the line, so a line blamed to any other commit has no owner:
-   a commit before the run, a conformer or acceptance-repair commit (it
-   is no subtask's work, and handing its lines to a subtask that merely
-   touched the file would drive the wrong worker), or a subtask no longer
-   routed (blocked, accepted). Such a line is recorded with reason
-   `no_code_target`, where the outcome shows it. The note's locations are
+   that diff added or changed lines inside the cited range. Every line
+   the run itself wrote has an owner a re-drive can hand evidence to. A
+   commit the run made outside every subtask's diff — the final-tree
+   conformer's, an acceptance repair's, any other commit between the
+   run's base and the staging head (`base_sha..HEAD`) — is the run's own
+   change, just as a subtask's commits are, and is owned the way the whole
+   change is: by the routed subtasks whose diff touches the cited path,
+   else by every subtask the re-drive may drive (the same fallback an
+   unclaimed item takes). Only a line the run did not write, or must not
+   drive, has no owner: a commit before the run (reachable from
+   `base_sha`), a vendored path, or a subtask no longer routed (blocked,
+   accepted: its `leerie: integrate <sid>` merge's commits are its own,
+   and the operator's call stands). Such a line is recorded with reason
+   `no_code_target`, where the outcome shows it as evidence that "names no
+   code this run wrote that a re-drive worker may change". Before this, a
+   conformer or acceptance-repair commit was no one's, on the reasoning
+   that handing its lines to a subtask that merely touched the file would
+   drive the wrong worker; but no worker at all was driven, and the item
+   could not converge. In an unattended run (a TypeScript repository,
+   leerie 0.113.125, #772) all three judge samples voted the "root cause,
+   no regressions" constraint unmet, citing about 25 lines of a helper:
+   17 were blamed to the run's own `conformer:` commit made after the
+   subtasks were integrated, 8 to commits before the run. The run ended
+   `unconverged` on `no_code_target`, its outcome saying the evidence
+   "names no code a subtask changed" — false. The note's locations are
    decided per location and per recipient: a note carries only the
    locations whose blame owner is among the subtasks it is handed to, and
    none when no location has an owner among them. A location owned by
@@ -19116,8 +19134,8 @@ confirmed after the last round began — by the re-check of the tree that
 ships — and no re-drive time remained to swing at it), else `no_owner`; for a
 key no note may carry, `unreproducible` (a probe no fixer may be shown) or
 `no_code_target` (a process item with no shown probe and no typed
-offending location, or none whose cited lines a subtask's own commits
-wrote). A key whose note was already handed and whose fix did not pass is
+offending location, or none whose cited lines the run wrote and a routed
+subtask owns, rule 2). A key whose note was already handed and whose fix did not pass is
 not recorded here at all: it reached a worker, and its item stays unmet by
 the ordinary path. Before this, an item counted as reached once any round had
 driven it, whatever it was driven on. In 87580f62, item 8 was driven in

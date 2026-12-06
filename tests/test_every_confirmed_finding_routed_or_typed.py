@@ -261,7 +261,8 @@ def test_a_process_item_with_no_code_target_is_typed(
          "reason": "no_code_target"}]
     w.L._decide_outcome(w.st, any_commits=True)
     assert ("item 0 is a constraint over the whole change whose unmet "
-            "evidence names no code a subtask changed, so no re-drive worker "
+            "evidence names no code this run wrote that a re-drive worker "
+            "may change, so no re-drive worker "
             "could be handed it") in w.st.data["outcome_reasons"]
 
 

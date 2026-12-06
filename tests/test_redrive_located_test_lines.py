@@ -178,12 +178,15 @@ def _repo(tmp_path):
 
 def test_blame_owns_a_test_files_lines_like_any_others(leerie, tmp_path):
     r = _repo(tmp_path)
+    base = _git(r, "rev-list", "-1", "--grep=^pre-run$", "HEAD")
     own = lambda loc: leerie._redrive_location_owners(  # noqa: E731
-        r, {}, {"s1": [], "t1": []}, [loc])
+        r, {}, {"s1": [], "t1": []}, [loc], base)
     assert own({"path": ADDED, "start_line": 2, "end_line": 3}) == ["t1"]
-    # The conformer's line, a pre-run test line, a vendored line written by
-    # t1, and a test location naming no line: no one's.
-    assert own({"path": ADDED, "start_line": 4}) == []
+    # The conformer's line is the run's own (#772): no routed subtask's
+    # production diff holds the test file, so every routed subtask owns it.
+    assert own({"path": ADDED, "start_line": 4}) == ["s1", "t1"]
+    # A pre-run test line, a vendored line written by t1, and a test
+    # location naming no line: no one's.
     assert own({"path": "src/old.test.ts", "start_line": 1}) == []
     assert own({"path": "node_modules/p/i.test.js", "start_line": 2}) == []
     assert own({"path": ADDED}) == []
