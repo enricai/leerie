@@ -7673,8 +7673,8 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
-`tests/test_falsifier_reading_settled.py` (11 tests; DESIGN §8 *A
-confirmed probe's reading is the task's to settle*, #699), through the real
+`tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
+confirmed probe's reading is the task's to settle*, #699, #760), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload
 lists every other required item and not its own, and a single-item payload
 is unchanged; a sample whose probe fails under B\* but whose
@@ -7689,6 +7689,16 @@ reads the same sample confirmed with no new falsifier call;
 `_falsifier_reading_conflicts` keeps only quotes of another named item; the
 same-item trade helpers and their contest's words. With the reading gate
 disabled, 3 of 11 fail (the asking, conflict and open-question cases).
+#760's four: the falsifier's schema requires `stated_by`, its payload's
+other-items header asks for it and the sample keeps it; a settled reading
+whose behaviour another item states asks nothing; an open one records only
+the verified `stated_by` entry (a fabricated quote, its own item, an index
+out of range dropped) and its question names that item's words and quote
+as the words the reading was judged against; `_falsifier_reading_stated_by`
+keeps only quotes of another named item. On the commit before the rule 5
+of 15 fail (three of the four new ones, and the two whose exact `reading`
+record now carries `stated_by`); with `_falsifier_reading_stated_by`
+returning [] 2 fail (the open-question and quote-check cases).
 `tests/test_ratchet_watches_probe_made_pass.py::test_an_items_two_probes_traded_twice_contest_its_probe`
 drives the real re-drive: round 1 fixes `mul` and item 1's probe is
 watched, the re-check confirms a second probe of item 1 that reads it the

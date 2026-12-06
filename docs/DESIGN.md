@@ -16855,13 +16855,17 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      with them). Not benched; the Q2 numbers do not describe it.
   9. its input lists the task's other required items, each with its
      parts, after THE ITEM TO CHECK (absent when there is none), and its
-     output carries `reading_settled` — whether the item's own words settle
-     the reading its probe asserts — and `conflicts_with`, each other
-     required item whose stated behaviour cannot hold together with what
-     the probe asserts, with a verbatim quote of that item; the prompt's
-     Output section names both (*A confirmed probe's reading is the
-     task's to settle* below says what code does with them, #699). Not
-     benched; the Q2 numbers do not describe it.
+     output carries `stated_by`, each other required item whose words
+     state the behaviour its probe asserts (#760), `reading_settled` —
+     whether the words that state that behaviour, the item's own and every
+     `stated_by` item's, settle the reading its probe asserts — and
+     `conflicts_with`, each other required item whose stated behaviour
+     cannot hold together with what the probe asserts, each entry with a
+     verbatim quote of that item; the prompt's Output section names all
+     three, and the other items' header names `stated_by` and
+     `conflicts_with` (*A confirmed probe's reading is the task's to
+     settle* below says what code does with them, #699). Not benched; the
+     Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -17487,28 +17491,44 @@ prose code may not read (§12), and a round that made the new probe pass
 flipped an earlier confirmed probe of the same item that read it the
 other way, was rolled back, and the pair alternated. Each fresh probe is
 a fresh evidence key, so rule 8 handed every one a swing, and the
-re-drive was bounded only by its time budget. So:
+re-drive was bounded only by its time budget.
+
+A probe's reading is decided against the words that state the behaviour it
+asserts, which need not be the probed item's. Measured on three unattended
+runs of one repository in one night (leerie 0.113.119 to 0.113.120, #760):
+each stopped to ask a person (exit 10) about a sample of the task's
+whole-change quality item ("fix the root cause in a general way… no
+regressions"), whose probe asserted a specific behaviour that another,
+behavioural item states — in one, in so many words. A quality item never
+states a specific behaviour, so judged on its words alone every such
+reading was unsettled, and the item that does state it was never
+consulted. So:
 
 1. *The falsifier sees the task's other required items and types its
    reading.* Its input lists every other required item with its parts
    (*What ships is what was measured*, item 9), and its output carries
-   `reading_settled`, whether the item's own words settle the reading
-   its probe asserts or it picked one of several the words leave open,
-   and `conflicts_with[]` (`{item_index, item_quote}`), each other item
-   whose stated behaviour cannot hold together with what the probe
-   asserts. Code checks each conflict's quote verbatim (whitespace
-   collapsed) against the named item's sentence or one of its parts, and
-   drops one that fails or names the probed item itself.
+   `stated_by[]` (`{item_index, item_quote}`), each other item whose words
+   state the behaviour its probe asserts; `reading_settled`, whether the
+   words that state that behaviour — the item's own and every `stated_by`
+   item's — settle the reading its probe asserts or it picked one of
+   several those words leave open; and `conflicts_with[]` (`{item_index,
+   item_quote}`), each other item whose stated behaviour cannot hold
+   together with what the probe asserts. Code checks each `stated_by` and
+   conflict quote verbatim (whitespace collapsed) against the named item's
+   sentence or one of its parts, and drops one that fails or names the
+   probed item itself.
 2. *A contested reading is the intent resolver's question.* A sample the
    gates confirmed (and, for a "no regressions" item, whose probe passed
    on the run's start) whose `reading_settled` is false or that names a
    verified conflict is not confirmed by that: its probe is saved, and it
    becomes an intent question (§11, source (e)) naming the item, the
-   probe's case and assertion, the conflicts with their quotes and every
-   required item in its words: does the task require the behaviour this
-   probe asserts? Only `yes`, a settled trusted verdict or the user's,
-   confirms it. `no` leaves it unconfirmed, no evidence for any reader,
-   and the item's other samples run as before. An open question is asked
+   probe's case and assertion, the verified `stated_by` items with their
+   quotes as the words the reading was judged against, the conflicts with
+   their quotes and every required item in its words: does the task
+   require the behaviour this probe asserts? Only `yes`, a settled
+   trusted verdict or the user's, confirms it. `no` leaves it
+   unconfirmed, no evidence for any reader, and the item's other samples
+   run as before. An open question is asked
    once the item's samples have run (unattended: exit 10, as source (c)),
    and the answer decides the same sample: the question keeps the sample
    and the commit it was taken on, so a resume — whatever its caller

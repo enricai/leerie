@@ -5461,8 +5461,8 @@ SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
                      "item_span_quote", "entry_point", "observed_deviation",
-                     "untested_scope", "reading_settled", "conflicts_with",
-                     "reason"],
+                     "untested_scope", "stated_by", "reading_settled",
+                     "conflicts_with", "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -5485,10 +5485,24 @@ SCHEMAS: dict[str, dict] = {
             "observed_deviation": {"type": "string"},
             "untested_scope": {"type": "array", "items": {"type": "string"}},
             # The sample's reading, as data (DESIGN §8 *A confirmed probe's
-            # reading is the task's to settle*, #699): whether the item's own
-            # words settle what the probe asserts, and each other required
-            # item whose stated behaviour cannot hold together with it, with
-            # a verbatim quote code checks (`_falsifier_reading_conflicts`).
+            # reading is the task's to settle*, #699, #760): each other
+            # required item whose words state the behaviour the probe
+            # asserts; whether those words and the item's own settle it; and
+            # each other required item whose stated behaviour cannot hold
+            # together with it — every entry with a verbatim quote code checks
+            # (`_falsifier_item_quotes`).
+            "stated_by": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["item_index", "item_quote"],
+                    "properties": {
+                        "item_index": {"type": "integer", "minimum": 0},
+                        "item_quote": {"type": "string"},
+                    },
+                },
+            },
             "reading_settled": {"type": "boolean"},
             "conflicts_with": {
                 "type": "array",
@@ -80654,8 +80668,9 @@ def _falsifier_user_prompt(task: str, item: dict, own: str | None,
              for j, it in others]
     if other:
         lines += ["OTHER REQUIRED ITEMS of this task (not yours to check; "
-                  "name in `conflicts_with` any whose stated behaviour "
-                  "cannot hold together with what your probe asserts):",
+                  "name in `stated_by` any whose words state the behaviour "
+                  "your probe asserts, and in `conflicts_with` any whose "
+                  "stated behaviour cannot hold together with it):",
                   json.dumps(other, indent=1), ""]
     if base_claim:
         lines += [_FALSIFIER_BASE_START, ""]
@@ -81268,16 +81283,16 @@ def _falsifier_persist_final(st: "State", progress: dict) -> None:
     st.save()
 
 
-def _falsifier_reading_conflicts(res: dict, normalized: list[dict],
-                                 i: int) -> list[dict]:
-    """The sample's `conflicts_with` entries that check (DESIGN §8 *A
-    confirmed probe's reading is the task's to settle*): another item of
-    `normalized` than `i`, whose quote, whitespace collapsed, is inside that
-    item's sentence or one of its parts. Each is `{item_index, item_quote}`,
-    once per item and quote."""
+def _falsifier_item_quotes(entries: object, normalized: list[dict],
+                           i: int) -> list[dict]:
+    """The `{item_index, item_quote}` entries of a sample's reading that
+    check (DESIGN §8 *A confirmed probe's reading is the task's to settle*):
+    another item of `normalized` than `i`, whose quote, whitespace
+    collapsed, is inside that item's sentence or one of its parts. Once per
+    item and quote."""
     out: list[dict] = []
     seen: set[tuple[int, str]] = set()
-    for c in res.get("conflicts_with") or []:
+    for c in entries if isinstance(entries, list) else []:
         j = c.get("item_index") if isinstance(c, dict) else None
         if (not isinstance(j, int) or isinstance(j, bool) or j == i
                 or not 0 <= j < len(normalized)):
@@ -81292,18 +81307,38 @@ def _falsifier_reading_conflicts(res: dict, normalized: list[dict],
     return out
 
 
+def _falsifier_reading_conflicts(res: dict, normalized: list[dict],
+                                 i: int) -> list[dict]:
+    """The sample's `conflicts_with` entries that check
+    (`_falsifier_item_quotes`)."""
+    return _falsifier_item_quotes(res.get("conflicts_with"), normalized, i)
+
+
+def _falsifier_reading_stated_by(res: dict, normalized: list[dict],
+                                 i: int) -> list[dict]:
+    """The sample's `stated_by` entries that check
+    (`_falsifier_item_quotes`): the other items whose words state the
+    behaviour its probe asserts, against which, with the item's own, its
+    `reading_settled` was judged (#760)."""
+    return _falsifier_item_quotes(res.get("stated_by"), normalized, i)
+
+
 def _falsifier_reading_contested(res: dict, normalized: list[dict],
                                  i: int) -> dict | None:
-    """`{reading_settled, conflicts}` when the sample's own typed facts
-    contest its reading — the item's words do not settle what its probe
-    asserts (`reading_settled` false), or another item's stated behaviour
-    cannot hold together with it (a verified conflict) — else None. Read
-    from the fields only, never the sample's prose (§12)."""
+    """`{reading_settled, conflicts, stated_by}` when the sample's own typed
+    facts contest its reading — the words that state what its probe asserts
+    (the item's own and its verified `stated_by` items') do not settle it
+    (`reading_settled` false), or another item's stated behaviour cannot
+    hold together with it (a verified conflict) — else None. `stated_by`
+    carries the verified entries, so the question names the words the
+    reading was judged against. Read from the fields only, never the
+    sample's prose (§12)."""
     conflicts = _falsifier_reading_conflicts(res, normalized, i)
     unsettled = res.get("reading_settled") is False
     if not (unsettled or conflicts):
         return None
-    return {"reading_settled": not unsettled, "conflicts": conflicts}
+    return {"reading_settled": not unsettled, "conflicts": conflicts,
+            "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
 
 
 def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
@@ -81316,8 +81351,15 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
     text, _ = _item_text_parts(normalized[i])
     why: list[str] = []
     if not contested.get("reading_settled"):
-        why.append("the falsifier judged that the item's own words do not "
-                   "settle the reading its probe asserts")
+        stating: list[str] = []
+        for c in contested.get("stated_by") or []:
+            other, _ = _item_text_parts(normalized[c["item_index"]])
+            stating.append(f", and item {c['item_index']} (\"{other}\"), "
+                           f"which says \"{c['item_quote']}\"")
+        why.append("the falsifier judged that the words stating the "
+                   "behaviour its probe asserts — the item's own"
+                   + "".join(stating)
+                   + " — do not settle the reading it asserts")
     for c in contested.get("conflicts") or []:
         other, _ = _item_text_parts(normalized[c["item_index"]])
         why.append(f"the falsifier found its probe cannot hold together "
@@ -81577,8 +81619,8 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         rec.update({key: res.get(key) for key in (
             "verdict", "probe_path", "case_name", "assertion_quote",
             "item_span_quote", "entry_point", "observed_deviation",
-            "untested_scope", "reading_settled", "conflicts_with",
-            "reason")})
+            "untested_scope", "stated_by", "reading_settled",
+            "conflicts_with", "reason")})
         # A probe of the item's test outcome — the whole item, or the part
         # its quote lies in — asserts a regression, whatever the item's
         # shape (#698).
