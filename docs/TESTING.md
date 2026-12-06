@@ -7409,6 +7409,20 @@ real `_run_final_conformance`, which now runs its conformer instead of
 `_judge_checkout(share_ignored=True)`; `_ci_discover` and
 `_integration_judge_verdict` run in their own checkouts. Tests that fake
 git with a made-up commit use `tests.conftest.judge_checkout_in_place`.
+`tests/test_judge_checkout_per_invocation.py` (3 tests, DESIGN §8 *Such a
+checkout is one call's own*, #754) drives the real `_judge_checkout` over
+real git, the run's own repository and `setup-run.sh`'s staging: two
+`"intent-resolver"` calls in flight, the first holding its checkout while
+the second enters and leaves, and the first's tree still reads the
+committed file (on a path named after the kind alone the second's set-up
+and removal deleted it, as in the run that stopped on a refused
+confinement); the paths differ and both are removed, registrations too.
+Sequential calls of one name get consecutive numbered paths under the
+run's helper worktrees, and what a stopped process left at a numbered path
+is removed before the checkout is made there. Mutation-checked: the path
+back to `_helper_worktree_path(st, name)` fails all three.
+`tests/test_delivery_gate.py` reads the judge's `cwd` as the numbered
+`delivery-judge-<n>` path.
 `tests/test_payload_only_workers.py` (7 tests) drives `capture_repo_deps` and
 `_compose_pr_via_llm` through the real `claude_p` (`_invoke` stubbed) and
 reads the argv and cwd: an empty `<run_dir>/payload-only/`, `--allowedTools

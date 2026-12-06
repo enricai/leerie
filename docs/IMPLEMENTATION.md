@@ -10957,7 +10957,12 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     (`"delivery-ratchet"`, passed to `_ratchet_judge_packs(..., cwd, ...)`)
     — is `async with _judge_checkout(st, staging, name) as cwd`, always: a
     detached checkout of staging's HEAD (or of `rev=`, for the
-    integration judge) at `_helper_worktree_path(st, name)`
+    integration judge) at `_helper_worktree_path(st, f"{name}-{n}")`,
+    `n` the next value of the module-level `_JUDGE_CHECKOUT_SEQ`
+    (`itertools.count(1)`, per process), taken at entry, so two calls of
+    one `name` in flight never share, remove or replace each other's
+    checkout (DESIGN §8 *Such a checkout is one call's own*); the removal
+    before the add reaches only what a stopped process left there
     (`_worktree_add_detached_async(st, wt, head, repo=staging)` —
     `repo`, default `st.repo_root`, is the checkout git runs in), no
     dependency install unless `share_ignored=True` (the `pr_reviewer`:

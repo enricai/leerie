@@ -150,8 +150,11 @@ def test_clean_first_pass_costs_one_sample(leerie, tmp_path, monkeypatch):
     # Judge scope pins: read-only tools, a checkout of staging's HEAD as
     # cwd (`_judge_checkout`, DESIGN §8), non-autonomous.
     assert calls[0]["allowed_tools"] == leerie.TREE_READER_TOOLS
+    # The checkout is this call's own (DESIGN §8 *Such a checkout is one
+    # call's own*): `delivery-judge-<n>`, `n` the call's number.
+    n = calls[0]["cwd"].rsplit("-", 1)[1]
     assert calls[0]["cwd"] == str(leerie._helper_worktree_path(
-        st, "delivery-judge"))
+        st, f"delivery-judge-{int(n)}"))
     assert calls[0]["autonomous"] is False
 
 

@@ -45,6 +45,7 @@ import hashlib
 import importlib.util
 import io
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -66238,6 +66239,13 @@ def _head_identity(tree: str | Path | None) -> tuple[str, str]:
     return got[0], got[1]
 
 
+# Numbers every `_judge_checkout` call in this process, so its checkout's
+# path names the call and not only its kind (DESIGN §8 *Such a checkout is
+# one call's own*): two resolvers named "intent-resolver" in flight each
+# removed the path the other's worker ran in (#754).
+_JUDGE_CHECKOUT_SEQ = itertools.count(1)
+
+
 @contextlib.asynccontextmanager
 async def _judge_checkout(st: "State", staging: Path, name: str, *,
                           rev: str | None = None,
@@ -66247,16 +66255,17 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     post-execution verdict is of the committed tree*, *A worker that does
     not commit never runs in a tree leerie measures*): exactly the commit —
     a detached checkout of `rev` (default staging's HEAD) at
-    `_helper_worktree_path(st, name)`, removed afterwards with whatever was
-    made in it. Never staging: its ignored files are readable by a judge's
-    `grep -r`/`cat`, and anything a worker runs there is left in a tree
+    `_helper_worktree_path(st, "<name>-<n>")`, `n` this call's number
+    (`_JUDGE_CHECKOUT_SEQ`), so no other call in flight shares it; removed
+    afterwards with whatever was made in it. Never staging: its ignored
+    files are readable by a judge's `grep -r`/`cat`, and anything a worker runs there is left in a tree
     leerie measures. No install unless `share_ignored` (the pr_reviewer,
     which runs the repo's build and test verbs): then staging's ignored
     paths are made the checkout's own (`_share_ignored_paths`). Raises
     WorkerError when the checkout cannot be made — the worker read nothing,
     so it takes its crash path."""
+    wt = _helper_worktree_path(st, f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
     head = rev or await _branch_head_sha(str(staging))
-    wt = _helper_worktree_path(st, name)
     # A checkout of the run repository, never of staging's own repository,
     # which a worker of staging can write (DESIGN §6 *A repository per
     # committing tree (I6)*); the commit is brought there first.
