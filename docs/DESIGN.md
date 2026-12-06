@@ -17677,10 +17677,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    it has run, that pass's verdict decided again on the tree the re-drive
    works on (`conformance._shipped`, §9 *The final conformance's verdict
    is of the tree that ships*). It goes as a typed `solution_defect` note
-   (kind, `where`, concrete case), keyed by those three — the same
-   defect in either record is one key — and is routed like a failing
-   control: to the subtasks whose integrated diff touches the file its
-   `where` names, with none the same fallback a control takes. Between
+   (kind, `where`, concrete case, and its typed `file`), keyed by the
+   first three — the same defect in either record is one key — and is
+   routed like a failing control: to the subtasks whose integrated diff
+   touches the file its typed `file` names (§9 *A defect's location is
+   typed*), with none the same fallback a control takes. Between
    two judgments nothing re-verifies it mechanically, so its re-check
    before each group (rule 3) reads the record: it is closed once a group
    that was handed it is kept, and no later group, in that round or a
@@ -18807,7 +18808,7 @@ decide that per kind of finding, and the code holds the decision in one table, n
 that reads it. Each kind has three settings:
 
 - **owner** (rule 2): every claimer of an item; the subtasks a failing file, a check, a defect's
-  `where` or a base-form note touches; the defect notes together.
+  `file` or a base-form note touches; the defect notes together.
 - **open** (rule 3): whether the finding is still open at a group's start. A set file is
   re-measured. A red check is read from the start's kept measurement. A solution defect is read
   from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item is re-checked after its
@@ -24905,6 +24906,28 @@ Two further disciplines sit at the §12 axis:
   without a concrete case is dropped as non-actionable. When the diff is
   empty or unreadable the axis fails open.
 
+  **A defect's location is typed, never read out of its words.** Each defect
+  carries `file`, the repository path of the file it is in, and optionally
+  `line`, the line it is at, as fields of their own, beside `where`, the
+  location in words (`file:line`, a function, `file` and a symbol) for the
+  people and workers who read it. Every mechanical use of the location reads
+  the typed field: routing the defect to the subtasks whose diff touches its
+  file (§8 *Delivery re-drive*), and deciding whether the code it was found
+  on is gone from the tree that ships (*The final conformance's verdict is
+  of the tree that ships*). A defect the run builds from a review finding
+  takes the finding's own `path` and line range. Recovering the file by
+  splitting `where` read `src/x/runner.ts leadOf` as a file of that name,
+  which no tree has: the file-changed exit compared two absent files as
+  equal, and three defects stood through ten re-drive rounds of edits to
+  that very file (#770). The conformer gives one line, not a range: a second
+  field would take the grammar compiler's hardened form past the size it is
+  measured to reject (`tests/test_conformer_schema_size.py`). Without a
+  line, the review quotes at a defect's location are those anywhere in its
+  file — more of them, so it leaves later, never sooner. A defect with no
+  `file` (one recorded before the field existed, or built from a finding
+  with no path) has no location: it leaves only by being reported again or
+  set aside.
+
   **The success criteria are not the ceiling of this attack.** The criteria
   are planner-authored, and a criterion can itself embed the defect: on one
   run a planner's criterion quoted a third-party API's human-readable error
@@ -27180,15 +27203,17 @@ A standing defect leaves the outcome only through evidence about the tree
 that ships, never through silence alone and never through a worker's report.
 It stays unless one of these holds: the round reports it again (it is then
 the round's defect); the round sets it aside as `incorrect` quoting code
-that is in the shipped file its `where` names; or the round, shown it, does
+that is in the shipped file its `file` names; or the round, shown it, does
 not report it and the code it was found on is gone from the shipped tree —
 every verified review quote at its location is no longer in that file or,
 when no review quote is at its location, the file it names differs from the
-file on the pass's own tree. The last is mechanical, on file paths and
-quotes; the quoted code changing is not by itself evidence a defect went
-away (below), which is why it counts only with the round, shown that very
-defect, not reporting it. A defect whose code is unchanged and that the
-round leaves unanswered stays: two readings of one tree that disagree keep
+file on the pass's own tree. The last is mechanical, on the typed `file`
+(and lines, where it has them) and quotes, never on `where` (§9 *A defect's
+location is typed*); the quoted code changing is not by itself evidence a
+defect went away (below), which is why it counts only with the round, shown
+that very defect, not reporting it. A defect whose code is unchanged and
+that the round leaves unanswered stays: two readings of one tree that
+disagree keep
 the defect. The gap: a still-present defect in a file that changed elsewhere,
 with no review quote at its location, leaves when the round omits it — as it
 did before on every moved tree. The note that shows the round its standing
@@ -27243,8 +27268,8 @@ left open: those defects stay residual too. Measured on the e7512406
 replay (§11): round 0's refused set-aside was dropped when round 1's result
 was malformed. Every wave has integrated, but the subtasks that own the
 code still exist for the delivery re-drive (§8 *Delivery re-drive*), which
-takes each residual defect as a typed `solution_defect` note, routed to
-the subtasks whose integrated diff touches the file the defect's `where`
+takes each residual defect as a typed `solution_defect` note, routed to the
+subtasks whose integrated diff touches the file the defect's typed `file`
 names, and drives it once from their shared budget. Nothing mechanical can
 re-verify a defect the conformer found, so a residual defect makes the run
 `unconverged` (§6 *The run outcome is decided once*), its reason naming

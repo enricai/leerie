@@ -1259,6 +1259,7 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
         "result": None, "warnings": [], "blocked": False,
         "residual_defects": [{
             "kind": "unhandled_path", "where": "src/b.ts:12",
+            "file": "src/b.ts", "line": 12,
             "concrete_case": "results arrive after the first read",
             "why_ships_a_defect": "Enter is sent on a partial list"}]}}
     w.st.save()
@@ -1284,11 +1285,19 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
 
 
 def test_solution_defect_file_is_a_path_match(leerie):
+    """The typed `file` (DESIGN §9 *A defect's location is typed*),
+    compared as a path; `where` is never read."""
     files = ["src/a.ts", "src/b.ts"]
-    assert leerie._solution_defect_file("src/b.ts:12", files) == "src/b.ts"
-    assert leerie._solution_defect_file("./src/a.ts", files) == "src/a.ts"
-    assert leerie._solution_defect_file("handleEnter()", files) is None
-    assert leerie._solution_defect_file("src/b.tsx:3", files) is None
+    assert leerie._solution_defect_file(
+        {"where": "src/b.ts:12", "file": "src/b.ts"}, files) == "src/b.ts"
+    assert leerie._solution_defect_file(
+        {"where": "./src/a.ts", "file": "./src/a.ts"}, files) == "src/a.ts"
+    assert leerie._solution_defect_file(
+        {"where": "handleEnter()", "file": "src/c.ts"}, files) is None
+    assert leerie._solution_defect_file(
+        {"where": "src/b.tsx:3", "file": "src/b.tsx"}, files) is None
+    assert leerie._solution_defect_file({"where": "src/b.ts:12"},
+                                        files) is None
 
 
 @pytest.mark.parametrize("spent, measured", [(14400.0, False), (0.0, True)],

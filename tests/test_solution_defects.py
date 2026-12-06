@@ -12,9 +12,9 @@ import tempfile
 
 
 def _defect(kind="unhandled_input", case="empty list", where="foo.py:10",
-            why="crashes"):
+            why="crashes", file="foo.py"):
     return {"kind": kind, "concrete_case": case, "where": where,
-            "why_ships_a_defect": why}
+            "file": file, "why_ships_a_defect": why}
 
 
 class TestSolutionDefectsSchemaMinLength:
