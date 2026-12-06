@@ -7752,6 +7752,22 @@ _repo_image_digest() {
   esac
 }
 
+# _repo_image_stale <inputs> <record file> — returns 0 when $REPO_IMAGE_TAG
+# must be built: the tag names no image, or the record's inputs or digest
+# are not this launch's inputs and the tag's digest (no record file: always).
+# Asked without the image's lock, to remove older base copies under no lock
+# another launch waits on, and again under it, to decide the build (DESIGN §6
+# *A host-wide image step runs once, under a lock of its step and subject*).
+_repo_image_stale() {
+  local _h="" _r="" _ref
+  _ref="$(_repo_image_digest "$REPO_IMAGE_TAG")"
+  [ -n "$_ref" ] || return 0
+  if [ -n "$2" ] && [ -f "$2" ]; then
+    read -r _h _r _ < "$2" || true
+  fi
+  [ "$1" != "$_h" ] || [ "$_ref" != "$_r" ]
+}
+
 # resolve_repo_image_tag <dockerfile sha> <context sha> <base image id> —
 # the per-repo image tag when a .leerie/Dockerfile is present (real or
 # auto-generated); empty string otherwise. Called after _repo_image_prepare.
@@ -9059,6 +9075,22 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
     # `${_leerie_host_dir:+…}` reads it) gets no lock and no record, so it
     # rebuilds and never reuses (an extra build, never a wrong image).
     _hash_file="${_leerie_host_dir:+$_leerie_host_dir/image-records/$_image_key}"
+    _cur_hash="$(_repo_image_inputs "$_REPO_DF_SHA" "$_REPO_CTX_SHA" "$_base_id")"
+    # Older versions' copies of the base, which ensure_base_in_worker_ns
+    # put where BuildKit reads, go before this version's is copied, on a
+    # launch that will build, and before this image's lock: the per-version
+    # holds alone keep a removal from an image a launch uses, so no launch
+    # waits on one (`nerdctl image rm` returns only after containerd's
+    # synchronous garbage collection, minutes under load) (DESIGN §6 *An
+    # image no launch can use any more is removed by leerie*, *A host-wide
+    # image step runs once, under a lock of its step and subject*). Local
+    # only. Unresolved, nothing is removed: the build's leerie_buildkit_check
+    # under the lock refuses with its own reason.
+    if [ "${RUNTIME:-}" = "local" ] \
+       && _repo_image_stale "$_cur_hash" "$_hash_file" \
+       && leerie_buildkit_resolve; then
+      leerie_reap_old_images "${_leerie_host_dir:+$_leerie_host_dir/image-holds}" worker
+    fi
     # One decision and build at a time per image on the host: a launch that
     # waited, from any checkout, reads the record the one before it wrote,
     # and reuses its image (DESIGN §6 *A host-wide image step runs once,
@@ -9067,19 +9099,9 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       "another launch's build of $(_terminal_safe "$REPO_IMAGE_TAG")" \
       || _repo_build_fail "could not take the image's host lock"
     _repo_lock_holder="$LEERIE_LOCK_HOLDER"
-    _cur_hash="$(_repo_image_inputs "$_REPO_DF_SHA" "$_REPO_CTX_SHA" "$_base_id")"
-    _stored_hash="" _stored_ref=""
-    if [ -f "$_hash_file" ]; then
-      read -r _stored_hash _stored_ref _ < "$_hash_file" || true
-    fi
     _cur_ref="$(_repo_image_digest "$REPO_IMAGE_TAG")"
-
     _need_build=false
-    if [ -z "$_cur_ref" ]; then
-      _need_build=true
-    elif [ "$_cur_hash" != "$_stored_hash" ] || [ "$_cur_ref" != "$_stored_ref" ]; then
-      _need_build=true
-    fi
+    if _repo_image_stale "$_cur_hash" "$_hash_file"; then _need_build=true; fi
 
     if [ "$_need_build" = "true" ]; then
       # The daemon must not read leerie's namespace, and no image an earlier
@@ -9100,13 +9122,6 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
         || _repo_build_fail "could not take the host's image lock (${_leerie_image_lock:-})"
       _image_lock_holder="$LEERIE_LOCK_HOLDER"
       leerie_sweep_worker_images "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
-      # Older versions' copies of the base, which ensure_base_in_worker_ns
-      # put here, go before this version's is copied, under the same
-      # per-version holds as leerie's own namespace (DESIGN §6 *An image no
-      # launch can use any more is removed by leerie*, *The base's copies
-      # where BuildKit reads*). Local only.
-      [ "${RUNTIME:-}" != "local" ] \
-        || leerie_reap_old_images "${_leerie_host_dir:+$_leerie_host_dir/image-holds}" worker
       ensure_frontend_in_worker_ns
       leerie_unlock "$_image_lock_holder"
       unset _image_lock_holder
@@ -9123,7 +9138,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
     fi
     leerie_unlock "$_repo_lock_holder"
     REPO_IMAGE_REF="$_cur_ref"
-    unset _repo_lock_holder _image_key _hash_file _cur_hash _stored_hash _stored_ref _cur_ref _need_build _base_id
+    unset _repo_lock_holder _image_key _hash_file _cur_hash _cur_ref _need_build _base_id
   fi
 fi
 _repo_build_done

@@ -9393,6 +9393,25 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `tests/test_build_repo_image.py` was replaced on 2026-11-09 by the
   through-a-file copy's (above, *The local per-repo image surface*):
   `save | load` lost the archive's tail on the operator's 0.55.2 launches.
+- `tests/test_old_images_reaped.py::test_a_slow_base_copy_removal_holds_no_lock_another_launch_waits_on`
+  (#782: on 0.113.132 one `nerdctl image rm` of an older base copy waited
+  11 minutes on containerd's synchronous garbage collection under
+  `image.lock` and the repository image's lock, and four launches waited
+  behind it) — removing older versions' images holds no lock another launch
+  waits on (DESIGN §6 *A host-wide image step runs once, under a lock of its
+  step and subject*). The launcher's own repository block, launch A's
+  removal of `leerie:0.0.1` held open by the stub: while it waits, neither
+  `image.lock` nor `image-builds/<key>.lock` is held, and launch B of the
+  same repository runs to the image's digest with no wait, keeping 0.0.1
+  (A holds it) and removing 0.0.2; once A's removal returns A finishes and
+  every older copy is gone. Falsified 2026-12-06 with origin/main's
+  launcher (the reap under both locks): both locks held, the test red; and
+  with the reaper's lookup under the hold dropped, A logs B's removal of
+  0.0.2 as "kept … a container still uses", the test red. The
+  same change repaired the file's four repository-block tests, red on
+  origin/main `efabe7d50`: the stub's `image rm` read an unset `found` under
+  `set -u` when `leerie_export_end` removed the export, and two tests
+  counted that export removal as the reaper's (`_reaper_rms`).
 - `tests/test_build_export_outlives_lease.py` (6 functions) — a build's
   result is an image the moment BuildKit writes it, so its export outlives
   BuildKit's hour (DESIGN §6, same name; #728: a resume's repository build

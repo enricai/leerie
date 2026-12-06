@@ -8,7 +8,7 @@ Verifies Phase-2 per-repo image identity and rebuild-trigger logic:
   - no rebuild when image present and hash matches
 
 Strategy: extract the real functions (`_repo_image_key`,
-`_repo_image_digest`,
+`_repo_image_digest`, `_repo_image_stale`,
 `_leerie_should_generate_dockerfile`, `resolve_repo_image_tag`,
 `ensure_base_in_worker_ns`, `build_repo_image`) and the top-level
 rebuild-decision block verbatim out of the launcher (mirroring
@@ -96,6 +96,7 @@ def _extracted_block() -> str:
         _extract_fn("_repo_image_inputs() {"),
         _extract_fn("_repo_image_key() {"),
         _extract_fn("_repo_image_digest() {"),
+        _extract_fn("_repo_image_stale() {"),
         _extract_fn("_leerie_should_generate_dockerfile() {"),
         _extract_fn("resolve_repo_image_tag() {"),
         _extract_fn("ensure_base_in_worker_ns() {"),
