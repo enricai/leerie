@@ -7869,12 +7869,23 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
 - `tests/test_run_repo_bring_back.py` (19 tests): `host_bring_back_run_branch`
   brings the run branch back from the run's repository into the user's as
   leerie's own git (hooks off, no `FETCH_HEAD`), as a compare-and-swap
-  against `run.json` `brought_back_sha`, so a finalize rebase or the user's
-  own change to the ref is never undone, and only as a fast-forward (round
-  17 H1). The launcher's post-exit steps read only the run the container
+  against `run.json` `brought_back_sha`, so the user's own change to the ref
+  (one run.json does not record as leerie's) is never undone, and only as a
+  fast-forward (round 17 H1). The launcher's post-exit steps read only the run the container
   named (two runs: the older one, which it ran, is finalized), and its own
   traps bring the branch back under SIGINT (round 17 M2). Real git, real
   bash, `jq`.
+- `tests/test_bring_back_after_finalize_rebase.py` (4 tests, `HAS_JQ`, #757):
+  a move leerie makes in the user's checkout is recorded as leerie's. Real
+  `host_finalize` over a real origin and the run's own repository, with only
+  the rebaser seam (a `python3` doing a real `git rebase`) and `gh` stubbed:
+  the rebase records `rebased_from_sha` / `rebased_sha` (values, against the
+  run's tip and the user's rebased ref); the EXIT-trap bring-back after it
+  leaves the rebased copy with empty stderr (rc 0); a resumed run's later
+  commit is brought back over the copy, its parent the tip that was rebased;
+  a commit of the user's on the copy is still theirs (rc 2, "leaving it as it
+  is"). Against the script before the fix the first three fail; the fourth
+  passes on both, so a fix that took every move for leerie's would fail it.
 - `tests/test_bring_back_after_rewind.py` (4 tests, `HAS_JQ`, #574): a
   rewind leerie makes after a mid-run bring-back never strands the run's
   result. The real `_run_phases` delivery stage (real `_run_delivery_redrive`,
