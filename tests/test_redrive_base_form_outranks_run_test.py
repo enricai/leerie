@@ -186,13 +186,14 @@ def test_the_latest_answered_task_verdict_decides(leerie):
         _verdict("unsettled"), _verdict(error="timeout"), _verdict()]}
     breaks = [{"id": RUN_CASE, "file": RUN_REL, "rev": "r", "form": "run"}]
     newv = {"new": [RUN_CASE]}
-    cases, kept = leerie._redrive_base_form_run_cases(
+    cases, kept, defects = leerie._redrive_judged_run_cases(
         st, newv, [CASE_A], breaks, [])
     assert [c["id"] for c in cases] == [RUN_CASE]
     assert [v["status"] for v in kept] == ["both_can_hold"]
+    assert defects == []
     st.data["task_contradiction_verdicts"].append(_verdict("exclusive"))
-    assert leerie._redrive_base_form_run_cases(
-        st, newv, [CASE_A], breaks, []) == ([], [])
+    assert leerie._redrive_judged_run_cases(
+        st, newv, [CASE_A], breaks, []) == ([], [], [])
 
 
 def test_only_a_break_wholly_of_the_run_s_cases_is_licensed(leerie):
@@ -201,27 +202,27 @@ def test_only_a_break_wholly_of_the_run_s_cases_is_licensed(leerie):
     run = {"id": RUN_CASE, "file": RUN_REL, "rev": "r", "form": "run"}
     other = "src/b.test.ts :: an existing test"
     base_break = {"id": other, "file": "src/b.test.ts"}
-    f = leerie._redrive_base_form_run_cases
+    f = leerie._redrive_judged_run_cases
     # Another existing test newly failing: not the run's test, no licence.
     assert f(st, {"new": [RUN_CASE, other]}, [CASE_A],
-             [run, base_break], []) == ([], [])
+             [run, base_break], []) == ([], [], [])
     # A base-form change left, held-out material committed, nothing
     # restored, or no new failure at all: no licence.
     assert f(st, {"new": [RUN_CASE], "base_form_changed": [other]},
-             [CASE_A], [run], []) == ([], [])
+             [CASE_A], [run], []) == ([], [], [])
     assert f(st, {"new": [RUN_CASE]}, [CASE_A], [run],
-             ["src/held.test.ts"]) == ([], [])
-    assert f(st, {"new": [RUN_CASE]}, [], [run], []) == ([], [])
-    assert f(st, {"new": []}, [CASE_A], [run], []) == ([], [])
+             ["src/held.test.ts"]) == ([], [], [])
+    assert f(st, {"new": [RUN_CASE]}, [], [run], []) == ([], [], [])
+    assert f(st, {"new": []}, [CASE_A], [run], []) == ([], [], [])
     # A restored case with no verdict at all: no licence.
     assert f(st, {"new": [RUN_CASE]}, [CASE_A, "src/a.test.ts :: other"],
-             [run], []) == ([], [])
+             [run], []) == ([], [], [])
     # Past the judge's bound: no licence.
     many = [{"id": f"{RUN_REL} :: c{i}", "file": RUN_REL, "rev": "r",
              "form": "run"} for i in range(leerie._REDRIVE_CONTEST_TESTS_MAX
                                              + 1)]
     assert f(st, {"new": [c["id"] for c in many]}, [CASE_A], many,
-             []) == ([], [])
+             []) == ([], [], [])
 
 
 def test_a_follow_up_that_leaves_the_run_case_red_rolls_back(
@@ -357,16 +358,17 @@ def test_the_run_s_rewrite_of_a_base_case_is_named_as_such(leerie):
     form goes back; a case of the run's own is not called a rewrite."""
     rewrite = {"id": CASE_A, "file": PIN, "rev": "r", "form": "run"}
     own = {"id": RUN_CASE, "file": RUN_REL, "rev": "r", "form": "run"}
-    q = leerie._redrive_base_form_question(rewrite, [_verdict()], ["x"])
+    q = leerie._redrive_judged_run_question(rewrite, [_verdict()],
+                                             items=["x"])
     assert "the run's own rewrite of the existing case of that name" in q
     assert "derive the companion when the file is read back" in q
     assert "also export the companion" in q
     assert "every required item" not in q
     assert '(0) "x"' in q
-    assert "rewrite" not in leerie._redrive_base_form_question(
+    assert "rewrite" not in leerie._redrive_judged_run_question(
         own, [_verdict()])
     lic = {"base_cases": [CASE_A], "file": PIN}
-    note = leerie._redrive_base_form_run_note(
+    note = leerie._redrive_judged_run_note(
         [(CASE_A, lic), (RUN_CASE, {**lic, "file": RUN_REL})],
         {CASE_A: PIN, RUN_CASE: RUN_REL})
     [rw] = [ln for ln in note.splitlines()

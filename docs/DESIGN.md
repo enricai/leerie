@@ -18215,7 +18215,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    change to agree with it — no if it asserts what any required item
    requires. The run's test may carry out an item, so it
    is never changed on this rule's say alone. Only when every case is `yes`
-   (`_redrive_base_form_licence`) does the same-round follow-up above run: the
+   (`_redrive_judged_run_licence`) does the same-round follow-up above run: the
    group's implementer changes those cases (only those) to agree with the
    base's test, keeps the production change, and the commit is measured from
    the start like any round, the ratchet re-verifying every met item. A `no`,
@@ -18226,6 +18226,40 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    follow-up's licence holds against the base-form closure rule too (*A
    round changes what the test is run against, never the test*): a run's
    case often lives in the base case's own file.
+
+   *A solution defect the latest judgment found outranks a test the run
+   wrote.* The same rule has a second kind of side: a solution defect the
+   latest judgment of the run's tree reports (§9 *The final conformance's
+   verdict is of the tree that ships*), handed to the group as a
+   `solution_defect` note (rule 1). Measured on a target repository's run
+   (leerie 0.113.113, issue #753): the run wrote a test pinning the exact
+   value a parser returned; the conformance, decided again on the tree
+   that ships, found the parser wrong on an input that names its parts in
+   the other order. The group handed that defect fixed the parser, and the
+   run's own case asserting the old value was its one new failure, so it
+   was rolled back ("1 test(s) newly fail"); a fix that also changed the
+   run's test was rolled back as a change to a test the run added. No fix
+   the defect admits could be kept: the run's claim about the behaviour,
+   made before the defect was found, vetoed the judgment that found it.
+   Nothing even read the case as the run's: a group with no passing probe,
+   set case or restored base case never sorted its breaks, so the next
+   group's note called it an existing test to keep passing. A test the
+   run wrote is the run's work, never a base contract. So the rule above
+   takes its sides from both kinds: the base cases the group restored, each
+   with a `both_can_hold` task verdict, and the solution defects it was
+   handed. Its conditions are unchanged — every confirmed new failure a
+   case of a test the run wrote, at most `_REDRIVE_CONTEST_TESTS_MAX`; no
+   base-form change; no held-out material committed; a restored base case
+   without a `both_can_hold` verdict closes it — and each run-written case
+   goes to the intent resolver with every side (a defect by its kind,
+   where, concrete case and why it ships a defect) and every required
+   item's words: does what those sides require mean this test the run wrote
+   must change to agree with it — no if it asserts what any required item
+   requires. Only an all-`yes` answer opens the same-round follow-up; its
+   commit is measured from the start, and the defect is judged again on the
+   tree the re-drive leaves (§9), never taken as fixed on this rule's say.
+   A base test, and a case an existing test pins on the base, keep their
+   protection: the rule changes only what the run wrote.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -21827,6 +21861,7 @@ remove the run's own lines, never write test content of its own
 is not the round's doing. Writing the file back exactly is one such round. A
 same-round follow-up licensed to change the run's own cases in that file (§8
 *A test the run wrote is judged too*, *A base case the task keeps outranks a
+test the run wrote*, *A solution defect the latest judgment found outranks a
 test the run wrote*), on a file the group's own commit left alone, is held to
 the first half alone: it keeps every base line its start still had, in the
 base's order, and the lines it writes are its licence
