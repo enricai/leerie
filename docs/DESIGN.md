@@ -4032,8 +4032,20 @@ they are confined.
   distinct images and distinct locks. `image.lock`
   (`<host dir>/image.lock`) is narrowed to the steps that mutate the
   worker namespace's shared state: the sweep of an earlier leerie's
-  images, the reap of older images in the worker namespaces and the
-  frontend's pull. Only steps that mutate the same shared state wait on
+  images and the frontend's pull. The removal of older versions' images
+  (*An image no launch can use any more is removed by leerie*) is not such
+  a step and runs under none of these locks: no launch depends on its
+  result, it removes only names no other step reads or writes, and what
+  keeps it from removing an image a launch is about to use is the
+  per-version hold, never a step's lock. Housekeeping no launch depends on
+  never holds a lock another launch waits for, so a slow removal delays
+  only the launch doing it. *Observed 2026-12-06 (0.113.132, local
+  rootless, ~15 runs live):* the reap of older base copies then ran under
+  `image.lock` and the repository image's lock; one `nerdctl image rm`
+  waited 11 minutes on containerd's synchronous garbage collection, and
+  four other launches, one on `image.lock` and three on that image's lock,
+  made no progress until it ended (#782).
+  Only steps that mutate the same shared state wait on
   each other. Every step checks
   before it takes its lock as well as under it: a launch whose base is
   present, in `leerie` and in the worker's namespace, takes no lock for the
@@ -4227,7 +4239,11 @@ they are confined.
   through `leerie_lock`'s holder process, as every image lock is held), and
   keeps it until the launch ends; the reaper removes a version's images
   only while it holds that version's file exclusively, taken without
-  waiting, and leaves the version alone when it cannot. Either a launch
+  waiting, and leaves the version alone when it cannot. Reapers of
+  different launches run at once (no step lock orders them), so one may
+  list a name another then removes; under the version's hold no other
+  reaper can, so each listed name is looked up again there, and one
+  already gone is neither removed nor reported as kept. Either a launch
   holds its version and no reaper removes that version's images, or a
   reaper holds it, and the launch waits for it before its first check,
   which then sees whatever the reaper removed and builds it again. No
@@ -4257,13 +4273,17 @@ they are confined.
   `image rm`, removes from each such namespace every `leerie:<v>` whose
   `<v>` is an older version, and nothing else there: not the pinned
   frontend, not the operator's images, not an image with no name. It runs
-  where those namespaces are already known and the copy is made: on a
-  launch that builds a repository image, under `image.lock`,
-  after the sweep of an earlier leerie's repository images and before the
-  base's copy. Asking BuildKit for its workers on every launch would cost
-  a daemon query a launch with nothing to build never needs, and a copy is
-  only ever added there, so each new version's copy removes the older
-  ones. A version held by a launch of it keeps its copy too: that launch
+  where those namespaces are needed anyway and the copy is made: on a
+  launch whose check, before it takes its repository image's lock, finds
+  that image must be built (the same check it repeats under the lock), so
+  before the base's copy and under no lock another launch waits on (*A
+  host-wide image step runs once, under a lock of its step and subject*).
+  A launch that then finds, under the lock, the image another launch
+  built has only removed what was already removable. Asking BuildKit for
+  its workers on every launch would cost a daemon query a launch with
+  nothing to build never needs, and a copy is only ever added there, so
+  each new version's copy removes the older ones. A version held by a
+  launch of it keeps its copy too: that launch
   may be about to build `FROM` it.
   *Local only.* Fly and EC2 keep their images in their own registries, on
   their own lifetimes; a remote launch takes no hold and removes nothing.

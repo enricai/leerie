@@ -393,7 +393,7 @@ W_CUR = "9.9.9"
 _PER_NS = r'''
 nerdctl() {
   printf '%s\n' "$*" >> "$STUB_DIR/calls"
-  local ns="" a prev="" fmt="" n s o l name found keep=()
+  local ns="" a prev="" fmt="" n s o l name found="" keep=()
   [ "${1:-}" != --namespace ] || ns="$2"
   case "${3:-}:${4:-}" in
     images:*)
@@ -408,6 +408,12 @@ nerdctl() {
       return 0 ;;
     image:rm)
       name="${!#}"
+      # containerd's synchronous garbage collection, as slow as the test
+      # makes it: the one name in $STUB_SLOW_RM waits for rm-release.
+      if [ "$name" = "${STUB_SLOW_RM:-}" ]; then
+        : > "$STUB_DIR/rm-started"
+        while [ ! -e "$STUB_DIR/rm-release" ]; do /usr/bin/sleep 0.1; done
+      fi
       if [ -f "$STUB_DIR/inuse.$ns" ]; then
         while IFS= read -r l; do
           [ "$l" != "$name" ] || { echo "Error: $name: in use" >&2; return 1; }
@@ -420,6 +426,14 @@ nerdctl() {
       [ -n "$found" ] || return 1
       printf '%s\n' ${keep[@]+"${keep[@]}"} > "$STUB_DIR/images.$ns"
       return 0 ;;
+    image:inspect)
+      # A bare presence probe of a name the namespace's file lists; any
+      # other (a `-f` query, the base, the frontend) is the store's.
+      if [ "$#" -eq 5 ] && [ -f "$STUB_DIR/images.$ns" ]; then
+        while IFS='|' read -r n s; do
+          [ "$n" != "$5" ] || return 0
+        done < "$STUB_DIR/images.$ns"
+      fi ;;
   esac
   _store_nerdctl "$@"
 }
@@ -451,7 +465,8 @@ def _repo_block_world(tmp_path: Path, worker: list[str],
     return {"tmp": tmp_path, "repo": repo, "store": tmp_path / "store"}
 
 
-def _run_repo_block(w: dict, runtime: str) -> subprocess.CompletedProcess:
+def _repo_block_argv(w: dict, runtime: str, tag: str = "",
+                     slow_rm: str = "") -> tuple[list[str], dict]:
     store = _STORE_NERDCTL.replace("\nnerdctl() {", "\n_store_nerdctl() {", 1)
     assert store != _STORE_NERDCTL
     t = w["tmp"]
@@ -464,13 +479,20 @@ def _run_repo_block(w: dict, runtime: str) -> subprocess.CompletedProcess:
     script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
               + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n'
               + store + _PER_NS + body)
-    return subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, timeout=120,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(t / "home"),
-             "TMPDIR": str(t / "tmp"), "STUB_DIR": str(w["store"]),
+    for d in (f"tmp{tag}", f"state{tag}"):
+        (t / d).mkdir(exist_ok=True)
+    return (["bash", "-c", script],
+            {"PATH": "/usr/bin:/bin", "HOME": str(t / "home"),
+             "TMPDIR": str(t / f"tmp{tag}"), "STUB_DIR": str(w["store"]),
              "IMAGE_TAG": f"leerie:{W_CUR}", "LEERIE_VERSION": W_CUR,
-             "LEERIE_STATE_HOST_DIR": str(t / "state"),
-             "STUB_REPO": str(w["repo"])})
+             "LEERIE_STATE_HOST_DIR": str(t / f"state{tag}"),
+             "STUB_REPO": str(w["repo"]), "STUB_SLOW_RM": slow_rm})
+
+
+def _run_repo_block(w: dict, runtime: str) -> subprocess.CompletedProcess:
+    argv, env = _repo_block_argv(w, runtime)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=120,
+                          env=env)
 
 
 def _ns_store(w: dict, ns: str) -> list[str]:
@@ -481,6 +503,14 @@ def _ns_store(w: dict, ns: str) -> list[str]:
 def _ns_calls(w: dict) -> list[str]:
     f = w["store"] / "calls"
     return f.read_text().splitlines() if f.exists() else []
+
+
+def _reaper_rms(calls: list[str]) -> list[str]:
+    """The block's `image rm` calls but the build's own export's
+    (`leerie-export/…`, which leerie_export_end removes once the build's
+    result is in leerie's namespace): the reaper's."""
+    return [c for c in calls
+            if " image rm " in f" {c} " and "/leerie-export/" not in c]
 
 
 def test_older_base_copies_leave_the_worker_namespace_before_the_copy(
@@ -498,7 +528,7 @@ def test_older_base_copies_leave_the_worker_namespace_before_the_copy(
     assert r.returncode == 0, r.stderr[-3000:]
     assert r.stdout.strip().endswith("REF=sha256:" + "a" * 64), r.stderr[-2000:]
     calls = _ns_calls(w)
-    rms = [c for c in calls if " image rm " in f" {c} "]
+    rms = _reaper_rms(calls)
     assert sorted(rms) == sorted(
         f"--namespace default image rm {n}" for n in WORKER_OLD), calls
     assert sorted(_ns_store(w, "default")) == sorted(WORKER_KEPT)
@@ -547,5 +577,67 @@ def test_a_remote_launch_removes_no_base_copy(tmp_path):
     w = _repo_block_world(tmp_path, WORKER_OLD + WORKER_KEPT)
     r = _run_repo_block(w, "fly")
     assert r.returncode == 0, r.stderr[-3000:]
-    assert not [c for c in _ns_calls(w) if " image rm " in f" {c} "]
+    assert not _reaper_rms(_ns_calls(w))
     assert sorted(_ns_store(w, "default")) == sorted(WORKER_OLD + WORKER_KEPT)
+
+
+def _lock_free(path: Path) -> bool:
+    """Whether no process holds `path` (taken exclusively without waiting,
+    then let go at once)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        return _try_ex(fd)
+    finally:
+        os.close(fd)
+
+
+def test_a_slow_base_copy_removal_holds_no_lock_another_launch_waits_on(
+        tmp_path):
+    """#782: launch A's `nerdctl image rm` of an older base copy waits on
+    containerd's garbage collection (here, until the test lets it go).
+    While it waits, A holds neither `image.lock` nor the repository image's
+    lock, and launch B of the same repository, started then, runs its whole
+    block to the image's digest without waiting on another launch: B keeps
+    the version A is removing (A holds it) and removes the other itself.
+    Once A's removal returns, A finishes too and every older copy is gone;
+    A reports only what it removed, never B's removal of 0.0.2 as a copy it
+    kept. Falsified: the reap back under `image.lock` or the image's lock
+    (both held during the removal; B waits behind A and does not finish);
+    the reaper's lookup under the hold dropped (A logs 0.0.2 as kept, "a
+    container still uses")."""
+    w = _repo_block_world(tmp_path, WORKER_OLD + WORKER_KEPT)
+    argv, env = _repo_block_argv(w, "local", "A", slow_rm="leerie:0.0.1")
+    a = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=env)
+    host = tmp_path / "host"
+    try:
+        _wait_for(lambda: (w["store"] / "rm-started").exists()
+                  or a.poll() is not None, timeout=120)
+        assert a.poll() is None, a.communicate()[1][-3000:]
+        builds = sorted((host / "image-builds").glob("*.lock"))
+        held = [p.name for p in [host / "image.lock", *builds]
+                if not _lock_free(p)]
+        assert held == [], held
+        argv, env = _repo_block_argv(w, "local", "B", slow_rm="leerie:0.0.1")
+        b = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                           env=env)
+        assert a.poll() is None, "A's removal returned before B finished"
+        assert b.returncode == 0, b.stderr[-3000:]
+        assert b.stdout.strip().endswith("REF=sha256:" + "a" * 64)
+        assert "waiting for another launch" not in b.stderr, b.stderr[-2000:]
+        assert ("kept leerie 0.0.1's images: a launch of leerie 0.0.1 is "
+                "using them") in b.stderr, b.stderr[-2000:]
+        assert "docker.io/library/leerie:0.0.2 in default (2.4GB)" in b.stderr
+    finally:
+        (w["store"] / "rm-release").touch()
+        out, err = a.communicate(timeout=120)
+    assert a.returncode == 0, err[-3000:]
+    assert out.strip().endswith("REF=sha256:" + "a" * 64)
+    removed = [l for l in err.splitlines()
+               if l.startswith("removed images of older leerie versions: ")]
+    assert removed == ["removed images of older leerie versions: "
+                       "leerie:0.0.1 in default (1.4GB)"], err[-2000:]
+    assert "a container still uses" not in err, err[-2000:]
+    assert sorted(_ns_store(w, "default")) == sorted(WORKER_KEPT)
+    assert sorted(_ns_store(w, "leerie")) == sorted(LEERIE_NS)

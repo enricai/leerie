@@ -398,8 +398,10 @@ _leerie_own_base() {
 # holds <hold dir>/<version>.lock exclusively, taken without waiting
 # (leerie_lock … try): a launch of that version holds it shared from before
 # its first image check to its end, and its images are then left alone.
-# `nerdctl image rm`, never forced: containerd refuses an image a container
-# uses, and a refusal keeps the image. Logs each name removed with the size
+# Under the hold each name listed is looked up again (`nerdctl image
+# inspect`): one another launch's reaper removed since the listing is
+# neither removed nor kept. `nerdctl image rm`, never forced: containerd
+# refuses an image a container uses, and a refusal keeps the image. Logs each name removed with the size
 # `nerdctl images` lists, each kept, and each version a launch holds.
 # Returns 0 always: a listing that fails leaves that namespace's images for
 # a later launch. Needs remote_log.
@@ -437,6 +439,10 @@ EOF_IMAGES
     fi
     while IFS='|' read -r _ns _n _size; do
       if [ -z "$_n" ] || [ "${_n##*:}" != "$_t" ]; then continue; fi
+      # Listed before the hold: another launch's reaper, holding it first,
+      # may have removed it since. Under the hold none can, so a name gone
+      # now is neither removed here nor kept.
+      nerdctl --namespace "$_ns" image inspect "$_n" >/dev/null 2>&1 || continue
       _e="$_n"
       [ "$_ns" = "$LEERIE_IMAGE_NS" ] || _e="$_n in $_ns"
       if nerdctl --namespace "$_ns" image rm "$_n" >/dev/null 2>&1; then
