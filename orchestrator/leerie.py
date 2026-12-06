@@ -10260,14 +10260,43 @@ def _task_fingerprint(task: str) -> str:
     return hashlib.sha256((task or "").encode("utf-8")).hexdigest()
 
 
+def _run_dir_owned(run_dir: Path) -> bool:
+    """Whether another process owns `run_dir`: holds the exclusive flock
+    `State.__init__` takes for the life of its orchestrator (DESIGN §6
+    *Single owner per run dir*). The kernel drops it on every exit, a
+    SIGKILL, an OOM kill or a host reboot included, which no `run.json`
+    marker survives. Probed with a shared non-blocking lock, released at
+    once. A directory that cannot be opened is not owned: a duplicate check
+    must not be able to stop a run by itself."""
+    try:
+        fd = os.open(str(run_dir), os.O_RDONLY | os.O_DIRECTORY
+                     | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def _live_duplicate_runs(leerie_root: Path, run_id: str,
                          fingerprint: str) -> list[str]:
     """Run ids, other than `run_id`, that are working on the same task text.
 
-    "Live" means started and not yet finished, killed or paused — a completed
-    run sharing a fingerprint is an ordinary re-run and says nothing. Never
-    raises: an unreadable sidecar is skipped, because a duplicate check must
-    not be able to stop a run by itself."""
+    "Working on" means owned: another process holds the run directory's
+    flock (`_run_dir_owned`, DESIGN §6 *One task, one run*). A finished,
+    paused or killed run holds none, so a completed run sharing a
+    fingerprint is an ordinary re-run and says nothing, and neither does a
+    run that died without writing any marker. Never raises: an unreadable
+    sidecar is skipped, because a duplicate check must not be able to stop
+    a run by itself."""
     out: list[str] = []
     runs = leerie_root / "runs"
     if not fingerprint or not runs.is_dir():
@@ -10283,8 +10312,7 @@ def _live_duplicate_runs(leerie_root: Path, run_id: str,
             continue
         if data.get("task_sha256") != fingerprint:
             continue
-        if data.get("finished_at") or data.get("killed_at") \
-                or data.get("paused_at"):
+        if not _run_dir_owned(d):
             continue
         out.append(d.name)
     return out
@@ -103543,10 +103571,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # before this run did any work at all -- so excluding it made a run
         # that died in preflight or phase_classify permanently unrestartable.
         # Suppressing the stamp instead was tried and reverted: it left the run
-        # with no terminal marker, so `_live_duplicate_runs` read it as LIVE
-        # forever and refused every re-run of the same task, naming a run that
-        # was not running. That is the F15 phantom this whole area exists to
-        # avoid, so the stamp stays and the demotion tolerates it.
+        # with no terminal marker, which `_live_duplicate_runs` then read as
+        # LIVE (it has since moved to the run directory's flock, #777). The
+        # stamp stays as `leerie list`'s discovery sentinel, and the demotion
+        # tolerates it.
         #
         # The other two conjuncts already exclude everything that must not
         # restart: a completed run has `waves`, and `_finish_no_work_run` sets
@@ -104035,14 +104063,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                     die("this task is already being worked on by "
                         f"{'run' if len(_dupes) == 1 else 'runs'} "
                         + ", ".join(_dupes)
-                        + " (identical task text, and that run has not "
-                        "finished, paused or been killed).\n"
+                        + " (identical task text, and an orchestrator "
+                        "still owns that run).\n"
                         "Two runs on one task produce two branches that "
                         "conflict on the same files and two PRs whose merge "
                         "order matters.\n"
-                        "  • to watch the existing run:  leerie attach "
+                        "  • to pause it:                leerie stop "
                         f"{_dupes[0]}\n"
-                        "  • to stop it:                 leerie kill "
+                        "  • to continue it later:       leerie resume "
                         f"{_dupes[0]}\n"
                         "  • if you really want both:    "
                         "LEERIE_ALLOW_DUPLICATE_TASK=1 leerie ...")

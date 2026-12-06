@@ -10,8 +10,11 @@ order matters.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import inspect
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -25,6 +28,20 @@ def _run_json(root: Path, run_id: str, **fields) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     (d / "run.json").write_text(json.dumps({"run_id": run_id, **fields}))
     return d
+
+
+@contextlib.contextmanager
+def _owned(run_dir: Path):
+    """Hold `run_dir`'s flock as its orchestrator does (`State.__init__`):
+    the run is live while this block runs. flock locks belong to the open
+    file description, so a second descriptor in this process is refused
+    exactly as another process would be."""
+    fd = os.open(str(run_dir), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 
 class TestFingerprint:
@@ -43,8 +60,10 @@ class TestFingerprint:
 
 class TestLiveDuplicateDetection:
     def test_finds_a_live_run_on_the_same_task(self, leerie, tmp_path):
-        _run_json(tmp_path, "other", task_sha256="abc", started_at="t")
-        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == ["other"]
+        d = _run_json(tmp_path, "other", task_sha256="abc", started_at="t")
+        with _owned(d):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["other"]
 
     def test_ignores_itself(self, leerie, tmp_path):
         _run_json(tmp_path, "mine", task_sha256="abc", started_at="t")
@@ -62,16 +81,19 @@ class TestLiveDuplicateDetection:
         assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == []
 
     def test_reports_every_live_duplicate(self, leerie, tmp_path):
-        _run_json(tmp_path, "a", task_sha256="abc")
-        _run_json(tmp_path, "b", task_sha256="abc")
-        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == ["a", "b"]
+        a = _run_json(tmp_path, "a", task_sha256="abc")
+        b = _run_json(tmp_path, "b", task_sha256="abc")
+        with _owned(a), _owned(b):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["a", "b"]
 
     def test_an_unreadable_sidecar_is_skipped_not_fatal(self, leerie, tmp_path):
         d = tmp_path / "runs" / "broken"
         d.mkdir(parents=True)
         (d / "run.json").write_text("{not json")
-        _run_json(tmp_path, "other", task_sha256="abc")
-        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == ["other"]
+        with _owned(_run_json(tmp_path, "other", task_sha256="abc")):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["other"]
 
     def test_missing_runs_dir_is_empty(self, leerie, tmp_path):
         assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == []
@@ -88,8 +110,9 @@ class TestLiveDuplicateDetection:
         d = tmp_path / "runs" / "not-a-dict"
         d.mkdir(parents=True)
         (d / "run.json").write_text("[1, 2, 3]")
-        _run_json(tmp_path, "other", task_sha256="abc")
-        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == ["other"]
+        with _owned(_run_json(tmp_path, "other", task_sha256="abc")):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["other"]
 
 
 class _ReachedClassify(Exception):
@@ -98,13 +121,16 @@ class _ReachedClassify(Exception):
 
 
 def _drive_to_the_gate(leerie, monkeypatch, tmp_path, *, task="a task",
-                       siblings=()):
+                       siblings=(), owned=True):
     """Run the fresh branch of `_run_phases` up to the first worker.
 
     Returns True when the gate allowed the run through, and raises SystemExit
     when it refused. Behavioural, because every other test here is a source
     substring: `if False and _dupes and …` leaves all four of them green with
     the guard entirely disabled.
+
+    `owned` holds every sibling's run-directory flock for the drive, as a
+    live orchestrator would; False leaves them as a run that died.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -116,8 +142,8 @@ def _drive_to_the_gate(leerie, monkeypatch, tmp_path, *, task="a task",
     leerie_root = repo / ".leerie"
     run_dir = leerie_root / "runs" / "mine"
     (run_dir / "subtasks").mkdir(parents=True)
-    for name, fields in siblings:
-        _run_json(leerie_root, name, **fields)
+    sibling_dirs = [_run_json(leerie_root, name, **fields)
+                    for name, fields in siblings]
 
     st = leerie.State(leerie_root, "mine", repo_root=repo)
     monkeypatch.setattr(
@@ -142,9 +168,12 @@ def _drive_to_the_gate(leerie, monkeypatch, tmp_path, *, task="a task",
         # raises KeyError before this driver ever reaches the gate it is
         # testing. Deriving it means a new worker type cannot stale it.
         models = {w: leerie.MODEL_DEFAULT for w in leerie.WORKER_TYPES}
-        asyncio.run(leerie._run_phases(
-            _args(resume=False, task=task), _caps(leerie), leerie_root,
-            st, "both", "quiet", models, {}))
+        with contextlib.ExitStack() as locks:
+            for d in sibling_dirs if owned else ():
+                locks.enter_context(_owned(d))
+            asyncio.run(leerie._run_phases(
+                _args(resume=False, task=task), _caps(leerie), leerie_root,
+                st, "both", "quiet", models, {}))
     except _ReachedClassify:
         return True
     return False
@@ -187,7 +216,7 @@ class TestTheGateActuallyRefuses:
         """A completed re-run of the same brief is ordinary."""
         fp = leerie._task_fingerprint("a task")
         assert _drive_to_the_gate(
-            leerie, monkeypatch, tmp_path,
+            leerie, monkeypatch, tmp_path, owned=False,
             siblings=[("other", {"task_sha256": fp, "finished_at": "t"})])
 
     def test_the_escape_hatch_lets_it_through(self, leerie, monkeypatch,
@@ -227,7 +256,7 @@ class TestWiring:
         # Structural: the gate ends where it writes run.json. A character
         # window drifts silently as the message grows.
         window = src[i:src.index("_write_run_json(", i)]
-        assert "leerie attach" in window and "leerie kill" in window, (
+        assert "leerie stop" in window and "leerie resume" in window, (
             "the message must tell the operator what to do about the run it "
             "found, not just that it found one")
         assert "LEERIE_ALLOW_DUPLICATE_TASK" in window
@@ -248,7 +277,7 @@ class TestADeadRunIsNotALiveDuplicate:
 
     A fix for a different problem — suppressing `finished_at` on a run that
     never started, so it stayed restartable — left such a run with NO terminal
-    marker, and `_live_duplicate_runs` treats "no finished_at/killed_at/
+    marker, and `_live_duplicate_runs` then treated "no finished_at/killed_at/
     paused_at" as live. Measured: `leerie "add rate limiting"` → classifier
     crashes → exit 1; the identical task is then refused forever, offering
     `leerie attach DEAD` (attaches to nothing) and `leerie kill DEAD`, and
@@ -256,7 +285,10 @@ class TestADeadRunIsNotALiveDuplicate:
     this area exists to avoid.
 
     The stamp is therefore unconditional again, and the never-started demotion
-    tolerates it instead.
+    tolerates it instead. Since #777 the guard reads ownership (the run
+    directory's flock), not markers, so the stamp no longer decides liveness
+    there; it stays as `leerie list`'s discovery sentinel, without which such
+    a run is listed `in-progress` indefinitely.
     """
 
     def test_a_run_that_died_is_not_live(self, leerie, tmp_path):
@@ -293,7 +325,7 @@ class TestADeadRunIsNotALiveDuplicate:
                    and "st.data" in _ast.unparse(n.test)]
         assert not guarded, (
             "the stamp must not sit behind any condition — a run left without "
-            "a terminal marker reads as LIVE to `_live_duplicate_runs` "
+            "a terminal marker is listed `in-progress` by `leerie list` "
             f"forever; found it guarded by {guarded}")
         assert _assigns_finished_at(handler), "the stamp must still happen"
 
@@ -306,3 +338,66 @@ class TestADeadRunIsNotALiveDuplicate:
         code = "\n".join(l for l in window.splitlines()
                          if not l.lstrip().startswith("#"))
         assert "finished_at" not in code
+
+
+class TestADeadUnfinishedRunDoesNotBlock:
+    """#777: a run whose process ended without writing any marker — its
+    service unit stopped, an OOM kill, a host reboot — is not being worked
+    on. Read from `run.json` markers alone it was live forever, so every
+    fresh run of the same task died after building its image, naming
+    `leerie attach` (single-run attach does not exist) and `leerie kill`
+    (which, with no local container left, falls to the Fly path and fails).
+    Ownership is the run directory's flock."""
+
+    def test_a_marker_less_run_nothing_owns_is_not_live(self, leerie, tmp_path):
+        _run_json(tmp_path, "DEAD", task_sha256="abc", started_at="t")
+        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == []
+
+    def test_the_same_run_is_live_while_owned_and_not_after(self, leerie,
+                                                            tmp_path):
+        """One directory, both answers: only the lock changes between them."""
+        d = _run_json(tmp_path, "other", task_sha256="abc", started_at="t")
+        with _owned(d):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["other"]
+        assert leerie._live_duplicate_runs(tmp_path, "mine", "abc") == []
+
+    def test_an_owned_run_is_live_whatever_its_markers_say(self, leerie,
+                                                          tmp_path):
+        """A marker is what a run wrote; the lock is whether it still runs."""
+        d = _run_json(tmp_path, "other", task_sha256="abc", paused_at="t")
+        with _owned(d):
+            assert leerie._live_duplicate_runs(
+                tmp_path, "mine", "abc") == ["other"]
+
+    def test_the_probe_leaves_the_run_free_to_resume(self, leerie, tmp_path):
+        """The probe must release what it takes: a resume of the dead run
+        right after the check must still get its exclusive lock."""
+        d = _run_json(tmp_path, "DEAD", task_sha256="abc")
+        assert leerie._run_dir_owned(d) is False
+        fd = os.open(str(d), os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+    def test_a_fresh_run_starts_past_a_dead_one(self, leerie, monkeypatch,
+                                                tmp_path):
+        """The observed failure, on the real `_run_phases` path."""
+        fp = leerie._task_fingerprint("a task")
+        assert _drive_to_the_gate(
+            leerie, monkeypatch, tmp_path, owned=False,
+            siblings=[("DEAD", {"task_sha256": fp, "started_at": "t"})])
+
+    def test_the_refusal_names_remedies_that_work_on_every_runtime(
+            self, leerie, monkeypatch, tmp_path, capsys):
+        fp = leerie._task_fingerprint("a task")
+        with pytest.raises(SystemExit):
+            _drive_to_the_gate(
+                leerie, monkeypatch, tmp_path,
+                siblings=[("other", {"task_sha256": fp, "started_at": "t"})])
+        out = capsys.readouterr()
+        text = out.out + out.err
+        assert "leerie stop other" in text
+        assert "leerie resume other" in text
+        assert "leerie kill" not in text and "leerie attach" not in text
