@@ -24932,10 +24932,16 @@ Two further disciplines sit at the §12 axis:
   field would take the grammar compiler's hardened form past the size it is
   measured to reject (`tests/test_conformer_schema_size.py`). Without a
   line, the review quotes at a defect's location are those anywhere in its
-  file — more of them, so it leaves later, never sooner. A defect with no
-  `file` (one recorded before the field existed, or built from a finding
-  with no path) has no location: it leaves only by being reported again or
-  set aside.
+  file — more of them, so it leaves later, never sooner. A defect the run
+  builds from a finding on a required item — a set-aside of that item's
+  unmet finding the task refuses, say — also carries `item`, that item's
+  index, typed as the file is. A defect with no `file` but an `item` is
+  anchored to the item, not to code: its location is the item, and the
+  item's own verdict on the tree that ships decides it (*The final
+  conformance's verdict is of the tree that ships*). A defect with neither
+  (one recorded before these fields existed, or built from a finding with no
+  path and no item) has no location: it leaves only by being reported again
+  or set aside.
 
   **The success criteria are not the ceiling of this attack.** The criteria
   are planner-authored, and a criterion can itself embed the defect: on one
@@ -27216,9 +27222,21 @@ that is in the shipped file its `file` names; or the round, shown it, does
 not report it and the code it was found on is gone from the shipped tree —
 every verified review quote at its location is no longer in that file or,
 when no review quote is at its location, the file it names differs from the
-file on the pass's own tree. The last is mechanical, on the typed `file`
-(and lines, where it has them) and quotes, never on `where` (§9 *A defect's
-location is typed*); the quoted code changing is not by itself evidence a
+file on the pass's own tree; or, for a defect anchored to a required item
+(no `file`, an `item`), the round, shown it, does not report it and final
+delivery detection measured that item `met` on the tree that ships — its
+latest verdict, of that very tree, its judge not crashed and the item not
+one the delivery ratchet lists unverified. Only `met` counts: `unknown`,
+`external`, `unmet`, a met of some parts only, or a verdict of an earlier
+tree keeps it. Without this exit such a defect has nothing a fix can
+change: no file to edit, no quote to remove, so it stood on every later
+tree and the re-drive drove it every round without end (#776). It is no
+exception to *a defect still in the code on a met item is still a defect*:
+that is of a defect anchored to code, whose evidence is the code; an
+item-anchored defect is the claim that the item is not delivered, and its
+evidence is that item's measured verdict. The code exits are mechanical,
+on the typed `file` (and lines, where it has them) and quotes, never on
+`where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
 defect went away (below), which is why it counts only with the round, shown
 that very defect, not reporting it. A defect whose code is unchanged and
 that the round leaves unanswered stays: two readings of one tree that

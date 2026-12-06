@@ -2569,6 +2569,29 @@ All seven fail on main, where `where` was split on `:`; with that split put
 back in `_defect_location`, the replay, the `where`/`file` disagreement and
 the routing test fail.
 
+### A defect anchored to a required item is decided by its item (#776)
+
+`tests/test_standing_defect_item_anchor.py` pins DESIGN §9 *A defect's
+location is typed, never read out of its words* and *The final conformance's
+verdict is of the tree that ships* for #776: the real `_run_pr_review`,
+`_run_final_conformance` (whose round sets aside `unmet-0` and whose intent
+resolver answers that the task requires it, so the pass records a
+`set_aside_refused` defect with no `file`) and `_redecide_final_defects`, on
+the `tests/test_delivery_redrive.py` `World` (real git, State and run
+repository); only `claude_p` is stubbed. Paths covered: the refused
+set-aside carries `item` 0 (`_finding_location`, `_residual_defect_row`);
+the #776 replay (a later step, final detection's verdict `met` for item 0 on
+the tree that ships, the re-decision silent: the defect leaves, logged as
+"required item 0 is measured met on the tree that ships", and the round's
+note shows it with its `item`); it stays while item 0 is `unmet`, `unknown`,
+`external` or has no row, and when the `met` is of the tree before the later
+step; `_item_met_on_shipping_tree` reads only a full `met` of the given tree,
+never `other_parts`, a ratchet-unverified item or a crashed judge; and
+`item` is carried only as a non-bool int. All nine fail on main, where the
+defect has no `item` and `_standing_defect_cleared` returned at `if not
+path`; with the item exit disabled in `_standing_defect_cleared`, the
+replay fails.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery
