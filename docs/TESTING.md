@@ -5717,6 +5717,24 @@ of a worker-emitted copy of every code-owned heading, whole-line anchored.
 `tests/test_finalize_execution.py::test_phase_finalize_writes_the_end_state_after_the_outcome`
 pins that `pr_end_state` is rendered after `_decide_outcome`.
 
+**The PR closes the issues its task says it fixes** (DESIGN §6;
+enricai/leerie#759: every PR of a batch whose task said "fix the issue
+reported in …#933" left the issue open on merge), in
+`tests/test_pr_fixes_issues.py`: the real `phase_classify` (only `claude_p`
+stubbed) keeps the classifier's `fixes_issues` entries whose reference is the
+task's own and drops one absent from the task, a number that is not one of the
+reference's digit runs (`#71` typed as 1), a repository the reference does not
+name, one it names only as the prefix of a longer name (`enricai/widgets` in
+`enricai/widgets-x#5`), a malformed repository and a duplicate; the end-state section then ends
+with exactly one `Fixes …` line per kept issue, and the cited issue is absent.
+A task naming none renders nothing; the closing section follows
+`## Unconverged`; `compose_pr_body` (the fallback) carries it; a
+worker-written copy of the heading is stripped; the classifier schema takes
+the field without requiring it. All fail on the parent commit; with the
+section's append removed 3 fail; with the quote check removed, the number
+matched as a substring, the repository not tied to the reference, or the
+repository matched as a substring, 1 fails each.
+
 **A site resting on an untyped resolution is settled by the run** (DESIGN §8;
 the user's 0.44.0 run 48c48629, barnacle#665, listed a `surface_other` site
 under "Needs human verification"), in `tests/test_untyped_site_settlement.py`

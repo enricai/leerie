@@ -9477,8 +9477,8 @@ richer body must never block finalize success.
 
 **The PR's end-state section is rendered by code, from typed state, on
 every composition path.** `_format_pr_end_state_section` turns what the run
-recorded into at most eleven short lists, each under its own heading, each
-present only when it has an entry:
+recorded into at most twelve short lists, each under its own heading,
+each present only when it has an entry:
 
 - `## Unconverged` — every `unconverged` subtask with its own reason, after
   a line saying their own branches were not merged, whatever the outcome;
@@ -9534,6 +9534,37 @@ present only when it has an entry:
   shows is of the tree that ships*), the contract-literal flags and the
   site-token hits (§8, §9), labelled advisory because nothing waited on
   them.
+- `## Issues this PR fixes` — one closing line per issue the task says
+  this run fixes, in the host's syntax (below, *The PR closes the issues
+  its task says it fixes*).
+
+*The PR closes the issues its task says it fixes.* The invariant: when the
+task says which issue the run fixes, merging the PR closes that issue, and
+an issue the task only mentions is never closed. A batch of unattended runs
+on 0.113.119 (enricai/leerie#759) each opened with "fix the issue reported in
+…#933", ended `done`, and opened a PR that restated the task line but
+carried no closing keyword: merging left every issue open, and each PR was
+edited by hand first. Nothing in the run held "the issues this task fixes"
+as data, so no composition path could write the line — the `pr_writer`
+restates prose, and the fallback has only state.
+
+Which issue a task asks to fix is a fact read from natural language, so it
+is a classifier field (§12 *Language-to-JSON*): `fixes_issues`, each entry
+the reference copied verbatim from the task, the issue number, and the
+`owner/name` repository when the reference names one. Only references the
+task says this run fixes, closes or resolves are listed; one it cites ("see
+also", "related to", "like") is not. Code keeps an entry only when its
+reference occurs in the texts the classifier was shown as the task (the
+task and its inlined reports — the forbidden-command quote check's sources,
+§9), the number is one of the reference's digit runs, and a repository, when
+given, is one the reference itself names whole (never a prefix of a longer
+name), and renders one `Fixes
+<owner/name>#<n>` line per kept issue (`Fixes #<n>` when the task named no
+repository) — GitHub's closing syntax, one keyword per issue, which closes
+the issue when the PR merges into the repository's default branch. It is a
+section of the end-state text, so every composition path carries it with
+no second renderer, a `pr_writer` copy of the heading is stripped, and a
+task that names no issue to fix renders nothing.
 
 *What is still unmet when the run ends is shown as tests the reader can
 run.* The invariant: a run that ends with something unmet shows the person

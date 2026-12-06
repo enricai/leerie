@@ -735,6 +735,10 @@ STATE_FIELDS = (
     # blocked plan is recorded*). process_constraints: the classifier's
     # typed forbidden commands (DESIGN §9 *A command the task forbids*).
     "site_claims", "domain_blocked", "process_constraints",
+    # fixes_issues: the issues the task says this run fixes, quote-checked
+    # (`_fixes_issues`), for the PR's closing lines (DESIGN §6 *The PR
+    # closes the issues its task says it fixes*).
+    "fixes_issues",
     # item_coverage: the merged plan's required-item accounting, written by
     # the coverage gate before execution (DESIGN §5 *Required items are
     # claimed too, and the plan accounts for every one*), for the log and
@@ -3582,6 +3586,23 @@ SCHEMAS: dict[str, dict] = {
         },
         "properties": {
             "process_constraints": {"$ref": "#/$defs/process_constraints"},
+            # The issues the task says this run fixes (DESIGN §6 *The PR
+            # closes the issues its task says it fixes*): language→JSON, so
+            # code never reads the task for issue references. `reference` is
+            # copied verbatim and quote-checked (`_fixes_issues`); code
+            # renders the closing lines (`_pr_fixes_issue_lines`).
+            "fixes_issues": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["reference", "repository", "number"],
+                    "properties": {
+                        "reference": {"type": "string", "minLength": 1},
+                        "repository": {"type": ["string", "null"]},
+                        "number": {"type": "integer", "minimum": 1},
+                    },
+                },
+            },
             "categories": {"type": "array", "items": {"type": "string"}},
             "questions": {
                 "type": "array",
@@ -9168,6 +9189,9 @@ _PR_UNCONVERGED_NOT_IN_PR = (
     "These subtasks did not converge, and their own branches were not "
     "merged into this PR:")
 _OPERATOR_ACCEPTED_HEADING = "## Held-out cases accepted by the operator"
+# The closing lines for the issues the task says the run fixes (DESIGN §6
+# *The PR closes the issues its task says it fixes*).
+_FIXES_HEADING = "## Issues this PR fixes"
 _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     _RISK_SECTION_HEADING,
     "## Unconverged",
@@ -9182,6 +9206,7 @@ _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     "## Existing tests changed by this run",
     "## Advisory (not verified by this run)",
     "## Intent decisions",
+    _FIXES_HEADING,
 )
 # One rendered entry's text: one line, bounded (`_normalize_risk_text`).
 _PR_ENTRY_MAX = 300
@@ -9892,6 +9917,24 @@ def _pr_unmet_evidence_lines(state: dict) -> list[str]:
     return out
 
 
+def _pr_fixes_issue_lines(state: dict) -> list[str]:
+    """One GitHub closing line per issue the task says this run fixes
+    (`state["fixes_issues"]`, kept by `_fixes_issues`): `Fixes
+    <owner/name>#<n>`, or `Fixes #<n>` when the task named no repository.
+    [] when there is none (DESIGN §6 *The PR closes the issues its task says
+    it fixes*)."""
+    recs = state.get("fixes_issues") if isinstance(state, dict) else None
+    lines: list[str] = []
+    for r in recs if isinstance(recs, list) else []:
+        if not isinstance(r, dict):
+            continue
+        n, repo = r.get("number"), r.get("repository")
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+            continue
+        lines.append(f"Fixes {repo if isinstance(repo, str) else ''}#{n}")
+    return lines
+
+
 def _pr_scope_reading_lines(state: dict) -> list[str]:
     """The PR's `## Scope reading` lines (DESIGN §8 *A sweep's instances are
     items*), from the typed `scope_reading` record; [] unless the task was
@@ -9909,7 +9952,7 @@ def _pr_scope_reading_lines(state: dict) -> list[str]:
 def _format_pr_end_state_section(state: dict) -> str:
     """The PR body's end-state section, rendered from typed run state, or ""
     when there is nothing to say (DESIGN §6 *The PR's end-state section is
-    rendered by code, from typed state*). Up to twelve headed lists, each
+    rendered by code, from typed state*). Up to thirteen headed lists, each
     only when non-empty, in this order: `## Unconverged` (why the PR is a
     draft, and every unconverged subtask whatever the outcome), `## Still
     failing when the run ended` (what is unmet, as the tests that show it:
@@ -9922,7 +9965,8 @@ def _format_pr_end_state_section(state: dict) -> str:
     `## Not verified by this run`, `## Untested after re-drive`,
     `## Integration content loss`, `## Repository merge checks still red`,
     `## Existing tests changed by this run`,
-    `## Advisory (not verified by this run)`.
+    `## Advisory (not verified by this run)`, `## Issues this PR fixes` (the
+    closing lines: `_pr_fixes_issue_lines`).
 
     Rendered once at finalize and written to `run.json` as `pr_end_state`
     (`phase_finalize`), so the launcher's LLM-less fallback appends the
@@ -10083,6 +10127,10 @@ def _format_pr_end_state_section(state: dict) -> str:
         sections.append(("## Advisory (not verified by this run)", [
             "Leads, not verdicts: nothing waited on these. Check each one.",
             "", *lines]))
+
+    lines = _pr_fixes_issue_lines(state)
+    if lines:
+        sections.append((_FIXES_HEADING, lines))
 
     if not sections:
         return ""
@@ -42670,6 +42718,50 @@ def _forbidden_extractor_prompt(sources: list[str], units: dict,
     return "\n\n".join(parts)
 
 
+# An issue's repository as GitHub's cross-repository closing syntax writes it
+# (`owner/name`): a mechanical string, never task prose.
+_ISSUE_REPOSITORY_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*)/[A-Za-z0-9._-]+")
+
+
+def _fixes_issues(result: dict, sources: list[str]) -> list[dict]:
+    """The classifier's `fixes_issues` entries the quote check keeps (DESIGN
+    §6 *The PR closes the issues its task says it fixes*): `reference`
+    verbatim in one of `sources` (the task and its inlined reports), `number`
+    a positive int equal to one of `reference`'s digit runs, `repository`
+    null or an `owner/name` the reference itself names whole (not a prefix
+    of a longer name). Deduplicated on (repository, number), the first
+    kept. Which references the task says the run fixes is the classifier's
+    judgment;
+    this checks only that what it returned is the task's own."""
+    raw = result.get("fixes_issues") if isinstance(result, dict) else None
+    kept: list[dict] = []
+    seen: set[tuple] = set()
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        ref, repo, n = e.get("reference"), e.get("repository"), e.get("number")
+        ok = (isinstance(ref, str) and ref.strip()
+              and any(ref in src for src in sources if isinstance(src, str))
+              and isinstance(n, int) and not isinstance(n, bool) and n >= 1
+              and str(n) in re.findall(r"\d+", ref)
+              and (repo is None or (isinstance(repo, str)
+                                    and _ISSUE_REPOSITORY_RE.fullmatch(repo)
+                                    and re.search(
+                                        rf"(?<![A-Za-z0-9._-]){re.escape(repo)}"
+                                        r"(?![A-Za-z0-9._-])", ref,
+                                        re.IGNORECASE))))
+        if not ok:
+            log(f"  fixes_issues: dropped {e!r} — its reference is not the "
+                "task's own, or its number or repository does not match it")
+            continue
+        if (repo, n) in seen:
+            continue
+        seen.add((repo, n))
+        kept.append({"reference": ref, "repository": repo, "number": n})
+    return kept
+
+
 async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
                          models: dict[str, str],
                          efforts: dict[str, str | None],
@@ -42804,6 +42896,10 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     st.data["classifier_questions"] = questions
     st.data["needs_source_of_truth"] = bool(result.get("source_of_truth_question"))
     st.data["prescribed_procedure"] = result.get("prescribed_procedure") or {}
+    st.data["fixes_issues"] = _fixes_issues(result, quote_sources)
+    if st.data["fixes_issues"]:
+        log("  task fixes: " + ", ".join(
+            _pr_fixes_issue_lines(st.data)))
     # Union of the classifier's draw and the extractor samples; the quote
     # check alone decides what is kept (DESIGN §9 *A command the task
     # forbids*, "Several draws, unioned").
