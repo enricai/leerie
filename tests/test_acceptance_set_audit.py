@@ -609,6 +609,185 @@ def test_reconcile_withdraws_only_a_conflicting_set_defect(leerie):
     assert leerie._reconcile_audit_verdicts(audits) == []
 
 
+# --- a failure in the set's own harness (DESIGN §8 *A failure in the set's own
+# harness is the set's*) --------------------------------------------------------
+
+# A defect case whose assertion holds on the fixed tree, but whose fixture
+# raises in teardown after it: a correct change fails it.
+HARNESS_LINE = "raise RuntimeError('the fake is still armed after the case')"
+HARNESS_ERROR = "RuntimeError: the fake is still armed after the case"
+HARNESS = ("import pytest\nfrom calc import add\n\n\n"
+           "@pytest.fixture\ndef leftover():\n    yield\n"
+           f"    {HARNESS_LINE}\n\n\n"
+           "def test_add_sums(leftover):\n    assert add(2, 3) == 5\n")
+HARNESS_2 = HARNESS.replace("test_add_sums", "test_add_totals")
+
+
+def _harness_typed(kw, *, file="acc/test_defect_1.py", origin="set_harness",
+                   test_quote=HARNESS_LINE, failure_quote=HARNESS_ERROR):
+    # The sample's verdict is the default: the origin alone decides.
+    return {"cases": [{
+        "case": c, "verdict": "implementation_gap",
+        "failure_origin": origin, "defect_kind": "none",
+        "test_quote": {"file": file, "quote": test_quote},
+        "prod_quote": {"file": "", "quote": ""}, "task_quote": "",
+        "failure_quote": failure_quote,
+        "reason": "the fixture raises after the assertion passed"}
+        for c in _cases_in(kw["user_prompt"]) if "defect" in c]}
+
+
+def test_a_failure_in_the_sets_own_harness_is_a_set_defect(
+        leerie, tmp_path, monkeypatch):
+    """The case's assertion passes on the fixed tree; the set's fixture
+    raises in teardown. Every sample says `implementation_gap` but types the
+    origin `set_harness` with checked quotes: code counts it a
+    `harness_failure`, recorded `set_harness`."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
+    w = Workers(audit=lambda kw, n: _harness_typed(kw))
+    monkeypatch.setattr(leerie, "claude_p", w)
+    res = asyncio.run(leerie._acceptance_audit_on_rev(
+        st, _caps(leerie, 1), MODELS, EFFORTS, sha,
+        st.data["acceptance"]["sets"][0], "a1"))
+    (case,) = [c["case"] for c in res["failing_cases"]]
+    assert case.endswith("test_add_sums")
+    # The real runner's message names the teardown and the harness error.
+    prompt = w.of("set_auditor")[0]["user_prompt"]
+    assert "failed on teardown" in prompt and HARNESS_ERROR in prompt
+    (f,) = res["findings"]
+    assert (f["case"], f["defect_kind"], f["sample"]) == (
+        case, "harness_failure", 1)
+    assert f["test_quote"] == {"file": "acc/test_defect_1.py",
+                               "quote": HARNESS_LINE}
+    assert f["failure_quote"] == HARNESS_ERROR
+    assert res["kinds"] == ["harness_failure"]
+    assert res["sample_kinds"] == [["harness_failure"]] * 3
+    assert res["verdicts"] == {case: "set_harness"}
+
+
+def test_a_harness_finding_outranks_an_earlier_samples_other_kind(
+        leerie, tmp_path, monkeypatch):
+    """Sample 1 types the case `test_bug` (quote checks), sample 2 finds it
+    in the set's harness: the union holds sample 2's `harness_failure`, so
+    the verdict is `set_harness`, never a reconcilable `set_defect`; a
+    third sample's other kind does not displace it."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
+
+    def audit(kw, n):
+        if n == 2:
+            return _harness_typed(kw)
+        return _typed(kw, quote="assert add(2, 3) == 5")
+    w = Workers(audit=audit)
+    monkeypatch.setattr(leerie, "claude_p", w)
+    res = asyncio.run(leerie._acceptance_audit_on_rev(
+        st, _caps(leerie, 1), MODELS, EFFORTS, sha,
+        st.data["acceptance"]["sets"][0], "a1"))
+    (case,) = [c["case"] for c in res["failing_cases"]]
+    (f,) = res["findings"]
+    assert (f["defect_kind"], f["sample"]) == ("harness_failure", 2)
+    assert res["verdicts"] == {case: "set_harness"}
+    assert res["sample_kinds"] == [["test_bug"], ["harness_failure"],
+                                   ["test_bug"]]
+
+
+@pytest.mark.parametrize("variant", ["failure_quote_absent",
+                                     "test_quote_absent", "origin_case"])
+def test_a_harness_origin_counts_only_with_checked_quotes(
+        leerie, tmp_path, monkeypatch, variant):
+    """A `set_harness` origin whose harness line is not in the set, or whose
+    error is not in the case's failure message, counts for nothing; nor do
+    the same quotes under origin `case`."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
+    kw_ = {"failure_quote_absent": {"failure_quote":
+                                    "ValueError: some other error text"},
+           "test_quote_absent": {"test_quote":
+                                 "raise RuntimeError('a line not in the set')"},
+           "origin_case": {"origin": "case"}}[variant]
+    w = Workers(audit=lambda kw, n: _harness_typed(kw, **kw_))
+    monkeypatch.setattr(leerie, "claude_p", w)
+    res = asyncio.run(leerie._acceptance_audit_on_rev(
+        st, _caps(leerie, 1), MODELS, EFFORTS, sha,
+        st.data["acceptance"]["sets"][0], "a1"))
+    (case,) = [c["case"] for c in res["failing_cases"]]
+    assert res["findings"] == [] and res["kinds"] == []
+    assert res["sample_kinds"] == [[], [], []]
+    assert res["verdicts"] == {case: "implementation_gap"}
+
+
+def test_a_set_failing_in_its_harness_is_rewritten_then_broken(
+        leerie, tmp_path, monkeypatch):
+    """The harness finding triggers the one rewrite at own start, its note
+    naming the harness line and the harness instruction; a rewrite that
+    keeps the same harness and is typed so again marks the set broken, so it
+    no longer holds the run unconverged."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
+
+    def same_harness(kw):
+        wt = Path(kw["cwd"])
+        (wt / "acc2").mkdir(exist_ok=True)
+        (wt / "acc2" / "test_defect_r.py").write_text(HARNESS)
+        (wt / "acc2" / "test_control_r.py").write_text(CONTROL_TEST)
+        return {"files": [
+            {"path": "acc2/test_defect_r.py", "kind": "defect",
+             "cases": ["sums"], "failure_mode": "assertion"},
+            {"path": "acc2/test_control_r.py", "kind": "control",
+             "cases": ["zero"], "failure_mode": "assertion"}]}
+
+    def audit(kw, n):
+        f = ("acc2/test_defect_r.py" if "acc2/test_defect_r.py"
+             in kw["user_prompt"] else "acc/test_defect_1.py")
+        return _harness_typed(kw, file=f)
+    w = Workers(audit=audit, rewrite=same_harness)
+    final = _run(leerie, st, staging, sha, w, monkeypatch)
+    s = st.data["acceptance"]["sets"][0]
+    assert s["rewrite"]["triggers"] == ["set_audit"]
+    (rw,) = w.of("acceptance_writer")
+    note = rw["user_prompt"]
+    assert HARNESS_LINE in note and HARNESS_ERROR in note
+    assert leerie._REWRITE_TAIL_HARNESS in note
+    assert s["rewrite"]["outcome"] == "replaced"
+    assert s["defect_files"] == ["acc2/test_defect_r.py"]
+    assert s["audit"]["kinds"] == ["harness_failure"]
+    assert s["broken"] is True
+    assert leerie._acceptance_set_broken(s) is True
+    assert final[0]["passed"] is False
+    assert w.of("surrogate_fixer") == []
+
+
+def test_identical_assertions_never_withdraw_a_harness_finding(
+        leerie, tmp_path, monkeypatch):
+    """Set 2 holds the identical assertion and its audit types it a plain
+    `implementation_gap`: set 1's harness finding stands — its fault is
+    outside the assertion — no conflict is recorded, and set 1 is
+    rewritten."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
+    st.data["acceptance"]["sets"].append(_set(st, 2, HARNESS_2))
+    st.save()
+
+    def audit(kw, n):
+        if "acc/test_defect_2.py" in kw["user_prompt"]:
+            return _harness_typed(kw, file="acc/test_defect_2.py",
+                                  origin="case")
+        return _harness_typed(kw)
+    w = Workers(audit=audit, rewrite=_good_rewrite,
+                surrogate=lambda kw: {"summary": "", "files_changed": []})
+    _run(leerie, st, staging, sha, w, monkeypatch,
+         final=_failing(1) + _failing(2))
+    s1, s2 = st.data["acceptance"]["sets"]
+    k1 = next(iter(s1["audit"]["case_keys"].values()))
+    k2 = next(iter(s2["audit"]["case_keys"].values()))
+    assert k1["key"] == k2["key"]
+    assert "assert add(2, 3) == 5" in k1["assertion"]
+    assert list(s1["audit"]["verdicts"].values()) == ["set_harness"]
+    assert list(s2["audit"]["verdicts"].values()) == ["implementation_gap"]
+    assert not st.data["acceptance"].get("audit_conflicts")
+    assert [f["defect_kind"] for f in s1["audit"]["findings"]] == [
+        "harness_failure"]
+    assert "reconciled" not in s1["audit"]
+    assert s1["rewrite"]["triggers"] == ["set_audit"]
+    assert [c["sid"] for c in w.of("acceptance_writer")][0] == \
+        "acceptance-rewrite-1"
+
+
 # --- M1/M2 and the surrogate witness ------------------------------------------
 
 def test_mechanical_findings_trigger_a_rewrite_without_a_surrogate(

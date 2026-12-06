@@ -23890,6 +23890,32 @@ trigger ever drops a case, a set or a residual on its own:
   imported one); the harness section is how the audit sees what they
   should have used.
 
+  *A failure in the set's own harness is the set's.* A case's failure
+  counts against the change only when it arises in the case's own call of
+  the code under test or its assertions on the result. A failure raised by
+  the set's own setup, teardown, hook or fixture code — before the case
+  runs, or after its assertions have passed — says nothing about the
+  change, and nothing in the loop could ever clear it: the fixers may not
+  touch the set, and the surrogate witness is a trigger only. So the audit
+  states, for every failing case, where its failure arises
+  (`failure_origin`: `case` or `set_harness`), as a typed fact beside its
+  verdict, and code decides from it: a case whose failure arises in the
+  set's harness, quoting the harness lines from the set file and the error
+  from the case's failure message — both checked verbatim like every other
+  quote — is a counted `set_defect` of kind `harness_failure`, whatever
+  verdict the sample gave. It triggers the one rewrite like any counted
+  case, its note naming the harness lines, and a re-audit that still finds
+  it marks the set `broken`. The rule reads the runner's failure and the
+  set's own code, never a framework: no runner reports a hook's phase in a
+  common form, and a harness can fail any way its language allows.
+  Observed (leerie 0.113.125, a TypeScript repository): a set's setup hook
+  returned a value its runner then called as a teardown; the call threw
+  after every assertion of the case had passed, so a correct change failed
+  all three defect cases, the audit typed them `implementation_gap`, the
+  surrogate-triggered rewrite kept the same hook, and the run ended
+  `unconverged`. With that one line fixed, the cases passed on the run's
+  branch and failed on the own start for the reported reason.
+
   *Identical assertions get one verdict.* Every still-failing set is
   audited before any audit is acted on. Code then reconciles the verdicts
   across sets. It matches failing cases mechanically by their **assertion
@@ -23909,7 +23935,11 @@ trigger ever drops a case, a set or a residual on its own:
   rewrite removed the only signal the repair loop could see (set 5 was
   held back), and the run ended `unconverged` on set 5. Case titles differ
   between sets ("dollar signs" vs "template interpolation characters"),
-  so the titles are not the key; the assertion and its target are.
+  so the titles are not the key; the assertion and its target are. A
+  `harness_failure` is outside the rule: its fault lies outside the
+  assertions, so identical assertions elsewhere say nothing about it. Its
+  verdict is recorded as `set_harness`, which conflicts with nothing, and
+  it is never withdrawn.
 - **The surrogate witness**, only when neither of the above fired: one
   independent `surrogate_fixer` per gate fixes the report in a ref-less
   clone of the own start (the writer's checkout) without ever seeing a set
