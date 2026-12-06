@@ -4200,20 +4200,26 @@ SCHEMAS: dict[str, dict] = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["case", "verdict", "defect_kind",
-                                 "test_quote", "prod_quote", "task_quote",
-                                 "failure_quote", "reason"],
+                    "required": ["case", "verdict", "failure_origin",
+                                 "defect_kind", "test_quote", "prod_quote",
+                                 "task_quote", "failure_quote", "reason"],
                     "properties": {
                         "case": {"type": "string"},
                         "verdict": {"type": "string",
                                     "enum": ["implementation_gap",
                                              "set_defect"]},
+                        # Where the failure arises: a typed fact code
+                        # decides from (DESIGN §8 *A failure in the set's
+                        # own harness is the set's*).
+                        "failure_origin": {"type": "string",
+                                           "enum": ["case", "set_harness"]},
                         "defect_kind": {"type": "string",
                                         "enum": ["none", "harness_unreachable",
                                                  "coupling",
                                                  "contradicts_task",
                                                  "overspecified_mechanism",
-                                                 "environment", "test_bug"]},
+                                                 "environment", "test_bug",
+                                                 "harness_failure"]},
                         "test_quote": {"type": "object", "additionalProperties": False,
                                        "required": ["file", "quote"],
                                        "properties": {
@@ -73504,14 +73510,18 @@ def _format_acceptance_failures_section(results: list[dict],
 # --- Held-out set audit and the one rewrite (DESIGN §8 *A set that keeps
 # failing is audited, and rewritten once*).
 _SET_AUDIT_KINDS = ("harness_unreachable", "coupling", "contradicts_task",
-                    "overspecified_mechanism", "environment", "test_bug")
+                    "overspecified_mechanism", "environment", "test_bug",
+                    "harness_failure")
 # Which quotes each `defect_kind` must carry for its set_defect to count
 # (Q6 c+, as benched): every kind quotes the set file.
 _SET_AUDIT_QUOTES = {
     "harness_unreachable": ("test", "prod"), "coupling": ("test", "prod"),
     "contradicts_task": ("test", "task"),
     "overspecified_mechanism": ("test", "task"),
-    "environment": ("test", "failure"), "test_bug": ("test",)}
+    "environment": ("test", "failure"), "test_bug": ("test",),
+    # The set's harness lines and the error they raised (DESIGN §8 *A
+    # failure in the set's own harness is the set's*).
+    "harness_failure": ("test", "failure")}
 _AUDIT_QUOTE_MIN = 12
 _AUDIT_FAILURE_MSG_MAX = 1500
 # The rewrite note's closing instructions, as benched: Q6 round 2 (an
@@ -73544,6 +73554,11 @@ _REWRITE_TAIL_SURROGATE = (
     "built rather than on the report's observable outcome, rewrite it to "
     "assert the outcome through the public entry point; keep a case that "
     "checks the contract as it is.")
+_REWRITE_TAIL_HARNESS = (
+    "A case typed harness_failure fails in your set's own setup, teardown, "
+    "hook or fixture code (the quoted lines), not in its assertions about "
+    "the code under test: fix that harness code so it can never fail a case "
+    "whose assertions hold, and keep the case's assertions and intent.")
 _REWRITE_CLOSE = (" Run them here, then return the JSON object per your "
                   "schema, listing the final files.")
 # The one-time own-start rewrite when no defect case fails (benched in C1 as
@@ -73805,8 +73820,11 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     place the set, read its failing cases from the runner's report, then
     `set_audit_samples` independent `set_auditor` samples, each told the
     repository's own test harness. A typed `set_defect` counts only when
-    code finds every quote its kind requires (`_verify_set_audit_case`); the
-    verdict is the UNION of the samples' counted cases. Returns
+    code finds every quote its kind requires (`_verify_set_audit_case`), and
+    a case whose `failure_origin` is `set_harness` counts as a
+    `harness_failure` whatever its verdict when its harness and failure
+    quotes check (DESIGN §8 *A failure in the set's own harness is the
+    set's*); the verdict is the UNION of the samples' counted cases. Returns
     `{failing_cases, findings, kinds, samples}`. Budget exhaustion
     propagates; a sample that fails otherwise is no finding."""
     out: dict = {"failing_cases": [], "findings": [], "kinds": [],
@@ -73885,20 +73903,36 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
             kinds_here: set[str] = set()
             for c in (res.get("cases") or []):
                 cid = str(c.get("case") or "")
-                if c.get("verdict") != "set_defect" or cid not in names:
+                if cid not in names:
                     continue
-                if _verify_set_audit_case(c, set_texts=set_texts, tree=wt,
-                                          task_text=task_text,
-                                          messages=messages):
+                # A failure arising in the set's own harness is the set's,
+                # whatever the verdict (DESIGN §8 *A failure in the set's
+                # own harness is the set's*) — when its quotes check.
+                if c.get("failure_origin") == "set_harness" and not (
+                        _verify_set_audit_case(
+                            {**c, "defect_kind": "harness_failure"},
+                            set_texts=set_texts, tree=wt,
+                            task_text=task_text, messages=messages)):
+                    c = {**c, "defect_kind": "harness_failure"}
+                elif c.get("verdict") != "set_defect" or (
+                        _verify_set_audit_case(
+                            c, set_texts=set_texts, tree=wt,
+                            task_text=task_text, messages=messages)):
                     continue
                 if isinstance(c.get("defect_kind"), str):
                     kinds_here.add(c["defect_kind"])
-                if cid in union:
+                # The first counted finding stands, but a harness finding
+                # outranks any other: the case is the set's whatever else a
+                # sample found, and only `set_harness` is never reconciled.
+                if cid in union and (
+                        union[cid].get("defect_kind") == "harness_failure"
+                        or c.get("defect_kind") != "harness_failure"):
                     continue
                 union[cid] = {
                     "case": cid, "defect_kind": c.get("defect_kind"),
                     "test_quote": c.get("test_quote"),
                     "prod_quote": c.get("prod_quote"),
+                    "failure_quote": c.get("failure_quote"),
                     "reason": str(c.get("reason") or "")[:600],
                     "sample": i}
             out["sample_kinds"].append(sorted(kinds_here))
@@ -73908,9 +73942,13 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
         # What `_reconcile_audit_verdicts` matches across sets: each failing
         # case's verdict and its mechanical assertion key.
         if out["samples"]:
-            out["verdicts"] = {c["case"]: ("set_defect" if c["case"] in union
-                                           else "implementation_gap")
-                               for c in failing}
+            # A harness failure's fault is outside the assertions: it is
+            # `set_harness`, which identical assertions never reconcile.
+            out["verdicts"] = {
+                c["case"]: (("set_harness" if union[c["case"]].get(
+                    "defect_kind") == "harness_failure" else "set_defect")
+                    if c["case"] in union else "implementation_gap")
+                for c in failing}
             out["case_keys"] = {
                 c["case"]: k for c in failing
                 if (k := _audit_case_key(set_, c["file"], c["case"], g))}
@@ -74114,6 +74152,9 @@ def _rewrite_note(triggers: list[dict]) -> str:
     if kinds & {"set_audit", "surrogate_witness"} and any(
             t.get("unsatisfiable_cases") for t in triggers):
         tails.append(_REWRITE_TAIL_TYPED)
+    if any(f.get("defect_kind") == "harness_failure"
+           for t in triggers for f in t.get("unsatisfiable_cases") or []):
+        tails.append(_REWRITE_TAIL_HARNESS)
     if "surrogate_witness" in kinds:
         tails.append(_REWRITE_TAIL_SURROGATE)
     if "mechanical" in kinds:

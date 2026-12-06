@@ -3973,7 +3973,7 @@ which are specified in their own sections.)
 | `implementer` | `prompts/implementer.md` | sonnet | one per subtask (per wave, parallel) | commits on a `leerie/subtasks/<run-id>/<subtask-id>` branch |
 | `conformer` | `prompts/conformer.md` | sonnet | one per subtask, only on the implementer's success path; plus 0–`caps["acceptance_repair_rounds"]` held-out acceptance repair rounds at `high` effort; plus 0 or 1 final-conformer round on the tree that ships (`_redecide_final_defects`, only when `conformance._final` left residual defects and its `tree_sha` is not `_shipping_tree(st)`; in a ref-less clone of the run branch's head, its commits discarded) | advisory `conformance_warnings` on the subtask result; doc/test/rule-fix commits prefixed `conformer:` on the same branch (DESIGN §9 *Post-work conformance*) |
 | `acceptance_writer` | `prompts/acceptance_writer.md` | sonnet | 0 or `caps["acceptance_sets"]` (default 5; phase 2, after the defect-scope audit, whenever the audit ran — categories include `bug-fixing` — whatever it returned, and a scoped test template exists) | `{files[{path, kind, cases[], failure_mode: "assertion" | "import"}], notes}` — held-out test files written in a disposable ref-less clone at the run's own start, the validity base (DESIGN §8 *Held-out acceptance tests*) |
-| `set_auditor` | `prompts/set_auditor.md` | sonnet | 0 or `caps["set_audit_samples"]` (default 3) per held-out set still failing after the repair rounds (phase 5, `_acceptance_audit_and_rewrite`), and again on a rewritten set that still fails; plus the same per set the surrogate witness fails | `{cases[{case, verdict: implementation_gap \| set_defect, defect_kind: none \| harness_unreachable \| coupling \| contradicts_task \| overspecified_mechanism \| environment \| test_bug, test_quote{file, quote}, prod_quote{file, quote}, task_quote, failure_quote, reason}]}` — read-only (`SATISFIED_PROBE_TOOLS`, 60 turns), cwd a worktree of the audited tree with the set staged (DESIGN §8 *A set that keeps failing is audited, and rewritten once*) |
+| `set_auditor` | `prompts/set_auditor.md` | sonnet | 0 or `caps["set_audit_samples"]` (default 3) per held-out set still failing after the repair rounds (phase 5, `_acceptance_audit_and_rewrite`), and again on a rewritten set that still fails; plus the same per set the surrogate witness fails | `{cases[{case, verdict: implementation_gap \| set_defect, failure_origin: case \| set_harness, defect_kind: none \| harness_unreachable \| coupling \| contradicts_task \| overspecified_mechanism \| environment \| test_bug \| harness_failure, test_quote{file, quote}, prod_quote{file, quote}, task_quote, failure_quote, reason}]}` — read-only (`SATISFIED_PROBE_TOOLS`, 60 turns), cwd a worktree of the audited tree with the set staged (DESIGN §8 *A set that keeps failing is audited, and rewritten once*) |
 | `scope_judge` | `prompts/scope_judge.md` | sonnet | 0, or one per defect file with an own-start-failing case in each valid held-out set, on a report-pointer task only (phase 2, `_acceptance_scope_judge_sets`, after the sets validate; and once more for a set the audit's rewrite replaced) | `{report_ranges[{param, min, max, unit, span_quote}], cases[{case_index, origin: report_example \| report_regression_test \| report_symptom \| other_scenario, params[{range_ref, value, unit}], span_quote, reason}]}` — read-only (`Read`, 3 turns, an empty cwd); code decides which cases count (`_scope_judge_counted`) |
 | `pr_reviewer` | `prompts/pr_reviewer.md` | opus (effort high) | 0 to 2 per run (phase 5, `_run_pr_review`, after the delivery gate's first half and before the final conformance; skipped on resume once recorded or once the final conformance ran — and `_run_shipping_pr_review`, made by `_redecide_final_defects` wherever it runs — at the delivery re-drive's start, after each re-drive pass, and before finalize — only when the run branch's tree moved after that review, for the PR and that re-decision: DESIGN §9 *The review the PR shows is of the tree that ships*) | `{findings[{item_id: string\|null, kind: unmet_requirement\|bug\|regression, path, line_start, line_end, quote, item_span_quote: string\|null, explanation}]}` — in its own checkout of staging's HEAD with staging's ignored paths shared (`_judge_checkout(st, staging, "pr-review", rev=head, share_ignored=True)`; DESIGN §8 *A worker that does not commit never runs in a tree leerie measures*), never in staging (`_pr_review_tools(staging, repo_root)`, `PR_REVIEW_MAX_TURNS` = 150, never autonomous); advisory (DESIGN §9 *An advisory whole-PR review feeds the final conformer*) |
 | `intent_resolver` | `prompts/intent_resolver.md` | opus (effort high) | one per intent question without a decision (`_settle_intent_question`): after planning (source `plan`), per final-conformance round (source `set_aside`), from the contradiction hook (`resolve_intent_conflict`), or per cause of the broken base-form cases (source `base_form`, `_base_form_questions`) | `{task_asks: all\|part\|none, base_has_it: bool, decision, answer: yes\|no, evidence[{source: code\|history\|task\|report\|web, quote, locator}], status: settled\|unsettled}` — read-only in a checkout of the base commit (`_judge_checkout(..., rev=_intent_base(st, tree))`: `base_sha` once the run branch is cut, before the cut the planning worktree's HEAD), `INTENT_RESOLVER_TOOLS`, `INTENT_RESOLVER_MAX_TURNS` = 60, `add_dirs` the run's `task-files/`; quotes checked by `_verify_intent_evidence` inside its `_run_checked_loop`: a `settled` verdict's failing quote (or no checkable quote) is sent back by `_intent_evidence_issues` within `judgment_check_rounds`; `trusted` is computed on the final answer (DESIGN §8 *A check that decides whether an output is used runs in its loop*) |
@@ -18739,19 +18739,32 @@ Required fields, current shape:
   the only thing the repair rounds are shown (DESIGN §8 *Held-out acceptance
   tests*).
 - **set_auditor** — required: `cases[]`, each `{case, verdict:
-  implementation_gap|set_defect, defect_kind: none|harness_unreachable|coupling|
-  contradicts_task|overspecified_mechanism|environment|test_bug, test_quote{file,
-  quote}, prod_quote{file, quote}, task_quote, failure_quote, reason}`. A
+  implementation_gap|set_defect, failure_origin: case|set_harness,
+  defect_kind: none|harness_unreachable|coupling|contradicts_task|
+  overspecified_mechanism|environment|test_bug|harness_failure,
+  test_quote{file, quote}, prod_quote{file, quote}, task_quote,
+  failure_quote, reason}`. A
   `set_defect` counts only when `_verify_set_audit_case` finds every quote its
   kind requires (`_SET_AUDIT_QUOTES`) verbatim, whitespace aside, at least 12
   characters: `test_quote` in the named SET file, `prod_quote` in a repository
   file of the audited tree that is not a set file, `task_quote` in the task
   and its referenced files, `failure_quote` in the case's failure message.
+  A case whose `failure_origin` is `set_harness` is checked as kind
+  `harness_failure` (`_SET_AUDIT_QUOTES["harness_failure"]` = test and
+  failure quotes) and, when both check, counted as a `harness_failure`
+  finding whatever its `verdict` (DESIGN §8 *A failure in the set's own
+  harness is the set's*); when they do not, the case falls back to its
+  `verdict` and `defect_kind` as above. `_rewrite_note` appends
+  `_REWRITE_TAIL_HARNESS` when a trigger's `unsatisfiable_cases` holds a
+  `harness_failure`.
   One verdict per identical assertion (DESIGN §8 *Identical assertions get
   one verdict*):
   - When it took at least one sample, `_acceptance_audit_in` also returns
-    `verdicts`, one per failing case: `set_defect` when the case is a
-    counted finding, else `implementation_gap`. It also returns
+    `verdicts`, one per failing case: `set_harness` when the case is a
+    counted `harness_failure` finding, `set_defect` when it is any other
+    counted finding, else `implementation_gap`. Across samples the first
+    counted finding stands, except that a `harness_failure` replaces a
+    finding of another kind (and is never replaced). It also returns
     `case_keys` from `_audit_case_key(set_, file, case, graph)`.
   - `_audit_case_key` finds the case's own block. In JS/TS
     (`_AUDIT_JS_BLOCK_RE`), that is the longest `it`/`test` title the
@@ -18770,7 +18783,8 @@ Required fields, current shape:
     copies of the other sets' audits.
   - `_reconcile_audit_verdicts` groups the cases of all audits by key. For
     a key typed both `set_defect` and `implementation_gap`, it removes the
-    `set_defect` cases from their sets' `findings` (recomputing `kinds`,
+    `set_defect` cases (never a `set_harness` one, which conflicts with
+    nothing) from their sets' `findings` (recomputing `kinds`,
     appending to `reconciled`) in place. It returns one conflict per such
     key, `{key, assertion, target, cases[{set, case, verdict}], kept:
     "implementation_gap"}`, appended to `acceptance.audit_conflicts`.

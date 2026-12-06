@@ -42,6 +42,33 @@ For every failing case return `verdict`:
     the runner cannot meet), and the failure message shows exactly that.
   - `test_bug` — the test itself is wrong in another way (a fixture that
     contradicts its own assertion, a typo'd selector, a stale import).
+  - `harness_failure` — the failure arises in the set's own setup,
+    teardown, hook or fixture code, not in the case's assertions (set
+    `failure_origin` to `set_harness`; see the next section).
+
+## Where the failure arises (every case)
+
+For every failing case also return `failure_origin` — where, in the run of
+the case, its failure is raised:
+
+- `case` — in the case's own call of the code under test or in its
+  assertions on the result.
+- `set_harness` — in the SET's own setup, teardown, hook or fixture code
+  (code the set file or a set support file runs around the case: a fixture,
+  a before/after hook, a value such a hook returns that the runner then
+  calls, a fake the setup leaves armed that the runner's cleanup invokes),
+  so the failure is raised before the case runs or after its assertions
+  have already passed. Read the failure message for the phase the runner
+  names and the frame it points at, and read the set's hooks and fixtures:
+  a failure whose error the case's own assertions never check, raised by
+  harness code, is `set_harness` even when its error looks like the
+  reported symptom.
+
+A failure that arises in the set's harness is the set's defect, whatever
+the code under test does: for `set_harness`, quote the harness lines as
+`test_quote` and the error from the case's failure message as
+`failure_quote`. Code counts such a case as a set defect of kind
+`harness_failure` when both quotes check, whatever your `verdict`.
 
 ## The repository's own harness (checked against the set's fakes)
 
@@ -70,8 +97,9 @@ Quotes are copied VERBATIM (whitespace may differ) from the named file:
 - `task_quote` — REQUIRED for `contradicts_task` and
   `overspecified_mechanism`: the task/report text the case contradicts or
   goes beyond (copied from the TASK in the payload).
-- `failure_quote` — REQUIRED for `environment`: the part of the case's
-  failure message (from the payload) showing the environmental cause.
+- `failure_quote` — REQUIRED for `environment` and for a `set_harness`
+  origin: the part of the case's failure message (from the payload) showing
+  the environmental cause, or the error the set's harness raised.
 
 Leave quotes that do not apply as empty strings. `reason` says in one or two
 sentences why a correct fix cannot pass the case (for `set_defect`) or what

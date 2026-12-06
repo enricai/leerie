@@ -8425,6 +8425,22 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   gets the REAL DATABASE section and `db_required` only when the check
   says a database came up. Live-falsified by restoring the shape-based
   `has_db` and dropping the guard (7 red).
+- `tests/test_acceptance_set_audit.py`, a failure in the set's own harness
+  (DESIGN §8 *A failure in the set's own harness is the set's*; 5 test
+  functions, 7 cases): on a real git repository with the real pytest
+  runner, a defect case whose assertion holds on the fixed tree and whose
+  fixture raises in teardown reaches the auditor with the runner's
+  `failed on teardown` message; a sample typing it `implementation_gap`
+  with origin `set_harness` and checked quotes is counted
+  `harness_failure` in every sample, its verdict `set_harness`; a harness
+  line not in the set, an error not in the message, or origin `case`
+  counts nothing (3 cases); a later sample's harness finding outranks an
+  earlier sample's other kind in the union; the finding triggers the one rewrite with the
+  harness line and `_REWRITE_TAIL_HARNESS` in its note, and a rewrite that
+  keeps the harness marks the set `broken`; an identical assertion typed
+  `implementation_gap` in another set withdraws nothing and records no
+  conflict. Falsified by restoring main's `leerie.py`: the 4 positive
+  cases fail, the 3 negative cases pass.
 - `tests/test_delivery_detection.py`, a falsifier's probe as held-out
   content (DESIGN §6 *A held-out evaluation runs alone*; 3 tests): the
   confirm runs, through the real gates and `_capture_failing_test_ids`,
