@@ -79918,11 +79918,12 @@ def _settled_set_aside_question(st: "State", finding: dict,
 
 def _finding_location(finding: dict) -> dict:
     """A shown finding's typed location, for a solution defect built from it
-    (DESIGN §9 *A defect's location is typed*): its `file`, and its lines
-    when it has them. A question's finding recorded before findings carried
-    one has `file` "": no location."""
+    (DESIGN §9 *A defect's location is typed*): its `file`, its lines when it
+    has them, and the required item it is on when it is on one — the
+    location of a defect no code anchors (#776). A question's finding
+    recorded before findings carried one has `file` "": no location."""
     return {"file": str(finding.get("file") or "").strip(),
-            **{k: finding[k] for k in ("line", "line_end")
+            **{k: finding[k] for k in ("line", "line_end", "item")
                if type(finding.get(k)) is int}}
 
 
@@ -95039,18 +95040,21 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "while the code it was found on is still in this tree — the "
             "review's quoted code at its location, or, when no review quoted "
             "it, the whole file its `file` names unchanged since it was "
-            "found; once that code has changed, an unanswered one leaves.\n"
+            "found; once that code has changed, an unanswered one leaves. "
+            "One with no `file` but an `item` is about that required item, "
+            "not code: unanswered, it leaves once that item is measured met "
+            "on this tree.\n"
             + json.dumps(rows, indent=1))
 
 
 def _residual_defect_row(d: dict) -> dict:
     """A solution defect as every record and note of them keeps it: its
     words and its typed location (DESIGN §9 *A defect's location is
-    typed*), the lines only when it has them."""
+    typed*), the lines and the required item only when it has them."""
     return {**{k: str(d.get(k) or "").strip()
                for k in ("kind", "where", "concrete_case",
                          "why_ships_a_defect", "file")},
-            **{k: d[k] for k in ("line", "line_end")
+            **{k: d[k] for k in ("line", "line_end", "item")
                if type(d.get(k)) is int}}
 
 
@@ -95081,6 +95085,29 @@ def _blob_at(st: "State", rev: str, path: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
+    """Whether final delivery detection measured required item `i` met on
+    `tree`, the tree that ships — the evidence an item-anchored defect leaves
+    on (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*; #776): its latest verdict is final detection's, of that tree, its
+    judge did not crash, the delivery ratchet does not list `i` unverified,
+    and `i`'s row is `met`. A met of the other parts only (`other_parts`) is
+    not a met."""
+    gate = st.data.get("delivery_gate")
+    verdict = _delivery_latest_verdict(gate)
+    if (verdict is None or verdict[2] != "final detection"
+            or not _of_shipping(verdict[1], tree)):
+        return False
+    judge = gate.get("final_judge")
+    if isinstance(judge, dict) and judge.get("error"):
+        return False
+    if str(i) in (_ratchet_record(st).get("unverified") or {}):
+        return False
+    return any(isinstance(r, dict) and r.get("item_index") == i
+               and r.get("verdict") == "met"
+               for r in gate.get("items") or [])
+
+
 def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
                              pass_tree: str, commit: str) -> str | None:
     """Why standing defect `j` (`d`, of `_final.residual_defects`) the
@@ -95091,9 +95118,16 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     typed `file` names there; or the code it was found on gone from it — every
     verified review quote at its location no longer in that file, or, with
     no review quote there, that file not the one on the pass's own tree
-    (`pass_tree`). Silence alone never removes it."""
+    (`pass_tree`); or, anchored to a required item (no `file`, an `item`),
+    that item measured met on the tree that ships (#776). Silence alone never
+    removes it."""
     path, lo, hi = _defect_location(d)
     if not path:
+        i = d.get("item")
+        if type(i) is int and _item_met_on_shipping_tree(
+                st, i, _commit_tree(st, commit)):
+            return (f"not reported again, and required item {i} is measured "
+                    "met on the tree that ships")
         return None
     shipped = _blob_at(st, commit, path)
     for e in res.get("set_aside") or []:
