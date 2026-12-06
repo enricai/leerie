@@ -162,9 +162,13 @@ def _run_repo(tmp_path):
     return r
 
 
+def _base(r):
+    return _g(r, "rev-list", "-1", "--grep=^pre-run$", "HEAD")
+
+
 def _lo(leerie, r, locs):
     return leerie._redrive_location_owners(
-        r, {}, {"s1": ["svc/handler.py"], "s2": []}, locs)
+        r, {}, {"s1": ["svc/handler.py"], "s2": []}, locs, _base(r))
 
 
 def test_real_git_run_written_line_routes(leerie, tmp_path):
@@ -246,7 +250,7 @@ def test_real_git_bracketed_path_blames_literally(leerie, tmp_path):
     g(r, "merge", "-q", "--no-ff", "sub", "-m", "leerie: integrate s1")
     got = leerie._redrive_location_owners(
         r, {}, {"s1": ["app/[id].py"]},
-        [{"path": "app/[id].py", "start_line": 2, "end_line": 2}])
+        [{"path": "app/[id].py", "start_line": 2, "end_line": 2}], _base(r))
     assert got == ["s1"]
 
 
@@ -283,7 +287,7 @@ def _lang_repo(tmp_path, name="l", *extra):
 def _own(leerie, r, locs, base=None, rec=None, files=None):
     return leerie._redrive_location_owners(
         r, rec or {}, files or {"s1": ["lib/core.c", "bin/run.sh"],
-                                "s2": []}, locs)
+                                "s2": []}, locs, base or _base(r))
 
 
 def test_real_git_unlisted_language_cite_routes_by_blame(leerie, tmp_path):
@@ -323,14 +327,21 @@ def test_real_git_vendored_paths_never_route_test_paths_by_line(
                 files=files) == ["s1"]
 
 
-def test_real_git_outside_subtask_commit_routes_to_no_one(leerie, tmp_path):
+def test_real_git_run_written_outside_subtask_commit_is_owned(leerie,
+                                                              tmp_path):
     r, base = _lang_repo(tmp_path)
     (r / "lib/core.c").write_text("old\nnew\nfix\n")
-    _g(r, "commit", "-qam", "conformer fix")
-    cite = lambda n: [{"path": "lib/core.c", "start_line": n, "end_line": n}]
-    # Line 3 was written by a commit in no subtask's set (a conformer's):
-    # no subtask wrote it, so it has no owner, though s1 touched the file.
-    assert _own(leerie, r, cite(3), base) == []
+    (r / "lib/extra.c").write_text("conformed\n")
+    _g(r, "add", ".")
+    _g(r, "commit", "-qm", "conformer fix")
+    cite = lambda n, p="lib/core.c": [{"path": p, "start_line": n,
+                                       "end_line": n}]
+    # Line 3 was written by the run, in no subtask's set (a conformer's,
+    # #772): it is the run's own change, owned by s1, whose diff touches
+    # the file, not by s2, whose diff does not.
+    assert _own(leerie, r, cite(3), base) == ["s1"]
+    # A run-written line of a file no subtask touched: every routed subtask.
+    assert _own(leerie, r, cite(1, "lib/extra.c"), base) == ["s1", "s2"]
     # s1's own line in the same file still routes to s1.
     assert _own(leerie, r, cite(2), base) == ["s1"]
     # A pre-run line of the same file routes to no one.
@@ -378,8 +389,8 @@ def test_real_git_sha256_repo_routes(leerie, tmp_path):
     _g(d, "merge", "-q", "--no-ff", "sub", "-m", "leerie: integrate s1")
     got = leerie._redrive_location_owners(
         d, {}, {"s1": ["x.c"]},
-        [{"path": "x.c", "start_line": 2, "end_line": 2}])
+        [{"path": "x.c", "start_line": 2, "end_line": 2}], base)
     assert got == ["s1"]
     assert leerie._redrive_location_owners(
         d, {}, {"s1": ["x.c"]},
-        [{"path": "x.c", "start_line": 1, "end_line": 1}]) == []
+        [{"path": "x.c", "start_line": 1, "end_line": 1}], base) == []

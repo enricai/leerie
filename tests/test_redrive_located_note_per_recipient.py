@@ -13,6 +13,7 @@ SUBFILES = {"s1": ["svc/a.py"], "s2": ["svc/b.py"]}
 CLAIMS = {0: {"kind": "process", "claimed_by": ["s1", "s2"]}}
 A2 = {"path": "svc/a.py", "start_line": 2, "end_line": 2}   # s1's line
 A3 = {"path": "svc/a.py", "start_line": 3, "end_line": 3}   # conformer's
+# (the run's own change, #772: owned by s1, whose diff touches svc/a.py)
 B2 = {"path": "svc/b.py", "start_line": 2, "end_line": 2}   # s2's line
 A1 = {"path": "svc/a.py", "start_line": 1, "end_line": 1}   # pre-run
 
@@ -44,7 +45,8 @@ def _groups(leerie, r, locs, **kw):
         u["by"] = ["judge", "falsifier"]
     notes, _ = leerie._redrive_item_notes(
         [u], CLAIMS, 1, rows, location_owners=lambda ls:
-        leerie._redrive_location_owners(r, {}, SUBFILES, ls), **kw)
+        leerie._redrive_location_owners(r, {}, SUBFILES, ls, _base(r)),
+        **kw)
     return notes, leerie._redrive_route(notes, SUBFILES, fallback=[],
                                         pending=[])
 
@@ -61,44 +63,54 @@ def _probe(tmp_path, owners):
             "probe_owners": lambda p: owners}
 
 
+def _base(r):
+    return _g(r, "rev-list", "-1", "--grep=^pre-run$", "HEAD")
+
+
 def _locs(g):
     return [n.get("locations") for n in g["notes"]]
 
 
 def test_each_group_carries_only_its_own_owned_line(leerie, tmp_path):
     r = _staging(tmp_path)
-    _, groups = _groups(leerie, r, [A2, A3, B2])
+    _, groups = _groups(leerie, r, [A1, A2, A3, B2])
     by = {tuple(g["members"]): g for g in groups}
-    assert _locs(by[("s1",)]) == [[A2]]
+    assert _locs(by[("s1",)]) == [[A2, A3]]
     assert _locs(by[("s2",)]) == [[B2]]
 
 
 def test_no_owned_location_note_carries_none(leerie, tmp_path):
     r = _staging(tmp_path)
-    notes, groups = _groups(leerie, r, [A1, A3])
+    notes, groups = _groups(leerie, r, [A1])
     assert notes == [] and groups == []
     # Handed to both groups by a probe's owners, no group carries a line.
-    for loc in ([A1, A3], [A3]):
-        _, groups = _groups(leerie, r, loc, **_probe(tmp_path, ["s1", "s2"]))
-        assert {tuple(g["members"]) for g in groups} == {("s1",), ("s2",)}
-        assert all(not any(_locs(g)) for g in groups)
+    _, groups = _groups(leerie, r, [A1], **_probe(tmp_path, ["s1", "s2"]))
+    assert {tuple(g["members"]) for g in groups} == {("s1",), ("s2",)}
+    assert all(not any(_locs(g)) for g in groups)
+    # The conformer's line reaches only its owner's group.
+    _, groups = _groups(leerie, r, [A1, A3],
+                        **_probe(tmp_path, ["s1", "s2"]))
+    assert {tuple(g["members"]): _locs(g) for g in groups} == {
+        ("s1",): [[A3]], ("s2",): [None]}
 
 
 def test_probe_routed_note_with_unowned_judge_location_carries_none(
         leerie, tmp_path):
     r = _staging(tmp_path)
-    _, groups = _groups(leerie, r, [A3], **_probe(tmp_path, ["s1"]))
+    _, groups = _groups(leerie, r, [A1], **_probe(tmp_path, ["s1"]))
     assert [g["members"] for g in groups] == [["s1"]]
     n = groups[0]["notes"][0]
     # The note reached s1 through the probe alone; the judge's line,
-    # blamed to the conformer commit, is owned by no one and is not shown.
+    # blamed to a pre-run commit, is owned by no one and is not shown.
     assert n["by"] == ["falsifier"] and n["claimed_by"] == ["s1"]
     assert n.get("locations", []) == [] and n.get("location_owners", []) == []
 
 
 def test_two_subtasks_lines_in_one_file_split_by_writer(leerie, tmp_path):
     """Line ownership, not file ownership: s1 and s2 each wrote one line of
-    the same file and a conformer a third; each group sees only its own."""
+    the same file and a conformer a third; each group sees only its own,
+    and the conformer's line, the run's own change (#772), goes to s1,
+    whose production diff holds the file."""
     from tests.conftest import init_git_repo
     f = "svc/shared.py"
     r = init_git_repo(tmp_path / "r")
@@ -125,8 +137,8 @@ def test_two_subtasks_lines_in_one_file_split_by_writer(leerie, tmp_path):
          "locations": [loc(2), loc(3), loc(4)]}
     notes, _ = leerie._redrive_item_notes(
         [u], CLAIMS, 1, [], location_owners=lambda ls:
-        leerie._redrive_location_owners(r, {}, sub, ls))
+        leerie._redrive_location_owners(r, {}, sub, ls, _base(r)))
     assert notes[0]["claimed_by"] == ["s1", "s2"]
     groups = leerie._redrive_route(notes, sub, fallback=[], pending=[])
     got = {tuple(g["members"]): _locs(g) for g in groups}
-    assert got == {("s1",): [[loc(2)]], ("s2",): [[loc(3)]]}
+    assert got == {("s1",): [[loc(2), loc(4)]], ("s2",): [[loc(3)]]}

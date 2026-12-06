@@ -11064,10 +11064,24 @@ on real git repos (no mocked blame):
 located process note carries, through real `git blame`
 (`_redrive_location_owners`) and `_redrive_route`: each recipient group gets
 only the locations a member wrote (`s1`'s line to `s1`, `s2`'s to `s2`, even
-within one file); a line blamed to a pre-run or conformer commit is shown to
-no group; and a note routed only by a probe's owners carries no location,
-the case the 2026-11-29 measurement of #480 found handed to a subtask that
-never wrote it.
+within one file); a line blamed to a pre-run commit is shown to no group,
+and one blamed to a conformer commit only to the group of the subtask whose
+diff touches its file (#772); and a note routed only by a probe's owners
+carries no location, the case the 2026-11-29 measurement of #480 found
+handed to a subtask that never wrote it.
+
+`tests/test_redrive_conformer_lines_owned.py` (#772) drives the real
+`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`)
+with a `conformer:` commit on the run branch after both subtasks integrated:
+a process item judged unmet at the conformer's line of `s1`'s file reaches
+`s1` alone, carrying that location; one at the conformer's line of a file
+no subtask touched reaches every routed subtask; one at a pre-run line is
+the only `no_code_target`, and `_decide_outcome` states it as evidence that
+"names no code this run wrote that a re-drive worker may change". In
+`tests/test_process_item_typed_locations.py`,
+`test_real_git_run_written_outside_subtask_commit_is_owned` pins the same
+rule on real git, and `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`
+that a non-routed subtask's integrate merge stays no one's.
 
 `tests/test_redrive_located_test_lines.py` (#685) drives the real
 `_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
