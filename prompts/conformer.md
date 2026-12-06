@@ -421,7 +421,11 @@ on, from the code, the task or a report). A set-aside of a finding on a
 required item stands only if an independent reading of the task agrees
 that the task does not require the change; otherwise the finding comes
 back to you as an unfixed defect. Say why in `set_aside`, not only in
-your summary or confidence: prose there is not read.
+your summary or confidence: prose there is not read. A standing defect
+shown in an `UNFIXED SOLUTION DEFECTS` note with a `defect_id` is answered
+in `set_aside` by that id as the note says — `holds` when it still holds,
+`incorrect` when it does not — and never reported again in
+`solution_defects`.
 
 ### 6. Score your own work (DESIGN §8 disciplines) — advisory
 
