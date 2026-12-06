@@ -110,14 +110,16 @@ def test_a_later_run_tip_advances_the_users_ref(run):
     assert _git(user, "rev-parse", BRANCH) == _git(repo, "rev-parse", BRANCH)
 
 
-def test_refuses_to_undo_a_finalize_rebase(run):
-    """The compare-and-swap: the user's ref moved off `brought_back_sha`
-    (a finalize rebase) — it is left there, and since the run's tip is what
-    was brought back, nothing is lost (rc 0)."""
+def test_refuses_to_undo_a_move_the_user_made(run):
+    """The compare-and-swap: the user's ref moved off `brought_back_sha` by
+    a move run.json does not record as leerie's (a finalize rebase records
+    its own: tests/test_bring_back_after_finalize_rebase.py) — it is left
+    there, and since the run's tip is what was brought back, nothing is lost
+    (rc 0)."""
     user, run_dir, repo, _wt = run
     assert _bring_back(user, run_dir).returncode == 0
     brought = _git(user, "rev-parse", BRANCH)
-    _git(user, "update-ref", f"refs/heads/{BRANCH}", "main")    # "rebased"
+    _git(user, "update-ref", f"refs/heads/{BRANCH}", "main")    # the user's
     r = _bring_back(user, run_dir)
     assert r.returncode == 0
     assert "leaving it" in r.stderr

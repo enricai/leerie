@@ -2400,11 +2400,37 @@ above is unchanged.
   `refs/heads/leerie/runs/<id>` from `<state-root>/runs/<id>/repo` into the
   user's repository:
   - hooks off, no `FETCH_HEAD`, no auto-maintenance;
-  - only when the user's ref is absent or still at the commit leerie last
-    brought back (`run.json` `brought_back_sha`), so a finalize rebase is
-    never undone;
+  - only when the user's ref is absent or still where leerie last left it,
+    so a move the user made is never undone;
   - and only as a fast-forward of what was brought back: the run's new tip
-    must descend from the user's current ref (review round 17 H1).
+    must descend from the user's current ref, or, for finalize's rebased
+    copy, from the commit it was rebased from (review round 17 H1).
+
+  *Where leerie last left the ref* is the commit it last brought back
+  (`run.json` `brought_back_sha`), or finalize's rebase of that commit. A
+  move leerie makes in the user's checkout is recorded as leerie's: the
+  finalize rebase records the commit it set the ref to (`rebased_sha`)
+  with the commit it rebased (`rebased_from_sha`), in the same write that
+  advances `working_branch`. The ref counts as leerie's rebased copy while
+  it is at `rebased_sha` and `rebased_from_sha` is still `brought_back_sha`:
+  - the run has nothing past `rebased_from_sha`: the ref stays at the
+    rebased copy, and nothing is reported, since nothing moved;
+  - the run has commits past it (a run resumed after finalize): the ref
+    moves to the run's tip, which must descend from `rebased_from_sha`.
+    Every commit of the rebased copy's work is in that tip; the copy itself
+    stays on the remote and in the reflog, and the next finalize rebases
+    again.
+
+  Any other position is the user's, and is left as it is (#757: the
+  bring-back used to take finalize's own rebase for the user's move, warned
+  on every rebased run, and never brought a resumed run's commits back).
+
+  Why not move the run's own repository's branch to the rebased commit
+  instead: the run's state is in the history before the rebase. Its
+  `base_sha` is the base every reader of the run's diff counts from, and
+  after a rebase onto a newer base that diff would take in the base's new
+  commits; its rollback targets and settled heads are commits of the old
+  history too.
 
   Why the fast-forward, and not "descends from `base_sha`": a branch leerie
   brought back is the run's record, and the user may have pushed it or
@@ -9698,7 +9724,10 @@ be a real regression:
   verified successful rebase does `host_finalize` advance `working_branch`
   to `origin/<pr_base_branch>` (git ref and `run.json`) so
   `rev_range`/`DIFF_BASE` keep computing the PR diff correctly; on an
-  aborted or failed rebase, `working_branch` is left untouched.
+  aborted or failed rebase, `working_branch` is left untouched. The same
+  write records the move as leerie's own (`rebased_from_sha`,
+  `rebased_sha`), so the bring-back does not take it for the user's (§6
+  *The run's own repository*, *Bringing the run branch back*).
 - **Routing the outcome.** `host_finalize` reads the worker's
   schema-validated verdict and branches on it — push the rebased branch,
   or push the original with the worker's `diagnosis` folded into the PR

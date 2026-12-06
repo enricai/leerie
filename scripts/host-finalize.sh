@@ -561,10 +561,12 @@ _host_settled_tip() {
 # leerie's own git, so hooks off, no FETCH_HEAD and no auto-maintenance in
 # the user's repository. A compare-and-swap: the user's ref is moved only
 # when it is absent and nothing was ever brought back, or when it is still
-# at the commit leerie last brought back (`run.json` `brought_back_sha`) —
-# so a finalize rebase, or the user's own change to the ref, is never
-# undone — and only as a fast-forward: the run's tip must descend from the
-# user's current ref (review round 17 H1). The run's tip is recorded as
+# where leerie last left it: the commit leerie last brought back (`run.json`
+# `brought_back_sha`), or finalize's rebase of that commit (`rebased_sha`,
+# rebased from `rebased_from_sha`; with nothing new it stays) — so the
+# user's own change to the ref is never undone — and only as a
+# fast-forward: the run's tip must descend from the run commit the user's
+# ref holds the work of (review round 17 H1). The run's tip is recorded as
 # `brought_back_sha`. A run with no repository of its own (made before
 # per-run repositories, or a remote run whose branch `fetch_branch` brings)
 # is a no-op. Returns 1 when its state.json cannot be read or records a name
@@ -705,6 +707,20 @@ _host_record_brought_back() {
   mv "$run_json.tmp" "$run_json"
 }
 
+# _host_ref_is_rebased_copy <run.json> <alias> <current> <recorded> — whether
+# the user's run-branch ref, at <current>, is finalize's rebase of the commit
+# leerie last brought back (<recorded>): run.json records it as `rebased_sha`,
+# rebased from `rebased_from_sha` == <recorded> (DESIGN §6 *Where leerie last
+# left the ref*). Never for a run of more than one repository (<alias> set),
+# which finalize does not rebase.
+_host_ref_is_rebased_copy() {
+  local run_json="$1" alias="$2" current="$3" recorded="$4"
+  [ -z "$alias" ] && [ -n "$current" ] && [ -n "$recorded" ] \
+    && [ -f "$run_json" ] || return 1
+  [ "$(jq -r --arg c "$current" --arg r "$recorded" \
+    '.rebased_sha == $c and .rebased_from_sha == $r' "$run_json" 2>/dev/null)" = "true" ]
+}
+
 # _host_bring_back_repo <run-dir> <run-repo> <checkout> <alias> — one run
 # repository's bring-back into <checkout>, with host_bring_back_run_branch's
 # rules and return codes. <alias> is empty for a run of one repository.
@@ -746,12 +762,24 @@ _host_bring_back_repo() {
     fi
     return "$held"
   fi
+  # Where leerie last left the ref (DESIGN §6 *Where leerie last left the
+  # ref*): the commit it brought back, or finalize's rebase of that commit.
+  # The fast-forward below is checked against the run commit whose work the
+  # ref holds: the ref itself, or for leerie's rebased copy the commit it was
+  # rebased from, every commit of whose work a later tip carries.
+  local ff_from="$current"
   if [ "$current" != "$recorded" ]; then
-    echo "[leerie] bring-back: $(_terminal_safe "$branch") in $where is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $raw in $repo" >&2
-    # 2: the run has commits that are in no ref of yours — a caller about
-    # to delete the run's repository must keep it.
-    [ "$raw" = "$recorded" ] && return 0
-    return 2
+    if _host_ref_is_rebased_copy "$run_json" "$alias" "$current" "$recorded"; then
+      # Nothing new: the rebased copy stays, and nothing moved to report.
+      [ "$tip" = "$recorded" ] && return "$held"
+      ff_from="$recorded"
+    else
+      echo "[leerie] bring-back: $(_terminal_safe "$branch") in $where is at ${current:-(absent)}, not the commit leerie last brought back ($(_terminal_safe "${recorded:-none}")) — leaving it as it is; the run's branch is at $raw in $repo" >&2
+      # 2: the run has commits that are in no ref of yours — a caller about
+      # to delete the run's repository must keep it.
+      [ "$raw" = "$recorded" ] && return 0
+      return 2
+    fi
   fi
   local incoming="refs/leerie/incoming/$run_id"
   if ! git -C "$user_repo" -c core.hooksPath=/dev/null fetch --quiet --no-tags \
@@ -766,9 +794,9 @@ _host_bring_back_repo() {
   # not replace it. Its commits stay in the run's repository (rc 2: prune
   # keeps the run).
   if [ -n "$current" ] && ! git -C "$user_repo" merge-base --is-ancestor \
-       "$current" "$tip" 2>/dev/null; then
+       "$ff_from" "$tip" 2>/dev/null; then
     git -C "$user_repo" -c core.hooksPath=/dev/null update-ref -d "$incoming" 2>/dev/null || true
-    echo "[leerie] bring-back: the run's branch at $tip does not descend from $(_terminal_safe "$branch") in $where ($current) — leaving it; the run's branch is in $repo" >&2
+    echo "[leerie] bring-back: the run's branch at $tip does not descend from $(_terminal_safe "$branch") in $where ($ff_from) — leaving it; the run's branch is in $repo" >&2
     return 2
   fi
   # `$current` is empty when the ref is absent: update-ref then insists it
@@ -1172,7 +1200,12 @@ host_finalize() {
        >/dev/null 2>&1 || \
      _repo_git_from_root "$USER_REPO" ls-remote --exit-code --heads origin \
        "$pr_base_branch" >/dev/null 2>&1; then
-    local _rebase_scratch _rebase_worktree _rebase_repo
+    local _rebase_scratch _rebase_worktree _rebase_repo _pre_rebase
+    # The commit the rebaser rebases: the ref as its clone takes it. The
+    # move below is a swap against it, and records it (DESIGN §6 *Where
+    # leerie last left the ref*), so a move made meanwhile is never taken.
+    _pre_rebase="$(git -C "$USER_REPO" rev-parse --verify -q \
+      "refs/heads/$run_branch" 2>/dev/null || true)"
     _rebase_scratch="$(mktemp -d)"
     _rebase_worktree="$_rebase_scratch/rebase-${run_id}"
     # The rebaser's own repository (DESIGN §6 *The run's own repository*):
@@ -1302,13 +1335,20 @@ PY
           # PROVEN pitfall: git rebase --onto replays only the old range,
           # so the stale working_branch is no longer the merge-base of the
           # rebased branch).
-          if git -C "$USER_REPO" rev-parse --verify \
-               "$_rebase_scratch_ref" >/dev/null 2>&1 && \
+          #
+          # The move is leerie's own, and is recorded as such with the
+          # commit it replaced (DESIGN §6 *Where leerie last left the ref*):
+          # otherwise the next bring-back takes it for the user's move,
+          # warns, and never brings a resumed run's commits back (#757).
+          local _rebased
+          if _rebased="$(git -C "$USER_REPO" rev-parse --verify -q \
+               "$_rebase_scratch_ref^{commit}" 2>/dev/null)" && \
              git -C "$USER_REPO" update-ref \
-               "refs/heads/$run_branch" "$_rebase_scratch_ref"; then
+               "refs/heads/$run_branch" "$_rebased" "$_pre_rebase"; then
             working_branch="origin/$pr_base_branch"
             _host_finalize_update_run_json "$run_json" \
-              "working_branch=$working_branch"
+              "working_branch=$working_branch" \
+              "rebased_from_sha=$_pre_rebase" "rebased_sha=$_rebased"
             echo "[leerie] finalize: rebased $(_terminal_safe "$run_branch") onto $(_terminal_safe "$pr_base_branch"); working_branch now $(_terminal_safe "$working_branch")" >&2
           else
             echo "[leerie] finalize: rebaser reported 'rebased' but fetch-back failed; pushing original branch" >&2
