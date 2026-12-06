@@ -8896,13 +8896,22 @@ survives. Neither run was wrong; nothing told either one the other existed
 
 So a run records a fingerprint of its task text (`task_sha256` on
 `run.json`) and, before spawning its first worker, refuses to start when
-another **live** run carries the same one. "Live" means started and not
-finished, killed or paused: a completed run sharing a fingerprint is an
-ordinary re-run. The check sits at the last cheap moment — after state
-exists, before this task's first worker (`preflight()`'s smoke test and
-the dep-capture backstop both run earlier and both cost). The refusal
-names the other run and the commands that resolve it (`leerie attach`,
-`leerie kill`).
+another **live** run carries the same one. "Live" means *owned*: another
+process holds that run directory's flock (*Single owner per run dir*). The
+markers on `run.json` record what a run wrote, not whether anything still
+runs it — a run that is SIGKILLed, OOM-killed, stopped with its service unit
+or lost to a host reboot writes none of them, and read as live it would
+refuse its own task forever, naming a run nothing is driving. The kernel
+drops the flock on every one of those exits, and the directory is
+bind-mounted into every local run's container, so one run's guard sees
+another's holder. A finished, paused, killed or dead run holds no lock: a
+completed run sharing a fingerprint is an ordinary re-run, and a dead
+unfinished one never blocks a fresh start. The check sits at the last cheap
+moment — after state exists, before this task's first worker
+(`preflight()`'s smoke test and the dep-capture backstop both run earlier
+and both cost). The refusal names the other run and the commands that
+resolve it on every runtime: `leerie stop <run-id>` pauses it, and `leerie
+resume <run-id>` continues it later.
 
 Running the same brief twice on purpose is a real thing to want, so there
 is an escape hatch, `LEERIE_ALLOW_DUPLICATE_TASK` — an environment
