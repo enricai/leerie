@@ -79,10 +79,14 @@ Return only the JSON object per your schema:
 - `untested_scope`: each span of the item text, copied verbatim, that a
   probe through a public entry point could assert and yours did not ([] if
   none)
-- `reading_settled`: true when the item's own words settle the behaviour
-  your probe asserts; false when they leave it open and your probe picks
-  one of the readings they allow (a value given only as an example, a
-  case the item does not mention either way)
+- `stated_by`: each OTHER REQUIRED ITEM whose words state the behaviour
+  your probe asserts, as `item_index` and `item_quote`, the span of that
+  item copied verbatim ([] if none)
+- `reading_settled`: true when the words that state the behaviour your
+  probe asserts (the item's own, and every item in `stated_by`) settle it;
+  false when they leave it open and your probe picks one of the readings
+  they allow (a value given only as an example, a case none of them
+  mentions either way)
 - `conflicts_with`: each OTHER REQUIRED ITEM whose stated behaviour cannot
   hold together with what your probe asserts, as `item_index` and
   `item_quote`, the span of that item copied verbatim ([] if none)

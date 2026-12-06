@@ -124,7 +124,7 @@ class TestAContestedReadingIsTheResolversQuestion:
         assert smp["gates"]["fails_under_bstar"] is True
         assert smp["confirmed"] is False
         assert smp["reading"] == {
-            "reading_settled": False, "conflicts": [],
+            "reading_settled": False, "conflicts": [], "stated_by": [],
             "qid": f"intent-reading-i0-s0-{head[:12]}", "decision": "no"}
         assert row0["falsifier"]["confirmed"] is False
         assert 0 not in [u["item_index"] for u in gate["unmet_final"]]
@@ -232,7 +232,7 @@ class TestConflictQuotesAreChecked:
                 {"item_index": 1, "item_quote": "renamed"}]}, norm, 0) is None
         assert leerie._falsifier_reading_contested(
             {"reading_settled": False, "conflicts_with": []}, norm, 0) == {
-            "reading_settled": False, "conflicts": []}
+            "reading_settled": False, "conflicts": [], "stated_by": []}
 
 
 class TestAnItemsTwoProbesThatCannotBothPassAreATrade:
@@ -280,3 +280,97 @@ class TestAnItemsTwoProbesThatCannotBothPassAreATrade:
             [{"item_index": 1, "item": "x", "by": ["falsifier"]}], {}, 3,
             [], contested={1})
         assert notes == []
+
+
+class TestAReadingIsJudgedAgainstTheWordsThatStateIt:
+    """#760: three unattended runs stopped (exit 10) on samples of the
+    task's whole-change quality item whose probe asserted a behaviour
+    another, behavioural item states. Judged on the quality item's words
+    alone, such a reading can only be unsettled. The falsifier now names the
+    items whose words state its probe's behaviour (`stated_by`, quotes
+    checked in code) and judges `reading_settled` against those words; a
+    question that remains names them as the words it was judged against.
+    Through the real `_run_delivery_detection` / `_falsify_items`, only
+    `claude_p` stubbed; item 0 plays the probed item, item 3 the one that
+    states the behaviour."""
+
+    def test_the_falsifier_is_asked_for_and_returns_stated_by(
+            self, leerie, tmp_path, monkeypatch):
+        schema = leerie.SCHEMAS["falsifier"]
+        assert "stated_by" in schema["required"]
+        assert schema["properties"]["stated_by"]["items"]["required"] == [
+            "item_index", "item_quote"]
+        st, caps, _h = _one_run(leerie, tmp_path, monkeypatch)
+        calls = _stub(leerie, monkeypatch, st,
+                      {"reading_settled": True, "conflicts_with": [],
+                       "stated_by": [{"item_index": 3,
+                                      "item_quote": "keeps its name"}]},
+                      None)
+        _gate, _row0, smp = _detect(leerie, st, caps)
+        p0 = next(c["user_prompt"] for c in calls
+                  if c["schema_key"] == "falsifier"
+                  and "falsifier-i0-" in c["sid"])
+        assert ("name in `stated_by` any whose words state the behaviour "
+                "your probe asserts") in p0
+        # The sample's record keeps what it returned.
+        assert smp["stated_by"] == [{"item_index": 3,
+                                     "item_quote": "keeps its name"}]
+
+    def test_a_reading_the_stating_item_settles_asks_no_one(
+            self, leerie, tmp_path, monkeypatch):
+        st, caps, _h = _one_run(leerie, tmp_path, monkeypatch)
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": True, "conflicts_with": [],
+               "stated_by": [{"item_index": 3,
+                              "item_quote": "keeps its name"}]}, None)
+        gate, _row0, smp = _detect(leerie, st, caps)
+        assert smp["confirmed"] is True and "reading" not in smp
+        assert [u["item_index"] for u in gate["unmet_final"]] == [0]
+        assert _reading_qs(st) == {}
+
+    def test_an_open_reading_is_asked_against_the_stating_items_words(
+            self, leerie, tmp_path, monkeypatch):
+        st, caps, head = _one_run(leerie, tmp_path, monkeypatch)
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": False, "conflicts_with": [],
+               "stated_by": [
+                   {"item_index": 3, "item_quote": "keeps  its name"},
+                   {"item_index": 3, "item_quote": "renames the module"},
+                   {"item_index": 0, "item_quote": "returns"},
+                   {"item_index": 7, "item_quote": "keeps its name"}]},
+              _answer("no"))
+        _gate, _row0, smp = _detect(leerie, st, caps)
+        assert smp["confirmed"] is False
+        assert smp["reading"] == {
+            "reading_settled": False, "conflicts": [],
+            "stated_by": [{"item_index": 3,
+                           "item_quote": "keeps  its name"}],
+            "qid": f"intent-reading-i0-s0-{head[:12]}", "decision": "no"}
+        (q,) = _reading_qs(st).values()
+        assert q["question"].splitlines()[0].endswith(
+            "but the falsifier judged that the words stating the behaviour "
+            "its probe asserts — the item's own, and item 3 "
+            f"(\"{OTHER}\"), which says \"keeps  its name\" — do not "
+            "settle the reading it asserts.")
+        assert "renames the module" not in q["question"]
+
+    def test_only_a_quote_of_another_named_item_states_it(self, leerie):
+        norm = [{"item": "a returns 1", "parts": []},
+                {"item": "b keeps its name",
+                 "parts": ["b is exported as default"]}]
+        got = leerie._falsifier_reading_stated_by({"stated_by": [
+            {"item_index": 1, "item_quote": "exported as default"},
+            {"item_index": 1, "item_quote": "exported  as default"},
+            {"item_index": 1, "item_quote": "renamed"},
+            {"item_index": 0, "item_quote": "returns 1"},
+            {"item_index": 2, "item_quote": "x"},
+        ]}, norm, 0)
+        assert got == [{"item_index": 1,
+                        "item_quote": "exported as default"}]
+        assert leerie._falsifier_reading_contested(
+            {"reading_settled": False, "stated_by": [
+                {"item_index": 1, "item_quote": "keeps its name"}]},
+            norm, 0) == {
+            "reading_settled": False, "conflicts": [],
+            "stated_by": [{"item_index": 1,
+                           "item_quote": "keeps its name"}]}
