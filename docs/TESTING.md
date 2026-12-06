@@ -10082,7 +10082,7 @@ the run's case under the cached licence and is kept.
 `test_a_follow_up_touching_another_test_file_is_void` pins the stray-file
 void. `test_the_latest_answered_task_verdict_decides` and
 `test_only_a_break_wholly_of_the_run_s_cases_is_licensed` pin
-`_redrive_base_form_run_cases`' values: the latest answered verdict per case,
+`_redrive_judged_run_cases`' values: the latest answered verdict per case,
 and no licence on another test's failure, a base-form change, committed
 held-out material, nothing restored, a restored case with no verdict, or a
 break past `_REDRIVE_CONTEST_TESTS_MAX`.
@@ -10095,6 +10095,33 @@ added cases): a follow-up file (`followed`) may write lines of its own
 another licence (`licensed` only) or with no licence breaches; a follow-up
 that changes a base line its start had breaches even when licensed, and one
 need not put back a base line already gone at its start (#751).
+
+## A solution defect the latest judgment found outranks a test the run wrote
+
+`tests/test_redrive_solution_defect_outranks_run_test.py` (DESIGN §8 *A
+solution defect the latest judgment found outranks a test the run wrote*,
+issue #753). Its re-drive tests drive the real `_run_delivery_redrive` on the
+base-form World with no base-form case, one residual solution defect in
+`src/a.ts` (`conformance._final.residual_defects`) and a test the run itself
+added, `src/parse.test.ts`, whose case fails once `src/a.ts` carries the
+defect's fix while the test still asserts the OLD value; stubbed are
+`claude_p` (implementer, intent resolver) and the ratchet's failing-test IDs.
+`test_the_run_test_changes_and_the_defect_fix_is_kept`: the group handed the
+defect fixes it and breaks only the run's case; the resolver is asked once
+(`intent-run-case-…`, the question naming the run's case and the defect's
+where, concrete case and why), the implementer changes the run's case in the
+same-round follow-up, and the group is kept with `run_test_change.defects`
+the defect's key and the defect driven. On origin/main the round is rolled
+back "1 test(s) newly fail". `test_a_resolver_no_leaves_the_old_rule_and_names_the_run_s_test`:
+a `no` rolls back as before, and the pending note calls the case the run's
+own test, never "Keep it passing" (on main it called it an existing test).
+`test_a_follow_up_that_leaves_the_run_case_red_rolls_back` pins the rollback
+note naming the defect's key. `test_the_judged_sides_conditions` and
+`test_the_question_and_note_carry_both_kinds_of_side` pin
+`_redrive_judged_run_cases`' values (a handed defect is a side alone; #750's
+other conditions unchanged) and the wording with both kinds of side.
+Mutation: with the group's defect sides emptied, the three re-drive tests
+fail.
 
 ## A trade against the run's own test is judged, and a conflict stops only its pair
 
