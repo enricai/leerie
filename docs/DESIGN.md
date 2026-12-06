@@ -16173,6 +16173,20 @@ the tree but without the code that made it suspect, took the hunk's own
 framing and withdrew true flags with false ones (#487 pre-registration 4).
 The check is asked about one decision under one rule, with the evidence for
 the break in front of it.
+A confirmed break is the part's failing fact, and it travels with the part.
+That fact is the rule, the decision's lines, the lines cited as ruling its
+case out, and the check's one-sentence reason. The item hands on that fact
+as its evidence. The judge's `requirement` and `evidence` for such a part
+were written for a `met` claim, so they describe the code as correct. #768:
+the delivery judge answered `met` on every part of "fix the root cause (no
+band-aids or defensive coding)" in every sample. Code turned the hunk
+holding `match[1] ?? ""` into a defensive break against the regex a few lines
+above it, and two of three checks confirmed that the fallback can never
+run. The confirmed item then reached the re-drive with only that line
+number and the judge's prose ("the fix is applied … no newly failing
+tests"). Both rounds' implementers read the item as already held and
+changed nothing, and the run ended `unconverged` with nothing saying what
+was unmet.
 
 **A citation is anchored on its file, its lines and its content.** A
 quote shorter than `_DELIVERY_CITE_MIN_QUOTE` could match a file by
@@ -16737,7 +16751,14 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   false` over parts that all hold names no failing fact, and counted on
   the boolean it would confirm an item nothing shows undelivered (#669;
   the judge prompt asks for `met: false` when a part cannot be verified,
-  which is what `not_inspected` is for). The ratchet's re-verification
+  which is what `not_inspected` is for). **An item confirmed unmet hands on
+  the fact that makes its votes unmet, never the prose of a verdict that
+  claimed `met`.** For a part code decided, that fact is its confirmed
+  breaks (*A break stands only when a second judgement of the code shown
+  confirms it*). For a `met` claim the check rejected, it is the rejection,
+  stated before the claim's prose. A judge's own unmet vote keeps the
+  judge's evidence. A fixer shown only a `met` claim's prose and a line
+  number has nothing to fix (#768). The ratchet's re-verification
   reads its verdicts the same way. A verdict with no parts keeps its
   boolean: a `met` with none is rejected, an unmet with none is the
   judge's vote. The pack and the 2-of-3 dispute vote are unchanged; the

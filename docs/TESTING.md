@@ -11599,6 +11599,33 @@ and a part left `not_inspected` keep their outcomes.
 `test_unchecked_absence_no_verdict`'s exact pin of `_ABSENT_UNCHECKED`
 now includes `unchanged_unmeasured`.
 
+## An unmet item hands on its failing fact, never a met claim's prose (#768)
+
+#768: in every sample the judge called each part met. Code decided a hunk
+unmet on a confirmed defensive break. The confirmed item then reached the
+re-drive with only a line number and the judge's affirming prose, so its
+implementers changed nothing and the run ended unconverged.
+`tests/test_unmet_vote_carries_its_failing_fact.py` runs the real
+`_delivery_judge_unmet` over a real git tree (the
+`tests/test_delivery_decisions.py` tree), with only `claude_p` stubbed.
+- When the break check confirms, the item's `evidence` is exactly
+  `defensive decision at m.py:6-6 (case ruled out by m.py:2-2): <reason>`,
+  with none of the met prose. Its `unmet_parts` carry that break as
+  `fails`, with every value pinned.
+- When the check withdraws the break, nothing is unmet and no part is
+  handed on.
+- A part the judge itself typed unmet keeps the judge's evidence and has no
+  `fails`.
+- A met claim `_delivery_screen_sample` rejects (`part_uncited`) hands on
+  `a met claim the check rejected (part_uncited): <prose>`.
+- `_delivery_vote_evidence`'s rendering of several breaks, an empty
+  `excluded` and an empty reason is pinned.
+
+On origin/main 654d06387, 3 fail and 2 pass (the passing two are the
+withdrawn-break and judge's-own-part controls). Undoing any one of three
+pieces fails the confirmed-break test: `fails` on the decided part, its
+copy in `_delivery_unmet_parts`, or the evidence helper's use.
+
 ## An axis command runs in the environment its merge check declares (#678)
 
 `tests/test_axis_ci_env.py` (DESIGN §9 *An axis command runs in the
