@@ -2419,7 +2419,8 @@ above is unchanged.
     moves to the run's tip, which must descend from `rebased_from_sha`.
     Every commit of the rebased copy's work is in that tip; the copy itself
     stays on the remote and in the reflog, and the next finalize rebases
-    again.
+    again and publishes that rebase over the copy (§6 *Finalization*,
+    *`pushed_at` gates re-finalize by branch position*).
 
   Any other position is the user's, and is left as it is (#757: the
   bring-back used to take finalize's own rebase for the user's move, warned
@@ -9864,14 +9865,30 @@ not *what* it pushed, and a finalize that fired while the run was still
 integrating can leave it set on a **partial** branch. The short-circuit
 instead compares the local run-branch tip against the pushed origin tip:
 **equal tips → no-op** (the common case); **origin a strict ancestor of the
-local tip (or origin absent) → fast-forward re-push + re-open the PR**,
+local tip (or origin absent) → fast-forward re-push + open the PR unless
+the recorded one is still open**,
 gated behind the same completion check (`completed_waves == len(waves)`,
-itself fail-open on a missing `state.json`). A **diverged** origin is not
-treated as a partial push — it keeps the idempotent short-circuit rather
-than attempting a push that cannot fast-forward. This prevents a partial
-push from permanently wedging a run while preserving idempotency, the
-chain wave-skip signal (which reads `pushed_at`, still set, not the tip),
-and the invariant `pr_url ⇒ pushed_at`.
+itself fail-open on a missing `state.json`). An origin at **leerie's own
+pushed rebase** is not someone else's divergence: when origin's run branch
+is exactly the rebased copy finalize recorded (`run.json` `rebased_sha`)
+and the local run branch has commits past the commit that copy was rebased
+from (`rebased_from_sha` — a run resumed after finalize, *Where leerie last
+left the ref*), the copy is superseded. Finalize goes on through the same
+completion check, rebases the run's current tip, and publishes it over the
+copy with a push whose lease is that recorded commit, so the push replaces
+leerie's copy and nothing else: an origin moved meanwhile refuses it. Any
+other **diverged** origin is not treated as a partial push — it keeps the
+idempotent short-circuit rather than attempting a push that cannot
+fast-forward, so a commit someone else pushed is never overwritten (#761:
+the short-circuit took leerie's own pushed rebase for that, and a resumed
+run's later work never reached its PR). A run whose recorded PR
+(`pr_url`) is still open has it follow the push; finalize opens no second
+one. A recorded PR that was merged or closed does not hold the pushed
+commits, so a new one is opened, as for a first push.
+This prevents a partial push from permanently wedging a run while
+preserving idempotency, the chain wave-skip signal (which reads
+`pushed_at`, still set, not the tip), and the invariant `pr_url ⇒
+pushed_at`.
 
 **Why push by default.** A successful unattended run that leaves work only
 on a local branch is a silent failure mode — the work exists but nothing

@@ -7914,6 +7914,20 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   a commit of the user's on the copy is still theirs (rc 2, "leaving it as it
   is"). Against the script before the fix the first three fail; the fourth
   passes on both, so a fix that took every move for leerie's would fail it.
+- `tests/test_finalize_republishes_own_rebase.py` (3 tests, `HAS_JQ`, #761):
+  a resumed run's second finalize publishes over leerie's own pushed rebase.
+  Same harness as the #757 file, with `gh` recording its calls and answering
+  `pr view` with a state the test sets. After a first finalize (rebase, push,
+  PR) and a resumed commit, the second finalize leaves origin at the user's
+  ref, the resumed tip rebased onto `main` (every file of the run on it, its
+  grandparent `main`), records `rebased_from_sha` as the resumed tip, keeps
+  `pr_url` and runs `gh pr create` once in all while the PR is open; with the
+  PR merged it opens a second one and records it; a commit someone else
+  pushed on top of the copy keeps "origin has diverged" and origin unchanged.
+  Against the script before the fix the open-PR and merged-PR tests fail (no
+  push past "diverged") and the foreign-move test passes; dropping the
+  fall-through or the lease argument fails those same two, and dropping the
+  open-PR skip fails the open-PR test.
 - `tests/test_bring_back_after_rewind.py` (4 tests, `HAS_JQ`, #574): a
   rewind leerie makes after a mid-run bring-back never strands the run's
   result. The real `_run_phases` delivery stage (real `_run_delivery_redrive`,

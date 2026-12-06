@@ -1047,12 +1047,16 @@ host_finalize() {
   # re-push is still gated on completed_waves == len(waves). We resolve the
   # branch here (duplicated with the block below) rather than reordering
   # the whole function, keeping the change surgical.
+  #
+  # `_lease` is set when origin is leerie's own pushed rebase that the run
+  # has moved past: the push below then replaces exactly that commit.
+  local _lease=""
   if [ -n "$(jq -r '.pushed_at // ""' "$run_json")" ]; then
     # An open PR follows its run's re-decided outcome, whatever the branch
     # push below decides (DESIGN §6 *An open PR follows its run's
     # re-decided outcome*).
     _host_finalize_refresh_pr "$run_json"
-    local _rb _lt _ot
+    local _rb _lt _ot _rs _rf
     _rb="$(jq -r '.branch // ""' "$run_json")"
     if [ -n "$_rb" ] && git -C "$USER_REPO" rev-parse --verify "refs/heads/$_rb" >/dev/null 2>&1; then
       # `|| true`: under the launcher's `set -euo pipefail`, a failing
@@ -1070,7 +1074,21 @@ host_finalize() {
       # safely fast-forward; short-circuit it here rather than letting the
       # plain `git push` below reject it into the push_error path. Origin
       # absent (`_ot` empty) is treated as behind → re-push creates the ref.
-      if [ -n "$_ot" ] && \
+      #
+      # Except an origin at leerie's own pushed rebase (DESIGN §6
+      # *Finalization*, #761): exactly the copy run.json records
+      # (`rebased_sha`), while the local branch has commits past the commit
+      # it was rebased from (`rebased_from_sha` — a run resumed after
+      # finalize, whose bring-back moved the ref to its new tip). That copy
+      # is superseded by a rebase of the current tip, published over it with
+      # a push leased on the recorded commit.
+      _rs="$(jq -r '.rebased_sha // ""' "$run_json")"
+      _rf="$(jq -r '.rebased_from_sha // ""' "$run_json")"
+      if [ -n "$_ot" ] && [ "$_ot" = "$_rs" ] && [ -n "$_rf" ] \
+         && [ "$_lt" != "$_rf" ] \
+         && git -C "$USER_REPO" merge-base --is-ancestor "$_rf" "$_lt" 2>/dev/null; then
+        _lease="$_ot"
+      elif [ -n "$_ot" ] && \
          ! git -C "$USER_REPO" merge-base --is-ancestor "$_ot" "$_lt" 2>/dev/null; then
         echo "[leerie] finalize: run already pushed; origin has diverged from the local run branch — not re-pushing (resolve manually)" >&2
         return 0
@@ -1403,19 +1421,23 @@ $_diagnosis"
 
   # Note the re-push (DESIGN §6 *Finalization*). If pushed_at is set and we
   # reached here, the early short-circuit above already ruled out both the
-  # equal-tips no-op AND the diverged-origin case — so origin is a strict
-  # ancestor of (or absent vs) local: a prior finalize pushed a PARTIAL
-  # branch. We have now PASSED the completion gate, so a re-push publishes
-  # a complete branch, and the push below is guaranteed to fast-forward.
-  # pushed_at stays set, so the chain wave-skip signal (which reads the
-  # field, not the tip) is unaffected.
-  if [ -n "$(jq -r '.pushed_at // ""' "$run_json")" ]; then
+  # equal-tips no-op AND the diverged-origin case — so origin is either a
+  # strict ancestor of (or absent vs) local, a prior finalize having pushed
+  # a PARTIAL branch, and the push below fast-forwards; or it is leerie's
+  # own pushed rebase the run has moved past (`_lease`), and the push below
+  # replaces exactly that commit. We have now PASSED the completion gate, so
+  # a re-push publishes a complete branch. pushed_at stays set, so the chain
+  # wave-skip signal (which reads the field, not the tip) is unaffected.
+  if [ -n "$_lease" ]; then
+    echo "[leerie] finalize: origin holds the rebased copy finalize pushed ($(_terminal_safe "$_lease")), and the run has commits past it; publishing over it" >&2
+  elif [ -n "$(jq -r '.pushed_at // ""' "$run_json")" ]; then
     echo "[leerie] finalize: run marked pushed but origin is not up to date (partial prior push); re-pushing" >&2
   fi
 
   # --- step 1: push -----------------------------------------------------
   local push_args=(_repo_git_push "$USER_REPO" -u origin "$run_branch")
   [ "${NO_VERIFY_PUSH:-false}" = "true" ] && push_args+=(--no-verify)
+  [ -n "$_lease" ] && push_args+=("--force-with-lease=refs/heads/$run_branch:$_lease")
 
   echo "[leerie] finalize: pushing $(_terminal_safe "$run_branch") to origin$([ "${NO_VERIFY_PUSH:-false}" = "true" ] && echo " (--no-verify)")" >&2
   # Capture the push's two streams SEPARATELY, because the two
@@ -1577,6 +1599,25 @@ $(_host_finalize_tail_bytes 4000 "$push_all")"
   echo "[leerie] finalize: pushed $(_terminal_safe "$run_branch")" >&2
 
   # --- step 2: PR creation ---------------------------------------------
+  # A PR still open for the branch has followed the push; `gh pr create`
+  # would fail on it and clear the `pr_url` it is recorded under (DESIGN §6
+  # *Finalization*, #761). One merged or closed, or one gh cannot read, does
+  # not hold the push's commits, so a PR is opened as for a first push. gh
+  # runs from `/` (DESIGN §6 *The host never runs a program the checkout
+  # chose*), as `gh pr create` does below.
+  local _open_pr _open_pr_state=""
+  _open_pr="$(jq -r '.pr_url // ""' "$run_json")"
+  if [ -n "$_open_pr" ]; then
+    local _op_gd
+    _op_gd="$(git -C "$USER_REPO" rev-parse --absolute-git-dir 2>/dev/null || true)"
+    _open_pr_state="$( ( cd / && GIT_DIR="$_op_gd" GIT_WORK_TREE="$USER_REPO" \
+      gh pr view "$_open_pr" --json state --jq .state ) 2>/dev/null || true)"
+  fi
+  if [ "$_open_pr_state" = "OPEN" ]; then
+    echo "[leerie] finalize: PR $(_terminal_safe "$_open_pr") follows the push" >&2
+    return 0
+  fi
+
   # Primary path: the pr_writer worker (DESIGN §6 *Finalization*) wrote
   # pr_title + pr_body to run.json. Use them when present.
   # Fallback: compose a deterministic body from state.json.
