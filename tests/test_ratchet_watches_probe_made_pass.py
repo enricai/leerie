@@ -174,7 +174,8 @@ def test_a_group_breaking_a_probe_an_earlier_kept_group_made_pass_is_rolled_back
     # 0, met by the judge alone, never is.
     watch = r.st.data["delivery_ratchet"]["watch"]
     assert sorted(watch) == ["1"]
-    assert watch["1"]["sample"]["case_id"] == r.sample["case_id"]
+    (e,) = watch["1"]
+    assert e["sample"]["case_id"] == r.sample["case_id"]
 
 
 def test_rounds_that_break_nothing_decide_as_without_the_watch(
@@ -460,7 +461,7 @@ def test_only_a_measured_met_with_a_confirmed_probe_joins(leerie, tmp_path):
         3: {"unmet": True, "by": ["falsifier"], "evidence": "x",
             "probe_pass": SAMPLE}}, "S", None)
     assert sorted(leerie._ratchet_watch(st)) == [0]
-    assert leerie._ratchet_watch(st)[0]["sha"] == "S"
+    assert [e["sha"] for e in leerie._ratchet_watch(st)[0]] == ["S"]
     for bad in ({**SAMPLE, "confirmed": False}, {**SAMPLE, "case_id": None},
                 {**SAMPLE, "probe_saved": {"dir": "/d"}}):
         assert leerie._ratchet_watch_join(st, {1: bad}, "T", "t") == []
@@ -710,3 +711,148 @@ def test_an_items_two_probes_traded_twice_contest_its_probe(
     assert all(PROBE_B_REL not in p_ for p_ in later)
     gate = r.st.data["delivery_gate"]
     assert 1 in [u["item_index"] for u in gate["unmet_final"]]
+
+
+# --- every confirmed probe of an item is watched (#799) ----------------------
+# Item 1's second confirmed probe, of a reading the first does not cover: it
+# fails on PARTIAL_MUL (which passes PROBE1) and passes on BREAK_PROBE1_MUL
+# (which fails PROBE1). Both pass on FIXED_MUL.
+PROBE_C = ("from calc import mul\n\n\n"
+           "def test_mul_of_a_negative():\n"
+           "    assert mul(-1, 4) == -4\n")
+PROBE_C_REL = "falsify_probe/test_mul_negative_probe.py"
+PARTIAL_MUL = "def mul(a, b):\n    return a * b if a >= 0 else 0\n"
+BREAK_PROBE1_MUL = "def mul(a, b):\n    return a * b if a < 0 else a + b\n"
+
+
+def test_a_kept_repair_that_flips_an_items_earlier_watched_probe_is_rolled_back(
+        leerie, tmp_path, monkeypatch):
+    """Round 1 makes item 1's first probe pass (watched) and the re-check
+    confirms a second probe of item 1; round 2 makes the second pass too
+    (watched beside the first); round 3 fixes item 0 and keeps the second
+    probe passing while turning the first back to failing. The watch re-runs
+    both, so round 3 is rolled back on the first probe's flip, and round 4,
+    which keeps both, ships. Before #799 the second probe replaced the
+    first in the watched set: round 3 was kept and the run reported item 1
+    met on a tree where its first confirmed probe fails."""
+    r = _replay(leerie, tmp_path, monkeypatch, [
+        _edit(BUGGY_ADD, PARTIAL_MUL, "partial mul"),
+        FIX_MUL,
+        _edit(FIXED_ADD, BREAK_PROBE1_MUL, "fix add, break mul's product"),
+        FIX_ADD_KEEP_MUL])
+    r.caps["subtask_redrive_rounds"] = 4
+    inner = leerie.claude_p
+
+    async def second_probe(**kw):
+        if (kw["schema_key"] == "falsifier"
+                and ITEM1 in _falsifier_checked_item(kw["user_prompt"])):
+            p = Path(kw["cwd"]) / PROBE_C_REL
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(PROBE_C)
+            return _claim(probe_path=PROBE_C_REL,
+                          case_name="test_mul_of_a_negative",
+                          assertion_quote="assert mul(-1, 4) == -4",
+                          item_span_quote="mul(2, 3) returns 6",
+                          entry_point="mul", reason="mul of a negative is 0")
+        return await inner(**kw)
+    monkeypatch.setattr(leerie, "claude_p", second_probe)
+    r.run()
+    gs = _groups(r)
+    # The incident: round 3 kept, the run ending there with item 1 "met".
+    assert gs[2].get("rolled_back") is True, gs[2].get("ratchet")
+    g1, g2, g3, g4 = gs
+    first = r.sample["case_id"]
+    assert not g1.get("rolled_back") and not g2.get("rolled_back")
+    # Round 2 measured the first probe, then watched the second beside it.
+    assert [(w["case_id"], w["flip"]) for w in g2["ratchet"]["watch"]] == [
+        (first, False)]
+    # Round 3: both watched probes re-run; the first flipped under B*.
+    rows3 = {w["case_id"]: (w["pre"], w["post"], w["flip"])
+             for w in g3["ratchet"]["watch"]}
+    second = next(c for c in rows3 if c != first)
+    assert "test_mul_of_a_negative" in second
+    assert rows3 == {first: ("pass", "fail", True),
+                     second: ("pass", "pass", False)}
+    assert g3["ratchet"]["watch_flipped"] == [1]
+    assert g3["rolled_back"] is True
+    assert first in g3["rollback_reason"]
+    # Round 4 keeps both and is what ships.
+    assert not g4.get("rolled_back")
+    assert [w["accepted"] for w in g4["ratchet"]["watch"]] == [True, True]
+    assert _git(r.staging, "rev-parse", "HEAD") == g4["post_sha"]
+    assert (r.staging / "calc.py").read_text() == (FIXED_ADD + "\n\n"
+                                                   + FIXED_MUL)
+    watched = leerie._ratchet_watch(r.st)
+    assert sorted(e["sample"]["case_id"] for e in watched[1]) == sorted(
+        [first, second])
+    assert r.st.data["delivery_gate"]["unmet_final"] == []
+
+
+def test_the_watched_set_holds_every_probe_of_an_item(leerie, tmp_path):
+    """Join appends another probe beside the item's watched ones and moves
+    the same probe; drop removes one probe alone; a state written before
+    #799 (one entry per item) reads as that item's one probe."""
+    st = _state(leerie, tmp_path)
+    a, b = SAMPLE, {**SAMPLE, "case_id": "p.py :: test_q"}
+    assert leerie._ratchet_watch_join(st, {1: a}, "S1", "s1") == [1]
+    assert leerie._ratchet_watch_join(st, {1: b}, "S2", "s2") == [1]
+    assert [(e["sample"]["case_id"], e["sha"])
+            for e in leerie._ratchet_watch(st)[1]] == [
+        (a["case_id"], "S1"), (b["case_id"], "S2")]
+    # The same probe measured passing again moves to the newer commit.
+    assert leerie._ratchet_watch_join(st, {1: a}, "S3", "s3") == [1]
+    assert leerie._ratchet_watch_join(st, {1: a}, "S3", "s3") == []
+    assert [(e["sample"]["case_id"], e["sha"])
+            for e in leerie._ratchet_watch(st)[1]] == [
+        (a["case_id"], "S3"), (b["case_id"], "S2")]
+    leerie._ratchet_watch_drop(st, [(1, a)])
+    assert [e["sample"]["case_id"]
+            for e in leerie._ratchet_watch(st)[1]] == [b["case_id"]]
+    leerie._ratchet_watch_drop(st, [(1, b)])
+    assert leerie._ratchet_watch(st) == {}
+    assert "watch" not in st.data["delivery_ratchet"]
+    st.data["delivery_ratchet"] = {"watch": {"2": {
+        "sample": a, "sha": "S0", "since": "s0"}}}
+    assert leerie._ratchet_watch(st) == {2: [
+        {"sample": a, "sha": "S0", "since": "s0"}]}
+    assert leerie._ratchet_watch_join(st, {2: b}, "S4", "s4") == [2]
+    assert [e["sha"] for e in leerie._ratchet_watch(st)[2]] == ["S0", "S4"]
+
+
+def test_the_ratchet_runs_every_watched_probe_of_an_item(
+        leerie, tmp_path, monkeypatch):
+    """Two probes of item 0 watched: both run, each its own row and label;
+    the earlier one's flip regresses the item though the newer one passes;
+    a probe whose start fails leaves alone, the other item's stay."""
+    st = _state(leerie, tmp_path)
+    a, b, c = (SAMPLE, {**SAMPLE, "case_id": "q"},
+               {**SAMPLE, "case_id": "z"})
+    leerie._ratchet_watch_join(st, {0: a, 1: c}, "S", "s")
+    leerie._ratchet_watch_join(st, {0: b}, "T", "t")
+    got = {"t-watch-i0": {"flip": True, "pre": "pass", "post": "fail",
+                          "b_star": {}},
+           "t-watch-i0p1": {"flip": False, "pre": "pass", "post": "pass"},
+           "t-watch-i1": {"flip": False, "pre": "fail", "post": "fail"}}
+    seen: list[str] = []
+
+    async def flips(st_, caps, smp, pre, post, *, label):
+        seen.append(label)
+        return got[label]
+
+    async def no_checks(*a_, **kw):
+        return {}
+    monkeypatch.setattr(leerie, "_redrive_probe_flips", flips)
+    monkeypatch.setattr(leerie, "_ci_round_regressions", no_checks)
+    rat = asyncio.run(leerie._delivery_ratchet(
+        st, {}, {}, {}, tmp_path, "A", "B", exec_result={}, label="t"))
+    assert seen == ["t-watch-i0", "t-watch-i0p1", "t-watch-i1"]
+    assert [(w["item_index"], w["case_id"], w["flip"], w["accepted"])
+            for w in rat["watch"]] == [
+        (0, a["case_id"], True, False), (0, "q", False, True),
+        (1, "z", False, True)]
+    assert rat["watch_flipped"] == [0] and rat["regressed"] == [0]
+    assert leerie._ratchet_watch_accepted(rat) == {(0, "q"), (1, "z")}
+    # Item 1's only probe failed on the start: it leaves; item 0 keeps both.
+    assert {i: [e["sample"]["case_id"] for e in es]
+            for i, es in leerie._ratchet_watch(st).items()} == {
+        0: [a["case_id"], "q"]}

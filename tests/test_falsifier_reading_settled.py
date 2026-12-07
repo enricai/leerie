@@ -240,18 +240,19 @@ class TestAnItemsTwoProbesThatCannotBothPassAreATrade:
         d = tmp_path / "probes" / "i1-w"
         d.mkdir(parents=True)
         (d / "probe_a.test.ts").write_text("it('nonce', () => {})\n")
-        return {1: {"sample": {"confirmed": True, "case_id": "a :: nonce",
-                               "probe_saved": {"dir": str(d),
-                                               "file": "probe_a.test.ts"}}}}
+        return {1: [{"sample": {"confirmed": True, "case_id": "a :: nonce",
+                                "probe_saved": {"dir": str(d),
+                                                "file": "probe_a.test.ts"}}}]}
 
     def test_a_handed_probe_made_to_pass_by_flipping_the_watched_one(
             self, leerie, tmp_path):
         watched = self._watched(leerie, tmp_path)
         wk = leerie._redrive_probe_key(
-            {"falsifier": {"samples": [watched[1]["sample"]]}})
+            {"falsifier": {"samples": [watched[1][0]["sample"]]}})
         assert wk.startswith("falsifier:")
         rat = {"watch": [{"item_index": 1, "case_id": "a :: nonce",
-                          "flip": True}]}
+                          "probe_saved": watched[1][0]["sample"][
+                              "probe_saved"], "flip": True}]}
         live = [{"kind": "unmet_item", "item_index": 1,
                  "evidence_keys": ["falsifier:bbbb"],
                  "probe": {"dir": "/s", "file": "probe_b.test.ts"}},

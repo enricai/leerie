@@ -234,3 +234,43 @@ class TestTheJudgesRegistration:
             "kept", "same_entry_point", "opposite_outcomes",
             "separating_property", "line_stated", "line_exact",
             "task_quote", "new_quote", "kept_quote"}
+
+
+KEPT2_CASE = "test_add_keeps_zero"
+KEPT2_QUOTE = "assert add(0, 0) == 0"
+KEPT2_SRC = ("from calc import add\n\n\n"
+             f"def {KEPT2_CASE}():\n"
+             f"    {KEPT2_QUOTE}\n")
+
+
+def test_a_new_probe_is_compared_with_every_kept_probe_of_an_item(
+        leerie, tmp_path, monkeypatch):
+    """#799: item 3 has two kept probes — a second confirmed probe a later
+    kept repair measured passing joins the watched set beside the first
+    (`_ratchet_watch_join`), never in its place — so the new probe is
+    compared with both, and it pulls against the second only. Before #799
+    the second replaced the first, and the judge never saw the first."""
+    st, caps, head = _watched_run(leerie, tmp_path, monkeypatch)
+    d = tmp_path / "kept-probes" / "i3-second"
+    d.mkdir(parents=True)
+    (d / "test_kept_zero.py").write_text(KEPT2_SRC)
+    assert leerie._ratchet_watch_join(st, {3: {
+        "confirmed": True, "case_id": f"test_kept_zero.py::{KEPT2_CASE}",
+        "case_name": KEPT2_CASE, "assertion_quote": KEPT2_QUOTE,
+        "probe_saved": {"dir": str(d), "file": "test_kept_zero.py"}}},
+        head, "r2g0") == [3]
+    calls = _stub(leerie, monkeypatch, st, {"pairs": [
+        _pair(kept=0, same_entry_point=False),
+        _pair(kept=1, kept_quote=KEPT2_QUOTE)], "explanation": "x"})
+    _gate, _row0, smp = _detect(leerie, st, caps)
+    (call,) = _judge_calls(calls)
+    prompt = call["user_prompt"]
+    assert "KEPT probe 0 (it passes), for item 3" in prompt
+    assert "KEPT probe 1 (it passes), for item 3" in prompt
+    assert KEPT_SRC in prompt and KEPT2_SRC in prompt
+    (v,) = st.data["probe_tradeoffs"]
+    assert [(p["case_name"], p["status"]) for p in v["pairs"]] == [
+        (KEPT_CASE, "holds"), (KEPT2_CASE, "pulls")]
+    assert smp["tradeoff"]["status"] == "pulls"
+    assert smp["tradeoff"]["pulls_against"] == [3]
+    assert smp["confirmed"] is False

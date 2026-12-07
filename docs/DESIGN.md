@@ -17679,10 +17679,11 @@ consulted. So:
    only where the falsifier itself says the item's words do not decide.
 3. *An item's two probes that cannot both pass are a trade.* A group
    handed one of an item's confirmed probes that makes it pass and turns
-   the same item's watched confirmed probe from passing to failing is
-   rolled back as before (*An item's confirmed probe that a kept repair
+   one of the same item's watched confirmed probes from passing to failing
+   is rolled back as before (*An item's confirmed probe that a kept repair
    made pass is watched from that repair on*), and the pair — the handed
-   probe's evidence key, the watched probe's — is a trade pair (rule 5,
+   probe's evidence key, the flipped watched probe's (one pair per flipped
+   watched probe) — is a trade pair (rule 5,
    `trade_pairs`). The same pair twice contests the item's probe, as a
    measured conflict with a pinned test does (`contested_probes`, kind
    `own_probes`, naming both probes): it is not driven again, the item
@@ -23845,11 +23846,27 @@ turns a met item's confirmed probe from passing to failing is rolled back*)
 found the flip, and its one restore took the culprit and every group built
 on it, about 4 hours of work.
 
+*An item watched by its newest probe alone loses its earlier ones (#799).*
+The watched set first held one probe per item: a confirmed probe a later
+kept repair measured passing replaced the item's earlier one, and only the
+newest was re-run. In a live run (leerie 0.113.138, 22 re-drive rounds) two
+required items pulled one heuristic in opposite directions: rounds r12–r21
+were each kept, each watch reading its newest probe passing, while a kept
+round turned an earlier confirmed probe of the same item back to failing
+unseen; the next detection confirmed it again and the loop went round, the
+same scenarios recurring. The invariant is about every confirmed probe a
+kept repair measured passing, so the set holds every one.
+
 *The rule.* The ratchet keeps a watched set (`delivery_ratchet.watch`):
-item index to the confirmed probe sample, and the commit it was measured
-passing on. An item joins it from the kept repair at which its probe is
-measured passing: a kept re-drive group whose re-run of the probe it was
-handed reads `pass` on the group's commit, or a re-check whose re-run of
+item index to every confirmed probe sample of that item a kept repair
+measured passing, each with the commit it was measured passing on. A probe
+is one entry, whichever confirmation it came from: the same case of the same
+saved probe source (its evidence key, `_redrive_probe_key`) measured passing
+again moves its entry to the newer commit; another probe of the item joins
+beside the ones already watched, never in their place. A probe joins it
+from the kept repair at which it is measured passing: a kept re-drive
+group whose re-run of the probe it was handed reads `pass` on the group's
+commit, or a re-check whose re-run of
 the item's saved probe reads `pass` and whose verdict is met. The sample
 that joins is the one whose probe ran, and only if it is a confirmed saved
 probe. Only a measured pass joins: a re-run that is unmeasured, timed out
@@ -23858,16 +23875,18 @@ or failed only outside its quoted assertion (the shared verdict reads it
 unknown, crashed or unmet, is no evidence the probe holds, so the item does
 not join (a watch of a probe that was never seen passing would read every
 failure as a flip). After every later repair that survives its own rules,
-before the judge, the ratchet re-runs each watched probe on the repair's
-start and its commit as the flip check runs it (`_redrive_probe_flips`:
-pristine installed checkouts, the channel that confirmed it, B\* when the
-start passes and the commit fails). A flip adds the item to the ratchet's
-`regressed`, whatever its judge says; the repair is rolled back and, in a
-re-drive, the item goes to the next groups as the flip's `met-item-<i>`
+before the judge, the ratchet re-runs each watched probe — every one of
+every watched item — on the repair's start and its commit as the flip
+check runs it (`_redrive_probe_flips`: pristine installed checkouts, the
+channel that confirmed it, B\* when the start passes and the commit
+fails). A flip of any one adds the item to the ratchet's `regressed`,
+whatever its judge says and whatever the item's other probes read; the
+repair is rolled back and, in a re-drive, the item goes to the next
+groups as the flip's `met-item-<i>`
 note naming the probe's case. A probe the start measures failing no longer
 describes a passing item there: it leaves the watched set until a later
 repair measures it passing again, whatever its commit read — a commit that
-gives no verdict does not keep it in.
+gives no verdict does not keep it in. The item's other watched probes stay.
 
 *A probe that gives no verdict decides nothing.* A watched probe whose start
 or commit gives no verdict — its run timed out, the install before it
@@ -23919,9 +23938,10 @@ leerie's own check of it runs: a watched probe that passes on its commit is
 no flip, one that gives no verdict decides nothing, and an empty watched set
 runs nothing. Only a raise with an item watched — leerie failing to run its
 check, never a measurement — keeps nothing. Each kept repair after an item
-joins pays one probe run on each side per watched item (none for a side
+joins pays one probe run on each side per watched probe (none for a side
 served from the timeout record), plus B\* when the start passes and the
-commit fails.
+commit fails; an item has as many watched probes as distinct confirmed
+probes kept repairs measured passing on it.
 
 **A kept repair keeps the repository's merge checks green.** *Built
 2026-11-10 (lane CK, barnacle 87580f62).* **Invariant:** a kept repair
