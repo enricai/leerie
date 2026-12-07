@@ -230,27 +230,13 @@ def test_a_process_item_confirmed_after_the_last_round_gets_a_swing(
                    for u in rec.get("unrouted_items") or [])
 
 
-@pytest.mark.parametrize("shape", ["judge_only", "probe_without_owner"])
 def test_a_process_item_with_no_code_target_is_typed(
-        leerie, tmp_path, monkeypatch, shape):
-    rel = "src/zz-probe/regress.test.ts"
+        leerie, tmp_path, monkeypatch):
     w = _process_world(leerie, tmp_path, monkeypatch, unmet=[], rows=[],
                        item1_claim=False)
-    if shape == "judge_only":
-        unmet = [{"item_index": 0, "item": NO_REGRESSIONS,
-                  "evidence": "a band-aid", "by": ["judge"]}]
-        rows = [{"item_index": 0, "verdict": "unmet", "by": ["judge"]}]
-    else:
-        # The probe exercises src/z.ts, which no subtask's diff changed.
-        _commit(w, {"src/z.ts": "export const v = 1;\n"}, "unowned")
-        head = _git(w.staging, "rev-parse", "HEAD")
-        w.st.data["delivery_gate"].update(
-            final_sha=head,
-            final_tree=_git(w.staging, "rev-parse", "HEAD^{tree}"))
-        d = _probe(w.st.run_dir, rel, "../z", "z")
-        unmet = [_unmet0()]
-        rows = [{"item_index": 0, "verdict": "unmet", "by": ["falsifier"],
-                 "falsifier": _falsifier(d, rel, "z")}]
+    unmet = [{"item_index": 0, "item": NO_REGRESSIONS,
+              "evidence": "a band-aid", "by": ["judge"]}]
+    rows = [{"item_index": 0, "verdict": "unmet", "by": ["judge"]}]
     w.st.data["delivery_gate"].update(unmet_final=unmet, items=rows)
     w.st.save()
     w.run()
@@ -264,6 +250,80 @@ def test_a_process_item_with_no_code_target_is_typed(
             "evidence names no code this run wrote that a re-drive worker "
             "may change, so no re-drive worker "
             "could be handed it") in w.st.data["outcome_reasons"]
+
+
+# === a probe whose imports reach no subtask's diff (#795) ===================
+
+def _browser_probe(run_dir: Path, rel: str) -> Path:
+    """A saved probe of item 0 that reaches the code through the running
+    application: it imports no in-repo module."""
+    d = run_dir / "acceptance" / "probes" / "i0"
+    (d / rel).parent.mkdir(parents=True, exist_ok=True)
+    (d / rel).write_text(
+        'import { expect, test } from "@playwright/test";\n'
+        'test("z keeps its earlier answer", async ({ page }) => {\n'
+        '  await page.goto("/");\n'
+        '  expect(await page.locator("#v").innerText()).toBe("false");\n'
+        '});\n')
+    return d
+
+
+@pytest.mark.parametrize("shape", ["imports_nothing", "imports_unowned"])
+def test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask(
+        leerie, tmp_path, monkeypatch, shape):
+    """#795: a confirmed, shown probe whose import graph reaches no
+    subtask's diff — a browser-suite probe importing no application source,
+    or one importing only a module the run wrote outside every subtask's
+    diff — was recorded `no_code_target` and reached no worker. The run's
+    change is what the process item constrains, so the probe goes to every
+    subtask with a change (DESIGN §8 *Delivery re-drive* rule 2)."""
+    w = _process_world(leerie, tmp_path, monkeypatch, unmet=[_unmet0()],
+                       rows=[], item1_claim=False)
+    if shape == "imports_nothing":
+        rel = "e2e/zz-probe/regress.spec.ts"
+        d = _browser_probe(w.st.run_dir, rel)
+    else:
+        rel = "src/zz-probe/regress.test.ts"
+        _commit(w, {"src/z.ts": "export const v = 1;\n"}, "unowned")
+        w.st.data["delivery_gate"].update(
+            final_sha=_git(w.staging, "rev-parse", "HEAD"),
+            final_tree=_git(w.staging, "rev-parse", "HEAD^{tree}"))
+        d = _probe(w.st.run_dir, rel, "../z", "z")
+    w.st.data["delivery_gate"]["items"] = [
+        {"item_index": 0, "verdict": "unmet", "by": ["falsifier"],
+         "falsifier": _falsifier(d, rel, "z")}]
+    w.st.save()
+    w.run()
+    rec = w.st.data["delivery_redrive"]
+    # s1's diff is src/a.ts, s2's src/b.ts: both changed something, neither
+    # what the probe imports. Each is driven in round 1, its note carrying
+    # the probe (no fixer changes anything here, so later rounds drive it
+    # again).
+    drives = [c for c in _drives(w)
+              if c["sid"].startswith("delivery-redrive-r1-")]
+    assert [c["prompt"].split("`")[1] for c in drives] == ["s1", "s2"]
+    for c in drives:
+        work, _files = _note_work_and_selfcheck(c["prompt"])
+        assert [(x["item"], x["probe"]["test_file"]) for x in work] == [
+            (NO_REGRESSIONS, rel)]
+    assert rec["items_driven"] == [0]
+    assert not any(u["reason"] == "no_code_target"
+                   for u in rec.get("unrouted_items") or [])
+
+
+def test_probe_owners_narrow_then_fall_back_to_every_changed_subtask(leerie):
+    subfiles = {"s1": ["src/a.ts"], "s2": ["src/b.ts"], "s3": []}
+    # Narrowed: the import graph reaches s2's diff.
+    assert leerie._redrive_probe_owners(["src/b.ts"], subfiles, {}) == ["s2"]
+    # A kept group's files are its members' diff too.
+    assert leerie._redrive_probe_owners(
+        ["src/c.ts"], subfiles, {"s3": {"src/c.ts"}}) == ["s3"]
+    # Nothing to narrow by: every subtask with a change, s3 (none) left out.
+    assert leerie._redrive_probe_owners([], subfiles, {}) == ["s1", "s2"]
+    assert leerie._redrive_probe_owners(
+        ["src/z.ts"], subfiles, {}) == ["s1", "s2"]
+    # No subtask changed anything: no owner, so `no_code_target`.
+    assert leerie._redrive_probe_owners([], {"s1": [], "s2": []}, {}) == []
 
 
 # === a driven item's later probe ============================================

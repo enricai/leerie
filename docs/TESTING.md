@@ -11320,6 +11320,26 @@ the only `no_code_target`, and `_decide_outcome` states it as evidence that
 rule on real git, and `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`
 that a non-routed subtask's integrate merge stays no one's.
 
+A process item's shown probe whose import graph reaches no subtask's diff
+(#795). `tests/test_shown_probe_contest.py`'s
+`test_a_process_items_suite_probe_reaches_the_subtask_that_changed_code`
+drives the real `_run_delivery_redrive` over that file's World with the
+browser channel (`via_suite`) and s1's claim typed `process`: the spec
+navigates the running application and imports no application source, yet
+s1, the subtask with a change, is handed it, its fix makes it pass through
+the suite (`probes_after` `pass`) and the item is met — on main the item was
+recorded `no_code_target` with no implementer call. In
+`tests/test_every_confirmed_finding_routed_or_typed.py`,
+`test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask`
+pins two shapes, a probe importing nothing in-repo and one importing only a
+module the run wrote outside every subtask's diff: round 1 drives `s1` and
+`s2`, each note carrying the probe. The latter shape was the old
+`probe_without_owner` case of `test_a_process_item_with_no_code_target_is_typed`,
+removed because it pinned the defect. A unit test pins
+`_redrive_probe_owners`: narrowed by the import graph (a kept group's files
+included), else every subtask with a non-empty diff, `[]` only when none has
+a change.
+
 `tests/test_redrive_located_test_lines.py` (#685) drives the real
 `_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
 a process item judged unmet at a line of a test file a subtask's integrate
