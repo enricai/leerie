@@ -89806,6 +89806,20 @@ def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
             ge["defects_judged"] = True
 
 
+def _redrive_unfixed_defect_groups(rec: dict) -> list[tuple[int, int, dict]]:
+    """The kept groups, in the order they landed (`_redrive_kept_groups`),
+    whose zero progress waited for the judgment of the solution defects they
+    were handed (`zero_progress_deferred`), once that judgment reported every
+    one of them again (`defects_refound`): such a group fixed no case and no
+    defect, so it fixed nothing it could be measured on (DESIGN §8 *Delivery
+    re-drive* rule 4; #784). A group not judged yet is not one: no verdict
+    decides nothing."""
+    return [(r, g, ge) for r, g, ge in _redrive_kept_groups(rec)
+            if ge.get("zero_progress_deferred") and ge.get("defects_judged")
+            and set(ge["zero_progress_deferred"])
+            <= set(ge.get("defects_refound") or [])]
+
+
 def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     """The earlier attempts at solution defect `key` that a judgment found
     did not fix it (`_redrive_defects_refound`), in order: each kept group's
@@ -92712,11 +92726,20 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # verdict is no evidence either way (rule 4).
         measured_probes = [i for i, x in probes_after.items()
                            if x != "unmeasured"]
-        ge["zero_progress"] = bool(
+        no_case_fixed = bool(
             (measured_live or measured_probes or bf_live)
             and not v["fixed_cases"]
             and not v["held_fixed_cases"] and not probe_fixed
             and not ge.get("base_form_fixed"))
+        # A solution defect the group was handed is progress too, but no
+        # test measures it: the next judgment is its verdict (rule 4;
+        # #784), and the group waits for it, kept, rather than be rolled
+        # back before any verdict on the defect.
+        handed_defects = sorted({n["key"] for n in live
+                                 if n["kind"] == "solution_defect"})
+        if no_case_fixed and handed_defects:
+            ge["zero_progress_deferred"] = handed_defects
+        ge["zero_progress"] = no_case_fixed and not handed_defects
         # A conflict needs no rule of its own to roll the group
         # back: each pinned case is a confirmed new failure or a
         # base-form change, both breaks of the verdict's count.
@@ -93734,9 +93757,36 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # tree that does not ship: every open item is read again on `head`.
     reread = bool(det_sha and det_sha != head)
 
+    async def roll_back_kept_from(kept: list[tuple[int, int, dict]], at: int,
+                                  reason: str, causes: tuple[str, ...]
+                                  ) -> bool:
+        # Kept group `at` goes, and every kept group after it, which was
+        # built on its commit (one restore: staging back to its start); what
+        # they were handed is open again. A reset that does not land stops
+        # the re-drive with their commits on staging.
+        r0, g0, ge0 = kept[at]
+        label = f"r{r0}g{g0}"
+        ok = await _roll_back_round(
+            st, staging, ge0["pre_sha"], worker="delivery re-drive",
+            causes=causes, label=label, reason=reason,
+            where="re-drive rollback",
+            branch=_compute_run_branch(st.run_id))
+        if ok:
+            for r_, g_, ge_ in kept[at:]:
+                ge_["rolled_back"] = True
+                ge_["rollback_reason"] = (
+                    reason if (r_, g_) == (r0, g0)
+                    else f"built on {label}, rolled back: {reason}")
+                _redrive_base_form_unkept(rec, r_, g_,
+                                          ge_["rollback_reason"])
+        _redrive_defects_unkept(rec)
+        if not ok:
+            ge0["rollback_failed"] = True
+            rec["rollback_failed"] = True
+        return ok
+
     async def roll_back_flips(culprits: list[tuple[dict, dict]]) -> bool:
-        # The earliest culprit goes, and every kept group after it, which
-        # was built on its commit (one restore: staging back to its start).
+        # The earliest culprit goes, and every kept group after it.
         kept = _redrive_kept_groups(rec)
         pos = {(r_, g_): n for n, (r_, g_, _ge) in enumerate(kept)}
         first = min((c for c, _s in culprits),
@@ -93751,32 +93801,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             + "; ".join(f"item {c['item_index']} ({c['case_id']})"
                         for c in mine))
         label = f"r{first['round']}g{first['group']}"
-        ok = await _roll_back_round(
-            st, staging, first["pre_sha"], worker="delivery re-drive",
-            causes=("regressed_met_item",),
-            label=label, reason=reason, where="re-drive rollback",
-            branch=_compute_run_branch(st.run_id))
         by_group: dict[tuple[int, int], list[dict]] = {}
         for c, _s in culprits:
             by_group.setdefault((c["round"], c["group"]), []).append(c)
         for r_, g_, ge_ in kept[at:]:
             if by_group.get((r_, g_)):
                 ge_["flip_regressed"] = by_group[(r_, g_)]
-            if not ok:
-                continue
-            ge_["rolled_back"] = True
-            ge_["rollback_reason"] = (
-                reason if (r_, g_) == (first["round"], first["group"])
-                else f"built on {label}, rolled back: {reason}")
-            _redrive_base_form_unkept(rec, r_, g_, ge_["rollback_reason"])
-        _redrive_defects_unkept(rec)
+        ok = await roll_back_kept_from(kept, at, reason,
+                                       ("regressed_met_item",))
         rec.setdefault("flip_rollbacks", []).append({
             "group": label, "pre_sha": first["pre_sha"],
             "items": [c["item_index"] for c, _s in culprits],
             "landed": ok})
         if not ok:
-            kept[at][2]["rollback_failed"] = True
-            rec["rollback_failed"] = True
             log("  WARNING: delivery re-drive: a flip's rollback did not "
                 "land — stopping with the group's commits on staging")
             _save()
@@ -93790,6 +93827,53 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         log(f"  delivery re-drive: {label} rolled back — {reason}")
         _save()
         return True
+
+    async def roll_back_unfixed_defects() -> bool:
+        # A group whose zero progress waited for the judgment of the
+        # solution defects it was handed, which reported every one of them
+        # again: it fixed nothing it could be measured on (DESIGN §8
+        # *Delivery re-drive* rule 4; #784). The earliest goes, and every
+        # kept group after it. True when a rollback landed.
+        unfixed = _redrive_unfixed_defect_groups(rec)
+        if not unfixed:
+            return False
+        kept = _redrive_kept_groups(rec)
+        r0, g0, ge0 = unfixed[0]
+        at = [(r_, g_) for r_, g_, _ge in kept].index((r0, g0))
+        reason = (
+            "it fixed no failing case it could be measured on, and the "
+            "judgment after it reported again every solution defect it was "
+            "handed: " + ", ".join(ge0["zero_progress_deferred"]))
+        ok = await roll_back_kept_from(kept, at, reason, ("no_progress",))
+        if not ok:
+            log("  WARNING: delivery re-drive: a rollback of a group that "
+                "fixed nothing did not land — stopping with the group's "
+                "commits on staging")
+            _save()
+            return False
+        ge0["zero_progress"] = True
+        log(f"  delivery re-drive: r{r0}g{g0} rolled back — {reason}")
+        _save()
+        return True
+
+    async def reread_after_unfixed(label: str) -> tuple[dict, list, str]:
+        # The tree staging is back on after `roll_back_unfixed_defects`: what
+        # the rolled-back groups had fixed is open again, so the items open
+        # at the start and those driven are re-checked there, and the shown
+        # sets and the test-ID baseline measured again, as after a flip's
+        # rollback. Returns (F, ids_before, the re-checked commit).
+        now = await _branch_head_sha(str(staging)) or ""
+        redo = sorted(set(start_items) | set(rec.get("items_driven") or []))
+        ver = await _redrive_recheck_items(
+            leerie_dir, st, caps, models, efforts, staging, redo)
+        _redrive_apply_read(st, ver, now,
+                            await _committed_tree_sha(str(staging)))
+        rec["items_rechecked_sha"] = now
+        failing, _u = await measure(shown, f"redrive-defects-{label}")
+        ids = await _redrive_test_ids(st, caps, staging,
+                                      f"redrive-ids-defects-{label}")
+        _save()
+        return failing, ids, now
 
     while True:
         # Whether any group drove this pass: the outer re-entry below re-enters
@@ -94244,6 +94328,25 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
                 if got["stop"]:
                     break
+                # A group kept with its zero progress waiting for the
+                # judgment of the defects it was handed is judged now, on its
+                # own tree, before any group builds on it (rule 4; #784): one
+                # that fixed nothing goes alone, and the defect is open again
+                # for the next group.
+                ge_ = _redrive_group_entry(rec, rnd, gi)
+                if (ge_.get("zero_progress_deferred")
+                        and not ge_.get("rolled_back")):
+                    await judge_defects()
+                    if await roll_back_unfixed_defects():
+                        F, ids_before, rechecked_sha = (
+                            await reread_after_unfixed(f"r{rnd}g{gi}"))
+                        H_known = None
+                        if held_mode:
+                            H_known, _u = await measure(
+                                held, f"redrive-defects-r{rnd}g{gi}-held")
+                            H = dict(H_known)
+                    elif rec.get("rollback_failed"):
+                        break
             if not drove:
                 break
             now = await _branch_head_sha(str(staging))
@@ -94382,6 +94485,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # (DESIGN §8 rule 1): one it finds that no worker was handed is
         # drivable work, and gets its swing here like a never-handed key.
         await judge_defects()
+        # A group handed defects is judged right after its verdict (rule 4;
+        # #784); one whose judgment a crash cut off is judged by this one,
+        # and goes if it fixed nothing, the pass's end then reading the tree
+        # staging is back on, as after a flip's rollback.
+        if await roll_back_unfixed_defects():
+            F, ids_before, rechecked_sha = await reread_after_unfixed("pass")
+            H_known = None
+            reread = True
+            continue
         if (_redrive_time_left(st, caps) and drove_this_pass
                 and never_handed(open_items() + open_defects())):
             reread = True
