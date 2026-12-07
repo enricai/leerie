@@ -14472,6 +14472,27 @@ def _command_purpose(purpose: str | None = None, *,
         _COMMAND_PURPOSE.reset(token)
 
 
+# The install a recipe's own commands run with, declared where the recipe
+# starts (`_command_install`): (its key, whether a move kept it). None
+# outside a recipe, where a command's record looks its install up by `cwd`.
+_COMMAND_INSTALL: contextvars.ContextVar[tuple[str | None, bool] | None] = (
+    contextvars.ContextVar("leerie_command_install", default=None))
+
+
+@contextlib.contextmanager
+def _command_install(key: str | None, reused: bool) -> Iterator[None]:
+    """Declare, for every repository command started inside, the install it
+    runs with: `key` and whether it is one a moved view kept (DESIGN §14
+    *Every repository command leaves one record*). The recipe drops the
+    tree's install memos before its first entry runs, so its own commands
+    cannot look theirs up by directory. Read by `_command_facts`."""
+    token = _COMMAND_INSTALL.set((key, reused))
+    try:
+        yield
+    finally:
+        _COMMAND_INSTALL.reset(token)
+
+
 def _append_ndjson(path: Path, record: dict) -> None:
     """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
     a whole last line rather than a partial one that breaks NDJSON readers.
@@ -14520,7 +14541,9 @@ async def _command_facts(cwd: str | None,
     memo uses) and whether it was dirty by I1's reading without the
     fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
     say; the install `cwd` holds — its key and whether
-    it ran over what a moved view kept; and for a held-out sandbox the
+    it ran over what a moved view kept — or, for a recipe's own commands,
+    the one declared where the recipe started (`_command_install`); and for
+    a held-out sandbox the
     SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
     repository command leaves one record*)."""
     facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
@@ -14533,7 +14556,11 @@ async def _command_facts(cwd: str | None,
             # tree's size (`_tree_dirt(rehash=False)`).
             dirt = await _tree_dirt(tree, rehash=False)
             facts["dirty"] = None if dirt is None else dirt != []
-        key = os.path.realpath(tree)
+    declared = _COMMAND_INSTALL.get()
+    if declared is not None:
+        facts["install_key"], facts["install_reused"] = declared
+    elif cwd is not None:
+        key = os.path.realpath(cwd)
         made = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
         if made is not None:
             facts["install_key"] = made[0]
@@ -14550,9 +14577,13 @@ async def _command_facts(cwd: str | None,
 def _command_facts_sync(cwd: str | None,
                         sandbox: HeldOutSandbox | None) -> dict:
     """`_command_facts` for a synchronous spawner, which may run on the
-    event loop's own thread: on a private loop in a helper thread."""
+    event loop's own thread: on a private loop in a helper thread, in a
+    copy of the caller's context, whose declarations (`_command_install`)
+    a helper thread would not otherwise see."""
+    ctx = contextvars.copy_context()
     with concurrent.futures.ThreadPoolExecutor(1) as ex:
-        return ex.submit(asyncio.run, _command_facts(cwd, sandbox)).result()
+        return ex.submit(ctx.run, asyncio.run,
+                         _command_facts(cwd, sandbox)).result()
 
 
 def _record_command(argv: list[str], *, label: str | None, facts: dict,
@@ -56416,6 +56447,10 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     `build` entry does not count — a fix that breaks the build is evidence
     against the fix, which the tests then show."""
     key = os.path.realpath(tree)
+    # Why this run of the recipe repeats one already run here, if it does:
+    # its commands' records say so (DESIGN §14 *Every repository command
+    # leaves one record*).
+    rerun: str | None = None
     if key in _DEPS_INSTALLED:
         fails = _DEPS_FAILED.get(key)
         if fails is None:
@@ -56426,6 +56461,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
             return False
         log(f"  {log_prefix}: the dependency install failed here before — "
             f"retrying it ({fails} of {retries})")
+        rerun = "install_retry"
     else:
         # A fresh checkout at a path used before starts its own count.
         _DEPS_FAILED.pop(key, None)
@@ -56478,6 +56514,14 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # The install this tree holds is one a move kept — not run again, or
     # run again over its outputs — for its commands' records.
     _INSTALL_REUSED[key] = reused or bool(kept)
+    # The install the recipe's own commands run with, read before its memo
+    # is dropped below: the kept install's key, which the move verified at
+    # this tip; a fresh install has none until its reads are recorded.
+    held = (_VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+            if reused or kept else None)
+    declared = (held[0] if held is not None else None, reused or bool(kept))
+    if kept:
+        rerun = "kept_outputs"
     if not reused:
         files = set() if is_view else None
         _INSTALL_OUTPUTS.pop(key, None)
@@ -56571,7 +56615,9 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                 watched = kind == INSTALL_KIND and files is not None
                 reads: dict = {}
                 try:
-                    with _command_purpose("install"):
+                    # Every entry alike, whatever its `working_dir`.
+                    with _command_purpose("install", reason=rerun), \
+                            _command_install(*declared):
                         rc, _tail = await _run_streaming(
                             argv, grants=entry_grants[kind], cwd=str(wd),
                             env=entry_env,

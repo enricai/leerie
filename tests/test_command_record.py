@@ -292,6 +292,31 @@ def test_an_ast_script_records_from_the_event_loop_thread(
     assert (rec["outcome"], rec["rc"]) == ("exited", 0)
 
 
+def test_a_synchronous_spawn_records_the_declared_install(
+        leerie, tmp_path, monkeypatch):
+    """`_ts_script_run` reads its facts on a helper thread: the install a
+    caller declared (`_command_install`) still reaches its record, as it
+    does a streamed command's, and wins over the memo of its directory
+    (#804)."""
+    run_dir = _recording(leerie, monkeypatch, tmp_path)
+    tree = init_git_repo(tmp_path / "tree")
+    monkeypatch.setitem(leerie._VIEW_INSTALLS, os.path.realpath(tree),
+                        ("memo-key", None, None))
+
+    async def go():
+        async with leerie._exec_lock().shared():
+            with leerie._command_purpose("install"), \
+                    leerie._command_install("declared-key", True):
+                leerie._ts_script_run(
+                    _py("pass"), tree=tree, grants=_open(leerie),
+                    timeout=60, text=True)
+                await _streamed(leerie, _py("pass"), tree)
+    _run(go())
+
+    assert [(r["install_key"], r["install_reused"])
+            for r in _records(run_dir)] == [("declared-key", True)] * 2
+
+
 def test_the_entry_names_the_run_and_a_resume_appends(
         leerie, tmp_path, monkeypatch):
     """The run is named by the confinement check every entry runs (fresh,

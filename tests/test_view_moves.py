@@ -207,6 +207,84 @@ def test_a_command_records_the_install_its_view_holds(leerie, env,
     assert moved["tree"] != first["tree"]
 
 
+def _records(st) -> list[dict]:
+    return [json.loads(line) for line in
+            (st.run_dir / "commands.ndjson").read_text().splitlines()]
+
+
+def test_an_install_run_again_over_a_kept_install_records_it(
+        leerie, env, monkeypatch):
+    """An install whose recipe runs again over a moved view's kept install
+    (a tip whose tracked listing differs, `_DEPS_KEPT`) says so in its own
+    records (#804): every recipe entry — the one in a sub-directory too —
+    names the kept install's key, the one the measurement after it names,
+    with `install_reused` true and the reason `kept_outputs`. A fresh
+    install's records name no key and no reason, and are not kept."""
+    st, staging, caps, count = env
+    # A second install entry in its own directory, which a lookup by the
+    # command's directory could never match to the view.
+    st.data["provision"]["recipe"].insert(1, {
+        "kind": "install", "command": [sys.executable, "-c", "pass"],
+        "working_dir": "pkg"})
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", st.run_dir)
+    _commit(leerie, staging, {"src/a.txt": "2", "pkg/x.txt": "x"})
+    v1 = _measure(leerie, st, staging, caps)
+    first = _records(st)
+    # A new tracked file where no install entry looks: the install key is
+    # unchanged, the tracked listing is not.
+    _commit(leerie, staging, {"src/b.txt": "new"})
+    v2 = _measure(leerie, st, staging, caps)
+    assert v2 == v1
+    assert count(v2) == 2           # run again, over its own kept output
+    again = _records(st)[len(first):]
+
+    async def measure() -> None:
+        with leerie._command_purpose("measure"):
+            await leerie._run_streaming(
+                [sys.executable, "-c", "pass"],
+                grants=leerie._measurement_grants(st, v2),
+                cwd=str(v2), verbosity="quiet")
+    asyncio.run(measure())
+    measured = _records(st)[-1]
+
+    assert [r["purpose"] for r in first] == ["install"] * 3
+    assert [(r["install_key"], r["install_reused"], r["rerun_reasons"])
+            for r in first] == [(None, False, [])] * 3
+    assert [r["cwd"] for r in again] == [str(v2), str(v2 / "pkg"), str(v2)]
+    assert measured["install_key"] == \
+        leerie._VIEW_INSTALLS[os.path.realpath(v2)][0]
+    assert measured["install_reused"] is True
+    assert [(r["install_key"], r["install_reused"], r["rerun_reasons"])
+            for r in again] == \
+        [(measured["install_key"], True, ["kept_outputs"])] * 3
+
+
+def test_a_retried_install_says_why(leerie, env, monkeypatch):
+    """A failed install run again on the same tree (`deps_install_retries`)
+    is a re-run the run asked for: its records carry `install_retry`, the
+    first run's none (#804)."""
+    st, staging, caps, _count = env
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", st.run_dir)
+    monkeypatch.setenv("FAIL_INSTALL", "1")
+    caps["deps_install_retries"] = 1
+
+    def deps() -> bool:
+        return asyncio.run(leerie._ensure_worktree_deps(
+            str(staging), st, caps, log_path=st.run_dir / "deps.log",
+            verbosity="quiet"))
+    try:
+        assert deps() is False
+        n = len(_records(st))
+        assert deps() is False
+    finally:
+        leerie._forget_installs(staging)
+        leerie._DEPS_FAIL_REASON.pop(os.path.realpath(staging), None)
+    recs = _records(st)
+    assert [r["rerun_reasons"] for r in recs[:n]] == [[]] * n
+    assert [r["rerun_reasons"] for r in recs[n:]] == [["install_retry"]] * n
+    assert n == 2
+
+
 def test_a_changed_install_input_makes_a_fresh_view(leerie, env, hold):
     st, staging, caps, _count = env
     _commit(leerie, staging, {"src/a.txt": "2"})
