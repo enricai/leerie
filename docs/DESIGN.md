@@ -9219,9 +9219,12 @@ keep saying what the run no longer says: so `resume` records in `run.json`
 the end-state section the PR was opened with, and the host, finding the run
 already pushed, replaces that section in the PR's body with the new one (or
 appends the new one when the body no longer holds the old text) and, when the
-outcome is no longer `unconverged`, marks the draft ready. A host that cannot
-do it says so and keeps the request, so the next `finalize` tries again. The
-PR is edited, never re-created, and nothing is pushed.
+outcome is no longer `unconverged`, marks the draft ready. A PR whose body was
+cut to fit (*The PR body always fits the forge*) no longer holds the old
+section whole, so the replacement is made in the whole text the run kept, and
+that text is fitted again; a hand edit of a cut body is not kept. A host that
+cannot do it says so and keeps the request, so the next `finalize` tries
+again. The PR is edited, never re-created, and nothing is pushed.
 
 **Local runs** hand off through `run.json` on the bind-mounted host
 filesystem. The orchestrator writes `finished_at` and exits 0; the
@@ -9504,6 +9507,40 @@ logged and swallowed, falling back to a deterministic body composed from
 `state.json` (the launcher's inline bash composition, mirroring
 `compose_pr_body`, the canonical reference for that shape). Generating a
 richer body must never block finalize success.
+
+**The PR body always fits the forge, and nothing is lost to the fit.** The
+invariant: a run whose branch was pushed gets its PR, whatever its body
+holds. GitHub refuses a PR description longer than 65,536 characters
+(codepoints), and nothing a run composes is bounded by it: the task text
+the fallback quotes, and the end-state lists below, grow with the run. A
+long unconverged run on 0.113.x (21 re-drive rounds, 12 residual defects,
+enricai/leerie#796) pushed its branch and ended with no PR — `Body is too
+long (maximum is 65536 characters)` — so the record of what it left open
+reached no one. The body is born on several paths (the `pr_writer` body
+with the end-state section, the LLM-less fallback, the refresh below, each
+with the rebaser's diagnosis appended), but it reaches the forge in two
+places only, the host's create and edit; so the bound is applied there,
+once, to whatever was composed. A body that fits is sent as it is. A longer
+one is kept whole in the run's own record (`pr-body.md` in the run
+directory, once the forge has accepted the body cut from it), and the body
+sent is its leading lines, as many whole lines as
+fit, then a line saying where it was cut, of how much, and where the whole
+text is, then the closing lines (*The PR closes the issues its task says it
+fixes*, below), which are kept whole after the cut so merging still closes
+the issues. The closing text comes from typed state, never from reading the
+body: the orchestrator records it in `run.json` next to the end-state
+section, and the host takes that exact text out of the body before the cut
+and puts it back after.
+
+**Only a failure that waiting can change is retried.** The host retries
+`gh pr create` with backoff for one reason: the forge may not yet have
+indexed the branch it was just pushed (`Head sha can't be blank`, `No
+commits between`). A rejection of the request itself — a GraphQL
+validation error naming anything else — is the same on every attempt, so
+the first one ends the attempt, recorded as `pr_error` with the same
+manual-open message; retrying it only delayed the give-up (#796: four
+retries, 65 s). A failure gh does not frame as a GraphQL rejection
+(network, a server error) is retried as before.
 
 **The PR's end-state section is rendered by code, from typed state, on
 every composition path.** `_format_pr_end_state_section` turns what the run

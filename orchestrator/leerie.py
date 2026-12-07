@@ -9994,6 +9994,22 @@ def _pr_fixes_issue_lines(state: dict) -> list[str]:
     return lines
 
 
+def _pr_section_text(heading: str, lines: list[str]) -> str:
+    """One end-state section as the PR body holds it: its heading, a blank
+    line, its lines."""
+    return f"{heading}\n\n" + "\n".join(lines)
+
+
+def _format_pr_closing_section(state: dict) -> str:
+    """The PR body's closing section (`## Issues this PR fixes`) exactly as
+    `_format_pr_end_state_section` renders it last, or "" when the task names
+    no issue it fixes. Written to `run.json` as `pr_closing`, so the host can
+    keep it whole when it cuts a body to fit the forge (DESIGN §6 *The PR body
+    always fits the forge, and nothing is lost to the fit*)."""
+    lines = _pr_fixes_issue_lines(state)
+    return _pr_section_text(_FIXES_HEADING, lines) if lines else ""
+
+
 def _pr_scope_reading_lines(state: dict) -> list[str]:
     """The PR's `## Scope reading` lines (DESIGN §8 *A sweep's instances are
     items*), from the typed `scope_reading` record; [] unless the task was
@@ -10193,8 +10209,7 @@ def _format_pr_end_state_section(state: dict) -> str:
 
     if not sections:
         return ""
-    return "\n" + "\n\n".join(f"{h}\n\n" + "\n".join(b)
-                               for h, b in sections)
+    return "\n" + "\n\n".join(_pr_section_text(h, b) for h, b in sections)
 
 
 def compose_pr_body(state: dict, run_id: str) -> str:
@@ -103400,7 +103415,8 @@ def _redecide_finished_run(st: "State", cause: str) -> None:
     outcome = _decide_outcome(st, any_commits=True)
     _record_unmet_evidence(st)
     end = _format_pr_end_state_section(st.data)
-    fields: dict = {"pr_end_state": end}
+    fields: dict = {"pr_end_state": end,
+                    "pr_closing": _format_pr_closing_section(st.data)}
     body = run_json.get("pr_body")
     if isinstance(body, str) and was and was in body:
         fields["pr_body"] = body.replace(was, end)
@@ -103887,6 +103903,9 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
         # fallback appends this text as-is (DESIGN §6 *The PR's end-state
         # section is rendered by code, from typed state*).
         pr_end_state=_format_pr_end_state_section(st.data),
+        # Kept whole when the host cuts a body to fit the forge (DESIGN §6
+        # *The PR body always fits the forge, and nothing is lost to the fit*).
+        pr_closing=_format_pr_closing_section(st.data),
     )
 
     # Capture hook (DESIGN §6½). Non-fatal: any error is
