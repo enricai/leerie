@@ -2630,7 +2630,7 @@ answers `no` at the stop, and the linked standing defect leaves with the
 set-aside's row (the open record carried its `_solution_defect_key`; outcome
 `done`); the resolver's `no` in the round takes it out in that same
 re-decision, beside a `holds` answer too; the control, the same `no` with no
-link, keeps it; a `yes` keeps it beside the refused set-aside; an operator's
+link, keeps it; a `yes` keeps it as that finding's one row (#789, below); an operator's
 `no` after an unlinked round is reused by a later re-decision that links it,
 without asking the resolver again; the link checked on typed fields only
 (`_standing_defect_restates`: shown, set aside, on a required item, same
@@ -2640,6 +2640,38 @@ of the seven fail — the three real-path ones on the standing row still there �
 and the control and the `yes` case pass; with the exit removed from
 `_standing_defect_cleared` two fail, and with the removal skipped in
 `_apply_shipped_set_aside_answers` one fails.
+
+### A set-aside linked to a standing defect adds no row of its own (#789)
+
+`tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9
+*One finding, one decision*'s one-row rule for #789, on the same harness
+(real `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
+`_redecide_final_defects`, `_adjudicate_set_asides`,
+`_apply_shipped_set_aside_answers` and `_decide_outcome`; only `claude_p`
+stubbed). The round sets aside the shipped review's `prs-0` and links the
+standing defect to it. Paths covered:
+- the resolver's `yes`: the residual defects are exactly the standing row,
+  with its `_solution_defect_key` unchanged and the question `driven`;
+- the finding restated at shifted lines, the standing defect's own review
+  quote gone from its lines: decided `yes`, it is still exactly the
+  standing row, neither lost to the code exit nor swapped for a refused row;
+- the question left open: exactly the standing row, the open record's `row`
+  None and its `restated` the standing key; the operator's `yes` at the stop
+  then adds nothing, and the outcome is not `done`;
+- two re-decisions on successive trees, each linked and decided `yes`: the
+  standing set is the same one row both times;
+- the control, the same `yes` with no link: the refused set-aside is still a
+  row of its own beside the standing defect.
+
+#785's `yes` test and the open-question assertion in its operator-`no` test
+now pin one row as well. On main 2b4b4620e four of the five fail and the
+control passes. Each code change undone fails at least one test:
+- the refused row appended for a linked `yes` in `_adjudicate_set_asides`:
+  three fail;
+- the unsettled row appended for a linked open question: one fails;
+- the refused row appended on an operator `yes` with `restated` set: one
+  fails;
+- the linked exit removed from `_standing_defect_cleared`: one fails.
 
 ### A defect the re-decision finds is driven while budget remains (#608)
 

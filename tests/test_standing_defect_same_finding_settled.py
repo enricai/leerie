@@ -91,8 +91,9 @@ def test_the_operators_no_takes_the_linked_standing_defect_out(
     wk.resolve = None
     rec = _redecide(leerie, w, m, e)
     [o] = rec["open_set_asides"]
-    assert _kinds(rec["residual_defects"]) == [
-        ("bug", "src/b.ts:2"), ("set_aside_unsettled", "src/b.ts:2-2")]
+    # While open, the standing defect is that finding's one row (#789).
+    assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
+    assert o["row"] is None
     w.st.data.setdefault("answers", {})[o["qid"]] = "no"
     w.st.save()
     leerie._apply_shipped_set_aside_answers(w.st)
@@ -134,18 +135,17 @@ def test_without_the_typed_link_the_same_decision_leaves_it_standing(
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
 
 
-def test_a_yes_keeps_it_and_refuses_the_set_aside(
+def test_a_yes_keeps_it_as_the_findings_one_row(
         leerie, tmp_path, monkeypatch):
-    """Decided yes, the task requires it: the standing defect stays, and the
-    refused set-aside is added beside it, as for any finding."""
+    """Decided yes, the task requires it: the standing defect stays, and it
+    is that finding's one row — no refused set-aside is added beside it
+    (#789; tests/test_set_aside_restating_standing_defect_one_row.py)."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _round(("defect-1", leerie.STANDING_DEFECT_RESTATED,
                          "prs-0"))
     wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
-    assert _kinds(rec["residual_defects"]) == [
-        ("bug", "src/b.ts:2"), ("set_aside_refused", "src/b.ts:2-2")]
-    assert leerie._residual_defect_row(standing) in rec["residual_defects"]
+    assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
 
 
 def test_a_later_re_decision_reuses_the_operators_no(

@@ -79806,7 +79806,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None],
                                  shipping_tree: bool = False,
-                                 vetoed_items: set[int] | None = None
+                                 vetoed_items: set[int] | None = None,
+                                 restated_findings: set[str] | None = None
                                  ) -> list[dict]:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
@@ -79831,8 +79832,11 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     an unfixed solution defect (`_unsettled_set_aside_defect`). Each open
     one is returned `{qid, finding, row}` (`row` the defect added, None when
     skipped), so the operator's answer at the stop after the re-decision is
-    applied to its record (`_apply_shipped_set_aside_answers`). DESIGN §9,
-    §11."""
+    applied to its record (`_apply_shipped_set_aside_answers`). A finding
+    in `restated_findings` (one a standing defect is linked to,
+    `_standing_defect_restates`) is decided on that standing defect, which
+    stays its one row: its set-aside adds none, refused or open (DESIGN §9
+    *One finding, one decision*; #789). DESIGN §9, §11."""
     still_open: list[dict] = []
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
@@ -79855,11 +79859,12 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                      "quote": entry.get("quote"), "shipping_tree": True})
                 await _settle_intent_question(st, qid, caps, models, efforts)
             decision = _intent_decision(st, qid)
+            restated = fid in (restated_findings or set())
             if decision is None:
                 item = finding["item"]
                 row = None
-                if not (isinstance(item, int)
-                        and item in (vetoed_items or set())):
+                if not (restated or (isinstance(item, int)
+                                     and item in (vetoed_items or set()))):
                     row = _unsettled_set_aside_defect(finding, entry)
                     res["solution_defects"] = [
                         *(res.get("solution_defects") or []), row]
@@ -79870,13 +79875,16 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                 continue
             if decision != "yes":
                 continue
-            res["solution_defects"] = [
-                *(res.get("solution_defects") or []),
-                _refused_set_aside_defect(st, qid, finding)]
+            if not restated:
+                res["solution_defects"] = [
+                    *(res.get("solution_defects") or []),
+                    _refused_set_aside_defect(st, qid, finding)]
             st.data["intent_questions"][qid]["driven"] = True
             st.save()
             log(f"  intent: set-aside of {fid} refused — the task requires "
-                f"it ({qid}); it stays open")
+                f"it ({qid}); it stays open"
+                + (" as the standing defect it restates" if restated
+                   else ""))
             continue
         qid = f"intent-finding-{fid}"
         q = _register_intent_question(
@@ -80028,7 +80036,8 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
     `set_aside_unsettled` row leaves, a `no` takes with it every standing
     defect the round linked to that finding (its `restated` keys: one
     finding, one decision, DESIGN §9; #785), and a `yes` puts the refused
-    set-aside in its place. Idempotent."""
+    set-aside in its place — unless the round linked standing defects to
+    that finding, which stay its one row (#789). Idempotent."""
     rec = (st.data.get("conformance") or {}).get("_shipped")
     if not isinstance(rec, dict) or "error" in rec:
         return
@@ -80046,8 +80055,11 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
                         == _defect_identity(o["row"]))
                 and _solution_defect_key(r) not in same]
         if decision == "yes":
-            d = _refused_set_aside_defect(st, qid, o.get("finding"))
-            rows.append(_residual_defect_row(d))
+            # A linked finding's one row is the standing defect it restates,
+            # which stays (#789).
+            if not o.get("restated"):
+                d = _refused_set_aside_defect(st, qid, o.get("finding"))
+                rows.append(_residual_defect_row(d))
             st.data["intent_questions"][qid]["driven"] = True
         rec["residual_defects"] = rows
         applied += 1
@@ -95225,12 +95237,20 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     round's shown `findings`), whose set-aside's question is decided `no`,
     it leaves — the task does not require resolving that one finding, and
     that is one decision for both of its records (DESIGN §9 *One finding,
-    one decision*; #785)."""
-    for f, aside in _standing_defect_restates(res, j, d, findings):
+    one decision*; #785). Linked, and that question open or decided `yes`,
+    it stays: it is that finding's one row, and no set-aside row stands in
+    for it (#789)."""
+    links = _standing_defect_restates(res, j, d, findings)
+    for f, aside in links:
         qid = _shipped_set_aside_question_id(st, f, aside)
         if _intent_decision(st, qid) == "no":
             return (f"the same finding as {f['finding_id']}, which the task "
                     f"does not require resolving ({qid})")
+    # Linked, and its question open or decided yes: the round set aside this
+    # very finding on this tree, and this row is its one row. The code exits
+    # below read only a defect the round left unanswered (#789).
+    if links:
+        return None
     answers = _standing_defect_answers(res, j)
     if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
         return None
@@ -95474,9 +95494,15 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # `_decide_outcome` already vetoes, it adds nothing; any other is an
         # unfixed defect, never a `done`, until the operator's answer at the
         # stop after this re-decision is applied to this record.
+        # A finding a standing defect is linked to is decided on that
+        # defect, its one row (DESIGN §9 *One finding, one decision*; #789).
+        restated = {f["finding_id"] for j, d in enumerate(standing)
+                    for f, _ in _standing_defect_restates(
+                        res, j, d, shown_findings)}
         opened = await _adjudicate_set_asides(
             st, res, shown_findings, caps, models, efforts,
-            shipping_tree=True, vetoed_items=still_unmet or set())
+            shipping_tree=True, vetoed_items=still_unmet or set(),
+            restated_findings=restated)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:

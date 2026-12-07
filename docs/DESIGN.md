@@ -27352,9 +27352,34 @@ finding's question is decided `no` (the task does not require resolving it),
 by the resolver in that round or by the operator at the stop after it, the
 answer applied to the re-decision's record then; it leaves whatever else the
 round answered it, `holds` included, since `holds` is a claim about the tree
-and the decision is about the task, so the two do not disagree. While the
-question is open, the defect stays; decided `yes`, it stays, and the refused
-set-aside is added beside it, as for any finding. The link rides on
+and the decision is about the task, so the two do not disagree.
+
+One finding is also one row (#789). A linked set-aside is decided on the
+standing defect it restates and adds no row of its own. While its question
+is open, the standing defect stays, and that row is what holds the outcome
+until the answer: no `set_aside_unsettled` row is added beside it. The
+operator's `no` takes it out, as above; a `yes` adds nothing. Decided
+`yes`, by the resolver or the operator, the standing defect stays as its own
+row, with its words and so its re-drive key unchanged: no refused set-aside
+is added beside it. Whatever the question's state short of `no`, the linked
+defect stays: the round has set aside that very finding on this tree, so
+the code exits (the quoted code gone, the file changed, the item met) do not
+apply. Each of them reads only a defect the round left unanswered, and this
+one is answered.
+The rule this replaces added the refused set-aside beside the standing
+defect, as for an unlinked finding. In one unattended run the standing set
+went 8 → 10 on a single re-decision. Two new `set_aside_refused` rows
+restated standing ones at the same site with the line range shifted
+(`671-675` and `674-681`), each under a question hashed from its own words.
+Each extra row is a new re-drive key, so one more never-handed defect, so
+one more re-drive swing (§8 *Delivery re-drive* rule 8). A finding restated
+at shifted lines also churned: the standing defect left by the code exit
+(its review quote gone from the old lines), and the refused row, in new
+words, replaced it under a new key on every re-decision. One finding is
+therefore one row on every path: reported (#778), set aside and decided
+`no` (#785), or set aside and decided `yes` or still open. A set-aside the
+round does not link still adds its row, as an unlinked report does. That is
+the note's to prevent, never a comparison of words or lines. The link rides on
 `reason_kind` for the budget above: a `restates` string property on a
 `set_aside` entry takes the hardened conformer schema from 3,170 to 3,214
 bytes, past the 3,178 the grammar compiler rejects.
