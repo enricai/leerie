@@ -7918,7 +7918,7 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
-`tests/test_probe_tradeoff.py` (12 tests; DESIGN §8 *A new probe that pulls
+`tests/test_probe_tradeoff.py` (13 tests; DESIGN §8 *A new probe that pulls
 against a kept probe is a trade-off, not unmet evidence*, #793), through the
 real `_run_delivery_detection` / `_falsify_items` and the re-drive's
 `_redrive_falsify_met`, only `claude_p` stubbed, with item 3's probe seeded in
@@ -7941,7 +7941,13 @@ fail. The detection stubs that read every other worker as the falsifier
 `tests/test_met_items_refalsified_after_kept_rounds.py`'s `Replay`,
 `tests/test_redrive_reads_every_item_on_final.py`,
 `tests/test_acceptance_round_item_flip.py`) answer the new worker with no
-pair judged, which decides nothing: a run with a watched probe calls it.
+pair judged, which decides nothing: a run with a watched probe calls it. The
+13th (#799, `test_a_new_probe_is_compared_with_every_kept_probe_of_an_item`):
+item 3's second confirmed probe joins the watched set beside its first
+through the real `_ratchet_watch_join`, the judge is shown both as kept
+probes 0 and 1, and the new probe pulls against the second only; with the
+join replacing the item's probe as before #799, it fails (the judge never
+sees kept probe 1).
 
 `tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
 confirmed probe's reading is the task's to settle*, #699, #760), through the real
@@ -10213,6 +10219,21 @@ of the no-verdict and join fixes, each run over the tests that target it: the re
 did not fail (1 red); a side with no verdict rolling the group back as
 unchecked (4 red); the stale drop skipped behind an unmeasured side (1 red);
 no timeout record (1 red).
+
+Every confirmed probe of an item is watched (#799). The replay drives two
+probes of item 1: round 1 makes the first pass (watched) and the re-check
+confirms a second; round 2 makes the second pass (watched beside the
+first); round 3 fixes item 0 and keeps the second passing while turning the
+first back to failing. Both run, the first flips under B\*, round 3 is
+rolled back on it alone, and round 4, which keeps both, ships with both
+watched rows accepted. Two units pin the watched set (the same probe moves
+to the newer commit, another joins beside it, a drop removes one probe
+alone, and a state written before #799 reads as one probe) and the ratchet
+(one row and label per probe, `<label>-watch-i<i>` then `…p<k>`; the earlier
+probe's flip regresses its item though the newer one passes; a start-failing
+probe leaves alone). On origin/main the replay keeps round 3 and ends with
+item 1 met on a tree where its first probe fails; with the join replacing
+the item's probe, all 3 fail.
 
 ## A fix that keeps both, on opus when sonnet could not
 

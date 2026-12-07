@@ -82126,8 +82126,9 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
            "assertion_quote": str(rec.get("assertion_quote") or ""),
            "src": _probe_tradeoff_source(rec)}
     kept: list[dict] = []
-    for j, e in sorted(_ratchet_watch(st).items()):
-        smp = e.get("sample") or {}
+    for j, smp in ((j, e["sample"])
+                   for j, es in sorted(_ratchet_watch(st).items())
+                   for e in es):
         src = _probe_tradeoff_source(smp)
         if src is not None:
             kept.append({
@@ -84269,31 +84270,50 @@ def _redrive_objections_by_item(raw: object) -> dict[int, list[dict]]:
     return out
 
 
+def _ratchet_flipped_samples(rat: object, watched: dict[int, list[dict]]
+                             ) -> dict[int, list[dict]]:
+    """item_index -> the watched samples (`_ratchet_watch`) whose row of the
+    ratchet record `rat` flipped, in row order: the sample whose case and
+    saved probe are the row's (DESIGN §8 *An item's confirmed probe that a
+    kept repair made pass is watched from that repair on*). An item none of
+    whose flipped rows has its sample still watched is absent."""
+    rows = rat.get("watch") if isinstance(rat, dict) else None
+    out: dict[int, list[dict]] = {}
+    for w in rows or []:
+        if not (isinstance(w, dict) and w.get("flip")
+                and isinstance(w.get("item_index"), int)):
+            continue
+        smp = next((e["sample"] for e in watched.get(w["item_index"]) or []
+                    if str(e["sample"].get("case_id")) == str(w.get("case_id"))
+                    and dict(e["sample"].get("probe_saved") or {})
+                    == w.get("probe_saved")), None)
+        if smp is not None:
+            out.setdefault(w["item_index"], []).append(smp)
+    return out
+
+
 def _redrive_own_probe_pairs(rat: object, live: Iterable[dict],
-                             after: dict, watched: dict[int, dict]
+                             after: dict, watched: dict[int, list[dict]]
                              ) -> list[tuple[str, str]]:
     """The `(handed, watched)` evidence-key pairs of a group (DESIGN §8 *A
     confirmed probe's reading is the task's to settle*, point 3): for each
     `unmet_item` note of `live` whose probe read `pass` on the group's
-    commit (`after`, `probes_after`) and whose item's watched probe the
-    ratchet saw flip (`rat["watch"]`), the note's falsifier key against the
-    watched sample's (`_redrive_probe_key`), both as
-    `"<item_index>:<key>"`."""
-    rows = rat.get("watch") if isinstance(rat, dict) else None
-    flipped = {w["item_index"] for w in rows or []
-               if isinstance(w, dict) and w.get("flip")
-               and isinstance(w.get("item_index"), int)}
+    commit (`after`, `probes_after`), the note's falsifier key against each
+    of the item's watched probes the ratchet saw flip (`rat["watch"]`, the
+    sample of `watched` whose case and saved probe are the flipped row's,
+    keyed by `_redrive_probe_key`), both as `"<item_index>:<key>"`."""
+    flipped = _ratchet_flipped_samples(rat, watched)
     out: set[tuple[str, str]] = set()
     for n in live:
         i = n.get("item_index")
         if (n.get("kind") != "unmet_item" or i not in flipped
                 or after.get(str(i)) != "pass"):
             continue
-        smp = (watched.get(i) or {}).get("sample")
-        wk = _redrive_probe_key({"falsifier": {"samples": [smp]}})
-        for k in n.get("evidence_keys") or ():
-            if str(k).startswith("falsifier") and str(k) != wk:
-                out.add((f"{i}:{k}", f"{i}:{wk}"))
+        for smp in flipped[i]:
+            wk = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+            for k in n.get("evidence_keys") or ():
+                if str(k).startswith("falsifier") and str(k) != wk:
+                    out.add((f"{i}:{k}", f"{i}:{wk}"))
     return sorted(out)
 
 
@@ -84302,12 +84322,16 @@ def _redrive_own_probe_contests(pairs: Iterable[tuple[str, str]],
                                 rnd: int, gi: int) -> list[dict]:
     """A `contested_probes` record per item of `pairs` (a same-item trade
     pair met a second time): kind `own_probes`, the handed probe's file and
-    the watched probe's case, so the item's probe is not driven again and
-    the outcome names both."""
+    the flipped watched probes' cases, so the item's probe is not driven
+    again and the outcome names both."""
     rows = rat.get("watch") if isinstance(rat, dict) else None
-    cases = {w["item_index"]: str(w.get("case_id") or "")
-             for w in rows or [] if isinstance(w, dict) and w.get("flip")
-             and isinstance(w.get("item_index"), int)}
+    flipped: dict[int, set[str]] = {}
+    for w in rows or []:
+        if (isinstance(w, dict) and w.get("flip")
+                and isinstance(w.get("item_index"), int)):
+            flipped.setdefault(w["item_index"], set()).add(
+                str(w.get("case_id") or ""))
+    cases = {i: ", ".join(sorted(cs)) for i, cs in flipped.items()}
     files = {n.get("item_index"): str((n.get("probe") or {}).get("file")
                                       or "")
              for n in live if n.get("kind") == "unmet_item"}
@@ -87071,19 +87095,44 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
     return newv
 
 
-def _ratchet_watch(st: "State") -> dict[int, dict]:
-    """item_index -> `{sample, sha, since}`: the watched set
+def _ratchet_watch_id(sample: dict) -> tuple[str, str]:
+    """A watched probe's identity: its case and its saved probe's evidence
+    key (`_redrive_probe_key`), so the same probe confirmed again is the same
+    entry and another probe of the item is another."""
+    return (str(sample.get("case_id")),
+            _redrive_probe_key({"falsifier": {"samples": [sample]}}))
+
+
+def _ratchet_watch(st: "State") -> dict[int, list[dict]]:
+    """item_index -> `[{sample, sha, since}]`: the watched set
     (`delivery_ratchet.watch`, DESIGN §8 *An item's confirmed probe that a
-    kept repair made pass is watched from that repair on*) — each item's
-    confirmed probe sample and the commit a kept repair measured it passing
-    on. Entries whose sample is no confirmed saved probe are skipped."""
-    out: dict[int, dict] = {}
-    for k, e in (_ratchet_record(st).get("watch") or {}).items():
-        if (str(k).isdigit() and isinstance(e, dict)
-                and _redrive_flip_probe(
-                    {"falsifier": {"samples": [e.get("sample")]}})):
-            out[int(k)] = e
+    kept repair made pass is watched from that repair on*) — every confirmed
+    probe sample of the item a kept repair measured passing, each with the
+    commit it was measured passing on. Entries whose sample is no confirmed
+    saved probe are skipped; an item left with none is absent. The single
+    entry a state written before #799 carries is that item's one probe."""
+    out: dict[int, list[dict]] = {}
+    for k, es in (_ratchet_record(st).get("watch") or {}).items():
+        if not str(k).isdigit():
+            continue
+        kept = [e for e in (es if isinstance(es, list) else [es])
+                if isinstance(e, dict) and _redrive_flip_probe(
+                    {"falsifier": {"samples": [e.get("sample")]}})]
+        if kept:
+            out[int(k)] = kept
     return out
+
+
+def _ratchet_watch_save(st: "State", watch: dict[int, list[dict]]) -> None:
+    """Write the watched set back (`delivery_ratchet.watch`), absent when
+    empty."""
+    rec = _ratchet_record(st)
+    if watch:
+        rec["watch"] = {str(i): es for i, es in sorted(watch.items())}
+    else:
+        rec.pop("watch", None)
+    st.data["delivery_ratchet"] = rec
+    st.save()
 
 
 def _ratchet_watch_join(st: "State", passed: dict[int, dict], sha: str,
@@ -87092,40 +87141,54 @@ def _ratchet_watch_join(st: "State", passed: dict[int, dict], sha: str,
     confirmed probe sample a kept repair measured passing on `sha`) whose
     sample is a confirmed saved probe; the caller passes only measured
     passes (DESIGN §8: an unmeasured or timed-out re-run, an unknown,
-    crashed or unmet verdict, never joins). Returns the items that joined
-    or moved to `sha`."""
-    rec = _ratchet_record(st)
-    watch = dict(rec.get("watch") or {})
+    crashed or unmet verdict, never joins). The same probe
+    (`_ratchet_watch_id`) moves to `sha`; another probe of the item joins
+    beside the ones watched, never in their place (#799). Returns the items
+    whose watched probes changed."""
+    watch = _ratchet_watch(st)
     joined: list[int] = []
     for i, smp in sorted(passed.items()):
         if not (isinstance(i, int) and _redrive_flip_probe(
                 {"falsifier": {"samples": [smp]}})):
             continue
         e = {"sample": dict(smp), "sha": sha, "since": since}
-        if watch.get(str(i)) != e:
-            watch[str(i)] = e
-            joined.append(i)
+        es = list(watch.get(i) or [])
+        ident = _ratchet_watch_id(smp)
+        at = next((n for n, x in enumerate(es)
+                   if _ratchet_watch_id(x["sample"]) == ident), None)
+        if at is None:
+            es.append(e)
+        elif es[at] != e:
+            es[at] = e
+        else:
+            continue
+        watch[i] = es
+        joined.append(i)
     if joined:
-        rec["watch"] = watch
-        st.data["delivery_ratchet"] = rec
-        st.save()
+        _ratchet_watch_save(st, watch)
         log(f"  delivery ratchet: item(s) {joined} watched from {since} — "
             "their confirmed probe passes on " + sha[:12])
     return joined
 
 
-def _ratchet_watch_drop(st: "State", items: Iterable[int]) -> None:
-    """Remove `items` from the watched set."""
-    rec = _ratchet_record(st)
-    watch = dict(rec.get("watch") or {})
-    gone = [i for i in items if watch.pop(str(i), None) is not None]
+def _ratchet_watch_drop(st: "State",
+                        probes: Iterable[tuple[int, dict]]) -> None:
+    """Remove each `(item_index, sample)` of `probes` from the watched set,
+    that probe alone (`_ratchet_watch_id`): the item's other probes stay."""
+    watch = _ratchet_watch(st)
+    gone = False
+    for i, smp in probes:
+        ident = _ratchet_watch_id(smp)
+        es = [x for x in watch.get(i) or []
+              if _ratchet_watch_id(x["sample"]) != ident]
+        if len(es) != len(watch.get(i) or []):
+            gone = True
+            if es:
+                watch[i] = es
+            else:
+                watch.pop(i, None)
     if gone:
-        if watch:
-            rec["watch"] = watch
-        else:
-            rec.pop("watch", None)
-        st.data["delivery_ratchet"] = rec
-        st.save()
+        _ratchet_watch_save(st, watch)
 
 
 async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
@@ -87143,16 +87206,19 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
     a case B* left unsettled, is `unmeasured` with its typed reason and
     decides nothing (*A probe that gives no verdict decides nothing*); the
     row is not `accepted`, so the read of the tree that ships still tries
-    the repair. A start measured failing drops the item from the set,
-    whatever its commit read: its probe no longer describes a passing item
-    there."""
+    the repair. Every probe of every watched item is a row (#799); an item
+    is listed once per list. A start measured failing drops that probe from
+    the set, whatever its commit read: it no longer describes a passing item
+    there; the item's other probes stay."""
     out: dict = {"watch": [], "watch_flipped": [], "watch_unchecked": [],
                  "watch_unmeasured": []}
     budget = float(caps.get("confirm_budget_sec",
                             DEFAULT_CAPS["confirm_budget_sec"]))
-    stale: list[int] = []
-    for i, e in sorted(_ratchet_watch(st).items()):
-        smp = e["sample"]
+    stale: list[tuple[int, dict]] = []
+    probes = [(i, n, e["sample"])
+              for i, es in sorted(_ratchet_watch(st).items())
+              for n, e in enumerate(es)]
+    for i, n, smp in probes:
         row: dict = {"item_index": i, "case_id": str(smp.get("case_id")),
                      "probe_saved": dict(smp.get("probe_saved") or {}),
                      "pre": "unmeasured", "post": "unmeasured",
@@ -87162,7 +87228,8 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
             with _command_purpose(reason="ratchet_watch"):
                 got = await _redrive_probe_flips(st, caps, smp, pre_sha,
                                                  post_sha,
-                                                 label=f"{label}-watch-i{i}")
+                                                 label=f"{label}-watch-i{i}"
+                                                 + (f"p{n}" if n else ""))
             row.update(pre=got.get("pre"), post=got.get("post"),
                        flip=bool(got.get("flip")))
             for k in ("pre_unmeasured", "post_unmeasured"):
@@ -87186,14 +87253,13 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
         row["unmeasured"] = unmeasured
         row["accepted"] = not (unchecked or unmeasured or row["flip"])
         out["watch"].append(row)
-        if row["flip"]:
-            out["watch_flipped"].append(i)
-        elif unchecked:
-            out["watch_unchecked"].append(i)
-        elif unmeasured:
-            out["watch_unmeasured"].append(i)
+        for key, on in (("watch_flipped", row["flip"]),
+                        ("watch_unchecked", not row["flip"] and unchecked),
+                        ("watch_unmeasured", not row["flip"] and unmeasured)):
+            if on and i not in out[key]:
+                out[key].append(i)
         if not row["flip"] and row["pre"] == "fail":
-            stale.append(i)
+            stale.append((i, smp))
         why = "; ".join(
             f"{side} {row[k]['reason']}"
             + (f" ({row[k]['budget_sec']}s)" if row[k].get("budget_sec")
@@ -93530,12 +93596,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 key = f"met-item-{i}"
                 if key in have or i >= len(normalized):
                     continue
-                if i in (rat.get("watch_flipped") or []) \
-                        and i in watched:
+                flipped_ = _ratchet_flipped_samples(rat, watched).get(i)
+                if i in (rat.get("watch_flipped") or []) and flipped_:
                     rec["pending_controls"].append(
                         _redrive_flip_note(
-                            i, normalized[i]["item"],
-                            watched[i]["sample"]))
+                            i, normalized[i]["item"], flipped_[0]))
                     continue
                 rec["pending_controls"].append({
                     "kind": "control_regression", "key": key,
