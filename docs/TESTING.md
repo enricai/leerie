@@ -10643,7 +10643,12 @@ having added the pinning test, so breaking it is a new failure and not a
 pinned conflict) with one round per owner (DESIGN §8 rule 8, *A fix that
 passed is not a fix that did not pass*): a group that made the probe pass
 and was rolled back is driven again, its note carrying the rolled-back
-commit (`git show`) and the reason, and the second drive is kept; a second
+round's whole change (`git diff <pre_sha> <commit>`) and the reason, and the
+second drive is kept; a round that commits its fix and then a commit holding
+only the harm hands on a `read_it` range that shows the fix, where the
+round's last commit alone does not (#800; it fails on the code that recorded
+only that last commit, as does `_redrive_note`'s unit test of the range and
+of a legacy entry with no `pre_sha`, read as `git show`); a second
 probe-passing rollback spends the key (two drives, the item unmet); a
 rollback whose probe still failed spends it as before; a pinned conflict
 keeps its contest path; `_redrive_passing_rollback` reads typed fields

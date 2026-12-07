@@ -61,7 +61,8 @@ def test_a_probe_passing_rollback_is_driven_again_with_its_commit(
     # The second drive is handed the rolled-back commit and why.
     assert len(w.calls) == 2
     p2 = w.calls[1]["prompt"]
-    assert f"git show {e['commit']}" in p2
+    assert (e["pre_sha"], e["commit"]) == (g1["pre_sha"], g1["post_sha"])
+    assert f"git diff {e['pre_sha']} {e['commit']}" in p2
     assert '"previous_fix"' in p2 and "PREVIOUS FIX:" in p2
     assert "PREVIOUS FIX:" not in w.calls[0]["prompt"]
     # The commit is readable from the tree the fixer works in.
@@ -70,6 +71,35 @@ def test_a_probe_passing_rollback_is_driven_again_with_its_commit(
     assert not g2.get("rolled_back")
     assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     assert w.st.data["delivery_gate"]["unmet_final"] == []
+
+
+def test_the_next_note_hands_on_every_commit_of_the_rolled_back_round(
+        leerie, tmp_path, monkeypatch):
+    """#800: a rolled-back round landed its fix in one commit and the harm
+    in a later one. The next note's `read_it` must reach the fix: reading
+    the round's last commit alone shows only the harm."""
+    w = _world(leerie, tmp_path, monkeypatch, pinned=False)
+
+    def fix_then_harm(w: World) -> None:
+        w.commit({"calc.py": HONEST}, msg="fix")
+        w.commit(STAGED, msg="harm")
+
+    w.edits = [fix_then_harm, lambda w: w.commit({"calc.py": FITTED})]
+    rec = w.run(monkeypatch)
+    g1, _g2 = _groups(rec)
+    assert g1["probes_after"] == {"0": "pass"} and g1["rolled_back"] is True
+    [(_hk, [e])] = rec["rollback_passes"].items()
+    assert (e["pre_sha"], e["commit"]) == (g1["pre_sha"], g1["post_sha"])
+    # The round's last commit holds only the harm: the fix is in its first.
+    assert _git(w.staging, "show", "--format=", "--name-only",
+                e["commit"]) == SET_REL
+    rng = f"git diff {g1['pre_sha']} {g1['post_sha']}"
+    p2 = w.calls[1]["prompt"]
+    assert f'"read_it": "{rng}"' in p2
+    assert f"git show {e['commit']}" not in p2
+    # Run as the fixer would, in its tree, it shows the fix.
+    assert "+    return a + b" in _git(
+        w.staging, *rng.split()[1:], "--", "calc.py").splitlines()
 
 
 def test_a_second_probe_passing_rollback_spends_the_key(
@@ -123,3 +153,22 @@ def test_passing_rollback_reads_typed_fields_only(leerie):
           "probe_conflict": {"items": [2]}, "keep_both_scheduled": [3]}
     assert f(ge, live) == [(0, ["a"])]
     assert f({}, live) == []
+
+
+def _rendered_previous_fix(leerie, pf: dict) -> str:
+    note = {"kind": "unmet_item", "item": "adds", "evidence": "e",
+            "item_index": 0, "previous_fix": pf}
+    return leerie._redrive_note([note], rnd=2, rounds=2, merged=[],
+                                held_names=[], defect_shape="",
+                                selfcheck=None)
+
+
+def test_previous_fix_reads_the_round_range_and_a_legacy_entry_its_commit(
+        leerie):
+    got = _rendered_previous_fix(
+        leerie, {"pre_sha": "a1", "commit": "b2", "reason": "r"})
+    assert '"read_it": "git diff a1 b2"' in got and "git show" not in got
+    # An entry a state written before `pre_sha` was recorded carries none.
+    got = _rendered_previous_fix(
+        leerie, {"pre_sha": None, "commit": "b2", "reason": "r"})
+    assert '"read_it": "git show b2"' in got and "git diff" not in got
