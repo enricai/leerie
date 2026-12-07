@@ -424,8 +424,9 @@ back to you as an unfixed defect. Say why in `set_aside`, not only in
 your summary or confidence: prose there is not read. A standing defect
 shown in an `UNFIXED SOLUTION DEFECTS` note with a `defect_id` is answered
 in `set_aside` by that id as the note says — `holds` when it still holds,
-`incorrect` when it does not — and never reported again in
-`solution_defects`.
+`incorrect` when it does not, `restated` (with the shown finding's
+`finding_id` as `quote`) when it is the same finding as a shown finding
+you set aside — and never reported again in `solution_defects`.
 
 ### 6. Score your own work (DESIGN §8 disciplines) — advisory
 
