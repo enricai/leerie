@@ -95695,7 +95695,8 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "here. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             "`reason_kind` `incorrect`, and as `quote` the exact code, in "
-            "the file its `file` names, that shows it does not hold. One "
+            "the file its `file` names (in any file of this tree when it has "
+            "no `file`), that shows it does not hold. One "
             "that is the same finding as a shown finding you set aside: "
             "list it in `set_aside` with its `defect_id` as `finding_id`, "
             f"`reason_kind` `{STANDING_DEFECT_RESTATED}`, and as `quote` "
@@ -95708,7 +95709,8 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "found; once that code has changed, an unanswered one leaves. "
             "One with no `file` but an `item` is about that required item, "
             "not code: unanswered, it leaves once that item is measured met "
-            "on this tree.\n"
+            "on this tree. One with neither has no location but this tree: "
+            "unanswered, it stays.\n"
             + json.dumps(rows, indent=1))
 
 
@@ -95748,6 +95750,19 @@ def _blob_at(st: "State", rev: str, path: str) -> str | None:
                        capture_output=True, text=True, errors="replace",
                        check=False)
     return r.stdout if r.returncode == 0 else None
+
+
+def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
+    """Whether `quote`, whitespace-normalised, occurs in a file of `rev` in
+    the run's own repository: the check of an `incorrect` answer to a
+    standing defect with no location, whose only location is the tree
+    (DESIGN §9 *A defect's location is typed*; #803). Every file is read
+    (`("",)` is every suffix), with no checkout."""
+    q = _ws_norm(quote)
+    if not q:
+        return False
+    texts, _ = _git_tree_sources(_run_repo(st), rev, ("",))
+    return any(q in _ws_norm(t) for t in texts.values())
 
 
 def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
@@ -95833,7 +95848,10 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     verified review quote at its location no longer in that file, or, with
     no review quote there, that file not the one on the pass's own tree
     (`pass_tree`); or, anchored to a required item (no `file`, an `item`),
-    that item measured met on the tree that ships (#776). Silence alone never
+    that item measured met on the tree that ships (#776); or, with no
+    location at all (no `file`, no `item`), set aside as `incorrect` with a
+    quote that is in a file of the tree that ships (`_quote_in_tree`; #803).
+    Silence alone never
     removes it, and neither does any of that once the round answers it
     `STANDING_DEFECT_HOLDS` by its id: a standing defect is answered by its
     id, never matched by its words (#778), and two answers that disagree are
@@ -95866,10 +95884,18 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     path, lo, hi = _defect_location(d)
     if not path:
         i = d.get("item")
-        if type(i) is int and _item_met_on_shipping_tree(
-                st, i, _commit_tree(st, commit)):
-            return (f"not reported again, and required item {i} is measured "
-                    "met on the tree that ships")
+        if type(i) is int:
+            if _item_met_on_shipping_tree(st, i, _commit_tree(st, commit)):
+                return (f"not reported again, and required item {i} is "
+                        "measured met on the tree that ships")
+            return None
+        # No location at all: the tree that ships is where its answer is
+        # checked, or a verified `incorrect` could never take it out (#803).
+        if any(e.get("reason_kind") == "incorrect"
+               and _quote_in_tree(st, commit, str(e.get("quote") or ""))
+               for e in answers):
+            return ("set aside as `incorrect`, its quote in a file of the "
+                    "tree that ships")
         return None
     shipped = _blob_at(st, commit, path)
     for e in answers:
@@ -96291,8 +96317,17 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 continue
             rows.append(_residual_defect_row(d))
             held.add(_solution_defect_key(d))
-            answered = any(e.get("reason_kind") == STANDING_DEFECT_HOLDS
-                           for e in _standing_defect_answers(res, j))
+            kinds = {e.get("reason_kind")
+                     for e in _standing_defect_answers(res, j)}
+            answered = STANDING_DEFECT_HOLDS in kinds
+            path, item = _defect_location(d)[0], d.get("item")
+            unverified = (
+                f"answered `incorrect`, but its quote is not in {path} on "
+                "this tree" if path else
+                f"answered `incorrect`, but required item {item} is not "
+                "measured met on this tree" if type(item) is int else
+                "answered `incorrect`, but its quote is not in any file of "
+                "this tree")
             same = list(dict.fromkeys(
                 [f["finding_id"] for f, _ in _standing_defect_restates(
                     res, j, d, shown_findings, judged)]
@@ -96302,6 +96337,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 + (f"the same defect as {', '.join(same)}, which adds no "
                    "row of its own" if same else
                    "the round answers it still holds" if answered else
+                   unverified if "incorrect" in kinds else
                    "not answered, and nothing shows it does not hold on "
                    "this tree"))
         record["residual_defects"] = rows

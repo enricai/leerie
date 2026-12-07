@@ -2641,6 +2641,34 @@ and the control and the `yes` case pass; with the exit removed from
 `_standing_defect_cleared` two fail, and with the removal skipped in
 `_apply_shipped_set_aside_answers` one fails.
 
+### A standing defect with no location leaves by a verified `incorrect` (#803)
+
+`tests/test_standing_defect_no_location.py` pins DESIGN §9 *A defect's
+location is typed, never read out of its words* and *What the re-decision
+judges, and how a defect leaves it* for #803, on the
+`tests/test_defect_standing_from_shipped_tree.py` harness (real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
+`_redecide_final_defects` and `_decide_outcome`; real git, State and run
+repository; only `claude_p` stubbed). The pass's two standing rows are made
+location-less as a record from before `file` was required is (no `file`,
+`line`, `line_end` or `item`), and the tree that ships has fixed both. Paths
+covered: the #803 replay (both answered `incorrect` by id, each quoting code
+in the tree that ships: both leave, logged "its quote in a file of the tree
+that ships", outcome `done`, and the round was shown both with `file` "");
+an `incorrect` whose quote is in no file of that tree keeps its row and is
+logged "answered `incorrect`, but its quote is not in any file of this
+tree", never "not answered", while the other, verified, leaves; silence
+keeps a row ("not answered") and `incorrect` beside `holds` keeps one (the
+`holds` log); a defect with a `file`, its code unchanged there, answered
+`incorrect` with a quote not in that file stays and is logged "answered
+`incorrect`, but its quote is not in src/b.ts on this tree"; and the note
+asks for the quote in any file of the tree when there is no `file`, without
+promising an unanswered one leaves. On main 913ad2c1e four of the five fail
+— the replay, both unverified-answer logs and the note — and the
+silence/`holds` control passes; with the clearing branch
+disabled in `_standing_defect_cleared` (`_quote_in_tree` never consulted) the
+two that need a defect to leave fail.
+
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
 `tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9

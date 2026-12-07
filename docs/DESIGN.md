@@ -25141,8 +25141,20 @@ Two further disciplines sit at the §12 axis:
   item's own verdict on the tree that ships decides it (*The final
   conformance's verdict is of the tree that ships*). A defect with neither
   (one recorded before these fields existed, or built from a finding with no
-  path and no item) has no location: it leaves only by being reported again
-  or set aside.
+  path and no item) has no location narrower than the tree that ships, and
+  that tree is the location its answer is checked against: the round's
+  `incorrect` answer by its id leaves it when the quote is in a file of that
+  tree (*What the re-decision judges, and how a defect leaves it*). Without
+  that, such a defect had no exit at all — the quote check needed a file —
+  so a round that answered it `incorrect` quoting the very code that fixed
+  it was discarded like silence, and a run whose re-drive had fixed every
+  defect ended unconverged on two untyped rows a resume had carried over
+  from before `file` was required (#803). The answer cannot carry a `file`
+  of its own: the conformer's schema has no grammar budget left for one
+  (`tests/test_conformer_schema_size.py`). Nor is the row re-typed on
+  resume: its file could be read only out of `where`, its words, or by
+  matching it to a review finding by its words (#778) — and the rule covers
+  a location-less row recorded now as well as one recorded then.
 
   **The success criteria are not the ceiling of this attack.** The criteria
   are planner-authored, and a criterion can itself embed the defect: on one
@@ -27432,7 +27444,9 @@ defect — is not a second one; that is the record's identity, not a match:
 a row in any other words is never taken for a standing defect. It stays
 unless one of
 these holds: the round sets it aside as `incorrect` quoting code
-that is in the shipped file its `file` names, and does not also answer it
+that is in the shipped file its `file` names — or, for a defect with no
+location (no `file`, no `item`), in a file of the tree that ships (#803) —
+and does not also answer it
 `holds` (two answers that disagree are no evidence it left); or the round,
 shown it, does not answer it and the code it was found on is gone from the
 shipped tree —
@@ -27450,7 +27464,11 @@ tree and the re-drive drove it every round without end (#776). It is no
 exception to *a defect still in the code on a met item is still a defect*:
 that is of a defect anchored to code, whose evidence is the code; an
 item-anchored defect is the claim that the item is not delivered, and its
-evidence is that item's measured verdict. The code exits are mechanical,
+evidence is that item's measured verdict. A defect with no location has
+no code exit and no item: an unanswered one stays, and the verified
+`incorrect` answer is its one way out (#803). The run's log tells the two
+apart — a defect answered `incorrect` whose quote is not where it is checked
+is logged as that, never as not answered. The code exits are mechanical,
 on the typed `file` (and lines, where it has them) and quotes, never on
 `where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
 defect went away (below), which is why it counts only with the round, shown
