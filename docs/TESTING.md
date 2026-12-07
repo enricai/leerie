@@ -10963,6 +10963,14 @@ for the same run. Confirmation (`_falsifier_gates`) calls the same
 a probe objection is recorded and handed on as unverified, never ruled on, and
 the removed ruling worker, prompt and schema stay absent.
 
+`tests/test_probe_verdict_caseless_failure.py` (DESIGN §8 *A probe has one
+verdict*, #786) drives the real `_redrive_probe_verdicts` and
+`_evaluate_acceptance_sets` with real pytest in the held-out sandbox: a saved
+probe whose one case passes, in a file an exit hook ends with status 1, is
+recorded in `caseless_failing_files` and reads `unmeasured`, never `fail`; the
+same probe's case failing at its assertion still reads `fail`, and a clean pass
+reads `pass`.
+
 ## A view-build failure is unmeasured, never a discard
 
 `tests/test_acceptance_tree_build_failure.py` drives the real view-build

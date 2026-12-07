@@ -72611,10 +72611,18 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
         # Every failing run's message per failing case of each file, so a
         # re-check can apply `_probe_verdict` to all of them.
         all_msgs: dict[str, dict[str, list[str]]] = {}
+        # Per file, whether each failing run's report was read and named no
+        # failing case: the file failed on an error no case owns, so no
+        # case failed at a probe's quoted assertion (DESIGN §8 *A probe has
+        # one verdict*).
+        caseless: dict[str, list[bool]] = {}
 
         def _note(rel: str, obs: dict, _s=s_, _seen=seen,
                   _asserted=asserted, _ids=asserted_ids,
-                  _msgs=case_msgs, _all=all_msgs) -> bool:
+                  _msgs=case_msgs, _all=all_msgs,
+                  _caseless=caseless) -> bool:
+            _caseless.setdefault(rel, []).append(
+                obs.get("failing_cases") == [])
             for cid, m in (obs.get("failing_messages") or {}).items():
                 _all.setdefault(rel, {}).setdefault(str(cid), []).append(
                     str(m or ""))
@@ -72762,6 +72770,9 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
             res_["failing_run_messages"] = {
                 r: {c: list(v) for c, v in d.items()}
                 for r, d in all_msgs.items() if r in failing}
+        if caseless_files := [r for r in failing
+                              if caseless.get(r) and all(caseless[r])]:
+            res_["caseless_failing_files"] = caseless_files
         if resource_affected:
             res_["resource_affected_files"] = resource_affected
         if res_["unmeasured"]:
@@ -83612,11 +83623,17 @@ async def _saved_probe_rerun_verdict(st: "State", staging: Path,
                                      r: dict) -> str:
     """`pass` | `fail` | `unmeasured` for one `_evaluate_acceptance_sets`
     result `r` of a saved probe: a run that failed only outside the quoted
-    assertion is `unmeasured` (no evidence either way), never `fail`."""
+    assertion is `unmeasured` (no evidence either way), never `fail` — and
+    so is a red run whose report records no failing case
+    (`caseless_failing_files`): every case passed, and the file failed on
+    an error no case owns (DESIGN §8 *A probe has one verdict*). A failing
+    file with no case record at all (no readable report) reads `fail`."""
     if r.get("unmeasured"):
         return "unmeasured"
     if r.get("passed"):
         return "pass"
+    if rel in (r.get("caseless_failing_files") or []):
+        return "unmeasured"
     per = (r.get("failing_run_messages") or {}).get(rel) or {}
     if not per:
         return "fail"

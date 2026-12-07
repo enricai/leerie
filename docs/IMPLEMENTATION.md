@@ -3017,7 +3017,13 @@ rerun and discovery run), cut to `_UNMET_MESSAGE_MAX`, and `line` from
 `_evidence_line(message, file)` (the first `<file>:<N>` the message names,
 a fixed runner stack frame) — and `failing_basis{file: held_case |
 bstar | budget_short | intermittent | unconfirmed}`. Only
-`_record_unmet_evidence` reads either.
+`_record_unmet_evidence` reads either. It also records
+`caseless_failing_files [file]`: the failing files every failing run of
+which had a readable runner report naming no failing case
+(`_run_acceptance_file` set `failing_cases` to `[]`: every case passed or
+was skipped, and the file exited red on an error no case owns); only
+`_saved_probe_rerun_verdict` reads it (DESIGN §8 *A probe has one
+verdict*).
 
 These are **module constants, not `DEFAULT_CAPS` entries**, by design:
 `DEFAULT_CAPS` is the surface for user-tunable run-wide operational caps
@@ -14583,7 +14589,12 @@ and saved as it finishes:
   through one `_evaluate_acceptance_sets`; recorded as `probes_after
   {"<i>": verdict}`; the verdict itself is the one function `_probe_verdict`,
   DESIGN §8 *A probe has one verdict*: fail only at the quoted assertion,
-  a failure in setup or teardown is a broken probe, read `unmeasured`.
+  a failure in setup or teardown is a broken probe, read `unmeasured`,
+  and so is a red run whose report records no failing case (a saved
+  probe's file in the result's `caseless_failing_files`:
+  `_saved_probe_rerun_verdict` reads `unmeasured`, never the exit; a
+  failing file with neither a failing case's message nor that record —
+  no readable report — reads `fail`, as before).
   At the final re-check a broken probe does not keep its item unmet: the
   item goes to `_redrive_falsify_met`, which re-runs the falsifier; a run
   that produced no measurement at all still keeps the item unmet.
