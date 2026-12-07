@@ -19,6 +19,7 @@ import asyncio
 from pathlib import Path
 
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.test_defect_standing_from_shipped_tree import restatement_reply
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
 
 DEFECT = {"kind": "unhandled_case", "where": "src.py:1",
@@ -37,10 +38,13 @@ def _commit(tree: Path, name: str, text: str, msg: str) -> None:
 def _stub(leerie, monkeypatch, replies: list):
     """Each conformer call takes the next reply: a result, an exception to
     raise, or a callable run on its cwd that returns the result. Records
-    each call with its cwd's `src.py` and HEAD."""
+    each call with its cwd's `src.py` and HEAD. The restatement judge finds
+    no candidate row a standing defect (`restatement_reply`)."""
     calls: list[dict] = []
 
     async def fake(**kw):
+        if kw["schema_key"] == "restatement_judge":
+            return restatement_reply(kw["user_prompt"])
         assert kw["schema_key"] == "conformer", kw["schema_key"]
         cwd = Path(kw["cwd"])
         calls.append({**kw, "src": (cwd / "src.py").read_text(),
@@ -328,6 +332,8 @@ def test_a_new_set_aside_the_pass_never_settled_is_asked_and_adds_no_veto(
 
     async def fake(**kw):
         schemas.append(kw["schema_key"])
+        if kw["schema_key"] == "restatement_judge":
+            return restatement_reply(kw["user_prompt"])
         if kw["schema_key"] == "intent_resolver":
             return {"decision": "the sources pull both ways", "answer": "no",
                     "task_asks": "part", "base_has_it": False,
@@ -335,7 +341,10 @@ def test_a_new_set_aside_the_pass_never_settled_is_asked_and_adds_no_veto(
         return _set_aside_reply(Path(kw["cwd"]))
     monkeypatch.setattr(leerie, "claude_p", fake)
     rec = _redecide(env)
-    assert schemas == ["conformer", "intent_resolver"], schemas
+    # The set-aside is asked whether it is the standing defect (#789)
+    # before the resolver is asked about it.
+    assert schemas == ["conformer", "restatement_judge",
+                       "intent_resolver"], schemas
     assert rec["residual_defects"] == [], rec["residual_defects"]
     [(qid, q)] = list(st.data["intent_questions"].items())
     assert qid.startswith("intent-finding-shipped-") and qid != \

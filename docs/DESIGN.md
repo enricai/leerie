@@ -27324,8 +27324,9 @@ defect by its id (`incorrect`), and its `reason_kind` carries no enum on
 the wire, so the second answer costs no schema byte. The adjudication never
 asks the resolver about it: a `defect-<j>` id is no shown review finding. A
 round that restates a standing defect in `solution_defects` anyway, against
-the note, still adds a row there, as an id field the round left empty
-would; that is the note's to prevent, not a comparison of words.
+the note, is not trusted to have been right to: that row is asked whether it
+is a standing defect before it is added (*Every row a re-decision adds is
+asked first*, below).
 
 *One finding, one decision: a standing defect the same as a set-aside
 finding* (#785). A standing defect and a shown review finding can record the
@@ -27377,12 +27378,52 @@ at shifted lines also churned: the standing defect left by the code exit
 (its review quote gone from the old lines), and the refused row, in new
 words, replaced it under a new key on every re-decision. One finding is
 therefore one row on every path: reported (#778), set aside and decided
-`no` (#785), or set aside and decided `yes` or still open. A set-aside the
-round does not link still adds its row, as an unlinked report does. That is
-the note's to prevent, never a comparison of words or lines. The link rides on
+`no` (#785), or set aside and decided `yes` or still open. The link rides on
 `reason_kind` for the budget above: a `restates` string property on a
 `set_aside` entry takes the hardened conformer schema from 3,170 to 3,214
 bytes, past the 3,178 the grammar compiler rejects.
+
+*Every row a re-decision adds is asked first* (#789). The round's typed
+answers are asked for by the note, and a note is advisory: a round that
+leaves one out has not said the row is new, it has said nothing. Until this
+rule the code read that silence as "new". A reported row in other words, or
+a set-aside the round did not link, became a row of its own beside the
+standing defect it restated. In one unattended run the standing set went
+10 → 12 on one re-decision, one finding at one site becoming six rows: four
+refused set-asides and two reported `sibling_site_unedited` rows, the same
+`where`, reworded. So whether a row restates a standing defect is never left
+to the round's answer alone. When there are standing defects, every row the
+re-decision would add is asked before it is added: each reported
+`solution_defects` row that is not a standing record (its key), and each
+shown finding on a required item the round sets aside, which may become a
+refused or an unsettled row. A judge (`restatement_judge`, of the payload
+alone) is shown the standing defects by id and these candidates. It answers
+each candidate with the id of the standing defect it is the same defect as,
+or with none. That is a question about meaning, so a worker answers it, in
+typed JSON (§12 *Language-to-JSON*), and code makes the question
+unavoidable: it is asked whether or not the round answered, the round's own
+links are kept beside its answers, and an answer that leaves a candidate
+unanswered, answers one twice, or names no standing defect is no answer. A
+re-decision without that answer has no verdict, as one whose round crashed
+has none: the outcome reads the pass's own record (above). It never adds a
+row it could not ask about, and never takes one for a standing defect
+without an answer.
+
+A link has two effects, and code checks each by what it can cost. A linked
+candidate adds no row: the standing defect stays, as its own row, with its
+words and re-drive key unchanged, and, since the re-decision answered it,
+the code exits do not apply to it, as for `holds`. That holds for a reported
+row and for a set-aside refused, open, or answered `yes` by the operator.
+Keeping a standing defect loses none, so this needs only that the id names
+a standing defect: a restatement made at another site (one finding's cause
+quoted from a second file) is caught too. A linked set-aside decided `no`
+also takes the standing defect out (above). That direction ends a defect,
+and a wrong link there would be a false `done`, so it is taken only for a
+link at the standing defect's typed location — its `file` the same, or, for
+a defect anchored to an item, its item — whether the round or the judge made
+it. A judge's link that fails that check takes nothing out: the standing
+defect stays, answered by it. The round's own link that fails it is no link
+at all, as before.
 
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and

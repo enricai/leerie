@@ -37,7 +37,7 @@ WORKERS = ("classifier", "planner", "reconciler", "plan_overlap_judge",
            "delivery_ratchet", "forbidden_command_extractor",
            "observability_judge", "contradiction_judge",
            "task_contradiction_judge", "intent_resolver",
-           "plan_item_checker", "tool_discovery",
+           "plan_item_checker", "tool_discovery", "restatement_judge",
            "blt_discovery")
 
 # The expected default per worker, with no overrides. Every worker now
@@ -109,6 +109,9 @@ DEFAULTS = {
     # Names the tools a repository's steps run (DESIGN §6½): the default.
     "tool_discovery": "sonnet",
     "blt_discovery": "sonnet",
+    # Whether a row a re-decision would add is a standing defect (DESIGN §9
+    # *Every row a re-decision adds is asked first*): the default.
+    "restatement_judge": "sonnet",
 }
 
 

@@ -2673,6 +2673,55 @@ control passes. Each code change undone fails at least one test:
   fails;
 - the linked exit removed from `_standing_defect_cleared`: one fails.
 
+The same file pins DESIGN §9 *Every row a re-decision adds is asked first*
+(#789's second report: a reworded report became a second row too). There,
+the round does not link the standing defect itself, and the restatement
+judge's stub (`restatement_reply` in
+tests/test_defect_standing_from_shipped_tree.py) answers instead:
+- a reworded report of `defect-1` at its site, named by the judge: the
+  residual defects are exactly the standing row, its key unchanged, and
+  `restatements` is `{"reported-0": "defect-1"}`;
+- the report path's control, the judge naming none: the reported row and
+  the standing row;
+- a reworded report at shifted lines, the standing defect's review quote
+  gone from its lines: still exactly the standing row (neither lost to the
+  code exit nor dropped with its restatement);
+- a set-aside the round did not link, named by the judge, decided `yes`: no
+  refused row;
+- the same set-aside left open: no unsettled row, `restated` and `same_as`
+  the standing key; the operator's `yes` adds nothing, a `no` takes the
+  standing defect out;
+- a judge link that fails the typed location check: no row added, open or
+  after the operator's `yes`, but a `no` does not take the standing defect
+  out (`restated` empty, `same_as` its key);
+- a judge that never answers every candidate: sent back once with the
+  missing ids, then the re-decision's `error`, with no `residual_defects`;
+- `_restatement_issues` on values: a complete answer, an unknown
+  `same_as`, a duplicate, an unknown id, and missing answers.
+
+On origin/main 2fd0d6c9b (with this file and its two harness files copied
+in), 12 of the file's 13 tests fail and the unlinked control passes. Each
+change undone fails at least one test:
+- the judge's links ignored (`judged = {}` after the call): five fail;
+- the `j in judged.values()` exit removed from `_standing_defect_cleared`:
+  one fails (the shifted-lines report);
+- `same_as` ignored on the operator's `yes`: one fails (the other-file
+  link);
+- the typed location check skipped for a judge's link: one fails (the
+  other-file link).
+Existing stubs that meet the judge answer it: the `Workers` of
+tests/test_defect_standing_from_shipped_tree.py and
+tests/test_redecided_defects_are_redriven.py, and `_stub` plus one test's
+`fake` in tests/test_final_defects_of_the_shipping_tree.py, whose recorded
+worker sequence is now `conformer`, `restatement_judge`, `intent_resolver`.
+Tests pinning the exact sequence of a re-decision's workers now include the
+judge after its conformer round, where that round has standing defects and
+candidate rows: three in
+tests/test_shipped_review_findings_are_never_scoped_out.py and two in
+tests/test_defect_standing_from_shipped_tree.py.
+tests/test_resolve_models.py and tests/test_resolve_efforts.py list
+`restatement_judge` (sonnet, effort medium).
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery

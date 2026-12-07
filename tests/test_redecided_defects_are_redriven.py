@@ -31,7 +31,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tests.test_defect_standing_from_shipped_tree import (
-    LATE, NEW, _commit, _finalize_tail, _reported, _restamp)
+    LATE, NEW, _commit, _finalize_tail, _reported, _restamp,
+    restatement_reply)
 from tests.test_delivery_redrive import World
 from tests.test_run_final_conformance import _clean_result
 
@@ -65,6 +66,8 @@ class Workers:
                 return _clean_result(solution_defects=[
                     _reported(f) for f in (LATE, NEW)
                     if f["explanation"] in prompt and f["quote"] in text])
+            if sk == "restatement_judge":
+                return restatement_reply(prompt)
             if sid.startswith("delivery-redrive"):
                 for case, fix in self.fixes.items():
                     if case in prompt:
