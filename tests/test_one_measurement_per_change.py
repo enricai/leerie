@@ -239,7 +239,10 @@ def test_a_changed_test_file_runs_itself_and_a_new_one_too(run):
 
 
 @pytest.mark.parametrize("name,text", [
-    ("data_DOT_json", '{"a": 1}\n'),            # a fixture no graph holds
+    # A fixture no graph holds, new: nothing opened it on the measured tree
+    # because it was not there (an edited one nothing opened is carried:
+    # tests/test_unread_path_reach.py).
+    ("fixture_DOT_json", '{"a": 1}\n'),
     ("package-lock_DOT_json", "{}\n"),          # a lockfile
     ("pytest_DOT_ini", "[pytest]\n"),           # runner config
     ("conftest_DOT_py", "X = 1\n"),             # reached through the runner

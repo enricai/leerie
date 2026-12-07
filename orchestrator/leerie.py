@@ -875,6 +875,10 @@ STATE_FIELDS = (
     # DESIGN §8 *What ships is what was measured, once per change that can
     # affect it*).
     "test_ledger",
+    # Measured tree -> the tracked non-graph paths the runs behind its
+    # ledger results opened (`_ledger_record`, DESIGN §8 *A change's reach
+    # is never guessed*).
+    "test_ledger_reads",
     "skip_base_baseline",
     "skip_repo_map",
     # The sticky run choices with no key of their own before (DESIGN §6 *A
@@ -56376,6 +56380,17 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         # install a stop interrupted would otherwise leave.
         _KEPT_INSTALLS.pop(key, None)
         _drop_kept_install_record(key)
+    # What the recipe opens at this tip, for the measurements that follow
+    # (`_PREP_READS`): a kept install read what its record says, since
+    # nothing it could observe differs here.
+    prep: set[str] | None = None
+    if is_view:
+        if reused:
+            held = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+            prep = set(held[2][0]) if held is not None else None
+        else:
+            prep = set()
+    _PREP_READS.pop(key, None)
     snap_due = False
 
     async def _snap() -> None:
@@ -56441,7 +56456,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                 if kind not in entry_grants:
                     entry_grants[kind] = _measurement_grants(st, tree, kind)
                 # What the install opens, watched by the spawner for the
-                # command's own life only.
+                # command's own life only: its key is read from it. A build's
+                # opens are watched too, for `_PREP_READS` alone.
                 watched = kind == INSTALL_KIND and files is not None
                 reads: dict = {}
                 try:
@@ -56455,7 +56471,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                             label=(f"{label_prefix}-install: "
                                    f"{' '.join(e['command'])}"),
                             verbosity=verbosity,
-                            reads_of=str(tree) if watched else None,
+                            reads_of=(str(tree) if watched or prep is not None
+                                      else None),
                             reads_into=reads)
                 finally:
                     if watched:
@@ -56464,6 +56481,9 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                             opened |= reads["opened"]
                         else:
                             files = None
+                    if prep is not None:
+                        prep = (prep | reads["files"] if reads.get("whole")
+                                else None)
                 if rc != 0 and e.get("kind") == "install":
                     ok = False
                     _DEPS_FAIL_REASON[key] = (
@@ -56491,6 +56511,11 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                     f"({type(ex).__name__}): {' '.join(e['command'])}")
         if snap_due:
             await _snap()
+    if is_view:
+        # Kept with the tree it was read on: a measurement of any other one
+        # takes nothing from it.
+        at = await _worktree_tree_sha(tree) if prep is not None else None
+        _PREP_READS[key] = (at, frozenset(prep)) if at else None
     # What a view's next tip may reuse: this install's key and what it
     # made, recorded only for an install that succeeded here.
     if ok and key in _INSTALL_OUTPUTS and files is not None:
@@ -56592,7 +56617,9 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                          measure: bool = False,
                          sandbox: HeldOutSandbox | None = None,
                          kill_lines: list[str] | None = None,
-                         report_into: bytearray | None = None) -> dict:
+                         report_into: bytearray | None = None,
+                         reads_of: str | None = None,
+                         reads_into: dict | None = None) -> dict:
     """Run `argv` (exec'd directly — never through a shell unless `argv`
     itself is one) in its own broker cgroup, spawn-held (DESIGN §6
     *Enrollment holds the spawn*). Limits of 0 leave the cgroup uncapped
@@ -56608,8 +56635,8 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     is `{memory_bytes, pids}` when `measure` and the broker could read one,
     else None. Runs uncontained when containment is off — the run-level gate
     already decided that was acceptable. Always confined (`grants`,
-    `_run_streaming`), in `sandbox` when given; `kill_lines` and
-    `report_into` are `_run_streaming`'s."""
+    `_run_streaming`), in `sandbox` when given; `kill_lines`,
+    `report_into`, `reads_of` and `reads_into` are `_run_streaming`'s."""
     cg = await asyncio.to_thread(
         _cgroup_create, _cgroup_worker_sid(run_id, name),
         int(memory_max_bytes or 0), int(pids_max or 0))
@@ -56644,7 +56671,8 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                 log_path=log_path, label=label, verbosity=verbosity,
                 cgroup_sid=cg, cpu_share=bool(memory_max_bytes),
                 sandbox=sandbox, kill_lines=kill_lines,
-                report_into=report_into, enroll_failure=refused)
+                report_into=report_into, enroll_failure=refused,
+                reads_of=reads_of, reads_into=reads_into)
             out["rc"], out["tail"] = rc, tail
         except subprocess.TimeoutExpired as e:
             out["timed_out"] = True
@@ -57336,7 +57364,8 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                        run_id: str | None = None,
                        forbidden: list[str | dict],
                        report: dict | None = None,
-                       ci_env: dict[str, str] | None = None) -> dict:
+                       ci_env: dict[str, str] | None = None,
+                       reads_into: dict | None = None) -> dict:
     """Run one build/lint/test axis command in `tree` and return its verdict.
 
     The single place leerie executes a repo's own BLT command. Extracted
@@ -57409,7 +57438,9 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                 run_id=run_id, memory_max_bytes=0, pids_max=0,
                 timeout=timeout, log_path=log_path,
                 label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-                measure=measure_peak, env=env, kill_lines=kill_lines)
+                measure=measure_peak, env=env, kill_lines=kill_lines,
+                reads_of=str(tree) if reads_into is not None else None,
+                reads_into=reads_into)
         peak = ran["peak"]
         if ran["timed_out"]:
             raise subprocess.TimeoutExpired(cmd, timeout)
@@ -58015,6 +58046,12 @@ _DEPS_REUSED: set[str] = set()
 # consumed when the install starts: read by its commands' records (DESIGN
 # §14 *Every repository command leaves one record*).
 _INSTALL_REUSED: dict[str, bool] = {}
+# view realpath -> (the tree it held, the tracked files its recipe's `install`
+# and `build` entries opened there — a kept install's recorded reads
+# included), or None when an open may have gone unseen: what a measurement
+# there read before its own command ran (DESIGN §8 *A change's reach is never
+# guessed*).
+_PREP_READS: dict[str, tuple[str, frozenset[str]] | None] = {}
 # tree realpath -> the snapshot of what its `install` entries made, the last
 # time leerie ran them there and they succeeded (a build's outputs are not
 # among them).
@@ -59035,7 +59072,8 @@ def _test_ledger(st: "State") -> dict[str, dict[str, bool]]:
 
 
 def _ledger_record(st: "State", tree_sha: str, res: dict,
-                   cases: list[dict] | None, selection: dict | None) -> None:
+                   cases: list[dict] | None, selection: dict | None,
+                   reads: list[str] | None = None) -> None:
     """Enter what a measured `tests` run says, per file, for the tree it ran
     on, and nothing about any other tree: a result recorded for a tree stands
     for every tree the diff from it cannot reach, whatever was measured since
@@ -59044,7 +59082,14 @@ def _ledger_record(st: "State", tree_sha: str, res: dict,
     failing case with no file say nothing a file can carry, so what ran
     loses its result on this tree. Files of the selection the report does
     not list ran and said nothing, so they lose theirs too. The tree's
-    results move last: the most recently measured."""
+    results move last: the most recently measured.
+
+    `reads`: the tracked paths no graph holds that the run and the recipe
+    before it opened (`_measured_reads`), None when an open went unseen.
+    They join the tree's (`test_ledger_reads`), replace them on a whole
+    run, and leave none when either side is unknown: a path is unread only
+    if no run behind any of the tree's results opened it (DESIGN §8 *A
+    change's reach is never guessed*)."""
     led = dict(_test_ledger(st))
     here = dict(led.pop(tree_sha, {}))
     ran = set(selection["files"]) if selection is not None else None
@@ -59067,10 +59112,41 @@ def _ledger_record(st: "State", tree_sha: str, res: dict,
     else:
         for f in ran:
             here.pop(f, None)
+    # The results earlier runs left standing keep what those runs opened.
+    earlier = bool(here)
     here.update(files or {})
     if here:
         led[tree_sha] = here
     st.data["test_ledger"] = led
+    known = st.data.get("test_ledger_reads") or {}
+    seen = {t: v for t, v in known.items() if t in led and t != tree_sha}
+    had = known.get(tree_sha) if earlier else []
+    if tree_sha in led and reads is not None and had is not None:
+        seen[tree_sha] = sorted(set(reads) | set(had))
+    st.data["test_ledger_reads"] = seen
+
+
+def _measured_reads(tree: str, head: str | None, tree_sha: str,
+                    run_reads: dict) -> list[str] | None:
+    """The tracked paths no import graph at `head` holds that the recipe
+    run in the view `tree` at `tree_sha` (`_PREP_READS`) and a test run
+    there (`run_reads`, `_run_streaming`'s `reads_into`) opened, sorted;
+    None when any open may have gone unseen (DESIGN §8 *A change's reach is
+    never guessed*). Graph files are left out: their reach is the graph's."""
+    prep = _PREP_READS.get(os.path.realpath(tree))
+    if (prep is None or prep[0] != tree_sha or not head
+            or not run_reads.get("whole")):
+        return None
+    opened = set(prep[1]) | set(run_reads.get("files") or ())
+    graphs = []
+    for build in (_js_source_graph, _py_source_graph):
+        try:
+            graphs.append(build(tree, head))
+        except Exception as e:
+            log(f"  measured reads: import graph unreadable "
+                f"({type(e).__name__}: {e})")
+            return None
+    return sorted(_non_graph_paths(graphs, opened))
 
 
 def _all_carried_result(cmd: str, selection: dict) -> dict:
@@ -59084,6 +59160,23 @@ def _all_carried_result(cmd: str, selection: dict) -> dict:
             "summary": (f"nothing to run: the change since the last "
                         f"measurement reaches none of the {n} test file(s), "
                         "each carried from the tree it passed on")}
+
+
+def _raw_diff_paths(out: str) -> tuple[list[str], set[str]]:
+    """The paths of a `git diff --raw --no-renames -z` listing (mechanical
+    CLI output: `:<mode> <mode> <sha> <sha> <status>` then the path), and
+    those whose change is to content alone: status `M`, both modes equal."""
+    parts = out.split("\0")
+    paths: list[str] = []
+    edited: set[str] = set()
+    for meta, path in zip(parts[0::2], parts[1::2]):
+        fields = meta.lstrip(":").split()
+        if not path or len(fields) < 5:
+            continue
+        paths.append(path)
+        if fields[4] == "M" and fields[0] == fields[1]:
+            edited.add(path)
+    return paths, edited
 
 
 async def _carried_selection(st: "State", tree: str, tree_sha: str,
@@ -59121,18 +59214,24 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
         if measured == tree_sha:
             return set()
         got = await _run_proc(["git", *_tree_git_args(tree), "diff",
-                              "--name-only", "--no-renames", "-z", measured,
+                              "--raw", "--no-renames", "-z", measured,
                               tree_sha], cwd=tree)
         if got.returncode != 0:
             log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
                 "nothing — its diff to this tree cannot be read")
             return None
-        changed = [p for p in got.stdout.split("\0") if p]
+        changed, edited = _raw_diff_paths(got.stdout)
         if measured == newest_first[0]:
             new_cases.update(c for c in changed
                              if _is_test_case_file(c, globs)
                              and (Path(tree) / c).is_file())
-        reached, unknown = _change_reach(tree, head, changed, globs)
+        # A path only edited that nothing behind `measured`'s results opened
+        # changed none of them (DESIGN §8 *A change's reach is never
+        # guessed*); a tree whose opens went unseen has no such path.
+        opened = (st.data.get("test_ledger_reads") or {}).get(measured)
+        unread = (edited - set(opened)) if opened is not None else set()
+        reached, unknown = _change_reach(tree, head, changed, globs,
+                                         unread=unread)
         if unknown:
             log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
                 f"nothing — nothing says what {len(unknown)} changed "
@@ -59490,6 +59589,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
                    if axis in failing_ids_axes else None)
+        # What a ledger run opens: a non-graph path it did not open is one no
+        # result it gives depended on (DESIGN §8 *A change's reach is never
+        # guessed*).
+        run_reads: dict | None = {} if carry and axis == "tests" else None
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
         # installs would throttle the very worktrees waiting to be measured.
@@ -59504,7 +59607,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     log_path=log_path, verbosity=verbosity,
                     label_prefix=label_prefix, measure_peak=measure_peak,
                     run_id=getattr(st, "run_id", None), forbidden=forbidden,
-                    report=request, ci_env=ci_env)
+                    report=request, ci_env=ci_env, reads_into=run_reads)
         cases = _read_axis_report(st, tree, res, request)
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
@@ -59570,7 +59673,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         if near is None:
             store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
         if carry and axis == "tests":
-            _ledger_record(st, tree_sha, res, cases, selection)
+            _ledger_record(st, tree_sha, res, cases, selection,
+                           _measured_reads(tree, await _branch_head_sha(tree),
+                                           tree_sha, run_reads or {}))
         st.save()
 
     return results
@@ -69081,7 +69186,8 @@ def _unreached_test_coupling(g: dict, prods: list[str],
 
 
 def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
-                  globs: list[str] | None = None
+                  globs: list[str] | None = None, *,
+                  unread: Iterable[str] = ()
                   ) -> tuple[set[str], list[str]]:
     """What a change can affect at `rev` (DESIGN §8 *A test's result is
     measured once per change that can affect it*): `(the test files it
@@ -69096,11 +69202,21 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
 
     A path's reach is unknown, and the caller must then measure everything,
     when no import graph holds it (a manifest, lockfile, config, fixture,
-    document, a deleted file, every path of a language with no graph), when
+    document, a deleted file, every path of a language with no graph) and
+    it is not in `unread`, when
     it is a runner's configuration, or when it reaches no test at all: a
     setup file or `conftest.py` is reached through the runner, never an
-    import. Never raises: an unreadable graph holds nothing."""
+    import.
+
+    `unread`: changed paths whose change is to content alone and that
+    nothing behind the results asked about opened (`test_ledger_reads`). A
+    path no graph holds that is one of them is not unknown: no result read
+    it, so its reach is what the readers and listers below find, or
+    nothing (DESIGN §8 *A change's reach is never guessed*). With any graph
+    unreadable no path is: the reads were kept without the graphs' files.
+    Never raises: an unreadable graph holds nothing."""
     changed = [c for c in changed if isinstance(c, str) and c]
+    unread = set(unread)
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -69108,6 +69224,10 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
         except Exception as e:
             log(f"  change reach: import graph unreadable "
                 f"({type(e).__name__}: {e})")
+            # What was opened is kept without the graphs' files
+            # (`_measured_reads`): with a graph missing, a source of it would
+            # look unread, so nothing is.
+            unread = set()
     importers: dict[str, set[str]] = {}
     text: dict[str, str] = {}
     support: set[str] = set()
@@ -69120,9 +69240,12 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     reached: set[str] = set()
     unknown: list[str] = []
     for c in changed:
-        if (c not in text
-                or any(_is_runner_config(c, r) for r in _RUNNER_CONFIG_GLOBS)):
+        if any(_is_runner_config(c, r) for r in _RUNNER_CONFIG_GLOBS):
             unknown.append(c)
+            continue
+        if c not in text:
+            if c not in unread:
+                unknown.append(c)
             continue
         base = os.path.basename(c)
         seen = {c}
