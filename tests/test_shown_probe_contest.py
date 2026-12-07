@@ -151,11 +151,13 @@ class World:
     is no pinning test at all. With `via_suite`, the probe
     is a spec the falsifier confirmed through the repository's browser
     suite (`SUITE_RUNNER`), which the plain test command cannot run; with
-    `channel` false, the run has no browser channel."""
+    `channel` false, the run has no browser channel. `kind` is how s1
+    claims item 0 (`process`: a constraint over the whole change)."""
 
     def __init__(self, leerie, tmp_path: Path, *,
                  pin_added_by_run: bool = False, via_suite: bool = False,
-                 channel: bool = True, pinned: bool = True):
+                 channel: bool = True, pinned: bool = True,
+                 kind: str = "deliverable"):
         self.L = leerie
         repo = tmp_path / "repo"
         (repo / "tests").mkdir(parents=True)
@@ -226,7 +228,7 @@ class World:
             "id": "s1", "title": "Fix add", "intent": "make add sum",
             "change_kind": "fix", "files_likely_touched": ["calc.py"],
             "claims": {"sites": [], "items": [
-                {"item_index": 0, "kind": "deliverable"}]}}}}
+                {"item_index": 0, "kind": kind}]}}}}
         (st.run_dir / "plan.json").write_text(json.dumps(plan))
         st.data = {
             "task": TASK, "verbosity": "quiet",
@@ -559,6 +561,32 @@ def test_a_suite_probe_is_shown_and_every_rerun_goes_through_the_suite(
     assert not g.get("rolled_back") and not g["zero_progress"]
     assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     # The re-check re-ran the probe through the suite: the item is met.
+    assert w.st.data["delivery_gate"]["unmet_final"] == []
+
+
+def test_a_process_items_suite_probe_reaches_the_subtask_that_changed_code(
+        leerie, tmp_path, monkeypatch):
+    """#795: a constraint over the whole change unmet only on a probe the
+    falsifier confirmed through the browser suite. The spec navigates the
+    running application and imports no application source, so the import
+    graph names no owner; the item was recorded `no_code_target` and the
+    run ended unconverged with the probe never shown. The run's change is
+    what the item constrains: s1, the subtask that changed code, is handed
+    the probe, its fix makes it pass through the suite, and the item is
+    met (DESIGN §8 *Delivery re-drive* rule 2)."""
+    w = World(leerie, tmp_path, via_suite=True, kind="process")
+    w.edits = [lambda w: w.commit({"calc.py": FITTED})]
+    rec = w.run(monkeypatch)
+    assert len(w.calls) == 1
+    assert w.calls[0]["prompt"].startswith("Execute subtask `s1`.")
+    assert SPEC_REL in w.calls[0]["prompt"]
+    [g] = _groups(rec)
+    assert g["members"] == ["s1"]
+    assert g["probes_after"] == {"0": "pass"}
+    assert not g.get("rolled_back")
+    assert rec["items_driven"] == [0]
+    assert "unrouted_items" not in rec
+    assert _git(w.staging, "show", "HEAD:calc.py") == FITTED.rstrip("\n")
     assert w.st.data["delivery_gate"]["unmet_final"] == []
 
 

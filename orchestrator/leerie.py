@@ -82995,6 +82995,24 @@ def _redrive_exercised(g: dict, set_: dict, rel: str) -> list[str]:
     return sorted(out)
 
 
+def _redrive_probe_owners(exercised: Iterable[str],
+                          subfiles: dict[str, list[str]],
+                          touched: dict[str, set[str]]) -> list[str]:
+    """The owners of a process item's shown probe (DESIGN §8 *Delivery
+    re-drive* rule 2), in `subfiles` order: the subtasks whose diff (their
+    `subfiles` and the kept groups' `touched` files) meets what the probe
+    exercises, else every subtask whose diff is non-empty. The import graph
+    behind `exercised` only narrows: a browser-suite probe imports no
+    application source and the graph reads one language, so an empty
+    narrowing says nothing about whether the run's change is involved —
+    and the run's change is what a process item constrains (#795)."""
+    ex = set(exercised)
+    diff = {sid: set(subfiles[sid]) | touched.get(sid, set())
+            for sid in subfiles}
+    return ([sid for sid in subfiles if ex & diff[sid]]
+            or [sid for sid in subfiles if diff[sid]])
+
+
 def _redrive_ci_files(u: dict, files: Iterable[str]) -> list[str]:
     """Which of `files` (repo-relative) a red merge check touches: a new
     diagnostic's file, or a file a fired coverage glob matches. A plain red
@@ -83559,9 +83577,10 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
 
     An item every claimer types `process` (a constraint over the whole
     change, never one subtask's deliverable) is driven only on a shown
-    probe, to the subtasks whose diff touches the code it exercises
-    (`probe_owners(probe)`): a confirmed probe names the failing code, and
-    the diff names who changed it. A process item whose judge named
+    probe, to the subtasks whose diff touches the code it exercises, else
+    every subtask with a change (`probe_owners(probe)`,
+    `_redrive_probe_owners`): a confirmed probe fails on the tree the run's
+    change made, and the diff names who changed it. A process item whose judge named
     offending code carries typed `locations` ({path, start_line, end_line});
     `location_owners(locations)` maps them, language-agnostically, to the
     subtasks that own the cited lines (blame of each range, mapped to the
@@ -93668,24 +93687,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     normalized = basis["normalized"]
 
     def probe_owners(p_: dict) -> list[str]:
-        # A process item's probe names the failing code: its owners are the
-        # subtasks whose diff touches what it exercises (DESIGN §8 *Delivery
-        # re-drive* rule 2) — their integrated merge's files and every kept
-        # re-drive group's they were members of.
+        # A process item's probe fails on the tree the run's change made:
+        # its owners are the subtasks whose diff touches what it exercises,
+        # else every subtask with a change (DESIGN §8 *Delivery re-drive*
+        # rule 2, `_redrive_probe_owners`).
         r = subprocess.run(["git", *_tree_git_args(staging), "rev-parse",
                             "HEAD"], capture_output=True, text=True,
                            check=False)
         sha = r.stdout.strip() if r.returncode == 0 else ""
         if not sha:
             return []
-        ex = set(_redrive_exercised(
+        ex = _redrive_exercised(
             _js_source_graph(_run_repo(st), sha),
-            {"dir": p_["dir"], "defect_files": [p_["file"]]}, p_["file"]))
-        if not ex:
-            return []
-        touched = _redrive_kept_files(staging, rec, list(subfiles))
-        return [sid for sid in subfiles
-                if ex & (set(subfiles[sid]) | touched.get(sid, set()))]
+            {"dir": p_["dir"], "defect_files": [p_["file"]]}, p_["file"])
+        return _redrive_probe_owners(
+            ex, subfiles, _redrive_kept_files(staging, rec, list(subfiles)))
 
     def location_owners(locs: list) -> list[str]:
         # `base_sha` is recorded when the run branch is cut (phase_execute),

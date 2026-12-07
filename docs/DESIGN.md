@@ -17798,7 +17798,28 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    languages, source extensions or file kinds), to the subtasks whose
    diff touches a production module the probe imports (the import graph, as for a defect file) or whose own
    commits wrote the cited lines: ownership of a located path is
-   line-level. A subtask's diff is its `leerie: integrate <sid>` merge
+   line-level. The import graph only narrows a probe's owners; it never
+   proves the run's change is not involved. A probe whose imports reach no
+   subtask's diff — one that reaches the code through the running
+   application (the repository's browser suite navigates to a page and
+   imports nothing), one in a language the graph does not read, or one
+   whose direct imports miss the changed module it reaches through
+   another — is owned the way the whole change is: by every subtask the
+   re-drive may drive whose diff is non-empty. The process item
+   constrains the run's change, and the confirmed probe fails on the tree
+   that change made; only when no such subtask changed anything is its
+   probe evidence that names no code this run wrote. Before this, an
+   empty import set meant no owner. In a live run (a web application whose
+   CI runs a Playwright browser suite, leerie 0.113.137, #795) two process
+   items ("follows the repository's rules file", "new and changed UI is
+   responsive") were unmet only on confirmed, shown browser-suite probes:
+   at a 375px viewport a list row's text column was 0px wide because the
+   run's new action buttons sat in a container the run itself changed. The
+   probes imported no application source, the items were recorded
+   `no_code_target`, and the run ended `unconverged` with no worker ever
+   shown a probe that located the failure exactly. A vitest probe of a
+   "root cause, no regressions" item in another run (leerie 0.113.125)
+   was recorded the same way. A subtask's diff is its `leerie: integrate <sid>` merge
    and every kept re-drive group it was a member of, since a group's
    commit is its members' change too, and a subtask owns a location when
    that diff added or changed lines inside the cited range. Every line
@@ -17851,7 +17872,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    Located judge evidence uses the same single judge key as every other
    judge-routed item (not a hash of the locations), so each item and key
    gets at most one swing. With no shown probe and no typed location, or
-   no subtask whose diff either reaches, it is recorded as reaching none
+   no subtask that owns a cited line and, for a shown probe, no subtask
+   the re-drive may drive with a non-empty diff, it is recorded as reaching none
    (*An unmet item reaches its owner, or is recorded as reaching none*,
    below), reason
    `no_code_target`: the verdict's prose is never parsed for a target;
@@ -19205,9 +19227,9 @@ re-drive stopped on its budget), else `after_last_round` (the key was
 confirmed after the last round began — by the re-check of the tree that
 ships — and no re-drive time remained to swing at it), else `no_owner`; for a
 key no note may carry, `unreproducible` (a probe no fixer may be shown) or
-`no_code_target` (a process item with no shown probe and no typed
-offending location, or none whose cited lines the run wrote and a routed
-subtask owns, rule 2). A key whose note was already handed and whose fix did not pass is
+`no_code_target` (a process item with no typed offending location whose
+cited lines the run wrote and a routed subtask owns, and either no shown
+probe or no subtask the re-drive may drive with a non-empty diff, rule 2). A key whose note was already handed and whose fix did not pass is
 not recorded here at all: it reached a worker, and its item stays unmet by
 the ordinary path. Before this, an item counted as reached once any round had
 driven it, whatever it was driven on. In 87580f62, item 8 was driven in
