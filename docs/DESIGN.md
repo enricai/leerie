@@ -18065,6 +18065,21 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    re-check and `_redrive_probe_flips`. No caller keeps its own reading of
    a probe's exit status.
 
+   Where the failure is comes from the runner's own record of each case,
+   not from the file's exit. A run can exit red while its report records
+   every case of the probe passing: an error raised outside every case
+   failed the file — an exit hook, or an unhandled error left behind once
+   the case ended (#786: a TypeScript probe stubbed the process's exit to
+   throw, the product's `main().catch` called it, and the runner reported
+   its one case passed and exited 1 on the unhandled rejection). No case
+   failed, so nothing failed at the quoted assertion: the probe is broken
+   on that run, never failing. Read off the exit, every fix that made the
+   case pass was measured as no progress and rolled back, and the item
+   could never be met. A run with no readable report has no case record
+   either way and is read as before; a failing case whose message names no
+   line of the probe is still a failure of that case (some runners, `go
+   test -json` among them, give a failing case no location at all).
+
    Neither the conflict nor the objection judges whether the probe is
    right. A probe can be right and the existing test wrong, a test that
    pins the very defect the task reports (navegando e0d101e3 item 0: the
