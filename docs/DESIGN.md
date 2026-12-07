@@ -17743,9 +17743,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    driven, wherever it is found; it stays in the outcome's reasons while
    the latest judgment reports it.
    A kept group's effect on the defects it was handed is part of its
-   verdict, as its effect on a failing case is. Its group is kept whatever
-   its commit did to the defect, because nothing re-verifies a defect
-   mechanically between two judgments. So the next judgment is that
+   verdict, as its effect on a failing case is. No rule of the group's own
+   verdict rolls it back for what its commit did to the defect, because
+   nothing re-verifies a defect mechanically between two judgments — not
+   zero progress either (rule 4). So the next judgment is that
    verdict: a defect it reports again under the same key, which a kept
    group was handed since the judgment before, was not fixed by that
    group's commit. The judgment records this on each such group, once
@@ -18695,7 +18696,33 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    zero-progress and rolled back, and a probe whose re-run gives no
    verdict is no evidence either way. Before this, progress read set
    notes only, so a group handed only a probe could never be
-   zero-progress, and a commit that left its probe failing was kept. A group
+   zero-progress, and a commit that left its probe failing was kept.
+   A solution defect the group was handed (rule 1) is progress the same
+   way, but no test measures it: its verdict is the next judgment of the
+   solution defects. So a group handed one is never zero-progress at its
+   own verdict for fixing no case. Whether it fixed nothing waits for that
+   judgment, which runs right after the group, on its tree, before any
+   other group builds on it. When the judgment reports again every defect
+   the group was handed, and the group fixed no case either, the group
+   fixed nothing it could be measured on. It is then rolled back as zero
+   progress, alone, and what it was handed is open again for the next
+   group. Waiting for the judgment at the end of the pass instead would
+   leave the defect closed for the pass's later rounds, and its rollback
+   would take every group kept after it with it. A judgment a crash cut
+   off is made by the next one, and a group it finds fixed nothing goes
+   then, with every kept group built on its commit (one reset to its
+   start, as a flip's rollback is). A group
+   that fixed any defect it was handed keeps its commit, as one that fixed
+   one case does. A judgment that gives no verdict decides nothing. A group
+   handed only defects is never zero-progress: it had nothing measured, and
+   the judgment's verdict on it is rule 1's. Measured (#784, an unattended
+   run of a TypeScript repository, read after 16 re-drive rounds): groups
+   handed a `solution_defect` note together with an item's shown probe
+   removed the defect each time, but left the probe failing. Each was
+   rolled back as zero progress before any judgment read the defect fix,
+   so the defect
+   was handed again with the same probe and re-made the same way round
+   after round, until both groups were skipped on budget. A group
    that survives all of that still goes through the delivery ratchet
    (*A repair that regresses met work is rolled back*): when it made an
    item that was met before it unmet, or turned a merge check that was
