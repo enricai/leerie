@@ -1173,6 +1173,11 @@ STATE_FIELDS = (
     # for the same case, failing line and task (DESIGN §8 *Every broken
     # pinned case is judged against the task before anything restores it*).
     "task_contradiction_verdicts",
+    # Per falsifier sample compared with the probes the run kept, the
+    # probe-tradeoff judge's verdict, reused for the same task and probes
+    # (DESIGN §8 *A new probe that pulls against a kept probe is a
+    # trade-off, not unmet evidence*); `pulls` entries reach the PR.
+    "probe_tradeoffs",
     # Write-ahead marker of a re-drive round on a subtask's branch (DESIGN
     # §6 *A re-drive interrupted mid-round is undone, never integrated*):
     # per-sid {kind, pre_sha, round, status, charges}.
@@ -2401,6 +2406,11 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     "provision": "medium",
     "tool_discovery": "medium",
     "blt_discovery": "medium",
+    # Whether a confirmed falsifier probe pulls against a probe the run
+    # kept (DESIGN §8 *A new probe that pulls against a kept probe is a
+    # trade-off, not unmet evidence*): a judgment worker at the standard
+    # `medium`, as benched (8 pairs x 3 samples, sonnet medium, 24/24).
+    "probe_tradeoff_judge": "medium",
     "integrator": "medium",
     "pr_writer": "medium",
     "dep_capture": "medium",
@@ -2647,7 +2657,8 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "forbidden_command_extractor", "observability_judge",
                 "contradiction_judge", "task_contradiction_judge",
                 "intent_resolver", "plan_item_checker", "tool_discovery",
-                "blt_discovery", "restatement_judge")
+                "blt_discovery", "restatement_judge",
+                "probe_tradeoff_judge")
 
 # PLANNING_WORKER_TYPES — the judgment bucket, i.e. every worker that runs
 # with `autonomous=False` against a tree it does not own. The partition
@@ -2680,6 +2691,7 @@ PLANNING_WORKER_TYPES = frozenset({
     "contradiction_judge", "task_contradiction_judge",
     "intent_resolver", "plan_item_checker", "tool_discovery",
     "blt_discovery", "restatement_judge",
+    "probe_tradeoff_judge",
 })
 # The complement: workers that legitimately act on files, inside a worktree
 # they own. `rebaser` is here by the DESIGN §12 scoped exception.
@@ -6166,6 +6178,41 @@ SCHEMAS: dict[str, dict] = {
             "explanation": {"type": "string", "minLength": 1},
         },
     },
+    "probe_tradeoff_judge": {
+        # Per kept probe, whether a new falsifier probe pulls against it
+        # (DESIGN §8 *A new probe that pulls against a kept probe is a
+        # trade-off, not unmet evidence*). Facts only: code verifies the
+        # quotes (`_probe_tradeoff_check`) and decides
+        # (`_probe_tradeoff_status`).
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["pairs", "explanation"],
+        "properties": {
+            "pairs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["kept", "same_entry_point",
+                                 "opposite_outcomes", "separating_property",
+                                 "line_stated", "line_exact", "task_quote",
+                                 "new_quote", "kept_quote"],
+                    "properties": {
+                        "kept": {"type": "integer"},
+                        "same_entry_point": {"type": "boolean"},
+                        "opposite_outcomes": {"type": "boolean"},
+                        "separating_property": {"type": "string"},
+                        "line_stated": {"type": "boolean"},
+                        "line_exact": {"type": "boolean"},
+                        "task_quote": {"type": "string"},
+                        "new_quote": {"type": "string"},
+                        "kept_quote": {"type": "string"},
+                    },
+                },
+            },
+            "explanation": {"type": "string", "minLength": 1},
+        },
+    },
     "task_contradiction_judge": {
         # Whether a broken pinned case's failing assertion and a sentence of
         # the task can both hold (DESIGN §8 *Every broken pinned case is
@@ -9251,12 +9298,16 @@ _OPERATOR_ACCEPTED_HEADING = "## Held-out cases accepted by the operator"
 # The closing lines for the issues the task says the run fixes (DESIGN §6
 # *The PR closes the issues its task says it fixes*).
 _FIXES_HEADING = "## Issues this PR fixes"
+# DESIGN §8 *A new probe that pulls against a kept probe is a trade-off, not
+# unmet evidence*: the PR section listing each such probe.
+_PROBE_TRADEOFF_HEADING = "## Trade-offs between required items"
 _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     _RISK_SECTION_HEADING,
     "## Unconverged",
     _UNMET_HEADING,
     _OPERATOR_ACCEPTED_HEADING,
     "## Scope reading",
+    _PROBE_TRADEOFF_HEADING,
     "## Needs human verification",
     "## Not verified by this run",
     "## Untested after re-drive",
@@ -10024,17 +10075,58 @@ def _pr_scope_reading_lines(state: dict) -> list[str]:
             f"- Broad: {_pr_entry(rec.get('broad'))}"]
 
 
+def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
+    """The PR's `## Trade-offs between required items` lines (DESIGN §8 *A
+    new probe that pulls against a kept probe is a trade-off, not unmet
+    evidence*): each `probe_tradeoffs` entry whose status is `pulls`, once
+    per key — the item's probe, and each kept probe it pulls against with
+    the input property between them — then who places the line. [] when
+    none. Never raises."""
+    raw = state.get("probe_tradeoffs") if isinstance(state, dict) else None
+    lines: list[str] = []
+    seen: set[str] = set()
+    for v in raw if isinstance(raw, list) else []:
+        if not (isinstance(v, dict) and v.get("status") == "pulls"
+                and str(v.get("key") or "") not in seen):
+            continue
+        seen.add(str(v.get("key") or ""))
+        lines.append(
+            f"- Item {_pr_entry(str(v.get('item_index')))}'s probe "
+            f"{_pr_code(v.get('probe_test_file'))} "
+            f"(\"{_pr_entry(v.get('case_name'))}\", "
+            f"{_pr_code(v.get('assertion_quote'))}) was not counted as "
+            "unmet: it pulls against")
+        for p_ in v.get("pairs") or []:
+            if not (isinstance(p_, dict) and p_.get("status") == "pulls"):
+                continue
+            lines.append(
+                f"  - item {_pr_entry(str(p_.get('item_index')))}'s kept "
+                "probe "
+                f"{_pr_code(p_.get('probe_test_file'))} "
+                f"(\"{_pr_entry(p_.get('case_name'))}\", "
+                f"{_pr_code(p_.get('kept_quote'))}), on "
+                f"{_pr_entry(p_.get('separating_property'))}")
+    if not lines:
+        return []
+    return ["Each probe below fails on this tree, but it and a probe the run "
+            "kept passing pin opposite sides of a line the task's words do "
+            "not fix. The run kept the kept probes and did not re-drive "
+            "these; where the line falls is a person's call.", "", *lines]
+
+
 def _format_pr_end_state_section(state: dict) -> str:
     """The PR body's end-state section, rendered from typed run state, or ""
     when there is nothing to say (DESIGN §6 *The PR's end-state section is
-    rendered by code, from typed state*). Up to thirteen headed lists, each
+    rendered by code, from typed state*). Up to fourteen headed lists, each
     only when non-empty, in this order: `## Unconverged` (why the PR is a
     draft, and every unconverged subtask whatever the outcome), `## Still
     failing when the run ended` (what is unmet, as the tests that show it:
     `_pr_unmet_evidence_lines`), `## Held-out cases
     accepted by the operator` (`_pr_operator_accepted_lines`), `## Scope reading`
     (the run took the broad reading of a task that reads two ways:
-    `_pr_scope_reading_lines`),
+    `_pr_scope_reading_lines`), `## Trade-offs between required items` (a
+    falsifier probe pulling against a kept probe:
+    `_pr_probe_tradeoff_lines`),
     `## Intent decisions` (`_pr_intent_lines`, DESIGN §11),
     `## Needs human verification` (typed external resources only),
     `## Not verified by this run`, `## Untested after re-drive`,
@@ -10106,6 +10198,9 @@ def _format_pr_end_state_section(state: dict) -> str:
     lines = _pr_scope_reading_lines(state)
     if lines:
         sections.append(("## Scope reading", lines))
+    lines = _pr_probe_tradeoff_lines(state)
+    if lines:
+        sections.append((_PROBE_TRADEOFF_HEADING, lines))
     lines = _pr_intent_lines(state)
     if lines:
         sections.append(("## Intent decisions", [
@@ -81893,6 +81988,191 @@ def _falsifier_apply_readings(st: "State", done: dict) -> bool:
     return open_
 
 
+# DESIGN §8 *A new probe that pulls against a kept probe is a trade-off, not
+# unmet evidence*: the judge's turn budget (payload-only, as
+# `TASK_CONTRADICTION_MAX_TURNS`), how much of each probe's file it is shown,
+# and how much of its text is kept.
+PROBE_TRADEOFF_MAX_TURNS = 6
+_PROBE_TRADEOFF_SRC_MAX = 40_000
+_PROBE_TRADEOFF_TEXT_MAX = 1200
+
+
+def _probe_tradeoff_source(smp: object) -> str | None:
+    """A falsifier sample's saved probe file (`probe_saved{dir, file}`), at
+    most `_PROBE_TRADEOFF_SRC_MAX` characters: what the judge is shown and
+    its quotes are checked against. None when it has none or it cannot be
+    read."""
+    saved = smp.get("probe_saved") if isinstance(smp, dict) else None
+    if not (isinstance(saved, dict) and saved.get("dir")
+            and saved.get("file")):
+        return None
+    d = Path(str(saved["dir"]))
+    try:
+        raw = _read_beneath(d, d / str(saved["file"]), limit=READ_LIMIT_TEXT)
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace")[:_PROBE_TRADEOFF_SRC_MAX]
+
+
+def _probe_tradeoff_prompt(task: str, normalized: list[dict], new: dict,
+                           kept: list[dict]) -> str:
+    """The judge's whole input: the task, every required item with its
+    parts, the new probe and each kept probe (numbered from 0), each with
+    its item, file, case, assertion and source."""
+    out = ["TASK", "", task.strip(), "", "REQUIRED ITEMS", ""]
+    for j, it in enumerate(normalized):
+        text, parts = _item_text_parts(it)
+        out.append(f"[item {j}] {text}")
+        out += [f"    part: {p_}" for p_ in parts]
+    fence = _unmet_fence("".join(x["src"] for x in (new, *kept)))
+    for head, x in (("NEW probe (it fails on the run's current tree)", new),
+                    *((f"KEPT probe {k} (it passes)", x)
+                      for k, x in enumerate(kept))):
+        out += ["", f"{head}, for item {x['item_index']}: `{x['file']}`, "
+                f"case \"{x['case_name']}\", assertion: "
+                f"{x['assertion_quote']}", "", fence, x["src"], fence]
+    return "\n".join(out) + "\n"
+
+
+def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
+                          texts: list[str]) -> list[str]:
+    """Code's check of one `probe_tradeoff_judge` pair; no failures is
+    verified. `new_quote` and `kept_quote`, whitespace collapsed, are inside
+    the new and the kept probe's source; with `line_stated`, `task_quote` is
+    inside one of `texts` (the task, every item's sentence and parts)."""
+    fails: list[str] = []
+    for field, src in (("new_quote", new_src), ("kept_quote", kept_src)):
+        q = _ws_norm(str(pair.get(field) or ""))
+        if not q:
+            fails.append(f"no {field}")
+        elif q not in _ws_norm(src):
+            fails.append(f"{field} not found in its probe: {q[:160]}")
+    if pair.get("line_stated") is True:
+        q = _ws_norm(str(pair.get("task_quote") or ""))
+        if not q:
+            fails.append("no task_quote")
+        elif not any(q in _ws_norm(t) for t in texts):
+            fails.append(f"task_quote not found: {q[:160]}")
+    return fails
+
+
+def _probe_tradeoff_status(pair: dict, failures: list[str]) -> str:
+    """`pulls` when the pair verified, both probes drive the same entry
+    point and expect opposite outcomes, and the line between them is not
+    both stated by the task and decidable exactly; `unsettled` with
+    failures; else `holds`."""
+    if failures:
+        return "unsettled"
+    if (pair.get("same_entry_point") is True
+            and pair.get("opposite_outcomes") is True
+            and not (pair.get("line_stated") is True
+                     and pair.get("line_exact") is True)):
+        return "pulls"
+    return "holds"
+
+
+async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
+                                  efforts: dict, normalized: list[dict],
+                                  i: int, rec: dict) -> dict:
+    """One `probe_tradeoff_judge` verdict on item `i`'s confirmed sample
+    `rec` against every probe the run kept and still measures passing (the
+    ratchet's watched set, any item: `_ratchet_watch`), appended to
+    `probe_tradeoffs` — or the one already there for the same task and
+    probes (a call that failed is asked again). `status` `pulls` when any
+    kept probe's pair pulls (DESIGN §8 *A new probe that pulls against a
+    kept probe is a trade-off, not unmet evidence*); a new probe or every
+    kept probe unreadable makes no call and is `unsettled`."""
+    task = str(st.data.get("task") or "")
+    saved = rec.get("probe_saved") if isinstance(rec.get("probe_saved"),
+                                                 dict) else {}
+    new = {"item_index": i, "file": str(saved.get("file") or ""),
+           "case_name": str(rec.get("case_name") or ""),
+           "assertion_quote": str(rec.get("assertion_quote") or ""),
+           "src": _probe_tradeoff_source(rec)}
+    kept: list[dict] = []
+    for j, e in sorted(_ratchet_watch(st).items()):
+        smp = e.get("sample") or {}
+        src = _probe_tradeoff_source(smp)
+        if src is not None:
+            kept.append({
+                "item_index": j, "file": str(smp["probe_saved"]["file"]),
+                "case_name": str(smp.get("case_name")
+                                 or smp.get("case_id") or ""),
+                "assertion_quote": str(smp.get("assertion_quote") or ""),
+                "src": src})
+    cut = _PROBE_TRADEOFF_TEXT_MAX
+    out: dict = {"item_index": i, "case_name": new["case_name"][:cut],
+                 "assertion_quote": new["assertion_quote"][:cut],
+                 "probe_test_file": new["file"], "status": "unsettled"}
+    if new["src"] is None or not kept:
+        out["failures"] = ["the new probe or every kept probe is unreadable"]
+        return out
+    key = hashlib.sha256("\0".join((
+        task, str(i), new["case_name"], new["src"],
+        *("\0".join((str(x["item_index"]), x["case_name"], x["src"]))
+          for x in kept))).encode()).hexdigest()[:16]
+    out["key"] = key
+    verdicts = st.data.setdefault("probe_tradeoffs", [])
+    for v in verdicts:
+        if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
+            return v
+    model = models.get("probe_tradeoff_judge", MODEL_DEFAULT_PER_WORKER.get(
+        "probe_tradeoff_judge", MODEL_DEFAULT))
+    effort = efforts.get("probe_tradeoff_judge",
+                         EFFORT_DEFAULT_PER_WORKER.get("probe_tradeoff_judge"))
+    out.update(model=model, effort=effort)
+    try:
+        st.bump_workers(caps)
+        res = await claude_p(
+            user_prompt=_probe_tradeoff_prompt(task, normalized, new, kept),
+            system_prompt=_load_prompt("probe_tradeoff_judge"),
+            schema_key="probe_tradeoff_judge", cwd=_payload_only_cwd(st),
+            allowed_tools=PAYLOAD_ONLY_TOOLS,
+            max_turns=PROBE_TRADEOFF_MAX_TURNS, autonomous=False, caps=caps,
+            st=st, model=model, effort=effort,
+            sid=f"probe_tradeoff_judge-{key[:8]}")
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        out["error"] = _brief_worker_exc(e)
+        verdicts.append(out)
+        st.save()
+        return out
+    res = res if isinstance(res, dict) else {}
+    texts = [task]
+    for it in normalized:
+        text, parts = _item_text_parts(it)
+        texts += [text, *parts]
+    pairs: list[dict] = []
+    seen: set[int] = set()
+    for p_ in res.get("pairs") or []:
+        k = p_.get("kept") if isinstance(p_, dict) else None
+        if (not isinstance(k, int) or isinstance(k, bool)
+                or not 0 <= k < len(kept) or k in seen):
+            continue
+        seen.add(k)
+        x = kept[k]
+        fails = _probe_tradeoff_check(p_, new["src"], x["src"], texts)
+        pairs.append({
+            "kept": k, "item_index": x["item_index"],
+            "case_name": x["case_name"][:cut],
+            "assertion_quote": x["assertion_quote"][:cut],
+            "probe_test_file": x["file"],
+            **{f: p_.get(f) for f in ("same_entry_point",
+                                      "opposite_outcomes", "line_stated",
+                                      "line_exact")},
+            **{f: _ws_norm(str(p_.get(f) or ""))[:cut] for f in (
+                "separating_property", "task_quote", "new_quote",
+                "kept_quote")},
+            "failures": fails, "status": _probe_tradeoff_status(p_, fails)})
+    statuses = {p_["status"] for p_ in pairs}
+    out.update(pairs=pairs,
+               explanation=str(res.get("explanation") or "")[:cut],
+               status=("pulls" if "pulls" in statuses
+                       else "holds" if "holds" in statuses else "unsettled"))
+    verdicts.append(out)
+    st.save()
+    return out
+
+
 async def _falsify_items(st: "State", caps: dict, models: dict,
                          efforts: dict, *, sha: str, normalized: list[dict],
                          indices: list[int], parts_by_idx: dict[int, list],
@@ -82188,6 +82468,24 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 + {"yes": "settled yes: confirmed",
                    "no": "settled no: not confirmed"}.get(
                        str(d), "open: not confirmed until answered"))
+        if (rec.get("confirmed") and not base_claim and "reading" not in rec
+                and rec.get("probe_saved") and _ratchet_watch(st)):
+            # Confirmed on execution, but measured against no probe the run
+            # kept: one that pulls against a kept probe is a trade-off on a
+            # line the task does not fix, never fresh unmet evidence (DESIGN
+            # §8 *A new probe that pulls against a kept probe is a
+            # trade-off, not unmet evidence*).
+            v = await _probe_tradeoff_verdict(st, caps, models, efforts,
+                                              normalized, i, rec)
+            pulls = sorted({p_["item_index"] for p_ in v.get("pairs") or []
+                            if p_.get("status") == "pulls"})
+            rec["tradeoff"] = {"key": v.get("key"), "status": v["status"],
+                               "pulls_against": pulls}
+            if v["status"] == "pulls":
+                rec["confirmed"] = False
+                log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
+                    f"probe fails, but it pulls against the kept probe(s) of "
+                    f"item(s) {pulls} — a trade-off, not counted as unmet")
         return rec
 
     async def _item(i: int) -> None:

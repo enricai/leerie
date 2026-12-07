@@ -196,6 +196,11 @@ class Run:
                     for i in asked]}
             if key == "observability_judge":
                 return {"items": []}
+            if key == "probe_tradeoff_judge":
+                # No pair judged: decides nothing, the sample stays confirmed
+                # (DESIGN §8 *A new probe that pulls against a kept probe is a
+                # trade-off, not unmet evidence*).
+                return {"pairs": [], "explanation": "no pair judged"}
             assert key == "falsifier", key
             p = Path(kw["cwd"]) / PROBE_REL
             p.parent.mkdir(parents=True, exist_ok=True)
