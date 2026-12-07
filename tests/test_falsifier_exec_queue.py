@@ -42,7 +42,6 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
         d = tmp_path / label
         (d / "falsify_probe").mkdir(parents=True, exist_ok=True)
         return d
-    monkeypatch.setattr(leerie, "_falsifier_checkout", checkout)
 
     async def kept_checkout(st, label, sha, *, writer):
         return checkout(st, label, sha, writer=writer)

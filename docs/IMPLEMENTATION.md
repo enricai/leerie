@@ -10855,7 +10855,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     worktree, the delivery re-drive's `redrive-base` and the base-form
     check's `base-form-base` confirm worktrees, CI parity's `ci-round`,
     `ci-round-pre`, `ci-final` and `ci-confirm-base`, and delivery
-    detection's `falsifier-confirm` and `falsifier-lane<n>` — DESIGN §8
+    detection's `falsifier-confirm` and `falsifier-lane<n>` and the
+    delivery re-drive's `flip-post` and `flip-pre` — DESIGN §8
     *The falsifier's checkouts are kept too*). Two
     process-level dicts, keyed by `realpath(<kept tree>)`: `_KEPT_TREES:
     dict[str, tuple[Path, str]]` — the run repository and the tip of a tree
@@ -10943,13 +10944,15 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     returning the tree on `None` or a zero add, and its callers skip
     `_ci_teardown`; and
     `async _falsifier_kept_checkout(st, name, sha, *, writer) -> Path |
-    None` (`_falsify_items`' `falsifier-confirm` and `falsifier-lane<n>`)
-    calls it with `writer_checkout=True`, returning `wt` on `None` or a zero
-    add and None, logged, on a failed add. Pinned by
+    None` (`_falsify_items`' `falsifier-confirm` and `falsifier-lane<n>`,
+    `_redrive_probe_flips`' `flip-post` and `flip-pre`) calls it with
+    `writer_checkout=True`, returning `wt` on `None` or a zero add and
+    None, logged, on a failed add. Pinned by
     `tests/test_eval_tree_reuse.py`, `tests/test_confirm_base_reuse.py`,
     `tests/test_redrive_base_reuse.py`,
-    `tests/test_base_form_base_reuse.py`, `tests/test_ci_tree_reuse.py` and
-    `tests/test_falsifier_checkout_reuse.py`.
+    `tests/test_base_form_base_reuse.py`, `tests/test_ci_tree_reuse.py`,
+    `tests/test_falsifier_checkout_reuse.py` and
+    `tests/test_flip_trees_kept.py`.
     `async _view_tree_sha(st, tree) -> str | None`: `refs/heads/<ref>^{tree}`
     for a worker tree, else `_committed_tree_sha(tree)`. Used by:
     `_measure_axes` (`_committed_view` first, the memo keyed on it, and its
@@ -15247,7 +15250,10 @@ and saved as it finishes:
   whose `_redrive_probe_flips(st, caps, smp, pre_sha, post_sha, label=)`
   says `flip`: the saved probe, copied to a temp file, placed in a held-out
   sandbox over a pristine installed checkout of each commit
-  (`_falsifier_checkout(st, "flip-post"|"flip-pre", sha, writer=None)`,
+  (`_falsifier_kept_checkout(st, "flip-post"|"flip-pre", sha, writer=None)`:
+  kept for the run, one per side, moved to the side's commit with the
+  install kept when the install key is unchanged and never removed when the
+  call ends — DESIGN §8 *The falsifier's checkouts are kept too*;
   `_ensure_worktree_deps`, the browser suite's prerequisites when the
   sample has `via_browser_suite`; no channel then: no verdict), run by
   `_capture_failing_test_ids(serial=True, files=[rel], db=True, place=)`
@@ -17821,10 +17827,10 @@ retries for at most `_WORKTREE_ADD_LOCK_WAIT_SEC` = 120 s, then unlocked,
 logged). It blocks, so a coroutine calls `await
 _worktree_add_detached_async(st, wt, rev)` (the same call in the loop's
 default executor, never cancelled with its caller: cancelled, it waits for the add's thread and
-then re-raises the cancellation), and reaches the sync checkout helpers that call it
-(`_acceptance_writer_checkout`, `_falsifier_checkout`) through
+then re-raises the cancellation), and reaches the sync checkout helper that calls it
+(`_acceptance_writer_checkout`) through
 `asyncio.to_thread` too; `tests/test_helper_worktree_lock.py` fails on any
-coroutine that calls one of them directly.
+coroutine that calls it directly.
 
 The registry a prune touches is the run's own repository's
 (`_run_repo_of(root)`, DESIGN §6 *The run's own repository*), shared only

@@ -22916,6 +22916,23 @@ install's inputs, not the commit, so a later call at a commit whose lockfiles
 and manifests are unchanged reuses the install, and one that changed them
 reinstalls.
 
+The re-drive's flip checkouts, `flip-post` and `flip-pre`, where a confirmed
+probe runs on a kept group's commit and on its start (*A kept group that
+turns a met item's confirmed probe from passing to failing is rolled back*),
+are leerie's checkouts of the same kind, no worker's, and were made and
+removed the same way on every call — and there are more calls: the ratchet's
+watch runs once per watched item per kept group, the culprit walk once per
+item per kept step, and the base check once per item. Two items on one group
+cloned and installed the same two commits twice, and each group's start,
+the previous group's commit, was installed from nothing again. Measured on
+one finished run (#805): 44 flip installs, 919 s, 22 of them on the commit
+the previous install at the same path had (597 s). So they are kept as the
+confirm checkout is: one per side for the run, moved to the side's commit
+with the install kept when the install key is unchanged, never removed when
+a call ends. A probe runs in a held-out sandbox over the checkout, never on
+its disk, so a reused one is the pristine installed checkout a fresh one
+would be; the move's `_install_intact` refuses one that is not.
+
 A clone moves as a worktree does, with more steps, because a worker wrote
 it. The `.git` its last worker wrote — configuration, hooks, any ref it
 made — is removed; leerie's git directory is made again at the new commit
@@ -23004,10 +23021,10 @@ there, only rarer.
 
 *A kept tree's install survives a resume.* Every kept tree above — the
 evaluation tree, the base confirm worktrees, the merge checks' trees, the
-item-commands tree and the falsifier's checkouts — is kept for the run, but
-a run is many orchestrator processes: a long one pauses on the rate limit
-and resumes many times, re-execs itself to wait out a reset, and is stopped
-and resumed by its operator. Measured on four runs of one repository (a
+item-commands tree, the falsifier's checkouts and the flip checkouts — is
+kept for the run, but a run is many orchestrator processes: a long one
+pauses on the rate limit and resumes many times, re-execs itself to wait out
+a reset, and is stopped and resumed by its operator. Measured on four runs of one repository (a
 workspace with three `install` entries), the full installs were dominated
 by kept trees rebuilt once per process: every falsifier lane and the
 confirm checkout ran one full install in each of a run's five resumed

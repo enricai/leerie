@@ -131,6 +131,16 @@ def _st(leerie, tmp_path: Path, repo: Path, head: str, **data):
     return st
 
 
+def _checkout(leerie, st, name: str, sha: str, *,
+              writer: str | None) -> Path:
+    """A falsifier's ref-less checkout of `sha` at the helper path `name`,
+    the kind `_falsifier_kept_checkout` makes the first time."""
+    wt = leerie._helper_worktree_path(st, name)
+    kind = leerie._acceptance_writer_checkout(st, wt, sha, writer=writer)
+    assert not kind.startswith("failed"), kind
+    return wt
+
+
 def _staging(st, repo: Path, sha: str) -> Path:
     staging = leerie._staging_path(st.run_dir)
     staging.parent.mkdir(parents=True, exist_ok=True)
@@ -1549,10 +1559,8 @@ def _placed(fn):
 def gate_env(leerie, tmp_path, monkeypatch):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
-    lane = leerie._falsifier_checkout(st, "falsifier-lane0", head,
-                                      writer="falsifier")
-    confirm = leerie._falsifier_checkout(st, "falsifier-confirm", head,
-                                         writer=None)
+    lane = _checkout(leerie, st, "falsifier-lane0", head, writer="falsifier")
+    confirm = _checkout(leerie, st, "falsifier-confirm", head, writer=None)
     seen_facts = []
 
     def fake_facts(tree, probe, case, **_kw):
@@ -1794,10 +1802,8 @@ def gen_env(leerie, tmp_path):
     _git(repo, "commit", "-q", "-m", "generator")
     head = _git(repo, "rev-parse", "HEAD")
     st = _st(leerie, tmp_path, repo, head)
-    lane = leerie._falsifier_checkout(st, "falsifier-lane0", head,
-                                      writer="falsifier")
-    confirm = leerie._falsifier_checkout(st, "falsifier-confirm", head,
-                                         writer=None)
+    lane = _checkout(leerie, st, "falsifier-lane0", head, writer="falsifier")
+    confirm = _checkout(leerie, st, "falsifier-confirm", head, writer=None)
     p = lane / GEN_PROBE_REL
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(GEN_PROBE_SRC)
@@ -2959,8 +2965,8 @@ def test_the_facts_read_places_the_probe(leerie, tmp_path, monkeypatch):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     gate_env = types.SimpleNamespace(
-        st=st, confirm=leerie._falsifier_checkout(st, "falsifier-confirm",
-                                                  head, writer=None))
+        st=st, confirm=_checkout(leerie, st, "falsifier-confirm",
+                                 head, writer=None))
     src = gate_env.st.run_dir / "probe-src.test.ts"
     src.write_text("describe('m', () => {\n  it('keeps the sum', () => {\n"
                    "    expect(add(2, 3)).toBe(5);\n  });\n});\n")

@@ -218,7 +218,7 @@ def test_every_checkout_names_who_writes_it(leerie):
     """`writer` has no default, and each call names the worker the checkout
     is made for: leerie's own confirm and flip checkouts none."""
     for fn in (leerie._acceptance_writer_checkout,
-               leerie._falsifier_checkout, leerie._falsifier_kept_checkout):
+               leerie._falsifier_kept_checkout):
         p = inspect.signature(fn).parameters["writer"]
         assert p.kind is p.KEYWORD_ONLY and p.default is p.empty
     tree = ast.parse(inspect.getsource(leerie))
@@ -231,7 +231,7 @@ def test_every_checkout_names_who_writes_it(leerie):
         if name == "to_thread" and args:
             name = getattr(args[0], "id", "")
             args = args[1:]
-        if name not in ("_acceptance_writer_checkout", "_falsifier_checkout",
+        if name not in ("_acceptance_writer_checkout",
                         "_falsifier_kept_checkout"):
             continue
         kw = {k.arg: k.value for k in node.keywords}

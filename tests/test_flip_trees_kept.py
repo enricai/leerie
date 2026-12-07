@@ -1,0 +1,86 @@
+"""The re-drive's flip checkouts are kept for the run and moved to the next
+commit with their install kept, the way the falsifier's are (DESIGN §8 *The
+falsifier's checkouts are kept too*; #805).
+
+Real git, the run's own repository, the real `_redrive_probe_flips`,
+`_falsifier_kept_checkout` and `_ensure_worktree_deps` with a counting
+recipe; only the probe's runner is stubbed.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.test_eval_tree_reuse import _commit, _count
+from tests.test_falsifier_checkout_reuse import env  # noqa: F401
+
+pytestmark = pytest.mark.real_planning_worktree
+
+CID = "probe.test::case"
+
+
+def _flips(leerie, st, caps, smp, pre: str, post: str, label: str) -> dict:
+    return asyncio.run(leerie._redrive_probe_flips(st, caps, smp, pre, post,
+                                                   label=label))
+
+
+@pytest.fixture()
+def flips(leerie, env, monkeypatch, tmp_path):
+    st, staging, caps = env
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "probe.test").write_text("probe\n")
+    smp = {"probe_saved": {"dir": str(probe), "file": "probe.test"},
+           "case_id": CID}
+    clones: list[tuple[str, str]] = []
+    real = leerie._acceptance_writer_checkout
+
+    def counted(st_, wt, sha, *, writer):
+        clones.append((Path(wt).name, sha))
+        return real(st_, wt, sha, writer=writer)
+    monkeypatch.setattr(leerie, "_acceptance_writer_checkout", counted)
+    seen: list[tuple[str, str]] = []
+
+    async def capture(tree, cmd, st_, caps_, **k):
+        seen.append((Path(tree).name, (Path(tree) / "src" / "a.txt")
+                     .read_text()))
+        return {"ids": [], "passed": [CID], "messages": {}}
+    monkeypatch.setattr(leerie, "_acceptance_cmd", lambda *a, **k: ["x"])
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
+    return st, staging, caps, smp, clones, seen
+
+
+def test_flip_trees_are_kept_across_items_and_groups(leerie, flips):
+    """Two watched items on one kept group, then the next group whose start
+    is this group's commit: each side is cloned and installed once, and
+    moved with its install kept after."""
+    st, staging, caps, smp, clones, seen = flips
+    g0_pre = _commit(leerie, staging, {"src/a.txt": "2"})
+    g0_post = _commit(leerie, staging, {"src/a.txt": "3"})
+    g1_post = _commit(leerie, staging, {"src/a.txt": "4"})
+    for label in ("r3g0-watch-i1", "r3g0-watch-i5"):
+        out = _flips(leerie, st, caps, smp, g0_pre, g0_post, label)
+        assert (out["pre"], out["post"], out["flip"]) == ("pass", "pass",
+                                                          False)
+    post = leerie._helper_worktree_path(st, "flip-post")
+    pre = leerie._helper_worktree_path(st, "flip-pre")
+    # Kept after the call, at the side's commit, its install made once.
+    assert leerie._KEPT_TREES[os.path.realpath(post)][1] == g0_post
+    assert leerie._KEPT_TREES[os.path.realpath(pre)][1] == g0_pre
+    assert (_count(post), _count(pre)) == (1, 1)
+    # Its install is recorded, as every kept tree's is: what a later call's
+    # install key is compared with.
+    for tree in (post, pre):
+        assert os.path.realpath(tree) in leerie._KEPT_INSTALLS
+    out = _flips(leerie, st, caps, smp, g0_post, g1_post, "r3g1-watch-i1")
+    assert out["pre"] == "pass"
+    assert leerie._KEPT_TREES[os.path.realpath(post)][1] == g1_post
+    assert leerie._KEPT_TREES[os.path.realpath(pre)][1] == g0_post
+    assert (_count(post), _count(pre)) == (1, 1)
+    assert clones == [(post.name, g0_post), (pre.name, g0_pre)]
+    # Each run read the commit it was given, never a tree left elsewhere.
+    assert seen == [(post.name, "3"), (pre.name, "2")] * 2 + [
+        (post.name, "4"), (pre.name, "3")]
