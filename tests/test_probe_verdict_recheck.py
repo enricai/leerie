@@ -106,7 +106,7 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
     smp = {"probe_saved": {"dir": str(probe_dir), "file": REL},
            "case_id": CID, "assertion_quote": QUOTE}
 
-    def checkout(st_, name, sha, writer=None):
+    async def checkout(st_, name, sha, *, writer):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         return d
@@ -121,13 +121,11 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
 
     async def confirm(cands, *a, **k):
         return {"new": list(cands)}
-    monkeypatch.setattr(leerie, "_falsifier_checkout", checkout)
+    monkeypatch.setattr(leerie, "_falsifier_kept_checkout", checkout)
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
     monkeypatch.setattr(leerie, "_acceptance_cmd", lambda *a, **k: ["x"])
     monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
     monkeypatch.setattr(leerie, "_confirm_new_failures", confirm)
-    monkeypatch.setattr(leerie, "_remove_acceptance_checkout",
-                        lambda *a, **k: None)
     out = asyncio.run(leerie._redrive_probe_flips(
         st, dict(leerie.DEFAULT_CAPS), smp, "pre", "post", label="l"))
     assert out["post"] == post and out["flip"] is flip

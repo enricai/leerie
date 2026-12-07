@@ -72653,7 +72653,8 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     `ci-final` and `ci-confirm-base` (*The merge checks' trees are kept
     too*), and `item-commands`, where a required item's `passing_command`
     runs (`_passing_command_run`) — and, with `writer_checkout`, the falsifier's checkouts
-    (`falsifier-confirm`, `falsifier-lane<n>`; DESIGN §8 *The falsifier's
+    (`falsifier-confirm`, `falsifier-lane<n>`) and the re-drive's flip
+    checkouts (`flip-post`, `flip-pre`; DESIGN §8 *The falsifier's
     checkouts are kept too*): a writer's checkout of `tip`
     (`_acceptance_writer_checkout`, a ref-less clone, `writer` the worker
     that writes it or None), torn down as one (`_remove_acceptance_checkout`)
@@ -81010,28 +81011,17 @@ def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
     return "\n\n".join(notes)
 
 
-def _falsifier_checkout(st: "State", name: str, sha: str, *,
-                        writer: str | None) -> Path | None:
-    """A ref-less checkout of `sha` (the writers' own kind, so no later fix
-    on another branch is reachable), or None. `writer` as
-    `_acceptance_writer_checkout`'s."""
-    wt = _helper_worktree_path(st, name)
-    _remove_acceptance_checkout(st, wt)
-    kind = _acceptance_writer_checkout(st, wt, sha, writer=writer)
-    if kind.startswith("failed"):
-        log(f"  delivery detection: no {name} checkout ({kind})")
-        return None
-    return wt
-
-
 async def _falsifier_kept_checkout(st: "State", name: str, sha: str, *,
                                    writer: str | None) -> Path | None:
-    """`_falsifier_checkout`'s checkout, kept for the run: the one at its
+    """A ref-less checkout of `sha` at the helper path `name` (the writers'
+    own kind, `_acceptance_writer_checkout`, so no later fix on another
+    branch is reachable; `writer` as its), kept for the run: the one at its
     path moved to `sha` with its install reused when the install key there
     is unchanged, else made afresh (`_reuse_or_rebuild_kept_tree(
     writer_checkout=True)`; DESIGN §8 *The falsifier's checkouts are kept
-    too*). None, logged, when it could not be made (a move that could not
-    finish is no move: the checkout is made afresh)."""
+    too*). The falsifier's confirm checkout and lanes, and the re-drive's
+    flip checkouts. None, logged, when it could not be made (a move that
+    could not finish is no move: the checkout is made afresh)."""
     wt = _helper_worktree_path(st, name)
     r = await _reuse_or_rebuild_kept_tree(
         st, _run_repo(st), wt, sha, writer_checkout=True, writer=writer)
@@ -91841,8 +91831,11 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
         for side, sha in (("post", post_sha), ("pre", pre_sha)):
             if side in served:
                 continue
-            wt = await asyncio.to_thread(_falsifier_checkout, st,
-                                         f"flip-{side}", sha, writer=None)
+            # Kept for the run, one per side, never removed here: the
+            # next call moves it to its commit with the install kept
+            # (DESIGN §8 *The falsifier's checkouts are kept too*).
+            wt = await _falsifier_kept_checkout(st, f"flip-{side}", sha,
+                                                writer=None)
             if wt is None:
                 unmeasured((side,), "worktree_failed")
                 continue
@@ -91942,8 +91935,6 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
         out["flip"] = cid in (verdict.get("new") or [])
         return out
     finally:
-        for wt in trees.values():
-            _remove_acceptance_checkout(st, wt)
         with contextlib.suppress(OSError):
             os.unlink(src)
 
