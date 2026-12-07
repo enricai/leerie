@@ -31201,12 +31201,23 @@ fsynced like every telemetry line, and carries:
 - the install that tree holds — its key (*An install's output outside the
   tree is a store keyed by the install inputs*) and whether it is one a
   moved view kept, not run again or run again over its outputs (*A view
-  moves to the next tip when the install's inputs are unchanged*);
+  moves to the next tip when the install's inputs are unchanged*). For the
+  install's own commands — every entry of the recipe, whatever directory it
+  runs in — that is the install the tree holds as the recipe starts,
+  declared there and carried by the context the commands run in, as their
+  purpose is: the recipe drops what the tree held before its first entry
+  runs, so a lookup by the command's directory would find nothing for the
+  very install it is running. An install run again over a moved view's kept
+  install names that install's key and says it is kept; a fresh install's
+  key is read from what it opens, so its own commands have none, and it is
+  not kept;
 - for a held-out file, the SHA-256 of every file placed or replaced in its
   sandbox, so a held-out rerun is told from a new evaluation by content;
 - for a deliberate re-run, every reason it is one, outermost first (a B*
   confirm, a discovery repeat or calibration, an unloaded file measured
-  again, a ratchet watch). A re-run with none is one nothing asked for.
+  again, a ratchet watch, an install's recipe run again over a moved view's
+  kept install or retried after the install failed). A re-run with none is
+  one nothing asked for.
 
 What leerie reads for a record is leerie's, never the command's: it is read
 before an install's opens are watched (*A view moves to the next tip when

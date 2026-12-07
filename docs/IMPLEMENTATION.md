@@ -2693,7 +2693,8 @@ record*): one line per confined repository command, at
   `resume`, `--phase`); None (a test, a host helper) writes nothing.
 - The facts: `_command_facts(cwd, sandbox)` just before the spawn
   (`_command_facts_sync` for the synchronous `_ts_script_run`: the same
-  coroutine on a private loop in a helper thread) — and before an
+  coroutine on a private loop in a helper thread, run in a copy of the
+  caller's context so it reads the caller's declarations) — and before an
   install's read watch is made (`_run_streaming(reads_of=)`), so the
   record's own git reads are never the install's inputs.
 - The record is written inside the shim refusals' check: a refusal
@@ -2704,18 +2705,28 @@ record*): one line per confined repository command, at
   ones. `tests/test_command_record.py` checks over the source that every
   call of `_run_streaming`, `_run_contained` and `_run_confined_capture`
   outside the spawners lies inside a `with _command_purpose(...)`.
+- The install a recipe's commands run with: `_command_install(key,
+  reused)`, a context manager over the `_COMMAND_INSTALL` context variable
+  (None outside one). `_ensure_worktree_deps` reads the install the tree
+  holds (`_VIEW_INSTALLS` / `_KEPT_INSTALLS`) before it drops any memo and
+  declares it around every recipe entry, whatever its `working_dir`: the
+  held key with `True` when the install is kept (`_DEPS_REUSED`) or run
+  again over its outputs (`_DEPS_KEPT`), else `(None, False)`. It
+  declares the reason `kept_outputs` for a recipe run over `_DEPS_KEPT`
+  outputs and `install_retry` for one retried after a failed install
+  (`deps_install_retries`).
 
 | field | value |
 |---|---|
 | `ts` | ISO-8601 end time |
 | `run_id` | the run directory's name |
 | `purpose` | `setup_hook`, `toolchain_install`, `corepack_enable`, `toolchain_query`, `install`, `measure`, `failing_ids`, `ci_parity`, `held_out`, `held_out_parse_probe`, `coverage`, `verify`, `test_db_check`, `falsifier_facts`, `ast_script` |
-| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat`, `calibrate`, `unloaded_rerun`, `ratchet_watch`; `[]` for a command nothing asked to repeat |
+| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat`, `calibrate`, `unloaded_rerun`, `ratchet_watch`, `kept_outputs`, `install_retry`; `[]` for a command nothing asked to repeat |
 | `label`, `argv`, `cwd` | as started (argv before the shim's wrapping); no environment value |
 | `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
 | `outcome`, `rc` | `exited` with its status; `timeout` or `error` with `rc` null |
 | `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
-| `install_key`, `install_reused` | the key of the install `cwd` holds (`_VIEW_INSTALLS` / `_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install |
+| `install_key`, `install_reused` | the key of the install `cwd` holds (`_VIEW_INSTALLS` / `_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install. For a recipe entry (purpose `install`), the values `_command_install` declared instead: the held key and `true` for a kept install, `null` and `false` for a fresh one |
 | `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
 
 ### Judge output directory

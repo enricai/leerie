@@ -12128,7 +12128,7 @@ fourth passes.
 DESIGN §14 *Every repository command leaves one record* (#717): the facts of
 each command leerie ran — on which tree, with which install, for what, how it
 ended — existed only where it was started, so a re-run on a tree already
-measured could not be counted. `tests/test_command_record.py` (12 tests)
+measured could not be counted. `tests/test_command_record.py` (13 tests)
 drives the real spawners (`_run_streaming`, `_run_confined_capture`,
 `_ts_script_run`) on real git trees and reads `commands.ndjson` back: the
 tree against `git rev-parse HEAD^{tree}`, the dirty flag read before the
@@ -12152,6 +12152,24 @@ moved: the reads became the install's inputs, and the test caught it.
 Without the record call the streamed-command tests fail (6); without the
 reason stacking and one purpose declaration, 4; with the reuse flag set
 false, the view-moves test.
+
+An install's own records named no install (#804): the recipe drops the
+tree's install memos before its first entry runs, and a lookup by the
+command's directory misses a `working_dir` entry anyway, so every `install`
+record read `null/null` — the one run again over a moved view's kept install
+included. `tests/test_view_moves.py::test_an_install_run_again_over_a_kept_install_records_it`
+drives the real `_measured_tree` to a tip whose tracked listing differs
+(a new file where no install entry looks, so the install key holds) with a
+second install entry in `pkg/`: every recipe record at the second tip names
+the key the following measurement names, `install_reused` true and
+`rerun_reasons` `["kept_outputs"]`; the first tip's say `null`, false, none.
+`test_a_retried_install_says_why` runs a failing install twice under
+`deps_install_retries`: the retry's records carry `install_retry`.
+`tests/test_command_record.py::test_a_synchronous_spawn_records_the_declared_install`
+pins that `_ts_script_run`'s helper thread sees a `_command_install`
+declaration. All three fail on the parent commit; without the declaration
+around the recipe's spawn the kept-install test fails, without the context
+copy the synchronous one, without the two reasons both view-moves tests.
 
 ## Every round leaves one begin and one end event (#716)
 
