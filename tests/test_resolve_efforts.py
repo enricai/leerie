@@ -323,6 +323,10 @@ def test_judgment_workers_pinned_set(leerie):
         # Reads how a repository builds, lints and tests itself (DESIGN
         # §6½), benched at medium (LG2).
         "blt_discovery",
+        # Whether a row a re-decision would add is a standing defect
+        # (DESIGN §9 *Every row a re-decision adds is asked first*): the
+        # judgment tier's medium.
+        "restatement_judge",
     }
     # implementer/conformer — the code-writing workers — are pinned to
     # 'low' (cost/latency), distinct from the judgment workers' 'medium'

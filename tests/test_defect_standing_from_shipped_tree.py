@@ -57,6 +57,15 @@ def _section(prompt: str, head: str) -> list[dict]:
     return arr
 
 
+def restatement_reply(prompt: str,
+                      same: dict[str, str] | None = None) -> dict:
+    """A `restatement_judge` reply: every candidate row the prompt shows,
+    answered `same[id]` (a `defect-<j>`), or "" (none of them) by default
+    (DESIGN §9 *Every row a re-decision adds is asked first*; #789)."""
+    return {"answers": [{"id": c["id"], "same_as": (same or {}).get(
+        c["id"], "")} for c in _section(prompt, "CANDIDATE ROWS:")]}
+
+
 def _reported(f: dict) -> dict:
     return {"kind": "bug", "where": f"{f['path']}:{f['line_start']}",
             "file": f["path"], "line": f["line_start"],
@@ -82,13 +91,15 @@ class Workers:
     """The stubbed workers. `pass_conformer` / `rejudge` take (cwd, prompt);
     the pass's rounds report every shown finding as a defect, as in #495.
     The intent resolver answers `resolve` (`yes`/`no`), or leaves the
-    question open while it is None."""
+    question open while it is None. The restatement judge answers each
+    candidate row `same[id]`, else none (`restatement_reply`)."""
 
     def __init__(self, leerie, monkeypatch):
         self.calls: list[dict] = []
         self.reviews: list[list[dict]] = []
         self.rejudge = None
         self.resolve: str | None = None
+        self.same: dict[str, str] = {}
 
         async def fake(**kw):
             sk, sid = kw.get("schema_key"), kw.get("sid") or ""
@@ -106,6 +117,8 @@ class Workers:
             if sk == "intent_resolver":
                 task = kw["user_prompt"].split("THE TASK (verbatim):", 1)[1]
                 return resolver_reply(self.resolve, task.strip())
+            if sk == "restatement_judge":
+                return restatement_reply(kw["user_prompt"], self.same)
             if sid.startswith("delivery-redrive"):
                 return {"status": "complete",
                         "summary": "both defects are already fixed at HEAD; "
@@ -313,7 +326,10 @@ def test_a_finding_only_the_shipped_review_makes_is_counted(
                    if c["schema_key"] == "conformer")
     wk.rejudge = _honest
     out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
-    assert [c["schema_key"] for c in new] == ["pr_reviewer", "conformer"]
+    # Its rows are asked whether they are a standing defect first (DESIGN §9
+    # *Every row a re-decision adds is asked first*).
+    assert [c["schema_key"] for c in new] == [
+        "pr_reviewer", "conformer", "restatement_judge"]
     shown = _section(new[1]["prompt"], "ADVISORY WHOLE-PR REVIEW")
     assert [s["finding_id"] for s in shown] == ["pr-0", "pr-1", "prs-0"]
     [why] = reasons
@@ -338,7 +354,8 @@ def test_one_rejudge_call_no_reentry_and_none_on_resume(
     _, _, first = _finalize_tail(leerie, w, wk, m, e)
     out, reasons, again = _finalize_tail(leerie, w, wk, m, e)
     assert [c["sid"] for c in first] == ["pr_reviewer",
-                                         "final-conformer-shipped"]
+                                         "final-conformer-shipped",
+                                         "restatement_judge"]
     assert again == [] and spy == []
     assert out == "unconverged" and len(reasons) == 1
 

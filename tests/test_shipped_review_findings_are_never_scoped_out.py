@@ -85,7 +85,10 @@ def test_a_shipped_only_finding_on_a_met_item_is_shown_and_counted(
     w, wk, m, e = _met_world(leerie, tmp_path, monkeypatch, [dict(NEW_ON_0)])
     wk.rejudge = _shown_only
     out, reasons, new = H._finalize_tail(leerie, w, wk, m, e)
-    assert [c["schema_key"] for c in new] == ["pr_reviewer", "conformer"]
+    # Its rows are asked whether they are a standing defect first
+    # (DESIGN §9 *Every row a re-decision adds is asked first*).
+    assert [c["schema_key"] for c in new] == [
+        "pr_reviewer", "conformer", "restatement_judge"]
     [(fid, f)] = leerie._shipped_review_new_findings(w.st)
     assert fid == "prs-0" and f["item_known"] and f["item_id_norm"] == "0"
     # pr-0 (LATE, item 0, an earlier tree's finding) is scoped out; pr-1
@@ -123,16 +126,18 @@ def test_a_set_aside_of_a_shipped_only_finding_is_asked_of_the_resolver(
     wk.rejudge = _aside_prs0("deliberate")
     wk.resolve = "no"
     out, reasons, new = H._finalize_tail(leerie, w, wk, m, e)
+    # Its rows are asked whether they are a standing defect first
+    # (DESIGN §9 *Every row a re-decision adds is asked first*).
     assert [c["schema_key"] for c in new] == [
-        "pr_reviewer", "conformer", "intent_resolver"]
+        "pr_reviewer", "conformer", "restatement_judge", "intent_resolver"]
     qid, q = _shipped_question(leerie, w)
     assert qid.startswith("intent-finding-shipped-")
     assert q["source"] == "set_aside"
     assert q["context"]["finding"]["finding_id"] == "prs-0"
     assert q["context"]["reason_kind"] == "deliberate"
     # The resolver was asked THIS question, of the shipped review's finding.
-    assert "found on the shipped tree" in new[2]["prompt"]
-    assert "`deliberate`" in new[2]["prompt"]
+    assert "found on the shipped tree" in new[3]["prompt"]
+    assert "`deliberate`" in new[3]["prompt"]
     assert leerie._intent_decided_by(w.st, qid) == "resolver"
     assert leerie._intent_decision(w.st, qid) == "no"
     rec = w.st.data["conformance"]["_shipped"]
@@ -312,7 +317,10 @@ def test_scoped_out_findings_take_no_place_from_the_shipped_reviews(
                         "line_start": n + 1, "line_end": n + 1}])
     wk.rejudge = _shown_only
     out, reasons, new = H._finalize_tail(leerie, w, wk, m, e)
-    assert [c["schema_key"] for c in new] == ["pr_reviewer", "conformer"]
+    # Its rows are asked whether they are a standing defect first
+    # (DESIGN §9 *Every row a re-decision adds is asked first*).
+    assert [c["schema_key"] for c in new] == [
+        "pr_reviewer", "conformer", "restatement_judge"]
     assert _shown(new[1]) == ["prs-0"]
     assert out == "unconverged", w.st.data["outcome_reasons"]
     [why] = reasons
