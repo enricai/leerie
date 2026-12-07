@@ -91111,9 +91111,15 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                 e_["locations"] = ls_[:_REDRIVE_LOCATIONS_MAX]
             pf = n.get("previous_fix")
             if isinstance(pf, dict):
+                # The round's whole change: the change that made the probe
+                # pass may be in any of its commits, not only its last
+                # (#800). An entry a state written before `pre_sha` was
+                # recorded carries none.
                 e_["previous_fix"] = {
                     "made_probe_pass": True,
-                    "read_it": f"git show {pf.get('commit')}",
+                    "read_it": (f"git diff {pf['pre_sha']} {pf['commit']}"
+                                if pf.get("pre_sha")
+                                else f"git show {pf['commit']}"),
                     "rolled_back_because": str(pf.get("reason") or "")
                     [:_REDRIVE_EVIDENCE_MAX]}
             p_ = n.get("probe")
@@ -91201,10 +91207,11 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
            if n["kind"] == "unmet_item"):
         parts.append(
             "PREVIOUS FIX: an unmet_item with `previous_fix` was fixed by an "
-            "earlier re-drive attempt — its probe passed on that commit — "
-            "but the commit was rolled back for the harm named in "
-            "`rolled_back_because`. Read that commit with its `read_it` "
-            "command. Keep what made the probe pass, and make the change "
+            "earlier re-drive attempt — its probe passed on that attempt's "
+            "commits — but they were rolled back for the harm named in "
+            "`rolled_back_because`. Read that attempt's whole change, every "
+            "commit it made, with its `read_it` command. Keep what made the "
+            "probe pass, and make the change "
             "without that harm: the harm is listed among your entries too "
             "and must stay fixed.")
     if any(n.get("previous_attempts") for n in notes
@@ -93435,7 +93442,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         hk = f"{i}:{k}"
                         rp.setdefault(hk, []).append({
                             "round": rnd, "group": gi,
-                            "commit": post_sha,
+                            "pre_sha": pre_sha, "commit": post_sha,
                             "reason": ge["rollback_reason"]})
                         if len(rp[hk]) == 1:
                             handed.discard(hk)
@@ -94045,7 +94052,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                    for e in passes.get(f"{n['item_index']}:{k}") or ()]
             if got:
                 last = max(got, key=lambda e: (e["round"], e["group"]))
-                n["previous_fix"] = {"commit": last["commit"],
+                n["previous_fix"] = {"pre_sha": last.get("pre_sha"),
+                                     "commit": last["commit"],
                                      "reason": last["reason"]}
         return notes
 

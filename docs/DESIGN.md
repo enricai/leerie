@@ -18927,10 +18927,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    unmet, a test closure or a test the run added it changed — did not fail
    at that item, so its drive does not spend the item's key the first
    time: the key reads
-   unhanded again (`delivery_redrive.rollback_passes`, the commit and the
-   reason per key), and the item's next note carries that commit, to read
-   with `git show`, and why it was undone, so the next fixer keeps what made
-   the probe pass and avoids the harm. The harm itself is already a
+   unhanded again (`delivery_redrive.rollback_passes`, the round's start,
+   its commit and the reason per key), and the item's next note carries that
+   round's whole change, to read with `git diff` from its start to its
+   commit — the change that made the probe pass may be in any of the
+   round's commits, and its last may hold only the harm — and why it was
+   undone, so the next fixer keeps what made the probe pass and avoids the
+   harm. The harm itself is already a
    pending control (*after each*), so the next round is also held to it. A
    second probe-passing rollback of the same key spends it, so each key
    gets at most two drives on this path; a rollback whose probe still
