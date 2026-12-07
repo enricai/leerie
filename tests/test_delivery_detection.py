@@ -2029,7 +2029,8 @@ def _falsifier_stub(leerie, monkeypatch, st, behave):
     asked, one part per checklist entry, citing the base tree's `calc.py`
     (an omitted item or entry is re-asked, not met: DESIGN §8 *Every item
     is judged before its vote counts*, *An item is judged on its declared
-    parts*); the pack's enumerator lists no set."""
+    parts*); the pack's enumerator lists no set; the probe-tradeoff judge
+    judges no pair."""
     calls: list[dict] = []
 
     async def fake_claude_p(**kw):
@@ -2050,6 +2051,11 @@ def _falsifier_stub(leerie, monkeypatch, st, behave):
                     _prompt_checklists(kw["user_prompt"]).items())]}
         if kw["schema_key"] == "observability_judge":
             return {"items": []}        # every part observable
+        if kw["schema_key"] == "probe_tradeoff_judge":
+            # No pair judged: decides nothing, the sample stays confirmed
+            # (DESIGN §8 *A new probe that pulls against a kept probe is a
+            # trade-off, not unmet evidence*).
+            return {"pairs": [], "explanation": "no pair judged"}
         assert kw["schema_key"] == "falsifier"
         n = sum(1 for c in calls if c["schema_key"] == "falsifier") - 1
         return behave(kw, n)

@@ -171,6 +171,11 @@ class Replay:
                               for j in entries]}
                     for i, entries in sorted(
                         _prompt_checklists(kw["user_prompt"]).items())]}
+            if key == "probe_tradeoff_judge":
+                # No pair judged: decides nothing, the sample stays confirmed
+                # (DESIGN §8 *A new probe that pulls against a kept probe is a
+                # trade-off, not unmet evidence*).
+                return {"pairs": [], "explanation": "no pair judged"}
             assert key == "falsifier", key
             if falsify0 and ITEM0 in _falsifier_checked_item(
                     kw["user_prompt"]):

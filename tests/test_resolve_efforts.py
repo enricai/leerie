@@ -327,6 +327,10 @@ def test_judgment_workers_pinned_set(leerie):
         # (DESIGN §9 *Every row a re-decision adds is asked first*): the
         # judgment tier's medium.
         "restatement_judge",
+        # Whether a confirmed falsifier probe pulls against a kept one
+        # (DESIGN §8 *A new probe that pulls against a kept probe is a
+        # trade-off*), benched at medium.
+        "probe_tradeoff_judge",
     }
     # implementer/conformer — the code-writing workers — are pinned to
     # 'low' (cost/latency), distinct from the judgment workers' 'medium'

@@ -7890,6 +7890,31 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
+`tests/test_probe_tradeoff.py` (12 tests; DESIGN §8 *A new probe that pulls
+against a kept probe is a trade-off, not unmet evidence*, #793), through the
+real `_run_delivery_detection` / `_falsify_items` and the re-drive's
+`_redrive_falsify_met`, only `claude_p` stubbed, with item 3's probe seeded in
+the ratchet's watched set: a confirmed sample the `probe_tradeoff_judge`
+finds pulling against it, quotes verified, is unconfirmed, item 0 is out of
+`unmet_final`, the verdict is recorded in `probe_tradeoffs` with both items'
+cases and the separating property, the judge was shown the task, every item
+and both probes' sources, payload-only and not autonomous, and the PR's
+`## Trade-offs between required items` names both probes; a kept quote not
+in its file, a stated exact line, same-direction outcomes, another entry
+point, an unverified task quote and a pair naming no kept probe each keep the
+sample confirmed and the item unmet; no kept probe calls no judge; a failed
+call records its `error` and decides nothing; on the re-drive's re-check a
+pulling probe leaves a met item met and one that holds re-opens it; and the
+worker's registration (sonnet default, `medium`, payload-only schema). On
+origin/main 10 of the 12 fail (the core one at `assert True is False`: the
+sample stays confirmed); with the hook in `_falsify_items` disabled, 9 of 12
+fail. The detection stubs that read every other worker as the falsifier
+(`tests/test_delivery_detection.py`'s `_falsifier_stub`,
+`tests/test_met_items_refalsified_after_kept_rounds.py`'s `Replay`,
+`tests/test_redrive_reads_every_item_on_final.py`,
+`tests/test_acceptance_round_item_flip.py`) answer the new worker with no
+pair judged, which decides nothing: a run with a watched probe calls it.
+
 `tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
 confirmed probe's reading is the task's to settle*, #699, #760), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload

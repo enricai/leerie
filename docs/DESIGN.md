@@ -9544,7 +9544,7 @@ retries, 65 s). A failure gh does not frame as a GraphQL rejection
 
 **The PR's end-state section is rendered by code, from typed state, on
 every composition path.** `_format_pr_end_state_section` turns what the run
-recorded into at most twelve short lists, each under its own heading,
+recorded into at most thirteen short lists, each under its own heading,
 each present only when it has an entry:
 
 - `## Unconverged` — every `unconverged` subtask with its own reason, after
@@ -9563,6 +9563,12 @@ each present only when it has an entry:
   and a broad reading (§8 *A sweep's instances are items*): what each
   covers, and that the run took the broad one, which contains the narrow
   one — it did both, and nobody was asked.
+- `## Trade-offs between required items` — each falsifier probe the run
+  did not count as unmet because it pulls against a probe the run kept
+  (§8 *A new probe that pulls against a kept probe is a trade-off, not
+  unmet evidence*): both items, both probes' cases and assertions, and the
+  input property between them that the task's words do not fix — a line
+  for a person to place, never re-driven.
 - `## Needs human verification` — one checkbox list, grouped by the
   resource a human must supply, and only entries that carry a typed
   external resource: the task's required items the classifier typed
@@ -17682,6 +17688,47 @@ consulted. So:
    `own_probes`, naming both probes): it is not driven again, the item
    stays unmet, and the outcome names both readings for a person to
    decide.
+4. *A new probe that pulls against a kept probe is a trade-off, not unmet
+   evidence.* Measured on a live run (leerie 0.113.129, #793): two items
+   pulled one heuristic in opposite directions — "normalise random or
+   ID-like path segments so one resource counts as one target", and "no
+   regressions", whose probes kept differently named fixed endpoints
+   apart. Every detection pass confirmed a fresh pair, each at a harder
+   edge of the line between them (random 32-character segments, then
+   16-character ones, then another alphabet); every round made both pass
+   and was kept, every earlier probe stayed green, and after 7 passes and
+   8 rounds the run had neither regressed nor converged. Nothing related a
+   new probe to the probes the run had already kept: each was fresh
+   evidence on its own terms. So a sample the gates confirmed, whose
+   reading was not put to the intent resolver (rule 2), is compared,
+   before it counts, with every probe the run kept and still measures
+   passing — the ratchet's watched set, every item's (*An item's
+   confirmed probe that a kept repair made pass is watched from that
+   repair on*) — by a `probe_tradeoff_judge` (sonnet, effort medium),
+   which returns facts only, per kept probe: whether both drive the same
+   entry point, whether they expect opposite outcomes of one decision it
+   makes about its input, the input property that separates them, whether
+   the task's words state that property (with the quote) and whether it
+   can be decided exactly from what the code is given rather than
+   estimated (a length, a character mix, a similarity, any threshold an
+   input can always be written on the wrong side of). Code checks each
+   probe's quoted assertion verbatim (whitespace collapsed) in that probe's
+   file and the task quote in the task or an item, and decides: a pair
+   with verified quotes, the same entry point and opposite outcomes, whose
+   line is not both stated and exact, pulls. A sample that pulls against
+   a kept probe is not confirmed: it is recorded as the trade-off it is
+   (`probe_tradeoffs`), the item's other samples run as before, the PR
+   lists the trade-off under `## Trade-offs between required items` for a
+   person to place the line, and nothing re-drives it. A line the task
+   states and code can decide exactly — digits only, a valid UUID, a
+   trailing slash — is a requirement, and its probe stays confirmed. A
+   call that fails, an answer whose quotes do not check, or a probe whose
+   file cannot be read decides nothing: the sample stays confirmed, as
+   before this rule. No kept probe, or a probe of the tree the run starts
+   from, makes no call. Benched before shipping on 8 synthetic pairs, 3
+   samples each (24/24: the #793 shape both ways and an error-grouping
+   similarity line pulled; three stated exact lines, another entry point
+   and a same-direction pair did not); a small corpus, not a frozen bench.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.

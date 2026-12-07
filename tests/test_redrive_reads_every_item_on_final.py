@@ -111,6 +111,11 @@ def _replay(leerie, tmp_path, monkeypatch, *, item2_met_when_fixed: bool):
                                "line_end": 1, "quote": "def add(a, b):"}]}
                           for j in lists[i]]}
                 for i in asked]}
+        if key == "probe_tradeoff_judge":
+            # No pair judged: decides nothing, the sample stays confirmed
+            # (DESIGN §8 *A new probe that pulls against a kept probe is a
+            # trade-off, not unmet evidence*).
+            return {"pairs": [], "explanation": "no pair judged"}
         assert key == "falsifier", key
         return _claim(verdict="could_not_demonstrate", probe_path="")
     monkeypatch.setattr(leerie, "claude_p", workers)
