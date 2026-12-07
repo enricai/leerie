@@ -9915,7 +9915,25 @@ The ledger holds results per measured tree (#705): a rollback after a round
 measured whole, then a measurement under another whole command (the memo misses,
 as after a resume whose scoped selection grew), runs nothing, and a test file
 added on top runs alone; both ran the whole command while the ledger kept one
-tree per file.
+tree per file. Its "nobody can scope" cases are each a path no watch can vouch
+for (added, a runner's configuration, a deleted source): the `data.json` case
+there, an *edit* of a file no test reads, was the contract #792 replaced, and is
+now an added fixture.
+
+`tests/test_unread_path_reach.py` (DESIGN §8 *A change's reach is never
+guessed*, #792) extends that `Run`, watched as a measurement is: an edited
+document nothing opened carries every result (`carried` names the tree it came
+from, and nothing runs), beside a source edit it runs only that source's reach;
+an edited `pytest.ini`, a data file a test opens, a file the install opens, a
+file a build entry opens, a mode change, a deletion and a tree whose opens were
+not recorded each run whole, and the recorded reads are asserted to hold the
+opened path (`test_ledger_reads`), not only the outcome. The pieces are pinned
+over real git: `_raw_diff_paths` (an edit, a mode change, a deletion, an
+addition), `_change_reach`'s `unread` (only that path leaves unknown, a runner
+configuration stays, an unreadable graph ignores it) and `_ledger_record`'s
+join/replace/unknown rule. On origin/main 10 of its 14 fail (the four that pass
+are the whole-run cases); with the `unread` skip in `_change_reach` undone, 3;
+with an unreadable graph left to honour `unread`, 1.
 
 `tests/test_near_tests_first.py` extends its `Run` (DESIGN §8 *A round's near
 tests are measured first*, §9 *Discovery on a tree that may not ship*). A broken

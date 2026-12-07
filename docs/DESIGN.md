@@ -19635,7 +19635,11 @@ of the integrated tree, and each change that really reaches most of the suite.
 (`_measure_axes` with `carry`: the final conformer, the acceptance gate's
 pre/post check, the delivery ratchet and re-drive, phase 5's refresh) enters
 per-file results in a ledger, by the tree they were measured on: tree → each
-test file measured there and whether it passed. A measurement adds to its own
+test file measured there and whether it passed, and, beside it, the tracked
+files no import graph holds that anything leerie ran for those results opened
+there: the install and build entries in the tree's view at that tip and the test
+runs themselves (*A file nothing opened changed no result*, below), or nothing
+when not every open was seen. A measurement adds to its own
 tree's results and never takes away another tree's: a result recorded for a
 tree stands for that tree and for any tree the diff cannot reach, whatever trees
 were measured since. A file's answer on a later tree is the result of the most
@@ -19672,12 +19676,38 @@ as for a source: every test case whose text names it by path, by basename or by 
 directory's name (a path built from segments) is reached, whatever else it
 imports. Reaching those tests does not make the data
 file's own reach known; it stays unknown. Nothing else counts as "cannot
-reach". The whole command runs when any changed path is one no graph holds — a
-manifest, lockfile, config, fixture, document, a deleted file, every path of a
-language leerie has no graph for, so a Go or Rust repository keeps running
-whole on every tree that differs — or a runner's configuration, or a file that reaches no test at
-all, since a `conftest.py` or `setupFiles` entry is reached through the runner,
-never an import. A run whose report does not account for its verdict (a red exit
+reach", but one fact that is observed, never read from a name: *a file nothing
+opened changed no result.* A changed path no graph holds is unknown from a
+measured tree unless its change from that tree is to its content alone (the
+path present in both, its mode unchanged) and nothing leerie ran for that tree's
+results opened it there — not the install, not a build entry, not the test run
+(each watched for opens over every tracked directory, as the install already is,
+§8 *A view moves to the next tip when the install's inputs are unchanged*). Then
+its reach from that tree is what the checks above find — the tests naming or
+listing it — or nothing: no process of those runs read it, so no result they
+gave depended on what it holds. A document no test reads is carried this way.
+The whole command still runs when any changed path is one no graph holds and
+something opened it on the measured tree — a manifest or lockfile the install
+read, a runner's configuration (`pytest.ini`, `tsconfig.json`: no table names
+them; the runner opened them), a fixture a test read, every source of a language
+leerie has no graph for, which its toolchain opens, so a Go or Rust repository
+keeps running whole on every tree whose sources differ — or one added, deleted
+or changed in mode (a lookup by name opens nothing a watch can see: a runner
+finding a new configuration file, an install a new manifest), or when the
+tree's opens were not all seen (a watch the kernel could not give, a queue that
+overflowed, a tree that is no committed view, a result entered before opens
+were recorded), or an import graph cannot be read (what was opened is kept
+without the graphs' own files, whose reach is the graph's); and when any changed path is a runner's configuration, or a file
+that reaches no test at all, since a `conftest.py` or `setupFiles` entry is
+reached through the runner, never an import. *Learned 2026-12-07 (#792): an
+edited `docs/playbook.md` no test reads made every ledger tree answer for
+nothing, and the ratchet re-ran all 507 files of the scoped set, still running
+more than 70 minutes later; a text check could not have carried it, since nothing in a
+repository's text tells a document from a runner's configuration.* The stores
+a view installs from are shared across tips, but each is keyed by content, so
+it reads a file to know it changed; what a build makes in the tree is gone at
+the next tip (§8 *A view moves to the next tip when the install's inputs are
+unchanged*). A run whose report does not account for its verdict (a red exit
 with no failing case, a failing case with no file) takes from the ledger what
 it ran on its own tree, and nothing another tree measured. A test
 that finds source files by a directory walk or a tree listing, without importing
