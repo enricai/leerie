@@ -3488,6 +3488,12 @@ SET_ASIDE_REASON_KINDS = ("deliberate", "out_of_scope", "larger_change",
 # Not a set-aside reason: no shown finding carries a `defect-<j>` id, so the
 # adjudication never reads it.
 STANDING_DEFECT_HOLDS = "holds"
+# The re-decision round's typed link from standing defect `defect-<j>` to the
+# shown finding it is the same finding as: a `set_aside` entry by the defect's
+# id whose `quote` is that finding's id (DESIGN §9 *One finding, one
+# decision*; #785). The decision on that finding's set-aside is then the
+# decision on the defect too.
+STANDING_DEFECT_RESTATED = "restated"
 CONTRACT_LITERAL_KINDS = ("string_value", "identifier", "route_path",
                           "other")
 # The planner's typed blocker (DESIGN §8 *A partially blocked plan is
@@ -79893,6 +79899,16 @@ def _shipped_set_aside_qid(finding: dict, entry: dict) -> str:
             + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16])
 
 
+def _shipped_set_aside_question_id(st: "State", finding: dict,
+                                   entry: dict) -> str:
+    """The question that decides a shipping-tree set-aside once
+    `_adjudicate_set_asides(shipping_tree=True)` has adjudicated it: the
+    settled one that answers it (`_settled_set_aside_question`), else the one
+    it registered (`_shipped_set_aside_qid`)."""
+    return (_settled_set_aside_question(st, finding, entry)
+            or _shipped_set_aside_qid(finding, entry))
+
+
 def _set_aside_finding_content(f: object) -> tuple[str, ...] | None:
     """A shown finding's (`_set_aside_findings` entry) identity by content:
     kind, location, quote and text — never its `finding_id`."""
@@ -79998,8 +80014,10 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
     """After a stop around the shipping-tree re-decision (DESIGN §11 step
     4): each set-aside its resolver left open (`_shipped.open_set_asides`)
     whose question is now decided is applied to that record — its
-    `set_aside_unsettled` row leaves, and a `yes` puts the refused set-aside
-    in its place. Idempotent."""
+    `set_aside_unsettled` row leaves, a `no` takes with it every standing
+    defect the round linked to that finding (its `restated` keys: one
+    finding, one decision, DESIGN §9; #785), and a `yes` puts the refused
+    set-aside in its place. Idempotent."""
     rec = (st.data.get("conformance") or {}).get("_shipped")
     if not isinstance(rec, dict) or "error" in rec:
         return
@@ -80011,9 +80029,11 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
         if decision is None:
             still.append(o)
             continue
+        same = set(o.get("restated") or []) if decision == "no" else set()
         rows = [r for r in rec.get("residual_defects") or []
                 if not (o.get("row") and _defect_identity(r)
-                        == _defect_identity(o["row"]))]
+                        == _defect_identity(o["row"]))
+                and _solution_defect_key(r) not in same]
         if decision == "yes":
             d = _refused_set_aside_defect(st, qid, o.get("finding"))
             rows.append(_residual_defect_row(d))
@@ -80022,7 +80042,9 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
         applied += 1
         log(f"  intent: {qid} answered {decision} — the set-aside "
             + ("is refused" if decision == "yes" else "stands")
-            + " on the tree that ships")
+            + " on the tree that ships"
+            + (f", and the {len(same)} standing defect(s) the round linked "
+               "to that finding leave with it" if same else ""))
     if applied:
         rec["open_set_asides"] = still
         st.save()
@@ -95046,7 +95068,12 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "here. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
             "`reason_kind` `incorrect`, and as `quote` the exact code, in "
-            "the file its `file` names, that shows it does not hold. Answer "
+            "the file its `file` names, that shows it does not hold. One "
+            "that is the same finding as a shown finding you set aside: "
+            "list it in `set_aside` with its `defect_id` as `finding_id`, "
+            f"`reason_kind` `{STANDING_DEFECT_RESTATED}`, and as `quote` "
+            "that finding's `finding_id`; the decision on that set-aside is "
+            "then the decision on this defect too. Answer "
             "every one explicitly. One you leave unanswered stays a defect "
             "while the code it was found on is still in this tree — the "
             "review's quoted code at its location, or, when no review quoted "
@@ -95128,8 +95155,41 @@ def _standing_defect_answers(res: dict, j: int) -> list[dict]:
             and str(e.get("finding_id") or "").strip() == f"defect-{j}"]
 
 
+def _standing_defect_restates(res: dict, j: int, d: dict,
+                              findings: dict[str, dict]
+                              ) -> list[tuple[dict, dict]]:
+    """The shown findings standing defect `j` (`d`) is the same finding as,
+    by the round's typed link: a `STANDING_DEFECT_RESTATED` answer by its id
+    whose `quote` is the id of a shown finding (`findings`) on a required
+    item, which the round sets aside, at the defect's typed location — the
+    same `file`, or, for a defect with none, the same `item`. Each as
+    `(finding, its set-aside entry)` (DESIGN §9 *One finding, one decision*;
+    #785)."""
+    path = _defect_location(d)[0]
+    out: list[tuple[dict, dict]] = []
+    for e in _standing_defect_answers(res, j):
+        if e.get("reason_kind") != STANDING_DEFECT_RESTATED:
+            continue
+        fid = str(e.get("quote") or "").strip()
+        f = findings.get(fid)
+        if f is None or f["item"] is None:
+            continue
+        if (f.get("file") != path if path
+                else f["item"] != d.get("item")):
+            continue
+        aside = next((a for a in res.get("set_aside") or []
+                      if isinstance(a, dict)
+                      and str(a.get("finding_id") or "").strip() == fid
+                      and a.get("reason_kind") in SET_ASIDE_REASON_KINDS),
+                     None)
+        if aside is not None:
+            out.append((f, aside))
+    return out
+
+
 def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
-                             pass_tree: str, commit: str) -> str | None:
+                             findings: dict[str, dict], pass_tree: str,
+                             commit: str) -> str | None:
     """Why standing defect `j` (`d`, of `_final.residual_defects`), whose
     record the re-decision round's reported rows do not hold, leaves the
     outcome, or None: it stays (DESIGN §9 *The final conformance's verdict is of the
@@ -95143,7 +95203,17 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     removes it, and neither does any of that once the round answers it
     `STANDING_DEFECT_HOLDS` by its id: a standing defect is answered by its
     id, never matched by its words (#778), and two answers that disagree are
-    no evidence it left."""
+    no evidence it left. First, though: linked by the round to a shown
+    finding it is the same finding as (`_standing_defect_restates`, of the
+    round's shown `findings`), whose set-aside's question is decided `no`,
+    it leaves — the task does not require resolving that one finding, and
+    that is one decision for both of its records (DESIGN §9 *One finding,
+    one decision*; #785)."""
+    for f, aside in _standing_defect_restates(res, j, d, findings):
+        qid = _shipped_set_aside_question_id(st, f, aside)
+        if _intent_decision(st, qid) == "no":
+            return (f"the same finding as {f['finding_id']}, which the task "
+                    f"does not require resolving ({qid})")
     answers = _standing_defect_answers(res, j)
     if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
         return None
@@ -95406,8 +95476,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         for j, d in enumerate(standing):
             if _solution_defect_key(d) in held:
                 continue
-            gone = _standing_defect_cleared(st, j, d, res, latest_tree,
-                                            commit)
+            gone = _standing_defect_cleared(st, j, d, res, shown_findings,
+                                            latest_tree, commit)
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
                     f"[{d.get('kind')}] {d.get('where')} left — {gone}")
@@ -95416,15 +95486,27 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             held.add(_solution_defect_key(d))
             answered = any(e.get("reason_kind") == STANDING_DEFECT_HOLDS
                            for e in _standing_defect_answers(res, j))
+            same = [f["finding_id"] for f, _ in
+                    _standing_defect_restates(res, j, d, shown_findings)]
             log(f"  final conformance (shipping tree): defect-{j} "
                 f"[{d.get('kind')}] {d.get('where')} stays — "
-                + ("the round answers it still holds" if answered else
+                + (f"the same finding as {', '.join(same)}, whose question "
+                   "is not decided no" if same else
+                   "the round answers it still holds" if answered else
                    "not answered, and nothing shows it does not hold on "
                    "this tree"))
         record["residual_defects"] = rows
+        # The standing defects the round linked to an open set-aside's
+        # finding: the operator's `no` at the stop after this is the decision
+        # on them too (`_apply_shipped_set_aside_answers`; #785).
         record["open_set_asides"] = [
             {**o, "row": None if o["row"] is None else
-             _residual_defect_row(o["row"])}
+             _residual_defect_row(o["row"]),
+             "restated": [
+                 _solution_defect_key(d) for j, d in enumerate(standing)
+                 if any(f["finding_id"] == o["finding"]["finding_id"]
+                        for f, _ in _standing_defect_restates(
+                            res, j, d, shown_findings))]}
             for o in opened]
         # `defects_driven` is what a kept group was handed since the latest
         # judgment: one this judgment reports again is open again (DESIGN §8

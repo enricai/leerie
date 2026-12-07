@@ -27235,10 +27235,14 @@ judges one: reported, it is a defect; set aside on a required item, the
 adjudication below; set aside on no item, the conformer's call.
 
 A standing defect leaves the outcome only through evidence about the tree
-that ships, never through silence alone and never through a worker's report.
+that ships, or through the decision that the task does not require resolving
+the finding it records (*One finding, one decision*, below), never through
+silence alone and never through a worker's report.
 The round answers each standing defect by its id, never by restating it:
 `set_aside` with `finding_id` `defect-<j>` and `reason_kind` `holds` when
-it still holds on this tree, `incorrect` with a quote when it does not.
+it still holds on this tree, `incorrect` with a quote when it does not, and
+`restated`, quoting a shown finding's id, when it is the same finding as one
+the round sets aside.
 `solution_defects` is for defects not already standing. A defect answered
 `holds` stays as its own row: its words, and so its re-drive key, are the
 standing row's, whatever this round would call it. A reported row that is
@@ -27307,6 +27311,38 @@ asks the resolver about it: a `defect-<j>` id is no shown review finding. A
 round that restates a standing defect in `solution_defects` anyway, against
 the note, still adds a row there, as an id field the round left empty
 would; that is the note's to prevent, not a comparison of words.
+
+*One finding, one decision: a standing defect the same as a set-aside
+finding* (#785). A standing defect and a shown review finding can record the
+same finding: the pass reported it as a solution defect, and a later review
+reports it again, as `prs-<k>`. The round may set that finding aside, and its
+set-aside on a required item is a question (below). That question's answer is
+the decision on the finding, so it is the decision on the standing defect
+too: one fact, decided once, never twice and never one record left standing
+after the other was settled. In one unattended run the operator answered that
+the task does not require resolving a finding, the answer settled only the
+set-aside, and the standing defect recording the same finding stayed — "not
+answered, and nothing shows it does not hold" — and was handed to the
+re-drive again, round after round (44 rounds). The link is typed, never a
+comparison of the two records' words: the round answers the standing defect
+by its id, `set_aside` with `finding_id` `defect-<j>`, `reason_kind`
+`restated` and as `quote` the id of the shown finding it is the same finding
+as, which the round sets aside in that same answer — the quote is what the
+answer rests on, as `incorrect`'s is the code. Code checks the link on typed
+fields only: the named finding is one the round was shown and set aside, on a
+required item (only those are a question), and at the standing defect's
+typed location — its `file` the same, or, for a defect anchored to a required
+item, its item the same. A linked standing defect then leaves when that
+finding's question is decided `no` (the task does not require resolving it),
+by the resolver in that round or by the operator at the stop after it, the
+answer applied to the re-decision's record then; it leaves whatever else the
+round answered it, `holds` included, since `holds` is a claim about the tree
+and the decision is about the task, so the two do not disagree. While the
+question is open, the defect stays; decided `yes`, it stays, and the refused
+set-aside is added beside it, as for any finding. The link rides on
+`reason_kind` for the budget above: a `restates` string property on a
+`set_aside` entry takes the hardened conformer schema from 3,170 to 3,214
+bytes, past the 3,178 the grammar compiler rejects.
 
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and

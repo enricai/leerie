@@ -2614,6 +2614,33 @@ its literal), four of the five fail and the silent control passes; with the
 `holds` check removed from `_standing_defect_cleared`, the three
 `holds`-answer tests fail.
 
+### A standing defect the same as a set-aside finding leaves with its decision (#785)
+
+`tests/test_standing_defect_same_finding_settled.py` pins DESIGN §9 *One
+finding, one decision* for #785, on the
+`tests/test_defect_standing_from_shipped_tree.py` harness (real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
+`_redecide_final_defects`, `_apply_shipped_set_aside_answers` and
+`_decide_outcome`; real git, State and run repository; only `claude_p`
+stubbed). The review of the tree that ships reports a standing defect's
+finding again on a required item (`prs-0`); the round sets it aside and links
+the standing defect to it (`STANDING_DEFECT_RESTATED`, the finding's id as
+`quote`). Paths covered: the resolver leaves the question open, the operator
+answers `no` at the stop, and the linked standing defect leaves with the
+set-aside's row (the open record carried its `_solution_defect_key`; outcome
+`done`); the resolver's `no` in the round takes it out in that same
+re-decision, beside a `holds` answer too; the control, the same `no` with no
+link, keeps it; a `yes` keeps it beside the refused set-aside; an operator's
+`no` after an unlinked round is reused by a later re-decision that links it,
+without asking the resolver again; the link checked on typed fields only
+(`_standing_defect_restates`: shown, set aside, on a required item, same
+`file`, or same item for a defect with none); and the note names the value
+the code reads. On main bd37ca5b7 (the constant written as its literal), five
+of the seven fail — the three real-path ones on the standing row still there —
+and the control and the `yes` case pass; with the exit removed from
+`_standing_defect_cleared` two fail, and with the removal skipped in
+`_apply_shipped_set_aside_answers` one fails.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery
