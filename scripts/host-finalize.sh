@@ -21,6 +21,8 @@
 #   - git push -u origin <run-branch>
 #   - gh pr create
 #   - update_run_json on the sidecar to record pushed_at / pr_url / errors
+#   - <run-dir>/pr-body.md: the whole text of the PR body sent, when it was cut
+#     to fit the forge (staged as pr-body.md.next until the send succeeds)
 #
 # Exit code semantics:
 #   0 — success (push OK; PR may have failed non-fatally)
@@ -905,6 +907,80 @@ _host_finalize_rebase_repo() {
   return 0
 }
 
+# The most a PR description may hold on GitHub, in codepoints (jq `length`),
+# and the run-directory file a longer body is kept whole in (DESIGN §6 *The PR
+# body always fits the forge, and nothing is lost to the fit*).
+HOST_FINALIZE_PR_BODY_LIMIT=65536
+HOST_FINALIZE_PR_BODY_FILE=pr-body.md
+
+# _host_finalize_pr_body_to_send <run-dir> — stdin: the PR body leerie
+# composed; stdout: the body to send. A body that fits is sent as it is. A
+# longer one is staged whole for <run-dir>/pr-body.md, and what is sent is its
+# leading whole lines, a line saying where it was cut and where the whole text
+# is, and run.json's `pr_closing` — the closing lines, taken out of the body by
+# their exact text and put back after the cut so merging still closes the
+# issues. The body and `pr_closing` reach jq through files, never argv (see
+# `_host_finalize_update_run_json`). Nothing in the run's record changes until
+# `_host_finalize_pr_body_sent` says the send succeeded.
+_host_finalize_pr_body_to_send() {
+  local run_dir="$1" whole="$1/$HOST_FINALIZE_PR_BODY_FILE"
+  local composed="$whole.next" n
+  cat > "$composed"
+  n="$(jq -Rs 'length' < "$composed")"
+  if [ "$n" -le "$HOST_FINALIZE_PR_BODY_LIMIT" ]; then
+    cat "$composed"
+    rm -f "$composed"
+    return 0
+  fi
+  jq -Rsj --argjson limit "$HOST_FINALIZE_PR_BODY_LIMIT" \
+    --arg run_id "${run_dir##*/}" --slurpfile r "$run_dir/run.json" '
+    . as $b
+    | ($r[0].pr_closing // "" | strings) as $c
+    | (if $c != "" then $b | split($c) | join("") else $b end
+       | sub("\\s+\\z"; "")) as $rest
+    | (if $c != "" then "\n\n" + $c else "" end) as $tail
+    | def note($n): "\n\n---\n\n**This description was cut at \($n) of \($b | length) characters**: GitHub accepts at most \($limit). The whole text is `pr-body.md` in run `\($run_id)`'"'"'s directory (`leerie list` on the host that ran it finds it).";
+      ($limit - (note($b | length) | length) - ($tail | length)) as $room
+    | (reduce ($rest | split("\n"))[] as $l ({acc: "", n: 0, full: false};
+         if .full then .
+         else ((if .n == 0 then $l else "\n" + $l end)) as $add
+           | if ((.acc + $add) | length) <= $room
+             then .acc += $add | .n += 1
+             else .full = true end
+         end) | .acc) as $head
+    | $head + note($head | length) + $tail' < "$composed"
+}
+
+# _host_finalize_pr_body_sent <run-dir> <sent: true|false> — after the send
+# of a body `_host_finalize_pr_body_to_send` returned. Sent: pr-body.md
+# becomes the whole text of the body the PR now holds — the staged text when
+# that body was cut, none when it was sent whole. Not sent: the PR holds what
+# it held, and so does the record (a retried refresh swaps the end state in
+# the text the PR was really given).
+_host_finalize_pr_body_sent() {
+  local whole="$1/$HOST_FINALIZE_PR_BODY_FILE"
+  if [ "$2" != "true" ]; then
+    rm -f "$whole.next"
+  elif [ -f "$whole.next" ]; then
+    mv "$whole.next" "$whole"
+  else
+    rm -f "$whole"
+  fi
+}
+
+# _host_finalize_pr_create_rejected <gh output> — did the forge reject the
+# create request itself, so that every retry gets the same answer? gh frames
+# an API rejection as `GraphQL: … (createPullRequest)`; the indexing race the
+# create loop waits out is the one GraphQL rejection that can change by
+# waiting (DESIGN §6 *Only a failure that waiting can change is retried*).
+# Process substitution, not a pipe, for the reason
+# `_host_finalize_git_framed_auth_or_network` gives.
+_host_finalize_pr_create_rejected() {
+  grep -qF 'GraphQL:' < <(printf '%s\n' "$1") \
+    && ! grep -qiE "sha can't be blank|no commits between|must be a branch" \
+      < <(printf '%s\n' "$1")
+}
+
 # _host_finalize_refresh_pr <run-json> — bring an open PR up to its run's
 # re-decided outcome (DESIGN §6 *An open PR follows its run's re-decided
 # outcome*). Acts only when `pr_refresh` is an object, which `resume` writes
@@ -943,17 +1019,26 @@ _host_finalize_refresh_pr() {
   # themselves, never passed through argv (see `_host_finalize_update_run_json`).
   # Each text loses its trailing newlines, as the shell's `$( )` captures
   # that read them before did, so the swap matches what it matched then.
-  new_body="$(printf '%s' "$view" | jq -r --slurpfile r "$run_json" '
+  # A body cut to fit the forge no longer holds the old section whole: the
+  # replacement is made in the whole text the run kept (DESIGN §6 *An open PR
+  # follows its run's re-decided outcome*), read by jq from that file.
+  local whole="${run_json%/*}/$HOST_FINALIZE_PR_BODY_FILE"
+  new_body="$( { if [ -f "$whole" ]; then jq -Rs '{body: .}' < "$whole";
+                 else printf '%s' "$view"; fi; } \
+    | jq -r --slurpfile r "$run_json" '
     def text: (. // "") | tostring | sub("\n+\\z"; "");
     (.body | text) as $b
     | ($r[0].pr_refresh.end_state_was | text) as $w
     | ($r[0].pr_end_state | text) as $n
     | if ($w != "") and ($b | contains($w)) then ($b | split($w) | join($n))
       else $b + "\n\n" + $n end')"
+  new_body="$(printf '%s' "$new_body" | _host_finalize_pr_body_to_send "${run_json%/*}")"
   if ! printf '%s' "$new_body" | ( cd / && GIT_DIR="$_gd" GIT_WORK_TREE="$USER_REPO" gh pr edit "$url" --body-file - ) >/dev/null 2>&1; then
+    _host_finalize_pr_body_sent "${run_json%/*}" false
     echo "⚠  could not update the end state of PR $(_terminal_safe "$url"); it is left as it was (finalize tries again)" >&2
     return 0
   fi
+  _host_finalize_pr_body_sent "${run_json%/*}" true
   echo "[leerie] finalize: updated the end state of PR $(_terminal_safe "$url") (outcome: $(_terminal_safe "$outcome"))" >&2
   if [ "$outcome" != "unconverged" ] \
      && [ "$(printf '%s' "$view" | jq -r '.isDraft // false')" = "true" ]; then
@@ -1786,16 +1871,26 @@ $end_state"
   # Indexing lag has been observed to exceed the original 11 s window
   # (PR-#22 incident: a manual PR 8 min post-push was the first to
   # succeed); 0/5/10/20/30 gives ~68 s of coverage.
+  # Only that race is waited out: a rejection of the request itself is the
+  # same on every attempt (DESIGN §6 *Only a failure that waiting can change
+  # is retried*).
   for _pr_delay in 0 5 10 20 30; do
-    [ "$_pr_delay" -gt 0 ] && {
+    if [ "$_pr_delay" -gt 0 ]; then
+      _host_finalize_pr_create_rejected "$pr_output" && break
       echo "[leerie] finalize: gh pr create failed; retrying in ${_pr_delay}s…" >&2
       sleep "$_pr_delay"
-    }
+    fi
     # gh runs from `/` and finds the repository through GIT_DIR and
     # GIT_WORK_TREE, which it honours, so it starts no program in the
     # checkout (DESIGN §6 *The host never runs a program the checkout
     # chose*).
-    if pr_output="$(echo "$pr_body" | ( cd / && GIT_DIR="$_pr_gd" GIT_WORK_TREE="$USER_REPO" gh pr create \
+    # Whatever path composed it, the body sent fits the forge (DESIGN §6
+    # *The PR body always fits the forge, and nothing is lost to the fit*):
+    # the text measured is the text sent, its final newline included, so the
+    # fitted body is piped straight to gh rather than captured.
+    if pr_output="$(printf '%s\n' "$pr_body" \
+                    | _host_finalize_pr_body_to_send "$run_dir" \
+                    | ( cd / && GIT_DIR="$_pr_gd" GIT_WORK_TREE="$USER_REPO" gh pr create \
                       ${pr_draft:+"$pr_draft"} \
                       --base "$pr_base_branch" \
                       --head "$run_branch" \
@@ -1805,6 +1900,7 @@ $end_state"
       break
     fi
   done
+  _host_finalize_pr_body_sent "$run_dir" "$pr_ok"
   if [ "$pr_ok" != "true" ]; then
     # PR-creation failure is NON-fatal — push succeeded.
     _host_finalize_update_run_json "$run_json" \

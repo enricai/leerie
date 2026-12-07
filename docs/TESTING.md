@@ -5911,6 +5911,29 @@ section's append removed 3 fail; with the quote check removed, the number
 matched as a substring, the repository not tied to the reference, or the
 repository matched as a substring, 1 fails each.
 
+**The PR body always fits the forge, and nothing is lost to the fit** (DESIGN
+§6; enricai/leerie#796: a long unconverged run pushed its branch and ended
+with no PR, `Body is too long (maximum is 65536 characters)`, after four
+retries of that same rejection), in `tests/test_pr_body_fits_forge.py`: the
+real `host_finalize` with stub `gh`/`git`. A body past 65,536 characters
+(two-byte characters, so codepoints not bytes) is sent at or under the limit,
+as the composed text's leading whole lines (one more would not fit), the
+cut note with its exact counts and run id, and the `pr_closing` lines last
+and once; `pr-body.md` holds the composed text exactly. A body that fits is
+sent as composed with its final newline and a stale `pr-body.md` is removed;
+with no closing the note ends the body. A `GraphQL: Body is too long`
+rejection calls `gh pr create` once; the indexing race and a network failure
+still make five attempts. A refresh of a cut PR swaps the end state in the
+whole text (sent whole when it now fits, `pr-body.md` removed; cut again
+when not); a failed `gh pr edit` leaves `pr-body.md` as the PR holds it and
+the next finalize swaps once. `_format_pr_closing_section` is the end
+state's own last section; `phase_finalize` and `_redecide_finished_run`
+record it as `pr_closing`. 11 of the 13 fail on the parent commit (the race
+and network cases pass there: unchanged behaviour); undoing the cut fails 4,
+the create piping its body past the fitter 2, the retry stop 1, the
+refresh's whole-text read 4, the post-send staging 2, the `phase_finalize`
+write 1, the re-decide write 1.
+
 **A site resting on an untyped resolution is settled by the run** (DESIGN §8;
 the user's 0.44.0 run 48c48629, barnacle#665, listed a `surface_other` site
 under "Needs human verification"), in `tests/test_untyped_site_settlement.py`

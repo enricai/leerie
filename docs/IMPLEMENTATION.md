@@ -16684,9 +16684,49 @@ The launcher's finalize block in `leerie` (bash) does, in order:
    leerie/runs/<run-id> --title "leerie: <pr_title>" --body-file -`
    with the composed body piped on stdin, plus `--draft` when `run.json`'s
    `outcome` is `unconverged` (DESIGN §6 *The run outcome is decided
-   once*). On failure: log a warning
+   once*). The body piped is `_host_finalize_pr_body_to_send <run-dir>`'s
+   output (below) for the composed text and its final newline, piped
+   straight to gh on each attempt so the text measured is the text sent. The create is tried at
+   0/5/10/20/30 s; `_host_finalize_pr_create_rejected <output>` ends the
+   attempt at the first failure it is true for. On failure: log a warning
    with the pushed-branch URL and a retry command (using the resolved
    base); update `run.json` with `pr_error`. **Non-fatal** — exit 0.
+
+**The PR body always fits the forge** (DESIGN §6 *The PR body always fits
+the forge, and nothing is lost to the fit*; *Only a failure that waiting can
+change is retried*). `HOST_FINALIZE_PR_BODY_LIMIT=65536` (GitHub's limit, in
+codepoints — jq `length`). `_host_finalize_pr_body_to_send <run-dir>` reads
+the composed body on stdin and writes the body to send on stdout, by jq
+(`-Rsj`), reading `pr_closing` from `<run-dir>/run.json` with
+`--slurpfile` (no value passes through argv):
+- length ≤ the limit → the body unchanged;
+- longer → the whole body staged as `<run-dir>/pr-body.md.next`, and the body
+  sent is: the body with every occurrence of `pr_closing` removed (when
+  non-empty) and trailing whitespace trimmed, cut to as many leading whole
+  lines as fit; then `\n\n---\n\n**This description was cut at <n> of <m>
+  characters**: GitHub accepts at most 65536. The whole text is
+  `pr-body.md` in run `<run-id>`'s directory (`leerie list` on the host that
+  ran it finds it).`; then, when `pr_closing` is non-empty, a blank line and
+  `pr_closing`. The total never exceeds the limit.
+
+`_host_finalize_pr_body_sent <run-dir> <true|false>` runs after each send
+(the create loop, the refresh's `gh pr edit`): sent → `pr-body.md.next` is
+moved to `<run-dir>/pr-body.md` (`HOST_FINALIZE_PR_BODY_FILE`), or, when
+nothing was staged, `pr-body.md` is removed — so `pr-body.md` exists exactly
+when the PR's body was cut, and holds its whole text; not sent →
+`pr-body.md.next` is removed and `pr-body.md` left as it was, so a retried
+refresh swaps in the text the PR was really given.
+
+`_host_finalize_pr_create_rejected <output>` is true when gh's output carries
+gh's GraphQL framing (`GraphQL:`) and names none of the indexing race's forms
+(`sha can't be blank`, `No commits between`, `must be a branch`): a rejection
+of the request, the same on every attempt. Any other failure is retried.
+
+`run.json.pr_closing` is `_format_pr_closing_section(st.data)`, written with
+`pr_end_state` by `phase_finalize` and `_redecide_finished_run`: `_FIXES_HEADING` + a blank line + the
+`_pr_fixes_issue_lines`, or `""` when there are none — the exact text
+`_format_pr_end_state_section` renders as its last section, so it is a
+substring of every composed body. Pinned in `tests/test_pr_body_fits_forge.py`.
 
 **An open PR follows its run's re-decided outcome** (DESIGN §6). When
 `run.json.pushed_at` is set, `host_finalize` first calls
@@ -16694,8 +16734,11 @@ The launcher's finalize block in `leerie` (bash) does, in order:
 an object and `pr_url` is set: `gh pr view <url> --json body,isDraft`; the
 body with every occurrence of `pr_refresh.end_state_was` replaced by
 `pr_end_state` (jq `split`/`join` on the literal text; appended after a
-blank line when the body does not hold it, or `end_state_was` is empty);
-`gh pr edit <url> --body-file -`; `gh pr ready <url>` when
+blank line when the body does not hold it, or `end_state_was` is empty) —
+made in `<run-dir>/pr-body.md` instead of the PR's body when that file exists
+(the body was cut to fit, so it no longer holds the old section whole);
+`gh pr edit <url> --body-file -` with `_host_finalize_pr_body_to_send`'s
+output; `gh pr ready <url>` when
 `pr_refresh.outcome` is not `unconverged` and the PR is a draft; then
 `pr_refresh` is set null. Every `gh` runs from `/` with `GIT_DIR` /
 `GIT_WORK_TREE`, as `gh pr create` does. A failing step prints a warning,
@@ -18403,6 +18446,7 @@ discovery without parsing the full `state.json`):
 | `pr_title` | str \| null | LLM-written PR title from the `pr_writer` worker (omits the `leerie: ` prefix; the launcher prepends it). Null when the worker errored, or when no push has been chosen for the run (a `--no-push` finalize; a later `resume <id> --push` runs the worker then); `host_finalize` falls back to a deterministic title. |
 | `pr_body` | str \| null | PR body (markdown): the `pr_writer` worker's accepted body, with any worker-emitted copy of a code-owned end-state section stripped and `_format_pr_end_state_section` appended when it is non-empty (`_compose_pr_via_llm` — those sections are deliberately never LLM-written). Null on the same conditions as `pr_title`. |
 | `pr_end_state` | str | the PR's end-state section (`_format_pr_end_state_section`, DESIGN §6 *The PR's end-state section is rendered by code, from typed state*), rendered once by `phase_finalize` after `_decide_outcome` and written with `finished_at` — and again by `_redecide_finished_run` when the operator accepted held-out cases of the finished run, or a resume measured its unmeasured held-out sets (which also swaps it into `pr_body` when `pr_body` holds the old text); `""` when there is nothing to say. `host-finalize.sh`'s LLM-less fallback appends it as-is. |
+| `pr_closing` | str | the PR body's closing section (`_format_pr_closing_section`: `## Issues this PR fixes` and its `Fixes` lines, the exact last section of `pr_end_state`), written with `pr_end_state` by `phase_finalize` and `_redecide_finished_run`; `""` when the task names no issue it fixes. `host-finalize.sh` keeps it whole after the cut when a body is longer than the forge accepts (DESIGN §6 *The PR body always fits the forge, and nothing is lost to the fit*). |
 | `unmet_evidence` | dict | `{dir, text}`: what was still unmet when the run ended, as the tests that show it (`_record_unmet_evidence`; DESIGN §6 *What is still unmet when the run ends is shown as tests the reader can run*) — `dir` the operator path of `<run_dir>/unmet-evidence/`, `text` the section's lines; written by `phase_finalize` and by the dispute-bound no-work exit; absent when nothing is unmet. |
 | `pr_template_used` | str \| null | repo-relative path of the PR template the worker filled out (e.g. `.github/pull_request_template.md`). Null when the worker produced its no-template default structure. |
 | `rebase_disposition_status` | str \| null | set to `"unusable"` by the rebase fallback arm when the rebaser seam returns rc=0 but its JSON is empty, unparseable, or lacks `status`. |
