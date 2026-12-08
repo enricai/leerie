@@ -27119,11 +27119,12 @@ _STRICT_PROXY_TIMEOUT_SEC = DEFAULT_CAPS["worker_timeout_sec"]
 # surface than the feature warrants. One per run, owned by `_orchestrate`.
 _STRICT_PROXY: "_StrictOutputProxy | None" = None
 
-# Model aliases known to resolve to a 1M-token model on every CLI build and
-# provider. Haiku is absent: Haiku 5.5 has a 1M window, but the alias can still
-# resolve to Haiku 4.5 (200K) — a Bedrock alias table can lag a generation —
-# which rejects the suffix rather than ignoring it, and the alias's resolution
-# to 5.5 has not been verified.
+# Model aliases whose model carries a 1M-token window on the first-party API —
+# the only API `[1m]` reaches: `_model_arg` adds it only behind the strict
+# proxy, which forwards only to api.anthropic.com and is refused under Bedrock.
+# Haiku is absent: Haiku 5.5 has a 1M window, but a CLI build that predates it
+# resolves the alias to Haiku 4.5 (200K), which rejects the suffix rather than
+# ignoring it, and the alias's resolution to 5.5 has not been verified.
 _ONE_M_CONTEXT_MODELS = frozenset({"sonnet", "opus"})
 
 
