@@ -1214,6 +1214,10 @@ STATE_FIELDS = (
     # §6 *A re-drive interrupted mid-round is undone, never integrated*):
     # per-sid {kind, pre_sha, round, status, charges}.
     "redrive_in_flight",
+    # Write-ahead of a reset of a subtask's branch leerie decided (DESIGN §6
+    # *A reset that does not land is pending*): per-sid {rev, where}, kept
+    # while it has not landed and taken again on the resume.
+    "pending_subtask_resets",
     # Round charges (DESIGN §13 *A round a crash interrupted hands its
     # charge back, once*): the open draw of every round-charged round, one
     # record per group, {cells: [{path, n}], undecided?}, by draw ids.
@@ -78246,6 +78250,14 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
     _ledger_rollback(st, worker, label, reason, causes, pre_sha=pre_sha,
                      post_sha=post_sha, landed=landed,
                      within_round=within_round, error=error)
+    _rollback_gap(st, worker, label, reason, site, landed)
+
+
+def _rollback_gap(st: "State", worker: str, label: str, reason: str,
+                  site: str, landed: bool) -> None:
+    """The rollback's `Not verified by this run` entry, replacing the one
+    `site` already has: a reset that did not land says its commits are
+    still on the branch until one that lands says they are not."""
     # What the reviewer is to do first: `_PR_ENTRY_MAX` cuts the reason, and
     # must not cut that.
     what = ("check whether this PR still needs what it tried, since its "
@@ -78677,29 +78689,157 @@ async def _roll_back_round(st: "State", tree: str | Path, rev: str, *,
     git's own error when the reset did not land). The one way to take a
     round's work away: the reason and its typed `causes` are required
     arguments, so no round is reset without them. Returns whether the reset
-    landed. On the run branch the target is written ahead (`rewind`, DESIGN
-    §6 *Only a settled tip is brought back*) and dropped once the reset has
-    landed; a reset that did not land keeps it and stops the run with git's
-    error (`_stop_for_unlanded_rewind`), so on the run branch this returns
-    only True."""
+    landed. Every branch whose commits reach the run branch has its target
+    written ahead — the run branch's as `rewind` (DESIGN §6 *Only a settled
+    tip is brought back*), a subtask branch's in `pending_subtask_resets` —
+    and dropped once the reset has landed; a reset that did not land keeps
+    it and stops the run with git's error (`_stop_for_unlanded_rewind`,
+    `_stop_for_unlanded_subtask_reset`; DESIGN §6 *A reset that does not
+    land is pending*), so on either kind of branch this returns only
+    True."""
     head = await _branch_head_sha(str(tree))
     within = await _rollback_within_round(st, tree, rev, worker, label)
     rewind = _is_run_branch(st, branch)
+    sid = None if rewind else _subtask_of_branch(st, branch)
     if rewind:
         _rewind_ahead(st, rev)
+    elif sid:
+        _subtask_reset_ahead(st, sid, rev, where)
     error = await _restore_tree_error(tree, rev, where=where, branch=branch)
-    if rewind and error is None:
-        _settle(st, "rewind")
+    if error is None:
+        if rewind:
+            _settle(st, "rewind")
+        elif sid:
+            _subtask_reset_done(st, sid)
     _record_round_rollback(st, worker, label, reason, causes=causes,
                            pre_sha=rev,
                            post_sha="" if head == rev else (head or ""),
                            landed=error is None, within_round=within,
                            error=error)
-    if rewind:
+    if rewind or sid:
         _save_if_state(st)
-        if error is not None:
+    if error is not None:
+        if rewind:
             _stop_for_unlanded_rewind(where, rev, error)
+        elif sid:
+            _stop_for_unlanded_subtask_reset(where, sid, rev, error)
     return error is None
+
+
+def _subtask_of_branch(st: "State", branch: str | None) -> str | None:
+    """The subtask whose branch `branch` is (`_compute_subtask_branch`'s
+    inverse), else None."""
+    run_id = getattr(st, "run_id", None)
+    if not (branch and run_id):
+        return None
+    prefix = _compute_subtask_branch(run_id, "")
+    sid = branch[len(prefix):] if branch.startswith(prefix) else ""
+    return sid or None
+
+
+def _subtask_reset_ahead(st: "State", sid: str, rev: str,
+                         where: str) -> None:
+    """Write ahead, on disk, that `sid`'s branch is about to be reset to
+    `rev` (`pending_subtask_resets`, DESIGN §6 *A reset that does not land
+    is pending*)."""
+    data = getattr(st, "data", None)
+    if not isinstance(data, dict):
+        return
+    data.setdefault("pending_subtask_resets", {})[sid] = {
+        "rev": rev, "where": where}
+    _save_if_state(st)
+
+
+def _subtask_reset_done(st: "State", sid: str) -> None:
+    """`sid`'s reset has landed: its target pins nothing any more (the
+    caller saves)."""
+    data = getattr(st, "data", None)
+    reg = data.get("pending_subtask_resets") if isinstance(data, dict) \
+        else None
+    if not isinstance(reg, dict):
+        return
+    reg.pop(sid, None)
+    if not reg:
+        data.pop("pending_subtask_resets", None)
+
+
+def _stop_for_unlanded_subtask_reset(where: str, sid: str, rev: str,
+                                     error: str) -> None:
+    """A reset of a subtask's branch did not land: the run stops with git's
+    own error, its `pending_subtask_resets` entry kept (or, for an
+    interrupted re-drive's take-back, its marker), so nothing integrates or
+    judges the commits and the resume takes the reset again first (DESIGN
+    §6 *A reset that does not land is pending*)."""
+    die(f"{where}: subtask {sid}'s branch could not be reset to "
+        f"{rev[:12] or '?'} — git: {error}. leerie decided to take the "
+        "commits after it away, so they are not integrated and nothing "
+        "judges them; fix the cause, then `leerie resume` takes the reset "
+        "again (DESIGN §6 *A reset that does not land is pending*).")
+
+
+async def _reset_subtask_branch(st: "State", leerie_dir: Path, sid: str,
+                                rev: str, *, where: str) -> str | None:
+    """Put `sid`'s branch back to `rev`, the caller bound to the subtask:
+    its worktree through the restore (`_restore_tree_error`), else the ref
+    in the run repository, the tree repository it outlived dropped untaken.
+    None when it landed, else git's own error."""
+    tree = _subtask_worktree_path(leerie_dir, sid)
+    if tree.is_dir():
+        return await _restore_tree_error(
+            tree, rev, where=where,
+            branch=_compute_subtask_branch(st.run_id, sid))
+    if not st.repo_root:
+        return "no repository to put the branch back in"
+    ref = f"refs/heads/{_compute_subtask_branch(st.run_id, sid)}"
+    error = _git_failure(await _run_proc(
+        ["git", "--git-dir", str(_run_repo(st)), "update-ref", ref, rev]))
+    # A tree repository the tree outlived would hand the round's commits
+    # back at the next take (`leerie_tree` takes a stale one): it goes,
+    # untaken (DESIGN §6 *A repository per committing tree (I6)*).
+    await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir), tree.name,
+                            take=False)
+    return error
+
+
+async def _retake_pending_subtask_resets(st: "State",
+                                         leerie_dir: Path) -> None:
+    """Every reset of a subtask's branch a stopped process decided and did
+    not land (`pending_subtask_resets`) is taken again, before any baseline,
+    wave, settle, merge or judge reads the branch (DESIGN §6 *A reset that
+    does not land is pending*). Its rollback rows that read not landed then
+    read landed. A reset that still does not land stops the run again.
+    Nothing when nothing is pending."""
+    reg = st.data.get("pending_subtask_resets")
+    if not isinstance(reg, dict):
+        return
+    for sid, entry in list(reg.items()):
+        rev = str((entry or {}).get("rev") or "")
+        where = "resume of a reset that did not land"
+        log(f"resume: taking the pending reset of {sid}'s branch to "
+            f"{rev[:12] or '?'} again before anything reads it")
+        with _bound_subtask(leerie_dir, sid):
+            error = await _reset_subtask_branch(st, leerie_dir, sid, rev,
+                                                where=where)
+        if error is not None:
+            _stop_for_unlanded_subtask_reset(where, sid, rev, error)
+        _subtask_reset_done(st, sid)
+        _mark_rows_retaken(st, rev)
+        st.save()
+
+
+def _mark_rows_retaken(st: "State", rev: str) -> None:
+    """A pending reset to `rev` has landed on a resume: the rollback rows
+    that read not landed now read landed, and their PR entries no longer
+    say the commits are on the branch (`_rollback_gap`)."""
+    for row in st.data.get("round_rollbacks") or []:
+        if isinstance(row, dict) and row.get("pre_sha") == rev \
+                and row.get("rolled_back") is False:
+            row["rolled_back"] = True
+            row["retaken"] = True
+            _rollback_gap(st, str(row.get("worker") or ""),
+                          str(row.get("label") or ""),
+                          str(row.get("reason") or ""),
+                          str(row.get("site") or ""), landed=True)
 
 
 async def _rollback_within_round(st: "State", tree: str | Path, rev: str,
@@ -78785,11 +78925,7 @@ async def _retake_pending_rewind(st: "State") -> None:
                              where="resume of a reset that did not land")
     # Landed (a reset that did not stopped the run above): only now do its
     # rows read so.
-    for row in st.data.get("round_rollbacks") or []:
-        if isinstance(row, dict) and row.get("pre_sha") == rev \
-                and row.get("rolled_back") is False:
-            row["rolled_back"] = True
-            row["retaken"] = True
+    _mark_rows_retaken(st, rev)
     st.save()
 
 
@@ -99512,9 +99648,11 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
     marker whose attempt already wrote its verdict is only cleared. The
     round's commits were never decided —
     with the status still `complete`, the resume merged them unverified
-    (review round 2 M2). A branch that cannot be put back is not trusted
-    as finished either: its status becomes `in_progress`, so the attempt
-    re-runs with every gate."""
+    (review round 2 M2). A take-back that does not land stops the run with
+    git's error, the marker kept for the resume to take it back again
+    (DESIGN §6 *A reset that does not land is pending*). A marker with no
+    commit to go back to is not trusted as finished either: its status
+    becomes `in_progress`, so the attempt re-runs with every gate."""
     reg = st.data.get("redrive_in_flight")
     if not isinstance(reg, dict):
         return
@@ -99530,33 +99668,37 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 st.save()
                 continue
             pre = str(m.get("pre_sha") or "")
-            tree = _subtask_worktree_path(leerie_dir, sid)
-            error: str | None = "no commit to put the branch back to"
-            if pre and tree.is_dir():
-                error = await _restore_tree_error(
-                    tree, pre, where="re-drive rollback",
-                    branch=_compute_subtask_branch(st.run_id, sid))
-            elif pre and st.repo_root:
-                ref = f"refs/heads/leerie/subtasks/{st.run_id}/{sid}"
-                error = _git_failure(await _run_proc(
-                    ["git", "--git-dir", str(_run_repo(st)), "update-ref",
-                     ref, pre]))
-                # A tree repository the tree outlived would hand the round's
-                # commits back at the next take (`leerie_tree` takes a stale
-                # one): it goes, untaken (DESIGN §6 *A repository per
-                # committing tree (I6)*).
-                await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                                        tree.name, take=False)
-            ok = error is None
+            ok = False
+            if pre:
+                error = await _reset_subtask_branch(
+                    st, leerie_dir, sid, pre, where="re-drive rollback")
+                _record_round_rollback(
+                    st, f"{m.get('kind')} re-drive",
+                    f"{sid} round {m.get('round')}",
+                    "interrupted before it reached a verdict",
+                    causes=("interrupted",), pre_sha=pre,
+                    landed=error is None, error=error)
+                if error is not None:
+                    # Decided and not landed: pending, never an outcome. The
+                    # marker, status and charges stay as they are, so the
+                    # resume takes the round back again before anything of
+                    # the wave runs (DESIGN §6 *A reset that does not land
+                    # is pending*).
+                    st.save()
+                    _stop_for_unlanded_subtask_reset("re-drive rollback",
+                                                     sid, pre, error)
+                ok = True
             statuses = st.data.setdefault("subtask_status", {})
             if ok and m.get("status"):
                 statuses[sid] = m["status"]
             elif not ok:
+                # No commit to put the branch back to: not trusted as
+                # finished, the attempt re-runs with every gate.
                 statuses[sid] = "in_progress"
             # The settled head follows the rollback: a head the round recorded
             # would read as work integration must still merge (DESIGN §6).
             heads = st.data.setdefault("settled_heads", {})
-            if ok and pre:
+            if ok:
                 heads[sid] = pre
             else:
                 heads.pop(sid, None)
@@ -99570,18 +99712,10 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
             # completeness draw — are handed back once, newest first (a no-op
             # when the load that found them open already did).
             _refund_round_charges(st, list(m.get("charges") or []))
-            if pre:
-                # Either way of putting the branch back, or a failure of both.
-                _record_round_rollback(
-                    st, f"{m.get('kind')} re-drive",
-                    f"{sid} round {m.get('round')}",
-                    "interrupted before it reached a verdict",
-                    causes=("interrupted",), pre_sha=pre, landed=ok,
-                    error=error)
             log(f"  {sid}: {m.get('kind')} re-drive round {m.get('round')} was "
                 "interrupted — "
                 + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
-                   if ok else "its branch could not be rolled back; the "
+                   if ok else "no commit to roll its branch back to; the "
                    "attempt re-runs"))
             _clear_redrive_in_flight(st, sid)
             st.save()
@@ -105413,6 +105547,11 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     # any wave creates new worktrees so stale entries don't crash
     # `git worktree list --porcelain` in new-worktree.sh.
     _prune_leerie_worktrees(leerie_dir)
+    # A reset of a subtask's branch the last process decided and could not
+    # land is taken again before any baseline, wave, settle, merge or judge:
+    # a subtask stopped inside its settle may already read `complete`
+    # (DESIGN §6 *A reset that does not land is pending*).
+    await _retake_pending_subtask_resets(st, leerie_dir)
 
     # Base-tree health baseline (DESIGN §9): staging now exists off the
     # base HEAD and no wave has mutated it yet, so this is the earliest

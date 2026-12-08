@@ -192,8 +192,9 @@ NOT_A_ROUND = {
     "_retake_pending_rewind": "a resume taking again a reset the stopped "
                               "process decided; its rows are already "
                               "recorded",
-    "_undo_interrupted_redrives": "records it: `_record_round_rollback`, "
-                                  "since it may move a ref instead",
+    "_reset_subtask_branch": "a subtask branch put back for a caller "
+                             "that records it (`_undo_interrupted_redrives`) "
+                             "or takes a recorded reset again",
     "_sample": "the falsifier's disposable checkout, between samples",
     "_settle_subtask": "a reaped implementer's uncommitted debris",
     "_back_out_unmerged": "a merge no integrator produced; its own record",
