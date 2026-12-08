@@ -36,7 +36,8 @@ def test_an_unreadable_regex_is_bad_regex_and_verifies_nothing(leerie,
     assert v(VALID, tree, "", {}) == "absent_ok"
     assert "bad_regex" not in leerie._DELIVERY_CITE_OK
     assert leerie._ABSENT_UNCHECKED == {"absent_unmeasured", "bad_regex",
-                                       "unchanged_unmeasured"}
+                                       "unchanged_unmeasured",
+                                       "added_unmeasured"}
 
 
 def test_a_met_held_only_by_an_unreadable_regex_is_re_asked_not_unmet(

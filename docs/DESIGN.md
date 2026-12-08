@@ -16772,7 +16772,30 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   (`_verify_delivery_cite`); `path: "RECORD"` is checked against the
   executed-commands record; `path: "ABSENT"` / `"ABSENT:<pathspec>"`
   is the absence claim, which code re-runs as `git grep -E` and accepts
-  only when nothing matches; `path: "UNCHANGED:<path>"` is the claim
+  only when nothing matches; `path: "ABSENT_ADDED"` /
+  `"ABSENT_ADDED:<pathspec>"` is the absence claim over the run's own
+  lines — that no line the run added since its own start matches the
+  regex — which code checks as the same `git grep -E` over `HEAD`, each
+  match kept only when its line is one the diff from the own start to
+  `HEAD` adds (a file the run added, or a new-side line of that file's
+  diff, renames followed), and accepts only when no kept match remains.
+  **An absence claim is checked over the set its requirement
+  constrains**: a requirement on the change itself ("the fix, its tests,
+  comments and fixtures must not name X") is about the lines the run
+  wrote, and text identical on the run's base never refutes it. #833:
+  every one of 30 judge calls found such an item met and cited the
+  absence of the report's names as `ABSENT:<dir>/` — the only absence
+  form there was — and the names were already on the base, in fixtures
+  and comments from earlier work (a term matched in 18 base files) while
+  none of the 791 lines the run added matched; each `met` was refuted by
+  the base, two of three samples were unmet votes with no unmet part, no
+  vote named a line the run wrote, and the run ended `unconverged` on an
+  item that held. The whole-tree form stays whole-tree: "remove Y" is a
+  claim about the tree, and a Y the run left on the base refutes it. The
+  judge picks the form by the set the requirement names; code never
+  reads the item's prose to pick it. A diff no own start anchors (none
+  recorded, or git fails) checks nothing, so the claim shows nothing,
+  like an absence no search ran; `path: "UNCHANGED:<path>"` is the claim
   that a file or directory is as the run found it, which code re-runs as
   `git diff --name-only <own start>..HEAD -- <path>` (the diff that
   settles an `untouched_paths` item, over a literal path: `app/[id]/` is

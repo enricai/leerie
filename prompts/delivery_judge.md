@@ -209,7 +209,17 @@ Per item:
     tree (e.g. "no X in `src/`"), scope the search with
     `path: "ABSENT:<pathspec>"` (a git pathspec such as `ABSENT:src/` or
     `ABSENT:*.ts`); the orchestrator then runs
-    `git grep -E <quote> HEAD -- <pathspec>`. For a part whose requirement
+    `git grep -E <quote> HEAD -- <pathspec>`. `ABSENT` covers the whole
+    tree as it is now, text this run did not write included. When the
+    requirement is about **what this run's change adds** ("the fix, its
+    tests, comments or fixtures must not contain X"), use
+    `path: "ABSENT_ADDED"` or `path: "ABSENT_ADDED:<pathspec>"` instead,
+    with the extended regex in `quote`: the orchestrator runs the same
+    `git grep -E` over `HEAD` and the citation verifies only when no
+    match lies on a line this run added since the commit it started on —
+    text already there before the run neither verifies nor refutes it.
+    Write the regex in `git grep -E` syntax (no `(?i)`; write
+    case as a bracket class such as `[Ff]oo`). For a part whose requirement
     is that some paths are **left as they were** ("leave X untouched",
     "change only Y", "no edits under Z"), use
     `path: "UNCHANGED:<path>"` (one repo-relative file or directory per

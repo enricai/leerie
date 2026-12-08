@@ -5378,6 +5378,8 @@ SCHEMAS: dict[str, dict] = {
                     # Repo-relative path, or "RECORD" (the executed-
                     # commands record), or "ABSENT" / "ABSENT:<pathspec>"
                     # (an extended regex that must match nothing), or
+                    # "ABSENT_ADDED" / "ABSENT_ADDED:<pathspec>" (one no
+                    # line the run added may match), or
                     # "UNCHANGED:<path>" (a literal file or directory no
                     # file of which changed since the run's own start).
                     "path": {"type": "string"},
@@ -65500,6 +65502,110 @@ def _verify_unchanged_cite(spec: str, tree: str | Path,
     return status
 
 
+def _added_line_numbers(tree: str | Path, own_start: str,
+                        cache: dict | None = None
+                        ) -> dict[str, set[int] | None] | None:
+    """The lines the run added since `own_start`, per HEAD path: None for a
+    file whose every line is the run's (added, or of any status other than
+    modified `M` or renamed `R`), else the new-side lines of the blob diff
+    from its own-start path (renames followed, `-M`), read as text with no
+    textconv — the raw lines `git grep -a` reads, a binary file's
+    included. A path absent from the map is as the run found it. None when
+    a git diff fails. Header-free: names come from `-z --name-status`,
+    lines from `_DIFF_HUNK_RE` over a blob-to-blob diff, so no path is
+    parsed out of diff text. Memoised in `cache` by own start."""
+    memo = cache if cache is not None else {}
+    key = ("ADDED_LINES", own_start)
+    if key in memo:
+        return memo[key]
+    out: dict[str, set[int] | None] | None = {}
+    ns = subprocess.run(
+        ["git", *_tree_git_args(tree), "diff", "-z", "--name-status", "-M",
+         f"{own_start}..HEAD"], capture_output=True, check=False)
+    fields = [os.fsdecode(f) for f in ns.stdout.split(b"\0")]
+    i = 0
+    while ns.returncode == 0 and out is not None and i < len(fields) - 1:
+        kind = fields[i][:1]
+        if kind == "R":
+            old, new, i = fields[i + 1], fields[i + 2], i + 3
+        else:
+            old = new = fields[i + 1]
+            i += 2
+        if kind not in ("M", "R"):
+            out[new] = None
+            continue
+        d = subprocess.run(
+            ["git", *_tree_git_args(tree), "diff", "-U0", "--no-color",
+             "--no-ext-diff", "--no-textconv", "--text",
+             f"{own_start}:{old}", f"HEAD:{new}"],
+            capture_output=True, check=False)
+        if d.returncode != 0:
+            out = None
+            break
+        lines: set[int] = set()
+        for h in d.stdout.decode("utf-8", "replace").splitlines():
+            m = _DIFF_HUNK_RE.match(h)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                lines.update(range(start, start + count))
+        out[new] = lines
+    memo[key] = out if ns.returncode == 0 else None
+    return memo[key]
+
+
+def _verify_added_absent_cite(regex: str, spec: str, tree: str | Path,
+                              own_start: str | None,
+                              cache: dict | None = None) -> str:
+    """The status of an `ABSENT_ADDED[:<pathspec>]` citation — the claim
+    that no line the run added since its own start matches the extended
+    regex (DESIGN §8 *Delivery detection*, #833): `git grep -n -z -a -E`
+    over HEAD, as an `ABSENT` claim is checked (a binary file's lines
+    read as text, never skipped), each match kept only on a line the run
+    added (`_added_line_numbers`); text identical on the
+    run's base never refutes a claim about the run's own lines.
+    `absent_found` when a kept match remains, `absent_ok` when none does,
+    `bad_regex` for an empty regex or one `git grep -E` cannot read,
+    `absent_unmeasured` when `DELIVERY_GREP_TIMEOUT_SEC` cuts the search,
+    `added_unmeasured` when no own start or a failed diff leaves the
+    run's lines unknown. Memoised in `cache` by regex, pathspec and own
+    start."""
+    raw = regex.strip()
+    if not raw:
+        return "bad_regex"
+    memo = cache if cache is not None else {}
+    key = ("ABSENT_ADDED", raw, spec, own_start)
+    if key in memo:
+        return memo[key]
+    if not own_start:
+        memo[key] = "added_unmeasured"
+        return memo[key]
+    r = _delivery_grep(tree, "-n", "-z", "-a", "-E", "-e", raw, "HEAD",
+                       "--", *([spec] if spec else []))
+    if r is None:
+        status = "absent_unmeasured"
+    elif r.returncode == 1:
+        status = "absent_ok"
+    elif r.returncode != 0:
+        status = "bad_regex"
+    else:
+        added = _added_line_numbers(tree, own_start, cache)
+        status = "added_unmeasured" if added is None else "absent_ok"
+        for row in r.stdout.split(b"\n") if added else []:
+            # `HEAD:<path>\0<line>\0<text>`: -z puts NUL after the name.
+            name, _, rest = row.partition(b"\0")
+            num = rest.partition(b"\0")[0]
+            if not name.startswith(b"HEAD:") or not num.isdigit():
+                continue
+            path = os.fsdecode(name[len(b"HEAD:"):])
+            if path in added and (added[path] is None
+                                  or int(num) in added[path]):
+                status = "absent_found"
+                break
+    memo[key] = status
+    return status
+
+
 def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
                            cache: dict | None = None
                            ) -> tuple[str, int, int]:
@@ -65523,7 +65629,9 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
     must find nowhere — `absent_unmeasured` when that run is cut by
     `DELIVERY_GREP_TIMEOUT_SEC`: it verifies nothing, and a met part it
     alone holds back is not inspected (`_delivery_screen_sample`), never
-    an unmet vote; `unchanged_ok` / `unchanged_found` /
+    an unmet vote; the same statuses and `added_unmeasured` for
+    `path: "ABSENT_ADDED"` or `"ABSENT_ADDED:<pathspec>"`, a regex no line
+    the run added may match (`_verify_added_absent_cite`); `unchanged_ok` / `unchanged_found` /
     `unchanged_unmeasured` for `path: "UNCHANGED:<pathspec>"`
     (`_verify_unchanged_cite`). Substring checks after NFC/whitespace
     normalisation with backslashes removed from both sides
@@ -65531,6 +65639,10 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
+    if head == "ABSENT_ADDED" or head.startswith("ABSENT_ADDED:"):
+        return _verify_added_absent_cite(
+            quote, path.split(":", 1)[1].strip() if ":" in path else "",
+            tree, getattr(record, "own_start", None), cache), 0, 0
     if head == "ABSENT" or head.startswith("ABSENT:"):
         raw = quote.strip()
         if not raw:
@@ -66042,11 +66154,13 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
 
 # An `ABSENT` claim no search checked: the bound cut its run
 # (`absent_unmeasured`), or `git grep -E` could not read its regex
-# (`bad_regex`); or an `UNCHANGED` claim no diff checked
-# (`unchanged_unmeasured`: no own start, an unsafe path, a git error, a
-# path naming nothing then or since). None shows its claim, and none refutes it.
+# (`bad_regex`); an `ABSENT_ADDED` claim whose run's lines no diff could
+# tell (`added_unmeasured`: no own start, a git error); or an `UNCHANGED`
+# claim no diff checked (`unchanged_unmeasured`: no own start, an unsafe
+# path, a git error, a path naming nothing then or since). None shows its
+# claim, and none refutes it.
 _ABSENT_UNCHECKED = frozenset({"absent_unmeasured", "bad_regex",
-                               "unchanged_unmeasured"})
+                               "unchanged_unmeasured", "added_unmeasured"})
 
 
 # A real citation that shows nothing and refutes nothing (DESIGN §8
