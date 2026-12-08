@@ -14952,9 +14952,13 @@ explains why an otherwise-fine prompt was rejected.
 The remedy is the documented gateway-side selector: leerie appends `[1m]` to
 the model alias whenever the proxy is active (`_model_arg`), a no-op on the
 direct path where the native window already applies. It's scoped to aliases
-that *have* a 1M variant — `haiku` has none and rejects the suffix — and
-applied automatically rather than exposed as a flag, since an operator gains
-nothing setting by hand a value that's inert whenever the proxy is off.
+known to resolve to a 1M model on every CLI build and provider. `haiku` is
+left out: Haiku 5.5 has a 1M window, but the alias can still resolve to
+Haiku 4.5 (200K, which rejects the suffix) — a Bedrock alias table, for one,
+can lag a generation — and its resolution to 5.5 has not been verified. The
+suffix is applied automatically rather than exposed as a flag, since an
+operator gains nothing setting by hand a value that's inert whenever the proxy
+is off.
 
 Measured across five arms on one 225 KB worker payload, varying only
 `ANTHROPIC_BASE_URL`: direct sustained 235,805 tokens with no refusal; both a

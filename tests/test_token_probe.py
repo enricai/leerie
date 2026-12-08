@@ -132,6 +132,7 @@ class TestProbeB:
         def fake_urlopen(req, timeout=None):
             assert req.full_url == "https://api.anthropic.com/v1/messages"
             body = json.loads(req.data)
+            assert body["model"] == "claude-haiku-5-5"
             assert body["max_tokens"] == 1
             return _FakeResponse(b"{}", headers=_headers_for(
                 five_h="0.15", seven_d="0.30"))

@@ -27119,8 +27119,11 @@ _STRICT_PROXY_TIMEOUT_SEC = DEFAULT_CAPS["worker_timeout_sec"]
 # surface than the feature warrants. One per run, owned by `_orchestrate`.
 _STRICT_PROXY: "_StrictOutputProxy | None" = None
 
-# Model aliases with a 1M-token context window. Haiku is absent: it has no 1M
-# variant, so the suffix would be rejected rather than ignored.
+# Model aliases known to resolve to a 1M-token model on every CLI build and
+# provider. Haiku is absent: Haiku 5.5 has a 1M window, but the alias can still
+# resolve to Haiku 4.5 (200K) — a Bedrock alias table can lag a generation —
+# which rejects the suffix rather than ignoring it, and the alias's resolution
+# to 5.5 has not been verified.
 _ONE_M_CONTEXT_MODELS = frozenset({"sonnet", "opus"})
 
 
@@ -27149,7 +27152,8 @@ def _model_arg(model: str) -> str:
 
     Applied automatically rather than admitted to `MODEL_VALUES`: the suffix is
     inert whenever the proxy is off, so an operator gains nothing by setting it
-    by hand — and could set it on `haiku`, where the CLI rejects it.
+    by hand — and could set it on `haiku`, which the CLI rejects wherever the
+    alias resolves to Haiku 4.5.
     """
     if _STRICT_PROXY is None or model not in _ONE_M_CONTEXT_MODELS:
         return model
@@ -29238,7 +29242,7 @@ def _probe_token_usage_b(token: str) -> dict | None:
     know which probe produced a result. No opus/sonnet sublimit
     information is available from this probe."""
     payload = json.dumps({
-        "model": "claude-haiku-4-5-20251001",
+        "model": "claude-haiku-5-5",
         "max_tokens": 1,
         "messages": [{"role": "user", "content": "."}],
     }).encode()

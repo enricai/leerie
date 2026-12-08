@@ -5011,12 +5011,14 @@ prompts *itself* at ~224K with a synthetic assistant message
 
 `tests/test_strict_proxy_context_window.py` pins `_model_arg`: `sonnet`/
 `opus` gain the `[1m]` suffix only while `_STRICT_PROXY` is active, `haiku`
-never does (no 1M variant), a full model id passes through untouched, the
-suffix is not doubled, `_ONE_M_CONTEXT_MODELS` is a subset of `MODEL_VALUES`
-(a typo would silently disable the fix), and `claude_p`'s source builds
+never does (the alias can still resolve to Haiku 4.5, which rejects it), a
+full model id passes through untouched, the suffix is not doubled,
+`_ONE_M_CONTEXT_MODELS` is a subset of `MODEL_VALUES` (a typo would silently
+disable the fix), and `claude_p`'s source builds
 `--model` via `_model_arg(model)` with no bare `"--model", model,` left. The
 suffix is deliberately **not** admitted to `MODEL_VALUES`: inert with the
-proxy off, so setting it by hand only breaks `haiku`.
+proxy off, so setting it by hand could only break `haiku` where the alias
+resolves to Haiku 4.5.
 
 `tests/test_context_overflow_classifier.py` pins `_is_context_overflow` and
 `ContextOverflow` against verbatim `result` envelopes. Both

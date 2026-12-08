@@ -4131,8 +4131,10 @@ decoding*). An unparseable version string falls through, the same as
 treat the session as gateway-routed, applying a conservative client-side
 context ceiling instead of the model's native window. `_model_arg(model)`
 compensates by appending `[1m]` (the gateway 1M-window selector) to any
-alias in `_ONE_M_CONTEXT_MODELS` (`sonnet`, `opus`; not `haiku`, which has no
-1M variant) whenever `_STRICT_PROXY` is active; inert on the direct path.
+alias in `_ONE_M_CONTEXT_MODELS` (`sonnet`, `opus`; not `haiku`, which can
+still resolve to Haiku 4.5 — 200K, rejects the suffix — and is not verified to
+resolve to the 1M Haiku 5.5) whenever `_STRICT_PROXY` is active; inert on the
+direct path.
 
 **Mechanism.** `_StrictOutputProxy` is an `asyncio.start_server` loopback
 listener, one per run, started in `_orchestrate()` before the first worker
@@ -4802,8 +4804,8 @@ is what spawns use:
   objects (`null` treated as full runway, not missing data). Requires
   `user:profile` scope; a `user:inference`-scoped token (e.g. `claude
   setup-token`, what leerie itself uses) gets **403** here.
-- **Probe B** (403 fallback): `POST /v1/messages` with `max_tokens: 1` and
-  a one-character user message, reading the
+- **Probe B** (403 fallback): `POST /v1/messages` to `claude-haiku-5-5`
+  with `max_tokens: 1` and a one-character user message, reading the
   `anthropic-ratelimit-unified-5h-utilization` / `-5h-reset` /
   `-7d-utilization` / `-7d-reset` / `-reset` response headers, off a 200
   or a 429 (the token limited; it carries them too). **These use a

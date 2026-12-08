@@ -58,9 +58,10 @@ class TestSuffixAppliedOnlyBehindTheProxy:
         assert leerie._model_arg("opus") == "opus"
 
     def test_haiku_never_gets_the_suffix(self, proxy_on):
-        # Haiku 4.5 has no 1M variant; the CLI rejects the suffix rather than
-        # ignoring it, so appending it would break every haiku worker behind
-        # the proxy.
+        # The alias can still resolve to Haiku 4.5 (200K, no 1M variant), and
+        # its resolution to the 1M Haiku 5.5 is unverified; Haiku 4.5 rejects
+        # the suffix rather than ignoring it, so appending it would break every
+        # haiku worker behind the proxy.
         assert leerie._model_arg("haiku") == "haiku"
 
     def test_unknown_model_string_passes_through_untouched(self, proxy_on):
