@@ -481,7 +481,8 @@ def test_phase_1_entries_are_provisional_and_phase_1_5_replaces_them(
     """Real path through the handoff: phase 1 derives the entries before
     the repository's test command is read, so its record is provisional
     and keeps the test script's env wrapper; `phase_provision` reads the
-    commands (`_discover_blt`) and replaces the record once, with the
+    commands (`_discover_blt`), and once the provision gate settles the
+    recipe the record is replaced once, with the
     test script's runner bare — so a worker's `npx vitest run` is refused
     (review M2)."""
     import asyncio
@@ -521,6 +522,9 @@ def test_phase_1_entries_are_provisional_and_phase_1_5_replaces_them(
         yield repo
 
     async def _fake(**kw):
+        if kw["schema_key"] == "provision_judge":
+            return {"recipe_reviewed": True, "recipe_failures": [],
+                    "rationale": "runs"}
         assert kw["schema_key"] == "blt_discovery"
         return {ax: {"command": c, "evidence": "package.json"}
                 for ax, c in (("build", ""), ("lint", ""),
@@ -538,6 +542,12 @@ def test_phase_1_entries_are_provisional_and_phase_1_5_replaces_them(
     monkeypatch.setattr(leerie, "claude_p", _fake)
     asyncio.run(leerie.phase_provision(repo, st, dict(leerie.DEFAULT_CAPS),
                                        {}, {}))
+    # The gate may still send an install step back to `_discover_blt`, so
+    # the record stays provisional until the gate settles the recipe.
+    assert st.data["process_constraints"]["provisional"] is True
+    asyncio.run(leerie.phase_provision_gate(
+        repo, st, dict(leerie.DEFAULT_CAPS), {}, {}))
+    assert st.data["provision"]["gate"] == "passed"
     pc = st.data["process_constraints"]
     assert "provisional" not in pc and "inputs" not in pc
     assert [e["command"] for e in pc["entries"]] == [forbid, "vitest run"]

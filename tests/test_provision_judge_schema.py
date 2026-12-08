@@ -45,7 +45,8 @@ def test_recipe_failure_item_shape(leerie):
             ["recipe_failures"]["items"])
     assert item["type"] == "object"
     assert set(item["required"]) == {
-        "kind", "command", "concrete_reason", "fix"}
+        "kind", "step", "command", "concrete_reason", "fix"}
+    assert item["properties"]["step"] == {"type": ["integer", "null"]}
     assert set(item["properties"]["kind"]["enum"]) == {
         "missing_break_system_packages", "wrong_package_manager",
         "lockfile_mismatch", "missing_runtime_dep", "wrong_image_assumption"}
@@ -70,6 +71,7 @@ def test_accepts_break_system_packages_defect(leerie):
         "recipe_reviewed": True,
         "recipe_failures": [{
             "kind": "missing_break_system_packages",
+            "step": 0,
             "command": "pip install -r requirements.txt",
             "concrete_reason": "Debian 13 system Python is externally-managed "
                                "(PEP 668); bare pip install fails.",
@@ -97,7 +99,7 @@ def test_rejects_bad_failure_kind(leerie):
             {
                 "recipe_reviewed": True,
                 "recipe_failures": [{
-                    "kind": "nope", "command": "x",
+                    "kind": "nope", "step": 0, "command": "x",
                     "concrete_reason": "y", "fix": "z",
                 }],
                 "rationale": "x",
@@ -128,3 +130,23 @@ def test_prompt_file_exists(leerie):
     prompt = (Path(leerie.__file__).parent.parent / "prompts"
               / "provision_judge.md")
     assert prompt.exists(), f"not found at {prompt}"
+
+
+def test_step_names_an_index_or_none(leerie):
+    """A failure names its step by index, or null for a step the recipe
+    lacks; a step given as the command's text is rejected — code, not the
+    judge's words, decides where the step came from."""
+    if not HAS_JSONSCHEMA:
+        pytest.skip("jsonschema not available")
+    failure = {"kind": "missing_runtime_dep", "command": "",
+               "concrete_reason": "the workspace's second root is never "
+                                  "installed", "fix": "install it"}
+    for step in (None, 2):
+        _validate(leerie, {"recipe_reviewed": True, "rationale": "x",
+                           "recipe_failures": [{**failure, "step": step}]})
+    for bad in ({**failure, "step": "pnpm run db:push"}, failure):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(
+                {"recipe_reviewed": True, "rationale": "x",
+                 "recipe_failures": [bad]},
+                leerie.SCHEMAS["provision_judge"])

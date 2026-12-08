@@ -29,7 +29,7 @@ import pytest
 # (function name, the log-prefix string it uses for its warnings)
 _PHASES = [
     ("phase_classify", '  classifier: '),
-    ("phase_provision", '  provision: '),
+    ("_detect_base_recipe", '  provision: '),
     ("phase_reconcile", '  reconciler: '),
     ("phase_overlap_judge", '  overlap-judge: '),
 ]

@@ -108,12 +108,17 @@ class TestNormalizePipInstalls:
 
 
 def test_phase_provision_normalizes_before_persist(leerie):
-    """Source-coupling: phase_provision must call _normalize_pip_installs
-    before persisting prov['recipe'] — the fix is inert otherwise."""
+    """Source-coupling: the recipe's base is normalized by
+    _normalize_pip_installs (`_detect_base_recipe`), and only that base is
+    what `_detect_provision_recipe` persists at prov['recipe'] — the fix is
+    inert otherwise."""
     import inspect
-    src = inspect.getsource(leerie.phase_provision)
-    assert "_normalize_pip_installs(" in src
-    norm_pos = src.index("_normalize_pip_installs(")
+    base_src = inspect.getsource(leerie._detect_base_recipe)
+    assert "_normalize_pip_installs(" in base_src
+    src = inspect.getsource(leerie._detect_provision_recipe)
+    detect_pos = src.index("await _detect_base_recipe(")
     persist_pos = src.index('prov["recipe"] = recipe')
-    assert norm_pos < persist_pos, (
-        "_normalize_pip_installs must run before prov['recipe'] = recipe")
+    assert detect_pos < persist_pos, (
+        "the normalized base must be built before prov['recipe'] = recipe")
+    assert "_detect_provision_recipe(" in inspect.getsource(
+        leerie.phase_provision)

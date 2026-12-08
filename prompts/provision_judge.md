@@ -68,7 +68,7 @@ Construct the concrete way each command would fail on that image:
 Attack the recipe. Return an empty `recipe_failures` array only when you
 genuinely checked every command against the image and found none that would
 fail — the correct, common answer for a good recipe. A fabricated failure
-triggers a wasted re-detect.
+triggers a wasted re-ask.
 
 ## What to return
 
@@ -78,6 +78,7 @@ triggers a wasted re-detect.
   "recipe_failures": [
     {
       "kind": "missing_break_system_packages",
+      "step": 0,
       "command": "pip install -r requirements.txt",
       "concrete_reason": "The Debian 13 system Python is externally-managed (PEP 668); a bare `pip install` exits with 'error: externally-managed-environment' before installing anything, so every worker's install step fails.",
       "fix": "pip install --break-system-packages -r requirements.txt"
@@ -90,7 +91,10 @@ triggers a wasted re-detect.
 - `recipe_reviewed`: `true` when you reviewed a recipe; `false` only if there was
   no recipe to review (then `recipe_failures` must be empty).
 - `recipe_failures`: one entry per command that would fail. `kind` is one of the
-  enums above; `command` is the offending recipe command (as a readable string);
+  enums above; `step` is the failing command's `step` number as the recipe
+  shows it, or `null` when the failure is a command the recipe lacks (a
+  `missing_runtime_dep` with no command of its own to blame); `command` is the
+  offending recipe command (as a readable string);
   `concrete_reason` is the **specific** way it fails on this image — **must be
   non-empty and concrete**, or the entry is dropped and does not gate; `fix` is
   the corrected command. Empty array when the recipe is sound.
