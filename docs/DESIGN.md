@@ -23,7 +23,7 @@ Given one task description, Leerie drives it to a validated, integrated
 result without further human input except where input is genuinely
 impossible to derive. Every loop is bounded, every decision is made from the
 codebase or research, and state is kept on disk so a run is observable and
-resumable. Every worker — judgment and workhorse alike — runs on Sonnet 5 (§12
+resumable. Every worker — judgment and workhorse alike — runs on Sonnet 5.5 (§12
 *Opus-judgment, sonnet-workhorse (historical) — now sonnet for both*), with
 exceptions on Opus (§12), among them `pr_reviewer`, the advisory whole-PR
 review that never gates, and `contradiction_judge` and
@@ -14943,7 +14943,7 @@ constrained decoding should know exactly which calls got it.
 leerie has to buy it back.** The Claude Code CLI treats any custom
 `ANTHROPIC_BASE_URL` as an LLM gateway, and behind a gateway it can no longer
 confirm which model actually answers, so it falls back to a conservative
-client-side context ceiling instead of the model's real window. Sonnet 5
+client-side context ceiling instead of the model's real window. Sonnet 5.5
 natively carries 1M on the first-party API; behind the proxy the CLI refuses
 prompts at roughly 224K, client-side and silently — no API call, no server
 error (see §6 *A client-side context refusal*) — so nothing in the run
@@ -30344,7 +30344,7 @@ same kind of check as verifying a judge's quoted line against the file.
 
 Judgment workers (classify, plan, reconcile, judge, verify, gate) and
 workhorse workers (implement, conform, write a PR) both default to
-Sonnet 5. This was not always true: an earlier model generation showed the
+Sonnet 5.5. This was not always true: an earlier model generation showed the
 same adherence-judge prompt produce opposite verdicts on the judgment vs.
 workhorse tier for the same input, which required pinning judgment workers
 to the stronger tier. Sonnet 5's judgment quality on these decision-shaped

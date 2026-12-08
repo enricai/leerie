@@ -5005,7 +5005,7 @@ setting `USER_REPO`, known present in both).
 refusal*) — covered by three files. The flag owns `ANTHROPIC_BASE_URL`, and
 the CLI treats any custom base URL as an **LLM gateway**, behind which it
 can no longer confirm the answering model and falls back to a conservative
-client-side context ceiling instead of Sonnet 5's native 1M, refusing
+client-side context ceiling instead of Sonnet 5.5's native 1M, refusing
 prompts *itself* at ~224K with a synthetic assistant message
 (`model=<synthetic>`, usage all zeros, no API call).
 

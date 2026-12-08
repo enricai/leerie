@@ -42,7 +42,9 @@ wrong conclusion when this script was first written:
   largest single schema carries 14 optional parameters.
 
 Exit codes: 0 every schema compiles, 1 at least one was rejected, 2 the control
-failed (the probe cannot detect a rejection, so a pass would mean nothing),
+failed — it was accepted (the probe cannot detect a rejection, so a pass would
+mean nothing) or refused with something other than a schema rejection's 400
+(a retired `MODEL` answers 404, so every schema would read as rejected),
 3 inconclusive — at least one schema never got a verdict, because it was
 throttled or the request timed out. 3 is not a pass: a schema with no verdict
 is unchecked, and the summary names which ones so a re-run can settle them.
@@ -64,7 +66,7 @@ import leerie  # noqa: E402
 
 CREDS = pathlib.Path.home() / ".claude" / ".credentials.json"
 URL = "https://api.anthropic.com/v1/messages"
-MODEL = "claude-sonnet-4-5-20250929"
+MODEL = "claude-sonnet-5-5"
 # Generous: grammar compilation for a large schema is slow, and a premature
 # timeout costs a verdict rather than saving time. Measured, `planner` blew
 # past 120 s.
@@ -157,6 +159,15 @@ def main() -> int:
     if status == 200:
         print("\nCONTROL PASSED — the probe cannot detect a rejection. "
               "Something changed upstream; fix this before trusting a sweep.")
+        return 2
+    # A schema rejection is a 400. Any other refusal — a retired MODEL's 404,
+    # an expired credential's 401 — refuses every request whatever its schema,
+    # so it says nothing about the control and would report every schema
+    # below as rejected.
+    if status != 400:
+        print(f"\nCONTROL REFUSED WITH {status}, NOT A SCHEMA REJECTION — every "
+              "request will be refused the same way; fix this before trusting "
+              "a sweep.")
         return 2
 
     print(f"\nprobing {len(names)} schemas, one request each")
