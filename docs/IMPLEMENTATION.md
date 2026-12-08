@@ -14224,10 +14224,16 @@ nor void.
   false` ∪ items whose `evidence_files` (`_ratchet_norm_path`: staging
   prefix, `./` and `:line` stripped) meet the changed files. With
   candidates, samples 2 and 3 run; a candidate is `confirmed` on ≥ 2 of 3
-  unmet votes. A pack whose judge raises confirms nothing (`errors[]`)
-  and its items go to `unverified[]`. Returns `{judged, diff_files,
-  diff_bytes, sample1_flags, touched, candidates, per_sample_regressed,
-  confirmed, samples, met_evidence, errors, unverified?}`.
+  unmet votes. Each confirmed item's reading is kept under
+  `unmet[str(i)] = {parts, evidence}`. `parts` holds its unmet votes' unmet
+  parts, `_delivery_unmet_parts(v, <the pack's checkout>, "", cache)` (citations
+  checked against the judged commit, a citation of the executed-commands record
+  dropped, since this judge reads none), deduped in vote order. `evidence` is
+  the first unmet vote's `evidence`, cut at `_REDRIVE_EVIDENCE_MAX`. A pack
+  whose judge raises confirms nothing (`errors[]`) and its items go to
+  `unverified[]`. Returns `{judged, diff_files, diff_bytes, sample1_flags,
+  touched, candidates, per_sample_regressed, confirmed, samples, unmet,
+  met_evidence, errors, unverified?}`.
 - **Execution** (`_ratchet_exec(st, caps, staging, pre_sha, before, after,
   *, label, log_path, base_form=False, models=None, efforts=None,
   may_keep=False)`): a
@@ -14380,7 +14386,22 @@ nor void.
   flip's note `_redrive_flip_note(i, item, watched sample)`, the sample
   being that of the item's first flipped row (`_ratchet_flipped_samples(rat,
   watched) -> dict[int, list[dict]]`: per item, the watched samples whose
-  `case_id` and `probe_saved` are a flipped row's, in row order). A group whose
+  `case_id` and `probe_saved` are a flipped row's, in row order); for any
+  other, `_redrive_regression_note(i, item, rat, command)` (DESIGN §8 *A repair that
+  regresses met work is rolled back*, #841), `command` being
+  `_item_passing_command(<the normalized item>)`. Its detail is "an earlier re-drive attempt
+  made this required item, verified met before it, unmet again and was
+  reverted. Keep it met: <item ≤ 400>". It is followed by the evidence of
+  the route that found the regression. From the judge
+  (`rat.judge.unmet[str(i)]`) that is "\nWhat the ratchet's judge found
+  unmet on that attempt's commit — do not rebuild it:". Then, for each of
+  at most `_REDRIVE_REGRESSION_PARTS_MAX` (5) parts, "\n- <requirement>",
+  with each citation as "\n  <path>:<line_start>-<line_end>: <quote ≤
+  300>". With no parts, it is "\nIts evidence: <evidence>". From
+  `rat.untouched` (the item's row, `met` false) it is "\nIts commit changed
+  files under the paths this item keeps unchanged: <files, at most
+  `_REDRIVE_LOCATIONS_MAX`, comma-joined>". From `rat.commands` it is
+  "\nOn that attempt's commit `<command>` exited <rc>." A group whose
   ratchet has `watch_unmeasured` records it as `watch_unmeasured` and is
   decided by every other rule as without the watch. A group whose ratchet
   has `watch_unchecked` (a watch that raised, or a ratchet that raised with

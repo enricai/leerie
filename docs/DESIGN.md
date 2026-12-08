@@ -24068,9 +24068,27 @@ route:
 A confirmed regressed item, or a test confirmed newly failing, resets the
 repair to its own start, using the sha recorded for that round or group.
 In a re-drive, the regressed item then goes to the next groups as a
-`control_regression` note. A kept repair's verdicts become the prior
+`control_regression` note. The note carries what found the regression,
+whichever route found it, because it is the next worker's only view of the
+rolled-back attempt. For a judge read, that is the unmet parts its confirming
+votes typed, each with its citations checked against the rolled-back commit.
+For an untouched-paths item, it is the files the commit changed under those
+paths. For a passing-command item, it is the command and its exit code. A
+confirmed probe flip carries its sample, as below. Each is bounded like the
+re-drive's other evidence. *Issue #841.* A re-drive group was rolled back for
+making two met items unmet. The ratchet's judge cited the
+fallback lookup chain, the field made optional and the default for a
+missing field that did it. The next round got only the items' text with
+"keep it met", rebuilt the same constructs, was rolled back for the same
+items on the same cites, and the run ended `unconverged`. Each round took
+about 55 minutes. A note that names only the item tells the worker what to
+keep, not what not to repeat. This is the gap #745 closed for a merge
+check's error lines (*A round's worker sees the merge checks its commit
+broke*). A kept repair's verdicts become the prior
 evidence of the next one. The ratchet's read is below detection's bar, since
-its judge carries no citation and no falsifier runs. So the items it keeps
+its judge's verdict rests on no checked citation and no falsifier runs (the
+unmet parts' citations it checks are only handed on in the note above).
+So the items it keeps
 met after a re-drive group are read again on the tree that ships, by the
 judge and the falsifier (*Every item the tree that ships reports met passed
 detection's bar on it*), and a confirm there whose probe passed on a kept
