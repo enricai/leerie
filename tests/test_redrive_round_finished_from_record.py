@@ -345,7 +345,7 @@ def test_a_verdict_finished_from_its_record_reads_the_trades_it_started_from(
         return await inner(**kw)
     monkeypatch.setattr(leerie, "claude_p", second_probe)
 
-    real_restore = leerie._restore_tree
+    real_restore = leerie._restore_tree_error
     killed: list[str] = []
 
     async def restore(tree, rev, *, where, branch):
@@ -354,7 +354,7 @@ def test_a_verdict_finished_from_its_record_reads_the_trades_it_started_from(
             killed.append(rev)
             raise _KilledAtReset()
         return await real_restore(tree, rev, where=where, branch=branch)
-    monkeypatch.setattr(leerie, "_restore_tree", restore)
+    monkeypatch.setattr(leerie, "_restore_tree_error", restore)
 
     with pytest.raises(_KilledAtReset):
         r.run()
@@ -367,7 +367,7 @@ def test_a_verdict_finished_from_its_record_reads_the_trades_it_started_from(
     assert left["in_flight"]["verdict"]["head"] == _git(
         r.staging, "rev-parse", "HEAD")
 
-    monkeypatch.setattr(leerie, "_restore_tree", real_restore)
+    monkeypatch.setattr(leerie, "_restore_tree_error", real_restore)
     r.st.data = disk
     assert asyncio.run(leerie._resolve_in_flight_redrive(
         r.st.run_dir, r.st, r.caps, MODELS, EFFORTS, r.staging)) is True

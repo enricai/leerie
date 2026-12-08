@@ -88,14 +88,13 @@ class TestWiring:
         """Rewritten for N3: an unrepaired defect no longer die()s — the
         merge is restored to its first parent through the one restore
         primitive and the subtask settles unconverged. Executed in
-        tests/test_integration_repair_loop.py. The one `die(` left is a
-        back-out whose reset did not land (review round 16 claims H2,
-        executed in tests/test_one_restore.py), never a verdict."""
+        tests/test_integration_repair_loop.py. The gate itself never
+        die()s: a back-out whose reset does not land stops the run inside
+        `_rewind_run_branch` (review round 16 claims H2, #825, executed in
+        tests/test_one_restore.py), never a verdict."""
         gate_src = inspect.getsource(leerie._run_integration_judge_gate)
-        assert gate_src.count("die(") == 1
-        i_die = gate_src.index("die(")
-        assert gate_src.rindex("if not await _restore_tree(staging, target,",
-                               0, i_die) < i_die
+        assert gate_src.count("die(") == 0
+        assert "await _rewind_run_branch(st, staging, target," in gate_src
         assert 'f"{merge_sha}^1"' in gate_src
         assert "_settle_unconverged(" in gate_src
 
@@ -1039,21 +1038,26 @@ def test_restart_merge_refuses_a_head_the_reset_did_not_move(
 
     async def no_reset(tree, rev, *, where, branch):
         # The one restore primitive's own failure: the reset did not land.
-        return False
+        return "fatal: synthetic reset failure"
 
     monkeypatch.setattr(leerie, "_run_script", spy_script)
     if not reset_runs:
-        monkeypatch.setattr(leerie, "_restore_tree", no_reset)
-    end = asyncio.run(leerie._restart_integration_merge(
-        staging, st, "feat-001", pre))
+        monkeypatch.setattr(leerie, "_restore_tree_error", no_reset)
     if reset_runs:
+        end = asyncio.run(leerie._restart_integration_merge(
+            staging, st, "feat-001", pre))
         assert end is None
         assert script_calls == ["integrate.sh"]
         assert _git_out(staging, "rev-parse", "HEAD") == pre
         assert (staging / ".git" / "MERGE_HEAD").exists()
     else:
-        assert end == (f"the reset before a retry left staging at "
-                       f"{dead[:12]}, not {pre[:12]}")
+        # A reset that does not land stops the run with git's error, its
+        # target kept for the resume (DESIGN §6 *A reset that does not land
+        # is pending*, #825); no merge is tried on the unreset tree.
+        with pytest.raises(SystemExit):
+            asyncio.run(leerie._restart_integration_merge(
+                staging, st, "feat-001", pre))
+        assert st.data["unsettled"]["rewind"] == pre
         assert script_calls == []
         assert _git_out(staging, "rev-parse", "HEAD") == dead
 
@@ -1293,10 +1297,11 @@ def test_first_resolution_verdict_backs_out_and_the_wave_continues(
 
 
 def test_first_resolution_back_out_dies_only_when_the_reset_fails(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, capsys):
     """The one state the fallback cannot step back from: the reset to the
     merge's first parent does not land (a broken repository). That still
-    die()s, with the sid recorded blocked."""
+    die()s, with git's error and the reset's target kept for the resume to
+    take again (DESIGN §6 *A reset that does not land is pending*, #825)."""
     st = _state(leerie, tmp_path)
     leerie_dir = tmp_path / ".leerie"
     staging, pre = _conflicting_staging(leerie, leerie_dir)
@@ -1304,7 +1309,7 @@ def test_first_resolution_back_out_dies_only_when_the_reset_fails(
     async def broken_reset(tree, rev, *, where, branch):
         # The one restore primitive's reset does not land (a broken
         # repository): HEAD stays where the integrator left it.
-        return False
+        return "fatal: synthetic reset failure"
 
     async def fake_claude_p(**kwargs):
         import subprocess
@@ -1315,12 +1320,13 @@ def test_first_resolution_back_out_dies_only_when_the_reset_fails(
 
     monkeypatch.setattr(leerie, "_run_script", _real_conflict_script(staging))
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
-    monkeypatch.setattr(leerie, "_restore_tree", broken_reset)
+    monkeypatch.setattr(leerie, "_restore_tree_error", broken_reset)
     with pytest.raises(SystemExit):
         asyncio.run(leerie.integrate_wave(
             ["feat-001"], results, leerie_dir, _caps(leerie), st, MODELS,
             EFFORTS))
-    assert "back-out failed" in st.data["blocked"]["feat-001"]
+    assert "synthetic reset failure" in capsys.readouterr().err
+    assert st.data["unsettled"]["rewind"] == pre
     assert st.data.get("subtask_status", {}).get("feat-001") != "unconverged"
 
 

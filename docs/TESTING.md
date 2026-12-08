@@ -8078,6 +8078,17 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   a derived guard that no `reset --hard` runs outside the primitive, a
   back-out whose reset does not land never reports the work as gone, and
   the shell reset never `chmod`s through a symlink.
+- `tests/test_reset_that_does_not_land_is_pending.py` (8 tests, DESIGN §6
+  *A reset that does not land is pending*, #825): on real git, with the reset failing as
+  it did in the field (a stale `index.lock`), a run-branch rollback that
+  does not land stops the run with git's own error, keeps its `rewind`
+  entry and records `landed: false` with the error in the rollback row and
+  the ledger event; the resume (`_retake_pending_rewind`, wired into
+  `phase_execute` right after `setup-run.sh`) takes the same reset again,
+  or stops again with git's error, its rows still reading not landed;
+  `_rewind_run_branch` obeys the same rule, except a forward move (the
+  comment restore), which returns git's error and pins nothing; and the
+  subtask take-back of an interrupted re-drive round records git's error.
 - `tests/test_merge_leaves_staging_as_found.py` (2 tests, DESIGN §6½,
   review round 15 M3): on the real setup-run.sh, new-worktree.sh and
   integrate.sh, a merged `.gitignore` change that un-ignores a build's

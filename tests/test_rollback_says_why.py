@@ -179,10 +179,19 @@ def test_what_to_do_survives_the_pr_entry_cap(leerie):
     assert len(line) < leerie._PR_ENTRY_MAX + 20
 
 
-# What the direct callers of `_restore_tree` take away, by enclosing function.
+# What the direct callers of the restore (`_restore_tree`,
+# `_restore_tree_error`, and the run branch's `_rewind_run_branch`) take
+# away, by enclosing function.
 # None of it is a worker's round; a new entry here is a claim to check.
 NOT_A_ROUND = {
     "_roll_back_round": "the one way to roll a round back",
+    "_restore_tree": "the bool form of the primitive, for trees that are "
+                     "not the run branch",
+    "_rewind_run_branch": "the run branch's reset for a step that is no "
+                          "worker's round, written ahead",
+    "_retake_pending_rewind": "a resume taking again a reset the stopped "
+                              "process decided; its rows are already "
+                              "recorded",
     "_undo_interrupted_redrives": "records it: `_record_round_rollback`, "
                                   "since it may move a ref instead",
     "_sample": "the falsifier's disposable checkout, between samples",
@@ -211,7 +220,9 @@ def test_only_known_callers_reset_a_tree_without_a_reason():
             name = (ch.name if isinstance(
                 ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn)
             if (isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name)
-                    and ch.func.id == "_restore_tree"):
+                    and ch.func.id in ("_restore_tree",
+                                       "_restore_tree_error",
+                                       "_rewind_run_branch")):
                 callers.add(fn)
             walk(ch, name)
     walk(tree, "<module>")

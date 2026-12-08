@@ -520,25 +520,27 @@ def test_the_conformer_flip_writes_ahead(leerie, tmp_path, monkeypatch):
 
 # --- a failed rollback pins nothing ------------------------------------------
 
-def test_a_rollback_that_does_not_land_leaves_no_entry(leerie, tmp_path,
-                                                       monkeypatch):
-    """Its commits stay and ship (flagged in the PR): the tip is the
-    shipped tip, never the rollback's target."""
+def test_a_rollback_that_does_not_land_keeps_its_entry(leerie, tmp_path,
+                                                      monkeypatch):
+    """A reset that did not land is pending, not an outcome (DESIGN §6 *A
+    reset that does not land is pending*, #825): its entry stays, so the
+    bring-back publishes at most the rollback's target, never the commits
+    leerie decided to take away; the run stops with git's error."""
     from tests import test_integration_repair_loop as loop
     st, staging, p1, merge = loop._setup(leerie, tmp_path)
     seen: list[dict] = []
 
     async def no_land(tree, rev, *, where, branch):
         seen.append(_disk(st).get("unsettled") or {})
-        return False
-    monkeypatch.setattr(leerie, "_restore_tree", no_land)
-    ok = asyncio.run(leerie._roll_back_round(
-        st, staging, p1, worker="final conformer", label="round 1",
-        reason="r", causes=["unclean_tree"], where="w",
-        branch=_branch(st.run_id)))
-    assert ok is False
-    assert seen == [{"rewind": p1}]       # written ahead, on disk
-    assert "unsettled" not in _disk(st)   # and gone: nothing pinned
+        return "fatal: synthetic reset failure"
+    monkeypatch.setattr(leerie, "_restore_tree_error", no_land)
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie._roll_back_round(
+            st, staging, p1, worker="final conformer", label="round 1",
+            reason="r", causes=["unclean_tree"], where="w",
+            branch=_branch(st.run_id)))
+    assert seen == [{"rewind": p1}]                   # written ahead, on disk
+    assert _disk(st)["unsettled"] == {"rewind": p1}   # and kept: it pins p1
     st.release_lock()
 
 
@@ -765,75 +767,30 @@ def _is_call(stmt: ast.AST, name: str) -> bool:
 
 
 def _calls_restore_on_run_branch(stmt: ast.AST) -> bool:
-    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-               and n.func.id == "_restore_tree"
-               and any(kw.arg == "branch" and _names_run_branch(kw.value)
-                       for kw in n.keywords)
-               for n in ast.walk(stmt))
+    return (isinstance(stmt, ast.Call) and isinstance(stmt.func, ast.Name)
+            and stmt.func.id in ("_restore_tree", "_restore_tree_error")
+            and any(kw.arg == "branch" and _names_run_branch(kw.value)
+                    for kw in stmt.keywords))
 
 
 def test_no_restore_of_the_run_branch_skips_the_write_ahead():
-    """Outside `_roll_back_round` (tested by behaviour below), every
-    statement that restores staging on the run branch is the one between
-    `_rewind_ahead` and `_rewind_done`."""
-    bad, found = [], 0
+    """Every restore of staging on the run branch is in one of the two
+    primitives that write it ahead and keep it until it lands
+    (`_roll_back_round`, `_rewind_run_branch`, both tested by behaviour
+    below and in tests/test_reset_that_does_not_land_is_pending.py): no
+    other function calls the restore with the run branch."""
+    homes, bad = set(), []
     for fn in _functions():
-        if fn.name == "_roll_back_round":
-            continue
-        for node in (fn, *_owned(fn)):      # its own body, then nested ones
-            if node is not fn and isinstance(
-                    node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue                    # walked as its own `fn`
-            for field in ("body", "orelse", "finalbody"):
-                body = getattr(node, field, None)
-                if not isinstance(body, list):
-                    continue
-                for i, stmt in enumerate(body):
-                    if isinstance(stmt, (ast.FunctionDef,
-                                         ast.AsyncFunctionDef)):
-                        continue
-                    before = body[i - 1] if i else None
-                    after = body[i + 1] if i + 1 < len(body) else None
-                    ahead = (before is not None
-                             and _is_call(before, "_rewind_ahead"))
-                    if isinstance(stmt, ast.If):
-                        # `if not await _restore_tree(...)`: the reset is in
-                        # the condition, so both ways out of it settle.
-                        if not _calls_restore_on_run_branch(stmt.test):
-                            continue    # its own body is walked
-                        found += 1
-                        if not (ahead and stmt.body
-                                and _is_call(stmt.body[0], "_rewind_done")
-                                and ((stmt.orelse and _is_call(
-                                    stmt.orelse[0], "_rewind_done"))
-                                     or (after is not None and _is_call(
-                                         after, "_rewind_done")))):
-                            bad.append(f"{fn.name}:{stmt.lineno}")
-                        continue
-                    if isinstance(stmt, (ast.For, ast.While,
-                                         ast.Try, ast.With,
-                                         ast.AsyncWith, ast.AsyncFor)):
-                        # Its body is walked; a reset in its header is a
-                        # shape this guard does not know, so it fails.
-                        header = [getattr(stmt, f) for f in
-                                  ("test", "iter", "items")
-                                  if getattr(stmt, f, None) is not None]
-                        if any(_calls_restore_on_run_branch(h)
-                               for hs in header
-                               for h in (hs if isinstance(hs, list)
-                                         else [hs])):
-                            found += 1
-                            bad.append(f"{fn.name}:{stmt.lineno}")
-                        continue
-                    if not _calls_restore_on_run_branch(stmt):
-                        continue
-                    found += 1
-                    if not (ahead and after is not None
-                            and _is_call(after, "_rewind_done")):
-                        bad.append(f"{fn.name}:{stmt.lineno}")
-    assert found >= 6, found
-    assert not bad, ("restores of the run branch without the write-ahead "
-                     f"around them: {sorted(set(bad))}")
+        for node in _owned(fn):
+            if not _calls_restore_on_run_branch(node):
+                continue
+            if fn.name in ("_roll_back_round", "_rewind_run_branch"):
+                homes.add(fn.name)
+            else:
+                bad.append(f"{fn.name}:{node.lineno}")
+    assert homes == {"_rewind_run_branch"}, homes
+    assert not bad, ("restores of the run branch outside the write-ahead "
+                     f"primitives: {sorted(set(bad))}")
 
 
 def _argv_lists(fn: ast.AST):
@@ -852,7 +809,7 @@ def test_every_reset_and_ref_write_is_classified():
                 resets.add(fn.name)
             if "update-ref" in consts:
                 writers.add(fn.name)
-    assert resets == {"_restore_tree"}, resets
+    assert resets == {"_restore_tree_error"}, resets
     assert writers <= set(_UPDATE_REF_WRITERS), \
         writers - set(_UPDATE_REF_WRITERS)
     assert set(_UPDATE_REF_WRITERS) <= writers, \
@@ -865,16 +822,13 @@ def test_the_primitives_write_ahead_on_disk(leerie, tmp_path, monkeypatch):
     from tests import test_integration_repair_loop as loop
     st, staging, p1, merge = loop._setup(leerie, tmp_path)
     seen: list[dict] = []
-    real = leerie._restore_tree
+    real = leerie._restore_tree_error
 
     async def spy(tree, rev, *, where, branch):
         seen.append(_disk(st).get("unsettled") or {})
         return await real(tree, rev, where=where, branch=branch)
-    monkeypatch.setattr(leerie, "_restore_tree", spy)
-    leerie._rewind_ahead(st, p1)
-    assert asyncio.run(leerie._restore_tree(staging, p1, where="t",
-                                            branch=_branch(st.run_id)))
-    leerie._rewind_done(st)
+    monkeypatch.setattr(leerie, "_restore_tree_error", spy)
+    asyncio.run(leerie._rewind_run_branch(st, staging, p1, where="t"))
     assert asyncio.run(leerie._roll_back_round(
         st, staging, p1, worker="w", label="l", reason="r",
         causes=["unclean_tree"], where="t", branch=_branch(st.run_id)))
