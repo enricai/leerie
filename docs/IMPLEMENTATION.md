@@ -6574,7 +6574,8 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
     `_ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
     "acceptance-<label>")` in the evaluation worktree after its
     dependency install. The writer's validation places the set's files over the
-    tree leerie made at the own start (`_collect_acceptance_set`), without
+    tree leerie made at the own start (`_collect_acceptance_set`, in
+    `_validity_tree`), without
     the `_lexists_beneath` pre-check: a path the view has makes that run
     unmeasurable, which discards the set.
   - `_acceptance_parse_probe(…, *, place=())` — the probe's source is
@@ -8951,7 +8952,7 @@ Defaults in `DEFAULT_CAPS` and the per-worker `claude_p` call sites.
 | B\* confirm wall-time budget (`confirm_budget_sec`) | 1800 s | bounds one confirm's or discovery's reruns, its clock started when `_confirm_gate` returns — the gate wait is bounded by `confirm_gate_wait_sec` instead, so one call takes at most `confirm_gate_wait_sec` + `_CONFIRM_GATE_POLL_SEC` + `confirm_budget_sec` (2102 s at the defaults; DESIGN §9 *Which failures are new*, step 2), plus at most 1 s once (the `max(1.0, …)` floor under one rerun's timeout) and the uncharged host build-slot and (test axis) BLT-gate (`blt_parallel`) waits; a sized confirm's later passes (`_confirm_sized`) share it — each gets what the ones before it left, starts only with at least 1 s left and waits on no second gate (CI parity's passes share one base worktree, set up on the first pass and removed after the last, outside the budget); each rerun's timeout is the remaining budget, and `_capture_failing_test_ids`' as-written retry gets only what its rerun has left. A rerun the budget cuts short is not a run and ends the confirm (`budget_exhausted: true`); a candidate every finished rerun agreed on is then `new` / `confirmed` and listed in `budget_short`, or `budget_short_unsettled` where the caller's observation needs a finished pair or rerun (DESIGN §9 step 4); otherwise the usual typing applies. Not an operator setting (no flag, env var or `leerie.toml` key); 0 or less runs no gate and no rerun in every B\* user — the two confirms, `_intermittent_discovery`, `_acceptance_discover` and `_settle_by_execution`: every base-paired candidate is `budget_short_unsettled`. |
 | B\* intermittent discovery repeats (`confirm_intermittent_repeats`) | 20 | serial reruns of the import-coupled test files holding a suspect (an ID a measurement of a run tree failed, the base did not, with no verdict yet; none: no rerun) on the final tree, per final-tree ID diff (`_intermittent_discovery`), inside their own `confirm_budget_sec`; 0 disables discovery. Only the files whose 20 repeats all fit the budget by measured duration run; the rest are recorded skipped (never fewer repeats). At a 10.5% per-run failure rate, 20 repeats find the test with p ≈ 0.89; at p = 0.1, 2 repeats only 19%. |
 | held-out intermittent discovery repeats (`acceptance_intermittent_repeats`) | 10 | serial reruns, per confirmed set evaluation, of each defect file with held cases that did not end failing (`_acceptance_discover`), inside `confirm_budget_sec`, stopping at the first held case failing with no resource signature (DESIGN §8 *A held case that fails again is a failure, not a flake*). Clamped to 10 (`_ACCEPTANCE_INTERMITTENT_MAX`); 0 disables discovery. At the replay's p = 0.546 per run, a set misses the defect with probability 0.454¹¹ < 0.02%. |
-| tree-build backoff (`tree_build_backoff_sec`) | 30 s | `_tree_build_with_backoff`: the wait before the first retry of a held-out tree build — the validity tree (`_acceptance_tree`) and the writer's checkout with its install (`_write_acceptance_set`) — doubled before each later one, so with `deps_install_retries` 2 the three attempts span 90 s, longer than the same-minute host-wide events a build failure was measured to come from (DESIGN §8 *A validity tree that could not be built is a measurement failure*). 0 retries back to back. Not an operator setting. |
+| tree-build backoff (`tree_build_backoff_sec`) | 30 s | `_tree_build_with_backoff`: the wait before the first retry of a held-out tree build — the validity tree (`_validity_tree`), the disposable trees (`_acceptance_tree`) and the writer's checkout with its install (`_write_acceptance_set`) — doubled before each later one, so with `deps_install_retries` 2 the three attempts span 90 s, longer than the same-minute host-wide events a build failure was measured to come from (DESIGN §8 *A validity tree that could not be built is a measurement failure*). 0 retries back to back. Not an operator setting. |
 | dependency install retries (`deps_install_retries`) | 2 | per worktree per process: a memo hit in `_ensure_worktree_deps` on a failed install installs again while `_DEPS_FAILED[<tree>]` (failed installs in a row) is at most this; and `_retry_failed_baseline` measures a baseline whose install failed again at most this many times per process (DESIGN §9 *A failed install is no measurement*). 0 never retries. Not an operator setting. |
 | total worker invocations per run | 2000 (`--max-workers`, also `LEERIE_MAX_WORKERS` env or `max_workers` in `leerie.toml`) | the cheap, runtime backstop in `State.bump_workers()`: raises `WorkerError`, abort, state saved for `resume`. The complementary early check is `check_budget_feasibility()` at the plan/execute boundary (after `_schedule()`, before `_write_plan()`) — it estimates remaining `claude -p` calls from the planner output and `die()`s with `EXIT_BUDGET_INFEASIBLE=11` and a recommended `--max-workers` value before any implementer spawns. See DESIGN §13 *Budget feasibility — fail fast at the cheapest moment*. |
 | per-subtask call-estimate (for the feasibility preflight) | 3.0 (`subtask_call_estimate`) | not a runtime gate; consumed by `check_budget_feasibility()` as the per-subtask multiplier in its remaining-call estimate. Raised from 2.5 to absorb the per-subtask conformer completeness gate (DESIGN §9), whose `solution_defects` finding re-drives the implementer up to `completeness_retry_rounds` times. |
@@ -11194,6 +11195,9 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_load_kept_install`), `cache_set_differs`, `not_a_clone`,
     `inputs_changed` or `move_refused` — the values of the command record's
     `kept_rebuilt` (§14); a move pops it. Its callers map the result:
+    `async _validity_tree(st, caps, rev)` (the held-out validity tree,
+    `acceptance-validity-<sha12>`; §8 *The validity tree*) reads a non-`None`
+    non-zero add as its build attempt's error; and
     `async _prepare_eval_tree(st, caps, repo, wt, tip, *, log_path, label)
     -> str` ("ok" | "worktree_failed" | "deps_failed") calls it, returns
     "worktree_failed" on a non-`None` non-zero add, else runs
@@ -16496,11 +16500,34 @@ it*; *A validity tree that could not be built is a measurement failure*.
   (error, attempts)`: `build()` returns "" on success or its error; up to
   `1 + deps_install_retries` attempts, sleeping `tree_build_backoff_sec`
   (30) before the first retry and doubling before each later one, logging
-  each failed attempt. Used by `_acceptance_tree` (teardown, `worktree add`,
-  `_ensure_worktree_deps`) and by `_write_acceptance_set` for the writer's
+  each failed attempt. Used by `_validity_tree`
+  (`_reuse_or_rebuild_kept_tree`, `_ensure_worktree_deps`), by
+  `_acceptance_tree` (teardown, `worktree add`, `_ensure_worktree_deps`) and by `_write_acceptance_set` for the writer's
   checkout (`_remove_acceptance_checkout`, `_forget_installs`,
   `_acceptance_writer_checkout`, `_copy_task_references`,
   `_ensure_worktree_deps`), whose last error is the set's `infrastructure`.
+- **The validity tree.** `async _validity_tree(st, caps, rev) -> Path`
+  (DESIGN §8 *The validity tree is kept, one per commit*): the tree every
+  set validated at commit `rev` runs in, at `_helper_worktree_path(st,
+  f"acceptance-validity-{rev[:12]}")`, kept for the run. Under
+  `_validity_tree_lock()` (one `asyncio.Lock` per event loop, in
+  `_VALIDITY_TREE_LOCKS`, created lazily like `_confirm_lock`) it returns
+  the path at once when this process installed it at `rev`
+  (`realpath in _DEPS_INSTALLED` and `_KEPT_TREES[realpath] ==
+  (_run_repo(st), rev)`); otherwise `_tree_build_with_backoff` runs
+  `_reuse_or_rebuild_kept_tree(st, _run_repo(st), wt, rev)` (a non-`None`
+  non-zero add is the attempt's error) then `_ensure_worktree_deps(str(wt),
+  …, label_prefix="acceptance-validity", log_prefix="acceptance")` (log
+  `acceptance-validity.log`; False is the attempt's error,
+  `_DEPS_FAIL_REASON` or "dependency install failed"), and a last error
+  raises `AcceptanceTreeError` (`acceptance validity tree (rev …) not
+  built after N attempt(s): …`). `_write_acceptance_set`'s `_view()` calls
+  it once per set attempt (memoised there for the writer's own-start
+  retry; a raise is not memoised) and never removes it. Tests:
+  `tests/test_validity_tree_shared.py`.
+  `_acceptance_tree(st, caps, rev, name, label)` stays the disposable tree
+  of a caller that writes into it (`acceptance-audit`,
+  `acceptance-surrogate-view`, `acceptance-bar`), torn down on exit.
 - **Tests:** `tests/test_acceptance_unmeasured_resume.py`. In the test suite
   conftest's autouse `_no_tree_build_backoff` runs the function with no wait
   for any test whose subject is not the spacing; those that are carry
@@ -18630,8 +18657,8 @@ found "no worktree" for every subtask — pinned by
 `tests/test_subtask_worktree_path_sites.py`).
 The orchestrator's helper worktrees (`confirm-base`, `acceptance-eval`,
 `acceptance-audit`, `redrive-base`, `cases-base`, `ci-<name>`, `integ-<sid>-<side>`, and
-the `acceptance-<k>`/`acceptance-<k>-view`/`acceptance-rewrite-<k>`/
-`acceptance-rewrite-<k>-view`/`acceptance-surrogate`/`acceptance-surrogate-view`/`falsifier-*`
+the `acceptance-<k>`/`acceptance-validity-<sha12>`/`acceptance-rewrite-<k>`/
+`acceptance-surrogate`/`acceptance-surrogate-view`/`falsifier-*`
 checkouts) live
 at `_helper_worktree_path(st, name)` (`<run-dir>/worktrees.<alias>/<run-id[:12]>-
 <name>`), and every Python `git worktree add` is `_worktree_add_detached(st,

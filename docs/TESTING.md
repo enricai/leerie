@@ -11716,6 +11716,21 @@ in the view, and `tests/test_acceptance_unmeasured_pr.py` pins that
 `phase_acceptance_write` records infrastructure-failed sets apart from
 discarded ones.
 
+## The validity tree is kept, one per commit (#889)
+
+`tests/test_validity_tree_shared.py` drives the real `_acceptance_write_indices`,
+`_write_acceptance_set`, `_validity_tree` and kept-tree path over real git and
+real pytest, with only the writer stubbed. Three sets written side by side
+(`max_parallel` 3, each install held a moment so they overlap) make exactly one
+install of `acceptance-validity-<sha12>`, beside the three writers' own, and all
+six validation runs name that one tree, which is kept after the sets. A set
+written later at the same commit installs nothing more. A first install that
+fails is torn down and added again, and the set is valid: a failed build is
+never memoised. On origin/main the three tests fail (one `acceptance-<k>-view`
+install per set); with per-set trees restored all three fail, and with the
+"installed here" shortcut removed two fail (re-checking the shared tree while
+another set reads it breaks that set's validation).
+
 ## A measurement timeout is no verdict
 
 `tests/test_measurement_timeout_no_verdict.py` pins five bars. A sleeping
