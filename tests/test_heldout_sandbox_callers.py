@@ -654,3 +654,44 @@ def test_a_worker_promised_a_database_never_starts_without_it(
         "bash", str(leerie.REQUIRE_TEST_DB_SCRIPT)]
     assert req[8] == "--" and req[9] == "claude"
     assert plain[4] == "--" and plain[5] == "claude"
+
+
+def test_a_reask_gets_the_database_its_first_call_was_keyed_by(
+        leerie, run, monkeypatch):
+    """`claude_p(db_key=)` (#855): a re-ask's sid differs from its first
+    call's (`<label>-checks1`), and the self-check knows the database by the
+    first call's key (`_test_db_target(st, tree, label)`), so a re-ask that
+    passes `db_key=label` is started with that database's name — not one
+    keyed by its own sid, which the self-check reads as no database."""
+    rd, wt = run["run_dir"], _view(run)
+    seen: list = []
+
+    async def fake_invoke(cmd, cwd, timeout, sid, leerie_dir, verbosity,
+                          stdin_data=None, *, grants, **_kw):
+        seen.append(cmd)
+        return {"type": "result", "subtype": "success", "is_error": False,
+                "result": "{}", "structured_output": {
+                    "title": "t", "body": "b", "used_template": None}}
+    monkeypatch.setattr(leerie, "_invoke", fake_invoke)
+    monkeypatch.setattr(leerie, "_capture_call", lambda *a, **k: None)
+    monkeypatch.setattr(leerie, "_append_system_prompt_file_supported",
+                        lambda: False)
+    (rd / "logs").mkdir(exist_ok=True)
+    st = _St(run["user"], rd)
+    st.path = rd / "state.json"
+    st.data = {"verbosity": "quiet"}
+    st.bump_workers = lambda *a, **k: None
+    st.add_telemetry = lambda *a, **k: None
+    _prisma_repo(run["user"])
+    for kw in ({}, {"db_key": "grp"}):
+        asyncio.run(leerie.claude_p(
+            user_prompt="u", system_prompt="s", schema_key="pr_writer",
+            cwd=str(wt), allowed_tools=leerie.ACT_TOOLS, max_turns=1,
+            autonomous=False, caps=dict(leerie.DEFAULT_CAPS), st=st,
+            model="haiku", sid="grp-checks1", db=True, **kw))
+    own, keyed = seen
+    first = leerie._test_db_target(st, str(wt), "grp")[1]
+    by_sid = leerie._test_db_target(st, str(wt), "grp-checks1")[1]
+    assert first != by_sid
+    assert own[:5] == ["bash", str(SANDBOX_DB), str(wt), by_sid, "--"]
+    assert keyed[:5] == ["bash", str(SANDBOX_DB), str(wt), first, "--"]

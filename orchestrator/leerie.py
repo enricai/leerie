@@ -39531,6 +39531,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                    notes_id: str | None = None,
                    selfcheck_dir: str | None = None,
                    db: bool = False,
+                   db_key: str | None = None,
                    db_required: bool = False,
                    read_revisions: list[str] | None = None,
                    extra_reads: Sequence[str | Path] = (),
@@ -39554,7 +39555,9 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     leerie starts is ever unconfined*); elsewhere it is ignored. With
     `db_required` (a worker whose prompt names that database) the worker
     never starts without it: the spawn exits `TEST_DB_ABSENT_EXIT` instead
-    (`_test_db_argv(require=True)`).
+    (`_test_db_argv(require=True)`). `db_key` names that database (default
+    `sid`): a re-ask of a worker passes its first call's, so the database it
+    gets is the one that worker's self-check names (#855).
 
     `resume_session`, when set, continues that CLI session (`--resume`) with
     `user_prompt` as the next turn instead of starting a fresh one — the
@@ -39890,7 +39893,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         # `classifier` — measured p99 412 s — no longer holds its phase for
         # the same 90 minutes a full `implementer` legitimately needs.
         timeout = resolve_worker_timeout(schema_key, caps)
-        db_argv = (_test_db_argv(st, cwd, sid, require=db_required)
+        db_argv = (_test_db_argv(st, cwd, db_key or sid,
+                                 require=db_required)
                    if db else [])
 
         async def _spawn(retry_note: str) -> dict:
@@ -54902,7 +54906,8 @@ async def _fork_point(st: "State", sid: str) -> str:
 
 def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                         schema_key: str, system_prompt: str, model: str,
-                        effort: str | None, max_turns: int
+                        effort: str | None, max_turns: int,
+                        session_kw: dict | None = None
                         ) -> Callable[[str], Awaitable[None]]:
     """The re-ask of the SAME worker for `_clean_tree_gate`: its CLI session
     (the last `session_id` in its transcript, `_worker_log_path`, then in the
@@ -54913,8 +54918,13 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
     `claude_p`'s own. `kind` names the re-ask in its sid
     (`<log_sid>-<kind><n>`): `clean` for I1, `checks` for
     `_merge_check_gate`; one reasker serves both, so each re-ask resumes the
-    newest session whichever gate asked last."""
+    newest session whichever gate asked last. `session_kw` is the `claude_p`
+    keywords the worker's first call ran with (its notes and self-check
+    grants, its `PATH`, its database): a re-ask is the same worker, so it
+    runs with everything that call was given (DESIGN §8 *A worker leaves
+    its tree clean*, *Bounded*, #855)."""
     last = [log_sid]
+    kw = dict(session_kw or {})
 
     async def reask(note: str, kind: str = "clean") -> None:
         session = _log_session_id(
@@ -54928,7 +54938,7 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                        schema_key=schema_key, cwd=cwd,
                        allowed_tools=ACT_TOOLS, max_turns=max_turns,
                        autonomous=True, caps=caps, st=st, model=model,
-                       effort=effort, sid=sid, resume_session=session)
+                       effort=effort, sid=sid, resume_session=session, **kw)
         last.append(sid)
     return reask
 
@@ -87070,7 +87080,9 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
         st, caps, log_sid=f"{label}-run-test", cwd=str(staging),
         schema_key="implementer", system_prompt=_load_prompt("implementer"),
         model=models.get("implementer", MODEL_DEFAULT), effort=effort,
-        max_turns=120)
+        max_turns=120,
+        session_kw=_redrive_session(members, label=f"{label}-run-test",
+                                    bin_dir=None, db=False))
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"{label} run-test follow-up",
         reask=reask, branch=_compute_run_branch(st.run_id), base=pre_sha)
@@ -93219,6 +93231,24 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
     return "\n".join(parts)
 
 
+def _redrive_session(members: list[str], *, label: str,
+                     bin_dir: str | None, db: bool) -> dict:
+    """The `claude_p` keywords of a re-drive worker's session — its first
+    call (`_redrive_drive`) and every re-ask of it
+    (`_clean_tree_reasker(session_kw=)`) alike, so a resumed session keeps what
+    its first call was given (DESIGN §8 *A worker leaves its tree clean*,
+    *Bounded*, #855): its notes (`members[0]`'s), its database keyed by
+    `label` (the one the self-check's config names, `_test_db_target(st,
+    staging, label)`), and with `bin_dir` (the self-check's) that `bin/`
+    first on its `PATH` and its directory's grant."""
+    kw: dict = {"notes_id": members[0], "db": db, "db_key": label}
+    if bin_dir:
+        kw["env_extra"] = {"PATH": bin_dir + os.pathsep
+                           + os.environ.get("PATH", "")}
+        kw["selfcheck_dir"] = str(Path(bin_dir).parent)
+    return kw
+
+
 async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
                          models: dict, staging: Path, members: list[str],
                          note: str, *, effort: str | None,
@@ -93257,11 +93287,8 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
             allowed_tools=ACT_TOOLS, max_turns=120, autonomous=True,
             caps=caps, st=st,
             model=models.get("implementer", MODEL_DEFAULT),
-            effort=effort, sid=label, notes_id=members[0], db=db,
-            **({"env_extra": {"PATH": bin_dir + os.pathsep
-                              + os.environ.get("PATH", "")},
-                "selfcheck_dir": str(Path(bin_dir).parent)}
-               if bin_dir else {}))
+            effort=effort, sid=label,
+            **_redrive_session(members, label=label, bin_dir=bin_dir, db=db))
         out = {"status": res.get("status"),
                "summary": str(res.get("summary") or "")[:500]}
         if isinstance(res.get("probe_objections"), list):
@@ -96695,11 +96722,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         rnd=rnd, rounds=cap, merged=merged,
                         held_names=held_names, defect_shape=shape,
                         selfcheck=sc if sc and sc.get("command") else None)
+                    bin_dir = sc["bin"] if sc else None
+                    db = bool(shown or probe_sets)
                     ge["implementer"] = await _redrive_drive(
                         leerie_dir, st, caps, drive_models, staging, members,
-                        note, effort=effort, label=label,
-                        bin_dir=sc["bin"] if sc else None,
-                        db=bool(shown or probe_sets))
+                        note, effort=effort, label=label, bin_dir=bin_dir,
+                        db=db)
                     objs = _redrive_probe_objections(
                         ge["implementer"].pop("probe_objections", None),
                         probe_sets)
@@ -96714,43 +96742,49 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                 f"objected to probe {o['probe_test_file']} "
                                 f"({o['kind']}) — recorded unverified; it "
                                 "exempts nothing")
+                    # I1 (DESIGN §8 *A worker leaves its tree clean*): nothing
+                    # of leerie's is in staging (its self-check runs outside
+                    # it), so this sees exactly what the implementer left.
+                    # Still dirty after the re-asks, the group is rolled back
+                    # like any other and recorded. Every re-ask is the same
+                    # worker with its first call's session — notes, database,
+                    # the self-check on its PATH — and the self-check lives
+                    # until the last of them (DESIGN §8 *Bounded*, #855).
+                    reask = _clean_tree_reasker(
+                        st, caps, log_sid=label,
+                        cwd=str(staging), schema_key="implementer",
+                        system_prompt=_load_prompt("implementer"),
+                        model=drive_models.get("implementer", MODEL_DEFAULT),
+                        effort=effort, max_turns=120,
+                        session_kw=_redrive_session(members, label=label,
+                                                    bin_dir=bin_dir, db=db))
+                    unclean = await _clean_tree_gate(
+                        staging, caps=caps,
+                        label=f"delivery re-drive r{rnd} g{gi}", reask=reask,
+                        branch=_compute_run_branch(st.run_id), base=pre_sha)
+                    drive_mc: dict = {}
+                    if not unclean:
+                        # The merge checks its commit broke go back to the
+                        # same worker before the verdict (DESIGN §8 *A round's
+                        # worker sees the merge checks its commit broke*),
+                        # then I1 again.
+                        drive_mc, asked = await _merge_check_gate(
+                            st, caps, staging, pre_sha,
+                            label=f"redrive-r{rnd}g{gi}", reask=reask)
+                        if asked:
+                            ge["merge_check_reasks"] = asked
+                            unclean = await _clean_tree_gate(
+                                staging, caps=caps,
+                                label=f"delivery re-drive r{rnd} g{gi}",
+                                reask=reask,
+                                branch=_compute_run_branch(st.run_id),
+                                base=pre_sha)
                 finally:
                     if sc:
                         calls = _selfcheck_calls(sc)
                         if calls:
                             ge["selfcheck_calls"] = calls
                     _selfcheck_cleanup(sc)
-                # I1 (DESIGN §8 *A worker leaves its tree clean*): nothing of
-                # leerie's is in staging (its self-check runs outside it), so
-                # this sees exactly what the implementer left. Still dirty after
-                # the re-asks, the group is rolled back like any other and
-                # recorded.
-                reask = _clean_tree_reasker(
-                    st, caps, log_sid=label,
-                    cwd=str(staging), schema_key="implementer",
-                    system_prompt=_load_prompt("implementer"),
-                    model=drive_models.get("implementer", MODEL_DEFAULT),
-                    effort=effort, max_turns=120)
-                unclean = await _clean_tree_gate(
-                    staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
-                    reask=reask,
-                    branch=_compute_run_branch(st.run_id), base=pre_sha)
-                drive_mc: dict = {}
-                if not unclean:
-                    # The merge checks its commit broke go back to the same
-                    # worker before the verdict (DESIGN §8 *A round's worker
-                    # sees the merge checks its commit broke*), then I1 again.
-                    drive_mc, asked = await _merge_check_gate(
-                        st, caps, staging, pre_sha,
-                        label=f"redrive-r{rnd}g{gi}", reask=reask)
-                    if asked:
-                        ge["merge_check_reasks"] = asked
-                        unclean = await _clean_tree_gate(
-                            staging, caps=caps,
-                            label=f"delivery re-drive r{rnd} g{gi}",
-                            reask=reask,
-                            branch=_compute_run_branch(st.run_id),
-                            base=pre_sha)
                 if unclean:
                     ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
                     _record_unclean_tree(st, "delivery re-drive implementer",
@@ -101950,7 +101984,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 schema_key="implementer",
                 system_prompt=_load_prompt("implementer"),
                 model=models.get("implementer", MODEL_DEFAULT),
-                effort=efforts.get("implementer"), max_turns=120),
+                effort=efforts.get("implementer"), max_turns=120,
+                session_kw={"notes_id": sid}),
             branch=_compute_subtask_branch(st.run_id, sid),
             base=fork_base or None)
         if not left:
