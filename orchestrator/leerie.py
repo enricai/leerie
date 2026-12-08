@@ -66855,23 +66855,41 @@ def _delivery_entry_cite_status(cite: dict, entry: dict | None,
                                cache: dict | None = None) -> str:
     """One citation's status as a part's answer to its checklist `entry`
     (DESIGN §8 *A part's citation of the hunk its own entry lists locates
-    code too*): for an `addition` entry, a citation on the entry's path
-    sharing a line with its `line`–`end` shows the very lines the entry
-    asks about, so it is checked for its file, lines and content only —
-    `ok` when `_delivery_cite_located` says so. Every other citation is
-    `_verify_delivery_cite`'s, the base-status rule included (#612: a hunk
-    of a run-written test file outside a base-failing case was otherwise
-    unanswerable, asked again every round)."""
-    if isinstance(entry, dict) and entry.get("addition"):
+    code too*, *So does a part's citation of the file its own member entry
+    lists*): a citation inside the place its entry lists
+    (`_delivery_entry_place`) shows the very code the entry asks about, so
+    it is checked for its file, lines and content only — `ok` when
+    `_delivery_cite_located` says so. Every other citation is
+    `_verify_delivery_cite`'s, the base-status rule included (#612, #891:
+    a hunk, or a member, in a run-written test file outside a base-failing
+    case was otherwise unanswerable, asked again every round)."""
+    place = _delivery_entry_place(entry)
+    if place is not None:
         s = _delivery_cite_span(cite, tree)
-        lo = entry.get("line") or 0
-        hi = entry.get("end") or lo
-        if (s is not None and s[0] == str(entry.get("path") or "")
-                and s[1] <= hi and s[2] >= lo
+        if (s is not None and s[0] == place[0]
+                and s[1] <= place[2] and s[2] >= place[1]
                 and _delivery_cite_located(cite, tree, record, cache)[0]
                 == "ok"):
             return "ok"
     return _verify_delivery_cite(cite, tree, record, cache)
+
+
+def _delivery_entry_place(entry: dict | None) -> tuple[str, int, int] | None:
+    """`(path, lo, hi)`, the lines checklist `entry` lists (DESIGN §8 *So
+    does a part's citation of the file its own member entry lists*): an
+    `addition` hunk's `line`–`end`, a set member's whole file — a member is
+    a place in it, and the line that shows it handled need not be the one
+    a search first matched. None for an entry with no place: a declared
+    part, an `unlisted` set's entry, an empty `path`."""
+    if not isinstance(entry, dict) or entry.get("unlisted"):
+        return None
+    path = str(entry.get("path") or "")
+    if not path:
+        return None
+    if entry.get("addition"):
+        lo = entry.get("line") or 0
+        return path, lo, entry.get("end") or lo
+    return (path, 1, sys.maxsize) if "member_of" in entry else None
 
 
 def _delivery_part_entry(p: object, entries: object) -> dict | None:

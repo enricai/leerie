@@ -26230,8 +26230,9 @@ Two further disciplines sit at the §12 axis:
     wherever a part's citations are read: whether it answers its entry,
     whether its met holds, whether it is a citation that shows nothing
     or a refutation — and a decided part's own decision lines with it.
-    Every other citation — outside the entry's hunk, or by a part
-    answering an entry that lists no hunk — keeps the rule. Gating the
+    Every other citation — outside the place its entry lists (its hunk
+    here, a member's file below), or by a part answering an entry that
+    lists no place — keeps the rule. Gating the
     hunk's own lines on the base left every hunk of a run-written test
     file outside a base-failing case (a header comment, an import, a
     helper, a case that passes on the base too) unanswerable: its only
@@ -26239,6 +26240,26 @@ Two further disciplines sit at the §12 axis:
     to one-entry calls, and the item ended unknown after `d1_pack_items`
     rounds (#612: whole-diff items of 42–45 hunks left 1–3 unanswered in
     every sample, the judge 48% of the run's cost).
+    **So does a part's citation of the file its own member entry lists.**
+    A set's member (*… a set it quantifies over is listed before it is
+    judged*) is a place — a file, or a line of one — and its entry asks
+    whether the set's requirement holds there: a part answering it cites
+    that file's own code, the line that shows the member handled or out
+    of the requirement's reach, which need not be the line a search first
+    matched. A citation on the member's own file is checked for its file,
+    lines and content only; a hunk's place is its lines, a member's its
+    file. An entry that lists no place — a declared part, a set left to a
+    person — keeps the rule, and so does every citation outside its
+    entry's place. Gating the member's own file on the base left a member
+    in a test file the run changed unanswerable whenever no case there
+    fails on the base: its search hit was an import above every case, the
+    file's other lines a case that passes on the base too, so no citation
+    could answer it, and a met item ended `unknown` after a re-ask
+    (#891: every judge sample answered the member `met` citing its own
+    file; no citation outside a base-failing case counted, and the item
+    ended `unknown` at the pre-gate and at final detection). No
+    checklist entry the enumerator emits with a place is one no citation
+    of that place can answer.
   - **Unmeasured is no verdict.** No scoped test command, no report from
     the tree's own run, no base checkout or install, or fewer base reruns
     than B\* requires: nothing is excluded, exactly as before the rule — a

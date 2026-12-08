@@ -12037,6 +12037,27 @@ checklists it fails.
 normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
 on the lines it returns the window's start (0) instead of line 4.
 
+`tests/test_member_entry_answered_by_its_own_file.py` (DESIGN §8 *So does a
+part's citation of the file its own member entry lists*, #891) pins the same
+rule for a set's members, over a real git tree with a hand-built
+`_ExecutedRecord` base status for the run's test file's blob (one case fails
+on the base, one passes), so it runs where the real base measurement above
+cannot. `test_a_search_member_in_a_run_written_test_file_is_answered`
+(parametrized: the search hit's import line, and a base-passing case of the
+same file) drives the real `_delivery_judge_unmet`, only `claude_p` stubbed:
+the enumerator's search lists the test file at its import line, the judge
+cites the member's own file, and the item is met in one call and one sample,
+nothing uninspected, no gap. On origin/main each sample re-asked the member
+entry and the item ended `uninspected 3`, listed for a person.
+`test_every_entry_kind_with_a_place_is_answerable_by_its_own_lines` derives
+the guard from what the real `_delivery_enumeration` emits: every entry with
+a place in the test file (an added hunk, a search hit, a listed member with
+and without a line) is answered `ok` by a citation of its own lines that as
+evidence verifies nothing, a fabricated quote there stays `absent`, and the
+declared parts, the other file's hunk and an `unlisted` set's entries keep
+`test_outside_case` / `test_passes_on_base`. All three fail on origin/main
+and with `_delivery_entry_place`'s member branch returning None.
+
 ## A decision from surface text breaks only on a witness
 
 `tests/test_delivery_text_reads.py` pins DESIGN §8 *A decision from surface
