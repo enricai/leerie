@@ -2715,16 +2715,31 @@ record*): one line per confined repository command, at
   `(None, False)`; and `rebuilt`, the reason `_reuse_or_rebuild_kept_tree`
   made the tree afresh (`_KEPT_REBUILT.pop(realpath(tree), None)`). It
   declares the reason `kept_outputs` for a recipe run over `_DEPS_KEPT`
-  outputs and `install_retry` for one retried after a failed install
-  (`deps_install_retries`).
+  outputs, `install_retry` for one retried after a failed install
+  (`deps_install_retries`), and `new_path` for the first install at a path
+  the process has not installed at (`_INSTALL_PATHS`: realpaths, added
+  beside `_DEPS_INSTALLED` and never dropped, so a tree made again at a
+  path already installed — `_forget_installs`, a helper tree's teardown —
+  installs again with no reason).
+- The held-out discovery repeats (`_acceptance_discover`) run each file
+  inside `_command_purpose(reason="discovery_repeat")`, as B\*'s
+  (`_intermittent_discovery`) do.
+- The identity: `_command_identity(argv, run_dir)`, called by
+  `_record_command`. Every span of an argv token from `<run_dir
+  resolved>/measure/` to the next whitespace or quote becomes
+  `COMMAND_OWN_PLACEHOLDER` (`"<leerie>"`), and when the argv starts with
+  `_test_db_argv`'s wrapper (`bash <SANDBOX_DB_SCRIPT> <pkg> <name> --`)
+  every occurrence of `<name>` in any token (the `REQUIRE_TEST_DB_SCRIPT`
+  URL too) does as well.
 
 | field | value |
 |---|---|
 | `ts` | ISO-8601 end time |
 | `run_id` | the run directory's name |
 | `purpose` | `setup_hook`, `toolchain_install`, `corepack_enable`, `toolchain_query`, `install`, `measure`, `failing_ids`, `ci_parity`, `held_out`, `held_out_parse_probe`, `coverage`, `verify`, `test_db_check`, `falsifier_facts`, `ast_script` |
-| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat`, `calibrate`, `unloaded_rerun`, `ratchet_watch`, `kept_outputs`, `install_retry`; `[]` for a command nothing asked to repeat |
+| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat` (B\*'s and the held-out sets'), `calibrate`, `unloaded_rerun`, `ratchet_watch`, `kept_outputs`, `install_retry`, `new_path`; `[]` for a command nothing asked to repeat |
 | `label`, `argv`, `cwd` | as started (argv before the shim's wrapping); no environment value |
+| `identity` | `_command_identity(argv, run_dir)`: the argv with leerie's own output locations and test-database name replaced by `"<leerie>"` |
 | `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
 | `outcome`, `rc` | `exited` with its status; `timeout` or `error` with `rc` null |
 | `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
@@ -19335,7 +19350,7 @@ anywhere else and nothing adds to it while the run goes on.
 | `_report_items(events, fold, shipped, tree_of)` | Per `item:<n>` of `_fold_verdict_ledger`. `met_read_on_shipped_tree`: for a `met`, whether any verdict event of `item:<n>`, `item:<n>:before` or `item:<n>:after` with verdict `met`/`unmet` and non-empty `checks` has `tree` (else its commit's tree) equal to the shipped tree; null for any other verdict or with no shipped tree. |
 | `_report_rounds(rounds, events)` | From `rounds.ndjson`: one attempt per `begin` (by `seq`); its outcome is its `end`'s (`end.begin` names it), `open` with none; a `rollback` with `round_open: false` turns the latest attempt of that round id that ended `kept` into `kept_then_rolled_back` with the rollback's `causes`/`reason`. `per_item`: attempts whose `begin.items` name each key. With no `rounds.ndjson`: `source` `verdicts.ndjson`, `per_item` the number of distinct `round` values on each `item:`/`subtask:` key's events, `by_outcome`/`not_kept` null. |
 | `_report_is_no_work(body)` | Pure. Whether a folded verdict is a no-work decision: kind `task` or `satisfied`, or kind `subtask` with a check other than `operator` (its `dropped_subtasks` reason: a subtask dropped before it ran). |
-| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by (`argv`, `tree`, `placed`, `replaced`) when `tree` is set and `dirty` is `false`; every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]`, most redundant time first. |
+| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by (`identity` — `argv` for a record written before it existed —, `tree`, `placed`, `replaced`) when `tree` is set and `dirty` is `false`; every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
 
 Report fields:
 

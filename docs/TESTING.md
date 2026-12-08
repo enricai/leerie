@@ -2919,7 +2919,7 @@ report and asserts it equals the file. The other eight cover:
 - the round ledger's outcomes (kept, rolled back, interrupted, open, kept and
   undone later) and rounds per item;
 - rounds per item from the verdict ledger when no round ledger exists;
-- redundant command time: same argv on the same clean tree, asked or not, a
+- redundant command time: same identity on the same clean tree, asked or not, a
   dirty or another tree excluded, and held-out runs told apart by placed
   content;
 - a subtask dropped before it ran (as already satisfied) in `no_work`, with
@@ -12221,14 +12221,35 @@ drives the real `_measured_tree` to a tip whose tracked listing differs
 (a new file where no install entry looks, so the install key holds) with a
 second install entry in `pkg/`: every recipe record at the second tip names
 the key the following measurement names, `install_reused` true and
-`rerun_reasons` `["kept_outputs"]`; the first tip's say `null`, false, none.
+`rerun_reasons` `["kept_outputs"]`; the first tip's say `null`, false and
+`["new_path"]` (#816: a first install at a path is one the design asks for).
 `test_a_retried_install_says_why` runs a failing install twice under
-`deps_install_retries`: the retry's records carry `install_retry`.
+`deps_install_retries`: the retry's records carry `install_retry`, the first
+run's `new_path`.
 `tests/test_command_record.py::test_a_synchronous_spawn_records_the_declared_install`
 pins that `_ts_script_run`'s helper thread sees a `_command_install`
 declaration. All three fail on the parent commit; without the declaration
 around the recipe's spawn the kept-install test fails, without the context
 copy the synchronous one, without the two reasons both view-moves tests.
+
+A command's identity counts what it measures, and every designed repeat says
+why (#816). On a finished run the report saw none of 80 held-out discovery
+reruns (1,052 s) of one file on one tree with the same placed content — each
+argv carried a report path leerie named after its label, and none declared
+`discovery_repeat` — while it scored 41 first installs at 41 distinct paths,
+which the design requires, as unasked. `tests/test_redundant_command_identity.py`
+(4 tests) drives the real recorder and report: two real `_run_streaming` runs
+whose argv differ only in a report path under the real `_measure_dir` form one
+group under `"<leerie>"`, another file another command; two
+`_test_db_argv`-shaped argvs under two labels share one identity, the database
+URL included; the real held-out evaluation with real pytest records
+`discovery_repeat` on each of its 3 discovery reruns, all asked, none unasked;
+and the real `_ensure_worktree_deps` at two paths of one commit records
+`new_path` on both, while a tree made again at an installed path on the same
+commit installs with no reason and is the one unasked repeat. All 4 fail on the
+parent commit; without the path masking, the database-name masking, the
+discovery reason, the `new_path` reason or the never-dropped `_INSTALL_PATHS`,
+one test each fails.
 
 ## Every round leaves one begin and one end event (#716)
 
