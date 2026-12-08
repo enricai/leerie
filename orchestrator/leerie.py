@@ -36288,7 +36288,8 @@ def _forbidden_argvs(cmd: str, depth: int = 0,
 
 
 def _forbidden_argvs_env(cmd: str, depth: int = 0, keep_xargs: bool = False,
-                         env: frozenset[str] = frozenset()
+                         env: frozenset[str] = frozenset(),
+                         environ: Mapping[str, str] | None = None
                          ) -> list[tuple[list[str], frozenset[str]]]:
     """`_forbidden_argvs` with the environment each argv runs in (DESIGN §9
     *A script's environment is part of what it runs*): a set of tokens —
@@ -36296,14 +36297,20 @@ def _forbidden_argvs_env(cmd: str, depth: int = 0, keep_xargs: bool = False,
     `envfile:<path>` (a file an env wrapper loads), `env-cmd -e <env>` —
     collected from the words the unwrapping drops. A command's
     `export`/bare assignment/`source` statements count for every argv of
-    the command, which can only over-read it."""
+    the command, which can only over-read it. Given `environ` (the
+    environment the command runs in), the command's own statements count
+    only as the shell reads them (`_forbidden_env_statements_reaching`); a
+    nested shell's are still over-read."""
     if depth > _FORBID_MAX_DEPTH or not isinstance(cmd, str):
         return []
     argvs = [[w.replace(_QUOTED_SPACE, " ") for w in seg.split()]
              for seg in _shell_subcommands(cmd)]
     shared = set(env)
-    for argv in argvs:
-        shared |= _forbidden_env_statement(argv)
+    if environ is not None:
+        shared |= _forbidden_env_statements_reaching(argvs, environ, env)
+    else:
+        for argv in argvs:
+            shared |= _forbidden_env_statement(argv)
     out: list[tuple[list[str], frozenset[str]]] = []
     for argv in argvs:
         out.extend(_forbidden_normalize(argv, depth, keep_xargs,
@@ -36313,17 +36320,58 @@ def _forbidden_argvs_env(cmd: str, depth: int = 0, keep_xargs: bool = False,
 
 def _forbidden_env_statement(argv: list[str]) -> set[str]:
     """The environment tokens a shell statement sets for the commands after
-    it: `export`/`declare`/`typeset`/`readonly` assignments, an
+    it: `export`/`declare`/`typeset`/`local`/`readonly` assignments, an
     assignment-only statement, and `source`/`.` of a file."""
     if not argv:
         return set()
     if all(_FORBID_ASSIGN.match(w) for w in argv):
         return set(argv)
-    if argv[0] in ("export", "declare", "typeset", "readonly"):
+    if argv[0] in ("export", "declare", "typeset", "local", "readonly"):
         return {w for w in argv[1:] if _FORBID_ASSIGN.match(w)}
     if argv[0] in ("source", ".") and len(argv) > 1:
         return {"envfile:" + _forbidden_operand(argv[1])}
     return set()
+
+
+def _forbidden_env_statements_reaching(argvs: list[list[str]],
+                                       environ: Mapping[str, str],
+                                       env: frozenset[str]) -> set[str]:
+    """The tokens of `argvs`' statements (`_forbidden_env_statement`, after
+    leading control words) that reach the environment of the commands after
+    them or change how the shell runs them (DESIGN §8 *A base-tree reader's
+    git names only the commits it is given*). A plain assignment is a shell
+    variable: it counts only when its name is exported — by `export`, by
+    `declare`/`typeset`/`local` with `-x`, by `set -a`/`set -o allexport`,
+    or by being in `environ` or an inherited token of `env` — or is one
+    bash gives a meaning (not `_reader_own_name`). An `export` assignment
+    and a sourced file always count."""
+    stmts: list[list[str]] = []
+    for argv in argvs:
+        while argv and argv[0] in READER_CONTROL_WORDS:
+            argv = argv[1:]
+        if argv:
+            stmts.append(argv)
+    exported = set(environ) | {t.split("=", 1)[0] for t in env}
+    allexport = False
+    for a in stmts:
+        if a[0] == "export" or (
+                a[0] in ("declare", "typeset", "local") and any(
+                    re.fullmatch(r"[-+][A-Za-z]*x[A-Za-z]*", w)
+                    for w in a[1:])):
+            exported |= {w.split("=", 1)[0] for w in a[1:]
+                         if not w.startswith(("-", "+"))}
+        if a[0] == "set" and (
+                any(re.fullmatch(r"-[A-Za-z]*a[A-Za-z]*", w) for w in a[1:])
+                or "allexport" in a[1:]):
+            allexport = True
+    out: set[str] = set()
+    for a in stmts:
+        for tok in _forbidden_env_statement(a):
+            name, eq, _val = tok.partition("=")
+            if (not eq or a[0] == "export" or allexport or name in exported
+                    or not _reader_own_name(name, environ)):
+                out.add(tok)
+    return out
 
 
 def _forbidden_interp_head(word: str) -> str:
@@ -38645,16 +38693,43 @@ READER_SHELL_BUILTINS = frozenset({
 _READER_READ_FLAGS = frozenset({"-r", "-s", "-e", "-rs", "-sr", "-re",
                                 "-er", "-se", "-es"})
 _READER_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
-_READER_VAR_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+_READER_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The names bash itself gives a meaning: bash(1) *Shell Variables* (bash
+# 5.3; the image's 5.2 has a subset), and the other names its own
+# special-variable handlers read (terminal, locale catalogue, time zone).
+# Assigning one changes how the shell runs what follows (`IFS` splits,
+# `CDPATH` moves a `cd`, `EXECIGNORE` picks another program), exported or
+# not; any other name the environment does not hold is the command's own.
+BASH_SHELL_VARIABLES = frozenset("""
+    BASH BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0
+    BASH_CMDS BASH_COMMAND BASH_COMPAT BASH_ENV BASH_EXECUTION_STRING
+    BASH_LINENO BASH_LOADABLES_PATH BASH_MONOSECONDS BASH_REMATCH BASH_SOURCE
+    BASH_SUBSHELL BASH_TRAPSIG BASH_VERSINFO BASH_VERSION BASH_XTRACEFD CDPATH
+    CHILD_MAX COLUMNS COMPREPLY COMP_CWORD COMP_KEY COMP_LINE COMP_POINT
+    COMP_TYPE COMP_WORDBREAKS COMP_WORDS COPROC DIRSTACK EMACS ENV
+    EPOCHREALTIME EPOCHSECONDS EUID EXECIGNORE FCEDIT FIGNORE FUNCNAME
+    FUNCNEST GLOBIGNORE GLOBSORT GROUPS HISTCMD HISTCONTROL HISTFILE
+    HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT HOME HOSTFILE HOSTNAME
+    HOSTTYPE IFS IGNOREEOF INPUTRC INSIDE_EMACS LANG LC_ALL LC_COLLATE
+    LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME LINENO LINES MACHTYPE MAIL
+    MAILCHECK MAILPATH MAPFILE OLDPWD OPTARG OPTERR OPTIND OSTYPE PATH
+    PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2
+    PS3 PS4 PWD RANDOM READLINE_ARGUMENT READLINE_LINE READLINE_MARK
+    READLINE_POINT REPLY SECONDS SHELL SHELLOPTS SHLVL SRANDOM TIMEFORMAT
+    TMOUT TMPDIR UID _ auto_resume histchars
+    TERM TERMCAP TERMINFO TEXTDOMAIN TEXTDOMAINDIR TZ ignoreeof
+""".split())
 # A `${name=…}` / `${name:=…}` expansion assigns `name`.
 _READER_EXPANSION_ASSIGN = re.compile(r"\$\{[^}]*=")
 
 
 def _reader_own_name(name: str, env: Mapping[str, str]) -> bool:
-    """A reader's own variable: a name bash and the environment give no
-    meaning (theirs are upper-case or set), so assigning it changes neither
-    what a later command runs nor how."""
-    return bool(_READER_VAR_NAME.fullmatch(name)) and name not in env
+    """A reader's own variable: a name neither bash
+    (`BASH_SHELL_VARIABLES`) nor the environment gives a meaning, so
+    assigning it changes neither what a later command runs nor how. Not
+    decided by case: an unexported `B` is no more git's than `b` is."""
+    return (bool(_READER_VAR_NAME.fullmatch(name))
+            and name not in BASH_SHELL_VARIABLES and name not in env)
 
 
 def _reader_builtin_assigns_only_its_own(words: list[str],
@@ -39110,7 +39185,8 @@ def _reader_expand(words: list[str], values: Mapping[str, set[str] | None]
 
 
 def _base_tree_git_denial(command: object, reader: Mapping, *,
-                          root: str, cwd: str) -> str | None:
+                          root: str, cwd: str,
+                          env: Mapping[str, str]) -> str | None:
     """Why a base-tree reader's `command` is denied, or None (DESIGN §8 *A
     base-tree reader's git names only the commits it is given*): a git it
     runs, in any spelling the forbidden-command matcher reads, that the
@@ -39120,7 +39196,8 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
     a commit in `reader["revisions"]`. Its revisions are resolved in `cwd`,
     so a command that runs git and leaves `root` (a `cd`/`pushd` to anywhere
     outside it, or to anything but one literal word; a `popd`) is denied:
-    its git would read another repository's refs."""
+    its git would read another repository's refs. `env` is the environment
+    the command runs in: an assignment to a name it holds reaches git's."""
     if not isinstance(command, str) or not command.strip():
         return None
     verbs = {p.split()[1] for p in reader.get("allow") or []
@@ -39130,7 +39207,7 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
                  if isinstance(r, str) and r]
     values: dict[str, set[str] | None] | None = None
     allowed: set[str] | None = None
-    argvs = _forbidden_argvs_env(command, keep_xargs=True)
+    argvs = _forbidden_argvs_env(command, keep_xargs=True, environ=env)
     root_r = os.path.realpath(root)
     runs_git = any(os.path.basename((a[1:] if a[:1] == ["xargs"] else a)[0])
                    == "git" for a, _e in argvs
@@ -39143,7 +39220,7 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
                         + os.sep).startswith(root_r + os.sep))):
             return (f"`{' '.join(argv)}`: this session's git reads only its "
                     "own working directory's repository")
-    for argv, env in argvs:
+    for argv, genv in argvs:
         under_xargs = bool(argv) and argv[0] == "xargs"
         words = argv[1:] if under_xargs else argv
         if not words or os.path.basename(words[0]) != "git":
@@ -39152,13 +39229,16 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
         if under_xargs:
             return (f"`{text}`: git under xargs takes its arguments from "
                     "input; this session's git names its revisions literally")
-        # A lower-case name is the reader's own variable (git reads none);
-        # any other token (`GIT_DIR=`, `IFS=`, `env -C <dir>`, an env file)
-        # changes the repository git reads or how its words split.
-        if any(not re.fullmatch(r"[a-z_][a-z0-9_]*=.*", t, re.S)
-               for t in env):
-            return (f"`{text}`: git with an environment assignment can reach "
-                    "another repository in this session")
+        # Whatever reaches git's environment or how the shell runs it
+        # (`GIT_DIR=/x git`, `export GIT_DIR=`, `IFS=`, `env -C <dir>`, an
+        # env file) can change the repository git reads or how its words
+        # split, whatever its name; a plain statement of the reader's own
+        # variable is neither: its value is checked below, as an expansion.
+        if genv:
+            return (f"`{text}`: git with an exported, prefixed or shell "
+                    "setting (`export`, `NAME=… git`, `env`, `IFS=`) can "
+                    "reach another repository in this session; a plain "
+                    "`name=<value>;` statement is the command's own")
         # Words after a literal `--` are paths, whatever they expand to.
         cut = words.index("--") if "--" in words else len(words)
         if values is None:
@@ -39233,7 +39313,7 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
         foreign = (_base_tree_git_denial(
                        command, reader,
                        root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
-                       cwd=cwd)
+                       cwd=cwd, env=os.environ)
                    if reader is not None and isinstance(
                        reader.get("revisions"), list)
                    and not hit and not kill else None)

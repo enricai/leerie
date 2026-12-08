@@ -12418,6 +12418,27 @@ hook's deny disabled 45 of the 71 are red, with 2 in
 `test_git_show_head_grant.py` and 7 in `test_reader_shell_grant.py`; with
 only the leave-the-tree rule removed, its own test is red.
 
+A plain statement is a shell variable, not git's environment (#873): a
+delivery judge's `B=<run base>; git diff --stat $B` was refused as "git
+with an environment assignment" because every assignment statement was
+read as git's environment and only a lower-case name let through. In the
+same file, through the same real hook: that form (and `BASE=`, `b=`) is
+granted outright (`ALLOW`, not left to the CLI) for the commit the call
+names, `B=other` still denied by its value; a setting that reaches git or
+how bash runs it is denied with the new reason, whatever its name — a
+prefix, `env -C`, `export` (before or after the assignment), `declare -x`,
+`local -x`, `set -a`/`-ea`/`-o allexport`, an export inside `if … then`,
+`source`, `IFS=`, `CDPATH=` (15 cases); and a name the hook's environment
+holds is denied in either case while granted when it does not hold it.
+`test_reader_shell_grant.py::test_the_readers_own_name_is_not_decided_by_case`
+pins the grant's side: `F=` granted, `IFS=`, `CDPATH=`, `histchars=` and
+`read HOME` left to the CLI. Against origin/main's `leerie.py` all 17 new
+cases in `test_base_tree_git_refs.py` and the 1 in
+`test_reader_shell_grant.py` are red; with `_base_tree_git_denial` back on
+the over-read environment (no `environ=`) 5 tests in
+`test_base_tree_git_refs.py` are red; with `_reader_own_name` back on
+lower-case names 3 are red (2 in that file, 1 in `test_reader_shell_grant.py`).
+
 ## A base-tree reader's repository holds only the commits it is given
 
 A git that a base-tree reader's granted program starts (`awk`'s `system()`

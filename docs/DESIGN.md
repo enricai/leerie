@@ -21666,7 +21666,9 @@ subshells, `$(…)` and backticks), and the call is allowed when each one is
   header, a reader builtin (`echo`, `printf`, `read`, `test`, `[`, `true`,
   `false`, `:`, `shift`, `break`, `continue`, `set --`), a `cd` to a
   literal path inside the worker's working directory, or an assignment to a
-  lower-case name the environment does not hold — never a prefix assignment
+  name that neither the environment holds nor bash gives a meaning (its own
+  variables, as its manual lists them: `IFS`, `PATH`, `CDPATH`, … — never
+  decided by the name's case) — never a prefix assignment
   to a program, since that reaches the program's environment. Whatever
   assigns is held to the same names: `read`'s, `printf -v`'s and a
   `${name:=…}` expansion's, and `[[`, whose arithmetic can assign any
@@ -21734,10 +21736,18 @@ pipelines, loops, substitutions, `sh -c`, `env`, `eval`), is denied when
   `cat-file`, `blame`, `branch`, `reflog` and the rest walk history or other
   refs, and the grant is the discipline;
 - it takes a global option (`-C`, `--git-dir`, `-c`, …) other than
-  `--no-pager`, or an environment setting other than the reader's own
-  lower-case variables (`GIT_DIR=`, `IFS=`, `env -C <dir>`): either
-  reaches another repository, splits its words otherwise or runs a
-  program; or it runs under `xargs`, whose arguments come from its input;
+  `--no-pager`, or any setting that reaches its environment or changes how
+  the shell runs it: a prefix or `env` assignment (`GIT_DIR=/x git …`, `env
+  -C <dir>`), a file `source`d, an assignment to a name exported (`export`,
+  `declare -x`, `local -x`, `set -a`, or one the environment already
+  holds), or to one of bash's own variables (`IFS=`, `CDPATH=`); either
+  reaches another repository, splits its words otherwise or runs a program
+  — whatever the name, since which names git and what it runs read is no
+  list leerie holds.
+  A plain assignment statement of any other name (`B=<sha>; git diff $B`)
+  is a shell variable, not git's environment: its value is an expansion,
+  checked as one (below). Or it runs under `xargs`, whose arguments come
+  from its input;
 - the command leaves the worker's working directory (`cd` or `pushd` to a
   path outside it or to anything but one literal word, `popd`): its
   revisions are resolved in the worker's own repository, and git run
@@ -21767,6 +21777,18 @@ is told the change since (`git diff <pre> HEAD`). No other base-tree reader
 is given one, so HEAD is all it reads. A deny costs the worker one turn and
 names the rule; the prompts keep stating discipline (1), now as
 documentation.
+
+Until #873 the environment rule read every assignment statement in the
+command as git's environment and let through only lower-case names, the
+case standing in for both "git reads it" and "bash gives it meaning". A
+delivery judge's natural `B=<run base>; git diff --stat $B` was refused 52
+times in one run (49 delivery-judge, 3 ratchet refusals, of 133 tool
+failures), each a lost turn retried with the commit spelled out, and the
+reader rule above, deciding by the same case, left it to the CLI, which
+refuses any variable. What reaches a program's environment is the shell's
+mechanics — a prefix, `env`, an export or a name already exported — and
+what bash gives meaning is its own documented variables, so both rules
+decide by those.
 
 **A base-tree reader's repository holds only the commits it is given.**
 *Designed 2026-12-04 (#662).* Discipline (1) — a base-tree reader reads
