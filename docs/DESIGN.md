@@ -2516,6 +2516,25 @@ above is unchanged.
     and the run finished with its 10 newly failing tests on the tree that
     shipped. The round ledger said `rolled_back`, and git's reason was
     never read.
+  - *The same holds for every tree whose commits reach the run branch.* A
+    subtask's branch is merged into the run branch, so a reset of it
+    leerie decided (a conformer round's rollback, a coverage re-drive's,
+    the take-back of an interrupted re-drive round) that does not land
+    is pending too. Its target is written ahead, per subtask, before the
+    reset and dropped once it has landed; it is not an `unsettled` entry,
+    which pins the run branch's settled tip, and a subtask's commit is no
+    commit of that branch. A reset that does not land records git's error
+    the same way and stops the run, its entry kept. The resume takes it
+    again right after staging is set up, before any baseline, wave,
+    settle, merge or judge, since a subtask stopped inside its settle can
+    already read `complete`; one that still does not land stops the run
+    again. The interrupted re-drive's take-back keeps its own marker
+    instead: a stop leaves it, and the resume's take-back at the top of
+    the wave tries again before anything of that wave runs. It no longer
+    re-runs the attempt on top of the commits it decided to take away.
+    Run evidence drove this (#860): a subtask rollback that did not land
+    returned its failure to callers that all ignored it, and integration
+    merged the round's commits.
   - *The settled tip* is the merge base of the tip and every recorded
     commit: the newest commit none of the pending steps can take away. With
     nothing recorded it is the tip, as before. So a normal run, or a run
@@ -8060,7 +8079,9 @@ back, the round paid for again (#707). A resume that finds one rolls the
 work back to that commit, restores the status the round started from, and
 treats the round as not done — a coverage record is evaluated again — and
 the "complete but not yet integrated" path refuses any subtask still
-carrying the marker. The round reached no verdict, so its charge is handed
+carrying the marker. A take-back that does not land stops the run with
+git's error and its marker kept, so the resume takes it back again (§6 *A
+reset that does not land is pending*). The round reached no verdict, so its charge is handed
 back, once (§13 *A round a crash interrupted hands its charge back,
 once*). The re-drives that work under a status they did not earn, and how
 each is covered:
