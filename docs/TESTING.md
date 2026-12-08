@@ -12414,3 +12414,46 @@ the follow-up have no re-ask); with `_merge_check_gate` disabled the five
 behaviour tests fail; with only the follow-up's gate call removed, its
 test fails; with the ratchet's reuse removed three fail, each on the
 measurement the ratchet then repeats.
+
+## The base's merge checks run beside the waves (#830)
+
+DESIGN §9 *The base's merge checks run beside the waves*. On one finished
+run, wave 1 waited 45 minutes for the base's merge checks and browser suite,
+which nothing in a wave reads. `tests/test_ci_parity_beside_waves.py`
+drives the real `phase_execute`, `_capture_ci_parity_baseline`,
+`_run_ci_parity_baseline`, `_finish_if_every_fix_absent_on_base` and
+`_run_phases`. Stubbed: the subtask settle and integration, the browser
+suite's run at the base, and, on the real-git path, only
+`tests/test_ci_parity.py`'s stubs, with the check's process held behind an
+event. Pinned:
+- wave 1's settle runs while the base's suite is still running, reading
+  discovery's whole record (`axis_env` value, `discovery` present), and
+  after the waves `ci_parity` is the finished baseline (`baseline_done`,
+  `base_sha`, the suite viable with its base counts)
+  (`test_first_wave_starts_while_the_base_checks_run`);
+- the no-work check inside the waves waits for it and its falsifier reads
+  the finished browser channel
+  (`test_the_no_work_check_waits_for_the_base_checks`);
+- a reader cancelled while it waits leaves the baseline running to its
+  record (`test_a_cancelled_reader_does_not_cancel_the_base_checks`);
+- an error is logged at the reader, nothing saved as done
+  (`test_an_error_in_the_base_checks_is_advisory_at_the_reader`), and so is
+  one no reader awaited before the waves were left
+  (`test_an_error_no_reader_awaited_is_logged_when_the_waves_are_left`);
+- real git: a breaking commit to staging while the check is held leaves
+  `base_sha` the original HEAD and the build a plain gate with rc 0
+  (`test_the_base_commit_is_read_before_staging_moves`); a baseline cancelled
+  mid-check removes its `ci-base` tree and saves nothing
+  (`test_cancelling_removes_the_base_tree_and_saves_nothing`);
+- a `die` inside a wave cancels the baseline and its teardown runs before
+  `_run_phases` is left
+  (`test_leaving_the_waves_by_a_stop_cancels_the_base_checks`).
+
+On origin/main the first seven fail, the first because wave 1's settle saw
+`baseline_done`; the eighth was added in review. Six mutations each fail
+exactly their own test: awaiting the baseline before the waves, or dropping
+the wave-end await, fails the first; dropping the await in
+`_finish_if_every_fix_absent_on_base`, the no-work test; reading the base
+commit inside the task, the real-git base test; dropping `_run_phases`'
+cancel, the stop test; skipping an already-ended task in
+`_cancel_ci_parity_baseline`, the unawaited-error test.

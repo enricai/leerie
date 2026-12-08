@@ -18,7 +18,8 @@ import subprocess
 
 import pytest
 
-from tests.conftest import _run, relocate_into_run_repo, run_git_out
+from tests.conftest import (_run, ci_parity_baseline_to_end,
+                            relocate_into_run_repo, run_git_out)
 
 WORKFLOW = """\
 name: ci
@@ -128,8 +129,8 @@ def _phase4(env):
     _run(lr._discover_ci_checks(env["run_dir"], st, env["caps"], models,
                                 efforts))
     _run(lr._capture_conformance_baseline(env["run_dir"], st, env["caps"]))
-    _run(lr._capture_ci_parity_baseline(env["run_dir"], st, env["caps"],
-                                        models, efforts))
+    _run(ci_parity_baseline_to_end(lr, env["run_dir"], st, env["caps"],
+                                   models, efforts))
 
 
 # ---- the real path ---------------------------------------------------------
@@ -160,8 +161,8 @@ def test_once_ci_parity_ran_the_base_build_axis_is_green(leerie, env):
     merge checks are discovered, the base build axis is measured in the
     check's environment, and CI parity and the axis agree."""
     lr, st = env["leerie"], env["st"]
-    _run(lr._capture_ci_parity_baseline(
-        env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
+    _run(ci_parity_baseline_to_end(
+        lr, env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
         {"ci_checks": "medium"}))
     _run(lr._capture_conformance_baseline(env["run_dir"], st, env["caps"]))
     build = st.data["conformance"]["_baseline"]["axes"]["build"]

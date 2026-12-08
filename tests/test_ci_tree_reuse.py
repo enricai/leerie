@@ -27,6 +27,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 from test_ci_parity import PY, _check, _commit, _git, _run, env  # noqa: E402,F401
+from tests.conftest import ci_parity_baseline_to_end  # noqa: E402
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -128,8 +129,8 @@ def ci(leerie, env):
                strict=[PY, "lint.py", "src", "--strict"])]
     env["caps"]["confirm_pairs"] = 1
     env["caps"]["confirm_pairs_escalated"] = 1
-    _run(leerie._capture_ci_parity_baseline(
-        env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
+    _run(ci_parity_baseline_to_end(
+        leerie, env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
         {"ci_checks": "medium"}))
     recs = {c["id"]: c for c in st.data["ci_parity"]["checks"]}
     assert recs["check"].get("gate") == "plain", recs["check"]

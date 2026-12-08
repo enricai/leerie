@@ -29322,6 +29322,31 @@ on the final tree:
    recorded up to the last red one once (*A merge check's rerun sees what
    its measurement saw*, below).
 
+**The base's merge checks run beside the waves.** *Decided 2026-12-08, from
+issue #830.* The baseline (step 3, then the browser suite's run at the base)
+was awaited before the first wave, though nothing a wave does reads what it
+executes: on one finished run, the base's checks run one after another took
+45 minutes after the base-health baseline, 24 of them the browser suite alone,
+and the first reader came 1.5 hours after wave 1 started. **Invariant: a
+measurement runs no earlier than its inputs are ready and blocks nothing that
+does not read it.** So the baseline is two halves. What the base's checks are
+— discovery, selection (whose provenance reads the base's files) and the base
+commit — is decided on the untouched staging before the first wave, since the
+waves move staging. Running them, in their own trees detached at that commit,
+which no wave's commit changes, runs beside the waves, held by the build slots
+and the execution lock as every other measurement is. Each reader awaits it
+before it reads: after the last wave (every step after the waves reads CI
+parity: the acceptance and delivery gates, detection, the re-drive, the final
+pass), and inside the waves the one step whose readers can run there (*A plan
+whose fixes are all already on HEAD ends as no work*, §8: its falsifier and
+held-out sets read the browser channel, its outcome reads CI parity). A reader
+cancelled while it waits does not cancel the baseline. The run's `ci_parity`
+record is replaced only by the finished baseline, never by a part of it, so
+what discovery recorded (which the waves read for a command's environment)
+stays whole until then. Any other way out of the waves (no work, a stop, a
+crash) cancels the baseline and removes its trees; its record is not saved,
+so a resume runs it again, as before.
+
 **An axis command runs in the environment its merge check declares.**
 *Decided 2026-12-04, from issue #678.* The build axis ran the repository's
 build command with no environment of its own: it failed at config load for
