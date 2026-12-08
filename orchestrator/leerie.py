@@ -82977,6 +82977,27 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 if own_store:
                     with contextlib.suppress(OSError):
                         _rmtree_owned(Path(own_store["dir"]))
+        if (rec.get("confirmed") and not base_claim
+                and rec.get("probe_saved") and _ratchet_watch(st)):
+            # Confirmed on execution, but measured against no probe the run
+            # kept: one that pulls against a kept probe is a trade-off on a
+            # line the task does not fix, never fresh unmet evidence (DESIGN
+            # §8 *A new probe that pulls against a kept probe is a
+            # trade-off, not unmet evidence*). Decided before the reading,
+            # and whatever it would be: whether the task requires what the
+            # probe asserts is another question, and a pulling probe is no
+            # evidence whatever its answer, so it is never asked (#819).
+            v = await _probe_tradeoff_verdict(st, caps, models, efforts,
+                                              normalized, i, rec)
+            pulls = sorted({p_["item_index"] for p_ in v.get("pairs") or []
+                            if p_.get("status") == "pulls"})
+            rec["tradeoff"] = {"key": v.get("key"), "status": v["status"],
+                               "pulls_against": pulls}
+            if v["status"] == "pulls":
+                rec["confirmed"] = False
+                log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
+                    f"probe fails, but it pulls against the kept probe(s) of "
+                    f"item(s) {pulls} — a trade-off, not counted as unmet")
         contested = (_falsifier_reading_contested(res, normalized, i)
                      if rec.get("confirmed") else None)
         if contested:
@@ -83010,24 +83031,6 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 + {"yes": "settled yes: confirmed",
                    "no": "settled no: not confirmed"}.get(
                        str(d), "open: not confirmed until answered"))
-        if (rec.get("confirmed") and not base_claim and "reading" not in rec
-                and rec.get("probe_saved") and _ratchet_watch(st)):
-            # Confirmed on execution, but measured against no probe the run
-            # kept: one that pulls against a kept probe is a trade-off on a
-            # line the task does not fix, never fresh unmet evidence (DESIGN
-            # §8 *A new probe that pulls against a kept probe is a
-            # trade-off, not unmet evidence*).
-            v = await _probe_tradeoff_verdict(st, caps, models, efforts,
-                                              normalized, i, rec)
-            pulls = sorted({p_["item_index"] for p_ in v.get("pairs") or []
-                            if p_.get("status") == "pulls"})
-            rec["tradeoff"] = {"key": v.get("key"), "status": v["status"],
-                               "pulls_against": pulls}
-            if v["status"] == "pulls":
-                rec["confirmed"] = False
-                log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
-                    f"probe fails, but it pulls against the kept probe(s) of "
-                    f"item(s) {pulls} — a trade-off, not counted as unmet")
         return rec
 
     # Per item: its samples so far, whether one is confirmed, its new
