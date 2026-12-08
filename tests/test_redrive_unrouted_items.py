@@ -114,10 +114,11 @@ def test_the_round_ceiling_is_non_binding_for_never_handed_work(
 
 def test_time_budget_is_the_only_backstop_against_a_fresh_key_each_check(
         leerie, tmp_path, monkeypatch):
-    """Termination rests solely on `redrive_budget_sec`. A non-deterministic
-    falsifier minting a fresh evidence key every re-check keeps
-    `_redrive_never_handed` True forever, so the round count never stops the
-    loop; only the time budget does, after one charged swing — charged with
+    """A non-deterministic falsifier minting a fresh evidence key every
+    re-check no longer keeps `_redrive_never_handed` True: once one key of
+    the item is handed, its later keys are a continuation (DESIGN §8 rule 8,
+    #848; `tests/test_redrive_item_fresh_probe_continuation.py`). Here the
+    time budget stops it first, after one charged swing — charged with
     the swing's worker time (DESIGN §13 *The re-drive budget is worker time,
     not wall time*), so the stub worker runs as a worker session. With the budget
     all but spent on entry, exactly one swing runs, then the budget check

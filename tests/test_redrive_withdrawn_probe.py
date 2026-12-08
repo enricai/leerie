@@ -155,6 +155,9 @@ def test_a_withdrawn_probe_leaves_the_judges_unmet_standing(
     g, *rest = _groups(rec)
     assert g["probe_withdrawn"] == [0] and rec["contested_probes"] == []
     assert len(w.calls) == 2 and [x["notes"] for x in rest] == [["unmet_item"]]
+    # The withdrawn probe's key left the handed set (#848: no evidence, so
+    # its drive did not drive the item); the judge's key was the swing's.
+    assert rec["evidence_handed"] == ["0:judge"]
     assert w.probe_rel in w.calls[0]["prompt"]
     assert w.probe_rel not in w.calls[1]["prompt"]
     [u] = w.st.data["delivery_gate"]["unmet_final"]

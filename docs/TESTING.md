@@ -11278,6 +11278,26 @@ session starts; and the two helpers (`_redrive_charge_handed`,
 `_redrive_refund_handed`) refund once per draw and never un-hand a key
 handed before the charge. All six fail on the pre-fix code, where the kill
 loop runs five sessions, one per resume (#544).
+`tests/test_redrive_item_fresh_probe_continuation.py` drives the real
+`_run_delivery_redrive` over the shown-probe World, with the re-check's fresh
+falsifier (`_falsify_items`) confirming a second probe of the item once round
+1's one-input fix made the first pass and was kept (DESIGN §8 rule 8, *A fresh
+probe of an item already driven is a continuation, not a first attempt*;
+#848): with one round per owner the later probe gets no swing (round 2
+`skipped: budget`, one implementer call, the item `unrouted_item` `budget`);
+with two, round 2's note carries round 1's `previous_attempts` (its `git diff`
+range) and the first probe as `earlier_probes`, with the `UNMET AGAIN:`
+paragraph. Unit tests pin `_redrive_never_handed`'s item reading (item 1 is no
+prefix of item 10), `_redrive_item_earlier_probes` (a held-back probe and the
+note's own are not listed) and `_redrive_item_attempts` (rolled-back and
+failing groups are not attempts) and `_redrive_item_history` (a note still on
+a probe a kept fix made pass gets no attempts; a fresh probe or the judge
+does). All six fail on 0.113.154; with only the
+item reading undone, the swing test, the unit test and
+`test_every_confirmed_finding_routed_or_typed.py`'s later-probe case fail; with
+only the note fields undone, the note test fails. `tests/test_redrive_withdrawn_probe.py`
+pins that a withdrawn probe's key leaves `evidence_handed` (it fails with that
+un-handing undone).
 `tests/test_redrive_ceiling_counts_verdicts.py` drives the real
 `_run_delivery_redrive` and its resume path the same way, with one owner
 (`max_rounds` 3) and two rounds (DESIGN §13 *A round handed back spends no

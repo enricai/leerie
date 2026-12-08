@@ -86289,22 +86289,24 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
 
 def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
                           defects_handed: Iterable[str]) -> bool:
-    """Whether any `unmet_item` note carries a drivable evidence key never
-    handed to a worker (`"<item_index>:<key>"` ∉ `handed`): a first attempt
-    at something no re-drive worker has seen. This is the one basis, with
-    `redrive_budget_sec`, for the swing a drivable-but-never-handed item
-    gets before a run is declared `unconverged` — never a round count, which
-    would only re-create the stop-short waste (DESIGN §8 *Delivery re-drive*
-    rule 8). A note's `evidence_keys` are exactly the drivable keys it
-    carries, so an already-handed key (a fix that did not pass) grants no
-    further swing: the handed set only grows and each `(item, key)` swings
-    at most once. A `solution_defect` note whose key is not in
-    `defects_handed` is the same: a defect no worker was handed (rule 8;
-    #608)."""
-    h, dh = set(handed), set(defects_handed)
-    return any(f"{n.get('item_index')}:{k}" not in h
+    """Whether any `unmet_item` note carries a drivable evidence key of an
+    item none of whose evidence keys was handed to a worker (no
+    `"<item_index>:…"` in `handed`): a first attempt at an item no re-drive
+    worker has seen. This is the one basis, with `redrive_budget_sec`, for
+    the swing a drivable-but-never-handed item gets before a run is declared
+    `unconverged` — never a round count, which would only re-create the
+    stop-short waste (DESIGN §8 *Delivery re-drive* rule 8). The item is the
+    unit: the falsifier confirms a fresh probe, a fresh key, at every
+    re-check, so a key-level reading granted an item already driven a swing
+    per re-check without end (#848); its later key is a continuation, driven
+    within the counters. The handed set only grows, so each item swings at
+    most once. A `solution_defect` note whose key is not in `defects_handed`
+    is a defect no worker was handed (rule 8; #608)."""
+    dh = set(defects_handed)
+    driven = {str(h).split(":", 1)[0] for h in handed}
+    return any(str(n.get("item_index")) not in driven
                for n in notes if n.get("kind") == "unmet_item"
-               for k in n.get("evidence_keys") or ()) or any(
+               and n.get("evidence_keys")) or any(
         n.get("key") not in dh
         for n in notes if n.get("kind") == "solution_defect")
 
@@ -87396,6 +87398,15 @@ def _redrive_withdraw_probes(st: "State", rec: dict,
                     and str(saved.get("dir")) == str(p_.get("dir"))
                     and [str(saved.get("file"))] == [
                         str(f) for f in p_.get("defect_files") or []]):
+                # No evidence of the item, so its drive did not drive the
+                # item: rule 8 reads the item's later evidence as a first
+                # attempt (DESIGN §8 *A probe the task does not ask for is
+                # withdrawn*; #848). Keyed while still confirmed.
+                hk = f"{i}:" + _redrive_probe_key(
+                    {"falsifier": {"samples": [s_]}})
+                if hk in (rec.get("evidence_handed") or []):
+                    rec["evidence_handed"] = [
+                        h for h in rec["evidence_handed"] if h != hk]
                 s_["confirmed"] = False
                 s_["withdrawn"] = {"qid": by["intent_qid"], "round": rnd,
                                    "group": gi}
@@ -93643,6 +93654,70 @@ def _redrive_defect_rollback_reprieve(rec: dict, live: Iterable[dict], *,
     return sorted(out)
 
 
+def _redrive_item_attempts(rec: dict, i: int) -> list[dict]:
+    """The kept attempts that made item `i`'s probe of their time pass, in
+    the order they landed: each kept group (`_redrive_kept_groups`) whose
+    `probes_after` reads the item `pass`, as `{round, group, pre_sha,
+    post_sha}`. An item still unmet after them failed again on another
+    input (DESIGN §8 rule 8 *An item unmet again on another input carries
+    what made its earlier inputs pass*; #848)."""
+    return [{"round": r, "group": g, "pre_sha": ge["pre_sha"],
+             "post_sha": ge["post_sha"]}
+            for r, g, ge in _redrive_kept_groups(rec)
+            if (ge.get("probes_after") or {}).get(str(i)) == "pass"]
+
+
+def _redrive_item_earlier_probes(watched: Iterable[dict],
+                                 own_keys: Iterable[str],
+                                 shown_idx: Iterable,
+                                 suite: dict | None) -> list[dict]:
+    """An item's earlier confirmed probes that still pass, as a fixer may be
+    shown them: per watched entry (`_ratchet_watch`, `{sample, sha, since}`)
+    whose probe key is not one of the note's own (`own_keys`) and that
+    `_falsifier_shown_probe` shows (rule 4), `{test_file, case_name,
+    assertion_quote, reason, passes_on}` — `passes_on` the commit it was
+    measured passing on (DESIGN §8 rule 8, #848)."""
+    own = set(own_keys)
+    out: list[dict] = []
+    for e in watched:
+        smp = e.get("sample") if isinstance(e, dict) else None
+        if not isinstance(smp, dict) or _ratchet_watch_id(smp)[1] in own:
+            continue
+        p_ = _falsifier_shown_probe({"falsifier": {"samples": [smp]}},
+                                    shown_idx, suite)
+        if p_ is None:
+            continue
+        out.append({"test_file": p_["file"], "case_name": p_["case_name"],
+                    "assertion_quote": p_["assertion_quote"],
+                    "reason": p_["reason"], "passes_on": str(e.get("sha"))})
+    return out
+
+
+def _redrive_item_history(note: dict, rec: dict, watched: Iterable[dict],
+                          shown_idx: Iterable, suite: dict | None) -> dict:
+    """What an `unmet_item` note adds from the item's earlier kept fixes
+    (DESIGN §8 rule 8 *An item unmet again on another input carries what
+    made its earlier inputs pass*; #848): `previous_attempts`
+    (`_redrive_item_attempts`) only when the note carries an evidence key
+    that is none of the item's watched probes — evidence found after those
+    fixes; a note still on a probe a kept fix made pass (its re-run gave no
+    verdict) was not found unmet again — and `earlier_probes`
+    (`_redrive_item_earlier_probes`); each only when non-empty."""
+    watched = list(watched)
+    keys = list(note.get("evidence_keys") or ())
+    seen = {_ratchet_watch_id(e["sample"])[1] for e in watched
+            if isinstance(e, dict) and isinstance(e.get("sample"), dict)}
+    out: dict = {}
+    if any(k not in seen for k in keys):
+        tried = _redrive_item_attempts(rec, note["item_index"])
+        if tried:
+            out["previous_attempts"] = tried
+    earlier = _redrive_item_earlier_probes(watched, keys, shown_idx, suite)
+    if earlier:
+        out["earlier_probes"] = earlier
+    return out
+
+
 async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                     caps: dict, models: dict,
                                     efforts: dict) -> None:
@@ -94510,6 +94585,18 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                                 else f"git show {pf['commit']}"),
                     "rolled_back_because": str(pf.get("reason") or "")
                     [:_REDRIVE_EVIDENCE_MAX]}
+            if n.get("previous_attempts"):
+                e_["previous_attempts"] = [
+                    {"round": a["round"], "group": a["group"],
+                     "read_it": f"git diff {a['pre_sha']} {a['post_sha']}"}
+                    for a in n["previous_attempts"]]
+            if n.get("earlier_probes"):
+                e_["earlier_probes"] = [
+                    {"test_file": x["test_file"], "case": x["case_name"],
+                     "assertion": x["assertion_quote"],
+                     "why_it_failed_then": x["reason"],
+                     "passes_on": x["passes_on"]}
+                    for x in n["earlier_probes"]]
             p_ = n.get("probe")
             if isinstance(p_, dict):
                 # A shown probe (rule 4): its file is in the self-check.
@@ -94612,6 +94699,21 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "probe pass, and make the change "
             "without that harm: the harm is listed among your entries too "
             "and must stay fixed.")
+    if any(n.get("previous_attempts") for n in notes
+           if n["kind"] == "unmet_item"):
+        parts.append(
+            "UNMET AGAIN: an unmet_item with `previous_attempts` was driven "
+            "by earlier re-drive attempts whose commits were kept: each "
+            "made the item's probe of its time pass, and those probes "
+            "(`earlier_probes`, where shown) still pass and are watched — "
+            "a change that breaks one is rolled back. The item has now "
+            "been found unmet again on other evidence — a new probe of its "
+            "words, or the judge. Fixing this one case the same "
+            "way will fail again on the next: read each attempt with its "
+            "`read_it` command, find the general behaviour the item's words "
+            "ask for that those changes only approximated case by case, and "
+            "implement that behaviour so every input the item covers "
+            "passes, the earlier probes included.")
     if any(n.get("previous_attempts") for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -97821,6 +97923,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 n["previous_fix"] = {"pre_sha": last.get("pre_sha"),
                                      "commit": last["commit"],
                                      "reason": last["reason"]}
+        # An item kept rounds made pass on earlier probes, unmet again on
+        # another: the next fixer reads what they did and the probes they
+        # made pass (DESIGN §8 rule 8; #848).
+        watched = _ratchet_watch(st)
+        shown_ = {s_.get("index") for s_ in shown}
+        suite_ = _browser_suite(st)
+        for n in notes:
+            n.update(_redrive_item_history(
+                n, rec, watched.get(n["item_index"]) or [], shown_, suite_))
         return notes
 
     def unreproducible_items() -> list[dict]:
@@ -98314,14 +98425,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         and _redrive_time_left(st, caps)
                         and never_handed(live)):
                     # Its owners' shared counters are spent, but it still
-                    # holds a drivable evidence key no worker was handed: one
-                    # swing before the run is declared unconverged, bounded
-                    # only by the re-drive time budget (DESIGN §8 rule 8).
-                    # Without it the item is deferred to a whole new run when
-                    # one more round could have attempted it. The swing draws
-                    # past the cap like any other round; the driven key joins
-                    # `evidence_handed` as the group is driven and never
-                    # re-grants a swing (a kill hands it back once per draw).
+                    # holds a drivable evidence key of an item no worker was
+                    # handed any evidence of: one swing before the run is
+                    # declared unconverged, bounded only by the re-drive time
+                    # budget (DESIGN §8 rule 8). Without it the item is
+                    # deferred to a whole new run when one more round could
+                    # have attempted it. The swing draws past the cap like
+                    # any other round; the driven key joins `evidence_handed`
+                    # as the group is driven, so the item never re-grants a
+                    # swing — a later probe of it is a continuation (#848; a
+                    # kill hands the key back once per draw).
                     members = list(g["members"])
                     ge["extra_swing"] = True
                 if not members:
@@ -98822,16 +98935,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                             "final_tree": _shipping_tree(st)}
                 st.save()
         # The re-check of the tree that ships may have surfaced a drivable
-        # evidence key no worker was handed (the `after_last_round` case) —
+        # evidence key of an item no worker was handed any evidence of (the
+        # `after_last_round` case; a later key of an item already driven is
+        # a continuation, #848) —
         # whether a kept group that drove an item, a set, a check or a defect
         # left it unmet. Give it its swing rather than end the run with work a
         # round could have attempted (DESIGN §8 rule 8). Re-enter only with wall
         # time left, when this pass drove work (progress: a drive charged the
         # budget, so re-entry is bounded by it; a pass that drove nothing cannot
-        # spin here) and a never-handed drivable key remains. Else stop.
+        # spin here) and such an item remains. Else stop.
         # The solution defects are judged again on the tree this pass leaves
         # (DESIGN §8 rule 1): one it finds that no worker was handed is
-        # drivable work, and gets its swing here like a never-handed key.
+        # drivable work, and gets its swing here like a never-handed item.
         await judge_defects()
         # A group handed defects is judged right after its verdict (rule 4;
         # #784); one whose judgment a crash cut off is judged by this one,
