@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _run, measured_tmp_files, relocate_into_run_repo
+from tests.conftest import (_run, ci_parity_baseline_to_end,
+                            measured_tmp_files, relocate_into_run_repo)
 from tests.conftest import run_git_out  # noqa: E402
 from tests.test_confined_network import (  # noqa: F401
     _allow_loopback, needs_isolation, proxy)
@@ -149,8 +150,8 @@ def env(leerie, tmp_path, monkeypatch):
 
 def _baseline(env):
     lr = env["leerie"]
-    _run(lr._capture_ci_parity_baseline(
-        env["run_dir"], env["st"], env["caps"],
+    _run(ci_parity_baseline_to_end(
+        lr, env["run_dir"], env["st"], env["caps"],
         {"ci_checks": "sonnet"}, {"ci_checks": "medium"}))
     return {c["id"]: c for c in env["st"].data["ci_parity"]["checks"]}
 

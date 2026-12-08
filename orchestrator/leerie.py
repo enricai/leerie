@@ -64079,22 +64079,30 @@ async def _discover_ci_checks(
     st.save()
 
 
+# The run's base CI-parity baseline while it runs beside the waves, by run
+# directory (DESIGN §9 *The base's merge checks run beside the waves*): a
+# per-process handle, never run state — a resume starts it again from
+# `ci_parity.baseline_done`.
+_CI_PARITY_BASELINE_TASKS: dict[str, asyncio.Task] = {}
+
+
 async def _capture_ci_parity_baseline(
         leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
-        efforts: dict[str, str | None]) -> None:
-    """Discover the repository's own merge checks and run them on the base
-    (DESIGN §9 *The repository's own merge checks run too*). Decides, by
-    execution, which gate: a check red at the baseline is not a gate; a
-    strict variant replaces the plain one only when green here, and when
-    red ratchets per diagnostic; a coverage check ratchets per threshold;
-    a check that writes tracked files is dropped. Advisory and idempotent
-    (`ci_parity.baseline_done`)."""
+        efforts: dict[str, str | None]) -> asyncio.Task | None:
+    """Discover the repository's own merge checks and start running them on
+    the base (DESIGN §9 *The repository's own merge checks run too*). What
+    reads the base's files — discovery, selection and the base commit — is
+    decided here, on the untouched staging, before this returns; running the
+    checks (`_run_ci_parity_baseline`) is a task that runs beside the waves
+    (*The base's merge checks run beside the waves*), registered for the run
+    and returned, awaited by `_await_ci_parity_baseline`. None when nothing
+    is left to run. Advisory and idempotent (`ci_parity.baseline_done`)."""
     ci = st.data.get("ci_parity")
     if isinstance(ci, dict) and ci.get("baseline_done"):
-        return
+        return None
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
-        return
+        return None
     await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
     found = st.data.get("ci_parity") or {}
     disc = found.get("discovery") or {}
@@ -64107,13 +64115,12 @@ async def _capture_ci_parity_baseline(
         st.data["ci_parity"] = ci
         st.save()
         log(f"  ci parity: skipped — {disc['skipped']}")
-        return
+        return None
     recs = _ci_select(disc.get("checks") or [], staging,
                       _forbidden_specs(st.data))
     ci["checks"] = recs
     base_sha = await _branch_head_sha(str(staging))
     ci["base_sha"] = base_sha
-    sel = [r for r in recs if r["selected"]]
     for r in recs:
         if not r["selected"]:
             log(f"  ci parity: {r['id']} not run — {r['reason']}"
@@ -64127,6 +64134,24 @@ async def _capture_ci_parity_baseline(
                    f"provenance ({'; '.join(r['strict_problems'])[:200]})")
             log(f"  ci parity: {r['id']} runs on its plain argv — its strict "
                 f"form is dropped: {why}")
+    task = asyncio.create_task(_run_ci_parity_baseline(st, caps, ci))
+    _CI_PARITY_BASELINE_TASKS[str(st.run_dir)] = task
+    return task
+
+
+async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
+    """Run the checks `_capture_ci_parity_baseline` selected (`ci["checks"]`)
+    on the base, in their own trees detached at `ci["base_sha"]`, so no
+    wave's commit changes what they measure. Decides, by execution, which
+    gate: a check red at the baseline is not a gate; a strict variant
+    replaces the plain one only when green here, and when red ratchets per
+    diagnostic; a coverage check ratchets per threshold; a check that writes
+    tracked files is dropped. `ci` is the run's `ci_parity` only once this
+    has finished (DESIGN §9 *The base's merge checks run beside the
+    waves*)."""
+    recs = ci["checks"]
+    base_sha = ci["base_sha"]
+    sel = [r for r in recs if r["selected"]]
     wt = await _ci_worktree(st, "ci-base", base_sha) if sel else None
     if sel and wt is None:
         for r in sel:
@@ -64195,6 +64220,48 @@ async def _capture_ci_parity_baseline(
     await _establish_browser_suite(st, caps, ci, base_sha)
     st.data["ci_parity"] = ci
     st.save()
+
+
+async def _await_ci_parity_baseline(st: State) -> None:
+    """Wait for the run's base CI-parity baseline running beside the waves
+    (DESIGN §9 *The base's merge checks run beside the waves*); a no-op when
+    none is. Under `asyncio.shield`: a reader cancelled while it waits
+    leaves the baseline running. Advisory, as CI parity is: an error is
+    logged and the run proceeds without it; a `WorkerError` stops the run."""
+    task = _CI_PARITY_BASELINE_TASKS.get(str(st.run_dir))
+    if task is None:
+        return
+    try:
+        await asyncio.shield(task)
+    except WorkerError:
+        raise
+    except asyncio.CancelledError:
+        if not task.cancelled():
+            raise
+    except Exception as e:
+        log(f"phase 4: CI parity baseline errored "
+            f"({type(e).__name__}: {e}); proceeding without it")
+    _CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
+
+
+async def _cancel_ci_parity_baseline(st: State) -> None:
+    """Cancel the run's base CI-parity baseline if it is still running and
+    wait for its trees' teardown: nothing will read it (DESIGN §9 *The
+    base's merge checks run beside the waves*). Its record is not saved, so
+    a resume runs it again. One that already ended in an error no reader
+    awaited has it logged, as a reader would."""
+    task = _CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+        # `wait`, not `await task`: a cancellation of the caller itself
+        # still propagates.
+        await asyncio.wait([task])
+    err = None if task.cancelled() else task.exception()
+    if err is not None:
+        log(f"phase 4: CI parity baseline errored "
+            f"({type(err).__name__}: {err}); proceeding without it")
 
 
 def _ci_gate_argv(rec: dict) -> list[str]:
@@ -78582,6 +78649,10 @@ async def _finish_if_every_fix_absent_on_base(
     cache: dict[str, dict] = st.data.setdefault("symptom_absence", {})
     if all((cache.get(sid) or {}).get("proceeded") for sid in fix_ids):
         return False
+    # Its falsifier and held-out sets read the browser channel, and the
+    # no-work outcome reads CI parity (DESIGN §9 *The base's merge checks
+    # run beside the waves*).
+    await _await_ci_parity_baseline(st)
 
     def _proceed(why: str) -> bool:
         log(f"phase 5: every fix subtask reported the symptom absent, but "
@@ -103904,7 +103975,10 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                     f"({type(e).__name__}: {e}); proceeding with no baseline")
             # The repository's own merge checks, on the same untouched base
             # (DESIGN §9 *The repository's own merge checks run too*). Same
-            # opt-out: it is the same kind of whole-repo run. Advisory.
+            # opt-out: it is the same kind of whole-repo run. Advisory. Only
+            # what reads the base's files is decided here; the checks run
+            # beside the waves (*The base's merge checks run beside the
+            # waves*).
             try:
                 await _capture_ci_parity_baseline(leerie_dir, st, caps, models,
                                                   efforts)
@@ -104265,8 +104339,12 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         _settle_wave_entries(st)
         st.save()
 
-    return await _finish_if_every_fix_absent_on_base(st, caps, models,
-                                                     efforts)
+    if await _finish_if_every_fix_absent_on_base(st, caps, models, efforts):
+        return True
+    # Every step after the waves reads CI parity (DESIGN §9 *The base's
+    # merge checks run beside the waves*).
+    await _await_ci_parity_baseline(st)
+    return False
 
 
 # `push_and_open_pr` was removed when finalize moved to the host
@@ -106747,8 +106825,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             _record_unverified_couplings(st, subtasks, preds)
         _write_plan(leerie_dir, task, st, subtasks, waves)
 
-    if await phase_execute(leerie_dir, st, caps, models, efforts):
-        return
+    try:
+        if await phase_execute(leerie_dir, st, caps, models, efforts):
+            return
+    finally:
+        # A base CI-parity baseline still running when the waves are left
+        # any way but their end has no reader (DESIGN §9 *The base's merge
+        # checks run beside the waves*).
+        await _cancel_ci_parity_baseline(st)
     if not delivers:
         # The steps after the waves that judge or commit across the whole
         # change need a workspace epoch (stage 3): skipped as one block, with

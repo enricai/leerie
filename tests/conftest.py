@@ -429,6 +429,21 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+async def ci_parity_baseline_to_end(leerie, leerie_dir, st, caps, models,
+                                    efforts) -> None:
+    """`_capture_ci_parity_baseline` and the run of the checks it starts
+    beside the waves (DESIGN §9 *The base's merge checks run beside the
+    waves*), awaited to its end in one loop: what the sequential baseline
+    did before the run of the checks became a task. Its error propagates."""
+    task = await leerie._capture_ci_parity_baseline(leerie_dir, st, caps,
+                                                    models, efforts)
+    try:
+        if task is not None:
+            await task
+    finally:
+        leerie._CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
+
+
 def run_bash(
     script: str,
     env: dict | None = None,

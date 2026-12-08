@@ -26,7 +26,8 @@ import subprocess
 
 import pytest
 
-from tests.conftest import _run, relocate_into_run_repo
+from tests.conftest import (_run, ci_parity_baseline_to_end,
+                            relocate_into_run_repo)
 
 pytestmark = pytest.mark.skipif(shutil.which("npm") is None,
                                 reason="needs npm")
@@ -162,8 +163,8 @@ def test_9aa2506d_a_docs_only_tasks_ci_baseline_finds_its_runner(
     "red at baseline"."""
     st = env["st"]
     _run(leerie.phase_provision(env["repo"], st, env["caps"], {}, {}))
-    _run(leerie._capture_ci_parity_baseline(
-        env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
+    _run(ci_parity_baseline_to_end(
+        leerie, env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
         {"ci_checks": "medium"}))
     assert [c["schema_key"] for c in env["calls"]] == ["ci_checks"]
     recs = {c["id"]: c for c in st.data["ci_parity"]["checks"]}

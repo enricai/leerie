@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import fake_run_state
+from tests.conftest import ci_parity_baseline_to_end, fake_run_state
 
 WORKFLOW = """\
 name: e2e
@@ -546,13 +546,13 @@ def test_an_unexpected_error_in_the_suite_check_is_not_swallowed(
     st = St()
     st.run_dir = run_dir
     with pytest.raises(RuntimeError, match="leerie bug"):
-        asyncio.run(leerie._capture_ci_parity_baseline(
-            run_dir, st, {}, {}, {}))
+        asyncio.run(ci_parity_baseline_to_end(
+            leerie, run_dir, st, {}, {}, {}))
     # Nothing recorded as done: a resume runs the baseline again. Only the
     # discovery is kept (DESIGN §9 *An axis command runs in the environment
     # its merge check declares*), never the baseline's sentinel.
     assert "baseline_done" not in st.data["ci_parity"]
     assert set(st.data["ci_parity"]) == {"discovery", "axis_env"}
     with pytest.raises(RuntimeError, match="leerie bug"):
-        asyncio.run(leerie._capture_ci_parity_baseline(
-            run_dir, st, {}, {}, {}))
+        asyncio.run(ci_parity_baseline_to_end(
+            leerie, run_dir, st, {}, {}, {}))
