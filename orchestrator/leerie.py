@@ -917,6 +917,10 @@ STATE_FIELDS = (
     # those two carry a documented adjacency pin (one records the review, the
     # other its absence) and must not be separated.
     "blt_results", "blt_timeouts", "blt_durations",
+    # Per-run record of saved-probe readings, keyed by (probe, case,
+    # channel, commit) — see `_probe_result_key` (DESIGN §8 *A saved
+    # probe's result on a commit is measured once*).
+    "probe_results",
     "conformance",
     # Subtask ids whose conformer produced no result (crash / timeout), so a
     # subtask that was never reviewed is distinguishable from one that
@@ -72908,6 +72912,12 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                 cases_out["failing_messages"] = {
                     cid: m for cid, m in (got.get("messages") or {}).items()
                     if cid in cases_out["failing_cases"]}
+                # The cases it ran and passed: a saved probe's reading of
+                # each on this commit (DESIGN §8 *A saved probe's result on
+                # a commit is measured once*).
+                cases_out["passing_cases"] = sorted(
+                    cid for cid, status in (got.get("cases") or {}).items()
+                    if status == "passed")
         return rc == 0
     parsed = (_parse_runner_report(spec[2], bytes(got_report) or None,
                                    str(tree))
@@ -74122,8 +74132,12 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
         # channel that confirmed it*).
         await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
                           f"acceptance-{label}")
-    return await _acceptance_run_placed(st, caps, wt, sets, label,
-                                        confirm=confirm)
+    res = await _acceptance_run_placed(st, caps, wt, sets, label,
+                                       confirm=confirm)
+    # The commit each result was measured on: what a saved probe's reading
+    # is recorded against (DESIGN §8 *A saved probe's result on a commit is
+    # measured once*).
+    return [{**r, "sha": head.stdout.strip()} for r in res]
 
 
 def _acceptance_set_suite(st: "State", s_: dict) -> dict | None | bool:
@@ -74209,6 +74223,8 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
         # case failed at a probe's quoted assertion (DESIGN §8 *A probe has
         # one verdict*).
         caseless: dict[str, list[bool]] = {}
+        # The cases each file's first run passed, for a file that passed.
+        passing_cases: dict[str, list[str]] = {}
 
         def _note(rel: str, obs: dict, _s=s_, _seen=seen,
                   _asserted=asserted, _ids=asserted_ids,
@@ -74257,6 +74273,8 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                     failing.append(rel)
                     runs.setdefault(rel, []).append(obs)
                     _note(rel, obs)
+                elif obs.get("passing_cases"):
+                    passing_cases[rel] = list(obs["passing_cases"])
             vote = [r for r in failing if r not in asserted]
             if vote and confirm:
                 n_rerun = {"i": 0}
@@ -74359,6 +74377,9 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                 "passed": not failing and not unmeasured,
                 "unmeasured": unmeasured and not failing,
                 "failing_files": failing}
+        if passing_cases:
+            res_["passing_cases"] = {r: c for r, c in passing_cases.items()
+                                     if r not in failing}
         if all_msgs:
             res_["failing_run_messages"] = {
                 r: {c: list(v) for c, v in d.items()}
@@ -83127,6 +83148,16 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             log(f"  delivery detection: falsifier {label}: every gate but "
                 f"not_coupled passed; not confirmed — coupled: "
                 f"{'; '.join(out['coupling'].get('reasons') or [])[:300]}")
+        if out["confirmed"] and cid not in (verdict.get("budget_short")
+                                            or []):
+            # B* settled the case failing on this commit: what a later
+            # run of the same probe there reads (DESIGN §8 *A saved
+            # probe's result on a commit is measured once*).
+            _probe_result_put(
+                st, _probe_result_key(
+                    probe_bytes, cid,
+                    "browser_suite" if suite is not None else "tests", sha),
+                "fail", sha=sha, case_id=cid, by="falsifier", settled=True)
         return out
 
 
@@ -85717,17 +85748,36 @@ async def _rerun_probe_verdict(st: "State", tree: str | Path, src: str,
 
 async def _saved_probe_rerun_verdict(st: "State", staging: Path,
                                      probe_dir: str, rel: str, quote: str,
-                                     r: dict) -> str:
+                                     r: dict, *,
+                                     via_browser_suite: bool = False) -> str:
     """`pass` | `fail` | `unmeasured` for one `_evaluate_acceptance_sets`
     result `r` of a saved probe: a run that failed only outside the quoted
     assertion is `unmeasured` (no evidence either way), never `fail` — and
     so is a red run whose report records no failing case
     (`caseless_failing_files`): every case passed, and the file failed on
     an error no case owns (DESIGN §8 *A probe has one verdict*). A failing
-    file with no case record at all (no readable report) reads `fail`."""
+    file with no case record at all (no readable report) reads `fail`.
+    A `pass` records each case the run's report lists passed as passing on
+    the commit it ran on (`probe_results`, DESIGN §8 *A saved probe's
+    result on a commit is measured once*), through the channel the set ran
+    through (`via_browser_suite`)."""
     if r.get("unmeasured"):
         return "unmeasured"
     if r.get("passed"):
+        cases = (r.get("passing_cases") or {}).get(rel) or []
+        if r.get("sha") and cases:
+            try:
+                body = _read_beneath(Path(probe_dir), Path(probe_dir) / rel,
+                                     limit=READ_LIMIT_TEXT)
+            except OSError:
+                return "pass"
+            channel = ("browser_suite" if via_browser_suite
+                       and _browser_suite(st) is not None else "tests")
+            for cid in cases:
+                _probe_result_put(
+                    st, _probe_result_key(body, str(cid), channel,
+                                          str(r["sha"])),
+                    "pass", sha=str(r["sha"]), case_id=str(cid), by="set")
         return "pass"
     if rel in (r.get("caseless_failing_files") or []):
         return "unmeasured"
@@ -85768,7 +85818,8 @@ async def _redrive_probe_verdicts(st: "State", caps: dict, staging: Path,
         r = by.get(s_["index"]) or {"unmeasured": True}
         out[p_["item_index"]] = await _saved_probe_rerun_verdict(
             st, staging, p_["dir"], p_["defect_files"][0],
-            str(p_.get("assertion_quote") or ""), r)
+            str(p_.get("assertion_quote") or ""), r,
+            via_browser_suite=bool(p_.get("via_browser_suite")))
     return out
 
 
@@ -93266,7 +93317,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             r = res[0] if res else {"unmeasured": True}
             v = await _saved_probe_rerun_verdict(
                 st, staging, str(saved.get("dir")), str(saved["file"]),
-                str(smp.get("assertion_quote") or ""), r)
+                str(smp.get("assertion_quote") or ""), r,
+                via_browser_suite=bool(smp.get("via_browser_suite")))
             # A probe that failed only in its own setup or teardown is not
             # a failure of the item; no measurement keeps it unmet.
             still = bool(r.get("unmeasured") or (
@@ -93454,6 +93506,41 @@ def _flip_probe_timeout_key(probe: bytes, case_id: str, channel: str,
         sha, str(int(budget)))).encode()).hexdigest()[:32]
 
 
+def _probe_result_key(probe: bytes, case_id: str, channel: str,
+                      sha: str) -> str:
+    """The `probe_results` key of one saved probe's reading of a case on a
+    commit (DESIGN §8 *A saved probe's result on a commit is measured
+    once*): the probe's bytes, its case, the channel it runs through and
+    the commit. No budget: a verdict, unlike a timeout, does not depend on
+    the time it was given."""
+    return hashlib.sha256("\x00".join((
+        "probe-result", hashlib.sha256(probe).hexdigest(), case_id, channel,
+        sha)).encode()).hexdigest()[:32]
+
+
+def _probe_result_get(st: "State", key: str) -> dict | None:
+    """The recorded reading under `key` (`_probe_result_key`), or None."""
+    got = (st.data.get("probe_results") or {}).get(key)
+    return (got if isinstance(got, dict)
+            and got.get("verdict") in ("pass", "fail") else None)
+
+
+def _probe_result_put(st: "State", key: str, verdict: str, *, sha: str,
+                      case_id: str, by: str, settled: bool = False) -> None:
+    """Record a saved probe's reading `verdict` (`pass` | `fail`) of a case
+    on a commit under `key`; `settled` when B* settled it. A settled reading
+    is never replaced by a single one."""
+    rec = st.data.setdefault("probe_results", {})
+    old = rec.get(key)
+    if isinstance(old, dict) and old.get("settled") and not settled:
+        return
+    new = {"verdict": verdict, "settled": settled, "sha": sha,
+           "case_id": case_id, "by": by}
+    if old != new:
+        rec[key] = new
+        st.save()
+
+
 async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                                pre_sha: str, post_sha: str, *,
                                label: str) -> dict:
@@ -93475,7 +93562,11 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     gives no verdict decides nothing*); a side whose run timed out is
     recorded in `blt_timeouts` and, on the same commit under the same
     budget, served from there and never run again (DESIGN §9 *A timeout is
-    no verdict*)."""
+    no verdict*). A side whose reading of the case on its commit is in
+    `probe_results` (`_probe_result_key`) is that reading, never run again;
+    inside B* a side B* settled there is served, and only a side with a
+    single reading is re-run (DESIGN §8 *A saved probe's result on a commit
+    is measured once*)."""
     saved = smp["probe_saved"]
     rel, cid = str(saved["file"]), str(smp["case_id"])
     out: dict = {"flip": False, "pre": "unmeasured", "post": "unmeasured"}
@@ -93510,7 +93601,25 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
             f"{(post_sha if side == 'post' else pre_sha)[:12]} under the "
             f"same {int(timeout)}s budget — not re-running")
         unmeasured((side,), "timed_out", timeout)
-    if served == {"post", "pre"}:
+    shas = {"post": post_sha, "pre": pre_sha}
+    # A reading already recorded on the commit is that side's reading, never
+    # measured again (DESIGN §8 *A saved probe's result on a commit is
+    # measured once*).
+    res_keys = {side: _probe_result_key(src_bytes, cid, channel, sha)
+                for side, sha in shas.items()}
+    known: dict[str, dict] = {}
+    for side in ("post", "pre"):
+        rec_ = (None if side in served
+                else _probe_result_get(st, res_keys[side]))
+        if rec_ is not None:
+            known[side] = rec_
+            out[side] = rec_["verdict"]
+            log(f"  re-drive flip {label}: the probe's case already read "
+                f"{rec_['verdict']} on {shas[side][:12]}"
+                + (" under B*" if rec_.get("settled") else "")
+                + " — not re-running")
+    if (served | set(known) == {"post", "pre"}
+            and (out["post"], out["pre"]) != ("fail", "pass")):
         return out
     fd, src = tempfile.mkstemp(prefix="leerie-flip-", suffix=Path(rel).suffix)
     os.close(fd)
@@ -93518,33 +93627,46 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     log_path = _held_out_logs(st.run_dir) / f"flip-{label}.log"
     trees: dict[str, Path] = {}
     post_msgs: dict[str, str] = {}
+
+    async def prepare(side: str) -> bool:
+        if side in trees:
+            return True
+        # Kept for the run, one per side, never removed here: the next call
+        # moves it to its commit with the install kept (DESIGN §8 *The
+        # falsifier's checkouts are kept too*).
+        wt = await _falsifier_kept_checkout(st, f"flip-{side}", shas[side],
+                                            writer=None)
+        if wt is None:
+            out[side] = "unmeasured"
+            unmeasured((side,), "worktree_failed")
+            return False
+        if not await _ensure_worktree_deps(
+                str(wt), st, caps, log_path=log_path, verbosity="quiet",
+                label_prefix=f"flip-{label}-{side}",
+                log_prefix="re-drive flip"):
+            # An outage is no fact about the tree: never recorded as one
+            # (DESIGN §9 *A failed install is no measurement*).
+            out[side] = "unmeasured"
+            unmeasured((side,), "deps_failed")
+            return False
+        if suite is not None:
+            await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
+                              f"flip-{side}")
+        trees[side] = wt
+        return True
     try:
-        for side, sha in (("post", post_sha), ("pre", pre_sha)):
-            if side in served:
-                continue
-            # Kept for the run, one per side, never removed here: the
-            # next call moves it to its commit with the install kept
-            # (DESIGN §8 *The falsifier's checkouts are kept too*).
-            wt = await _falsifier_kept_checkout(st, f"flip-{side}", sha,
-                                                writer=None)
-            if wt is None:
-                unmeasured((side,), "worktree_failed")
-                continue
-            trees[side] = wt
-            if not await _ensure_worktree_deps(
-                    str(wt), st, caps, log_path=log_path, verbosity="quiet",
-                    label_prefix=f"flip-{label}-{side}",
-                    log_prefix="re-drive flip"):
-                # An outage is no fact about the tree: never recorded as one
-                # (DESIGN §9 *A failed install is no measurement*).
-                unmeasured((side,), "deps_failed")
-                continue
-            if suite is not None:
-                await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
-                                  f"flip-{side}")
+        for side in ("post", "pre"):
+            if side not in served and side not in known:
+                await prepare(side)
         place = ((src, rel),)
 
         def runner(side: str, why: dict | None = None):
+            if known.get(side, {}).get("settled"):
+                # B* settled this side on this commit: its reading, served.
+                async def _served(left: float) -> object:
+                    return (frozenset({cid}) if side == "post"
+                            else _SideResult(frozenset({cid}), frozenset()))
+                return _served
             tree = trees[side]
             cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
                    else _acceptance_cmd(st, [rel], str(tree),
@@ -93569,57 +93691,86 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
             return _run
         # Each side measured is measured whatever the other gave: a start
         # measured failing settles the watch's item on its own.
-        ready = {side for side in ("post", "pre")
-                 if side not in served and f"{side}_unmeasured" not in out}
-        if not ready:
-            return out
-        async with _held_out_section(st):
-            for side in ("post", "pre"):
-                if side not in ready:
-                    continue
-                why: dict = {}
-                # A start where the case did not run and pass is not a pass
-                # (DESIGN §9 *Which failures are new*: absent on side A); a
-                # commit whose report lists the case neither failing nor
-                # passing measured nothing there.
-                res = await runner(side, why)(timeout)
-                got = _side_failing(res, [cid],
-                                    "fail" if side == "pre" else "pass")
-                out[side] = (
-                    "unmeasured" if got is None
-                    else "fail" if cid in got
-                    else "unmeasured" if (isinstance(res, _SideResult)
-                                          and cid not in res.passed)
-                    else "pass")
-                if got is not None and out[side] == "unmeasured":
-                    unmeasured((side,), "case_not_run")
-                if got is None:
-                    reason = str(why.get("reason") or "no_runner_verdict")
-                    unmeasured((side,), reason, why.get("budget_sec"))
-                    if reason == "timed_out":
-                        timeouts[to_keys[side]] = {
-                            "unmeasured_reason": "timed_out",
-                            "timeout_sec": int(timeout),
-                            "axis": "flip-probe", "case_id": cid,
-                            "sha": post_sha if side == "post" else pre_sha}
-                        st.save()
-                if side == "post" and out[side] == "fail":
-                    # Failing only in its own setup or teardown is not a
-                    # pass-to-fail flip: the shared verdict, unmeasured.
-                    v = await _rerun_probe_verdict(
-                        st, trees["post"], src, rel,
-                        str(smp.get("assertion_quote") or ""),
-                        {cid: [post_msgs.get(cid, "")]})
-                    if v != "fail":
-                        out[side] = "unmeasured"
-                        unmeasured((side,), "outside_assertion")
-            if out["post"] != "fail" or out["pre"] != "pass":
-                return out
+        ready = [side for side in ("post", "pre") if side in trees]
+
+        def flips_maybe() -> bool:
+            return (out["post"], out["pre"]) == ("fail", "pass")
+
+        def unprepared() -> list[str]:
+            return [side for side in ("post", "pre")
+                    if not known.get(side, {}).get("settled")
+                    and side not in trees]
+
+        async def bstar() -> dict:
             # The case was seen failing on the commit just above.
-            verdict = await _confirm_new_failures(
+            return await _confirm_new_failures(
                 [cid], runner("pre"), runner("post"), caps,
                 label=f"re-drive flip {label}", observed="pair",
                 absent_on_base="fail")
+        verdict: dict | None = None
+        if ready:
+            async with _held_out_section(st):
+                for side in ready:
+                    why: dict = {}
+                    # A start where the case did not run and pass is not a
+                    # pass (DESIGN §9 *Which failures are new*: absent on
+                    # side A); a commit whose report lists the case neither
+                    # failing nor passing measured nothing there.
+                    res = await runner(side, why)(timeout)
+                    got = _side_failing(res, [cid],
+                                        "fail" if side == "pre" else "pass")
+                    out[side] = (
+                        "unmeasured" if got is None
+                        else "fail" if cid in got
+                        else "unmeasured" if (isinstance(res, _SideResult)
+                                              and cid not in res.passed)
+                        else "pass")
+                    if got is not None and out[side] == "unmeasured":
+                        unmeasured((side,), "case_not_run")
+                    if got is None:
+                        reason = str(why.get("reason") or "no_runner_verdict")
+                        unmeasured((side,), reason, why.get("budget_sec"))
+                        if reason == "timed_out":
+                            timeouts[to_keys[side]] = {
+                                "unmeasured_reason": "timed_out",
+                                "timeout_sec": int(timeout),
+                                "axis": "flip-probe", "case_id": cid,
+                                "sha": shas[side]}
+                            st.save()
+                    if side == "post" and out[side] == "fail":
+                        # Failing only in its own setup or teardown is not a
+                        # pass-to-fail flip: the shared verdict, unmeasured.
+                        v = await _rerun_probe_verdict(
+                            st, trees["post"], src, rel,
+                            str(smp.get("assertion_quote") or ""),
+                            {cid: [post_msgs.get(cid, "")]})
+                        if v != "fail":
+                            out[side] = "unmeasured"
+                            unmeasured((side,), "outside_assertion")
+                    if out[side] in ("pass", "fail"):
+                        _probe_result_put(st, res_keys[side], out[side],
+                                          sha=shas[side], case_id=cid,
+                                          by="flip")
+                if flips_maybe() and not unprepared():
+                    # The readings and B* are one evaluation, under one hold.
+                    verdict = await bstar()
+        if verdict is None:
+            if not flips_maybe():
+                return out
+            # B* re-runs every side it has not itself settled on its commit:
+            # a side read from a recorded single reading needs its tree,
+            # made outside the hold.
+            for side in unprepared():
+                if not await prepare(side):
+                    return out
+            async with _held_out_section(st):
+                verdict = await bstar()
+        for side, ids in (("post", verdict.get("new")),
+                          ("pre", verdict.get("pre_existing"))):
+            if cid in (ids or []):
+                _probe_result_put(st, res_keys[side], "fail",
+                                  sha=shas[side], case_id=cid, by="flip",
+                                  settled=True)
         out["b_star"] = {k: verdict.get(k) for k in (
             "new", "pre_existing", "resource_affected", "no_verdict",
             "budget_short_unsettled", "pairs_required", "pairs_run")}

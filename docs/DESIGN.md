@@ -19456,6 +19456,37 @@ conformer, the other committing site before detection, is held to the
 held-out sets it can break (§8 *A final-conformer round that turns a
 passing held-out case failing is rolled back*).
 
+**A saved probe's result on a commit is measured once.** *Designed
+2026-12-08 (#850).* §8 *What ships is what was measured, once per change
+that can affect it*, applied to saved probes. A saved probe's reading of a
+case on a commit is a fact about that probe's bytes, that case, the channel
+it runs through (the test command or the run's browser suite) and that
+commit: nothing a later caller does can change it. So it is recorded once
+measured (`probe_results`), under that key, and every later run of the
+same probe on the same commit reads the record instead of running:
+
+- each side the flip check measures records its reading, `pass` (the case
+  ran and passed) or `fail` (failing at the quoted assertion);
+- a saved probe re-run as a one-file set (a group's handed probes on its
+  commit, a re-check's met item's probe) records `pass` for each case its
+  report lists as passed, on the commit the set ran on;
+- the falsifier's confirmed sample records its case `fail`, settled by B\*,
+  on the tree it was confirmed on, unless only the budget kept B\* short;
+- the flip check's own B\* settles the commit's side `fail` when it calls
+  the case new, and the start's side `fail` when it calls it pre-existing.
+
+The flip check — the ratchet's watch, the regression base check, the
+culprit search — measures only a side with no record. A recorded single
+reading stands for that side's one reading; B\* still re-runs both sides
+when it has to confirm one, except a side B\* itself settled on that
+commit, which its runner serves from the record. Measured on one run of
+five kept re-drive rounds (leerie 0.113.129–138): the watch re-ran 18 probes
+on a start the round before had run them on (337 s), and the base check
+re-ran 17 probes on a final tree the falsifier's B\* had just confirmed them
+failing on (334 s), each under the exclusive execution lock. A timeout stays
+`blt_timeouts`' (§9 *A timeout is no verdict*), and a side with no verdict
+records nothing.
+
 **An unmet item reaches its owner, or is recorded as reaching none.**
 Rule 2's "every claimer" includes a claimer that settled `unconverged`: it
 is the subtask whose work the item is, and the confirmed finding is the
