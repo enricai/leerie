@@ -23117,6 +23117,26 @@ install's inputs, not the commit, so a later call at a commit whose lockfiles
 and manifests are unchanged reuses the install, and one that changed them
 reinstalls.
 
+*A pool's checkouts are prepared at once, and each serves as soon as it is
+ready.* The confirm checkout and the lanes are independent trees, so the
+call prepares them together — each one's checkout, install and
+browser-suite prerequisites: the confirm checkout from the start, while a
+resume's samples are replayed, and every lane as soon as the samples left
+to draw size the pool (*A free lane takes any item's next sample*) — and
+a lane joins the pool the moment its own preparation ends. Samples begin once the confirm checkout and one lane
+are ready; a lane still installing serves the samples left when it is done,
+and one whose preparation fails never joins. Only when every lane fails is
+the call skipped for want of a checkout. How many of those commands run at
+once is already governed where every command's is — its slots, the host's
+CPU budget, the execution lock — so preparing one tree after another bought
+nothing but latency: measured on a real run (#822, five lanes), each
+checkout's install and prerequisites waited for the previous one's, 32
+minutes before the first sample, where the slowest one alone took under 7.
+A lane's preparation the call has begun is never cut short when the call is
+skipped or its samples end first: the call waits for it, since its checkout
+is kept and its install is the next call's; only an exception that aborts
+the call cancels it, as it does every other command in flight.
+
 The re-drive's flip checkouts, `flip-post` and `flip-pre`, where a confirmed
 probe runs on a kept group's commit and on its start (*A kept group that
 turns a met item's confirmed probe from passing to failing is rolled back*),

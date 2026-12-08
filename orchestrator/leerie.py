@@ -83506,58 +83506,67 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         return {"enabled": True}
     log_path = st.run_dir / "logs" / "falsifier-setup.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
-    confirm_tree = await _falsifier_kept_checkout(
-        st, "falsifier-confirm", sha, writer=None)
-    # The checkouts are kept for the run and moved by the next call
-    # (`_falsifier_kept_checkout`), never removed here: reaped with the
-    # run's worktrees.
-    if confirm_tree is None:
-        return {"enabled": False, "skipped": "no checkout of the final "
-                "commit"}
-    if not await _ensure_worktree_deps(
-            str(confirm_tree), st, caps, log_path=log_path,
-            verbosity=verbosity, label_prefix="falsifier-confirm",
-            log_prefix="delivery detection"):
-        return {"enabled": False, "skipped": "dependency install failed"}
-    async with _exec_lock().shared():
-        # Off the event loop: the script's CPU claim may wait its turn
-        # (DESIGN §6 *CPU is one host-wide budget, and a command waits for
-        # its share of it*).
-        ts_ok = await asyncio.to_thread(
-            _ts_resolvable, confirm_tree,
-            grants=_measurement_grants(st, confirm_tree))
-    if not ts_ok:
-        # The AST coupling check is JS/TS-only, as benched: without it
-        # no sample could ever be confirmed, so none is spawned.
-        return {"enabled": False, "skipped": "AST coupling check "
-                "unavailable (no typescript compiler API from the tree "
-                "or the bundled copy)"}
     # The run's browser channel, when the repository's browser suite ran
     # here: its prerequisites (a code generator, the runner's browser)
     # set up every checkout a probe runs in (DESIGN §8 *A repository's
     # browser suite is a channel the run provisions*).
     suite = _browser_suite(st)
-    if suite is not None:
-        await _ci_prepare(confirm_tree, [_browser_suite_rec(suite)], st,
-                          caps, "falsifier-confirm")
-    sets = [s_ for s_ in ((st.data.get("acceptance") or {}).get("sets")
-                          or []) if isinstance(s_, dict)]
-    acc_paths = {rel for s_ in sets
-                 for rel in ((s_.get("defect_files") or [])
-                             + (s_.get("control_files") or [])
-                             + (s_.get("support_files") or []))}
-    task = st.data.get("task", "")
-    own = None if base_claim else _acceptance_own_start(st)
-    stat = ""
-    if own:
-        stat = subprocess.run(
-            ["git", "--git-dir", str(_run_repo(st)), "diff", "--stat=160",
-             f"{own}..{sha}"], capture_output=True, text=True,
-            check=False).stdout
-    regression = (not base_claim
-                  and any(_test_id_diff_item(normalized[i]) for i in todo))
-    leads = (_regression_leads(st, own, _regression_hunks(st, own, sha))
-             if regression else "")
+
+    # The checkouts are kept for the run and moved by the next call
+    # (`_falsifier_kept_checkout`), never removed here: reaped with the
+    # run's worktrees.
+    async def _prepare_confirm() -> tuple[Path | None, str]:
+        tree = await _falsifier_kept_checkout(
+            st, "falsifier-confirm", sha, writer=None)
+        if tree is None:
+            return None, "no checkout of the final commit"
+        if not await _ensure_worktree_deps(
+                str(tree), st, caps, log_path=log_path,
+                verbosity=verbosity, label_prefix="falsifier-confirm",
+                log_prefix="delivery detection"):
+            return None, "dependency install failed"
+        async with _exec_lock().shared():
+            # Off the event loop: the script's CPU claim may wait its turn
+            # (DESIGN §6 *CPU is one host-wide budget, and a command waits
+            # for its share of it*).
+            ts_ok = await asyncio.to_thread(
+                _ts_resolvable, tree, grants=_measurement_grants(st, tree))
+        if not ts_ok:
+            # The AST coupling check is JS/TS-only, as benched: without it
+            # no sample could ever be confirmed, so none is spawned.
+            return None, ("AST coupling check unavailable (no typescript "
+                          "compiler API from the tree or the bundled copy)")
+        if suite is not None:
+            await _ci_prepare(tree, [_browser_suite_rec(suite)], st, caps,
+                              "falsifier-confirm")
+        return tree, ""
+
+    # A lane serves the samples once it is ready and they may start
+    # (`start`), unless the call was skipped meanwhile (`serve` false).
+    ready: list[Path] = []
+    a_lane_ready = asyncio.Event()
+    start = asyncio.Event()
+    serve = True
+
+    async def _lane(n: int) -> None:
+        lane = await _falsifier_kept_checkout(
+            st, f"falsifier-lane{n}", sha, writer="falsifier")
+        if lane is None:
+            return
+        if not await _ensure_worktree_deps(
+                str(lane), st, caps, log_path=log_path,
+                verbosity=verbosity, label_prefix=f"falsifier-lane{n}",
+                log_prefix="delivery detection"):
+            return
+        if suite is not None:
+            await _ci_prepare(lane, [_browser_suite_rec(suite)], st,
+                              caps, f"falsifier-lane{n}")
+        ready.append(lane)
+        a_lane_ready.set()
+        await start.wait()
+        if serve:
+            await _lane_worker(lane)
+
     # The flip runner's checkouts have fixed names: one base check at a time.
     base_check = asyncio.Lock()
 
@@ -83783,43 +83792,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         if persist is not None:
             persist(st, progress)
 
-    await _gather_or_cancel(*[_replay(i) for i in todo])
-    # Every sample still to draw, an item's first before any item's second
-    # (DESIGN §8 *A free lane takes any item's next sample*). New samples
-    # are numbered after the replayed ones, so no new sample takes a
-    # replayed one's question.
-    queue: list[tuple[int, int, int, int]] = sorted(
-        (j, pos, i, max((int(x.get("sample") or 0) + 1
-                         for x in items[i]["samples"]), default=0) + j)
-        for pos, i in enumerate(todo) for j in range(items[i]["left"]))
-    for i in todo:
-        if not items[i]["left"]:
-            _finish(i)
-    if not queue:
-        # Every item settled by the samples a resume replays.
-        _settle_readings()
-        return {"enabled": True, "lanes": 0}
-    # One pool for every item's samples, as many lanes as there are samples
-    # to draw (DESIGN §8 *A free lane takes any item's next sample*).
-    n_lanes = min(int(caps.get("max_parallel") or 1), len(queue))
-    free: list[Path] = []
-    for n in range(n_lanes):
-        lane = await _falsifier_kept_checkout(
-            st, f"falsifier-lane{n}", sha, writer="falsifier")
-        if lane is None:
-            continue
-        if not await _ensure_worktree_deps(
-                str(lane), st, caps, log_path=log_path,
-                verbosity=verbosity, label_prefix=f"falsifier-lane{n}",
-                log_prefix="delivery detection"):
-            continue
-        if suite is not None:
-            await _ci_prepare(lane, [_browser_suite_rec(suite)], st,
-                              caps, f"falsifier-lane{n}")
-        free.append(lane)
-    if not free:
-        return {"enabled": False, "skipped": "no falsifier checkout "
-                "could be prepared"}
+    queue: list[tuple[int, int, int, int]] = []
 
     async def _lane_worker(lane: Path) -> None:
         nonlocal queue
@@ -83855,9 +83828,90 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 queue = kept
             if not it["left"]:
                 _finish(i)
+
+    # Every checkout is prepared at once, and each lane serves samples as
+    # soon as it is ready (DESIGN §8 *A pool's checkouts are prepared at
+    # once, and each serves as soon as it is ready*): the confirm checkout
+    # while a resume's samples are replayed, every lane once the samples
+    # left to draw size the pool. The commands' slots and the host's CPU
+    # budget already bound how many run together.
+    confirm_prep = asyncio.ensure_future(_prepare_confirm())
+    lanes: list[asyncio.Future] = []
+    n_lanes = 0
+    try:
+        await _gather_or_cancel(*[_replay(i) for i in todo])
+        # Every sample still to draw, an item's first before any item's
+        # second (DESIGN §8 *A free lane takes any item's next sample*).
+        # New samples are numbered after the replayed ones, so no new
+        # sample takes a replayed one's question.
+        queue = sorted(
+            (j, pos, i, max((int(x.get("sample") or 0) + 1
+                             for x in items[i]["samples"]), default=0) + j)
+            for pos, i in enumerate(todo) for j in range(items[i]["left"]))
+        # One pool for every item's samples, as many lanes as there are
+        # samples to draw (DESIGN §8 *A free lane takes any item's next
+        # sample*).
+        n_lanes = min(int(caps.get("max_parallel") or 1), len(queue))
+        lanes = [asyncio.ensure_future(_lane(n)) for n in range(n_lanes)]
+        confirm_tree, skipped = await confirm_prep
+        if confirm_tree is None:
+            # A lane already being prepared finishes, serving nothing: its
+            # checkout is kept, so its install is the next call's.
+            serve = False
+            start.set()
+            await asyncio.gather(*lanes)
+            return {"enabled": False, "skipped": skipped}
+        for i in todo:
+            if not items[i]["left"]:
+                _finish(i)
+        if not queue:
+            # Every item settled by the samples a resume replays.
+            _settle_readings()
+            return {"enabled": True, "lanes": 0}
+        # Samples start once one lane is ready; the call is skipped only
+        # when every lane's preparation failed.
+        waiter = asyncio.ensure_future(a_lane_ready.wait())
+        pending = {waiter, *lanes}
+        while not a_lane_ready.is_set() and pending - {waiter}:
+            ended, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in ended:
+                t.result()
+        waiter.cancel()
+        if not ready:
+            return {"enabled": False, "skipped": "no falsifier checkout "
+                    "could be prepared"}
+        sets = [s_ for s_ in ((st.data.get("acceptance") or {}).get("sets")
+                              or []) if isinstance(s_, dict)]
+        acc_paths = {rel for s_ in sets
+                     for rel in ((s_.get("defect_files") or [])
+                                 + (s_.get("control_files") or [])
+                                 + (s_.get("support_files") or []))}
+        task = st.data.get("task", "")
+        own = None if base_claim else _acceptance_own_start(st)
+        stat = ""
+        if own:
+            stat = subprocess.run(
+                ["git", "--git-dir", str(_run_repo(st)), "diff",
+                 "--stat=160", f"{own}..{sha}"], capture_output=True,
+                text=True, check=False).stdout
+        regression = (not base_claim
+                      and any(_test_id_diff_item(normalized[i])
+                              for i in todo))
+        leads = (_regression_leads(st, own, _regression_hunks(st, own, sha))
+                 if regression else "")
+    except BaseException:
+        for t in (confirm_prep, *lanes):
+            t.cancel()
+        await asyncio.gather(confirm_prep, *lanes, return_exceptions=True)
+        raise
+    start.set()
     log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
-        f"{k} sample(s) each, {len(free)} checkout(s)")
-    await _gather_or_cancel(*[_lane_worker(lane) for lane in free])
+        f"{k} sample(s) each, {len(ready)} of {n_lanes} checkout(s) "
+        "ready")
+    # A lane still being prepared serves when it is ready; the call ends
+    # once it has, whether or not a sample was left for it.
+    await _gather_or_cancel(*lanes)
     _settle_readings()
     return {"enabled": True, "lanes": n_lanes}
 
