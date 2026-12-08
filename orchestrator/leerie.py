@@ -261,15 +261,16 @@ DEFAULT_CAPS = {
     # the low-scoring nodes decompose_fit_threshold exists to keep
     # splitting).
     "decompose_budget_share": 0.40,
-    # Share of max_total_workers every call the delivery judge gate makes
-    # (`_delivery_judge_unmet`: samples, re-asks, per-entry follow-ups, the
-    # enumerator, break checks) may spend across the whole run (DESIGN §13
-    # *Judging cannot spend the budget the fixing rounds need*). Same shape
-    # as `decompose_budget_share`: its per-entry sampling grows with
-    # samples x rounds x pending entries, and one run spent 1,959 of 2,000
-    # calls there, leaving every fixing round to fail on budget. A runaway
-    # backstop, not a tuned threshold: 800 calls at the default cap, where
-    # healthy runs spend 39-130 calls in total.
+    # Share of the calls left in the run's pool when a read starts that one
+    # read of the delivery judge gate (one `_delivery_judge_unmet` call:
+    # samples, re-asks, per-entry follow-ups, the enumerator, break checks)
+    # may spend (DESIGN §13 *Judging cannot spend the budget the fixing
+    # rounds need*). Its per-entry sampling grows with samples x rounds x
+    # pending entries, and one run spent 1,959 of 2,000 calls there,
+    # leaving every fixing round to fail on budget. It bounds a read, never
+    # how many reads a run makes: a share of the whole run refused the read
+    # of the tree that ships once earlier healthy reads (largest 221) had
+    # added up to it (#832). A runaway backstop, not a tuned threshold.
     "delivery_judge_budget_share": 0.40,
     # Concurrent workers within a wave. Per-worker cgroup containment
     # (DESIGN §6 *Memory containment*) keeps an OOM inside one worker's
@@ -354,7 +355,8 @@ DEFAULT_CAPS = {
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
     # human — never `met` with no read of the commit (review round 13
-    # claims M1).
+    # claims M1). A read refused at its own bound
+    # (`DeliveryJudgeBudgetExceeded`) is not a crash and is never retried.
     "delivery_judge_crash_retries": 1,
     # B* flake-robust failure verdicts (DESIGN §9 *Which failures are new*):
     # host-PSI gate, then interleaved serial base/final rerun pairs. Frozen
@@ -717,8 +719,9 @@ STATE_FIELDS = (
     "decompose_snapshot",
     "blocked",
     "worker_count", "decompose_worker_count", "decompose_share", "telemetry",
-    # delivery_judge_worker_count: the calls charged to
-    # `delivery_judge_budget_share` (`_bump_delivery_judge_workers`).
+    # delivery_judge_worker_count: the run's total of delivery judge calls
+    # (`_bump_delivery_judge_workers`), telemetry only -- the share bounds
+    # each read by its own count (`_delivery_judge_read`).
     "delivery_judge_worker_count",
     "categories", "classifier_questions", "prescribed_procedure",
     "required_items", "answers",
@@ -19553,8 +19556,9 @@ def _bump_share_workers(st: "State", caps: dict, *, counter: str,
                         share_key: str, exc: type[WorkerError],
                         what: str, then: str) -> None:
     """Charge one call to a stage's share of `max_total_workers` and bump
-    the shared worker budget (DESIGN §13 *Judging cannot spend the budget
-    the fixing rounds need*; N3+N4 for decomposition).
+    the shared worker budget (N3+N4: decomposition's partition, its one
+    caller; the delivery judge's share bounds a read instead,
+    `_bump_delivery_judge_workers`).
 
     Checks the stage's ceiling BEFORE bumping anything: a refused call must
     not touch `worker_count` or `st.data[counter]` -- callers keep reaching
@@ -19598,19 +19602,41 @@ def _bump_decompose_workers(st: "State", caps: dict) -> None:
         then="accepting as leaf to preserve execution budget.")
 
 
-def _bump_delivery_judge_workers(st: "State", caps: dict) -> None:
-    """Charge one delivery judge gate call (`_delivery_judge_unmet`'s
-    judge, enumerator and break-check spawns) against
-    `delivery_judge_budget_share * max_total_workers` and bump the shared
-    worker budget, so the gate cannot spend the calls the fixing rounds
-    need (DESIGN §13 *Judging cannot spend the budget the fixing rounds
-    need*). A refusal raises `DeliveryJudgeBudgetExceeded`, which the
-    gate handles as a failed judge call."""
-    _bump_share_workers(
-        st, caps, counter="delivery_judge_worker_count",
-        share_key="delivery_judge_budget_share",
-        exc=DeliveryJudgeBudgetExceeded, what="delivery judge",
-        then="the call is refused to keep the fixing rounds' budget.")
+def _delivery_judge_read(st: "State", caps: dict) -> dict:
+    """A new read of the delivery judge gate: its own call count, from zero,
+    and its bound -- `delivery_judge_budget_share` of the calls left in the
+    run's pool as it starts (DESIGN §13 *Judging cannot spend the budget the
+    fixing rounds need*). Earlier reads are never charged against it, and
+    it leaves the rest of the run at least `1 - share` of what it found."""
+    share = caps.get("delivery_judge_budget_share",
+                     DEFAULT_CAPS["delivery_judge_budget_share"])
+    left = caps["max_total_workers"] - int(st.data.get("worker_count", 0))
+    return {"calls": 0, "bound": share * left}
+
+
+def _bump_delivery_judge_workers(st: "State", caps: dict,
+                                 read: dict) -> None:
+    """Charge one call of a delivery judge read (`_delivery_judge_unmet`'s
+    judge, enumerator and break-check spawns) against that read's bound
+    (`_delivery_judge_read`) and bump the shared worker budget, so no read
+    can spend the calls the fixing rounds need (DESIGN §13 *Judging cannot
+    spend the budget the fixing rounds need*). Checked before any counter
+    moves: a refused call charges nothing. A refusal raises
+    `DeliveryJudgeBudgetExceeded`, which the gate handles as a failed judge
+    call. `delivery_judge_worker_count` is the run's total, kept for
+    telemetry; no check reads it."""
+    if read["calls"] >= read["bound"]:
+        raise DeliveryJudgeBudgetExceeded(
+            f"delivery judge read budget exceeded ({read['calls']} calls, "
+            f"its bound of {read['bound']:.1f}, a share of the calls left "
+            "when the read started); the call is refused to keep the "
+            "fixing rounds' budget.",
+            calls=read["calls"], bound=read["bound"])
+    st.bump_workers(caps)
+    read["calls"] += 1
+    st.data["delivery_judge_worker_count"] = int(
+        st.data.get("delivery_judge_worker_count", 0)) + 1
+    st.save()
 
 
 async def _recursive_decompose(
@@ -26669,15 +26695,21 @@ class DecompositionBudgetExceeded(WorkerError):
 
 
 class DeliveryJudgeBudgetExceeded(WorkerError):
-    """The delivery judge gate has spent its share of the worker budget
-    (DEFAULT_CAPS["delivery_judge_budget_share"]; DESIGN §13 *Judging cannot
-    spend the budget the fixing rounds need*). Raised by
-    `_bump_delivery_judge_workers` before any counter moves. Deliberately
-    a WorkerError with no handler of its own: it is a judge call that
-    failed, and the gate handles it as one (a per-entry follow-up's entries
-    stay unanswered; any other refused call ends the gate, which every
-    reader reads as a crashed gate), so no reader ever takes a refusal for
-    a met."""
+    """A delivery judge read has spent its bound (`_delivery_judge_read`:
+    DEFAULT_CAPS["delivery_judge_budget_share"] of the calls left when the
+    read started; DESIGN §13 *Judging cannot spend the budget the fixing
+    rounds need*). Raised by `_bump_delivery_judge_workers` before any
+    counter moves; `calls` and `bound` are the read's spend and bound.
+    Within the gate it is a judge call that failed (a per-entry follow-up's
+    entries stay unanswered; any other refused call ends the gate, which
+    every reader reads as a crashed gate), so no reader ever takes a
+    refusal for a met. Final detection does not retry it: a retry is the
+    same read with a smaller bound."""
+
+    def __init__(self, msg: str, *, calls: int, bound: float) -> None:
+        super().__init__(msg)
+        self.calls = calls
+        self.bound = bound
 
 
 class WorktreeSetupError(WorkerError):
@@ -68540,6 +68572,10 @@ async def _delivery_judge_unmet(
     judge_cwd: list[Path] = [staging]
 
     majority_held = set(full_vote or ())
+    # This read's own call count and bound: every call it makes is charged
+    # here, never against the reads before it (DESIGN §13 *Judging cannot
+    # spend the budget the fixing rounds need*).
+    read = _delivery_judge_read(st, caps)
 
     async def _enumerate(p: int, pack: list[int]) -> None:
         # The sets the pack's checklist entries quantify over, listed once
@@ -68551,7 +68587,7 @@ async def _delivery_judge_unmet(
                     if checklists.get(i) and not normalized[i].get("sweep_of")}
         if not declared:
             return
-        _bump_delivery_judge_workers(st, caps)
+        _bump_delivery_judge_workers(st, caps, read)
         try:
             raw = await claude_p(
                 user_prompt=_delivery_enumerator_prompt(task, [
@@ -68757,7 +68793,7 @@ async def _delivery_judge_unmet(
             async def _one_check(n: int, brk: dict,
                                  e: dict) -> tuple[str, bool | None, str]:
                 async with limit:
-                    _bump_delivery_judge_workers(st, caps)
+                    _bump_delivery_judge_workers(st, caps, read)
                     try:
                         out = await claude_p(
                             user_prompt=_delivery_break_prompt(
@@ -68798,7 +68834,7 @@ async def _delivery_judge_unmet(
             # Bounded like a wave's workers, a call at a time: an item's
             # chunks run side by side within the bound.
             async with limit:
-                _bump_delivery_judge_workers(st, caps)
+                _bump_delivery_judge_workers(st, caps, read)
                 smp = await claude_p(
                     user_prompt=prompt,
                     system_prompt=_load_prompt("delivery_judge"),
@@ -83471,8 +83507,23 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                          else None))
     judged = progress.get("judge")
     if isinstance(judged, dict) and judged.get("error"):
-        # A crashed judge read nothing: a resume asks it again.
-        judged = None
+        refused_at = judged.get("refused_at")
+        bound = _delivery_judge_read(st, caps)["bound"]
+        if refused_at is None or bound > refused_at:
+            # A crashed judge read nothing: a resume asks it again. So does
+            # a read refused at its bound, once the bound is larger than
+            # what that read spent (the operator raised the cap).
+            judged = None
+        else:
+            # A read that ran away on this commit, asked again with no
+            # larger bound: the refusal cannot succeed, so the recorded
+            # unknown stands (DESIGN §13 *Judging cannot spend the budget
+            # the fixing rounds need*).
+            log(f"phase 5: delivery detection — the judge's read of "
+                f"{sha[:12]} was refused at its bound after {refused_at} "
+                f"calls; a new read's bound is {bound:.0f}, no larger, so "
+                "it is not asked again — its items stay unknown (raise "
+                "max_total_workers to read them)")
     if not isinstance(judged, dict):
         for key in ("judged_after", "judged_before"):
             rec = gate.get(key)
@@ -83501,6 +83552,18 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 judged = {**_delivery_judged_record(sha, unmet, details,
                                                     routing=routing),
                           "source": "final", "samples": n}
+                break
+            except DeliveryJudgeBudgetExceeded as e:
+                # The read ran away: a retry is the same read with a smaller
+                # bound (the pool only shrank), so it is not retried. Its
+                # items are unknown and go to a human.
+                log(f"  delivery_judge (final) read refused at its bound "
+                    f"({_brief_worker_exc(e)}) — not retried; its items are "
+                    "unknown, the falsifier still runs")
+                judged = {"sha": sha, "unmet": [], "details": [],
+                          "source": "final", "error": _brief_worker_exc(e),
+                          "attempts": attempt, "refused_at": e.calls,
+                          "bound": e.bound}
                 break
             except Exception as e:
                 # A judge that fails reads nothing, whatever failed — a
@@ -83741,7 +83804,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     gate.update(items=rows, unmet_final=unmet_final, final_sha=stamp["sha"],
                 final_tree=stamp["tree"],
                 final_judge={k_: judged.get(k_) for k_ in
-                             ("source", "samples", "error", "attempts")
+                             ("source", "samples", "error", "attempts",
+                              "refused_at", "bound")
                              if k_ in judged},
                 falsifier=fmeta)
     st.data["delivery_gate"] = gate

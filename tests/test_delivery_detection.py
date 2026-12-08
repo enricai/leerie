@@ -2835,10 +2835,18 @@ class TestAJudgeCrashIsNeverMet:
     "Needs human verification"; an untouched-paths item is still settled by
     its git-diff read."""
 
-    def _run(self, leerie, tmp_path, monkeypatch, *, fail_times):
+    def _run(self, leerie, tmp_path, monkeypatch, *, fail_times,
+             share=None, progress_judge=None):
         repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
                                               judged=False, k=1)
         st.data["repo_state_before_planning"] = {"head": head}
+        if share is not None:
+            caps["delivery_judge_budget_share"] = share
+        if progress_judge is not None:
+            # A run interrupted after its final judge, before the end.
+            st.data["delivery_gate"] = {"final_progress": {
+                "sha": head, "items": {},
+                "judge": {"sha": head, **progress_judge}}}
         st.save()
         judge_calls: list[str] = []
 
@@ -2874,6 +2882,58 @@ class TestAJudgeCrashIsNeverMet:
                 if e["source"] == "delivery_judge_unknown"]
         assert "the module keeps its name" in e["detail"]
         assert ITEM not in e["detail"]          # unmet, not unknown
+
+    def test_a_read_refused_at_its_bound_is_not_retried(
+            self, leerie, tmp_path, monkeypatch):
+        """#832: a read that reaches its own bound ran away, and a retry is
+        the same read with a smaller bound. It is attempted once, not
+        `1 + delivery_judge_crash_retries` times, and its record says where
+        it stopped; its items are unknown, never met."""
+        st, calls = self._run(leerie, tmp_path, monkeypatch, fail_times=0,
+                              share=0.0)
+        assert calls == []                 # refused before any spawn
+        gate = st.data["delivery_gate"]
+        fj = gate["final_judge"]
+        assert fj["attempts"] == 1
+        assert (fj["refused_at"], fj["bound"]) == (0, 0.0)
+        assert "read budget exceeded" in fj["error"]
+        rows = {r["item_index"]: r["verdict"] for r in gate["items"]}
+        assert rows[3] == "unknown"
+        # No judge call was charged; the falsifier still ran (its own calls).
+        assert st.data.get("delivery_judge_worker_count", 0) == 0
+
+    def test_a_resume_re_asks_a_refusal_once_its_bound_is_larger(
+            self, leerie, tmp_path, monkeypatch):
+        """The run stopped after a final read refused at 5 calls. On a
+        resume whose new read's bound is larger (40% of a 2,000-call pool),
+        the judge is asked again and the items are read."""
+        refused = {"unmet": [], "details": [], "source": "final",
+                   "error": "delivery judge read budget exceeded",
+                   "attempts": 1, "refused_at": 5, "bound": 4.4}
+        st, calls = self._run(leerie, tmp_path, monkeypatch, fail_times=0,
+                              progress_judge=refused)
+        assert len(calls) >= 1             # the default cap: asked again
+        rows = {r["item_index"]: r["verdict"]
+                for r in st.data["delivery_gate"]["items"]}
+        assert "unknown" not in rows.values()
+
+    def test_a_resume_with_no_larger_bound_keeps_the_refusal(
+            self, leerie, tmp_path, monkeypatch):
+        """#832: a resume re-ran a refusal that could not succeed. A new
+        read whose bound is no larger than the refused read's spend is not
+        asked: the record stands, its items stay unknown."""
+        refused = {"unmet": [], "details": [], "source": "final",
+                   "error": "delivery judge read budget exceeded",
+                   "attempts": 1, "refused_at": 5, "bound": 4.4}
+        st, calls = self._run(leerie, tmp_path, monkeypatch, fail_times=0,
+                              share=0.002, progress_judge=refused)
+        # 0.002 of the 2,000-call pool is a bound of 4, not above 5.
+        assert calls == []
+        fj = st.data["delivery_gate"]["final_judge"]
+        assert (fj["attempts"], fj["refused_at"]) == (1, 5)
+        rows = {r["item_index"]: r["verdict"]
+                for r in st.data["delivery_gate"]["items"]}
+        assert rows[3] == "unknown"
 
     def test_a_retry_that_succeeds_reads_the_items(self, leerie, tmp_path,
                                                    monkeypatch):
