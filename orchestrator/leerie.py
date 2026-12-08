@@ -80182,6 +80182,56 @@ def _log_delivery_routing(routing: dict) -> None:
            if (cmds := routing.get("commands") or []) else ""))
 
 
+def _delivery_pass_summary(items: list, judged: dict,
+                           routing: dict) -> list[str]:
+    """The pre-pass's summary of the tree it judged, from that pass's own
+    verdicts (`_verdict_pass_entries`, the rule every reader of a pass
+    applies, and the failing-test-ID diff's verdict for a `test_id_diff`
+    item, `routing["test_outcome"]`): an item counts verified met only when
+    its verdict is met. One the pass left unknown, an external one no judge
+    read, or one with no verdict at all is named NOT verified, with why; a
+    confirmed-unmet one is the caller's own line's (DESIGN §8 *Verified met
+    is a verdict a pass reached, never an absence*)."""
+    normalized = [_delivery_norm_item(item) for item in items]
+    verdicts = {e["id"]: e for e in
+                _verdict_pass_entries("before", judged).values()}
+    tested = {t["item_index"]: t for t in routing.get("test_outcome") or []}
+    unmet = {u.get("item_index") for u in judged.get("unmet") or []
+             if isinstance(u, dict)}
+    met = {i for i in range(len(normalized))
+           if (verdicts.get(i) or tested.get(i) or {}).get("verdict")
+           == "met"}
+    if len(met) == len(normalized):
+        return ["  delivery gate: every required item verified met on the "
+                "integrated tree"]
+    lines = []
+    if met:
+        lines.append(f"  delivery gate: {len(met)} of {len(normalized)} "
+                     "required item(s) verified met on the integrated tree")
+    unverified = []
+    for i, it in enumerate(normalized):
+        if i in met or i in unmet:
+            continue
+        t = tested.get(i)
+        diff_why = None
+        if t:
+            diff_why = f"the failing-test-ID diff's verdict is {t['verdict']}"
+            if t.get("reason"):
+                diff_why += f" — {t['reason']}"
+            if t.get("new"):
+                diff_why += " — newly failing: " + ", ".join(t["new"][:5])
+        why = ((verdicts.get(i) or {}).get("reason") or diff_why
+               or ("verifiability: external — routed to a human"
+                   if it.get("verifiability") == "external"
+                   else "no met verdict in this pass"))
+        unverified.append(f"{it['item'][:80]} ({why})")
+    if unverified:
+        lines.append(f"  delivery gate: {len(unverified)} required item(s) "
+                     "NOT verified on the integrated tree — never counted "
+                     "met: " + "; ".join(unverified))
+    return lines
+
+
 async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None],
@@ -80287,9 +80337,9 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
         log(f"  delivery gate: {len(unmet)} required item(s) confirmed "
             f"unmet by majority over {n} sample(s); routing into the "
             "final-conformer pass")
-    else:
-        log("  delivery gate: every required item verified met on the "
-            "integrated tree")
+    for line in _delivery_pass_summary(items, gate["judged_before"],
+                                       routing):
+        log(line)
     if contract is not None and contract.get("verdict") == "unmet":
         log("  delivery gate: the audited DEFECT CONTRACT is confirmed "
             "unmet on the integrated tree — routing into the "

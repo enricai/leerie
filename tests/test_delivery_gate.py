@@ -1210,3 +1210,176 @@ def test_absent_inputs_without_data_dependence_claims_nothing(
     assert "UNVERIFIABLE per the judge" in out
     assert "external data no" not in out
     assert "--inspect-dir" not in out
+
+
+# === #890: verified met is a verdict too (DESIGN §8 *Verified met is a
+# verdict a pass reached, never an absence*) ================================
+
+_ALL_MET = ("  delivery gate: every required item verified met on the "
+            "integrated tree")
+_ONE_OF_TWO = ("  delivery gate: 1 of 2 required item(s) verified met on the "
+               "integrated tree")
+
+
+def _prejudge_logged(leerie, tmp_path, monkeypatch, make, items=None):
+    st, run_dir = _state(leerie, tmp_path, required_items=[
+        dict(i) for i in (items or ITEMS)])
+    _patch_judge_fn(leerie, monkeypatch, make)
+    lines: list[str] = []
+    monkeypatch.setattr(leerie, "log", lines.append)
+    unmet = asyncio.run(leerie._run_delivery_prejudge(
+        run_dir, st, _caps(leerie), MODELS, EFFORTS))
+    return unmet, st, lines
+
+
+def _not_verified(lines):
+    return [ln for ln in lines if ln.startswith(
+        "  delivery gate: 1 required item(s) NOT verified on the integrated "
+        "tree — never counted met: ")]
+
+
+def test_prejudge_never_reports_an_uninspected_item_verified_met(
+        leerie, tmp_path, monkeypatch):
+    """#890, measured: the pre-pass logged two items uninspected even when
+    re-asked and, on the next line, "every required item verified met".
+    Item 1 never gets a verdict, not even re-asked: 1 of 2 is verified met,
+    item 1 is named not verified with why."""
+    unmet, st, lines = _prejudge_logged(
+        leerie, tmp_path, monkeypatch,
+        lambda kw: {"verdicts": [_judge_verdict(0, True, "ok")]})
+    assert unmet == []
+    assert st.data["delivery_gate"]["routed_before"]["not_inspected"] == [1]
+    assert _ALL_MET not in lines, lines
+    assert _ONE_OF_TWO in lines, lines
+    assert _not_verified(lines) == [
+        "  delivery gate: 1 required item(s) NOT verified on the integrated "
+        f"tree — never counted met: {ITEMS[1]['item']} (the delivery judge "
+        "did not inspect it, even when re-asked for it)"], lines
+
+
+def test_prejudge_never_reports_a_worker_only_item_verified_met(
+        leerie, tmp_path, monkeypatch):
+    """Every unmet vote for item 1 is a met resting only on a command a
+    worker ran: not confirmed unmet, not met."""
+    def make(kw):
+        v = _judge_verdict(1, False, "a worker ran it")
+        v["rejected"] = "record_worker_only"
+        return {"verdicts": [_judge_verdict(0, True, "ok"), v]}
+
+    unmet, _st, lines = _prejudge_logged(leerie, tmp_path, monkeypatch, make)
+    assert unmet == []
+    assert _ALL_MET not in lines, lines
+    assert _ONE_OF_TWO in lines, lines
+    assert _not_verified(lines) == [
+        "  delivery gate: 1 required item(s) NOT verified on the integrated "
+        f"tree — never counted met: {ITEMS[1]['item']} (its only evidence "
+        "is a command a worker ran in its own working tree, which leerie "
+        "does not re-run)"], lines
+
+
+def test_prejudge_never_reports_an_external_item_verified_met(
+        leerie, tmp_path, monkeypatch):
+    """An item typed `verifiability: external` is never judged: it has no
+    verdict, so it is not verified met."""
+    items = [ITEMS[0], {**ITEMS[1], "verifiability": "external"}]
+    unmet, _st, lines = _prejudge_logged(
+        leerie, tmp_path, monkeypatch,
+        lambda kw: {"verdicts": [_judge_verdict(0, True, "ok")]}, items)
+    assert unmet == []
+    assert _ALL_MET not in lines, lines
+    assert _ONE_OF_TWO in lines, lines
+    assert _not_verified(lines) == [
+        "  delivery gate: 1 required item(s) NOT verified on the integrated "
+        f"tree — never counted met: {ITEMS[1]['item']} (verifiability: "
+        "external — routed to a human)"], lines
+
+
+def test_prejudge_reports_every_item_verified_met_when_every_verdict_is(
+        leerie, tmp_path, monkeypatch):
+    unmet, _st, lines = _prejudge_logged(
+        leerie, tmp_path, monkeypatch,
+        lambda kw: {"verdicts": [_judge_verdict(0, True, "ok"),
+                                 _judge_verdict(1, True, "ok")]})
+    assert unmet == []
+    assert _ALL_MET in lines, lines
+    assert not any("NOT verified" in ln for ln in lines), lines
+
+
+def test_prejudge_names_unmet_items_once(leerie, tmp_path, monkeypatch):
+    """A confirmed-unmet item is the unmet line's, never also listed as not
+    verified; the met one is counted."""
+    unmet, _st, lines = _prejudge_logged(
+        leerie, tmp_path, monkeypatch,
+        lambda kw: {"verdicts": [_judge_verdict(0, True, "ok"),
+                                 _judge_verdict(1, False, "missing")]})
+    assert [u["item_index"] for u in unmet] == [1]
+    assert _ONE_OF_TWO in lines, lines
+    assert _ALL_MET not in lines, lines
+    assert not any("NOT verified" in ln for ln in lines), lines
+
+
+@pytest.mark.parametrize("verdict,new,reason,why", [
+    ("met", [], "", None),
+    ("unmet", ["t::a"], "",
+     "the failing-test-ID diff's verdict is unmet — newly failing: t::a"),
+    ("unknown", [], "no failing-test-ID diff was recorded",
+     "the failing-test-ID diff's verdict is unknown — no failing-test-ID "
+     "diff was recorded"),
+])
+def test_prejudge_counts_a_test_id_diff_item_by_its_diff_verdict(
+        leerie, tmp_path, monkeypatch, verdict, new, reason, why):
+    """A `test_id_diff` item is settled by the failing-test-ID diff, never
+    judged: met only on that diff's met verdict, else named with it."""
+    monkeypatch.setattr(leerie, "_test_outcome_verdict",
+                        lambda st, tree: {"verdict": verdict, "new": new,
+                                          "reason": reason})
+    items = [ITEMS[0], {"item": "existing tests do not newly fail",
+                        "verifiability": "execution",
+                        "check": "test_id_diff"}]
+    unmet, st, lines = _prejudge_logged(
+        leerie, tmp_path, monkeypatch,
+        lambda kw: {"verdicts": [_judge_verdict(0, True, "ok")]}, items)
+    assert unmet == []
+    assert [t["verdict"] for t in st.data["delivery_gate"]["routed_before"][
+        "test_outcome"]] == [verdict]
+    if why is None:
+        assert _ALL_MET in lines, lines
+        assert not any("NOT verified" in ln for ln in lines), lines
+    else:
+        assert _ALL_MET not in lines, lines
+        assert _ONE_OF_TWO in lines, lines
+        assert _not_verified(lines) == [
+            "  delivery gate: 1 required item(s) NOT verified on the "
+            "integrated tree — never counted met: existing tests do not "
+            f"newly fail ({why})"], lines
+
+
+# Every function whose summary text says "item(s) verified met" or "item(s)
+# verified remedied" → the test above driving it with an item it could not read.
+VERIFIED_SUMMARY_PINS = {
+    "_delivery_pass_summary":
+        "test_prejudge_never_reports_an_uninspected_item_verified_met",
+    "_run_delivery_recheck":
+        "test_recheck_never_reports_an_uninspected_item_remedied",
+}
+
+
+def test_every_verified_summary_is_pinned(leerie):
+    """A summary claiming verification of an item reads that item's verdict
+    (#613, #890): every such message has a behavioural pin, and every pin
+    names a function that still says it — both directions."""
+    import ast
+    import re
+    tree = ast.parse(inspect.getsource(leerie))
+    # A summary over items ("every required item verified met", "N of M
+    # ... item(s) verified remedied"); a note about one item a record
+    # already holds met (`_redrive_regression_note`) is not a summary.
+    claim = re.compile(r"\bitem(\(s\))? verified (met|remedied)")
+    found = {fn.name for fn in ast.walk(tree)
+             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and any(isinstance(c, ast.Constant) and isinstance(c.value, str)
+                     and claim.search(c.value)
+                     for c in ast.walk(fn))}
+    assert found == set(VERIFIED_SUMMARY_PINS), found
+    for test in VERIFIED_SUMMARY_PINS.values():
+        assert callable(globals().get(test)), test

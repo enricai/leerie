@@ -5739,7 +5739,16 @@ recorded in `unknown_after` with its reason and no "verified remedied" line
 is logged; with two confirmed-unmet items, one read met and one unread, the
 line says "1 of 2"; a contract-only recheck logs nothing remedied; and
 `_judged_unknown_reason`'s table pins the reason per detail. Falsified:
-undoing the recheck's classification fails 3 tests. Both resume sentinels;
+undoing the recheck's classification fails 3 tests. The pre-pass's summary
+likewise counts only met verdicts (DESIGN §8 *Verified met is a verdict a
+pass reached, never an absence*, #890): an item no sample read, a worker-only
+item and an external item are each named NOT verified and no "every required
+item verified met" line is logged; a `test_id_diff` item counts met only on
+the failing-test-ID diff's met verdict, else is named with that verdict; all met still logs it; and
+`test_every_verified_summary_is_pinned` requires each summary text saying
+"item(s) verified met"/"item(s) verified remedied" to have a behavioural pin in
+`VERIFIED_SUMMARY_PINS`, both directions. Falsified: counting an item met by its
+absence from the unmet list fails 3 tests. Both resume sentinels;
 the conformer section text (the routed VALUE); `_run_phases` ordering
 pins. Falsified live: flattening the majority threshold fails 3 tests.
 The finding-level contract verdict (DESIGN §8 *The gate judges the
