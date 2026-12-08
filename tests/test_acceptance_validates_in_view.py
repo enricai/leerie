@@ -40,6 +40,11 @@ def _clear_deps_memo(leerie, monkeypatch):
     leerie._DEPS_INSTALLED.clear()
 
 
+def _validity(leerie, st, head):
+    """The run's one validity tree at `head` (`_validity_tree`)."""
+    return leerie._helper_worktree_path(st, f"acceptance-validity-{head[:12]}")
+
+
 def _write(leerie, st):
     acc = asyncio.run(leerie.phase_acceptance_write(
         st.data["task"], st, _caps(leerie, 1), MODELS, EFFORTS))
@@ -113,7 +118,7 @@ def test_validation_runs_in_leerie_s_tree_with_the_set_placed(
     assert s["defect_files"] == ["acc/test_defect_sum.py"]
     assert s["control_files"] == ["acc/test_control_zero.py"]
     writer_wt = leerie._helper_worktree_path(st, "acceptance-1")
-    view = leerie._helper_worktree_path(st, "acceptance-1-view")
+    view = _validity(leerie, st, head)
     assert [(t, r) for t, r, _p in runs] == [
         (str(view), "acc/test_defect_sum.py"),
         (str(view), "acc/test_control_zero.py")]
@@ -124,8 +129,9 @@ def test_validation_runs_in_leerie_s_tree_with_the_set_placed(
             "acc/test_defect_sum.py": DEFECT_TEST}
         assert all(Path(src) == written / r
                    for r, (src, _text) in placed.items())
-    # Both trees and leerie's copy are gone; the set holds what it carries.
-    assert not writer_wt.exists() and not view.exists()
+    # The writer's checkout and leerie's copy are gone; the validity tree is
+    # kept for the run's other sets; the set holds what it carries.
+    assert not writer_wt.exists() and view.is_dir()
     assert not written.exists()
     assert sorted(str(p.relative_to(s["dir"]))
                   for p in Path(s["dir"]).rglob("*") if p.is_file()) == [
@@ -174,24 +180,20 @@ def test_a_set_that_needs_the_task_s_report_is_not_valid(
 
 def test_a_writer_that_declares_nothing_makes_no_tree(leerie, tmp_path,
                                                       monkeypatch):
-    """The tree is made only when a collection has a file to validate — and
-    a crashed attempt's tree is removed all the same."""
+    """The tree is made only when a collection has a file to validate."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
-    stale = leerie._helper_worktree_path(st, "acceptance-1-view")
-    stale.mkdir(parents=True)
-    (stale / "left.txt").write_text("from a crashed attempt\n")
     _writer_stub(leerie, monkeypatch, {1: {}})
     made = []
-    real = leerie._acceptance_tree
+    real = leerie._validity_tree
 
-    def spy(st_, caps, rev, name, label):
-        made.append(name)
-        return real(st_, caps, rev, name, label)
-    monkeypatch.setattr(leerie, "_acceptance_tree", spy)
+    async def spy(st_, caps, rev):
+        made.append(rev)
+        return await real(st_, caps, rev)
+    monkeypatch.setattr(leerie, "_validity_tree", spy)
     acc = _write(leerie, st)
     assert acc["sets"] == [] and made == []
-    assert not stale.exists()
+    assert not _validity(leerie, st, head).exists()
 
 
 CONTROL_NEEDS_BUILD_OUTPUT = (
@@ -354,7 +356,7 @@ def test_a_placed_file_at_the_probe_s_name_takes_it(leerie, tmp_path):
 def test_the_own_start_retry_reuses_the_one_tree(leerie, tmp_path,
                                                  monkeypatch):
     """The writer's one own-start retry is validated in the same tree,
-    made once and removed once."""
+    taken once, and kept."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     async def writer(**kw):
@@ -369,26 +371,26 @@ def test_the_own_start_retry_reuses_the_one_tree(leerie, tmp_path,
              "cases": ["zero"], "failure_mode": "assertion"}]}
     monkeypatch.setattr(leerie, "claude_p", writer)
     made, trees = [], []
-    real = leerie._acceptance_tree
+    real = leerie._validity_tree
     real_run = leerie._run_acceptance_file
 
-    def spy(st_, caps, rev, name, label):
-        made.append((rev, name))
-        return real(st_, caps, rev, name, label)
+    async def spy(st_, caps, rev):
+        made.append(rev)
+        return await real(st_, caps, rev)
 
     async def run_spy(st_, caps, tree, rel, *a, **kw):
         trees.append(tree)
         return await real_run(st_, caps, tree, rel, *a, **kw)
-    monkeypatch.setattr(leerie, "_acceptance_tree", spy)
+    monkeypatch.setattr(leerie, "_validity_tree", spy)
     monkeypatch.setattr(leerie, "_run_acceptance_file", run_spy)
     s = asyncio.run(leerie._write_acceptance_set(
         1, st.data["task"], st, _caps(leerie, 1), MODELS, EFFORTS, head))
     assert s["reason"] == "fixed_on_head_by_execution"
     assert s["own_start_rewrite"] is True
-    assert made == [(head, "acceptance-1-view")]
-    view = str(leerie._helper_worktree_path(st, "acceptance-1-view"))
+    assert made == [head]
+    view = str(_validity(leerie, st, head))
     assert trees == [view] * 4          # two files, two collections
-    assert not Path(view).exists()
+    assert Path(view).is_dir()
 
 
 def _real_build_set(leerie, tmp_path, monkeypatch):
@@ -419,7 +421,7 @@ def test_a_failed_worktree_add_is_infrastructure_not_an_invalid_set(
                               "stderr": "fatal: boom-add", "stdout": ""})()
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", add)
     s = _run_set(leerie, st, head)
-    assert calls                      # the real _acceptance_tree ran
+    assert calls                      # the real _validity_tree ran
     assert s.get("infrastructure")
     assert "128" in str(s["infrastructure"])
     assert s.get("reason") != "the validity tree could not be set up"
@@ -432,7 +434,7 @@ def test_a_failed_install_is_infrastructure_not_an_invalid_set(
     installs = []
 
     async def deps(path, *a, **k):
-        if not str(path).endswith("-view"):
+        if "acceptance-validity-" not in str(path):
             return await real_deps(path, *a, **k)
         installs.append(path)
         return False
@@ -462,10 +464,11 @@ def test_a_transient_build_failure_is_rebuilt_to_a_valid_set(
     assert s["valid"] is True
 
 
-def test_a_failure_mid_validation_leaves_nothing_behind(leerie, tmp_path,
-                                                        monkeypatch):
-    """A validation run that raises loses only this set, and the writer's
-    checkout, the view and leerie's copy of the files are all removed."""
+def test_a_failure_mid_validation_leaves_only_the_kept_tree(
+        leerie, tmp_path, monkeypatch):
+    """A validation run that raises loses only this set: the writer's
+    checkout and leerie's copy of the files are removed, and the validity
+    tree — which no run wrote — is kept for the run's other sets."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     _writer_stub(leerie, monkeypatch, {1: {
@@ -482,13 +485,12 @@ def test_a_failure_mid_validation_leaves_nothing_behind(leerie, tmp_path,
         1, st.data["task"], st, _caps(leerie, 1), MODELS, EFFORTS, head))
     assert s["valid"] is False
     assert s["reason"] == "RuntimeError: runner exploded"
-    view = leerie._helper_worktree_path(st, "acceptance-1-view")
+    view = _validity(leerie, st, head)
     assert seen == [str(view)]
-    assert not view.exists()
+    assert view.is_dir()
+    assert _git(view, "status", "--porcelain") == ""
     assert not leerie._helper_worktree_path(st, "acceptance-1").exists()
     assert not (st.run_dir / "acceptance" / "set-1.written").exists()
-    assert "acceptance-1-view" not in _git(
-        leerie._run_repo(st), "worktree", "list")
 
 
 def test_a_dropped_file_is_not_placed_when_the_rest_is_validated_again(
@@ -684,11 +686,11 @@ def test_an_unreadable_file_beside_a_dropped_one_does_not_count(
     assert runs == [first] * 3 + [again] * 2
 
 
-def test_a_rewrite_is_validated_in_its_own_tree(leerie, tmp_path,
-                                                monkeypatch):
+def test_a_rewrite_is_validated_in_the_validity_tree(leerie, tmp_path,
+                                                     monkeypatch):
     """The set's one rewrite puts the old set back in the writer's checkout
-    and is validated in `acceptance-rewrite-<k>-view`, its copies under
-    `set-<k>-rw.written`, which is gone afterwards."""
+    and is validated in the run's validity tree at its commit, its copies
+    under `set-<k>-rw.written`, which is gone afterwards."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     old = st.run_dir / "acceptance" / "set-1"
@@ -722,8 +724,8 @@ def test_a_rewrite_is_validated_in_its_own_tree(leerie, tmp_path,
         rewrite_of=set_, note="NOTE"))
     assert s["valid"] is True, s
     assert s["dir"] == str(st.run_dir / "acceptance" / "set-1-rw")
-    view = leerie._helper_worktree_path(st, "acceptance-rewrite-1-view")
-    assert trees == [str(view)] * 2 and not view.exists()
+    view = _validity(leerie, st, head)
+    assert trees == [str(view)] * 2 and view.is_dir()
     assert not (st.run_dir / "acceptance" / "set-1-rw.written").exists()
 
 
@@ -949,7 +951,9 @@ def _phase(leerie, st, monkeypatch, raising=None):
     fails on the base, a control passes — except set 2's control, which fails
     (a genuinely invalid set). `raising` maps a set's view to an exception."""
     async def run(st_, caps, tree, rel, *a, **kw):
-        k = int(str(tree).rsplit("acceptance-", 1)[1].split("-")[0])
+        # The label names the set (`acceptance-<k>-base`); every set runs
+        # in the one validity tree.
+        k = int(a[1].split("-")[1])
         if raising and k in raising:
             raise raising[k]
         if "defect" in rel:
@@ -964,15 +968,29 @@ def _phase(leerie, st, monkeypatch, raising=None):
 def test_phase_records_a_build_failure_apart_from_a_discard(
         leerie, tmp_path, monkeypatch):
     st = _phase_three_sets(leerie, tmp_path, monkeypatch)
+    head = st.data["repo_state_before_planning"]["head"]
     real_add = leerie._worktree_add_detached_async
+    real_tree = leerie._validity_tree
+    broken = []
 
     async def add(st_, wt, rev):
-        if str(wt).endswith("acceptance-3-view"):
+        if broken and "acceptance-validity-" in str(wt):
             return type("R", (), {"returncode": 128,
                                   "stderr": "fatal: boom-add",
                                   "stdout": ""})()
         return await real_add(st_, wt, rev)
+
+    async def tree(st_, caps, rev):
+        # Set 3 (the sets run one at a time) finds the shared tree gone and
+        # cannot add it again.
+        if sorted(leerie._run_worktrees(st_.run_dir).glob(
+                "*-acceptance-3")) and not broken:
+            broken.append(True)
+            leerie._kept_teardown(leerie._run_repo(st_),
+                                  _validity(leerie, st_, head))
+        return await real_tree(st_, caps, rev)
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", add)
+    monkeypatch.setattr(leerie, "_validity_tree", tree)
     acc = _phase(leerie, st, monkeypatch)
     assert [s["index"] for s in acc["sets"]] == [1]
     # The unmeasured set is recorded with its error, and is not a discard.

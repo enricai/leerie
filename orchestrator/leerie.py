@@ -73409,10 +73409,9 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     log_path = _held_out_logs(leerie_dir) / f"{name}.log"
     dest_name = f"set-{k}" if rewrite_of is None else f"set-{k}-rw"
     out = {"index": k, "valid": False, "declared_defect": False}
-    # The tree the set is validated in: leerie's, at `base`, made when a
-    # collection first needs it and kept for the writer's one own-start
-    # retry.
-    views = contextlib.AsyncExitStack()
+    # The tree the set is validated in: leerie's validity tree at `base`,
+    # shared by every set validated there and kept for the run
+    # (`_validity_tree`), taken when a collection first needs it.
     made_view: list[Path | None] = []
 
     async def _view() -> Path | None:
@@ -73421,9 +73420,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             # propagates (as `AcceptanceTreeError`) to the writer's
             # infrastructure arm, and the own-start retry builds again.
             try:
-                made_view.append(await views.enter_async_context(
-                    _acceptance_tree(st, caps, base, f"{name}-view",
-                                     f"{dest_name}-view")))
+                made_view.append(await _validity_tree(st, caps, base))
             except AcceptanceTreeError as ex:
                 log(f"  acceptance: validity tree not built — {ex}")
                 raise
@@ -73432,9 +73429,6 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     # invalid set (the same discipline as the no_work_judge call).
     st.bump_workers(caps)
     _remove_acceptance_checkout(st, wt)
-    # A crashed attempt's validity tree goes with its checkout, whether or
-    # not this attempt opens one.
-    _remove_acceptance_checkout(st, _helper_worktree_path(st, f"{name}-view"))
     refs: list[str] = []
 
     async def _build() -> str:
@@ -73583,11 +73577,8 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         out["reason"] = f"{type(e).__name__}: {e}"[:200]
         return out
     finally:
-        try:
-            await views.aclose()
-        finally:
-            _rmtree_owned(st.run_dir / "acceptance" / f"{dest_name}.written")
-            _remove_acceptance_checkout(st, wt)
+        _rmtree_owned(st.run_dir / "acceptance" / f"{dest_name}.written")
+        _remove_acceptance_checkout(st, wt)
 
 
 def _acceptance_new_files(wt: Path, pre_untracked: set[str],
@@ -73608,7 +73599,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
                                   ) -> dict:
     """Collect what a writer left in `wt` and validate it, per case, in
     the tree `view_of` yields — leerie's, at `base`, installed
-    (`_acceptance_tree`), None when it could not be set up —
+    (`_validity_tree`), None when it could not be set up —
     the writer's files placed in each run's sandbox, never in the writer's
     own checkout (DESIGN §8 *Every measurement reads the committed view*):
     `{valid, reason?, dir, defect_files, control_files, support_files,
@@ -74344,7 +74335,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     trees `_ci_worktree` makes with `reuse`: `ci-round`, `ci-round-pre`,
     `ci-final` and `ci-confirm-base` (*The merge checks' trees are kept
     too*), and `item-commands`, where a required item's `passing_command`
-    runs (`_passing_command_run`) — and, with `writer_checkout`, the falsifier's checkouts
+    runs (`_passing_command_run`) — the held-out validity tree
+    (`_validity_tree`, `acceptance-validity-<sha12>`; DESIGN §8 *The validity
+    tree is kept, one per commit*) — and, with `writer_checkout`, the falsifier's checkouts
     (`falsifier-confirm`, `falsifier-lane<n>`) and the re-drive's flip
     checkouts (`flip-post`, `flip-pre`; DESIGN §8 *The falsifier's
     checkouts are kept too*): a writer's checkout of `tip`
@@ -76112,6 +76105,62 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         yield wt
     finally:
         _teardown()
+
+
+# One validity-tree build at a time per event loop (`_validity_tree`),
+# created lazily for the same cross-loop reason as `_CONFIRM_LOCKS`.
+_VALIDITY_TREE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary())
+
+
+def _validity_tree_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _VALIDITY_TREE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _VALIDITY_TREE_LOCKS[loop] = lock
+    return lock
+
+
+async def _validity_tree(st: "State", caps: dict, rev: str) -> Path:
+    """The tree every held-out set validated at commit `rev` runs in
+    (DESIGN §8 *The validity tree is kept, one per commit*): keyed by the
+    commit, not by the set, kept for the run and moved the way every kept
+    tree is (`_reuse_or_rebuild_kept_tree`), with its dependencies installed
+    once. Validation only reads it, through each run's sandbox, whose lower
+    the kept install is. Builds are one at a time, so sets needing it
+    together wait for one install; once this process installed it at
+    `rev` it is returned as it is — re-checking it would write a tree other
+    sets are reading. Raises `AcceptanceTreeError` carrying the add's or
+    install's error when it cannot be built after bounded retries
+    (`_tree_build_with_backoff`); a failed build is never memoised."""
+    wt = _helper_worktree_path(st, f"acceptance-validity-{rev[:12]}")
+    key = os.path.realpath(wt)
+    repo = _run_repo(st)
+    log_path = _held_out_logs(st.run_dir) / "acceptance-validity.log"
+    async with _validity_tree_lock():
+        if key in _DEPS_INSTALLED and _KEPT_TREES.get(key) == (repo, rev):
+            return wt
+
+        async def _build() -> str:
+            add = await _reuse_or_rebuild_kept_tree(st, repo, wt, rev)
+            if add is not None and add.returncode != 0:
+                return (f"git worktree add exited {add.returncode}: "
+                        f"{(add.stderr or '').strip()}")
+            if await _ensure_worktree_deps(
+                    str(wt), st, caps, log_path=log_path,
+                    verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                    label_prefix="acceptance-validity",
+                    log_prefix="acceptance"):
+                return ""
+            return _DEPS_FAIL_REASON.get(key, "dependency install failed")
+        error, attempts = await _tree_build_with_backoff(
+            caps, f"acceptance validity tree {rev[:12]}", _build)
+        if error:
+            raise AcceptanceTreeError(
+                f"acceptance validity tree (rev {rev}) not built after "
+                f"{attempts} attempt(s): {error}")
+        return wt
 
 
 async def _tree_build_with_backoff(

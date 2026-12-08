@@ -27,7 +27,8 @@ def test_a_failing_build_is_retried_without_the_production_wait(
     made and the set is unmeasured, but the 30 s + 60 s are not waited."""
     assert leerie.DEFAULT_CAPS["tree_build_backoff_sec"] == 30
     st, _head = _one_set(leerie, tmp_path, monkeypatch)
-    failed = _failing_add(leerie, monkeypatch, path_part="acceptance-1-view")
+    failed = _failing_add(leerie, monkeypatch,
+                          path_part="acceptance-validity-")
     caps = _caps(leerie, acceptance_sets=1)
     assert caps["tree_build_backoff_sec"] == 30
     t0 = time.monotonic()

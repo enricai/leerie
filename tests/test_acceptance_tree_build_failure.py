@@ -1,5 +1,5 @@
 """A validity-tree build failure never discards a set (DESIGN §8): driven
-through the real `_write_acceptance_set`, `_acceptance_tree` and
+through the real `_write_acceptance_set`, `_validity_tree` and
 `phase_acceptance_write`; only the git add / install / runner seams and
 `claude_p` are replaced. Synthetic names only."""
 from __future__ import annotations
@@ -113,7 +113,7 @@ def test_a_persistent_install_failure_is_unmeasured_with_the_reason(
     real_deps = leerie._ensure_worktree_deps
 
     async def deps(path, *a, **k):
-        if not str(path).endswith("-view"):
+        if "acceptance-validity-" not in str(path):
             return await real_deps(path, *a, **k)
         import os
         leerie._DEPS_FAIL_REASON[os.path.realpath(path)] = \
