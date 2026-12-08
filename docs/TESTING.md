@@ -11067,6 +11067,37 @@ four fail (the `_listed_paths` values test does not call it), and so does
 `tests/test_scoped_replacement_by_name.py`'s reader test, which now expects
 the test listing `scripts` to run.
 
+## A limit the task puts on which tests run binds leerie's own runs
+
+`tests/test_test_selection_limit.py` (DESIGN §9 *A limit the task puts on which
+tests run binds leerie's own runs*, #826) runs the real `_process_constraints`,
+`_forbidden_draw_union`, `_measure_axes`, `_scoped_test_replacement`,
+`_record_command` and `_test_selection_limit_check` over a real git tree whose
+one module every test imports; only the command run and the install are
+stubbed, the stub writing its record through `_record_command` as the spawner
+does. A limit whose quote is in the task is kept, one whose quote is not is
+dropped and recorded; an extractor draw types the limit the classifier missed;
+both schemas carry it; a kept limit forbids the repository's test command
+whole (`from_limit`), a scoped run of it still allowed, with no twin beside a
+task's own whole-suite forbid. Under the limit only the test file the run added runs
+(the three other coupled files counted and named), the limit scopes the test
+axis with no forbidden command at all, a forbidden suite alone keeps its
+name-coupled selection (the control), and with no touched test file nothing runs
+(`forbidden_no_touched_tests`). The measurement's record declares its
+`test_files`; the check counts it and finds no violation, then reports a run of
+the command whole and one naming an untouched file (and ignores an undeclared
+install); a test file touched then reverted stays within the limit; without a
+limit nothing is checked; final detection's `_settle_test_selection_limit`
+hands the check to the row of the item stating the limit and no other, and
+reports a violation. Needs tree-sitter. Eleven of the twelve fail on
+origin/main 70d335bec (the control passes): the selection ran
+`tests/test_area.py tests/test_area_more.py tests/test_area_new.py`, the
+unforbidden axis ran no scoped selection, and no-touched ran a selection.
+Mutations: the touched-only selection undone (6 fail), the axis routed only on a
+forbidden hit (1), no `test_files` declared (2), the allowed set read from the
+final diff rather than every commit (1), no whole-suite entry from the limit
+(1), the check not copied onto the row (1).
+
 ## A forbidden suite's replacement runs the tests of what changed
 
 `tests/test_scoped_replacement_by_name.py` (DESIGN §9 *A command the task

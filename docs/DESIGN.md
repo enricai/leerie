@@ -27118,6 +27118,45 @@ Three layers follow, each derived from that one list:
   runners*).
   The baseline has no changes to couple to, so its test axis is recorded
   `skip_kind: scoped_at_final`.
+  *A limit the task puts on which tests run binds leerie's own runs.* A
+  task can bound the test selection itself rather than name a command
+  ("run only the specific added or touched test files; never the whole
+  suite or a broad multi-directory sweep"). A forbidden command cannot
+  say that: it names spellings, and a scoped run over any list of files
+  is not one of them. So the classifier types it, language→JSON like a
+  forbidden command, as `process_constraints.test_selection_limit`:
+  `{limit, evidence_quote}`, `limit` being `touched_only` — only the test
+  files the run added or changed may run. The extractor samples type it
+  too, the draws are unioned, and the first whose quote is in the task or
+  a report it references counts, by the same quote check as a forbidden
+  command. Only the touched files running means the whole suite does not:
+  a kept limit also forbids each repository's test command whole, on the
+  limit's own quote, so every layer above that refuses a forbidden suite
+  (the deny rules, the hook, CI parity, the measurements) refuses it too.
+  While it is in force the test axis always takes the scoped
+  replacement, whether or not its command is forbidden, and the
+  replacement's selection is the test case files the run changed and
+  nothing else, never widened to "be safe": every other coupled file is
+  `not_run`, listed to run by hand or in CI like the rest. With no such
+  file nothing runs, and that is a gap (`forbidden_no_touched_tests`).
+  The limit is held against leerie's own records, not handed to a person:
+  every run of the test axis declares, in its command record (§14 *Every
+  repository command leaves one record*), the test files it ran or that
+  it ran the axis command whole, and final delivery detection compares
+  every declared run with the test files any commit of the run touched. A
+  required item stating the limit (`required_items[*].test_selection_limit`)
+  carries that comparison. A run outside the limit is reported as what
+  it is — a violation, named with its command, in the PR's list of what
+  the run could not settle — never as an item a person must verify, and
+  never a fixer's item (no fixer changes what leerie ran). It is not a
+  veto (§6 *The veto list is one list*: no ground truth has measured it);
+  the selection above is what keeps leerie inside the limit.
+  What only a person can check — the workers' own shell runs, which leave
+  no command record — stays with the item's `external` part. *Measured
+  (leerie 0.113.139, #826):* a task limiting test runs to the touched
+  files, a change to two message files nearly every UI test reads; the
+  replacement ran 295 test files across every test root, twice (12.5
+  min), while the item was handed to a human as `external`.
   *The base is measured with the scoped command too.* A failure reaches a
   repair worker only once it is shown to be the run's, and the base side
   of a scoped final result is measured the way the full suite's is: the

@@ -3598,6 +3598,20 @@ _FORBIDDEN_COMMANDS_ARRAY_SCHEMA: dict = {
     },
 }
 
+# A limit the task puts on which tests may run at all (DESIGN §9 *A limit the
+# task puts on which tests run binds leerie's own runs*): `touched_only`, only
+# the test files the run added or changed. Typed by the classifier and the
+# forbidden-command extractor alike, quote-checked like a forbidden command.
+TEST_SELECTION_LIMITS = ("touched_only",)
+_TEST_SELECTION_LIMIT_SCHEMA: dict = {
+    "type": ["object", "null"],
+    "required": ["limit", "evidence_quote"],
+    "properties": {
+        "limit": {"type": "string", "enum": list(TEST_SELECTION_LIMITS)},
+        "evidence_quote": {"type": "string"},
+    },
+}
+
 # DESIGN §6½ *A capture names packages, never commands*. What a `dep_capture`
 # worker may record, checked in its schema, again in code before a capture
 # is recorded or applied (`_capture_problems`), and by the launcher before it
@@ -3634,6 +3648,8 @@ SCHEMAS: dict[str, dict] = {
         "properties": {
             "forbidden_commands": copy.deepcopy(
                 _FORBIDDEN_COMMANDS_ARRAY_SCHEMA),
+            "test_selection_limit": copy.deepcopy(
+                _TEST_SELECTION_LIMIT_SCHEMA),
         },
     },
     "classifier": {
@@ -3652,6 +3668,8 @@ SCHEMAS: dict[str, dict] = {
                 "properties": {
                     "forbidden_commands": copy.deepcopy(
                         _FORBIDDEN_COMMANDS_ARRAY_SCHEMA),
+                    "test_selection_limit": copy.deepcopy(
+                        _TEST_SELECTION_LIMIT_SCHEMA),
                 },
             },
         },
@@ -3795,6 +3813,12 @@ SCHEMAS: dict[str, dict] = {
                         # `git diff` in code at the delivery gate.
                         "untouched_paths": {"type": "array",
                                             "items": {"type": "string"}},
+                        # True when the item states the task's limit on
+                        # which tests may run
+                        # (`process_constraints.test_selection_limit`):
+                        # its row carries leerie's own test runs compared
+                        # with that limit (`_test_selection_limit_check`).
+                        "test_selection_limit": {"type": "boolean"},
                         # Set only when the item's whole content is that
                         # this command, copied from the item, succeeds;
                         # settled by its exit code in code at the delivery
@@ -9527,6 +9551,7 @@ def _needs_human_detail_groups() -> dict[str, str]:
         FINAL_DIFF_GAP_SOURCE: "Regression checks the run could not settle",
         BASE_FORM_GAP_SOURCE: "Regression checks the run could not settle",
         ROLLBACK_GAP_SOURCE: "Work the run tried and rolled back",
+        TEST_SELECTION_GAP_SOURCE: "Task constraints leerie's own runs broke",
     }
 
 
@@ -14521,6 +14546,29 @@ def _command_install(key: str | None, reused: bool,
         _COMMAND_INSTALL.reset(token)
 
 
+# The test files a run of the test axis names, declared where `_measure_axes`
+# starts it (`_command_tests`): a list, or None for the axis command whole.
+# Unset on every other command, whose record carries no `test_files`.
+_COMMAND_TESTS_UNSET = object()
+_COMMAND_TESTS: contextvars.ContextVar[object] = contextvars.ContextVar(
+    "leerie_command_tests", default=_COMMAND_TESTS_UNSET)
+
+
+@contextlib.contextmanager
+def _command_tests(files: Iterable[str] | None) -> Iterator[None]:
+    """Declare, for every repository command started inside, the test files
+    it runs (`files`), or that it runs the test axis's command whole (None):
+    recorded as `test_files`, so leerie's own test runs are checked against
+    a limit the task puts on which tests run (DESIGN §9 *A limit the task
+    puts on which tests run binds leerie's own runs*, §14 *Every repository
+    command leaves one record*)."""
+    token = _COMMAND_TESTS.set(None if files is None else list(files))
+    try:
+        yield
+    finally:
+        _COMMAND_TESTS.reset(token)
+
+
 def _append_ndjson(path: Path, record: dict) -> None:
     """Append one JSON line to `path`, fsynced, so a hard-killed run leaves
     a whole last line rather than a partial one that breaks NDJSON readers.
@@ -14651,11 +14699,14 @@ def _record_command(argv: list[str], *, label: str | None, facts: dict,
     if run_dir is None:
         return
     why = _COMMAND_PURPOSE.get()
+    tests = _COMMAND_TESTS.get()
     _append_ndjson(run_dir / COMMANDS_RECORD_NAME, {
         "ts": now(), "run_id": run_dir.name, "purpose": why.purpose,
         "rerun_reasons": list(why.reasons), "label": label,
         "argv": list(argv), "identity": _command_identity(argv, run_dir),
-        **facts, "start": start, "end": now(),
+        **facts,
+        **({} if tests is _COMMAND_TESTS_UNSET else {"test_files": tests}),
+        "start": start, "end": now(),
         "duration_sec": round(time.monotonic() - t0, 3),
         "outcome": outcome, "rc": rc})
 
@@ -37419,6 +37470,30 @@ def _process_constraints(result: dict, prescribed: dict | None,
             if pkg_name:
                 entry["package_name"] = pkg_name
         entries.append(entry)
+    limit = _quoted_test_selection_limit(pc, hay, dropped)
+    if limit is not None:
+        # Only the touched test files may run, so the whole suite may not:
+        # the limit forbids each repository's test command whole, on the
+        # limit's own quote, and every layer that refuses a forbidden suite
+        # — the deny rules and hook, CI parity, the measurements — refuses
+        # it (DESIGN §9 *A limit the task puts on which tests run binds
+        # leerie's own runs*).
+        for r in repos.values():
+            c = " ".join(_canonical_test_command(r).split())
+            if not c or any(_forbidden_command_hit(c, [x]) for x in entries):
+                continue
+            if any(_forbidden_command_hit(p, [c]) for p in keep):
+                log(f"  forbidden command {c!r} (the test-selection limit) "
+                    "is also a prescribed command — not forbidden")
+                dropped.append({"command": c, "reason": "prescribed",
+                                "evidence_quote": limit["evidence_quote"]})
+                continue
+            entry = {"command": c, "scope": "whole_suite",
+                     "evidence_quote": limit["evidence_quote"],
+                     "test_roots": list(roots), "from_limit": True}
+            if pkg_name:
+                entry["package_name"] = pkg_name
+            entries.append(entry)
     originals = [x["command"] for x in entries]
     for alias, root in repos.items():
         with (_bound_repo(alias) if alias else contextlib.nullcontext()):
@@ -37435,8 +37510,48 @@ def _process_constraints(result: dict, prescribed: dict | None,
                                 "evidence_quote": d["evidence_quote"]})
                 continue
             entries.append(d)
-    return {"forbidden_commands": originals,
-            "entries": entries, "dropped": dropped}
+    out = {"forbidden_commands": originals,
+           "entries": entries, "dropped": dropped}
+    if limit is not None:
+        out["test_selection_limit"] = limit
+    return out
+
+
+def _quoted_test_selection_limit(pc: dict, hay: list[str],
+                                 dropped: list[dict]) -> dict | None:
+    """The task's limit on which tests may run (DESIGN §9 *A limit the task
+    puts on which tests run binds leerie's own runs*): the first typed one —
+    the union's `test_selection_limits`, else a single draw's
+    `test_selection_limit` — whose `evidence_quote` (`_scope_norm`) is a
+    non-empty substring of one of `hay`. One whose quote is not is recorded
+    in `dropped`, as a forbidden command's is."""
+    cands = pc.get("test_selection_limits")
+    if not isinstance(cands, list):
+        cands = [pc.get("test_selection_limit")]
+    for c in cands:
+        if not isinstance(c, dict) or c.get("limit") not in \
+                TEST_SELECTION_LIMITS:
+            continue
+        quote = _scope_norm(c.get("evidence_quote")
+                            if isinstance(c.get("evidence_quote"), str)
+                            else "")
+        if quote and any(quote in h for h in hay):
+            return {"limit": c["limit"], "evidence_quote": quote}
+        log(f"  test-selection limit {c['limit']!r} dropped — its evidence "
+            "quote is not in the task or a report it references")
+        dropped.append({"limit": c["limit"], "reason": "evidence_not_in_task",
+                        "evidence_quote": quote})
+    return None
+
+
+def _test_selection_limit(data: object) -> dict | None:
+    """The task's limit on which tests may run, as `_process_constraints`
+    recorded it, or None (DESIGN §9 *A limit the task puts on which tests
+    run binds leerie's own runs*)."""
+    pc = data.get("process_constraints") if isinstance(data, dict) else None
+    lim = pc.get("test_selection_limit") if isinstance(pc, dict) else None
+    return (lim if isinstance(lim, dict)
+            and lim.get("limit") in TEST_SELECTION_LIMITS else None)
 
 
 def _forbidden_impact_runner(forb: list[str]) -> str | None:
@@ -37699,10 +37814,15 @@ def _forbidden_draw_union(result: dict,
     sample crashed: no vote."""
     pc = result.get("process_constraints") if isinstance(result, dict) else None
     lists = [pc.get("forbidden_commands") if isinstance(pc, dict) else None]
+    # Every draw's test-selection limit, in the same order: the quote check
+    # alone decides which counts (`_process_constraints`).
+    limits = [pc.get("test_selection_limit") if isinstance(pc, dict)
+              else None]
     crashed = 0
     for smp in samples:
         if isinstance(smp, dict):
             lists.append(smp.get("forbidden_commands"))
+            limits.append(smp.get("test_selection_limit"))
         else:
             crashed += 1
     merged: list = []
@@ -37718,7 +37838,10 @@ def _forbidden_draw_union(result: dict,
                 seen.add(c)
                 votes[c] = votes.get(c, 0) + 1
             merged.append(e)
-    return ({"process_constraints": {"forbidden_commands": merged}},
+    return ({"process_constraints": {
+                "forbidden_commands": merged,
+                "test_selection_limits": [x for x in limits
+                                          if isinstance(x, dict)]}},
             {"draws": len(lists), "crashed": crashed, "votes": votes})
 
 
@@ -59698,6 +59821,21 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
             "carried": {"files": 0, "from_trees": {}, "ran": len(files)}}
 
 
+def _axis_tests(axis: str, selection: dict | None,
+                replacement: dict | None
+                ) -> contextlib.AbstractContextManager:
+    """What a run of `axis` started inside declares in its command record
+    (`_command_tests`): on `tests`, the files the run names — a
+    selection's, else a scoped replacement's — or None, the command whole;
+    nothing on another axis."""
+    if axis != "tests":
+        return contextlib.nullcontext()
+    files = ((selection or {}).get("files") if selection is not None
+             else (replacement or {}).get("files")
+             if replacement is not None else None)
+    return _command_tests(files)
+
+
 async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         caps: dict, *, log_path: Path, verbosity: str,
                         label_prefix: str = "baseline",
@@ -59797,6 +59935,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     dirty = False
 
     forbidden = _forbidden_specs(getattr(st, "data", None))
+    limit = _test_selection_limit(getattr(st, "data", None))
     for axis, cmd in axes.items():
         cmd = (cmd or "").strip()
         # The axis's CI environment, whatever scoped or selected form of its
@@ -59815,10 +59954,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             continue
         hit = _forbidden_command_hit(cmd, forbidden)
         replacement: dict | None = None
-        if hit and axis == "tests":
+        if (hit or limit) and axis == "tests":
             # The run's only regression check is replaced, never dropped
             # (DESIGN §9 *A command the task forbids*): the scoped runner
-            # over the tests of the run's changes.
+            # over the tests of the run's changes — under a limit the task
+            # puts on which tests run, whether or not the command is
+            # forbidden, over only what the limit lets run (*A limit the
+            # task puts on which tests run binds leerie's own runs*).
             rep = await _scoped_test_replacement(tree, st, cmd, hit,
                                                  forbidden,
                                                  log_prefix=log_prefix)
@@ -59849,18 +59991,19 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             _round_note({"what": "reused", "label": f"{label_prefix}-{axis}",
                          "tree_sha": tree_sha,
                          "passed": results[axis].get("passed")})
-            if (axis in failing_ids_axes
-                    and "failing_ids" not in results[axis]
-                    and await _attach_failing_ids(
+            if axis in failing_ids_axes and "failing_ids" not in results[axis]:
+                with _axis_tests(axis, None, replacement):
+                    attached = await _attach_failing_ids(
                         results[axis], tree,
                         results[axis].get("command") or cmd, st, caps,
                         log_path=log_path, label=f"{label_prefix}-{axis}",
                         timeout=_measurement_budget(
                             family,
                             len((replacement or {}).get("files") or ())
-                            or None, floor, ceiling))):
-                store[key] = dict(results[axis])
-                st.save()
+                            or None, floor, ceiling))
+                if attached:
+                    store[key] = dict(results[axis])
+                    st.save()
             continue
 
         if not installed:
@@ -59953,18 +60096,22 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # The gate is held only around the command itself, never around the
         # memo lookup or the install: a hit must stay free, and serialising
         # installs would throttle the very worktrees waiting to be measured.
-        async with _blt_slot(caps), \
-                _leaves_tree_as_found(tree, axis, log_prefix):
-            async with (_build_class_slot(st, label=f"{label_prefix}-{axis}")
-                        if axis in _BUILD_CLASS_AXES
-                        else contextlib.nullcontext()):
-                res = await _measure_blt(
-                    axis, run_cmd, tree, grants=_measurement_grants(st, tree),
-                    timeout=budget,
-                    log_path=log_path, verbosity=verbosity,
-                    label_prefix=label_prefix, measure_peak=measure_peak,
-                    run_id=getattr(st, "run_id", None), forbidden=forbidden,
-                    report=request, ci_env=ci_env, reads_into=run_reads)
+        with _axis_tests(axis, selection, replacement):
+            async with _blt_slot(caps), \
+                    _leaves_tree_as_found(tree, axis, log_prefix):
+                async with (_build_class_slot(
+                        st, label=f"{label_prefix}-{axis}")
+                            if axis in _BUILD_CLASS_AXES
+                            else contextlib.nullcontext()):
+                    res = await _measure_blt(
+                        axis, run_cmd, tree,
+                        grants=_measurement_grants(st, tree),
+                        timeout=budget,
+                        log_path=log_path, verbosity=verbosity,
+                        label_prefix=label_prefix, measure_peak=measure_peak,
+                        run_id=getattr(st, "run_id", None),
+                        forbidden=forbidden, report=request, ci_env=ci_env,
+                        reads_into=run_reads)
         cases = _read_axis_report(st, tree, res, request)
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
@@ -60003,10 +60150,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                                   f"{int(ceiling)}s measurement ceiling"}
             st.save()
         if axis in failing_ids_axes and "failing_ids" not in res:
-            await _attach_failing_ids(res, tree, run_cmd, st, caps,
-                                      log_path=log_path,
-                                      label=f"{label_prefix}-{axis}",
-                                      timeout=budget)
+            with _axis_tests(axis, selection, replacement):
+                await _attach_failing_ids(res, tree, run_cmd, st, caps,
+                                          log_path=log_path,
+                                          label=f"{label_prefix}-{axis}",
+                                          timeout=budget)
         if replacement is not None:
             res["scoped_replacement"] = replacement
         if selection is not None:
@@ -60150,45 +60298,145 @@ def _set_final_diff_gap(st: "State", detail: str | None) -> None:
                   if detail else [])
 
 
+TEST_SELECTION_GAP_SOURCE = "test_selection_limit"
+
+
+async def _test_selection_limit_check(st: "State",
+                                      staging: str | Path) -> dict | None:
+    """Leerie's own test runs held against the task's limit on which tests
+    may run (DESIGN §9 *A limit the task puts on which tests run binds
+    leerie's own runs*): every record of the run's `commands.ndjson` that
+    declares `test_files` (`_command_tests`) is `checked`; one that ran the
+    axis command whole, or named a file outside the test case files any
+    commit of the run touched (`<baseline>..HEAD` of `staging`), is a
+    violation. None without a limit or a baseline."""
+    limit = _test_selection_limit(getattr(st, "data", None))
+    base = ((((getattr(st, "data", None) or {}).get("conformance") or {})
+             .get("_baseline") or {}).get("sha") or "")
+    if limit is None or not base:
+        return None
+    r = await _run_proc(["git", *_tree_git_args(str(staging)), "log", "-z",
+                         "--format=", "--name-only", f"{base}..HEAD"],
+                        cwd=str(staging))
+    globs = resolve_test_file_globs(st.repo_root)
+    touched = {p.strip("\n") for p in (r.stdout.split("\0")
+                                        if r.returncode == 0 else [])}
+    allowed = {p for p in touched if p and _is_test_case_file(p, globs)}
+    checked = 0
+    violations: list[dict] = []
+    path = Path(st.run_dir) / COMMANDS_RECORD_NAME
+    for rec in (_iter_ndjson_records(path) if path.is_file() else ()):
+        if "test_files" not in rec:
+            continue
+        checked += 1
+        files = rec["test_files"]
+        argv = shlex.join(str(a) for a in rec.get("argv") or [])
+        if not isinstance(files, list):
+            violations.append({"argv": argv, "whole": True})
+            continue
+        outside = sorted(str(f) for f in files if f not in allowed)
+        if outside:
+            violations.append({"argv": argv, "outside": outside})
+    return {"limit": limit["limit"], "checked": checked,
+            "violations": violations}
+
+
+async def _settle_test_selection_limit(st: "State", rows: list[dict],
+                                       normalized: list[dict],
+                                       staging: str | Path) -> dict | None:
+    """Final delivery detection's reading of leerie's own test runs against
+    the task's limit (`_test_selection_limit_check`): copied as
+    `command_records` onto each row whose required item states the limit
+    (`test_selection_limit: true`), a violation reported
+    (`_set_test_selection_gap`), never a fixer's item. Returns the check,
+    which the caller stores at `delivery_gate.test_selection_check`."""
+    check = await _test_selection_limit_check(st, staging)
+    if check is not None:
+        for row in rows:
+            i = row.get("item_index")
+            if (isinstance(i, int) and 0 <= i < len(normalized)
+                    and normalized[i].get("test_selection_limit") is True):
+                row["command_records"] = check
+    _set_test_selection_gap(st, check)
+    return check
+
+
+def _set_test_selection_gap(st: "State", check: dict | None) -> None:
+    """Record (a `check` with violations) or clear the PR entry reporting
+    that leerie's own test runs went outside the task's limit on which tests
+    may run — a violation, named with its commands, never an item a person
+    must verify (DESIGN §9 *A limit the task puts on which tests run binds
+    leerie's own runs*). Reported, never a `_decide_outcome` input."""
+    bad = (check or {}).get("violations") or []
+    detail = None
+    if bad:
+        quote = ((_test_selection_limit(st.data) or {})
+                 .get("evidence_quote") or "")
+
+        def one(v: dict) -> str:
+            what = ("the test command whole" if v.get("whole") else
+                    "test file(s) the run did not touch: "
+                    + ", ".join(v.get("outside") or [])[:300])
+            return f"`{str(v.get('argv') or '')[:200]}` ran {what}"
+        detail = (f"Leerie's own test runs broke the task's limit "
+                  f"(\"{quote}\"): {len(bad)} of "
+                  f"{int((check or {}).get('checked') or 0)} run(s) went "
+                  "outside it. " + "; ".join(one(v) for v in bad[:3])
+                  + (f" (+{len(bad) - 3} more)" if len(bad) > 3 else ""))
+    _replace_gaps(st, TEST_SELECTION_GAP_SOURCE,
+                  [{"source": TEST_SELECTION_GAP_SOURCE, "detail": detail}]
+                  if detail else [])
+
+
 async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
-                                   hit: str, forbidden: list[str | dict], *,
+                                   hit: str | None,
+                                   forbidden: list[str | dict], *,
                                    log_prefix: str) -> dict:
-    """The test axis's replacement when the task forbids its command
-    (DESIGN §9 *A command the task forbids*): `{command, scoped_replacement:
-    {replaces, forbidden, files, coupled, not_run}}` — the scoped runner
-    rendered over the tests of the run's changes on `tree`
-    (`_name_coupled_tests`) — or, when there is nothing to run, the
-    unmeasured axis record. Before the baseline is recorded there is no
-    change to couple to (`skip_kind: scoped_at_final`); after it, an empty
-    coupling, a selection holding every test file of the suite
-    (`forbidden_whole_suite_selection`: it is the forbidden command under
-    another spelling), no scoped runner, or a scoped command the task also
-    forbids is a gap — logged as a WARNING and listed under "Needs human
-    verification", never silent. So are the test files importing what
-    changed that the selection leaves out (`not_run`, their count)."""
+    """The test axis's replacement when the task forbids its command, or
+    puts a limit on which tests may run (DESIGN §9 *A command the task
+    forbids*, *A limit the task puts on which tests run binds leerie's own
+    runs*): `{command, scoped_replacement: {replaces, forbidden, files,
+    coupled, not_run[, limit]}}` — the scoped runner rendered over the
+    tests of the run's changes on `tree` (`_name_coupled_tests`), or, under
+    a `touched_only` limit, over only the test files the run added or
+    changed — or, when there is nothing to run, the unmeasured axis record.
+    Before the baseline is recorded there is no change to couple to
+    (`skip_kind: scoped_at_final`); after it, an empty selection
+    (`forbidden_no_coupled_tests`, or `forbidden_no_touched_tests` under the
+    limit), a selection holding every test file of the suite when the
+    command is forbidden (`forbidden_whole_suite_selection`: it is the
+    forbidden command under another spelling), no scoped runner, or a
+    scoped command the task also forbids is a gap — logged as a WARNING and
+    listed under "Needs human verification", never silent. So are the test
+    files coupled to what changed that the selection leaves out
+    (`not_run`, their count)."""
     def _unmeasured(kind: str, summary: str) -> dict:
         return {"ran": False, "measured": False, "passed": None,
                 "command": canonical, "skip_kind": kind, "summary": summary}
 
+    limit = _test_selection_limit(getattr(st, "data", None))
+    # Why the command is replaced: the forbidden command, else the limit.
+    because = (f"the task forbids `{hit}`" if hit else
+               "the task limits test runs to the test files the run added "
+               f"or touched (\"{(limit or {}).get('evidence_quote', '')}\")")
     data = getattr(st, "data", None) or {}
     base = (((data.get("conformance") or {}).get("_baseline") or {})
             .get("sha") or "")
     if not base:
-        log(f"  {log_prefix}: tests not run here — the task forbids `{hit}`; "
+        log(f"  {log_prefix}: tests not run here — {because}; "
             "replaced on later trees by the tests of the run's changes")
         return _unmeasured(
             "scoped_at_final",
-            f"not run: the task forbids `{hit}`; replaced on later trees by "
+            f"not run: {because}; replaced on later trees by "
             "a scoped run of the tests of the run's changes")
 
     def _gap(kind: str, why: str) -> dict:
-        detail = ("Check for regressions by hand: the task forbids "
-                  f"`{hit}`, and the orchestrator could not run its scoped "
+        detail = (f"Check for regressions by hand: {because}, and the "
+                  "orchestrator could not run its scoped "
                   f"replacement on the final tree — {why}.")
         log(f"  WARNING {log_prefix}: regression check not run — {why}")
         _set_regression_gap(st, detail)
-        return _unmeasured(kind, f"not run: the task forbids `{hit}` and "
-                                 f"{why}")
+        return _unmeasured(kind, f"not run: {because} and {why}")
 
     head = await _branch_head_sha(tree)
     changed = await _changed_files(tree, base)
@@ -60199,16 +60447,30 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
     # every test imports, the importers ARE the forbidden suite.
     coupled = (_name_coupled_tests(tree, base, head, changed, globs)
                if head else {})
-    tests = [t for t in coupled if (Path(tree) / t).is_file()]
-    if not tests:
-        return _gap("forbidden_no_coupled_tests",
-                    "no test file is coupled to the run's changes")
-    suite = {t for t in _graph_test_cases(tree, head, globs)
-             if (Path(tree) / t).is_file()}
-    if suite and set(tests) >= suite:
-        return _gap("forbidden_whole_suite_selection",
-                    f"the tests of the run's changes are all {len(suite)} "
-                    "test files, so running them is the forbidden suite")
+    if limit is not None:
+        # Only what the limit lets run: the test files the run added or
+        # changed, never widened to "be safe" — every other coupled file is
+        # `not_run` below.
+        tests = sorted(c for c in changed
+                       if _is_test_case_file(c, globs)
+                       and (Path(tree) / c).is_file())
+        if not tests:
+            return _gap("forbidden_no_touched_tests",
+                        "the run added or touched no test file, and the "
+                        "task lets only those run")
+    else:
+        tests = [t for t in coupled if (Path(tree) / t).is_file()]
+        if not tests:
+            return _gap("forbidden_no_coupled_tests",
+                        "no test file is coupled to the run's changes")
+    if hit:
+        suite = {t for t in _graph_test_cases(tree, head, globs)
+                 if (Path(tree) / t).is_file()}
+        if suite and set(tests) >= suite:
+            return _gap("forbidden_whole_suite_selection",
+                        f"the tests of the run's changes are all "
+                        f"{len(suite)} test files, so running them is the "
+                        "forbidden suite")
     scoped = _acceptance_cmd(st, tests, tree)
     if not scoped:
         return _gap("forbidden_no_scoped_runner",
@@ -60219,29 +60481,33 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
                     f"the scoped runner is forbidden too (`{also}`)")
     # The coupled tests left out are listed, never dropped silently: each
     # reaches a change only through code, or by a word, the change does not
-    # define.
+    # define — or, under the limit, is not one the run touched.
     importing = _coupled_test_files(tree, head, changed, globs)
-    not_run = sorted(t for t in importing
-                     if t not in coupled and (Path(tree) / t).is_file())
+    not_run = sorted(t for t in set(importing) | set(coupled)
+                     if t not in tests and (Path(tree) / t).is_file())
+    ran = ("test file(s) the run added or touched" if limit is not None
+           else "test file(s) referencing what the changes define")
     _set_regression_gap(st, (
         f"Run by hand or in CI the {len(not_run)} test file(s) coupled to "
-        f"what the run changed that its regression check did not: the task "
-        f"forbids `{hit}`, so the check ran only the {len(tests)} test "
-        "file(s) referencing what the changes define. Not run: "
+        f"what the run changed that its regression check did not: "
+        f"{because}, so the check ran only the {len(tests)} {ran}. "
+        "Not run: "
         + ", ".join(not_run[:10])
         + (f" (+{len(not_run) - 10} more)" if len(not_run) > 10 else ""))
         if not_run else None)
     # What runs is decided after this (the memo, the ledger, a near stage), and
     # each of those says so: this line only says what stands in for the command.
-    log(f"  {log_prefix}: tests replaced — the task forbids `{hit}`; its scoped "
-        f"replacement covers the {len(tests)} test file(s) referencing what "
-        f"the run's changes define ({len(not_run)} more coupled to them, "
-        "not run)")
-    return {"command": scoped,
-            "scoped_replacement": {"replaces": canonical, "forbidden": hit,
-                                   "files": tests,
-                                   "coupled": {t: coupled[t] for t in tests},
-                                   "not_run": len(not_run)}}
+    shown = ("test file(s) the run added or touched" if limit is not None
+             else "test file(s) referencing what the run's changes define")
+    log(f"  {log_prefix}: tests replaced — {because}; its scoped "
+        f"replacement covers the {len(tests)} {shown} "
+        f"({len(not_run)} more coupled to them, not run)")
+    rec = {"replaces": canonical, "forbidden": hit, "files": tests,
+           "coupled": {t: coupled.get(t, []) for t in tests},
+           "not_run": len(not_run)}
+    if limit is not None:
+        rec["limit"] = limit["limit"]
+    return {"command": scoped, "scoped_replacement": rec}
 
 
 # --- B*: flake-robust failure verdicts (DESIGN §9 *Which failures are new*) -
@@ -83786,6 +84052,12 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                                 "locations": _delivery_unmet_locations(
                                     (details_by_idx.get(i) or {}).get(
                                         "unmet_parts"))})
+    # Leerie's own test runs against the task's limit on which tests may
+    # run, read from its command records (DESIGN §9 *A limit the task puts
+    # on which tests run binds leerie's own runs*): carried by the item
+    # stating the limit, a violation reported, never a fixer's item.
+    sel_check = await _settle_test_selection_limit(st, rows, normalized,
+                                                   staging)
     _set_test_outcome_gap(st, unknown_tests,
                           (tid or {}).get("reason") or "")
     _set_unobservable_gap(st, unobservable_rows)
@@ -83810,7 +84082,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                              ("source", "samples", "error", "attempts",
                               "refused_at", "bound")
                              if k_ in judged},
-                falsifier=fmeta)
+                falsifier=fmeta, test_selection_check=sel_check)
     st.data["delivery_gate"] = gate
     st.save()
     n_f = sum(1 for u in unmet_final if "falsifier" in u["by"])
