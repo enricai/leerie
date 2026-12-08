@@ -70,7 +70,7 @@ BUILDER = "_contained_claude_argv"
 EXEMPT_FUNCTIONS = {"_append_system_prompt_file_supported"}
 
 REQUIRED_SHELL_FLAGS = (
-    "--strict-mcp-config", "--disallowedTools", "--allowedTools",
+    "--strict-mcp-config", "--tools", "--disallowedTools", "--allowedTools",
     "--max-turns", "--model", "--output-format",
 )
 
@@ -195,6 +195,7 @@ def test_builder_places_each_value_beside_its_flag(leerie):
         model="sonnet")
     assert _adjacent(argv, "--disallowedTools") == leerie.DISALLOWED_TOOLS
     assert _adjacent(argv, "--allowedTools") == "Read"
+    assert _adjacent(argv, "--tools") == "Read"
     assert _adjacent(argv, "--max-turns") == "7"
     assert _adjacent(argv, "--model") == "sonnet"
     assert _adjacent(argv, "--json-schema") == '{"type":"object"}'
@@ -204,6 +205,26 @@ def test_builder_places_each_value_beside_its_flag(leerie):
         "--mcp-config alongside --strict-mcp-config would strand the caller "
         "with server config it cannot use as strictly as intended"
     )
+
+
+@pytest.mark.parametrize("tools_name,expected", [
+    ("ACT_TOOLS", "Bash,Edit,Glob,Grep,NotebookEdit,Read,TaskStop,WebFetch,"
+                  "WebSearch,Write"),
+    ("INSPECT_TOOLS", "Bash,Read,WebFetch,WebSearch"),
+    ("SATISFIED_PROBE_TOOLS", "Bash,Read,WebFetch,WebSearch"),
+])
+def test_builder_hands_the_cli_the_grant_as_its_whole_tool_set(
+        leerie, tools_name, expected):
+    """`--tools` carries the worker's grant in bare names (DESIGN §12 *A
+    worker's tool surface is its grant*, #880): under
+    --dangerously-skip-permissions it is what keeps a tool the CLI or the
+    login adds out of an acting worker's context."""
+    argv = leerie._contained_claude_argv(
+        schema='{"type":"object"}',
+        allowed_tools=getattr(leerie, tools_name), max_turns=7,
+        model="sonnet")
+    assert _adjacent(argv, "--tools") == expected
+    assert argv.count("--tools") == 1
 
 
 def test_builder_omits_the_positional_prompt_by_default(leerie):

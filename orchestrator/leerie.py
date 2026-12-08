@@ -170,12 +170,16 @@ def _load_prompt(name: str) -> str:
     return _PROMPT_INCLUDE_RE.sub(
         lambda m: (PROMPTS / m.group(1)).read_text(), raw)
 
-# Minimum `claude` CLI version that supports `--json-schema` in `claude -p`
-# mode. Anthropic CHANGELOG v2.1.22 (2026-01-28): "Fixed structured outputs
-# for non-interactive (-p) mode." Earlier 2.1.x point releases may work but
-# have no positive evidence in the release notes; v1.x and v2.0.x do not
-# have the flag at all. Enforced at preflight by _check_claude_cli_version().
-MIN_CLAUDE_CLI = (2, 1, 22)
+# Minimum `claude` CLI version for the two flags every worker's argv relies
+# on. `--json-schema` in `claude -p` mode: Anthropic CHANGELOG v2.1.22
+# (2026-01-28): "Fixed structured outputs for non-interactive (-p) mode";
+# v1.x and v2.0.x do not have the flag at all. `--tools`, the worker's whole
+# tool set (DESIGN §12 *A worker's tool surface is its grant*): CHANGELOG
+# v2.1.162: "explicitly listing Grep/Glob now provides the dedicated search
+# tools on native builds with embedded search (previously these names were
+# silently ignored)" — below it an acting worker would lose two tools its
+# grant names. Enforced at preflight by _check_claude_cli_version().
+MIN_CLAUDE_CLI = (2, 1, 162)
 
 # Floor for --dangerously-force-strict-output only (DESIGN §7 *Forcing
 # constrained decoding*). On CLI 2.1.280, forcing `strict: true` let the
@@ -1509,14 +1513,19 @@ _JUDGE_READ_BASE = "WebSearch,WebFetch"
 # repo's build/lint/test verbs (`_widen_inspect_tools`) instead of bypassing
 # the gate, so what is not named here genuinely cannot be called.
 #
-# Tool restriction is two-layered:
+# Tool restriction is three-layered:
+#   --tools (hard, `_worker_tool_surface`) — the worker's whole tool set:
+#       the bare names of this list plus `Read`. Nothing else is in the
+#       model's context, whatever the CLI or the login adds; survives
+#       --dangerously-skip-permissions (DESIGN §12 *A worker's tool surface
+#       is its grant*).
 #   --allowedTools  (soft) — pre-approves tools for auto-execution, and
 #       carries the CLI's working-directory boundary with it; bypassed
 #       entirely by --dangerously-skip-permissions, which is exactly why
 #       judgment workers no longer receive that flag.
 #   --disallowedTools (hard, DISALLOWED_TOOLS) — removes tools from the
-#       model's context; survives --dangerously-skip-permissions, so it is
-#       the layer that still holds for `autonomous` acting workers.
+#       model's context; survives --dangerously-skip-permissions; a second
+#       layer under --tools.
 INSPECT_TOOLS = (
     f"{_JUDGE_READ_BASE},"
     "Bash(ls:*),Bash(find:*),Bash(cat:*),Bash(head:*),Bash(tail:*),"
@@ -1706,11 +1715,37 @@ DISALLOWED_TOOLS = (
 # `Bash(<verb>:*)` allow-pattern suffix rather than a bare CLI tool name — the
 # bare name is everything before an optional "(". This is the single source
 # of truth for "every tool name leerie has ever classified", consumed by the
-# self-reporting latch and the converse partition test so a CLI-shipped name
-# fitting neither this set nor DISALLOWED_TOOLS is visibly uncovered rather
-# than silently ignored.
+# prompts' tool vocabulary check and the converse partition test so a
+# CLI-shipped name fitting neither this set nor DISALLOWED_TOOLS is visibly
+# uncovered rather than silently ignored. What a worker may have in its
+# context is not this set but its own grant (`_worker_tool_surface`).
 def _bare_tool_names(tools_str: str) -> set[str]:
     return {entry.split("(", 1)[0] for entry in tools_str.split(",")}
+
+
+# Tools in every worker's set whether or not its list names them: the CLI runs
+# `Read` ungated inside the working directories, and every judgment list —
+# which names no `Read` — relies on it (34 of 34 `Read` calls succeeded under
+# SATISFIED_PROBE_TOOLS in lane TR-D2's replay).
+WORKER_UNGATED_TOOLS = ("Read",)
+
+
+def _worker_tool_surface(allowed_tools: str) -> str:
+    """The worker's whole tool set, as the CLI's `--tools` takes it (DESIGN
+    §12 *A worker's tool surface is its grant*): the bare names of its list
+    plus `WORKER_UNGATED_TOOLS`. Bare names only: the CLI drops a tool whose
+    `--tools` entry is a `Bash(<verb>:*)` rule (measured, CLI 2.1.333)."""
+    names = (_bare_tool_names(allowed_tools) | set(WORKER_UNGATED_TOOLS))
+    return ",".join(sorted(n for n in names if n))
+
+
+def _argv_tool_surface(cmd: list[str]) -> frozenset[str]:
+    """The tool names a `claude -p` argv hands the CLI as its whole set:
+    the value after `--tools`, none when the argv carries no `--tools`."""
+    if "--tools" not in cmd:
+        return frozenset()
+    value = cmd[cmd.index("--tools") + 1]
+    return frozenset(n for n in value.split(",") if n)
 
 # The preflight smoke test (`preflight`, DESIGN §6) is a `claude -p` call like
 # any other and carries the same containment. Its own knobs live here so the
@@ -9138,7 +9173,9 @@ def _check_claude_cli_version() -> None:
         die(
             f"claude CLI {'.'.join(map(str, found))} is too old; leerie "
             f"requires >= {'.'.join(map(str, MIN_CLAUDE_CLI))} for "
-            "--json-schema (introduced for `claude -p` in v2.1.22). "
+            "--json-schema (introduced for `claude -p` in v2.1.22) and "
+            "--tools (which honours every tool a worker is granted from "
+            "v2.1.162). "
             "Upgrade with the native installer: "
             "`curl -fsSL https://claude.ai/install.sh | bash`. "
             "(npm/pnpm installs are now an advanced/legacy option per the "
@@ -33465,17 +33502,14 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # cause. `InputValidationError` (unparseable JSON) already logs its
     # payload; this closes the gap for the parseable-but-invalid case.
     last_structured_payload: str | None = None
-    # Whether the unexpected-tool-surface warning has already fired for this
-    # worker. Latched (not re-checked per event) so a worker whose tools
-    # array is inspected across multiple system/init events (unusual, but
-    # not impossible) only ever warns once — the advisory exists to flag a
-    # drift, not to spam the log per event.
-    unexpected_tools_warned = False
+    # What the argv handed the CLI as the worker's whole tool set, plus the
+    # tool `--json-schema` injects: all its `system/init` surface may name.
+    granted_tools = _argv_tool_surface(cmd) | {"StructuredOutput"}
 
     async def _read_stream():
         nonlocal envelope, last_event_at, overage_blocked
         nonlocal pids_events_baseline, last_bash_cmd
-        nonlocal last_structured_payload, unexpected_tools_warned
+        nonlocal last_structured_payload
         # `buffering=1` is line-buffered: every newline flushes to disk.
         # Without this Python text-mode files are fully buffered when not
         # connected to a TTY, so `tail -f <run-dir>/logs/transcripts/<sid>.log` would
@@ -33537,26 +33571,27 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                         if (_rli.get("overageDisabledReason")
                                 in ("out_of_credits", "out_of_overage")):
                             overage_blocked = True
-                    # Tool-surface self-reporting (DESIGN §12 central
-                    # principle applied to the CLI's own tool list): a CLI
-                    # upgrade shipping a new tool name, or any mcp__* tool
-                    # leaking past --strict-mcp-config, should be visible
-                    # rather than silently drifting. Tracked here rather
-                    # than in _summarize_stream_event for the same reason as
-                    # the rate_limit_event latch above — it must fire even
-                    # at quiet verbosity, where the summarizer is never
-                    # consulted. Advisory only: never raises, never blocks.
-                    if (t == "system" and sub == "init"
-                            and not unexpected_tools_warned):
-                        _tools = event.get("tools") or []
-                        _flagged = sorted(
-                            name for name in _tools
-                            if name not in KNOWN_TOOLS
-                            or name.startswith("mcp__"))
-                        if _flagged:
-                            unexpected_tools_warned = True
-                            log(f"  [{sid}] unexpected tool(s) in worker's "
-                                f"tool surface: {', '.join(_flagged)}")
+                    # The tool-surface assertion (DESIGN §12 *A worker's
+                    # tool surface is its grant*): `--tools` fixes the set,
+                    # so a name outside it — one the CLI or the login adds
+                    # regardless, an `mcp__*` tool past --strict-mcp-config
+                    # — means the boundary failed. The worker stops rather
+                    # than run with a capability leerie never granted.
+                    # Here, not in _summarize_stream_event, for the reason
+                    # the rate_limit_event latch above gives: it must hold
+                    # at quiet verbosity too.
+                    if t == "system" and sub == "init":
+                        _outside = sorted(
+                            name for name in (event.get("tools") or [])
+                            if name not in granted_tools)
+                        if _outside:
+                            log(f"  [{sid}] tool(s) outside the worker's "
+                                f"grant in its tool surface: "
+                                f"{', '.join(_outside)} — stopping it")
+                            raise WorkerError(
+                                f"worker {sid}'s tool surface names "
+                                f"{', '.join(_outside)}, outside the tool "
+                                f"set its argv gave the CLI")
                     # PID-exhaustion detection (DESIGN §6 *Detecting PID
                     # exhaustion*). A worker that has exhausted its cgroup
                     # pids.max fails EVERY shell-spawning tool call with
@@ -39551,6 +39586,9 @@ def _contained_claude_argv(*, schema: str, allowed_tools: str, max_turns: int,
         "--verbose",
         "--json-schema", schema,
         "--allowedTools", allowed_tools,
+        # The worker's whole tool set (DESIGN §12 *A worker's tool surface is
+        # its grant*): what the CLI or the login adds is not in its context.
+        "--tools", _worker_tool_surface(allowed_tools),
         "--disallowedTools",
         DISALLOWED_TOOLS + ("," + deny_extra if deny_extra else ""),
         "--max-turns", str(max_turns),

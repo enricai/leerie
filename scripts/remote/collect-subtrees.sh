@@ -334,6 +334,9 @@ Already-integrated subtasks it may conflict with: ${integrated_so_far:-none}"
     # same `_worker_guard` every orchestrator-spawned worker gets (DESIGN §9
     # *A worker never kills a process by name*), and its Landlock grants.
     # Without them the branch is skipped, never integrated unconfined.
+    # No tools until the guard names the grant (DESIGN §12 *A worker's
+    # tool surface is its grant*); without the guard the branch is skipped.
+    guard_tools=""
     guard_disallowed="$integrator_disallowed_tools"
     guard_notice=""
     guard_settings=""
@@ -371,6 +374,7 @@ Already-integrated subtasks it may conflict with: ${integrated_so_far:-none}"
       --output-format json \
       --json-schema "$integrator_schema" \
       --allowedTools "$integrator_allowed_tools" \
+      --tools "$guard_tools" \
       --disallowedTools "$guard_disallowed" \
       ${guard_settings_args[@]+"${guard_settings_args[@]}"} \
       --max-turns 60 \

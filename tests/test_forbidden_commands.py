@@ -1341,6 +1341,31 @@ def test_the_fly_guard_script_reads_the_typed_scope(leerie, tmp_path):
     assert "specific test files" in notice
 
 
+def test_the_fly_guard_script_names_the_integrators_tool_set(leerie,
+                                                           tmp_path):
+    """The Fly integrator's `--tools` comes from the orchestrator's own
+    `_worker_tool_surface`, as every orchestrator-spawned worker's does
+    (DESIGN §12 *A worker's tool surface is its grant*, #880)."""
+    repo = _repo(tmp_path, test="")
+    root = tmp_path / "state-root"
+    state = root / "runs" / "r1" / "state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps(_SUITE_STATE))
+    p = subprocess.run(
+        [sys.executable, "-I", str(REPO / "scripts" / "worker-guard.py"),
+         leerie.ACT_TOOLS, str(repo), str(state), "integrator-x"],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "LEERIE_STATE_DIR": str(root)})
+    assert p.returncode == 0, p.stderr
+    got = subprocess.run(
+        ["bash", "-c", p.stdout + '\nprintf "%s" "$guard_tools"'],
+        capture_output=True, text=True, timeout=60).stdout
+    assert got == ("Bash,Edit,Glob,Grep,NotebookEdit,Read,TaskStop,WebFetch,"
+                   "WebSearch,Write")
+    script = (REPO / "scripts" / "remote" / "collect-subtrees.sh").read_text()
+    assert '--tools "$guard_tools"' in script
+
+
 @pytest.mark.parametrize("named", [None, "other-root"])
 def test_the_fly_guard_script_refuses_a_run_not_of_its_state_root(
         leerie, tmp_path, named):

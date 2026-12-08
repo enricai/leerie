@@ -23,8 +23,10 @@ on `SATISFIED_PROBE_TOOLS`, while the delivery judge gets it on
 `TREE_READER_TOOLS`.
 
 A worker can call the bare tool names of its grant (`_bare_tool_names`) and
-the tools the CLI runs without a grant (`CLI_UNGATED`): `Read` inside the
-working directories, and the injected `StructuredOutput`. In lane TR-D2's
+the tools it holds beyond them: leerie's `WORKER_UNGATED_TOOLS` (`Read`,
+which the CLI runs ungated inside the working directories, and which
+`_worker_tool_surface` adds to every worker's `--tools`) and the injected
+`StructuredOutput`. In lane TR-D2's
 replay, 34 of 34 `Read` calls succeeded under `SATISFIED_PROBE_TOOLS`, which
 grants no `Read`; a tool `DISALLOWED_TOOLS` names is not callable, granted
 or not. The vocabulary is `KNOWN_TOOLS`. A name counts when it is backticked
@@ -65,7 +67,8 @@ import pytest
 _REPO = Path(__file__).resolve().parent.parent
 _LEERIE = _REPO / "orchestrator" / "leerie.py"
 
-CLI_UNGATED = frozenset({"Read", "StructuredOutput"})
+# The tool `--json-schema` injects into every worker's session.
+INJECTED_TOOLS = frozenset({"StructuredOutput"})
 
 # Prompts no `claude_p` call sends: `config_chat.md` is the host-side
 # `leerie config --chat` session's, which the launcher starts with the full
@@ -407,7 +410,7 @@ def _recipients(leerie) -> tuple[dict[str, list[tuple[str, int, set[str]]]],
             continue
         have = ((set.intersection(*grants)
                  - leerie._bare_tool_names(leerie.DISALLOWED_TOOLS))
-                | CLI_UNGATED)
+                | set(leerie.WORKER_UNGATED_TOOLS) | INJECTED_TOOLS)
         if inline:
             name = f"leerie.py:{call.lineno}"
             _INLINE[name] = "".join(" and " + piece for piece in inline)
