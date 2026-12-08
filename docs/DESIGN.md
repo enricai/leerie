@@ -2109,7 +2109,14 @@ git directories
 (`clone-gits/`) and the base-tree readers' repositories (`reader-repos/`,
 §8 *A base-tree reader's repository holds only the commits it is given*),
 which nothing reads once the process is gone (review
-round 19 exec L2). The auto-resume after a rate limit
+round 19 exec L2) — but for what the install of a kept tree, which a resume
+moves, needs: while a kept tree is there with its install record (§8 *A
+kept tree's install survives a resume*), its ref-less clone's git directory
+and the run's stores are the tree's, not the process's scratch, and the
+release leaves them, as the non-purging cleanup does. Released, they undid
+that keep at every process boundary: a clone with no git directory of
+leerie's cannot be moved, so every falsifier checkout was cloned and
+installed again from nothing after each resume (#810). The auto-resume after a rate limit
 replaces the process image (`os.execv`), which runs no exit handlers, so
 `_sleep_then_reexec` releases first. A SIGKILL, an OOM kill or a
 container torn down runs no exit, so the owner's start releases too: a
@@ -6225,7 +6232,9 @@ path: leftover mounts and bytes counted after each exit path. The one upper on
 disk is a tree's install's, and that is the tree home layer (4), kept for
 the tree's later commands by design: it lies in the tree's own stores, so it
 goes when the view's tip moves and when the run's process releases the run
-directory (`_release_run_dir` removes `worktrees/.stores`); a crashed
+directory (`_release_run_dir` removes `worktrees/.stores`, unless a kept
+tree with a persisted install record is there, §8 *A kept tree's install
+survives a resume*); a crashed
 process's goes when the run directory is next released or pruned.
 
 **Invariant: an upper is bounded, and running out is a finding that names
@@ -23048,11 +23057,24 @@ there, so an install a stop interrupted leaves no record). A non-purging
 exit keeps each tree that has a record, and the run's stores with them,
 since the install's output outside the tree lives there (*An install's
 output outside the tree is a store keyed by the install inputs*); every
-other tree goes as before. A resumed process that has no record of a kept
+other tree goes as before. The release of the process's own scratch at
+every process boundary (§6 *No copy of the credentials outlives its run's
+process*) leaves the same: a kept tree's ref-less clone's git directory,
+through which alone leerie reads and moves a writer's checkout, and the
+run's stores. A resumed process that has no record of a kept
 tree reads the persisted one, and only then decides as it does within a
 process: the install key at the new commit, then the move, which re-verifies
 the install's outputs (`_install_intact`) and, for a writer's checkout, undoes
 what its worker left.
+
+A kept tree that is made afresh instead of moved says why, on the record
+of every command its install then runs (§14 *Every repository command
+leaves one record*): no tree there, no record of its install, a record made
+under another toolchain, a writer's checkout on another cache set or one
+that is no clone, install inputs that differ at the new commit, or a move
+that refused it. Without the reason a rebuild after a resume read the same
+as a first install, and the cause of #810 could not be told from the run's
+records.
 
 The record names the toolchain it was made with, and is read only by a
 process with the same one, since the image may change between sessions:
@@ -31248,6 +31270,12 @@ fsynced like every telemetry line, and carries:
   install names that install's key and says it is kept; a fresh install's
   key is read from what it opens, so its own commands have none, and it is
   not kept;
+- for the install's own commands in a kept tree that was made afresh rather
+  than moved (§8 *A kept tree's install survives a resume*), why it was not
+  moved, declared with the install: no tree there yet, no record of its
+  install, a record made under another toolchain, a writer's checkout on
+  another cache set or one that is no clone, install inputs that differ, or
+  a move that refused it;
 - for a held-out file, the SHA-256 of every file placed or replaced in its
   sandbox, so a held-out rerun is told from a new evaluation by content;
 - for a deliberate re-run, every reason it is one, outermost first (a B*

@@ -5,10 +5,13 @@ Real git, the run's own repository, the real scripts and the real kept-tree
 path: `_prepare_eval_tree` / `_falsifier_kept_checkout` and
 `_ensure_worktree_deps` with an incremental install that counts its runs
 under its own output, and the real `_cleanup_on_abnormal_exit`. A resume is
-a new orchestrator process: every record this process keeps of an install
-is cleared (`_new_process`) between the abnormal exit and the next use, as
-the re-exec of a rate-limit pause or an operator's `leerie resume` starts
-with none.
+a new orchestrator process: the process boundary runs the real
+`_release_run_dir` (what every exit, the re-exec of a rate-limit pause and
+the next process's lock take run), and every record this process keeps of
+an install is cleared (`_new_process`) between the abnormal exit and the
+next use, as the re-exec or an operator's `leerie resume` starts with none.
+Without the release this file passed while every falsifier checkout was
+remade after each real resume (#810).
 """
 from __future__ import annotations
 
@@ -49,7 +52,7 @@ def _new_process(leerie) -> None:
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_FAILED,
               leerie._INSTALL_OUTPUTS, leerie._CLONE_CACHES,
               leerie._CLONE_TIMES, leerie._TREE_INSTALL_KEYS,
-              leerie._KEYED_INPUTS):
+              leerie._KEYED_INPUTS, leerie._KEPT_REBUILT):
         d.clear()
     leerie._DEPS_INSTALLED.clear()
     leerie._DEPS_REUSED.clear()
@@ -65,8 +68,12 @@ def _eval(leerie, st, caps, tip: str) -> tuple[str, Path]:
 
 def _exit(leerie, st) -> None:
     """A non-purging abnormal exit (a rate-limit pause, SIGTERM, an
-    exception), then the next process."""
+    exception), the release of the process's scratch that every process
+    boundary runs (`_release_owned_run_dirs` at exit and before the
+    re-exec, `State.__init__` in the next process), then the next
+    process."""
     leerie._cleanup_on_abnormal_exit(st, full_purge=False)
+    leerie._release_run_dir(st.run_dir)
     _new_process(leerie)
 
 
@@ -123,6 +130,121 @@ def test_a_falsifier_checkout_keeps_its_install_across_a_resume(
     else:
         assert leerie._CLONE_CACHES[key] == leerie._worker_cache_dir(
             st.run_dir, writer)
+
+
+def _git_head(git_dir: Path) -> str:
+    return subprocess.run(["git", "--git-dir", str(git_dir), "rev-parse",
+                           "HEAD"], capture_output=True, text=True,
+                          check=False).stdout.strip()
+
+
+@pytest.mark.parametrize("name,writer", [("falsifier-confirm", None),
+                                         ("falsifier-lane0", "falsifier")])
+def test_the_release_leaves_what_a_kept_checkout_is_moved_with(
+        leerie, env, name, writer):  # noqa: F811
+    """The process boundary's release leaves a kept writer's checkout its
+    git directory of leerie's, at the commit it was installed at, and the
+    run's stores, its worker cache among them; the rest of the scratch
+    goes."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, name, a, writer=writer)
+    measure = st.run_dir / leerie.MEASURE_DIRNAME
+    measure.mkdir(exist_ok=True)
+    stray = leerie._run_clone_gits(st.run_dir) / "no-such-tree"
+    stray.mkdir()
+    _exit(leerie, st)
+    assert _git_head(leerie._clone_git_dir(wt)) == a
+    assert leerie._stores_home(st.run_dir).is_dir()
+    if writer is not None:
+        assert leerie._worker_cache_dir(st.run_dir, writer).is_dir()
+    assert not measure.exists()
+    assert not stray.exists()
+
+
+def test_with_no_kept_tree_the_release_removes_them(leerie, env,
+                                                    monkeypatch):  # noqa: F811
+    """No record, no keep: a checkout whose install was not persisted goes
+    at the exit, and its git directory and the stores with it."""
+    monkeypatch.delenv("LEERIE_IMAGE_ID")
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-lane0", a,
+                       writer="falsifier")
+    gd = leerie._clone_git_dir(wt)
+    assert gd.is_dir()
+    _exit(leerie, st)
+    assert not wt.exists()
+    assert not gd.exists()
+    assert not leerie._run_clone_gits(st.run_dir).exists()
+    assert not leerie._stores_home(st.run_dir).exists()
+
+
+def _installs(st, wt: Path) -> list[dict]:
+    """The records of the install commands run in `wt`."""
+    path = st.run_dir / "commands.ndjson"
+    if not path.is_file():
+        return []
+    return [r for r in map(json.loads, path.read_text().splitlines())
+            if r["purpose"] == "install" and r["cwd"] == str(wt)]
+
+
+@pytest.fixture()
+def recording(leerie, env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", env[0].run_dir)
+
+
+def test_a_kept_move_runs_no_install_and_a_first_one_says_no_tree(
+        leerie, env, recording):  # noqa: F811
+    """Across a resume, process 2 moves the checkout process 1 installed
+    and recorded to a commit with the same install key: no install command
+    runs there. The first install says why it was no move: nothing was
+    there."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-lane1", a,
+                       writer="falsifier")
+    first = _installs(st, wt)
+    assert [(r["kept_rebuilt"], r["install_reused"]) for r in first] == [
+        ("no_tree", False)]
+    b = _commit(leerie, staging, {"src/a.txt": "3"})
+    _exit(leerie, st)
+    _prepare_lane(leerie, st, caps, "falsifier-lane1", b, writer="falsifier")
+    assert _installs(st, wt) == first
+
+
+def test_a_rebuild_after_a_resume_says_why(leerie, env, recording,
+                                           monkeypatch):  # noqa: F811
+    """A checkout made afresh after a resume records the reason on its
+    install's command: another image is another toolchain."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-confirm", a, writer=None)
+    b = _commit(leerie, staging, {"src/a.txt": "3"})
+    _exit(leerie, st)
+    monkeypatch.setenv("LEERIE_IMAGE_ID", "sha256:" + "b" * 64)
+    _prepare_lane(leerie, st, caps, "falsifier-confirm", b, writer=None)
+    assert [r["kept_rebuilt"] for r in _installs(st, wt)] == [
+        "no_tree", "toolchain_changed"]
+
+
+@pytest.mark.parametrize("change,want", [
+    ({"package.json": '{"name": "y"}\n'}, "inputs_changed"),
+    (None, "cache_set_differs")])
+def test_a_rebuild_within_a_process_says_why(leerie, env, recording,
+                                             change, want):  # noqa: F811
+    """The same reasons within one process: install inputs that differ at
+    the new commit, or a checkout installed on another writer's cache
+    set."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-lane2", a,
+                       writer="falsifier")
+    b = _commit(leerie, staging, change or {"src/a.txt": "3"})
+    _prepare_lane(leerie, st, caps, "falsifier-lane2", b,
+                  writer="falsifier" if change else None)
+    assert [r["kept_rebuilt"] for r in _installs(st, wt)] == [
+        "no_tree", want]
 
 
 def test_another_image_installs_afresh(pin, leerie, env,
