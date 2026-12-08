@@ -125,3 +125,108 @@ def test_settling_releases_the_view(leerie, planned):
     assert leerie._peer_view_paths(planned["own"]) == []
     assert str(planned["view"]) not in run_git_out(
         planned["repos"]["api"], "worktree", "list")
+
+
+def test_a_link_view_is_fixed_for_its_tip(leerie, planned, tmp_path,
+                                          monkeypatch):
+    # The provider's link view at one tip is never rebuilt for another: a
+    # moved tip makes a new view beside it, the old one left as it was
+    # while a tree holds it, and removed once none does.
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
+    st, api = planned["st"], planned["repos"]["api"]
+    old_tree, new_tree = "/x/consumer-old", "/x/consumer-new"
+    views = []
+    for text, holder in (("one", old_tree), ("two", new_tree)):
+        sha = _commit(leerie, api, tmp_path, text)
+        held = leerie._LINK_VIEW_REFS.setdefault(holder, set())
+        v = asyncio.run(leerie._link_provider_view(st, "api", held,
+                                                    sha))
+        assert v == leerie._link_provider_view_path(
+            planned["run_dir"], "api", sha)
+        assert held == {str(v)}
+        views.append((v, sha, text))
+    (v1, sha1, _), (v2, sha2, _) = views
+    assert v1 != v2
+    for v, sha, text in views:
+        assert run_git_out(v, "rev-parse", "HEAD").strip() == sha
+        assert (v / "app.py").read_text() == f"NAME = '{text}'\n"
+
+    # A tree is granted the views it holds, and no other.
+    own = str(planned["own"].resolve())
+    leerie._LINK_VIEW_REFS[own] = {str(v1)}
+    assert leerie._link_provider_reads(planned["own"]) == [v1]
+    with leerie._bound_repo("web"):
+        ro = leerie._measurement_grants(st, planned["own"]).ro
+    assert str(v1.resolve()) in ro and str(v2.resolve()) not in ro
+
+    # Removed only once nothing holds it.
+    del leerie._LINK_VIEW_REFS[own]
+    asyncio.run(leerie._drop_unheld_link_views(st))
+    assert v1.is_dir() and v2.is_dir()
+    del leerie._LINK_VIEW_REFS[old_tree]
+    asyncio.run(leerie._drop_unheld_link_views(st))
+    assert not v1.exists() and v2.is_dir()
+    assert str(v1) not in run_git_out(api, "worktree", "list")
+
+
+def test_a_worker_in_a_linked_tree_reads_its_link_views(
+        leerie, planned, tmp_path, monkeypatch):
+    # The tree's link environment (a GOWORK) reaches a worker started in
+    # it: its grant reads the provider views the tree holds, as a command
+    # leerie runs there does, and writes none of them.
+    from tests.test_extra_reads import _worker
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
+    st, api = planned["st"], planned["repos"]["api"]
+    sha = _commit(leerie, api, tmp_path, "one")
+    own = str(planned["own"].resolve())
+    held = leerie._LINK_VIEW_REFS.setdefault(own, set())
+    v = asyncio.run(leerie._link_provider_view(st, "api", held, sha))
+    linked = _worker(leerie, planned)
+    del leerie._LINK_VIEW_REFS[own]
+    unlinked = _worker(leerie, planned)
+    assert set(linked.ro) - set(unlinked.ro) == {str(v.resolve()),
+                                                str(api.resolve())}
+    assert linked.rw == unlinked.rw
+
+
+def test_a_running_worker_holds_the_link_views_its_grant_names(
+        leerie, planned, tmp_path, monkeypatch):
+    # While a worker started in a linked tree runs, its tree is linked again
+    # at a new tip and lets its old view go: the reap leaves the view the
+    # worker's grant names, and takes it once the worker ends.
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    st, api = planned["st"], planned["repos"]["api"]
+    st.repo_root = tmp_path / "web"
+    st.path = planned["run_dir"] / "state.json"
+    sha = _commit(leerie, api, tmp_path, "one")
+    own = str(planned["own"].resolve())
+    held = leerie._LINK_VIEW_REFS.setdefault(own, set())
+    v = asyncio.run(leerie._link_provider_view(st, "api", held, sha))
+    during = []
+
+    class Ran(Exception):
+        pass
+
+    async def worker(*_a, **_k):
+        del leerie._LINK_VIEW_REFS[own]          # re-linked elsewhere
+        await leerie._drop_unheld_link_views(st)
+        during.append(v.is_dir())
+        raise Ran
+
+    monkeypatch.setattr(leerie, "_invoke_admitted", worker)
+    try:
+        with leerie._bound_repo("web"), pytest.raises(Ran):
+            asyncio.run(leerie.claude_p(
+                "hello", "sys", schema_key="implementer",
+                cwd=str(planned["own"]), allowed_tools=leerie.ACT_TOOLS,
+                max_turns=1, autonomous=True,
+                caps=dict(leerie.DEFAULT_CAPS), st=st, model="haiku",
+                sid="feat-002"))
+    finally:
+        leerie._remove_worker_dirs(planned["run_dir"])
+    assert during == [True]
+    assert leerie._LINK_VIEW_REFS == {}
+    asyncio.run(leerie._drop_unheld_link_views(st))
+    assert not v.exists()

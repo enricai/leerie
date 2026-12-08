@@ -307,11 +307,13 @@ def test_run_phases_resume_resolves_the_in_flight_round_before_any_judge(
     log: list[tuple] = []
     real_resolve = leerie._resolve_in_flight_redrive
 
-    async def resolve(leerie_dir, s, caps, models, efforts, staging):
-        log.append(("resolve", git(staging, "rev-parse", "HEAD")))
-        out = await real_resolve(leerie_dir, s, caps, models, efforts,
-                                 staging)
-        log.append(("resolved", git(staging, "rev-parse", "HEAD"), out))
+    async def resolve(leerie_dir, s, caps, models, efforts, staging=None):
+        # `_run_phases` names no staging: at one repository the resolver
+        # reads the run's own (`_staging_path`).
+        assert staging is None
+        log.append(("resolve", git(r.staging, "rev-parse", "HEAD")))
+        out = await real_resolve(leerie_dir, s, caps, models, efforts)
+        log.append(("resolved", git(r.staging, "rev-parse", "HEAD"), out))
         return out
 
     async def prejudge(leerie_dir, s, *a, **k):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import types
+from pathlib import Path
 
 import pytest
 
@@ -45,29 +46,67 @@ def test_unverified_couplings_are_recorded_and_named(
         "outcome_reasons"]
 
 
-def test_integration_tests_are_unmeasured(leerie, two_repos, tmp_path):
-    st = _state(tmp_path)
-    out = asyncio.run(leerie._integration_test_failures(
-        st, "s1", tmp_path, "p1", "p2", "merge", {},
-        log_path=tmp_path / "log", parent_cache={}))
-    assert out["skipped"].startswith("unmeasured")
-    assert out["test_failure"] == []
-    assert st.data["unavailable_steps"] == {"integration_tests": 3}
+@pytest.mark.parametrize("before,after", [
+    # A pair an earlier link could not apply stays; the schedule's own is
+    # added after it.
+    ([["gamma", "beta"]], [["gamma", "beta"], ["alpha", "beta"]]),
+    # One already recorded is listed once, where it was.
+    ([["alpha", "beta"], ["gamma", "beta"]],
+     [["alpha", "beta"], ["gamma", "beta"]]),
+    (None, [["alpha", "beta"]]),
+])
+def test_unverified_couplings_of_the_schedule_add_to_the_recorded(
+        leerie, monkeypatch, tmp_path, before, after):
+    monkeypatch.setenv("LEERIE_REPO_ALIASES", "alpha,beta,gamma")
+    monkeypatch.delenv("LEERIE_REPO_ALIAS", raising=False)
+    st = _state(tmp_path, **({"unverified_couplings": before}
+                             if before is not None else {}))
+    subtasks = {"s1": {"repo": "alpha"}, "s2": {"repo": "beta"}}
+    leerie._record_unverified_couplings(st, subtasks,
+                                        {"s1": set(), "s2": {"s1"}})
+    assert st.data["unverified_couplings"] == after
+
+
+@pytest.mark.parametrize("bound,skipped", [
+    ("alpha", "no test command"),
+    ("beta", "no test in the conflicted area"),
+])
+def test_integration_tests_are_measured_per_repository(
+        leerie, two_repos, tmp_path, monkeypatch, bound, skipped):
+    """Stage 3: the step reads the bound repository's own test command and
+    records nothing unavailable. The two repositories' commands differ:
+    alpha declares none, beta its own runner."""
+    roots = {}
+    for alias, test in (("alpha", ""), ("beta", "runner-beta --all")):
+        roots[alias] = tmp_path / "work" / alias
+        (roots[alias] / ".leerie").mkdir(parents=True)
+        (roots[alias] / ".leerie" / "config.toml").write_text(
+            f'test = "{test}"\n')
+    (tmp_path / "state" / "runs" / "r1").mkdir(parents=True)
+    st = leerie.State(tmp_path / "state", "r1", repo_root=tmp_path / "work")
+    st.data = {"repos": {a: {"root": str(r)} for a, r in roots.items()}}
+    real, read = leerie.resolve_blt, []
+
+    def spy(root, *a, **k):
+        got = real(root, *a, **k)
+        read.append((Path(root), got.get("test")))
+        return got
+
+    monkeypatch.setattr(leerie, "resolve_blt", spy)
+    with leerie._bound_repo(bound):
+        out = asyncio.run(leerie._integration_test_failures(
+            st, "s1", tmp_path, "p1", "p2", "merge", {},
+            log_path=tmp_path / "log", parent_cache={}))
+    st.release_lock()
+    assert read == [(roots[bound],
+                     {"alpha": "", "beta": "runner-beta --all"}[bound])]
+    assert out["skipped"] == skipped
+    assert "unavailable_steps" not in st.data
 
 
 def test_every_fix_absent_never_ends_the_run(leerie, two_repos, tmp_path):
     assert asyncio.run(leerie._finish_if_every_fix_absent_on_base(
         _state(tmp_path), {}, {}, {})) is False
-
-
-def test_only_an_unacted_yes_answer_is_listed(
-        leerie, two_repos, tmp_path, monkeypatch):
-    lines: list[str] = []
-    monkeypatch.setattr(leerie, "log", lines.append)
-    monkeypatch.setattr(leerie, "_intent_decision", lambda st, qid: "yes")
-    leerie._log_unacted_intent_answers(_state(tmp_path, intent_questions={
-        "q1": {}, "q2": {"source": "plan"}, "q3": {"driven": True}}))
-    assert len(lines) == 1 and "q1" in lines[0]
 
 
 def test_preflight_names_the_dirty_repository(
@@ -142,3 +181,15 @@ def test_finalize_verifies_only_changed_repositories_and_never_pushes(
     assert st.data["unavailable_steps"]["delivery"] == 4
     assert choices[0][0] is True
     assert "working_branch" not in choices[0][1]
+
+
+def test_an_unavailable_step_is_recorded_with_the_stage_its_caller_names(
+        leerie, two_repos, tmp_path):
+    # After stage 3 no step is unavailable for want of stage 3: a caller
+    # that names no stage records nothing, rather than a stale default.
+    st = _state(tmp_path)
+    with pytest.raises(TypeError):
+        leerie._record_unavailable(st, "delivery")
+    assert "unavailable_steps" not in st.data
+    leerie._record_unavailable(st, "chain", stage=5)
+    assert st.data["unavailable_steps"] == {"chain": 5}

@@ -3558,15 +3558,18 @@ def test_fixers_cannot_read_the_sets(leerie, tmp_path, fixer):
 
 def test_wiring_order_in_run_phases(leerie):
     src = inspect.getsource(leerie._run_phases)
-    # Two write sites (DESIGN §8 *Done is a fixed bar per task*): the settled
-    # bar's, first, only when the bar holds at the own start — it records
-    # `acceptance` and ends the run before the registry or the audit — and
-    # the ordinary held-out write, after the audit and before the plan.
-    write = "await _acceptance_write_or_skip("
+    # Two write sites (DESIGN §8 *Done is a fixed bar per task*, §6
+    # *Held-out sets at N>1*): the settled bar's, first, only when every
+    # repository's bar holds at its own start (`_settled_bar_holds_first`) —
+    # it records `acceptance` and ends the run before the registry or the
+    # audit — and the ordinary held-out write, after the audit and before
+    # the plan.
+    write = "await _acceptance_write_every_repo("
     assert src.count(write) == 2
-    i_bar = src.index("await _settled_bar_own_start_once(")
+    i_bar = src.index("await _settled_bar_holds_first(")
     i_early = src.index(write)
-    assert '.get("status") == "holds"' in src[i_bar:i_early]
+    assert '.get("status") != "holds"' in inspect.getsource(
+        leerie._settled_bar_holds_first)
     i_registry = src.index("await phase_artifact_registry(")
     i_audit = src.index("await phase_defect_scope_audit(")
     i_scope = src.index("_settle_scope_reading(st)")

@@ -262,7 +262,7 @@ def test_a_worker_tree_sees_the_keyed_store_of_its_install_inputs(
     assert key
     store = leerie._keyed_store(run, key, "BUNDLE_PATH")
     store.mkdir(parents=True)
-    monkeypatch.setattr(leerie, "_KEYED_INPUTS", {key: (recipe, reads)})
+    monkeypatch.setattr(leerie, "_KEYED_INPUTS", {key: (recipe, reads, {})})
     monkeypatch.setattr(leerie, "_DEPS_INSTALLED", {})
     assert leerie._visible_keyed_stores(same) == {"BUNDLE_PATH": store}
     assert leerie._visible_keyed_stores(other) == {}        # inputs differ

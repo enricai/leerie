@@ -2569,7 +2569,8 @@ def _holds_run_branches(d) -> bool:
 
 def _last_activity(d) -> float:
     """Newest mtime among the run dir, the files a live run keeps writing,
-    and the entries of `logs/`, `logs/transcripts/` and its worktree
+    and the entries of `logs/` (and each `logs.<alias>/`), their
+    `transcripts/` and its worktree
     directories -- the same signal the orchestrator's preflight reap reads
     (`_run_last_activity`)."""
     ts = [d.stat().st_mtime]
@@ -2579,7 +2580,9 @@ def _last_activity(d) -> float:
             ts.append((d / f).stat().st_mtime)
         except OSError:
             pass
-    for sub in (d / "logs", d / "logs/transcripts", *_worktree_dirs(d)):
+    logs = [d / "logs", *sorted(d.glob("logs.*"))]
+    for sub in (*logs, *(x / "transcripts" for x in logs),
+                *_worktree_dirs(d)):
         try:
             ts.append(sub.stat().st_mtime)
             for e in os.scandir(sub):
@@ -3778,6 +3781,7 @@ print(f"ACCEPTED: {sid!r} integration finding accepted")
       echo "  Usage: leerie accept-heldout <run-id> <set>[/<case>] ... [--runtime fly|ec2|local]" >&2
       echo "    <set>         every case of that held-out set (its number, as the PR shows it)" >&2
       echo "    <set>/<case>  one case of it, by the name the PR shows, or <file> :: <title>" >&2
+      echo "    a run of several repositories names the repository first: <repo>/<set>[/<case>]" >&2
       exit 1
     fi
     # Same allowlist discipline as accept-blocked (SECURITY.md "Command
@@ -3849,24 +3853,35 @@ try:
 except FileNotFoundError:
     print(f"ERROR: state.json not found at {path}", file=sys.stderr)
     sys.exit(1)
-acc = st.get("acceptance") if isinstance(st.get("acceptance"), dict) else {}
-sets = [s for s in (acc.get("sets") or [])
-        if isinstance(s, dict) and isinstance(s.get("index"), int)]
-by_index = {s["index"]: s for s in sets}
-if not by_index:
+def holder(rec):
+    # One repository record: its sets by index, its gate, and every result
+    # the gate recorded.
+    acc = rec.get("acceptance") if isinstance(rec.get("acceptance"), dict) else {}
+    by_index = {s["index"]: s for s in (acc.get("sets") or [])
+                if isinstance(s, dict) and isinstance(s.get("index"), int)}
+    gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+    results = []
+    for key in ("initial", "final"):
+        if isinstance(gate.get(key), list):
+            results += gate[key]
+    for rnd in gate.get("rounds") or []:
+        if isinstance(rnd, dict) and isinstance(rnd.get("results"), list):
+            results += rnd["results"]
+    return by_index, gate, results
+
+
+# A run of several repositories keeps a held-out record per repository
+# (DESIGN 6 *Held-out sets at N>1*), so a set is named <alias>/<set> there.
+repos = st.get("repos") if isinstance(st.get("repos"), dict) else {}
+multi = len(repos) > 1
+holders = ({a: holder(r) for a, r in sorted(repos.items())
+            if isinstance(r, dict)} if multi else {None: holder(st)})
+if not any(h[0] for h in holders.values()):
     print("ERROR: this run has no held-out acceptance sets", file=sys.stderr)
     sys.exit(1)
-gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
-results = []
-for key in ("initial", "final"):
-    if isinstance(gate.get(key), list):
-        results += gate[key]
-for rnd in gate.get("rounds") or []:
-    if isinstance(rnd, dict) and isinstance(rnd.get("results"), list):
-        results += rnd["results"]
 
 
-def recorded(s):
+def recorded(s, gate, results):
     # Every case ID the run recorded for set s, by file: its counted cases,
     # its own-start failures and statuses, and each failure a gate verdict
     # or the residual named.
@@ -3908,7 +3923,18 @@ def names(cid, rel):
 
 errors, plan = [], []
 for spec in specs:
-    head, sep, case = spec.partition("/")
+    alias = None
+    rest = spec
+    if multi:
+        alias, _, rest = spec.partition("/")
+        if alias not in holders:
+            have = ", ".join(sorted(holders))
+            errors.append(f"{spec!r}: expected <repo>/<set> or "
+                          f"<repo>/<set>/<case>, <repo> one of: {have}")
+            continue
+    by_index, gate, results = holders[alias]
+    where = f" of {alias}" if multi else ""
+    head, sep, case = rest.partition("/")
     if not head.isdigit():
         errors.append(f"{spec!r}: expected <set> or <set>/<case>, <set> "
                       "being the held-out set number the PR shows")
@@ -3917,46 +3943,50 @@ for spec in specs:
     s = by_index.get(k)
     if s is None:
         have = ", ".join(str(i) for i in sorted(by_index))
-        errors.append(f"{spec!r}: this run has no held-out set {k} (its "
-                      f"sets: {have})")
+        errors.append(f"{spec!r}: this run has no held-out set {k}{where} "
+                      f"(its sets: {have})")
         continue
     if s.get("settled_bar"):
-        errors.append(f"{spec!r}: set {k} holds tests that passed when this "
+        errors.append(f"{spec!r}: set {k}{where} holds tests that passed when this "
                       "task last ended done (a regressed settled bar); they "
                       "cannot be accepted -- edit the report or reword the "
                       "task to start a new bar")
         continue
     if not sep:
-        plan.append((k, None, None))
+        plan.append((alias, k, None, None))
         continue
     scope = s.get("scope") if isinstance(s.get("scope"), dict) else {}
+    # The whole set, as this run names it: <alias>/<set> at N>1.
+    whole = f"{alias}/{k}" if multi else f"{k}"
     if scope.get("bounded") is not True:
-        errors.append(f"{spec!r}: set {k} is not bounded by the scenarios "
+        errors.append(f"{spec!r}: set {k}{where} is not bounded by the scenarios "
                       "of a report, so a failing file of it counts whole and "
                       "one case cannot be withdrawn; accept the whole set "
-                      f"with {k}")
+                      f"with {whole}")
         continue
     if not case:
-        errors.append(f"{spec!r}: no case named after the set number")
+        errors.append(f"{spec!r}: no case named after the set number"
+                      + (f" (set {k}{where})" if multi else ""))
         continue
-    hits = sorted({(rel, cid) for rel, ids in recorded(s).items()
+    hits = sorted({(rel, cid) for rel, ids in recorded(s, gate, results).items()
                    for cid in ids if case in names(cid, rel)})
     if not hits:
         known = sorted({cid.partition(" :: ")[2] or cid
-                        for ids in recorded(s).values() for cid in ids})
+                        for ids in recorded(s, gate, results).values()
+                        for cid in ids})
         shown = "; ".join(known[:8]) + (
             f"; +{len(known) - 8} more" if len(known) > 8 else "")
-        errors.append(f"{spec!r}: set {k} has no case named {case!r}"
+        errors.append(f"{spec!r}: set {k}{where} has no case named {case!r}"
                       + (f" (its cases: {shown})" if known else ""))
         continue
     files = sorted({rel for rel, _ in hits})
     if len(files) > 1:
-        where = ", ".join(files)
+        listed = ", ".join(files)
         errors.append(f"{spec!r}: {case!r} names cases in {len(files)} files "
-                      f"of set {k} ({where}); name one by its "
+                      f"of set {k}{where} ({listed}); name one by its "
                       "whole ID, <file> :: <title>")
         continue
-    plan.extend((k, rel, cid) for rel, cid in hits)
+    plan.extend((alias, k, rel, cid) for rel, cid in hits)
 if errors:
     for e in errors:
         print(safe(f"ERROR: {e}"), file=sys.stderr)
@@ -3964,18 +3994,19 @@ if errors:
 now = (datetime.datetime.now(datetime.timezone.utc)
        .strftime("%Y-%m-%dT%H:%M:%SZ"))
 out, changed = [], False
-for k, rel, cid in plan:
-    s = by_index[k]
+for alias, k, rel, cid in plan:
+    s = holders[alias][0][k]
+    of = f" of {alias}" if alias else ""
     rec = s.get("operator_accepted")
     if not isinstance(rec, dict):
         rec = {"cases": [], "whole_set": None}
     scope = s.get("scope") if isinstance(s.get("scope"), dict) else {}
     if s.get("broken") is True:
-        out.append(f"NOOP: set {k} is typed broken by the set audit; it is "
+        out.append(f"NOOP: set {k}{of} is typed broken by the set audit; it is "
                    "already not unfinished work")
         continue
     if isinstance(rec.get("whole_set"), dict):
-        out.append(f"NOOP: every case of set {k} is already accepted")
+        out.append(f"NOOP: every case of set {k}{of} is already accepted")
         continue
     # Kept before anything is withdrawn: a waiver that erases what it waived
     # leaves nobody able to say what was waived
@@ -3992,11 +4023,11 @@ for k, rel, cid in plan:
                      "unbounded_error": scope.get("error"),
                      "counted_cases": {}}
         s["scope"] = scope
-        out.append(f"ACCEPTED: every case of held-out set {k}")
+        out.append(f"ACCEPTED: every case of held-out set {k}{of}")
     else:
         if any(isinstance(e, dict) and e.get("case") == cid
                for e in rec.get("cases") or []):
-            out.append(f"NOOP: {cid!r} of set {k} is already accepted")
+            out.append(f"NOOP: {cid!r} of set {k}{of} is already accepted")
             continue
         counted = scope.setdefault("counted_cases", {})
         was = cid in (counted.get(rel) or [])
@@ -4004,7 +4035,7 @@ for k, rel, cid in plan:
             counted[rel] = [c for c in counted[rel] if c != cid]
         rec.setdefault("cases", []).append(
             {"file": rel, "case": cid, "at": now, "was_counted": was})
-        out.append(f"ACCEPTED: {cid!r} of held-out set {k}"
+        out.append(f"ACCEPTED: {cid!r} of held-out set {k}{of}"
                    + ("" if was else " (it was not counted already: no "
                       "longer repaired or named either)"))
     rec["pending"] = True
@@ -7793,7 +7824,10 @@ _repo_image_stale() {
 # (DESIGN §6½ *Per-repo container image*).
 resolve_repo_image_tag() {
   local dockerfile="$USER_REPO/.leerie/Dockerfile"
-  if [ ! -f "$dockerfile" ]; then
+  # More than one repository: the caller builds only when one repository has
+  # its own Dockerfile or the union of the repositories' setup_packages is
+  # non-empty, so there is always an image.
+  if [ -n "$USER_REPO" ] && [ ! -f "$dockerfile" ]; then
     # Check setup_packages — if set and no Dockerfile, we'll auto-generate.
     local sp
     sp="$( { grep -E '^[[:space:]]*setup_packages[[:space:]]*=' \
@@ -7821,8 +7855,12 @@ resolve_repo_image_tag() {
 # sha>:<context sha>": what its reuse record stores, and what its name is the
 # digest of (_repo_image_key). The one computation of both, so the name and
 # the staleness check cannot disagree (DESIGN §6½ *Per-repo container image*).
+# With more than one repository, the union packages a repository's own
+# Dockerfile has installed on top of it ($_REPO_DF_PKGS) are an input too,
+# appended as ":<packages>"; with none the string is the one N=1 has.
 _repo_image_inputs() {
-  printf '%s:%s:%s:%s:%s' "$LEERIE_VERSION" "$REPO_IMAGE_LAYOUT" "$3" "$1" "$2"
+  printf '%s:%s:%s:%s:%s%s' "$LEERIE_VERSION" "$REPO_IMAGE_LAYOUT" "$3" "$1" "$2" \
+    "${_REPO_DF_PKGS:+:$_REPO_DF_PKGS}"
 }
 
 # _repo_image_key <dockerfile sha> <context sha> <base image id> — the input
@@ -8085,7 +8123,7 @@ _repo_build_prepare() {
   while IFS= read -r -d '' _p; do _paths+=("$_p"); done \
     < "$_REPO_BUILD_DIR/context-paths"
   if [ "${#_paths[@]}" -gt 0 ]; then
-    git --literal-pathspecs -C "$USER_REPO" archive --format=tar HEAD \
+    git --literal-pathspecs -C "${_REPO_DF_ROOT:-${USER_REPO:-${WORKSPACE_PATHS[0]}}}" archive --format=tar HEAD \
         -- "${_paths[@]}" \
         | tar -x -C "$_REPO_BUILD_CTX" -f - \
       || _repo_build_fail "could not export the committed tree as the image build context"
@@ -8204,7 +8242,7 @@ _repo_build_fail() {
 # differs from BuildKit's can only widen the context or fail the build by
 # name, and the context built is the context keyed.
 _repo_image_dockerfile() {
-  python3 -I - "$USER_REPO" "$@" <<'PY'
+  python3 -I - "${_REPO_DF_ROOT:-${USER_REPO:-${WORKSPACE_PATHS[0]}}}" "$@" <<'PY'
 import hashlib, json, os, re, stat, subprocess, sys
 
 repo, outdir = sys.argv[1:3]
@@ -8720,9 +8758,9 @@ _worker_root_base_file() {
     "COPY --from=$2 / /opt/leerie-worker-root/" > "$1"
 }
 
-# _repo_image_wrap <out> <base> <worker-root base> <worker> — leerie's own
-# Dockerfile for the second of the repository image's two builds, written to
-# <out>: no text of the repository's is in it. Two stages record the base
+# _repo_image_wrap <out> <base> <worker-root base> <worker> [<packages>] —
+# leerie's own Dockerfile for the second of the repository image's two
+# builds, written to <out>: no text of the repository's is in it. Two stages record the base
 # image's environment and the worker stage's (`env -0`, for
 # scripts/landlock_exec.py's worker_env_changes), the worker stage <worker>
 # being the first build's image (locally the named build context
@@ -8733,14 +8771,23 @@ _worker_root_base_file() {
 # changed in the base and nothing else. --checksum because a layer keeps
 # modification times in whole seconds, so a same-size rewrite in the same
 # second would pass a size-and-time check; --numeric-ids because the
-# stage's owners are numbers, not names in leerie's /etc/passwd.
+# stage's owners are numbers, not names in leerie's /etc/passwd. With
+# <packages> (comma-separated Debian package names, validated by the
+# caller), the worker stage installs them on top of the repository's own
+# Dockerfile first: with more than one repository, the union of their
+# setup_packages (DESIGN §6 *The union image*).
 _repo_image_wrap() {
+  local _apt=()
+  if [ -n "${5:-}" ]; then
+    _apt=("RUN [\"/bin/sh\", \"-c\", \"apt-get update && apt-get install -y --no-install-recommends ${5//,/ } && rm -rf /var/lib/apt/lists/*\"]")
+  fi
   mkdir -p "$(dirname "$1")" && printf '%s\n' \
     "# leerie: the repository image (DESIGN §6 *One image, two roots*)." \
     "FROM $2 AS leerie-baseenv" \
     'RUN ["/bin/sh", "-c", "env -0 > /.leerie-base-env"]' \
     "FROM $4 AS leerie-stage" \
     "USER root" \
+    ${_apt[@]+"${_apt[@]}"} \
     "COPY --from=leerie-baseenv /.leerie-base-env /.leerie-base-env" \
     'RUN ["/bin/sh", "-c", "env -0 > /.leerie-worker-env"]' \
     "FROM $3" \
@@ -8984,6 +9031,7 @@ build_repo_image() {
   remote_log "repository stage built ($_digest); writing what it changed in the base to the worker root..."
   ensure_worker_root_base "$_auth"
   _repo_image_wrap "$_REPO_BUILD_DIR/wrap/Dockerfile" "$IMAGE_TAG" "$WORKER_ROOT_BASE_TAG" leerie-worker \
+      "${_REPO_DF_PKGS:-}" \
     || _repo_build_fail "could not write leerie's Dockerfile"
   _rc=0
   _ns="$(leerie_cache_mount_ns)" \
@@ -9013,14 +9061,6 @@ build_repo_image() {
 # container runs: a tag another checkout moved since is never run.
 REPO_IMAGE_TAG=""
 REPO_IMAGE_REF=""
-# With more than one repository (no USER_REPO) neither path names a file: no
-# repository's image inputs are applied, since no repository is the main one.
-_leerie_config_toml="${USER_REPO:+$USER_REPO/.leerie/config.toml}"
-_leerie_dockerfile="${USER_REPO:+$USER_REPO/.leerie/Dockerfile}"
-if [ -z "$USER_REPO" ]; then
-  remote_log "more than one repository: running on the base image; no repository's leerie.toml, .leerie/config.toml, .leerie/Dockerfile or .claude/settings*.json supplies a run-level setting or image input (set run-level knobs with flags or the environment)"
-fi
-
 # Whether the checkout file $1 (a path relative to the checkout) is a
 # repository's content rather than the operator's (DESIGN §6 *A repository
 # chooses no operator authority*; the orchestrator's `_checkout_file_tracked`
@@ -9036,10 +9076,12 @@ fi
 # or not a regular file, counts as tracked too (it is not read); an absent
 # one does not. When git cannot answer, the file counts as tracked. The
 # helper says "untracked" with exit 3 alone, so a helper that fails counts as
-# tracked. Defined here, before its first use (the Dockerfile refresh below).
+# tracked. The checkout is $2, USER_REPO when not given (at N>1 each
+# repository's). Defined here, before its first use (the Dockerfile refresh
+# below).
 _checkout_file_tracked() {
   local _rc=0
-  python3 -I - "$USER_REPO" "$1" 2>/dev/null <<'PY' || _rc=$?
+  python3 -I - "${2:-$USER_REPO}" "$1" 2>/dev/null <<'PY' || _rc=$?
 import os, stat, subprocess, sys
 root, rel = sys.argv[1], sys.argv[2]
 *dirs, name = rel.split("/")
@@ -9113,6 +9155,97 @@ PY
 # where it is, with a warning. The image's record below still skips
 # the build when the generated bytes are the ones last built.
 LEERIE_GENERATED_SENTINEL="# leerie-generated: do not edit (regenerated from .leerie/config.toml)"
+# Whether checkout $1's .leerie/Dockerfile is the repository's own: its first
+# line is not LEERIE_GENERATED_SENTINEL. A marked copy is not (return 1): a
+# committed one stops the launch, an untracked one is said and left where it
+# is. $2 names the repository in the error (empty at N=1).
+_repo_df_is_own() {
+  local _first=""
+  # The first line, bounded; `.leerie/Dockerfile` is never a link here
+  # (_checkout_config_links refused one at the launcher's start).
+  IFS= read -r -n 256 _first < "$1/.leerie/Dockerfile" 2>/dev/null || true
+  [ "$_first" != "$LEERIE_GENERATED_SENTINEL" ] && return 0
+  if _checkout_file_tracked ".leerie/Dockerfile" "$1"; then
+    remote_log "error: $2.leerie/Dockerfile is committed, and its first line is leerie's mark for a file it generated ('$LEERIE_GENERATED_SENTINEL'). Leerie generates that file from .leerie/config.toml on every launch and never reads a copy of it: a committed copy keeps the image at the configuration it was generated from, and leerie cannot tell a stale copy from lines written in it since. Remove it from the repository (git rm .leerie/Dockerfile), and leerie builds what .leerie/config.toml asks for; or, if lines in it are yours, delete its first line, and it is the repository's own Dockerfile (DESIGN §6½ *A generated Dockerfile is leerie's output, never the repository's*)."
+    exit 1
+  fi
+  remote_log "warning: .leerie/Dockerfile in $(_terminal_safe "$1") is a file an earlier leerie generated; it is not read (leerie generates the file on every launch, outside the checkout) and can be removed"
+  return 1
+}
+
+# With more than one repository (no USER_REPO) the run has one image
+# (DESIGN §6 *The union image*): every repository's setup_packages, sorted and
+# deduplicated (apt names carry no version, so they cannot conflict). One
+# repository's own .leerie/Dockerfile (_repo_df_is_own, N=1's rule) is the
+# image's Dockerfile, built from that repository's committed tree as at N=1
+# ($_REPO_DF_ROOT), with the other repositories' packages installed on top of
+# what it builds ($_REPO_DF_PKGS, _repo_image_wrap); as at N=1, its own
+# setup_packages is not read while it is there. More than one cannot be
+# merged and stops the launch, naming them. The other run-level inputs stay
+# unapplied.
+_leerie_config_toml="${USER_REPO:+$USER_REPO/.leerie/config.toml}"
+_leerie_dockerfile="${USER_REPO:+$USER_REPO/.leerie/Dockerfile}"
+_REPO_DF_ROOT="$USER_REPO"
+_REPO_DF_PKGS=""
+_UNION_SP=""
+if [ -z "$USER_REPO" ]; then
+  _union_df_aliases=()
+  _union_df_paths=()
+  _union_pkgs=()
+  # The orchestrator's DEBIAN_PACKAGE_PATTERN: each word goes into an apt
+  # RUN line, so it is a package name and nothing else.
+  _deb_re='^[a-z0-9][a-z0-9+.-]+$'
+  for _ws_i in ${WORKSPACE_PATHS[@]+"${!WORKSPACE_PATHS[@]}"}; do
+    _ws_p="${WORKSPACE_PATHS[$_ws_i]}"
+    _ws_a="${WORKSPACE_ALIASES[$_ws_i]}"
+    _ws_sp="$( { grep -E '^[[:space:]]*setup_packages[[:space:]]*=' \
+                    "$_ws_p/.leerie/config.toml" 2>/dev/null || true; } \
+                | sed -n 1p \
+                | sed -E 's/^[[:space:]]*setup_packages[[:space:]]*=[[:space:]]*//;
+                          s/[[:space:]]*$//;
+                          s/^"(.*)"$/\1/;
+                          s/^'"'"'(.*)'"'"'$/\1/')"
+    if [ -f "$_ws_p/.leerie/Dockerfile" ] \
+       && _repo_df_is_own "$_ws_p" "repository '$(_terminal_safe "$_ws_a")': "; then
+      _union_df_aliases+=("$_ws_a")
+      _union_df_paths+=("$_ws_p")
+      if [ -n "$_ws_sp" ]; then
+        remote_log "note: repository '$(_terminal_safe "$_ws_a")': its own .leerie/Dockerfile is built as written; its .leerie/config.toml's setup_packages is not read while it is there"
+      fi
+      continue
+    fi
+    # Split without pathname expansion: a word is never a glob.
+    set -f
+    for _pkg in ${_ws_sp//,/ }; do
+      if ! [[ "$_pkg" =~ $_deb_re ]]; then
+        set +f
+        remote_log "error: repository '$(_terminal_safe "$_ws_a")': .leerie/config.toml's setup_packages holds '$(_terminal_safe "$_pkg")', which is not a Debian package name; fix or remove it"
+        exit 1
+      fi
+      _union_pkgs+=("$_pkg")
+    done
+    set +f
+  done
+  if [ "${#_union_df_aliases[@]}" -gt 1 ]; then
+    remote_log "error: more than one repository has its own .leerie/Dockerfile ($(_terminal_safe "$(IFS=,; printf '%s' "${_union_df_aliases[*]}")")); leerie cannot merge Dockerfiles into one image. Keep one Dockerfile and move the other repositories' packages into setup_packages in their .leerie/config.toml"
+    exit 1
+  fi
+  if [ "${#_union_pkgs[@]}" -gt 0 ]; then
+    _UNION_SP="$(printf '%s\n' "${_union_pkgs[@]}" | LC_ALL=C sort -u | paste -sd, -)"
+  fi
+  if [ "${#_union_df_aliases[@]}" -eq 1 ]; then
+    _REPO_DF_ROOT="${_union_df_paths[0]}"
+    _leerie_dockerfile="$_REPO_DF_ROOT/.leerie/Dockerfile"
+    _REPO_DF_PKGS="$_UNION_SP"
+    remote_log "more than one repository: the image is built from $(_terminal_safe "${_union_df_aliases[0]}")'s own .leerie/Dockerfile${_UNION_SP:+, with the union of the setup_packages of the other repositories ($_UNION_SP) installed on top}"
+  elif [ -z "$_UNION_SP" ]; then
+    remote_log "more than one repository: no repository declares setup_packages or has its own .leerie/Dockerfile, so the run's image is leerie's own"
+  else
+    remote_log "more than one repository: the image holds the union of their setup_packages ($_UNION_SP)"
+  fi
+  unset _union_df_aliases _union_df_paths _union_pkgs _ws_i _ws_p _ws_a _ws_sp _pkg _deb_re
+fi
+
 _REPO_DF_OWN=false
 _REPO_DF_GEN=""
 _leerie_do_gen=false
@@ -9125,27 +9258,22 @@ _sp="$( { grep -E '^[[:space:]]*setup_packages[[:space:]]*=' \
                   s/^"(.*)"$/\1/;
                   s/^'"'"'(.*)'"'"'$/\1/')"
 if [ -f "$_leerie_dockerfile" ]; then
-  # The first line, bounded; `.leerie/Dockerfile` is never a link here
-  # (_checkout_config_links refused one at the launcher's start).
-  _df_first_line=""
-  IFS= read -r -n 256 _df_first_line < "$_leerie_dockerfile" 2>/dev/null || true
-  if [ "$_df_first_line" != "$LEERIE_GENERATED_SENTINEL" ]; then
+  if _repo_df_is_own "$_REPO_DF_ROOT" ""; then
     _REPO_DF_OWN=true
     if [ -n "$_sp" ]; then
       remote_log "note: the repository's own .leerie/Dockerfile is built as written; .leerie/config.toml's setup_packages is not read while it is there"
     fi
-  elif _checkout_file_tracked ".leerie/Dockerfile"; then
-    remote_log "error: .leerie/Dockerfile is committed, and its first line is leerie's mark for a file it generated ('$LEERIE_GENERATED_SENTINEL'). Leerie generates that file from .leerie/config.toml on every launch and never reads a copy of it: a committed copy keeps the image at the configuration it was generated from, and leerie cannot tell a stale copy from lines written in it since. Remove it from the repository (git rm .leerie/Dockerfile), and leerie builds what .leerie/config.toml asks for; or, if lines in it are yours, delete its first line, and it is the repository's own Dockerfile (DESIGN §6½ *A generated Dockerfile is leerie's output, never the repository's*)."
-    exit 1
   else
-    remote_log "warning: .leerie/Dockerfile in $(_terminal_safe "$USER_REPO") is a file an earlier leerie generated; it is not read (leerie generates the file on every launch, outside the checkout) and can be removed"
     _leerie_do_gen=true
   fi
-  unset _df_first_line
 else
   _leerie_do_gen=true
 fi
 [ -f "$_leerie_config_toml" ] || _leerie_do_gen=false
+if [ -z "$USER_REPO" ] && [ -n "$_UNION_SP" ] && [ "$_REPO_DF_OWN" != "true" ]; then
+  _sp="$_UNION_SP"
+  _leerie_do_gen=true
+fi
 # The keys an earlier leerie read to bake dependencies into the image. None
 # is read now: the image holds no dependency, and each run installs its
 # own from the recipe it proves (DESIGN §6½ *The repository image holds no
@@ -9156,7 +9284,11 @@ if [ -f "$_leerie_config_toml" ] \
 fi
 if [ "$_leerie_do_gen" = "true" ]; then
   if _leerie_should_generate_dockerfile "$USER_REPO" "$_sp"; then
-    remote_log "generating the repository image's Dockerfile from .leerie/config.toml (setup_packages=$(_terminal_safe "${_sp:-<none>}"))"
+    if [ -n "$USER_REPO" ]; then
+      remote_log "generating the repository image's Dockerfile from .leerie/config.toml (setup_packages=$(_terminal_safe "${_sp:-<none>}"))"
+    else
+      remote_log "generating the run's image Dockerfile from the union of the workspace's repositories' setup_packages ($(_terminal_safe "$_sp"))"
+    fi
     # Leerie's own file, in the launch's build directory: nothing of it is
     # ever written into the checkout.
     _repo_build_dir

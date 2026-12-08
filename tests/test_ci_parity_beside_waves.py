@@ -67,6 +67,10 @@ def _phase_state(leerie, tmp_path, waves):
     # The run's recorded cut, the baseline's base (`_diff_base`).
     st.repo_set("base_sha", BASE)
     st.run_dir = tmp_path / "run"
+    # The plan's subtasks, as a run records them: the no-work check reads
+    # each fix subtask's repository from them.
+    st.data["plan_snapshot"] = {"subtasks": {
+        sid: {"id": sid} for wave in waves for sid in wave}}
     leerie._staging_path(tmp_path).mkdir(parents=True)
     return st
 
@@ -128,7 +132,7 @@ def test_first_wave_starts_while_the_base_checks_run(leerie, tmp_path,
     assert ci["browser_suite"]["viable"] is True
     assert ci["browser_suite"]["base"]["passed"] == 150
     assert leerie._browser_suite(st)["check_id"] == "e2e"
-    assert str(st.run_dir) not in leerie._CI_PARITY_BASELINE_TASKS
+    assert leerie._ci_parity_baseline_keys(st) == []
 
 
 # ---- a reader inside the waves waits for it ---------------------------------
@@ -243,7 +247,7 @@ def test_an_error_no_reader_awaited_is_logged_when_the_waves_are_left(
         out.err + out.out)
     assert "never retrieved" not in out.err + out.out
     assert st.data["ci_parity"] == _discovered()
-    assert str(st.run_dir) not in leerie._CI_PARITY_BASELINE_TASKS
+    assert leerie._ci_parity_baseline_keys(st) == []
 
 
 # ---- what reads the base is decided before the waves move staging -----------
@@ -318,7 +322,7 @@ def test_cancelling_removes_the_base_tree_and_saves_nothing(env, monkeypatch):
     assert not trees[0].exists()
     assert "baseline_done" not in st.data["ci_parity"]
     assert "checks" not in st.data["ci_parity"].get("baseline_progress", {})
-    assert str(st.run_dir) not in leerie._CI_PARITY_BASELINE_TASKS
+    assert leerie._ci_parity_baseline_keys(st) == []
 
 
 # ---- any other way out of the waves cancels it ------------------------------
@@ -356,7 +360,8 @@ def test_leaving_the_waves_by_a_stop_cancels_the_base_checks(
             ended.append("teardown")
 
     async def execute(leerie_dir, st_, *a, **k):
-        leerie._CI_PARITY_BASELINE_TASKS[str(st_.run_dir)] = (
+        leerie._CI_PARITY_BASELINE_TASKS[
+            (str(st_.run_dir), leerie._repo_alias())] = (
             asyncio.ensure_future(checks_at_base()))
         await asyncio.sleep(0)
         leerie.die("wave 1: a stop")
@@ -373,4 +378,4 @@ def test_leaving_the_waves_by_a_stop_cancels_the_base_checks(
     asyncio.run(drive())
     # Torn down before `_run_phases` was left, not by the loop's shutdown.
     assert ended == ["teardown", "left _run_phases"]
-    assert str(st.run_dir) not in leerie._CI_PARITY_BASELINE_TASKS
+    assert leerie._ci_parity_baseline_keys(st) == []

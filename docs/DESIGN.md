@@ -2303,7 +2303,7 @@ worker's tree belongs to any of the user's repositories. The user-facing
 writes are the same enumerated ones, once per repo: that repo's
 `leerie/runs/<run-id>` ref and its push and PR (the per-repo push and PR are
 stage 4; until then an N>1 run gets the ref only, *The workspace*, *N>1
-before stages 3–5*). With N=1 there is one run repository and the statement
+before stages 4–5*). With N=1 there is one run repository and the statement
 above is unchanged.
 
 **The mechanism.**
@@ -6664,6 +6664,20 @@ no other run's, reads what it wrote at the path it wrote it.**
    beneath an opaque directory or a non-directory, else the directory
    itself — overlayfs's own lookup, for the overlays the shim makes (no
    `redirect_dir`, no `metacopy`).
+7. *One run, one layer, one writer (N>1).* Each repository of a workspace
+   runs its own hook (*N>1 before stages 4–5*), but the run has one layer,
+   and every confined process of the run reads it — a worker of the whole
+   change too, which spans repositories. Two hooks' uppers cannot both be
+   that layer: stacked, one shadows whatever the other wrote at the same
+   path, and which one wins would be an accident of workspace order;
+   merged, a whiteout of one deletes the other's file. So when a second
+   repository's hook writes beneath `~` or `MISE_DATA_DIR` after another
+   repository's hook published the layer, the run stops before publishing
+   it, naming both repositories, rather than run either repository's
+   commands with a toolchain that is not the one its hook made. A hook that
+   writes nothing there (a database it starts, a file in its own tree)
+   runs beside any other; a workspace whose repositories both need one
+   moves that install into one repository's hook or its `setup_packages`.
 
 The variables a hook's environment had stay: `MISE_CACHE_DIR` is still
 `$MISE_DATA_DIR/cache`, now the hook's overlay, so mise's lock and its
@@ -7825,14 +7839,14 @@ falsifier's kept across a run's calls) are already their own repositories.
 
 ### The workspace
 
-*Designed 2026-12. **Stages 1 and 2 of the roadmap in
+*Designed 2026-12. **Stages 1, 2 and 3 of the roadmap in
 `docs/IMPLEMENTATION.md` are delivered**: stage 1, the workspace model, the
 `/work/<alias>` mount and the sibling run-dir layout below, with N=1 behaving
-as a run did before it; stage 2, planning and execution for N>1. **Not
-delivered**: per-repo measurement, the link step and the workspace epoch
-(stage 3); per-repo delivery (stage 4); the remote runtimes and chain for N>1
+as a run did before it; stage 2, planning and execution for N>1. Stage 3 (per-repo
+measurement, the link step and the workspace epoch) is delivered too. **Not
+delivered**: per-repo delivery (stage 4); the remote runtimes and chain for N>1
 (stage 5). What an N>1 run does where those stages belong is under *N>1
-before stages 3–5* below.*
+before stages 4–5* below.*
 
 **Root cause.** Leerie assumed one repository at every layer: one `/work`
 mount, one repo root in state, one run repository, one run branch, one PR and
@@ -7976,8 +7990,8 @@ expand/contract). Delivery (stage 4, not yet delivered) opens one PR per
 repo, titled `[i/n]` in that order, linked both ways, provider first; leerie
 never merges them and does not claim atomicity (see *Finalization*).
 
-**N>1 before stages 3–5.** Stage 2 plans, implements and integrates across
-repos. It does not measure, deliver or run remotely for more than one repo.
+**N>1 before stages 4–5.** Stages 2 and 3 plan, implement, integrate and
+measure across repos. Delivery and the remote runtimes are not yet delivered for more than one repo.
 
 **Invariant: at N>1, a step that is not yet delivered dies or is reported as
 a limitation; it is never run against one of the repos on behalf of the
@@ -7986,16 +8000,38 @@ or a delivery of one repo would be read as a statement about all of them.
 
 | Step | Stage | An N>1 run until then |
 |---|---|---|
-| Provisioning, setup hook, toolchain install, base and CI baselines, per-subtask and integration measurements, the coverage re-drive | 3 | Not run. Each is recorded as unmeasured. |
-| Per-repo image inputs (`setup_packages`, `.leerie/Dockerfile`) | 3 | No repo's image inputs are applied; the run uses the base image and reports it. |
-| The link step | 3 | Nothing is linked. Cross-repo package coupling is reported as unverified. |
-| Held-out acceptance | 3 | Not run. It is recorded as unavailable. |
-| The steps after the waves that judge or commit across the whole change and need a workspace epoch: delivery gate, final conformance, held-out gate, delivery re-drive, the outcome decision's verdict on the delivered work, PR review | 3 | Not run. The run still reaches a finished state, and its outcome does not claim verified delivery. |
+| Provisioning, setup hook, toolchain install, base and CI baselines, per-subtask and integration measurements, the coverage re-drive | 3 | Delivered: each repo is provisioned and measured in its own view. |
+| Per-repo image inputs (`setup_packages`, `.leerie/Dockerfile`) | 3 | Delivered: the run builds one union image (*The union image*). |
+| The link step | 3 | Delivered: see *Link step*. |
+| Held-out acceptance | 3 | Delivered: each set belongs to one repo (*Held-out sets at N>1*). |
+| The steps after the waves that judge or commit across the whole change and need a workspace epoch: delivery gate, final conformance, held-out gate, delivery re-drive, the outcome decision's verdict on the delivered work, PR review | 3 | Delivered: these steps run against the workspace epoch (*Workspace epoch*). |
 | Delivery: push, PRs, the finalize rebase, PR refresh | 4 | The run is launched non-pushing and says so. The finished run lists each repo's run branch and run repository and flags unchanged repos; the host brings each repo's `leerie/runs/<run-id>` ref back to that repository. `leerie finalize` pushes nothing and opens no PR. |
 | Fly and EC2 runtimes | 5 | A die before any container, image or machine step. |
 | Chain (§19) | 5 | A die before any container, image or machine step. |
 
 N=1 runs every step as before.
+
+### The union image
+
+At N>1 the run's container starts from one image built from every repo's
+image inputs. `setup_packages` are unversioned apt package names, so the
+union of the repos' lists cannot conflict. More than one repo with its own
+`.leerie/Dockerfile` is a die: two Dockerfiles cannot be merged, and neither
+repo is main. A repo's `leerie.toml` applies to that repo's measurements
+only, never to another repo's.
+
+### Held-out sets at N>1
+
+A held-out acceptance set belongs to exactly one repo and is evaluated in
+that repo's view with the links applied (*Link step*). A set never spans
+repos, and its result is never read as a statement about another repo.
+
+A task's settled bar (§8 *Done is a fixed bar per task*) is each repo's too,
+re-run first in each repo whose held-out record is not yet written. The run
+ends `no_work` only when every repo's bar holds; a bar that does not hold in
+any one repo leaves every repo's audit and fresh sets as for a task with no
+bar, and a bar regressed in any one repo overturns a held no-work
+confirmation.
 
 ### Workspace manifest is operator authority
 
@@ -8054,7 +8090,7 @@ pr_base = "develop"
 
 ### Workspace epoch
 
-*Target design for N>1, landing in stage 3 (measurement). Not implemented by stages 1 and 2, which change none of the single-SHA fields: with N=1 the epoch is the one SHA, and at N>1 the steps that record it are not run (*The workspace*, *N>1 before stages 3–5*).*
+*With N=1 the epoch is the one SHA; at N>1 it records one SHA per repo (*The workspace*, *N>1 before stages 4–5*).*
 
 **Root cause.** The steps after the waves that judge or commit across the
 whole change (delivery gate, final conformance, held-out gate, delivery
@@ -8077,7 +8113,7 @@ counts only while the current epoch equals the epoch it recorded.**
 
 ### Link step
 
-*Target design for N>1, landing in stage 3 (measurement). Not implemented by stages 1 and 2: until then nothing is linked, and an N>1 run reports its cross-repo coupling as unverified (*The workspace*, *N>1 before stages 3–5*).*
+*Applies at N>1 (*The workspace*, *N>1 before stages 4–5*).*
 
 **Root cause.** Each repo's measurements run in its own committed view. A
 consumer repo that depends on a provider repo's package installs the
@@ -8091,16 +8127,32 @@ ecosystem, package, provider repo, provider subdirectory), taken from a
 manifest table first and a model as fallback, validated as JSON. Code turns
 each link into environment, flags and files *outside* the tree, and applies
 it after every install and before the gates, because an install reverts it.
-The provider's tip SHA is part of the install key.
+The provider's tip SHA is part of the install key. A link command is a
+repository command, confined like every other. A link that cannot be applied
+(no provider view, a failing command, a patch the resolver does not take) is
+reported exactly like an ecosystem that is not linkable: the gates' verdict is
+never read as a verified coupling. It is a fact about the consumer tree it
+failed on, replaced when that tree's links are next applied, and the outcome
+reports it for the tree that ships; a failure on a tree that does not ship, or
+one a later application on the same tree undid, is no veto. A provider whose
+run branch is not cut yet has no unmerged change to see: nothing is linked or
+reported for it, and the consumer is linked once the branch exists.
 
 | Ecosystem | Mechanism |
 |---|---|
 | Go | a `go.work` outside the repo, via `GOWORK` |
-| Cargo | `--config patch.<source>.<crate>.path=<view>`; `Cargo.lock` is rewritten, so leerie snapshots and restores it around the measurement |
-| npm | `npm install --no-save --install-links <packed tarball>`; `package.json` and the lock are untouched |
+| Cargo | a `[patch.<source>]` entry in the Cargo config of the tree's own home (outside the tree, read by every command in it — a `--config` flag would reach only commands leerie builds, never the repo's own `cargo test`); Cargo takes a patch of the locked version on its own, and whether it did is read from Cargo's resolved metadata. A lock pinning another version keeps the registry's, so that pair is reported unverified, never forced by rewriting the repo's lock |
+| npm | `npm install --no-save --install-links <provider copy>` (npm packs the provider itself); `package.json` and the lock are untouched |
 | pnpm, yarn classic | replace `node_modules/<pkg>` with the provider's packed contents |
-| uv | `uv pip install --no-deps <view>`, then gates run with `UV_NO_SYNC=1` |
-| pip | `pip install --no-deps <view>` |
+| uv | `uv pip install --no-deps <provider copy>`, then gates run with `UV_NO_SYNC=1` |
+| pip | `pip install --no-deps <provider copy>` |
+
+A command that installs the provider from a directory may build there (a
+setuptools `build/`, an npm `prepare`), and the provider's view is read-only
+to it. So those commands install from a *provider copy*: a private copy of the
+view made afresh in the consumer tree's own measurement directory, which the
+command may write. A view that was not writable would otherwise make every
+such provider come out unverified.
 
 **Not linkable:** Maven, Gradle, Yarn PnP, Bazel, and services coupled over
 the network that would have to be started. For these the run records
@@ -30952,7 +31004,15 @@ calls named files took 3–5 minutes. A broad run would only repeat what
 leerie already measured on that tree. So the user message also carries,
 for each test file of the checkout, the newest result the run's test
 ledger holds, and says whether it was measured on this commit's tree or on
-another. Each finding is typed (`bug`,
+another. In a run of several repositories the reviewer's checkout is the
+workspace checkout, whose child `<alias>` is that repository's own
+checkout, and the rule is each repository's: a file is checked against the
+repository whose tree holds it, by that repository's test globs, and only
+that repository's runner may run it. Its results are that repository's
+too: a ledger result counts only when the tree it was measured on is that
+repository's, and each file is named `<alias>:<path>`. One repository's
+grant read for all of them refused every file the reviewer named, since
+each lies under a child, not in the checkout's own tree. Each finding is typed (`bug`,
 `regression`, `unmet_requirement`, the item it bears on or none) and
 quotes the file at HEAD; code checks the quote verbatim against the
 file, and an item's quoted span against that item's text, and only a
@@ -35196,10 +35256,10 @@ what the architecture can guarantee.
   construction — but leerie does nothing to coordinate across clones
   within a single run. For workloads spanning *multiple repositories*,
   leerie offers the **workspace** (§6 *The workspace*): one run over N
-  writable peer repos, with cross-repo `depends_on` edges. Planning and
-  execution across them are delivered; measuring them, delivering them (one
+  writable peer repos, with cross-repo `depends_on` edges. Planning,
+  execution and measurement across them are delivered; delivering them (one
   PR per repo) and running them remotely or in a chain are not yet (§6 *The
-  workspace*, *N>1 before stages 3–5*). Two PRs never merge atomically.
+  workspace*, *N>1 before stages 4–5*). Two PRs never merge atomically.
 - **Push assumes a remote named `origin`.** Finalize pushes to `origin`
   and opens the PR against its GitHub repo. A fork pattern where the
   user's write-access remote has a different name (e.g. `mine` pushing to
