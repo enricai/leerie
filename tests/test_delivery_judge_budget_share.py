@@ -1,9 +1,12 @@
 """The delivery judge gate cannot spend the budget the fixing rounds need
-(#631; DESIGN §13 *Judging cannot spend the budget the fixing rounds need*).
+(#631, #832; DESIGN §13 *Judging cannot spend the budget the fixing rounds
+need*).
 
-Every call `_delivery_judge_unmet` makes is charged to
-`delivery_judge_budget_share` of `max_total_workers`
-(`_bump_delivery_judge_workers`), checked before any counter moves. Driven
+Every call one read (one `_delivery_judge_unmet` call) makes is charged to
+that read's bound, `delivery_judge_budget_share` of the calls left in the
+run's pool when it starts (`_delivery_judge_read`,
+`_bump_delivery_judge_workers`), checked before any counter moves. Earlier
+reads are never charged against it. Driven
 through the real gate over a real git tree, with only `claude_p` stubbed:
 a judge whose per-entry sampling answers one hunk a round asks every
 pending hunk again each round, so its calls grow with the square of the
@@ -34,7 +37,9 @@ def _gate(leerie, tmp_path, monkeypatch, caps: dict,
           seed: dict | None = None):
     """Run the real pre-judge over a tree whose diff adds N_HUNKS separate
     hunks, with a judge that answers one hunk per round (and only when it
-    is the call's sole entry). Returns (state, calls_made, outcome)."""
+    is the call's sole entry). Returns (state, calls_made, outcome, again):
+    `again(label)` runs one more read of the same tree on the same state,
+    from a clean judge and call list, and returns its outcome."""
     tree = tmp_path / "t"
     tree.mkdir()
     _git(tree, "init", "-q")
@@ -87,12 +92,16 @@ def _gate(leerie, tmp_path, monkeypatch, caps: dict,
         return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
                               "parts": parts}]}
     monkeypatch.setattr(leerie, "claude_p", fake)
-    try:
-        out = asyncio.run(leerie._delivery_judge_unmet(
-            "t", [ITEM], tree, st, caps, MODELS, EFFORTS, "pre"))
-    except leerie.WorkerError as e:
-        out = e
-    return st, calls, out
+
+    def again(label: str):
+        answered_in.clear()
+        calls.clear()
+        try:
+            return asyncio.run(leerie._delivery_judge_unmet(
+                "t", [ITEM], tree, st, caps, MODELS, EFFORTS, label))
+        except leerie.WorkerError as e:
+            return e
+    return st, calls, again("pre"), again
 
 
 def test_the_judge_stops_at_its_share_and_the_fixing_rounds_keep_the_rest(
@@ -104,7 +113,7 @@ def test_the_judge_stops_at_its_share_and_the_fixing_rounds_keep_the_rest(
     call raised."""
     caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 50,
             "delivery_judge_budget_share": 0.40}
-    st, calls, out = _gate(leerie, tmp_path, monkeypatch, caps)
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
     assert len(calls) == 20
     assert st.data["worker_count"] == 20
     assert st.data["delivery_judge_worker_count"] == 20
@@ -119,47 +128,115 @@ def test_a_healthy_gate_is_not_touched_by_its_share(
     """At the default cap the same gate finishes with every hunk answered
     and pays the same 95 calls it always did: the share is a backstop."""
     caps = dict(leerie.DEFAULT_CAPS)
-    st, calls, out = _gate(leerie, tmp_path, monkeypatch, caps)
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
     assert out == ([], 1, None)
     assert len(calls) == 95
     assert st.data["worker_count"] == 95
     assert st.data["delivery_judge_worker_count"] == 95
 
 
-def test_a_spent_share_refuses_before_any_counter_moves(
+def test_a_read_bound_is_a_share_of_what_is_left_when_it_starts(
         leerie, tmp_path, monkeypatch):
-    """A run whose judging already spent its share: the gate's first call is
-    refused, nothing is spawned and neither counter moves."""
+    """A run that has already made 33 of its 50 calls: the read's bound is
+    40% of the 17 left (6.8), so it makes 7 calls and the 8th is refused
+    without being charged. Earlier judge calls (the seeded 20) are not held
+    against it; the pool it found is."""
     caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 50,
             "delivery_judge_budget_share": 0.40}
-    st, calls, out = _gate(leerie, tmp_path, monkeypatch, caps,
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps,
                            seed={"worker_count": 33,
                                  "delivery_judge_worker_count": 20})
-    assert calls == []
+    assert len(calls) == 7
     assert isinstance(out, leerie.DeliveryJudgeBudgetExceeded)
-    assert st.data["worker_count"] == 33
-    assert st.data["delivery_judge_worker_count"] == 20
+    assert (out.calls, out.bound) == (7, pytest.approx(6.8))
+    assert st.data["worker_count"] == 40
+    assert st.data["delivery_judge_worker_count"] == 27
+
+
+def test_earlier_reads_never_refuse_a_read_that_finishes_within_its_bound(
+        leerie, tmp_path, monkeypatch):
+    """#832: reads add up, a read does not run away. Two healthy reads of
+    95 calls each in a 400-call run: each read's bound is 40% of what is
+    left as it starts (160, then 122), and each finishes with every hunk
+    answered. A share of the whole run (160) refused the second read on
+    its 66th call."""
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 400,
+            "delivery_judge_budget_share": 0.40}
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
+    assert out == ([], 1, None) and len(calls) == 95
+    assert again("final") == ([], 1, None)
+    assert len(calls) == 95
+    assert st.data["worker_count"] == 190
+    # The run's total is telemetry: past 40% of the cap, it refused nothing.
+    assert st.data["delivery_judge_worker_count"] == 190
+
+
+def test_the_issue_832_numbers_the_read_of_the_tree_that_ships_runs(
+        leerie, tmp_path, monkeypatch):
+    """The issue's final detection: 800 judge calls already spent of a
+    2,000-call run (the issue gives only the judge's 800; the run's total of
+    1,000 calls is assumed). The share of the whole run refused this read on
+    its first call; its own bound is 400."""
+    caps = dict(leerie.DEFAULT_CAPS)
+    assert caps["max_total_workers"] == 2000
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps,
+                           seed={"worker_count": 1000,
+                                 "delivery_judge_worker_count": 800})
+    assert out == ([], 1, None)
+    assert len(calls) == 95
+    assert st.data["worker_count"] == 1095
+    assert st.data["delivery_judge_worker_count"] == 895
+
+
+def test_runaway_reads_always_leave_the_fixing_rounds_most_of_the_pool(
+        leerie, tmp_path, monkeypatch):
+    """#631's guarantee, per read: three reads that run away in a row each
+    stop at 40% of what is left, so most of the pool is still there after
+    them. A fixed share of the cap per read (20 each) would have spent the
+    50-call pool by the third."""
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 50,
+            "delivery_judge_budget_share": 0.40}
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
+    assert isinstance(out, leerie.DeliveryJudgeBudgetExceeded)
+    spent = [len(calls)]
+    for _ in range(2):
+        assert isinstance(again("redrive"),
+                          leerie.DeliveryJudgeBudgetExceeded)
+        spent.append(len(calls))
+    assert spent == [20, 12, 8]       # ceil(0.4*50), ceil(0.4*30), ceil(0.4*18)
+    assert st.data["worker_count"] == 40
+    st.bump_workers(caps)             # a fixing round still has calls
+    assert st.data["worker_count"] == 41
 
 
 def test_the_default_share(leerie):
     assert leerie.DEFAULT_CAPS["delivery_judge_budget_share"] == 0.40
 
 
-@pytest.mark.parametrize("share,spent,refused", [
-    (0.40, 19, False), (0.40, 20, True), (0.10, 5, True), (0.10, 4, False)])
-def test_the_share_bound_is_the_cap_times_the_share(
-        leerie, tmp_path, share, spent, refused):
+@pytest.mark.parametrize("share,used,calls,refused", [
+    (0.40, 0, 19, False), (0.40, 0, 20, True), (0.10, 0, 5, True),
+    (0.10, 0, 4, False), (0.40, 25, 9, False), (0.40, 25, 10, True)])
+def test_the_read_bound_is_the_share_of_the_calls_left(
+        leerie, tmp_path, share, used, calls, refused):
+    """The bound is `share * (max_total_workers - worker_count)` at the
+    read's start; the run's judge total plays no part (seeded at the
+    whole-run share's limit), and a refusal moves no counter."""
     st = leerie.State(tmp_path / ".leerie", "b")
-    st.data = {"worker_count": spent,
-               "delivery_judge_worker_count": spent}
+    st.data = {"worker_count": used,
+               "delivery_judge_worker_count": 50}
     caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 50,
             "delivery_judge_budget_share": share}
+    read = leerie._delivery_judge_read(st, caps)
+    assert read == {"calls": 0, "bound": pytest.approx(share * (50 - used))}
+    read["calls"] = calls
     if refused:
         with pytest.raises(leerie.DeliveryJudgeBudgetExceeded):
-            leerie._bump_delivery_judge_workers(st, caps)
-        assert st.data["worker_count"] == spent
-        assert st.data["delivery_judge_worker_count"] == spent
+            leerie._bump_delivery_judge_workers(st, caps, read)
+        assert st.data["worker_count"] == used
+        assert st.data["delivery_judge_worker_count"] == 50
+        assert read["calls"] == calls
     else:
-        leerie._bump_delivery_judge_workers(st, caps)
-        assert st.data["worker_count"] == spent + 1
-        assert st.data["delivery_judge_worker_count"] == spent + 1
+        leerie._bump_delivery_judge_workers(st, caps, read)
+        assert st.data["worker_count"] == used + 1
+        assert st.data["delivery_judge_worker_count"] == 51
+        assert read["calls"] == calls + 1

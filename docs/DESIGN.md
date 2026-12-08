@@ -20227,9 +20227,12 @@ A check that fails reads nothing, so it settles nothing *met* (review
 round 13 claims M1 found three paths where it had):
 
 - a final delivery judge that crashes (a worker error or a timeout) is
-  asked again, up to `delivery_judge_crash_retries` more times; if every
-  attempt crashes, each item nothing else read is `unknown` and listed
-  under "Needs human verification" — an item the falsifier confirmed is
+  asked again, up to `delivery_judge_crash_retries` more times (a read
+  refused at its own bound is not a crash and is not asked again, nor on
+  a resume unless its bound has grown: §13 *Judging cannot spend the
+  budget the fixing rounds need*); if every attempt crashes, each item
+  nothing else read is `unknown` and listed under "Needs human
+  verification" — an item the falsifier confirmed is
   still unmet, and an "unchanged paths" item is still settled by its
   `git diff`. It had been `met` with no read at all;
 - a delivery ratchet whose judge pack fails, whose verifiability
@@ -31191,14 +31194,43 @@ every delivery re-drive round, the final judge and the falsifier then all
 failed on budget, and the run's two fixable problems never got a single
 attempt.
 
-The rule: every call the delivery judge gate makes across the run (its
+The rule bounds a *read*, never how many reads a run makes. A read is
+one pass of the gate over one tree: the pre-judge, the re-check, a
+re-drive re-check, a final detection. Every call one read makes (its
 samples and re-asks, its enumerator, its break checks) may spend at most
-`delivery_judge_budget_share` of `max_total_workers`. That is a runaway
-backstop of the same shape as decomposition's, sized far above a healthy
-run's whole spend. The share is checked before any counter moves, so a
-refused call charges nothing. A refused call is a judge call that failed,
-and the gate already handles one that way: a refused follow-up leaves its
-entries unanswered; any other refused call (a sample's first call, the
+`delivery_judge_budget_share` of the calls still left in the run's pool
+(`max_total_workers` less the calls already made) when that read starts.
+The count starts at zero for every read, so no read is refused because
+earlier reads spent calls. Every read leaves the rest of the run at least
+`1 − share` of what it found, so the fixing rounds after it always have
+calls, however many reads ran away before. Raising `max_total_workers`
+on a resume raises the bound with it. The share is checked before any
+counter moves, so a refused call charges nothing.
+
+A share of the whole run was the first form of this rule, and it failed
+in the other direction. It had no notion of a read: its total was reads ×
+cost per read, so a run that kept fixing, and so kept re-reading, reached
+it with no read running away, and whichever read came last was refused,
+which was the read of the tree that ships. One run made eight reads
+(the largest 221 calls, 18% of the share); its final detection was
+refused at 800 of 2,000 calls, again at 1,200 of 3,000 after the operator
+raised the cap, and the run ended with 23 required items never read on
+the tree it shipped. A fixed share of the cap per read is not the answer
+either: the 1,959-call run above had two reads that ran away, and at 40%
+of the cap each, three such reads spend the pool. A share of what is left
+is the one form that bounds a runaway read and leaves the reads that
+finish within it alone.
+
+A read refused at its bound ran away. Final detection does not retry it:
+a retry is the same read again, with a smaller bound, since the pool only
+shrank. Its items are unknown and go to a human. A resume asks again
+only when the new read's bound is larger than what the refused read
+spent, which the operator gets by raising the cap; otherwise the refusal
+cannot succeed, and the recorded unknown stands.
+
+Within a read, a refused call is a judge call that failed, and the gate
+already handles one that way: a refused follow-up leaves its entries
+unanswered; any other refused call (a sample's first call, the
 enumerator, a break check) ends the gate. Each reader then reads the ended
 gate as it reads a crashed one: before the fix rounds it is skipped as
 advisory; in final detection its items are unknown and go to a human; in a

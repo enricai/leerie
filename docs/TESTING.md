@@ -11412,22 +11412,36 @@ check, which runs before any launch.
 ## The delivery judge cannot spend the fixing rounds' budget
 
 `tests/test_delivery_judge_budget_share.py` pins DESIGN §13 *Judging cannot
-spend the budget the fixing rounds need* (#631) through the real
+spend the budget the fixing rounds need* (#631, #832) through the real
 `_delivery_judge_unmet` over a real git tree whose diff adds 12 separate
 hunks; only `claude_p` is scripted, as a judge that answers one hunk per
-round (so every round asks every pending hunk again):
+round (so every round asks every pending hunk again). The share bounds one
+read, as a share of the calls left when it starts (`_delivery_judge_read`):
 - with `max_total_workers` 50 and a 0.40 share, exactly 20 calls are
-  charged (`worker_count` and `delivery_judge_worker_count` both 20), the
-  gate ends in `DeliveryJudgeBudgetExceeded`, and the next fixing
-  `bump_workers` is the run's 21st call;
+  charged, the gate ends in `DeliveryJudgeBudgetExceeded`, and the next
+  fixing `bump_workers` is the run's 21st call;
 - at the default cap the same gate pays its full 95 calls and returns no
   unmet item: the share is a backstop;
-- a share already spent refuses the gate's first call: nothing is spawned
-  and neither counter moves;
-- `_bump_delivery_judge_workers` refuses at exactly `share * cap`
-  (parametrized over two shares).
-Mutation: the three spawn points put back to a bare `st.bump_workers`
-fail 3 of its 8 tests (the counter runs to 50; a spent share still spawns).
+- a run with 33 of 50 calls made gives a read a bound of 6.8: 7 calls, then
+  refused, whatever earlier judge calls (seeded 20) the run made;
+- two healthy 95-call reads in a 400-call run both finish (bounds 160 and
+  122), where a share of the whole run (160) refused the second;
+- the issue's numbers (800 judge calls spent, 1,000 of 2,000 calls made):
+  the read runs all 95 calls;
+- three runaway reads in a row stop at 20, 12 and 8 calls, and a fixing
+  call still has the pool;
+- `_bump_delivery_judge_workers` refuses at exactly the read's bound,
+  `share * (max_total_workers - worker_count)`, and a refusal moves no
+  counter (parametrized over shares and pools).
+`tests/test_delivery_detection.py::TestAJudgeCrashIsNeverMet` pins final
+detection's side: a read refused at its bound is attempted once (not
+retried), its record carries `refused_at`/`bound` and its items are unknown;
+a resume re-asks a recorded refusal only when the new read's bound is larger
+than `refused_at`.
+Mutation: the bound put back on the run's total (`delivery_judge_worker_count`
+against `share * cap`) fails 7 of the 13 budget tests; the no-retry arm
+removed fails `test_a_read_refused_at_its_bound_is_not_retried`; the resume
+always re-asking fails `test_a_resume_with_no_larger_bound_keeps_the_refusal`.
 
 ## A decision the fix adds is decided by code, and a break is checked twice
 
