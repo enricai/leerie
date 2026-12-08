@@ -22861,6 +22861,60 @@ that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.
 
+**A breach the group's own commit made is decided, and given back, at
+once.** *Issue #861.* **Invariant:** *the part of the rule above that no
+later stage of the group can change is read right after its worker's
+commit, before any measurement; its worker is asked once, in the round, to
+undo it; a round that keeps it is rolled back before anything of it is
+measured.* The rule was read only after every stage of the group had run —
+its shown and held-back sets, its base form, its near and full test runs,
+B\*, the follow-up — though its inputs are paths and blobs. In a TypeScript
+run (leerie 0.113.145) a round made its probe pass and also edited a case of
+a test file the run had added; its worker's note said that a round which
+does is rolled back, and it did it anyway. The breach was settled at its
+commit: no note licensed the file, and the follow-up's licence never covers
+a file the group's own commit changed. Its sets and its two test runs then
+took about 47 minutes under the execution lock, every check green, before
+the rule rolled the round back. The next round, handed the rollback,
+re-applied the same production change and put its new cases in a new test
+file — a lost round, past the subtasks' round cap.
+
+*Root cause.* A decisive check whose verdict no later stage can change
+belongs at the earliest point its inputs exist (*A round's checks run
+cheapest first*), and the one worker who can act on it should see it, as
+with a red merge check (*A round's worker sees the merge checks its commit
+broke*). The rule ran at neither point.
+
+*The rule.* Right after a group's worker returns and its tree is clean
+(I1), when its commit moved from the round's start, leerie reads the
+breaches that are already decided (`_redrive_added_test_breach_decided`):
+the rule above over the group's commit, with only what a later stage could
+still license left out — a file whose change is to comments alone (its
+runner decides it later), a file a located note handed to the group
+licenses, and a file a handed red check's diagnostics name that the commit
+modified (the layout licence decides it later). Anything left is a breach
+no later stage can undo. While one is there, the same worker is asked
+again — its session resumed, the files named — to put each back exactly as
+it was at the round's start, keep its production change and put any new
+case in a new test file, and commit; at most `added_test_reasks` (1)
+re-asks, and a re-ask that crashes spends its attempt. Then I1 again. This
+runs before the merge checks, which cost more. A breach still there rolls
+the round back at once, named as the rule above names it: no merge check,
+no test stage, no set is run on its commit. Otherwise the merge checks are
+given back as before, and when a re-ask of theirs moved the commit, the
+decided breaches are read once more (no re-ask) and a breach rolls the round
+back the same way. The full rule still runs at the group's verdict,
+unchanged, for what was left out. A follow-up that put a file the group's
+own commit changed back exactly, the one way such a breach cleared later,
+is what the re-ask asks for, in the round, before anything is measured.
+
+*What it costs.* A round that keeps the run's tests pays one `git diff`. A
+round that breaches pays a worker turn instead of its whole measurement; a
+round that keeps the breach pays nothing more and loses nothing it would
+have kept. A rolled-back round's probes were not measured, so it hands no
+earlier fix to the next round (*Delivery re-drive* rule 8): its worker was told twice, in its
+note and in its re-ask.
+
 **A broken base-form case whose cause is a change the run made is a question
 first.** *Designed 2026-11-12, lane BF, after navegando e0d101e3.* A failing
 base form was a verdict: the case was a regression, and the only ways out
@@ -24492,9 +24546,11 @@ CRITIC gap `_run_checked_loop` and I1 (§8 *A worker leaves its tree
 clean*) close for other mechanical checks.
 
 *The rule.* Right after a round's worker returns and its tree is clean
-(I1), when its commit moved from the round's start and the run has gating
-checks, leerie measures the round's merge checks on that commit exactly as
-the ratchet does (`_merge_check_gate` over `_ci_round_regressions`: B\*
+(I1) — in a re-drive group, after the run-added tests its commit changed are
+given back (*A breach the group's own commit made is decided, and given
+back, at once*) — when its commit moved from the round's start and the run
+has gating checks, leerie measures the round's merge checks on that commit
+exactly as the ratchet does (`_merge_check_gate` over `_ci_round_regressions`: B\*
 against the round's start, so a check already red there is not the
 round's). For each check the round broke, the same worker is asked again —
 its CLI session resumed, one note naming each check, its command and

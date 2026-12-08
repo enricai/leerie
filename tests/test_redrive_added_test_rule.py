@@ -25,10 +25,9 @@ from tests.conftest import HAS_TREESITTER
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_contradiction_judge import EXCLUSIVE
 from tests.test_delivery_detection import _facts_for, _placed
-from tests.test_delivery_redrive import DEFECT, World
+from tests.test_delivery_redrive import World
 from tests.test_kept_rounds_keep_merge_checks_green import _quiet_ci
-from tests.test_redrive_run_written_contradiction import (PIN_AGREES,
-                                                          RunWritten, _fix)
+from tests.test_redrive_run_written_contradiction import RunWritten, _fix
 from tests.test_shown_probe_contest import HONEST, PIN_REL, PIN_SRC
 from tests.test_shown_probe_contest import _groups as _driven_groups
 
@@ -161,13 +160,18 @@ def test_a_check_only_group_that_deletes_a_run_added_test_is_rolled_back(
 def test_progress_on_a_shown_set_does_not_excuse_it(
         leerie, tmp_path, monkeypatch):
     # The group fixes the shown set's defect and turns the check green, and
-    # rewrites the run's test on the way: still void.
+    # rewrites the run's test on the way: still void. Its rewrite changes a
+    # line no comment rule reads as comments alone, so the breach is decided
+    # at its commit and its progress is never even measured (DESIGN §8 *A
+    # breach the group's own commit made is decided, and given back, at
+    # once*): measured progress that still does not excuse it is no longer
+    # reachable for a decided breach.
     w = _world(leerie, tmp_path, monkeypatch, n_sets=1)
     w.edits = [_fix_code_and_weaken]
     w.run()
     g0 = _groups(w)[0]
     assert set(g0["notes"]) == {"defect", "ci_check"}
-    assert g0["fixed"] == [f"1:{DEFECT}"]
+    assert "fixed" not in g0 and "probes_after" not in g0
     assert g0.get("rolled_back") is True, g0.get("rollback_reason")
     assert g0["added_test_breach"] == [WORDS]
     assert g0["rollback_reason"].startswith(
@@ -401,23 +405,21 @@ def _run_written(leerie, monkeypatch):
 def test_the_group_s_own_edit_of_the_run_test_is_still_a_breach(
         leerie, tmp_path, monkeypatch, _run_written):
     """The group's own commit adds a case to the run's test (leaving the
-    pinned case failing), the item wins, and the follow-up changes the
-    pinned case: the follow-up's change is licensed, the group's own edit is
-    not, so the round is rolled back and the run's test ships as it was."""
+    pinned case failing). No follow-up could license that edit — its
+    licence never covers a file the group's own commit changed — so the
+    breach is decided at the group's commit: the round is rolled back
+    before any measurement or follow-up, and the run's test ships as it was
+    (DESIGN §8 *A breach the group's own commit made is decided, and given
+    back, at once*)."""
     w = RunWritten(leerie, tmp_path, [EXCLUSIVE], intent="yes")
     extra = "\n\ndef test_add_is_defined():\n    assert add\n"
     w.edits = [lambda w: w.commit({"calc.py": HONEST,
-                                   PIN_REL: PIN_SRC + extra}),
-               lambda w: w.commit({PIN_REL: PIN_AGREES + extra})]
+                                   PIN_REL: PIN_SRC + extra})]
     rec = w.run(monkeypatch)
-    # Rule 8 swings the passing rollback once more; handed no edit, it
-    # commits nothing, so the first group's verdict is what ships.
-    g, swing = _driven_groups(rec)
-    assert swing.get("extra_swing") is True
-    assert swing.get("post_sha") == swing["pre_sha"] == w.head
-    # The follow-up ran and committed: this is the licensed path.
-    ch = g["run_test_change"]
-    assert ch["files"] == [PIN_REL] and "void" not in ch and ch.get("post_sha")
+    (g,) = _driven_groups(rec)
+    assert "run_test_change" not in g and "probes_after" not in g
+    assert [a["breach"] for a in g["added_test_reasks"]] == [
+        [f"{PIN_REL} (a test this run added)"]]
     assert g["added_test_breach"] == [f"{PIN_REL} (a test this run added)"]
     assert g["rolled_back"] is True
     assert g["rollback_reason"].startswith(

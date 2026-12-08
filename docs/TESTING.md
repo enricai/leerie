@@ -10548,8 +10548,9 @@ comment, or deletes the test, is rolled back with "it changed or deleted a
 test this run added, which no re-drive round may: …"; the test ships as the
 run wrote it, the check stays red and the run is `unconverged` (on `main`
 before the fix the group was kept and the run `done`). A group that fixes a
-shown set's defect and rewrites the test on the way is still rolled back. A
-group that fixes the code is kept, with an empty `added_test_breach`, and the
+shown set's defect and rewrites the test on the way is still rolled back,
+before its progress is measured (#861: the rewrite is beyond comments, so the
+breach is decided at its commit). A group that fixes the code is kept, with an empty `added_test_breach`, and the
 run is `done`. `_redrive_added_tests` / `_redrive_added_test_breach` over real
 git name a run test modified or deleted, never a base test, a production
 file or a test the round added, and follow the repository's test globs; a
@@ -10563,19 +10564,53 @@ and is rolled back, and the original pin ships; one that fixes the code and
 adds a comment no check needs has the comment put back and is kept, the check
 green on what ships (both need the tree-sitter parser, `HAS_TREESITTER`).
 `test_the_same_round_weakening_the_run_s_test_is_rolled_back` there now
-asserts the general reason, since the run-added test is every round's rule.
+asserts the general reason, since the run-added test is every round's rule,
+and (#861) that the round is rolled back before its base form or closure is
+measured.
 The one change the rule does not count is #538's licensed same-round
 follow-up (DESIGN §8 *A test the run wrote is judged too*): its keep path on a
 run-added test is `tests/test_redrive_run_written_contradiction.py`'s
 `test_the_item_wins_and_the_run_test_is_changed_in_the_same_round` and
 `test_a_follow_up_that_leaves_the_run_test_red_rolls_back`, which fail with
 the exemption removed. Over that file's `RunWritten` world here, a group
-whose own commit also edits the run's test, and a follow-up that deletes it,
-are rolled back with the run-added reason and the test ships as the run wrote
-it; `_redrive_licensed_test_files` over real git licenses only a file the
+whose own commit also edits the run's test is rolled back at its commit,
+before any measurement or follow-up (#861: no follow-up licence covers a file
+the group's own commit changed), and a follow-up that deletes the test is
+rolled back after it; both with the run-added reason, the test shipping as the
+run wrote it; `_redrive_licensed_test_files` over real git licenses only a file the
 follow-up changed, the group's own commit left alone and the round keeps,
 and nothing for a void follow-up or one with no commit; and
 `_base_form_closure_breach` honours the same licence in its run-added clause.
+
+## A breach the group's own commit made is decided, and given back, at once (#861)
+
+A re-drive group whose own commit edited a case of a test file the run added
+was measured whole — its held-out sets, its near and full test runs, B\* —
+and only then rolled back by the run-added-test rule, though no later stage
+could change that verdict, and its worker never saw why.
+`tests/test_redrive_added_test_breach_early.py` drives the real
+`_run_delivery_redrive` over real git with a real merge check (the world of
+`tests/test_redrive_added_test_rule.py`, with `claude_p` writing resumable
+transcripts as in `tests/test_round_worker_fixes_its_merge_checks.py`; the
+held-out evaluator, the broker cgroup and the host-pressure gate stubbed).
+Pinned: a worker that fixes the code and edits the run's test is re-asked
+once, its session resumed (`…-tests1`), with the file and `git checkout
+<start> -- <file>`; it puts the test back and adds a new test file, and the
+group is kept in round 1 with no set or merge check ever measured on the
+breaching commit
+(`test_the_worker_is_re_asked_in_the_round_and_the_round_is_kept`); a worker
+that keeps the breach is rolled back with the run-added reason and cause
+`broke_existing_test`, nothing of its commit measured
+(`test_a_worker_that_keeps_the_breach_is_rolled_back_unmeasured`);
+`_redrive_added_test_breach_decided` over real git names the run's tests
+edited or deleted and never the base's test, the code, an untouched file or a
+located note's cited lines
+(`test_the_decided_breach_leaves_out_only_what_a_later_stage_decides`), nor
+a comment-only change, left to its runner
+(`test_a_comment_only_change_is_left_to_its_runner`, needs the tree-sitter
+parser). On origin/main the first two fail (the commit is measured, then
+rolled back late, with no re-ask); with the drive's gate and decided reads
+disabled, both fail.
 
 ## "Both can hold" does not keep a run-written case against an item
 
