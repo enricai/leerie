@@ -3,7 +3,7 @@
 Leerie — graph-engineered task driver for Claude Code.
 
 Runs entirely on the Claude Code CLI / subscription, every worker defaulting
-to Sonnet 5 to keep subscription token usage down, except the advisory
+to Sonnet 5.5 to keep subscription token usage down, except the advisory
 `pr_reviewer`, which defaults to Opus (DESIGN §12). Every unit
 of LLM work is a `claude -p` headless invocation. This script owns ALL control
 flow — phase sequencing, wave scheduling, caps, retries, integration — in real
@@ -27138,7 +27138,7 @@ def _model_arg(model: str) -> str:
     `Prompt is too long` assistant message (`model=<synthetic>`, usage all zeros)
     with no API call at all. `[1m]` is the documented way to select the 1M window
     behind a gateway; on the direct path it is a no-op, since `sonnet` already
-    resolves to Sonnet 5's native 1M.
+    resolves to Sonnet 5.5's native 1M.
 
     Measured on one 225 KB worker payload, same model/tools/cwd, varying only
     `ANTHROPIC_BASE_URL` (5 arms): direct sustained 235,805 tokens over 20

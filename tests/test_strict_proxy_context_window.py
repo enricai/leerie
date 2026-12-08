@@ -50,7 +50,7 @@ class TestSuffixAppliedOnlyBehindTheProxy:
         assert leerie._model_arg("opus") == "opus[1m]"
 
     def test_no_suffix_when_proxy_inactive(self, proxy_off):
-        # On the direct path `sonnet` already resolves to Sonnet 5's native
+        # On the direct path `sonnet` already resolves to Sonnet 5.5's native
         # 1M window, so the suffix would be redundant. Keeping argv identical
         # to the pre-feature invocation is what makes this fix inert for the
         # overwhelmingly common case.
