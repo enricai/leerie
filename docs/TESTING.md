@@ -8663,6 +8663,24 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   one-hold-inside-a-confirm-lock shape each turn all five red. Measured
   with the same harness (5 seeds): 1.52x at 4 lanes / 16 items and 1.79x
   at 8 / 32, against 2.86x and 4.88x for the pre-fix shape.
+- `tests/test_falsifier_lanes_serve_any_sample.py` (6 test functions;
+  DESIGN §8 *A free lane takes any item's next sample*; #831): the real
+  `_falsify_items` schedules, with the worker a sleep and the gates a
+  fixed verdict. 2 items x 3 samples on 5 lanes prepare 5 lanes, run 5
+  samples at once and take under 2.6 sample lengths; 1 item x 3 samples
+  prepares 3 lanes and runs all three at once; with 2 lanes a confirmed
+  s0 keeps s2 from ever starting while s1 runs to its end and is
+  recorded; 3 items x 2 samples on 2 lanes start every first sample
+  before any second. On a resume, the replayed samples' answers
+  (`_falsifier_reading_questions`, `_intent_decision` stubbed) size the
+  pool: item 0 confirmed and item 1 not leave two samples, two lanes and
+  no worker for item 0; every item confirmed prepares no lane. The first
+  four fail on the pre-fix code (one lane per item, each item's samples
+  in a chain). Mutations: the pool sized by item count fails the first
+  three; a confirm that leaves its item's queued samples queued fails the
+  third; the queue ordered by item before ordinal fails the fourth; the
+  pool sized by `len(todo) * k` with no empty-queue return fails the two
+  resume tests.
 - `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
   4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
   `_falsifier_save_probe`, `_redrive_keep_both_schedule`,

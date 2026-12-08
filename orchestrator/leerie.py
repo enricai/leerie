@@ -82715,25 +82715,6 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                              + (s_.get("support_files") or []))}
     task = st.data.get("task", "")
     own = None if base_claim else _acceptance_own_start(st)
-    n_lanes = max(1, min(int(caps.get("max_parallel") or 1), len(todo)))
-    lanes: asyncio.Queue = asyncio.Queue()
-    for n in range(n_lanes):
-        lane = await _falsifier_kept_checkout(
-            st, f"falsifier-lane{n}", sha, writer="falsifier")
-        if lane is None:
-            continue
-        if not await _ensure_worktree_deps(
-                str(lane), st, caps, log_path=log_path,
-                verbosity=verbosity, label_prefix=f"falsifier-lane{n}",
-                log_prefix="delivery detection"):
-            continue
-        if suite is not None:
-            await _ci_prepare(lane, [_browser_suite_rec(suite)], st,
-                              caps, f"falsifier-lane{n}")
-        lanes.put_nowait(lane)
-    if lanes.empty():
-        return {"enabled": False, "skipped": "no falsifier checkout "
-                "could be prepared"}
     stat = ""
     if own:
         stat = subprocess.run(
@@ -82935,7 +82916,11 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                     f"item(s) {pulls} — a trade-off, not counted as unmet")
         return rec
 
-    async def _item(i: int) -> None:
+    # Per item: its samples so far, whether one is confirmed, its new
+    # samples by number, and how many of them are queued or running.
+    items: dict[int, dict] = {}
+
+    async def _replay(i: int) -> None:
         samples: list[dict] = []
         confirmed = False
         # A sample whose reading a question asked on this commit is that
@@ -82951,13 +82936,60 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             if rec["confirmed"]:
                 confirmed = True
                 break
-        # New samples are numbered after the replayed ones, so no new
-        # sample takes a replayed one's question.
-        start = max((int(x.get("sample") or 0) + 1 for x in samples),
-                    default=0)
-        for n in range(start, start + (0 if confirmed
-                                       else k - len(samples))):
-            lane = await lanes.get()
+        items[i] = {"samples": samples, "confirmed": confirmed, "drawn": {},
+                    "left": 0 if confirmed else k - len(samples)}
+
+    def _finish(i: int) -> None:
+        it = items[i]
+        it["samples"].extend(it["drawn"][n] for n in sorted(it["drawn"]))
+        done[str(i)] = {"item_index": i, "confirmed": it["confirmed"],
+                        "samples": it["samples"]}
+        if persist is not None:
+            persist(st, progress)
+
+    await _gather_or_cancel(*[_replay(i) for i in todo])
+    # Every sample still to draw, an item's first before any item's second
+    # (DESIGN §8 *A free lane takes any item's next sample*). New samples
+    # are numbered after the replayed ones, so no new sample takes a
+    # replayed one's question.
+    queue: list[tuple[int, int, int, int]] = sorted(
+        (j, pos, i, max((int(x.get("sample") or 0) + 1
+                         for x in items[i]["samples"]), default=0) + j)
+        for pos, i in enumerate(todo) for j in range(items[i]["left"]))
+    for i in todo:
+        if not items[i]["left"]:
+            _finish(i)
+    if not queue:
+        # Every item settled by the samples a resume replays.
+        _settle_readings()
+        return {"enabled": True, "lanes": 0}
+    # One pool for every item's samples, as many lanes as there are samples
+    # to draw (DESIGN §8 *A free lane takes any item's next sample*).
+    n_lanes = min(int(caps.get("max_parallel") or 1), len(queue))
+    free: list[Path] = []
+    for n in range(n_lanes):
+        lane = await _falsifier_kept_checkout(
+            st, f"falsifier-lane{n}", sha, writer="falsifier")
+        if lane is None:
+            continue
+        if not await _ensure_worktree_deps(
+                str(lane), st, caps, log_path=log_path,
+                verbosity=verbosity, label_prefix=f"falsifier-lane{n}",
+                log_prefix="delivery detection"):
+            continue
+        if suite is not None:
+            await _ci_prepare(lane, [_browser_suite_rec(suite)], st,
+                              caps, f"falsifier-lane{n}")
+        free.append(lane)
+    if not free:
+        return {"enabled": False, "skipped": "no falsifier checkout "
+                "could be prepared"}
+
+    async def _lane_worker(lane: Path) -> None:
+        nonlocal queue
+        while queue:
+            _j, _pos, i, n = queue.pop(0)
+            it = items[i]
             with _calls_collected() as call_ids:
                 try:
                     rec = await _sample(i, n, lane)
@@ -82972,23 +83004,24 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                         f"{_name(i)}-s{n} raised {type(e).__name__}: {e}")
                     rec = {"sample": n, "error": f"{type(e).__name__}: {e}",
                            "confirmed": False}
-                finally:
-                    lanes.put_nowait(lane)
             # The calls this sample made, its re-ask's included (DESIGN §14
             # *The verdict ledger*).
             rec["call_ids"] = call_ids
-            samples.append(rec)
-            if rec.get("confirmed"):
-                # Any-of-k: a later sample cannot change the verdict.
-                confirmed = True
-                break
-        done[str(i)] = {"item_index": i, "confirmed": confirmed,
-                        "samples": samples}
-        if persist is not None:
-            persist(st, progress)
+            it["drawn"][n] = rec
+            it["left"] -= 1
+            if rec.get("confirmed") and not it["confirmed"]:
+                # Any-of-k: a later sample cannot change the verdict, so
+                # none not yet started starts; one still running finishes
+                # and is recorded.
+                it["confirmed"] = True
+                kept = [e for e in queue if e[2] != i]
+                it["left"] -= len(queue) - len(kept)
+                queue = kept
+            if not it["left"]:
+                _finish(i)
     log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
-        f"{k} sample(s) each, {lanes.qsize()} checkout(s)")
-    await _gather_or_cancel(*[_item(i) for i in todo])
+        f"{k} sample(s) each, {len(free)} checkout(s)")
+    await _gather_or_cancel(*[_lane_worker(lane) for lane in free])
     _settle_readings()
     return {"enabled": True, "lanes": n_lanes}
 

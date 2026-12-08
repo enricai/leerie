@@ -8853,7 +8853,7 @@ Defaults in `DEFAULT_CAPS` and the per-worker `claude_p` call sites.
 | delivery-judge pack size (`d1_pack_items`) | 20 | `_d1_judge_packs` packs root-ancestor item groups into one `delivery_judge` prompt while the pack stays within this many items; a single group larger than `D1_GROUP_CHUNK` (30, a code constant) is cut into chunks of 30 and each chunk is its own prompt (DESIGN §8 *Grouped judging at coverage item counts*). Not an escalation: it sizes prompts, and every judge-bound item lands in exactly one pack. Bench Q7/D1 arm (c). |
 | sweep limits (`sweep_max_instances`, `sweep_max_files`) | 500, 80 | `_sweep_issues` sends a classifier sweep back (`SWEEP_TOO_BROAD`) when its enumeration on the base tree finds more instances, or more files, than these (DESIGN §8 *A sweep's instances are items*). Feedback only: a sweep still over them when the classifier's rounds run out is derived in full. |
 | delivery set members (`delivery_set_members`) | 54 | `_delivery_enumeration` lists at most this many members of one item's enumerated sets, all together, into its delivery-judge checklist; past it the item's largest sets each become one `unlisted` entry that `_checklist_unanswered` never counts as answered and `_delivery_screen_sample` lets no part answer, so the item is never `met` (DESIGN §8 *An item with a listed set is judged alone, and a set too large to list is left to a person*). Derived from the budget of an item judged alone: 90-turn ceiling less the 30-turn base and its 6-turn allowance. |
-| falsifier samples (`falsifier_samples`) | 3 | independent `falsifier` samples per judge-bound required item in final delivery detection (DESIGN §8 *Delivery detection*); the item is unmet when any one is confirmed by `_falsifier_gates`. One item's samples run in order and stop at the first confirm; 0 disables the falsifier. |
+| falsifier samples (`falsifier_samples`) | 3 | independent `falsifier` samples per judge-bound required item in final delivery detection (DESIGN §8 *Delivery detection*); the item is unmet when any one is confirmed by `_falsifier_gates`. No sample of an item starts once one of its samples is confirmed; one still running then finishes and is recorded (DESIGN §8 *A free lane takes any item's next sample*); 0 disables the falsifier. |
 | integration repair rounds (`integration_repair_rounds`) | 2 | `_run_integration_judge_gate` re-drives the integrator on a committed merge the `integration_judge` rejected at most this many rounds per subtask — its own counter, `integration_gate[sid].repair_rounds`, persisted before each round; never drawn from `redrive_rounds[sid]` (DESIGN §13: a merge defect of finished work, not unfinished work) — each charging its worker time (`_worker_clock()` around the round) to `redrive_spent_sec` and run only while `_redrive_time_left`; spent (or the run's re-drive time spent first) → the merge is backed out (`git reset --hard <merge>^1`) and the subtask settles `unconverged` (`kind: integration_backed_out`) — DESIGN §6 *When integration cannot succeed*. Persisted as `integration_gate[sid].repair_rounds`. |
 | integrator crash retries (`integrator_crash_retries`) | 2 | `integrate_wave` retries an integrator that crashed — `WorkerError` (a killed session, an exit with no schema-valid JSON) or `subprocess.TimeoutExpired`, caught together in `_invoke_integrator` and raised on as `_IntegratorCrash` so its `_run_checked_loop` ends at once rather than re-running it on the crashed tree — at most this many times per subtask per invocation (an in-memory counter: a resume is not a crash). Each crash: `_rescue_integrator_work` (a new rescue ref, never overwritten), `git merge --abort`, `git reset --hard <pre_sha>`, `integrate.sh` again, a fresh integrator. Spent → `_back_out_unmerged` with a reason naming every rescue ref (`kind: integration_backed_out`, `integration_content_loss` on `risk_register[sid]`) and the wave continues — never `die()` (DESIGN §7 *The integrator* crash paragraph). |
 | CI-parity coverage epsilon (`ci_coverage_epsilon_pct`) | 0.01 | `_ci_coverage_fired`: a coverage threshold fires only when the final percentage is below its minimum, below the base's by more than this many points, and its glob covers a file the run changed (DESIGN §9 *The repository's own merge checks run too*). |
@@ -12945,9 +12945,20 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   scripts/load-typescript.cjs`, cwd the checkout, env
   `_ts_script_env()` = `LEERIE_BUNDLED_TYPESCRIPT=<BUNDLED_TYPESCRIPT>`:
   the tree's `typescript` when it has `createSourceFile`, else the
-  bundled copy — always present in the image). Up to `max_parallel`
-  lane checkouts `falsifier-lane<n>` (kept the same way), each installed
-  once per call.
+  bundled copy — always present in the image). Every item's resume
+  replay (`_falsifier_reading_questions`) runs first; then every sample
+  still to draw (`k` less the replayed ones, numbered after them) is one
+  queue ordered by its ordinal `j` within its item, then the item's place
+  in `indices` (DESIGN §8 *A free lane takes any item's next sample*).
+  An item with nothing left to draw is recorded then, and an empty queue
+  ends the call (`lanes: 0`) with no lane prepared. Otherwise
+  `min(max_parallel, len(queue))` lane checkouts `falsifier-lane<n>`
+  (kept the same way), each installed once per call, are one pool, and
+  each lane takes the queue's head whenever it is free. A
+  confirmed sample drops its item's queued samples, so none of them
+  starts; one of its samples still running finishes and is recorded. An
+  item is recorded (and `persist` runs) when it has no sample queued or
+  running, its `samples` in sample order.
   In a Prisma/PostgreSQL repo each sample's falsifier worker and each
   confirm-checkout command (`_capture_failing_test_ids`) is wrapped by
   `scripts/sandbox-db.sh` (§ *Isolation and the held-out sandbox (I3)*,
