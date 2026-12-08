@@ -1091,6 +1091,11 @@ STATE_FIELDS = (
     # phases 3-6, and exits 0. Absent on every normal run.
     "no_work_required",
     "no_work_reasons",
+    # worktrees_left: the run's trees still on disk after its finalize-time
+    # cleanup, [{path, reason}], written by _cleanup_run_worktrees after the
+    # terminal state; preflight reaps them with no idle bound (DESIGN §6
+    # *Removing a finished run's trees never holds back its outcome*).
+    "worktrees_left",
     # outcome / outcome_reasons: the run's single verdict, written only by
     # _decide_outcome (DESIGN §6 *The run outcome is decided once*).
     "outcome", "outcome_reasons",
@@ -18124,11 +18129,37 @@ def _tree_bytes(root: Path) -> int:
     return total
 
 
+def _recorded_worktrees_left(run_dir: Path) -> list:
+    """The trees `run_dir`'s own finalize recorded as left on disk
+    (`worktrees_left`, DESIGN §6 *Removing a finished run's trees never
+    holds back its outcome*): that run decided it no longer needs them, so
+    they wait on no idle bound. Only while its state still shows the ending
+    that recorded them — `finished_at` with `current_phase` at the phase
+    every caller of `_cleanup_run_worktrees` stamps first; a resume that ran
+    phases again has moved `current_phase` on, and the trees it rebuilt keep
+    the idle bound (`finished_at` is never cleared). `[]` when the state
+    file is missing or unreadable — the run then keeps the idle bound."""
+    try:
+        data = json.loads((run_dir / "state.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or not data.get("finished_at"):
+        return []
+    phase = data.get("current_phase")
+    if not (phase == "phase 6: finalize" or (
+            isinstance(phase, str)
+            and phase.startswith(_NOTHING_TO_PUSH_PHASE))):
+        return []
+    left = data.get("worktrees_left")
+    return left if isinstance(left, list) else []
+
+
 def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                          idle_days: float = WORKTREE_REAP_IDLE_DAYS,
                          now: float | None = None) -> dict:
     """Delete every `<run>/worktrees.<alias>/` of every run that is neither this one, nor
-    live, nor touched within `idle_days`, and its workers' directories and
+    live, nor touched within `idle_days` (a run recording `worktrees_left`
+    has no idle bound: `_recorded_worktrees_left`), and its workers' directories and
     configuration template (copies of the credentials: DESIGN §6 *No copy
     of the credentials outlives its run's process*). State, logs and
     branches stay, so the run can still resume (its scripts rebuild every
@@ -18165,7 +18196,8 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                             (WORKERS_DIR, CLAUDE_CONFIG_TEMPLATE))
             if not wts and not has_creds:
                 continue
-            if _run_last_activity(d) >= cutoff:
+            if (_run_last_activity(d) >= cutoff
+                    and not _recorded_worktrees_left(d)):
                 report["skipped_recent"].append(d.name)
                 continue
             fd = os.open(str(d), os.O_RDONLY)
@@ -51962,12 +51994,14 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     would fail its non-empty-branch check, and the PLANNING-time callers
     have no run worktree to remove.
 
-    The post-execution callers, whose waves did run, do: `phase_finalize`
-    and `_finish_if_every_fix_absent_on_base` each run
-    `cleanup.sh --run-id <id>` (worktrees only; no branch is deleted —
-    DESIGN §6 *Branch cleanup at finalize*) ITSELF before calling this, and
-    a future caller that reaches here after any worktree was created must
-    do the same."""
+    The post-execution callers, whose waves did run, do: `phase_finalize`,
+    `_finalize_workspace_run` and `_finish_if_every_fix_absent_on_base` each
+    run `_cleanup_run_worktrees` (worktrees only; no branch is deleted —
+    DESIGN §6 *Branch cleanup at finalize*) ITSELF right AFTER calling this,
+    so the removal never holds the terminal state back (DESIGN §6 *Removing
+    a finished run's trees never holds back its outcome*), and a future
+    caller that reaches here after any worktree was created must do the
+    same."""
     log(headline or ("phase 3: nothing to _schedule — every planner returned "
                      "status=ready with zero subtasks"))
     for domain, basis in no_work_map.items():
@@ -79123,17 +79157,45 @@ def _symptom_absent_fix_ids(st: "State") -> tuple[set[str], set[str]]:
 
 async def _cleanup_run_worktrees(st: "State") -> None:
     """`cleanup.sh --run-id`, once per repository: the run's worktrees, no
-    branch (DESIGN §6 *Branch cleanup at finalize*) — what a run that
-    executed waves and ends with nothing to push owes before
-    `_finish_no_work_run`. Best-effort: a hung cleanup must not keep the
-    terminal state from being recorded."""
+    branch (DESIGN §6 *Branch cleanup at finalize*). Called only once the
+    run's terminal state is recorded, so a slow removal never holds it back
+    (DESIGN §6 *Removing a finished run's trees never holds back its
+    outcome*). Every tree still on disk afterwards is recorded in
+    `worktrees_left` with why, so the next preflight reaps it rather than
+    only this log line saying the script timed out."""
+    left: list[dict[str, str]] = []
     for alias in _repo_aliases():
         with _bound_repo(alias):
+            why = None
+            stderr = ""
             try:
-                await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
+                proc = await _run_script("cleanup.sh", "--run-id", st.run_id,
+                                         st=st)
+                stderr = proc.stderr or ""
+                why = f"still present after cleanup.sh exited {proc.returncode}"
             except subprocess.TimeoutExpired as _cleanup_exc:
                 log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
                     "continuing")
+                why = f"cleanup.sh timed out after {_cleanup_exc.timeout:g} s"
+        wts = _run_worktrees(st.run_dir, alias)
+        try:
+            survivors = sorted(e for e in wts.iterdir()
+                               if not e.name.startswith("."))
+        except OSError:
+            survivors = []
+        for tree in survivors:
+            # The script's own line naming the tree (a fixed message of
+            # cleanup.sh's: a mechanical string), else the general reason.
+            said = [ln.strip() for ln in stderr.splitlines()
+                    if ln.startswith("cleanup: could not ")
+                    and ln.rstrip().endswith(f"/{tree.name}")]
+            left.append({"path": str(tree),
+                         "reason": said[-1] if said else why})
+    st.data["worktrees_left"] = left
+    st.save()
+    for entry in left:
+        log(f"cleanup: left {entry['path']} ({entry['reason']}); the next "
+            "preflight reaps it")
 
 
 async def _finish_if_every_fix_absent_on_base(
@@ -79203,7 +79265,6 @@ async def _finish_if_every_fix_absent_on_base(
         log(f"phase 5: the symptom-absent check raised {type(e).__name__}: "
             f"{e} — proceeding")
         return False
-    await _cleanup_run_worktrees(st)
     _finish_no_work_run(
         st,
         {"<every fix found absent on the base>": (
@@ -79215,6 +79276,7 @@ async def _finish_if_every_fix_absent_on_base(
                   "base — nothing to fix; recording the no-work terminal "
                   "state"),
         reset_plan_state=False)
+    await _cleanup_run_worktrees(st)
     return True
 
 
@@ -106675,30 +106737,6 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
             ["git", "--git-dir", str(_run_repo(st)), "rev-list", "--count",
              f"{base}..{_compute_run_branch(st.run_id)}"])
         if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-            # Clean up BEFORE recording the terminal state, exactly as the
-            # normal finalize path below does. `_finish_no_work_run`'s own
-            # docstring says it skips `cleanup.sh` because a no-work run has
-            # no subtask branches to drop — true of its PLANNING-time callers,
-            # false here: this run executed its waves, so
-            # `leerie/subtasks/<run-id>/*` branches and their worktrees all
-            # exist. Without this the run would leak one branch and one full
-            # checkout per subtask (18 of each in the largest corpus run),
-            # invisibly, since `.leerie/` is gitignored — and it would be a
-            # REGRESSION against the old behavior, where the `die()` this
-            # replaces at least reached `_cleanup_on_abnormal_exit`.
-            #
-            # Worktrees only, as on the successful path: every branch of the
-            # run lives in its own repository and goes with it (DESIGN §6
-            # *The run's own repository*). Best-effort: a hung cleanup.sh
-            # must not block the no-work terminal state from being recorded
-            # (same swallow-and-continue pattern as `_record_run_health`).
-            for alias in _repo_aliases():
-                with _bound_repo(alias):
-                    try:
-                        await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
-                    except subprocess.TimeoutExpired as _cleanup_exc:
-                        log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
-                            "continuing")
             _finish_no_work_run(
                 st,
                 {"<finalize>": (
@@ -106709,6 +106747,17 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
                 headline=("phase 6: run branch is empty — nothing to push; "
                           "recording the no-work terminal state"),
                 reset_plan_state=False)
+            # Then the run's worktrees, as on the successful path below.
+            # `_finish_no_work_run`'s own docstring says it skips
+            # `cleanup.sh` because a no-work run has no subtask branches to
+            # drop — true of its PLANNING-time callers, false here: this run
+            # executed its waves, so every subtask's worktree exists. Without
+            # this the run would leak one full checkout per subtask (18 in
+            # the largest corpus run), invisibly, since `.leerie/` is
+            # gitignored. After the terminal state, never before it (DESIGN
+            # §6 *Removing a finished run's trees never holds back its
+            # outcome*).
+            await _cleanup_run_worktrees(st)
             return
     proc = await _run_script("finalize.sh", st.run_id,
                              *([base] if base else []), st=st)
@@ -106728,19 +106777,6 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # `resume` re-enters finalize to re-run finalize.sh's non-empty check.
     st.data["current_phase"] = "phase 6: finalize"
     st.save()
-    # Best-effort: a hung cleanup.sh must not crash a finalize that already
-    # confirmed the run branch is non-empty and pushable (same
-    # swallow-and-continue pattern as `_record_run_health` below).
-    # Worktrees only: cleanup deletes no branch — the subtask branches stay
-    # in the run's own repository and go with it (DESIGN §6 *The run's own
-    # repository*), so nothing here can take the run branch with it.
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            try:
-                await _run_script("cleanup.sh", "--run-id", st.run_id, st=st)
-            except subprocess.TimeoutExpired as _cleanup_exc:
-                log(f"cleanup: cleanup.sh timed out ({_cleanup_exc}); "
-                    "continuing")
 
     wc = st.data.get("worker_count", 0)
     nsub = len(st.data.get("subtask_status", {}))
@@ -106779,43 +106815,54 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
         pr_closing=_format_pr_closing_section(st.data),
     )
 
-    # Capture hook (DESIGN §6½). Non-fatal: any error is
-    # swallowed so capture failure never blocks a run from completing.
+    # The run's trees go only now, its terminal state recorded, and beside
+    # what finalize still does: none of it reads a run tree (capture and
+    # `pr_writer` run in `_payload_only_cwd`), so the removal costs this
+    # phase only what outlasts them (DESIGN §6 *Removing a finished run's
+    # trees never holds back its outcome*). Worktrees only: cleanup deletes
+    # no branch — the subtask branches stay in the run's own repository and
+    # go with it (DESIGN §6 *The run's own repository*).
+    removal = asyncio.create_task(_cleanup_run_worktrees(st))
     try:
-        await capture_repo_deps(
-            Path(st.repo_root), st,
-            caps=caps, models=models, efforts=efforts,
-            record_in=st.run_dir,
-        )
-    # TerminalAuthFailure / RateLimitedExit / ContextOverflow are BaseException
-    # subclasses that a
-    # bare `except Exception` would let escape — derailing a clean finalize into
-    # a crash. Capture is best-effort; catch them so it never blocks the run.
-    except (Exception, KeyboardInterrupt, TerminalAuthFailure,
-            RateLimitedExit, ContextOverflow, DiskLowSpace,
-            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
-        log(f"capture: {_capture_failure_note(_cap_exc)} during dep capture "
-            f"({_cap_exc}); "
-            "continuing")
+        # Capture hook (DESIGN §6½). Non-fatal: any error is
+        # swallowed so capture failure never blocks a run from completing.
+        try:
+            await capture_repo_deps(
+                Path(st.repo_root), st,
+                caps=caps, models=models, efforts=efforts,
+                record_in=st.run_dir,
+            )
+        # TerminalAuthFailure / RateLimitedExit / ContextOverflow are BaseException
+        # subclasses that a
+        # bare `except Exception` would let escape — derailing a clean finalize into
+        # a crash. Capture is best-effort; catch them so it never blocks the run.
+        except (Exception, KeyboardInterrupt, TerminalAuthFailure,
+                RateLimitedExit, ContextOverflow, DiskLowSpace,
+                WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
+            log(f"capture: {_capture_failure_note(_cap_exc)} during dep capture "
+                f"({_cap_exc}); "
+                "continuing")
 
-    # Run-health surfacing (DESIGN §9 / F4): fold the slowest worker and
-    # the turn-cap-truncation count into run.json.health, merging with any
-    # base_suite record the baseline already wrote. Pure surfacing of
-    # data already captured in the per-worker logs; never gates, never
-    # raises (best-effort — a bad log line must not block finalize).
-    try:
-        _record_run_health(st)
-    except Exception as _h_exc:
-        log(f"run-health: non-fatal error ({_h_exc}); continuing")
+        # Run-health surfacing (DESIGN §9 / F4): fold the slowest worker and
+        # the turn-cap-truncation count into run.json.health, merging with any
+        # base_suite record the baseline already wrote. Pure surfacing of
+        # data already captured in the per-worker logs; never gates, never
+        # raises (best-effort — a bad log line must not block finalize).
+        try:
+            _record_run_health(st)
+        except Exception as _h_exc:
+            log(f"run-health: non-fatal error ({_h_exc}); continuing")
 
-    # LLM-composed PR title/body. Runs only when push will happen and
-    # the caller threaded models/efforts/caps through. Fail-open: any
-    # error is swallowed and the launcher uses its bash fallback.
-    if will_push and caps is not None and models is not None and efforts is not None:
-        await _compose_pr_via_llm(
-            st, caps, models, efforts,
-            pr_template_override=pr_template_override,
-        )
+        # LLM-composed PR title/body. Runs only when push will happen and
+        # the caller threaded models/efforts/caps through. Fail-open: any
+        # error is swallowed and the launcher uses its bash fallback.
+        if will_push and caps is not None and models is not None and efforts is not None:
+            await _compose_pr_via_llm(
+                st, caps, models, efforts,
+                pr_template_override=pr_template_override,
+            )
+    finally:
+        await removal
 
     if not will_push:
         log(f"skipped push and PR (--no-push); the run branch "
@@ -106903,13 +106950,13 @@ async def _finalize_workspace_run(st: "State", no_verify: bool) -> None:
     _record_unavailable(st, "dependency_capture")
     _record_unavailable(st, "delivery", stage=4)
     if not any(changed.values()):
-        await _cleanup_run_worktrees(st)
         _finish_no_work_run(
             st, {"<finalize>": ("every subtask completed, but no repository's "
                                 "run branch carries a commit beyond its base")},
             headline=("phase 6: every run branch is empty — recording the "
                       "no-work terminal state"),
             reset_plan_state=False)
+        await _cleanup_run_worktrees(st)
         _list_repositories()
         return
     for alias in _repo_aliases():
@@ -106923,12 +106970,14 @@ async def _finalize_workspace_run(st: "State", no_verify: bool) -> None:
     # Only after every finalize.sh passed, as in a run of one.
     st.data["current_phase"] = "phase 6: finalize"
     st.save()
-    await _cleanup_run_worktrees(st)
     outcome = _decide_outcome(st, any_commits=True)
     st.data["finished_at"] = now()
     st.save()
     _record_run_push_choice(st, True, finished_at=st.data["finished_at"],
                             no_verify=no_verify, branch=branch)
+    # The trees only after the terminal state (DESIGN §6 *Removing a
+    # finished run's trees never holds back its outcome*).
+    await _cleanup_run_worktrees(st)
     try:
         _record_run_health(st)
     except Exception as e:

@@ -70,6 +70,9 @@ def harness(leerie, monkeypatch):
 
     async def run_script(name, *args, **kw):
         rec["scripts"].append((name, *args))
+        if name == "cleanup.sh" and kw.get("st") is not None:
+            rec["at_cleanup"] = {k: kw["st"].data.get(k)
+                                 for k in ("finished_at", "outcome")}
         return mock.Mock(returncode=0, stderr="", stdout="")
     monkeypatch.setattr(leerie, "_run_script", run_script)
     monkeypatch.setattr(leerie, "_prune_leerie_worktrees", mock.Mock())
@@ -150,8 +153,12 @@ def test_every_fix_absent_ends_the_run_as_no_work_before_the_next_wave(
     assert st.data["symptom_absence"] == {
         "bugfix-001": {"falsifier": {"confirmed": False, "samples": []}},
         "bugfix-002": {"falsifier": {"confirmed": False, "samples": []}}}
-    # Worktrees cleaned (no branch deleted) before the terminal state.
+    # Worktrees cleaned (no branch deleted), only after the terminal state
+    # (DESIGN §6 *Removing a finished run's trees never holds back its
+    # outcome*).
     assert ("cleanup.sh", "--run-id", "run-now") in harness["scripts"]
+    assert harness["at_cleanup"] == {"finished_at": st.data["finished_at"],
+                                     "outcome": "no_work"}
     assert "finalize.sh" not in [s[0] for s in harness["scripts"]]
 
 

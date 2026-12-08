@@ -653,12 +653,15 @@ leerie_drop_tree() {
 # before find reads it), never following a link; succeeds only when nothing
 # is left there (DESIGN §6 *Every deleter of a run's directories deletes
 # them*). `_rmtree_owned` in Python: a plain `rm -rf` fails on a read-only
-# directory's entries.
+# directory's entries. Only a directory missing one of those bits gets a
+# `chmod`: one process per directory of a tree with an install (tens of
+# thousands) cost minutes, 31 s per thousand on a loaded host (DESIGN §6
+# *Removing a finished run's trees never holds back its outcome*).
 leerie_rm_owned() {
   local p="${1:?usage: leerie_rm_owned <path>}"
   [ -e "$p" ] || [ -L "$p" ] || return 0
   if [ -d "$p" ] && [ ! -L "$p" ]; then
-    find "$p" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
+    find "$p" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
   fi
   rm -rf -- "$p" 2>/dev/null || true
   [ ! -e "$p" ] && [ ! -L "$p" ]

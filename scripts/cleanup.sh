@@ -98,43 +98,64 @@ _clean_one_run_here() {
   wts="$(leerie_run_worktrees "$run_dir")"
 
   if [ -d "$wts" ]; then
+    # DESIGN §6 *Removing a finished run's trees never holds back its
+    # outcome*. Pass 1, one tree at a time: each committing tree of its own
+    # repository (*A repository per committing tree (I6)*) has its branch
+    # taken into the run repository — those fetches write the same
+    # repository's refs. A tree whose branch cannot be taken is kept: its
+    # commits are not in the run repository yet.
+    local -a drop_trees=() plain_trees=()
     for d in "$wts"/*/; do
       [ -d "$d" ] || continue
-      # A committing tree of its own repository (DESIGN §6 *A repository
-      # per committing tree (I6)*): its branch is taken into the run
-      # repository, then the tree and its repository go.
       d="${d%/}"
       tr="$(leerie_run_tree_repos "$run_dir")/${d##*/}"
       if [ -n "${LEERIE_GIT_DIR:-}" ] && [ -f "$tr/HEAD" ]; then
         if leerie_take_tree_branch "$tr" \
             "$(leerie_tree_branch_of "$run_id" "${d##*/}")"; then
-          leerie_drop_tree "$tr" "$d"
+          drop_trees+=("$tr" "$d")
         else
-          # Kept: its commits are not in the run repository yet.
           echo "cleanup: could not take ${tr}; kept it and ${d}" >&2
         fi
         continue
       fi
-      # 240s timeout mirrors the calibrated bound on the abnormal-exit
-      # Python path (_cleanup_on_abnormal_exit, leerie.py:3896-3920): a
-      # 868MB/41k-file worktree takes ~45-90s uncontested and several-fold
-      # more under N-way concurrent wave cleanup, but a genuinely hung
-      # `git worktree remove` (stale mount, held index.lock, disk
-      # contention) must not block the whole orchestrator forever.
-      timeout "$WORKTREE_REMOVE_TIMEOUT" git ${LEERIE_GIT_DIR:+--git-dir="$LEERIE_GIT_DIR"} worktree remove --force "$d" 2>/dev/null || true
-      # Fall back to rm -rf when `git worktree remove` administratively
-      # succeeded but left the directory behind (timeout mid-rmtree) or
-      # when git no longer tracks the worktree (already pruned) and so
-      # nonzero-exits without touching disk. Without this fallback, a
-      # stale worktree directory persists across cleanups and blocks
-      # `resume`'s new-worktree.sh from re-creating the worktree at
-      # the same path. Path is sandboxed under
-      # .leerie/runs/<run-id>/worktrees.<alias>/<run-id[:12]>-<sid>; the leading `[ -d ]` plus
-      # the glob restricts scope to that directory's children.
-      if [ -d "$d" ] && ! leerie_rm_owned "$d"; then
-        echo "cleanup: could not remove ${d}" >&2
-      fi
+      plain_trees+=("$d")
     done
+    # Pass 2, every tree at once: trees are independent, so the removal
+    # takes as long as the slowest tree, never the sum (a serial loop under
+    # the orchestrator's one 600 s script bound cost every run with kept
+    # installed trees the whole 600 s and left a third of them, #871). Each
+    # tree's whole removal is bounded by WORKTREE_REMOVE_TIMEOUT: `git
+    # worktree remove` — a 868MB/41k-file worktree takes ~45-90s
+    # uncontested, but a genuinely hung one (stale mount, held index.lock,
+    # disk contention) must not block the orchestrator — then, when the
+    # directory is still there (a timeout mid-rmtree, or a tree git no
+    # longer tracks, which nonzero-exits without touching disk), the
+    # owner-aware removal, under its own bound. Without that fallback a
+    # stale directory would persist and block `resume`'s new-worktree.sh
+    # from re-creating the tree at the same path. Every path is a child of
+    # this run's worktrees directory.
+    local rm_fns i
+    rm_fns="$(declare -f leerie_rm_owned leerie_drop_tree)"
+    for ((i = 0; i < ${#drop_trees[@]}; i += 2)); do
+      (
+        tr="${drop_trees[i]}" d="${drop_trees[i+1]}"
+        # shellcheck disable=SC2016  # "$1"/"$2" are the inner shell's
+        timeout "$WORKTREE_REMOVE_TIMEOUT" bash -c \
+          "${rm_fns}"'; leerie_drop_tree "$1" "$2"' _ "$tr" "$d" \
+          || echo "cleanup: could not remove ${d}" >&2
+      ) &
+    done
+    for d in ${plain_trees[@]+"${plain_trees[@]}"}; do
+      (
+        timeout "$WORKTREE_REMOVE_TIMEOUT" git ${LEERIE_GIT_DIR:+--git-dir="$LEERIE_GIT_DIR"} worktree remove --force "$d" 2>/dev/null || true
+        # shellcheck disable=SC2016  # "$1" is the inner shell's
+        if [ -d "$d" ] && ! timeout "$WORKTREE_REMOVE_TIMEOUT" bash -c \
+            "${rm_fns}"'; leerie_rm_owned "$1"' _ "$d"; then
+          echo "cleanup: could not remove ${d}" >&2
+        fi
+      ) &
+    done
+    wait
     # Remove the now-empty worktrees dir if everything went; harmless if
     # something stayed behind (rmdir refuses non-empty).
     rmdir "$wts" 2>/dev/null || true

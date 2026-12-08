@@ -115,8 +115,10 @@ def test_finalize_verifies_only_changed_repositories_and_never_pushes(
         return types.SimpleNamespace(returncode=0, stderr="")
 
     async def cleanup(st):
-        pass
+        cleaned.append({k: st.data.get(k)
+                        for k in ("finished_at", "outcome")})
 
+    cleaned: list[dict] = []
     for name, value in (
             ("_bound_repo", bound_repo), ("_run_proc", run_proc),
             ("_run_script", run_script),
@@ -132,6 +134,10 @@ def test_finalize_verifies_only_changed_repositories_and_never_pushes(
     asyncio.run(leerie._finalize_workspace_run(st, False))
     assert scripts == [("alpha", "finalize.sh")]
     assert st.data["outcome"] == "unconverged"
+    # The trees go only after the terminal state (DESIGN §6 *Removing a
+    # finished run's trees never holds back its outcome*).
+    assert cleaned == [{"finished_at": st.data["finished_at"],
+                        "outcome": "unconverged"}]
     assert st.data["current_phase"] == "phase 6: finalize"
     assert st.data["unavailable_steps"]["delivery"] == 4
     assert choices[0][0] is True
