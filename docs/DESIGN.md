@@ -17181,13 +17181,38 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
 
 An item is unmet when the judge confirmed it unmet OR any of its
 samples is confirmed (`delivery_gate.unmet_final`, with the per-item
-record in `delivery_gate.items`); the samples of one item run in order
-and stop at the first confirm, which cannot change an any-of-k verdict.
+record in `delivery_gate.items`). No sample of an item starts once one
+of its samples is confirmed, since a later one cannot change an any-of-k
+verdict (see *A free lane takes any item's next sample*).
 Measured (bench Q2 F+, held-out, pooled over three fresh corpora, 31
 target / 148 control items, frozen labels): F+ k=3 caught 23/31 =
 74.2% with false unmet 12/148 = 8.1%; on the adjudicated labels 27/35 =
 77.1% and 8/144 = 5.6%; with the re-ask, 24/31 and 13/148 (adjudicated
 28/35 and 9/144). One sample alone caught 19/31.
+
+**A free lane takes any item's next sample.** The falsifier's lanes are
+one pool, and a lane that is free runs the next sample any unconfirmed
+item still has to draw, the same item's included. Running an item's
+samples one after another saves work only when a sample confirms, since
+any-of-k stops there; an item that ends met always runs all k. So the
+order is kept only where it still saves something:
+- an item's first sample goes before any item's second, and seconds before
+  thirds;
+- once a sample of an item is confirmed, no sample of it not yet started
+  is started;
+- a sample still running when another sample of its item confirms runs to
+  its end and is recorded. It cannot change the verdict, and a sample
+  stopped part-way could leave a reading question it registered with no
+  sample behind it (*A confirmed probe's reading is the task's to
+  settle*).
+
+The pool holds as many lanes as there are samples to draw, up to
+`max_parallel`, not one per item. Samples keep their numbers, after the
+samples a resume replays. Measured (#831, a finished run, 16 items, 5
+lanes, no sample confirmed): with each item's samples in a chain, the
+phase's last ~38 min ran on at most 2 of the 5 lanes while the last two
+items drew three samples and their re-asks one after another; on free
+lanes that tail would be about one sample's length.
 
 **The falsifier gets the item whole.** An item is the classifier's
 one-sentence wording of a span, with `parts`, and the sentence can leave a
