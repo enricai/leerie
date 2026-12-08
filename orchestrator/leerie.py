@@ -87333,10 +87333,39 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
     contradicts, or which solution defects' fix changes what it asserts, and
     that it must change to agree with them (DESIGN §8 *A base case the task
     keeps outranks a test the run wrote*, *A solution defect the latest
-    judgment found outranks a test the run wrote*). Any other case is an
+    judgment found outranks a test the run wrote*) — or, licensed `no`, that
+    it asserts what the task requires and those sides keep, so what it
+    asserts stays and only the code or its form changes (*A run-written case
+    the sides keep is handed back, not a veto*). Any other case is an
     existing test's."""
     if k in settled:
         detail = _redrive_task_required_detail(settled[k], kept=kept)
+    elif (keeps or {}).get(k, {}).get("intent_decision") == "no":
+        base = ", ".join(f"`{b}`" for b in keeps[k].get("base_cases") or [])
+        dfx = ", ".join(f"`{d}`" for d in keeps[k].get("defects") or [])
+        sides = " and ".join(
+            ([f"the existing test cases {base}, which the task keeps"]
+             if base else [])
+            + ([f"the fix of the solution defects {dfx} the latest review "
+                "of the run's tree found"] if dfx else []))
+        detail = ((("the re-drive kept the change that left this test case "
+                    "failing, for the regressions it restored. ") if kept
+                   else "an earlier re-drive attempt left this test case "
+                   "failing and was reverted. ")
+                  + "It is a test this run itself wrote earlier — not a test "
+                  "the repository had at the run's base — and it asserts "
+                  f"what the task requires, which {sides} do not change "
+                  f"(intent question {keeps[k].get('intent_qid')}: no): "
+                  "both must hold. Keep the behaviour it asserts: change the "
+                  "production code so it holds as well, or change only this "
+                  "case's form (an exact argument, whole-object, snapshot or "
+                  "call-count match the change no longer meets) so it still "
+                  "asserts the same behaviour; never delete, skip or loosen "
+                  "it, and do not "
+                  + ("break the existing cases again or restore the "
+                     "defective behaviour" if base and dfx else
+                     "break the existing cases again" if base
+                     else "restore the defective behaviour") + ".")
     elif k in (keeps or {}):
         base = ", ".join(f"`{b}`" for b in keeps[k].get("base_cases") or [])
         dfx = ", ".join(f"`{d}`" for d in keeps[k].get("defects") or [])
@@ -87571,10 +87600,15 @@ async def _redrive_judged_run_licence(st: "State", caps: dict, models: dict,
                                       ) -> dict[str, dict]:
     """`{case id: licence}` for the run-written `cases`
     `_redrive_judged_run_cases` returned, when the intent resolver (source
-    (c)) answers `yes` to `_redrive_judged_run_question` for EVERY one; else
-    {}. Each licence is `{case, file, form: run, rev, base_cases[],
-    defects[], intent_qid, intent_decision}` (`defects`: the sides'
-    `_solution_defect_key`s). The question's id is over the case, its file's
+    (c)) answers `_redrive_judged_run_question` for every one, each
+    licensed by its answer; {} while any is still open. Each licence is
+    `{case, file, form: run, rev, base_cases[], defects[], intent_qid,
+    intent_decision}` (`defects`: the sides' `_solution_defect_key`s):
+    `yes` licenses changing the case to agree with the sides, `no` keeping
+    what it asserts while the sides' fix holds too — the same-round
+    follow-up reconciles them either way, never a rollback on the answer
+    alone (DESIGN §8 *A run-written case the sides keep is handed back, not
+    a veto*, #901). The question's id is over the case, its file's
     text where the run wrote it (`rev`), the restored cases and the defects'
     keys, so it is reused while they are unchanged: `intent-base-form-run-`
     with no defect side (as #750's rule asked it), else `intent-run-case-`.
@@ -87607,7 +87641,9 @@ async def _redrive_judged_run_licence(st: "State", caps: dict, models: dict,
         log(f"  run-case licence: {cid} against {len(base_cases)} existing "
             f"case(s) the task keeps and {len(keys)} solution defect(s): "
             f"intent question {qid}: {d}")
-        if d != "yes":
+        if d is None:
+            # Still open (a terminal answer that is neither yes nor no): no
+            # licence of either kind, today's rule stands.
             return {}
         out[cid] = {"case": cid, "file": rel, "form": "run", "rev": rev,
                     "base_cases": base_cases, "defects": keys,
@@ -87624,15 +87660,23 @@ def _redrive_judged_run_note(licensed: list[tuple[str, dict]],
     its notes, by the licence's keys); change those cases, nothing else,
     keeping a base test whole (DESIGN §8 *A base case the task keeps
     outranks a test the run wrote*, *A solution defect the latest judgment
-    found outranks a test the run wrote*)."""
+    found outranks a test the run wrote*). A case licensed `no` is listed
+    to keep: what it asserts stays, only the code or its form changes (*A
+    run-written case the sides keep is handed back, not a veto*)."""
     base = sorted({b for _c, v in licensed
                    for b in v.get("base_cases") or []})
     keys = {k for _c, v in licensed for k in v.get("defects") or []}
     shown = [d for d in defects if d.get("key") in keys]
+    change_ = [(c, v) for c, v in licensed
+               if v.get("intent_decision") != "no"]
+    keep_ = [(c, v) for c, v in licensed
+             if v.get("intent_decision") == "no"]
     rows = [f"  - `{c}` in `{files.get(c) or v.get('file')}`"
             + (" (your run's rewrite of the existing case of that name: "
                "put the base's form back)" if c in base else "")
-            for c, v in licensed]
+            for c, v in change_]
+    rows += [f"  - `{c}` in `{files.get(c) or v.get('file')}` (to keep: "
+             f"intent question {v.get('intent_qid')}: no)" for c, v in keep_]
     did = []
     if base:
         did.append("made these existing test cases — tests the repository "
@@ -87665,12 +87709,29 @@ def _redrive_judged_run_note(licensed: list[tuple[str, dict]],
                   "gives (or remove a case that asserts only the defective "
                   "behaviour)")
     why_text = "; ".join(why)
+    keep_text = (
+        ("These test cases this run wrote assert what the task requires, "
+         "and what your commit carried out does not change that — the "
+         "intent resolver found it so — so both must hold: "
+         + ", ".join(f"`{c}`" for c, _v in keep_) + ". "
+         "Make each of them pass again with the behaviour it asserts "
+         "unchanged: change the production code so it keeps that behaviour "
+         "as well, or change only that case's form (for example an exact "
+         "argument, a whole-object, a snapshot or a call-count match your "
+         "compatible change no longer meets) so it still asserts the same "
+         "behaviour. Keep each case and its name; never delete, skip or "
+         "loosen it into asserting less. ") if keep_ else "")
     return ("SAME-ROUND FOLLOW-UP: your commit " + "and ".join(did)
             + "and broke only these test cases, which this run itself wrote "
             "earlier:\n" + "\n".join(rows) + "\n"
-            + why_text[:1].upper() + why_text[1:]
-            + ", so the run's cases are what must change. " + change
-            + ", keep your production change, and commit. "
+            + ((why_text[:1].upper() + why_text[1:]
+                + (", so these of the run's cases are what must change: "
+                   + ", ".join(f"`{c}`" for c, _v in change_) + ". "
+                   if keep_ else ", so the run's cases are what must "
+                   "change. ") + change + ". ")
+               if change_ else "")
+            + keep_text
+            + "Keep your production change, and commit. "
             "In a test file the base had, keep every line of the base's "
             "file that is still there, in its order, and keep "
             "this run's other cases that still pass. Change no other test "
@@ -87690,7 +87751,8 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    pre_sha: str, post_sha: str,
                                    note: str | None = None,
                                    base_cases: list[str] | None = None,
-                                   defects: list[str] | None = None
+                                   defects: list[str] | None = None,
+                                   keep: list[str] | None = None
                                    ) -> str | None:
     """The same-round follow-up (DESIGN §8 *A test the run wrote is judged
     too*): the group's implementer, on its own commit `post_sha`, changes
@@ -87699,8 +87761,11 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     out outrank: base cases it restored (`base_cases`) and solution defects
     it was handed (`defects`, their keys) (*A base case the task keeps
     outranks a test the run wrote*, *A solution defect the latest judgment
-    found outranks a test the run wrote*, `_redrive_judged_run_note`).
-    Recorded in
+    found outranks a test the run wrote*, `_redrive_judged_run_note`);
+    `keep` names the cases of those it is to keep passing as they assert,
+    each of which must be reported passed on its commit
+    (`_redrive_kept_run_cases`; *A run-written case the sides keep is
+    handed back, not a veto*). Recorded in
     `ge["run_test_change"]`. Returns staging's new head for the caller to
     measure from the start, or None: no new commit (the cases stay new
     failures), or a void follow-up (`void`: it left its tree unclean, or
@@ -87715,10 +87780,12 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                             if v.get("set_case")}),
             "from_sha": post_sha,
             **({"base_cases": sorted(base_cases)} if base_cases else {}),
-            **({"defects": sorted(defects)} if defects else {})}
+            **({"defects": sorted(defects)} if defects else {}),
+            **({"kept_cases": sorted(keep)} if keep else {})}
     ge["run_test_change"] = rec_
     log(f"  {label}: {len(licensed)} case(s) of tests the run wrote "
-        + ("are outranked by judged sides the round carried out"
+        + ("are judged against sides the round carried out"
+           + (f" ({len(keep)} to keep as they assert)" if keep else "")
            if base_cases or defects else "are task-required")
         + " — the implementer changes them in this round")
     rec_["implementer"] = await _redrive_drive(
@@ -87772,7 +87839,63 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                         "none of the cases it was to change: "
                         + ", ".join(stray[:_BASE_FORM_SHOWN]))
         return None
+    if keep:
+        why: dict = {}
+        lost = await _redrive_kept_run_cases(
+            st, caps, staging, {c: files[c] for c in keep},
+            label=f"{label}-kept-cases",
+            log_path=st.run_dir / "logs" / _REDRIVE_LOG, why=why)
+        if lost is None:
+            # No verdict, never a failure: the follow-up is unproven, so it
+            # is not kept, and why is on record (DESIGN §9 *A timeout is no
+            # verdict*).
+            rec_["kept_cases_unmeasured"] = why or {
+                "reason": "no_runner_verdict"}
+            rec_["void"] = ("its run-test follow-up could not be measured on "
+                            "the cases it was to keep passing ("
+                            + str(rec_["kept_cases_unmeasured"].get("reason"))
+                            + ")")
+            return None
+        if lost:
+            rec_["void"] = ("its run-test follow-up did not keep these cases "
+                            "reported passing, as they assert: "
+                            + ", ".join(lost[:_BASE_FORM_SHOWN]))
+            return None
     return head
+
+
+async def _redrive_kept_run_cases(st: "State", caps: dict, staging: Path,
+                                  cases: dict[str, str], *, label: str,
+                                  log_path: Path,
+                                  why: dict | None = None
+                                  ) -> list[str] | None:
+    """The cases of `cases` (`{case id: its file}`) that the runner, run
+    over their files on staging's commit, does not report `passed` —
+    missing from its report or failing — sorted; None when there is no
+    tests command, no scoped run or no report (unmeasured, never a pass;
+    `why`, a dict, then says why, typed: `_capture_failing_test_ids`' own
+    `{reason: timed_out, budget_sec}` or `{reason: no_runner_verdict}`, or
+    `{reason: no_scoped_tests_command}`).
+    A same-round follow-up that was to keep a run-written case as it
+    asserts may change its form, never drop it (DESIGN §8 *A run-written
+    case the sides keep is handed back, not a veto*). Runner IDs only, every
+    language."""
+    cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
+           or "").strip()
+    if not cmd or not resolve_test_files_scoped(st.repo_root):
+        if why is not None:
+            why["reason"] = "no_scoped_tests_command"
+        return None
+    timeout = float(caps.get("worker_timeout_sec",
+                             DEFAULT_CAPS["worker_timeout_sec"]))
+    got = await _capture_failing_test_ids(
+        str(staging), cmd, st, caps, label=label, log_path=log_path,
+        timeout=timeout, serial=True, files=sorted(set(cases.values())),
+        why=why)
+    if got is None:
+        return None
+    have = got.get("cases") or {}
+    return sorted(c for c in cases if have.get(c) != "passed")
 
 
 def _redrive_objection_text(o: dict) -> str:
@@ -96317,6 +96440,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     defects=sorted({
                         k for _c, v in licensed
                         for k in v.get("defects") or []})
+                    if bf_note else None,
+                    keep=[c for c, v in licensed
+                          if v.get("intent_decision") == "no"]
                     if bf_note else None),
                 moves_to=lambda m: m)
             if not moved:

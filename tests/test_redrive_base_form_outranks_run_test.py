@@ -14,7 +14,8 @@ strictly fewer: the run's own test vetoed every fix that keeps the base.
 Now each such run-written case goes to the intent resolver with the base
 cases restored and every required item; only when every one is `yes` does
 the group's implementer change those cases in a same-round follow-up, whose
-commit is measured from the start. Anything else leaves the old rule.
+commit is measured from the start; a `no` hands the case back to keep
+(#901). Anything else leaves the old rule.
 
 The re-drive tests drive the real `_run_delivery_redrive` on the base-form
 World (`tests/test_base_form_redrive.py`): real git, the real group loop,
@@ -149,19 +150,24 @@ def test_the_run_test_changes_and_the_round_that_keeps_the_base_is_kept(
     assert [a["outcome"] for a in d["attempts"]] == ["kept"]
 
 
-def test_a_resolver_no_leaves_the_old_rule(leerie, tmp_path, monkeypatch):
-    """The run's case asserts what the task requires: no licence, no
-    follow-up, the round is rolled back on the counts as before."""
+def test_a_resolver_no_hands_the_case_back(leerie, tmp_path, monkeypatch):
+    """The run's case asserts what the task requires: the licence is to keep
+    it (DESIGN §8 *A run-written case the sides keep is handed back, not a
+    veto*, #901), so the same worker is handed it in the round. Its
+    follow-up changes nothing here: the round is rolled back on the counts
+    as before."""
     w = _keeping_world(leerie, tmp_path, monkeypatch, answer="no")
     start = _git(w.staging, "rev-parse", "HEAD")
-    w.edits = [_restore, _restore]
+    w.edits = [_restore, None]
     w.run()
     g = _group(w)
     assert len(w.resolved) == 1
-    assert g["rolled_back"] and "run_test_change" not in g
+    assert g["rolled_back"]
+    assert g["run_test_change"]["kept_cases"] == [RUN_CASE]
+    assert g["run_test_change"].get("no_change")
     assert "restored 1 regression(s) of existing tests and broke 1 " \
         "case(s), not strictly fewer" in g["rollback_reason"]
-    assert all("SAME-ROUND FOLLOW-UP" not in c["prompt"] for c in w.calls)
+    assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]
     assert _git(w.staging, "rev-parse", "HEAD") == start
 
 
