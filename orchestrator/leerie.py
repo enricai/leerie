@@ -804,11 +804,13 @@ STATE_FIELDS = (
     # §8 *Typed evidence for the delivery judge*). pr_review: the advisory
     # whole-PR review and its verified findings (DESIGN §9). Never gate.
     # pr_review_shipped: the same review of the tree that ships, when the run
-    # branch moved after pr_review; pr_review_shown: the findings the PR
-    # lists, re-checked there (DESIGN §9 *The review the PR shows is of the
-    # tree that ships*). For the PR only.
+    # branch moved after pr_review; pr_review_shipped_earlier: the finished
+    # ones another tree's replaced, by tree, put back when the run branch
+    # returns there (#856); pr_review_shown: the findings the PR lists,
+    # re-checked there (DESIGN §9 *The review the PR shows is of the tree
+    # that ships*). For the PR only.
     "contract_literal_checks", "pr_review", "pr_review_shipped",
-    "pr_review_shown",
+    "pr_review_shipped_earlier", "pr_review_shown",
     # DESIGN §11 *Intent conflicts are settled with evidence, else asked*.
     "plan_item_check", "intent_questions",
     # item_reads: per required item (str index), the last delivery-judge
@@ -80531,7 +80533,11 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
 
     None, with nothing run, when there was no first review, the run
     branch cannot be read, or the first review read the tree that ships.
-    A resume returns the record while it is of that tree."""
+    A resume returns the record while it is of that tree; a return to a
+    tree already reviewed puts that tree's finished review back from
+    `pr_review_shipped_earlier`, where the review that replaced it keeps it
+    (DESIGN §9 *A finished judgment of a tree is kept with that tree*;
+    #856)."""
     first = st.data.get("pr_review")
     base = _diff_base(st)
     staging = (_staging_path(leerie_dir)).resolve()
@@ -80543,9 +80549,18 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
             _commit_tree(st, first["head"]), tree):
         return None
     prev = st.data.get("pr_review_shipped")
-    if isinstance(prev, dict) and _of_shipping(
-            _commit_tree(st, prev.get("head")), tree):
+    prev_tree = (_commit_tree(st, prev.get("head"))
+                 if isinstance(prev, dict) else "")
+    if _of_shipping(prev_tree, tree):
         return prev
+    kept = _reinstate_judgment(st.data, "pr_review_shipped",
+                               "pr_review_shipped_earlier", tree, prev_tree)
+    if kept is not None:
+        st.save()
+        log(f"phase 5: whole-PR review of the shipping tree {tree[:12]} "
+            "reused — the run branch returned to a tree already reviewed "
+            "(DESIGN §9)")
+        return kept
     log(f"phase 5: whole-PR review again — the run branch moved from "
         f"{str(first['head'])[:12]} to {commit[:12]} since the review "
         "(DESIGN §9, for the PR and the final conformance's re-decision)")
@@ -80553,6 +80568,8 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
     st.save()
     record = await _pr_review_record(st, caps, models, efforts, staging,
                                      base, commit, "pr-review-shipped")
+    _keep_displaced_judgment(st.data, "pr_review_shipped",
+                             "pr_review_shipped_earlier", prev_tree)
     st.data["pr_review_shipped"] = record
     st.save()
     if "error" in record:
@@ -80563,6 +80580,37 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
             f"finding(s), {record['n_verified']} with a verified quote — "
             "for the PR (advisory)")
     return record
+
+
+def _keep_displaced_judgment(holder: dict, slot: str, kept: str,
+                             tree: str) -> None:
+    """Before `holder[slot]`, a judgment of tree `tree`, is replaced (by one
+    of another tree, or by that tree's judgment made again because its
+    inputs changed): a finished one (no `error`) is kept under its tree in
+    `holder[kept]`, last, so `kept` runs oldest to newest (DESIGN §9 *A
+    finished judgment of a tree is kept with that tree*; #856). A crashed
+    one judged nothing and is dropped."""
+    old = holder.get(slot)
+    if isinstance(old, dict) and "error" not in old and tree:
+        store = holder.setdefault(kept, {})
+        store.pop(tree, None)
+        store[tree] = old
+
+
+def _reinstate_judgment(holder: dict, slot: str, kept: str, tree: str,
+                        slot_tree: str) -> dict | None:
+    """The judgment of `tree` kept in `holder[kept]`, put back as
+    `holder[slot]` and returned — the one there, of `slot_tree`, kept first
+    (`_keep_displaced_judgment`) — so each record lives in one place. None,
+    nothing moved, when none of `tree` is kept (DESIGN §9 *A finished
+    judgment of a tree is kept with that tree*; #856)."""
+    rec = (holder.get(kept) or {}).get(tree)
+    if not isinstance(rec, dict):
+        return None
+    _keep_displaced_judgment(holder, slot, kept, slot_tree)
+    holder[kept].pop(tree)
+    holder[slot] = rec
+    return rec
 
 
 def _record_pr_review_shown(st: "State") -> None:
@@ -98037,19 +98085,29 @@ def _format_final_defects_note(defects: list[dict]) -> str:
 
 
 def _final_defects_record(st: "State") -> tuple[dict, str] | None:
-    """The latest judgment of the run's solution defects, with the tree it
-    is of (DESIGN §9 *The final conformance's verdict is of the tree that
-    ships*, *Where it runs, and what it starts from*): the latest
-    re-decision (`conformance._shipped`, `_redecide_final_defects`) when it
-    did not crash, whatever tree it read — the outcome words one of another
-    tree as of its own — else the pass's own (`conformance._final`, stamped
-    `tree_sha`). The outcome, the delivery re-drive's open defects and the
-    next re-decision's standing defects all read it. None when there is
-    neither."""
+    """The latest finished judgment of the run's solution defects, with the
+    tree it is of (DESIGN §9 *The final conformance's verdict is of the tree
+    that ships*, *Where it runs, and what it starts from*, *A finished
+    judgment of a tree is kept with that tree*): of the finished
+    re-decisions (`_redecide_final_defects`: `conformance._shipped`, then
+    those another tree's replaced, `_shipped_earlier`, newest first), the
+    one of the tree that ships, else the latest, whatever tree it read — the
+    outcome words one of another tree as of its own — else the pass's own
+    (`conformance._final`, stamped `tree_sha`). A crashed re-decision is
+    never it (#856). The outcome, the delivery re-drive's open defects and
+    the next re-decision's standing defects all read it. None when there is
+    none."""
     conf = st.data.get("conformance") or {}
-    shipped = conf.get("_shipped")
-    if isinstance(shipped, dict) and "error" not in shipped:
-        return shipped, str(shipped.get("tree") or "")
+    done = [r for r in [conf.get("_shipped"),
+                        *reversed(list((conf.get("_shipped_earlier")
+                                        or {}).values()))]
+            if isinstance(r, dict) and "error" not in r]
+    if done:
+        # Which is of the tree that ships matters only among several.
+        tree = _shipping_tree(st) if len(done) > 1 else ""
+        rec = next((r for r in done if _of_shipping(r.get("tree"), tree)),
+                   done[0])
+        return rec, str(rec.get("tree") or "")
     fin = conf.get("_final")
     if isinstance(fin, dict):
         return fin, str(fin.get("tree_sha") or "")
@@ -98073,7 +98131,7 @@ def _residual_defects_reason(st: "State") -> str | None:
                       for d in rows[:3])
     more = f" (+{len(rows) - 3} more)" if len(rows) > 3 else ""
     conf = st.data.get("conformance") or {}
-    if rec is conf.get("_shipped"):
+    if rec is not conf.get("_final"):
         fin = conf.get("_final") if isinstance(conf.get("_final"), dict) else {}
         after = (" after a later step moved the run branch"
                  if fin.get("tree_sha") != rec.get("tree") else "")
@@ -98481,8 +98539,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     and what it starts from*). It first makes the review of the tree that
     ships (`_run_shipping_pr_review`, idempotent; a raise is logged), so
     that review's findings are in before the decision. Its standing defects
-    are the latest judgment's (`_final_defects_record`: the latest
-    `_shipped` that did not crash, else `_final`). It runs when they are
+    are the latest finished judgment's (`_final_defects_record`: the
+    finished re-decision of the tree that ships, else the latest finished
+    one, else `_final`). It runs when they are
     not empty and either that judgment's tree is not the tree that ships or
     a kept re-drive group was handed one of them since it was made (still in
     `delivery_redrive.defects_driven`), whatever that round committed; or
@@ -98523,10 +98582,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
 
     None, with nothing run, when none of the three holds, `_final` has no
     stamp, the run branch cannot be read, or the base or staging is absent.
-    The `_shipped` record of that tree is returned as it is while it crashed
-    or no standing defect was handed since it was made (a resume, or a call
-    on a tree nothing moved). A crash is the record's `error`: the outcome
-    then reads `_final`, worded as of its own tree."""
+    The record of that tree — `_shipped`, or one a later tree's replaced
+    (`_shipped_earlier`), put back as `_shipped` — is returned as it is while
+    it crashed or no standing defect was handed since it was made (a resume,
+    a call on a tree nothing moved, a return to a tree already decided:
+    DESIGN §9 *A finished judgment of a tree is kept with that tree*; #856).
+    A crash is the record's `error`: it displaces no finished judgment, and
+    the outcome reads the latest finished one, else `_final`, worded as of
+    its own tree."""
     conf = st.data.get("conformance") or {}
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
@@ -98550,9 +98613,21 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     driven = set((rd or {}).get("defects_driven") or []
                  if isinstance(rd, dict) else [])
     handed = any(_solution_defect_key(d) in driven for d in standing)
+    # A judgment of this tree, the latest or one a later tree's replaced
+    # (DESIGN §9 *A finished judgment of a tree is kept with that tree*;
+    # #856): reused while nothing standing was handed since it was made.
     prev = conf.get("_shipped")
-    if (isinstance(prev, dict) and _of_shipping(prev.get("tree"), tree)
-            and ("error" in prev or not handed)):
+    prev_tree = str(prev.get("tree") or "") if isinstance(prev, dict) else ""
+    if not _of_shipping(prev_tree, tree):
+        prev = (conf.get("_shipped_earlier") or {}).get(tree)
+    if isinstance(prev, dict) and ("error" in prev or not handed):
+        if prev is not conf.get("_shipped"):
+            _reinstate_judgment(conf, "_shipped", "_shipped_earlier", tree,
+                                prev_tree)
+            st.save()
+            log(f"phase 5: final conformance of the shipping tree "
+                f"{tree[:12]} reused — the run branch returned to a tree "
+                "already decided (DESIGN §9)")
         return prev
     moved = latest_tree != tree
     new_findings = _shipped_review_new_findings(st)
@@ -98786,11 +98861,19 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                     if k not in again_keys]
     finally:
         _remove_acceptance_checkout(st, wt)
-    st.data.setdefault("conformance", {})["_shipped"] = record
+    conf = st.data.setdefault("conformance", {})
+    # The record it replaces is kept, a judgment of this tree made before a
+    # standing defect was handed included, so a crash here never displaces
+    # it; a finished one of this tree supersedes it.
+    _keep_displaced_judgment(conf, "_shipped", "_shipped_earlier", prev_tree)
+    conf["_shipped"] = record
+    if "error" not in record:
+        (conf.get("_shipped_earlier") or {}).pop(tree, None)
     st.save()
     if "error" in record:
         log(f"  final conformance (shipping tree): failed ({record['error']})"
-            " — the outcome reads the pass's own verdict, of its own tree")
+            " — the outcome reads the latest finished judgment, else the "
+            "pass's own verdict, of its own tree")
     else:
         log(f"  final conformance (shipping tree): "
             f"{len(record['residual_defects'])} solution defect(s) on "

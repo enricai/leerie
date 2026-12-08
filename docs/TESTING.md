@@ -12827,3 +12827,27 @@ settled failing on the commit
 record lookup undone, 4 fail; with B\*'s serving of a settled side undone,
 2. `tests/test_acceptance_gate.py`'s three exact set results now assert the
 commit measured and each file's passing cases.
+
+## A finished judgment of a tree is kept with that tree
+
+`tests/test_judgment_kept_per_tree.py` (DESIGN §9 *A finished judgment of a
+tree is kept with that tree*, #856). Real git, a real run repository, the real
+first review, final conformance and re-decisions; only `claude_p` is stubbed,
+counting `pr_reviewer` and `conformer` calls. Tree A is re-decided with two
+defects (the pass's `_final` has one, so the test can tell which record the
+outcome read); tree B's review is made and its re-decision crashes. Pinned: at
+B, `_final_defects_record` returns A's finished record, not `_final`, and the
+outcome states its 2 defects as of tree A
+(`test_a_crash_never_displaces_a_finished_judgment`); after a rollback to A,
+neither the review nor the re-decision runs, A's records are back in the
+slots every reader reads, and the same holds after a JSON round-trip of
+`state.json` (`test_a_return_to_a_decided_tree_makes_neither_judgment_again`);
+a defect handed since re-decides A (one conformer call, no review) and the
+finished result supersedes the kept one
+(`test_a_defect_handed_since_decides_the_tree_again`); and a crash of that
+same-tree re-decision keeps A's earlier finished judgment as what the outcome
+reads (`test_a_crash_deciding_the_same_tree_again_keeps_its_finished_judgment`).
+All four fail on origin/main. Each code change undone alone fails some:
+`_final_defects_record` ignoring the kept records 2, the re-decision not
+looking them up 1, the review not put back 3, a crashed re-decision of the
+same tree superseding its kept finished one 1.

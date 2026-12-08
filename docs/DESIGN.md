@@ -28017,7 +28017,8 @@ The round runs on the run branch's head, in a throwaway checkout. Every
 actionable defect it reports is of the tree that ships, whatever its `fixed`
 says, because nothing it commits ships. The outcome reads that record,
 stamped with the shipped commit. A re-decision that crashes leaves the
-outcome on the pass's own record, worded as of its own tree (§6 *A verdict
+outcome on the latest finished judgment (below), else the pass's own
+record, worded as of its own tree (§6 *A verdict
 of another tree states no failure of the tree that ships*). A clean pass on
 a moved tree, with no new finding of the shipped tree's review, is not
 decided again: it vetoes nothing and states nothing of the tree that ships.
@@ -28029,8 +28030,10 @@ tree the re-drive starts from, and after each re-drive pass, on the tree
 that pass leaves, so every defect it reports is work the re-drive can
 still drive. It runs once more after the last step that commits; when
 nothing has moved since, that call reuses the record it made. "The pass's
-defects" in the three conditions above means the latest judgment that
-did not crash: the latest `conformance._shipped`, else `_final`. Its
+defects" in the three conditions above means a finished judgment: the
+latest finished re-decision of the tree that ships, else the latest
+finished re-decision of any tree, else `_final`. A crashed re-decision is
+never that judgment and never displaces one. Its
 defects are the standing set shown as `defect-<j>`. Its tree is the one
 compared with the tree that ships, and each standing defect is cleared
 against that tree. "Handed one of them" means a standing defect a kept
@@ -28038,12 +28041,34 @@ re-drive group was handed after that judgment was made (still in
 `delivery_redrive.defects_driven`): each re-decision removes from it every
 defect it reports, so a defect it still finds is open again, whichever
 call made it. A record of the tree that ships is
-reused while no standing defect has been handed since it was made. The
+reused while no standing defect has been handed since it was made.
+
+*A finished judgment of a tree is kept with that tree* (#856). The
+re-decision and the review it makes first are judgments of one tree, and the
+tree that ships can return to a tree already judged: a re-drive group kept
+and then rolled back, a resume. A finished re-decision, its set-aside
+adjudication and the review of the tree that ships are therefore each kept
+under the tree they read (`conformance._shipped_earlier`,
+`pr_review_shipped_earlier`) when another judgment takes their place,
+never dropped — one of the same tree made again included, until that one
+finishes; returning to that tree puts its judgment back in place
+and runs no worker. A judgment is made again only for a tree with no finished
+judgment, or when its inputs changed since — a standing defect handed to a
+kept group since, as above. A crashed one is made again when its tree returns,
+since it judged nothing. *Learned 2026-12-08 (#856): each record held one
+slot, so a re-drive group kept on a new tree and then rolled back sent the
+run branch back to a tree reviewed and re-decided that day. Both were made
+again, about 1h40m with the re-decision's intent questions, and the
+re-decision disagreed with its own earlier verdict on that same tree (6
+defects, then 11). The re-decision of the other tree had crashed in between,
+so the outcome read the pass's `_final` instead of the earlier finished
+judgment.* The
 outcome reads the same latest judgment, worded as of its own tree when
 that is not the tree that ships (§6 *A verdict of another tree states no
 failure of the tree that ships*). A clean re-decision on an earlier tree
 therefore vetoes nothing, as a clean pass does. A re-decision that
-crashes still leaves the outcome on the pass's own record.
+crashes leaves the outcome on the latest finished judgment, the pass's own
+record only when there is no other.
 
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing
@@ -28386,7 +28411,10 @@ tree that ships*), and code enforces it in two steps:
   review's findings reach the final conformer's rounds. The re-decision's
   round commits only in a throwaway checkout. A resume does not make it again while its
   record is of the tree the run branch holds, and it is never made when
-  the first review read that tree.
+  the first review read that tree. A finished review of a tree another
+  tree's review replaced is kept under its tree and put back, with no
+  reviewer call, when the run branch returns to that tree (*A finished
+  judgment of a tree is kept with that tree*, #856).
 - *Every finding the PR lists is checked against the tree that ships when
   the PR is written.* At finalize, after the outcome, code takes the
   newest review that did not crash and checks each verified finding's
