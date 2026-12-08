@@ -12412,7 +12412,24 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `absent_found`, anything else `bad_regex`; a run cut at
   `DELIVERY_GREP_TIMEOUT_SEC` = 60 s is `absent_unmeasured`, logged; neither
   it nor `bad_regex` (no search ran: `_ABSENT_UNCHECKED`) is in
-  `_DELIVERY_CITE_OK`), or an `UNCHANGED:<path>` claim
+  `_DELIVERY_CITE_OK`), or an `ABSENT_ADDED[:<pathspec>]` regex no line the
+  run added matches (`_verify_added_absent_cite(regex, spec, tree,
+  own_start, cache) -> str`, memoised by regex, pathspec and own start;
+  DESIGN §8 *Delivery detection*, #833): the same search, as `git grep -n
+  -z -a -E -e <quote> HEAD -- <pathspec>` (`_delivery_grep`; `-a`: a
+  binary file's lines are read as text, never skipped; exit 1 `absent_ok`, a cut
+  run `absent_unmeasured`, any other exit but 0 `bad_regex`, an empty
+  regex `bad_regex`), each match kept only on a line the run added —
+  `_added_line_numbers(tree, own_start, cache) -> dict[str, set[int] |
+  None] | None`, memoised by own start: from `git diff -z --name-status -M <own_start>..HEAD`, a file
+  added (or of any status but `M`/`R`) maps to None (every line added),
+  a modified or renamed one to the new-side lines (`_DIFF_HUNK_RE`) of
+  the blob diff `git diff -U0 --no-ext-diff --no-textconv --text
+  <own_start>:<old> HEAD:<new>` (the raw lines `git grep -a` reads), a file not
+  listed to nothing (its text is the base's) — `absent_found` when a kept
+  match remains, else `absent_ok`; `added_unmeasured` when there is no
+  `record.own_start` or a git diff fails (`_added_line_numbers` None),
+  or an `UNCHANGED:<path>` claim
   (`_verify_unchanged_cite(spec, tree, own_start, cache)`, memoised by
   path and own start; both git calls `--literal-pathspecs`, so a
   bracketed directory is itself): `unchanged_ok` (in `_DELIVERY_CITE_OK`)
@@ -12425,8 +12442,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   -r --name-only <own_start> -- <path>` names no file: a path that named
   nothing then and names nothing since shows nothing (DESIGN §8 *Delivery detection*, #669). `_ExecutedRecord.own_start` is
   `_acceptance_own_start(st)`, set by `_delivery_record`. Those three
-  unchecked statuses (`_ABSENT_UNCHECKED` = `{absent_unmeasured,
-  bad_regex, unchanged_unmeasured}`) and the base-status rule's four
+  unchecked statuses and `added_unmeasured` (`_ABSENT_UNCHECKED` =
+  `{absent_unmeasured, bad_regex, unchanged_unmeasured,
+  added_unmeasured}`) and the base-status rule's four
   (`_DELIVERY_CITE_NOT_BASE_FAILING`, below) are
   `_DELIVERY_CITE_SHOWS_NOTHING = _ABSENT_UNCHECKED |
   _DELIVERY_CITE_NOT_BASE_FAILING`: a real citation that neither shows nor
@@ -19150,8 +19168,9 @@ Required fields, current shape:
 - **delivery_judge** (parts) — every verdict requires `parts[]`, each
   `{requirement, kind: static|behavioral|test_outcome, status: met|unmet|not_inspected,
   cites[]}` with `cites[]` `{path, line_start, line_end, quote}` (`$defs`
-  `part` / `cite`). `path` is repo-relative, `"RECORD"`, or `"ABSENT"` /
-  `"ABSENT:<pathspec>"` (the quote is then an extended regex).
+  `part` / `cite`). `path` is repo-relative, `"RECORD"`, `"ABSENT"` /
+  `"ABSENT:<pathspec>"` or `"ABSENT_ADDED"` / `"ABSENT_ADDED:<pathspec>"`
+  (the quote is then an extended regex), or `"UNCHANGED:<path>"`.
 - **conformer** — required: `subtask_id`, `rules_files_read` (strings, empty
   when none found), `rule_violations` (`{status: fixed|residual, rule, fix,
   evidence, why_not_fixed}[]`), `file_updates` (`{kind: docs|tests, path,

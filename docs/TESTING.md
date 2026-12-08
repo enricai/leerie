@@ -12010,6 +12010,29 @@ and a part left `not_inspected` keep their outcomes.
 `test_unchecked_absence_no_verdict`'s exact pin of `_ABSENT_UNCHECKED`
 now includes `unchanged_unmeasured`.
 
+## An absence claim about the run's own lines is checked over the lines it added (#833)
+
+#833: an item constraining the run's change ("the fix, its tests and
+fixtures name nothing the report names") could be cited only as a
+whole-tree `ABSENT:<dir>/`, which text already on the base refuted, so every
+correct `met` was an unmet vote and the run ended unconverged.
+`tests/test_added_absence_cite.py` runs the real `_delivery_record`,
+`_verify_delivery_cite`, `_delivery_screen_sample` and `_delivery_judge_unmet`
+over a real git tree whose own start names the report's names in a fixture
+and a comment, only `claude_p` stubbed. The same regex and pathspec are
+`absent_found` as `ABSENT` and `absent_ok` as `ABSENT_ADDED`. A line the run
+added — a new file, a new line, a base line it edited that still carries the
+name, a line added to a file it renamed — is `absent_found`; a file it only
+moved, and a pathspec outside every added match, hold. A binary file's lines
+are read as text, not skipped: one the run added or edited to carry the name
+is `absent_found`, one only on the base is not. No own start is
+`added_unmeasured` (the part `not_inspected`, re-asked, never an unmet vote);
+a `(?i)` or empty regex is `bad_regex`. The #833 item cited as
+`ABSENT_ADDED:src/` is met on one sample with no unmet vote; cited as
+`ABSENT:src/` it stays unmet (the whole-tree form keeps its meaning), and a
+name the run added keeps it unmet. `test_unchecked_absence_no_verdict`'s
+exact pin of `_ABSENT_UNCHECKED` now includes `added_unmeasured`.
+
 ## An unmet item hands on its failing fact, never a met claim's prose (#768)
 
 #768: in every sample the judge called each part met. Code decided a hunk

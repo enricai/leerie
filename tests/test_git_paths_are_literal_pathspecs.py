@@ -35,6 +35,9 @@ DELIBERATE = {
     "_d1_untouched_verdict": "chooses `:(glob)` per path itself",
     "_delivery_cite_located": "`ABSENT:<pathspec>` is a git pathspec by "
                               "contract (prompts/delivery_judge.md)",
+    "_verify_added_absent_cite": "`ABSENT_ADDED:<pathspec>` is a git "
+                                 "pathspec by contract "
+                                 "(prompts/delivery_judge.md)",
     "_conflicted_area_tests": "`git grep -- *.py` globs on purpose",
     "_delivery_enumeration": "a search's `pathspec` is a git pathspec by "
                              "contract (prompts/delivery_enumerator.md)",
