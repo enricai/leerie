@@ -2901,6 +2901,32 @@ instead of `accepted_at` 1; without the re-check's tree the producer stamps
 in `tests/test_recheck_keeps_judge_parts.py` (1) and
 `tests/test_crashed_rejudge_reads_nothing.py` (2) fail.
 
+### A settlement in code is a check, recorded where the verdict is (#827)
+
+`tests/test_code_settlement_in_ledger.py` (4 tests) pins DESIGN §8 *A
+settlement in code is a check, and it is recorded where the verdict is*.
+Measured (0.113.139): three "`<command>` passes" items settled met by exit
+code on the shipped commit had rows with no judge and no falsifier, ledger
+events with `checks: []` and `evidence: {}`, and
+`met_read_on_shipped_tree: false` in the run report. The tests drive the
+real `_run_delivery_detection` over a real git repository — the
+`untouched_paths` item through `_d1_untouched_verdict`, two `passing_command`
+items (exit 0 and exit 1) through `_passing_command_verdict` with `_ci_run`
+running the command for real — then `State.save()`'s ledger,
+`_fold_verdict_ledger` and `_report_items`; only `claude_p`, `_ci_worktree`
+and `_ci_prepare` are stubbed. Paths: detection with the judge running and
+with every attempt crashing (one parametrized test) writes each row's
+`code_settlement` and folds to `checks == ["passing_command"]` /
+`["untouched_paths"]` on the head commit and final tree, with the command,
+exit code, source and run label (or the paths, base and files) as evidence,
+and `met_read_on_shipped_tree: true`; a real `_delivery_judge_unmet` pass's
+`_delivery_judged_record` keeps its `code_settlements` and
+`_verdict_pass_entries` reads each as settled by that check; a real
+`_redrive_recheck_items` + `_redrive_apply_item_verdicts` stamps the
+re-read's settlement in `redrive_recheck`, folding to `["redrive_recheck",
+"passing_command"]`. On origin/main all 4 fail. With the `_verdict_checks`
+branch removed 3 fail; with the detection row's write removed 2 fail.
+
 ### Every run leaves one report, derived from its records (#717)
 
 `tests/test_run_report.py` (11 tests) pins DESIGN §14 *Every run leaves one

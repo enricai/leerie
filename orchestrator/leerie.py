@@ -33889,6 +33889,9 @@ def _verdict_checks(row: dict) -> list[str]:
         out.append("redrive_recheck")
     elif isinstance(row.get("judge"), dict):
         out.append(str(row["judge"].get("settled_by") or "judge"))
+    code = _row_code_settlement(row)
+    if code is not None:
+        out.append(str(code["settled_by"]))
     if _row_reading_split(row) is not None:
         out.append("intent_resolver")
     if isinstance(row.get("falsifier"), dict):
@@ -33909,8 +33912,33 @@ def _row_reading_split(row: dict) -> dict | None:
     return rs if isinstance(rs, dict) else None
 
 
+def _row_code_settlement(row: dict) -> dict | None:
+    """What code settled the row's verdict (DESIGN §8 *A settlement in code
+    is a check, and it is recorded where the verdict is*): the re-check's
+    when the row has one, else detection's."""
+    rr = row.get("redrive_recheck")
+    cs = (rr if isinstance(rr, dict) else row).get("code_settlement")
+    return cs if isinstance(cs, dict) else None
+
+
+def _code_settlement_evidence(cs: dict) -> dict:
+    """A code settlement's evidence ids: the command, its exit code, where
+    that came from and the `commands.ndjson` label of leerie's run of it;
+    or the paths, the base they were compared from and the first ten
+    files that changed."""
+    if cs["settled_by"] == "passing_command":
+        return {"command": cs["command"], "rc": cs["rc"],
+                "source": cs["source"],
+                **({"label": cs["label"]} if "label" in cs else {})}
+    return {"paths": list(cs["paths"]), "base": cs["base"],
+            "files": list(cs["files"])[:10]}
+
+
 def _verdict_item_evidence(row: dict) -> dict:
     ev: dict = {}
+    code = _row_code_settlement(row)
+    if code is not None:
+        ev["code_settlement"] = _code_settlement_evidence(code)
     split = _row_reading_split(row)
     if split is not None:
         ev["reading_split"] = split
@@ -33985,6 +34013,19 @@ def _verdict_pass_entries(stage: str, judged: object) -> dict[str, dict]:
                             else {})},
             "reason": _verdict_text(why or ""),
             "calls": _verdict_calls(d), "round": None}
+    for c in judged.get("code_settlements") or []:
+        # An item code settled in the pass: no judge read it, the
+        # settlement did (DESIGN §8 *A settlement in code is a check, and
+        # it is recorded where the verdict is*).
+        i, kind = c["item_index"], str(c["settled_by"])
+        out[f"item:{i}:{stage}"] = {
+            "kind": "item", "id": i, "stage": stage,
+            "verdict": "met" if c["met"] else "unmet",
+            "by": [] if c["met"] else [kind], "checks": [kind],
+            "commit": judged.get("sha") or None,
+            "tree": judged.get("tree") or None,
+            "evidence": {"code_settlement": _code_settlement_evidence(c)},
+            "reason": "", "calls": [], "round": None}
     return out
 
 
@@ -67353,8 +67394,7 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
         return {"met": None, "why": "no checkout of the commit"}
     await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
                       "item-commands")
-    label = ("item-command-" + sha[:12] + "-"
-             + hashlib.sha256(command.encode()).hexdigest()[:8])
+    label = _passing_command_label(sha, command)
     run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
                         tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
     rc = run.get("rc")
@@ -67367,6 +67407,33 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
         return {"met": None, "why": str(why)[:300]}
     return {"met": rc == 0, "rc": rc, "source": "run",
             "tail": _ci_log_text(run)[-600:]}
+
+
+def _passing_command_label(sha: str, command: str) -> str:
+    """The `commands.ndjson` label of `_passing_command_run`'s run of
+    `command` on `sha`."""
+    return ("item-command-" + sha[:12] + "-"
+            + hashlib.sha256(command.encode()).hexdigest()[:8])
+
+
+def _command_settlement(sha: str, command: str, v: dict) -> dict:
+    """What settled an item by `command`'s exit code on `sha` (DESIGN §8
+    *A settlement in code is a check, and it is recorded where the verdict
+    is*): `v` is `_passing_command_verdict`'s; `label` names the
+    `commands.ndjson` record of a run leerie made for it."""
+    return {"settled_by": "passing_command", "met": v["met"], "commit": sha,
+            "command": command, "rc": v["rc"], "source": v["source"],
+            **({"label": _passing_command_label(sha, command)}
+               if v["source"] == "run" else {})}
+
+
+def _untouched_settlement(sha: str, base: str | None, paths: list,
+                          v: dict) -> dict:
+    """What settled an item by `_d1_untouched_verdict` `v`: `paths`
+    compared from `base` to `sha`, and the files that changed."""
+    return {"settled_by": "untouched_paths", "met": v["met"], "commit": sha,
+            "base": base, "paths": [str(p) for p in paths],
+            "files": list(v["files"])}
 
 
 def _passing_command_evidence(command: str, sha: str, v: dict) -> str:
@@ -68291,6 +68358,7 @@ async def _delivery_judge_unmet(
     untouched: list[dict] = []
     test_outcome: list[dict] = []
     commands: list[dict] = []
+    settlements: list[dict] = []
     head_sha: str | None = None
     confirmed: list[dict] = []
     judge_idx: list[int] = []
@@ -68313,6 +68381,10 @@ async def _delivery_judge_unmet(
             verdict = _d1_untouched_verdict(staging, own_start, paths)
             if verdict is not None:
                 untouched.append({"item_index": i, **verdict})
+                if head_sha is None:
+                    head_sha = await _branch_head_sha(str(staging)) or ""
+                settlements.append({"item_index": i, **_untouched_settlement(
+                    head_sha, own_start, paths, verdict)})
                 if not verdict["met"]:
                     confirmed.append({
                         "item_index": i, "item": it["item"],
@@ -68331,6 +68403,8 @@ async def _delivery_judge_unmet(
                 commands.append({"item_index": i, "command": cmd,
                                  "met": v["met"], "rc": v["rc"],
                                  "source": v["source"]})
+                settlements.append({"item_index": i, **_command_settlement(
+                    head_sha, cmd, v)})
                 if not v["met"]:
                     confirmed.append({
                         "item_index": i, "item": it["item"],
@@ -68353,6 +68427,8 @@ async def _delivery_judge_unmet(
             routing["test_outcome"] = test_outcome
         if commands:
             routing["commands"] = commands
+        if settlements:
+            routing["code_settlements"] = settlements
 
     # Each item's numbered checklist (DESIGN §8 *An item is judged on its
     # declared parts*): its declared parts here, the members of the sets
@@ -78813,7 +78889,7 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
                   # judges is still this commit (DESIGN §8 *Delivery
                   # detection*).
                   "judged_before": _delivery_judged_record(
-                      judged_sha, unmet, details, judged_tree)}
+                      judged_sha, unmet, details, judged_tree, routing)}
     if routing:
         gate["routed_before"] = routing
         _log_delivery_routing(routing)
@@ -78934,7 +79010,8 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     gate["samples_after"] = n
     gate["evidence_after"] = ev_counts
     gate["judged_after"] = _delivery_judged_record(judged_sha, unmet,
-                                                   details, judged_tree)
+                                                   details, judged_tree,
+                                                   routing)
     if routing:
         gate["routed_after"] = routing
     if contract is not None:
@@ -80970,14 +81047,19 @@ def _judged_unknown_reason(detail: object) -> str | None:
 
 
 def _delivery_judged_record(sha: str, unmet: list[dict],
-                            details: dict, tree: str | None = None) -> dict:
+                            details: dict, tree: str | None = None,
+                            routing: dict | None = None) -> dict:
     """One delivery-judge pass as final detection reads it: the commit it
     judged and that commit's tree (DESIGN §6 *The run outcome is decided
     once*: a verdict counts only on the tree it was measured on), its
-    confirmed-unmet list and its per-item details."""
+    confirmed-unmet list, its per-item details and what code settled in it
+    (`routing["code_settlements"]`, DESIGN §8 *A settlement in code is a
+    check, and it is recorded where the verdict is*)."""
     return {"sha": sha or "", "tree": tree or "",
             "unmet": [dict(u) for u in unmet],
-            "details": [details[i] for i in sorted(details)]}
+            "details": [details[i] for i in sorted(details)],
+            "code_settlements": [dict(c) for c in (routing or {}).get(
+                "code_settlements") or []]}
 
 
 # --- F+: execution-backed delivery detection (DESIGN §8 *Delivery
@@ -83409,13 +83491,15 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             DEFAULT_CAPS["delivery_judge_crash_retries"])))
         for attempt in range(1, attempts + 1):
             details: dict = {}
+            routing: dict = {}
             try:
                 unmet, n, _c = await _delivery_judge_unmet(
                     st.data.get("task", ""), items, staging, st, caps,
                     models, efforts, phase_label="final",
                     exec_digest=record, typed_evidence=evidence,
-                    item_details=details)
-                judged = {**_delivery_judged_record(sha, unmet, details),
+                    item_details=details, routing=routing)
+                judged = {**_delivery_judged_record(sha, unmet, details,
+                                                    routing=routing),
                           "source": "final", "samples": n}
                 break
             except Exception as e:
@@ -83481,8 +83565,15 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     crashed = bool(judged.get("error"))
     unjudged: list[str] = []
     own = _acceptance_own_start(st) if crashed else None
+    # What code settled in the pass, per item: written on its row (DESIGN
+    # §8 *A settlement in code is a check, and it is recorded where the
+    # verdict is*).
+    code_by_idx = {c["item_index"]: c
+                   for c in judged.get("code_settlements") or []
+                   if isinstance(c, dict)}
     for i, it in enumerate(normalized):
         row: dict = {"item_index": i, "item": it.get("item", "")[:500]}
+        code = code_by_idx.get(i)
         if it.get("verifiability") == "external":
             row.update(verdict="external", by=[])
             rows.append(row)
@@ -83555,6 +83646,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         settled = (_d1_untouched_verdict(staging, own, paths)
                    if crashed and not by and isinstance(paths, list)
                    and paths else None)
+        if settled is not None:
+            code = {"item_index": i,
+                    **_untouched_settlement(sha, own, paths, settled)}
         if settled is not None and not settled["met"]:
             by.append("untouched_paths")
             evidence.append("changed under paths the item keeps unchanged: "
@@ -83566,6 +83660,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             # read it (`passing_command_runs`) or run now.
             cv = await _passing_command_verdict(st, caps, sha, cmd)
             settled = cv
+            if cv is not None:
+                code = {"item_index": i, **_command_settlement(sha, cmd, cv)}
             if cv is not None and not cv["met"]:
                 by.append("passing_command")
                 evidence.append(_passing_command_evidence(cmd, sha, cv))
@@ -83606,6 +83702,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             continue
         row.update(verdict="unmet" if by else "met", by=by,
                    judge=details_by_idx.get(i), falsifier=fi)
+        if code is not None:
+            row["code_settlement"] = {k: v for k, v in code.items()
+                                      if k != "item_index"}
         if outcome_parts and tid is not None and tid["verdict"] != "met":
             # The judge never voted on these parts (dropped before the
             # vote): the row carries the diff's verdict for them.
@@ -92130,11 +92229,20 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                    if u.get("item_index") in judge_idx}
             human = (set(routing.get("human_verification") or [])
                      | set(routing.get("not_inspected") or []))
+            code_by_idx = {c["item_index"]: c
+                           for c in routing.get("code_settlements") or []}
             for i in judge_idx:
                 u = hit.get(i)
                 out[i] = {"unmet": u is not None,
                           "by": [u.get("settled_by") or "judge"] if u else [],
                           "evidence": str((u or {}).get("evidence") or "")}
+                if i in code_by_idx:
+                    # What code settled it on this commit (DESIGN §8 *A
+                    # settlement in code is a check, and it is recorded
+                    # where the verdict is*).
+                    out[i]["code_settlement"] = {
+                        k: v for k, v in code_by_idx[i].items()
+                        if k != "item_index"}
                 if u is not None:
                     out[i]["evidence_by"] = {
                         out[i]["by"][0]: out[i]["evidence"][:1200]}
@@ -92962,6 +93070,9 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                         if isinstance(v.get("unmet_parts"), list) else {}),
                      **({"reading_split": dict(v["reading_split"])}
                         if isinstance(v.get("reading_split"), dict) else {}),
+                     **({"code_settlement": dict(v["code_settlement"])}
+                        if isinstance(v.get("code_settlement"), dict)
+                        else {}),
                      # Always written: a stamp without it is of an older
                      # leerie, which could not tell an item no sample read
                      # from a worker-only met.
