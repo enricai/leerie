@@ -680,7 +680,7 @@ def test_a_crash_between_the_back_out_reset_and_its_save_finishes_it(
     conflict = dict(DEFECT, kind="intent_conflict")
     real_save = st.save
     reset_seen = {"n": 0}
-    real_restore = leerie._restore_tree
+    real_restore = leerie._restore_tree_error
 
     async def spy_restore(tree, rev, *, where, branch):
         if where.startswith("back-out of"):
@@ -694,7 +694,7 @@ def test_a_crash_between_the_back_out_reset_and_its_save_finishes_it(
         if reset_seen["n"]:
             raise Crash()
         real_save()
-    monkeypatch.setattr(leerie, "_restore_tree", spy_restore)
+    monkeypatch.setattr(leerie, "_restore_tree_error", spy_restore)
     monkeypatch.setattr(st, "save", crashing_save)
     w = _Workers(staging, [[conflict]])
     with pytest.raises(Crash):

@@ -156,11 +156,11 @@ def test_skip_flag_off_still_invokes_the_gate(leerie, tmp_path, monkeypatch):
 
     async def no_restore(*a, **k):
         restores.append(a)
-        return True
+        return None
 
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
-    monkeypatch.setattr(leerie, "_restore_tree", no_restore)
+    monkeypatch.setattr(leerie, "_restore_tree_error", no_restore)
     judge_checkout_in_place(leerie, monkeypatch)
 
     asyncio.run(leerie._run_integration_judge_gate(

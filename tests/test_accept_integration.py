@@ -398,8 +398,16 @@ def test_without_accept_resume_reinvokes_the_judge(
         mock.stderr = ""
         return mock
 
+    async def clean(*a, **k):
+        # The resume finds staging clean: with every `_run_proc` faked, a
+        # real read would see dirt and reset staging to the fake `abc123`,
+        # a reset that cannot land, which stops the run (#825) — it used to
+        # fail silently and let this test go on.
+        return []
+
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
+    monkeypatch.setattr(leerie, "_tree_dirt", clean)
     judge_checkout_in_place(leerie, monkeypatch)
 
     async def _run():

@@ -2478,8 +2478,8 @@ above is unchanged.
     records its start before its first commit, and a rollback records its
     target in the same save as the decision to make it. The entry is
     dropped in the save that records the step's outcome: kept, or rolled
-    back. A rollback that does not land is dropped too. Its commits stay
-    and ship, flagged in the PR, so it never pins the tip.
+    back. A rollback that does not land has no outcome yet, so its entry
+    stays (*A reset that does not land is pending*, below).
   - *Spans cover what no single step names.* A wave's merge is a span from
     before `integrate.sh` until its integration is decided. The span is
     also dropped when the wave completes, since nothing then takes the
@@ -2492,8 +2492,30 @@ above is unchanged.
   - *Every rewind of the run branch writes ahead.* The two primitives that
     move the run branch back (`_roll_back_round`, and leerie's own restores
     through `_rewind_ahead` / `_rewind_done`) record their target before
-    the reset, and drop it once the reset has run. No other code resets the run branch or
+    the reset, and drop it once the reset has landed. No other code resets the run branch or
     rewrites its ref, and a guard test fails on any that does.
+  - *A reset that does not land is pending.* leerie never ships, and never
+    judges, a commit it decided to take away. When a rewind of the run
+    branch does not land (a stale `index.lock`, a full disk), its entry
+    stays, git's own error is recorded with it (the log, the round's
+    rollback row, the round ledger's `rollback` event with `landed:
+    false`), and the run stops there with that error: a stop the operator
+    can fix, then `resume`. The resume takes the same reset again from the
+    entry, right after staging is set up and before any wave, round or
+    judge reads the tree; one that still does not land stops the run again
+    with git's error. Until it lands the bring-back publishes at most the
+    reset's target, since the entry pins the settled tip. Nothing counts
+    the attempts: the reset is the one leerie decided, and it is taken
+    until it lands. A move *forward* onto a commit a step made on top of
+    the tree's (the re-drive's comment restore) takes nothing away, so one
+    that does not land is that step's own failure, with git's error, not a
+    stop. Run evidence drove this (#825): a delivery re-drive
+    group that broke a case an existing test pins was to be rolled back,
+    the reset did not land, the entry was dropped, and the run went on
+    with the group's commits. No later pass drove the breakage it caused,
+    and the run finished with its 10 newly failing tests on the tree that
+    shipped. The round ledger said `rolled_back`, and git's reason was
+    never read.
   - *The settled tip* is the merge base of the tip and every recorded
     commit: the newest commit none of the pending steps can take away. With
     nothing recorded it is the tip, as before. So a normal run, or a run
@@ -20702,7 +20724,10 @@ files kept) — every step through the run's settings, so the reset and
 for line (`leerie_tree_dirt`), so the two halves are one behaviour. Dirt it
 cannot remove is not the
 orchestrator's own (Fly's root-run subtree collection, §6½, is the one
-known producer) and stops the run there, with the lines. In shell it also checks out the expected branch
+known producer) and stops the run there, with the lines. A reset that does
+not land comes back with git's own error, never a bare "failed". On the run
+branch it is pending, and the run stops with that error (§6 *A reset that
+does not land is pending*). In shell it also checks out the expected branch
 (§8 *The final diff describes the tree that ships*, the resume).
 
 **A rollback says why.** A worker's round whose work is taken away — a
@@ -21093,7 +21118,7 @@ moving.
 
 Second, the contract: the final verdict is of the tree that ships. Several
 steps move staging's HEAD after the last final-verdict stamp — a kept
-re-drive group, a flip rollback that did not land, a re-drive that exits by
+re-drive group, a re-drive that exits by
 raise, conflict or unverified, and a detection that cannot judge the head.
 Each leaves `final_sha` / `final_tree` on the old commit without re-reading
 the items. So each such step re-reads the open and met items on the new head

@@ -3245,38 +3245,45 @@ def test_a_lasting_environment_failure_keeps_the_repair(
     assert gate["residual"]["unmeasured_final"] is True
 
 
-def test_a_failed_reset_is_recorded_not_assumed(leerie, tmp_path,
-                                                monkeypatch, capsys):
+def test_a_failed_reset_stops_the_run_with_gits_error(leerie, tmp_path,
+                                                      monkeypatch, capsys):
     """Round-7 L1: a stale index.lock makes `reset --hard` fail; the gate
-    recorded `rolled_back` while the red repair shipped."""
+    recorded `rolled_back` while the red repair shipped. Since #825 a reset
+    the gate decided and that did not land is pending, never an outcome
+    (DESIGN §6 *A reset that does not land is pending*): the run stops with
+    git's own error, the reset's target stays written ahead (so the
+    bring-back holds the repair back), and no residual says the repair
+    shipped."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     staging = _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
+    before = _git(staging, "rev-parse", "HEAD")
 
     def red_and_locked(p):
         _commit_fix(p)
         (Path(_git(p, "rev-parse", "--git-dir")) / "index.lock").write_text("")
-    _run_gate(leerie, monkeypatch, st, red_and_locked,
-              measured=[{"passed": True, "measured": True},
-                        {"passed": False, "measured": True}])
-    gate = st.data["acceptance"]["gate"]
-    assert gate["rolled_back"] is True and gate["rollback_failed"] is True
-    assert "FAILED" in capsys.readouterr().out
-    assert _git(staging, "log", "-1", "--format=%s") == "conformer: fix add"
-    # What ships is the repair's tree, so the record describes it, not the
-    # pre-repair tree (round-8 L) — and the next run hears that a repair
-    # the gate meant to revert is on the branch, though its sets pass
-    # (round-9 L).
-    assert all(r["passed"] for r in gate["final"])
-    assert gate["residual"] == {"failing_sets": 0, "total_sets": 5,
-                                "cases": [], "rollback_failed": True}
+    with pytest.raises(SystemExit):
+        _run_gate(leerie, monkeypatch, st, red_and_locked,
+                  measured=[{"passed": True, "measured": True},
+                            {"passed": False, "measured": True}])
+    err = capsys.readouterr().err
+    assert "acceptance gate rollback" in err and "index.lock" in err
+    assert "leerie resume" in err
+    disk = json.loads(Path(st.path).read_text())
+    assert disk["unsettled"]["rewind"] == before
+    row = disk["round_rollbacks"][-1]
+    assert row["rolled_back"] is False and "index.lock" in row["error"]
+    gate = disk["acceptance"]["gate"]
+    assert gate["rolled_back"] is True and "residual" not in gate
 
 
-def test_an_unmeasurable_repair_whose_reset_fails_says_so(
-        leerie, tmp_path, monkeypatch):
+def test_an_unmeasurable_repair_whose_reset_fails_stops_the_run(
+        leerie, tmp_path, monkeypatch, capsys):
     """Round-9 M: the residual read "environment failure" when a repair had
-    broken the measurement and its rollback then failed."""
+    broken the measurement and its rollback then failed. Since #825 the
+    rollback that does not land stops the run with git's error instead of
+    handing the next run a residual about a repair that shipped."""
     repo, head = _repo(tmp_path)
     (repo / "requirements.txt").write_text("ok\n")
     _git(repo, "add", "-A")
@@ -3285,28 +3292,22 @@ def test_an_unmeasurable_repair_whose_reset_fails_says_so(
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     st.data["provision"] = {"recipe": [{"kind": "install", "command": [
         "bash", "-c", "grep -qx ok requirements.txt"]}]}
-    _staging(st, repo)
+    staging = _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
+    before = _git(staging, "rev-parse", "HEAD")
 
     def breaks_and_locks(p):
         (p / "requirements.txt").write_text("nonexistent-pkg==0.0.0\n")
         _git(p, "commit", "-qam", "conformer: deps")
         (Path(_git(p, "rev-parse", "--git-dir")) / "index.lock").write_text("")
     monkeypatch.setattr(leerie.asyncio, "sleep", _no_sleep)
-    _run_gate(leerie, monkeypatch, st, breaks_and_locks,
-              measured=[{"passed": False, "measured": True}])
-    res = st.data["acceptance"]["gate"]["residual"]
-    assert res["rollback_failed"] is True and res["unmeasured_final"] is True
-    d = st.run_dir.parent / "run-next"
-    d.mkdir()
-    (d / "orchestrator.exit_code").write_text("0")
-    nxt = leerie.State(st.state_root, "run-next", repo_root=repo)
-    nxt.data = {"task": st.data["task"]}
-    st.save()
-    (st.run_dir / "orchestrator.exit_code").write_text("0")
-    unmet = leerie._prior_delivery_residual(nxt)["acceptance_unmet"]
-    assert unmet["rollback_failed"] is True
-    assert unmet["unmeasured_final"] is True
+    with pytest.raises(SystemExit):
+        _run_gate(leerie, monkeypatch, st, breaks_and_locks,
+                  measured=[{"passed": False, "measured": True}])
+    assert "index.lock" in capsys.readouterr().err
+    disk = json.loads(Path(st.path).read_text())
+    assert disk["unsettled"]["rewind"] == before
+    assert "residual" not in disk["acceptance"]["gate"]
 
 
 def test_a_reset_that_cannot_spawn_is_tried_again(leerie, tmp_path,

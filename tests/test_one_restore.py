@@ -141,7 +141,7 @@ def test_what_the_restore_cannot_remove_stops_the_run_named(
 def test_no_reset_hard_outside_the_primitive():
     """Derived (review round 16 claims H2: five raw `git reset --hard` calls
     in staging bypassed the primitive and its postcondition): the only
-    `reset --hard` in leerie.py is inside `_restore_tree`, and the only one
+    `reset --hard` in leerie.py is inside `_restore_tree_error`, and the only one
     in the scripts is inside `leerie_reset_worktree`."""
     import ast
     tree = ast.parse((REPO_ROOT / "orchestrator" / "leerie.py").read_text())
@@ -156,7 +156,7 @@ def test_no_reset_hard_outside_the_primitive():
             vals = [e.value for e in n.elts if isinstance(e, ast.Constant)]
             if "reset" in vals and "--hard" in vals:
                 hits.append(owner.get(id(n)))
-    assert hits == ["_restore_tree"]
+    assert hits == ["_restore_tree_error"]
     shell = []
     for p in sorted((REPO_ROOT / "scripts").rglob("*.sh")):
         fn = None
@@ -171,11 +171,13 @@ def test_no_reset_hard_outside_the_primitive():
 
 
 def test_a_back_out_whose_reset_does_not_land_never_says_the_work_left(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, capsys):
     """`_run_integration_judge_gate`'s `_back_out` recorded "none of
-    <sid>'s work is in this PR" without checking its reset landed. The
-    primitive's False now stops the run with the sid `blocked`, and the
-    loss is never recorded."""
+    <sid>'s work is in this PR" without checking its reset landed. A reset
+    that does not land now stops the run with git's own error, its target
+    kept written ahead for the resume to take again (DESIGN §6 *A reset
+    that does not land is pending*, #825), and the loss is never
+    recorded."""
     from tests.test_integrate_wave_judge_gate import (
         _conflicting_staging, _state)
     st = _state(leerie, tmp_path)
@@ -185,9 +187,9 @@ def test_a_back_out_whose_reset_does_not_land_never_says_the_work_left(
                    capture_output=True)
 
     async def no_reset(tree, rev, *, where, branch):
-        return False
+        return "fatal: synthetic reset failure"
 
-    monkeypatch.setattr(leerie, "_restore_tree", no_reset)
+    monkeypatch.setattr(leerie, "_restore_tree_error", no_reset)
     # A back-out the gate already decided (the write-ahead marker): the
     # resumed gate finishes it.
     st.data["integration_gate"] = {"feat-001": {
@@ -199,7 +201,9 @@ def test_a_back_out_whose_reset_does_not_land_never_says_the_work_left(
         asyncio.run(leerie._run_integration_judge_gate(
             "feat-001", staging, {"status": "complete"}, [],
             dict(leerie.DEFAULT_CAPS), st, {}, {}))
-    assert "back-out failed" in st.data["blocked"]["feat-001"]
+    assert "synthetic reset failure" in capsys.readouterr().err
+    assert st.data["unsettled"]["rewind"] == pre
+    assert "feat-001" not in (st.data.get("blocked") or {})
     assert not [e for e in (st.data.get("risk_register") or {}).get(
         "feat-001") or [] if e.get("kind") == "integration_content_loss"]
 

@@ -105,9 +105,9 @@ def _break_protected(leerie, monkeypatch, caps):
         return [".github/workflows/ci.yml"]
 
     async def rollback(wt, before, *, where, branch):
-        return True
+        return None
     monkeypatch.setattr(leerie, "_protected_paths_since", touched)
-    monkeypatch.setattr(leerie, "_restore_tree", rollback)
+    monkeypatch.setattr(leerie, "_restore_tree_error", rollback)
     return caps
 
 
@@ -118,9 +118,9 @@ def _break_clobber(leerie, monkeypatch, caps):
         return ["tests/test_s.py"]
 
     async def rollback(wt, before, *, where, branch):
-        return True
+        return None
     monkeypatch.setattr(leerie, "_clobbered_owned_files", clobbered)
-    monkeypatch.setattr(leerie, "_restore_tree", rollback)
+    monkeypatch.setattr(leerie, "_restore_tree_error", rollback)
     return {**caps, "strict_conformer": True}
 
 

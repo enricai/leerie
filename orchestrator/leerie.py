@@ -815,7 +815,7 @@ STATE_FIELDS = (
     # — each valid set {index, valid, dir, defect_files[], control_files[],
     # support_files[], cases{}}; `gate` {initial[], rounds[], final[],
     # before_sha?, pre_tests_passed?, residual?, rolled_back?,
-    # rollback_reason?, rollback_failed?} (IMPLEMENTATION §8 state table).
+    # rollback_reason?} (IMPLEMENTATION §8 state table).
     # Presence-keyed resume checkpoint for the write half; gate.final is
     # the gate half's sentinel.
     "acceptance",
@@ -65770,8 +65770,7 @@ def _acceptance_residual_unbroken(residual: dict | None,
         return _acceptance_result_has_work(set_, files,
                                            ids_by_set.get(str(i)))
     keep = [i for i in residual["sets"] if _work(i)]
-    if (not keep and len(keep) != len(residual["sets"])
-            and not residual.get("rollback_failed")):
+    if not keep and len(keep) != len(residual["sets"]):
         return None
     shown = _acceptance_shown_indices(
         [s_ for s_ in sets if isinstance(s_, dict) and "index" in s_])
@@ -65864,8 +65863,6 @@ def _prior_delivery_residual(st: "State") -> dict | None:
                 # The shipped tree could not be measured, so this is the last
                 # verdict that could be — usually an environment failure.
                 "unmeasured_final": bool(acc_residual.get("unmeasured_final")),
-                # A repair the gate decided to revert is still on the branch.
-                "rollback_failed": bool(acc_residual.get("rollback_failed")),
                 # Failing sets whose names are held back: counted, never
                 # named (DESIGN §8 *Nothing a held-out evaluation produces
                 # reaches a fixer*).
@@ -76959,15 +76956,8 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
     g.pop("final_lacks", None)
     g["final"] = res
     g["final_sha"] = sha
-    keep_rb = (g.get("residual") or {}).get("rollback_failed")
     if _acceptance_any_fails(res):
         g["residual"] = _acceptance_residual_of(res, sets)
-        if keep_rb:
-            g["residual"]["rollback_failed"] = True
-    elif keep_rb:
-        g["residual"] = {"failing_sets": 0,
-                         "total_sets": len(_acceptance_measured(res)),
-                         "cases": [], "rollback_failed": True}
     else:
         g.pop("residual", None)
     acc["gate"] = g
@@ -77093,27 +77083,25 @@ async def _conformer_flip_culprit(st: "State", caps: dict, staging: str,
 
 async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
                                flip: dict, at_start: list[dict] | None
-                               ) -> bool:
+                               ) -> None:
     """Reset staging to `flip["rollback_to"]` (`_roll_back_round`, which
-    says why) and record whether it landed on `flip` — the decision was
-    saved before, so a resume finishes it. In the same save, the gate's
-    `initial` becomes `at_start`, the sets' verdict on the restored commit,
-    when the reset landed; with none (a resume finishing the reset), it is
+    says why; a reset that does not land stops the run) and record it on
+    `flip` — the decision was saved before, so a resume finishes it. In the
+    same save, the gate's `initial` becomes `at_start`, the sets' verdict on
+    the restored commit; with none (a resume finishing the reset), it is
     dropped, and the gate measures the tree it finds."""
-    ok = await _roll_back_round(
+    await _roll_back_round(
         st, staging, flip["rollback_to"], worker="final conformer",
         label=f"round {flip.get('culprit_round')}",
         reason="broke previously passing held-out case(s)",
         causes=("broke_heldout_case",),
         where="final conformer held-out rollback",
         branch=_compute_run_branch(st.run_id))
-    flip["rolled_back"] = ok
-    if not ok:
-        flip["rollback_failed"] = True
-    if ok and at_start is not None:
+    flip["rolled_back"] = True
+    if at_start is not None:
         gate["initial"] = at_start
         gate["initial_sha"] = flip["rollback_to"]
-    elif at_start is None:
+    else:
         gate.pop("initial", None)
         gate.pop("initial_sha", None)
     acc = st.data.get("acceptance") or {}
@@ -77121,7 +77109,6 @@ async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
     st.data["acceptance"] = acc
     _settle(st, "conformer_flip")
     st.save()
-    return ok
 
 
 async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
@@ -77190,9 +77177,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     # The decision and its target, in one save.
                     _unsettle(st, "conformer_flip", flip["rollback_to"])
                 st.save()
-                if (flip.get("rollback_to")
-                        and await _conformer_flip_undo(st, staging, gate,
-                                                       flip, start_results)):
+                if flip.get("rollback_to"):
+                    await _conformer_flip_undo(st, staging, gate, flip,
+                                               start_results)
                     initial = gate["initial"]
     # The latest verdict with results: an errored round carries results
     # only when it committed (and was measured again); otherwise the round
@@ -77423,17 +77410,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             _save_gate()
 
         async def _undo_round(entry: dict) -> None:
-            ok = await _roll_back_round(
+            await _roll_back_round(
                 st, staging, entry["pre_sha"], worker="acceptance repair",
                 label=f"round {entry['round']}",
                 reason=entry["rollback_reason"],
                 causes=entry["rollback_causes"],
                 where="acceptance repair rollback",
                 branch=_compute_run_branch(st.run_id))
-            entry["rolled_back"] = ok
-            if not ok:
-                entry["rollback_failed"] = True
-                gate["rollback_failed"] = True
+            entry["rolled_back"] = True
             _save_gate()
 
         async def _round_unclean(rnd: int, round_pre: str | None,
@@ -77564,7 +77548,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             # At the top, not only after a round: a resume after a round
             # that already passed — or after the rollback decision — must
             # not run another.
-            if (gate.get("rolled_back") or gate.get("rollback_failed")
+            if (gate.get("rolled_back")
                     or not _acceptance_repair_fails(final, sets)):
                 break
             # Each round's own start, on disk before its worker runs: the
@@ -77668,8 +77652,6 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             # Saved per round: a crash before the rollback check must not
             # lose a spent round, or a resume would run it past the cap.
             await _settle_round(entry, prev, prev_sha)
-            if entry.get("rollback_failed"):
-                break
         reason = ""
         # What the gate-wide rule found, typed: a confirmed red test axis
         # unless the sets were left unmeasurable.
@@ -77766,19 +77748,15 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 st.save()
         if gate.get("rolled_back"):
             # Also the path a resume after the decision takes: the reset is
-            # idempotent. Its result is checked, never assumed.
-            if await _roll_back_round(
-                    st, staging, before_sha, worker="acceptance repair",
-                    label="whole gate",
-                    reason=gate.get("rollback_reason") or "no reason recorded",
-                    causes=gate["rollback_causes"],
-                    where="acceptance gate rollback",
-                    branch=_compute_run_branch(st.run_id)):
-                final = initial
-            else:
-                gate["rollback_failed"] = True
-                # `final` keeps describing the repair's tree: it is what
-                # ships.
+            # idempotent. One that does not land stops the run.
+            await _roll_back_round(
+                st, staging, before_sha, worker="acceptance repair",
+                label="whole gate",
+                reason=gate.get("rollback_reason") or "no reason recorded",
+                causes=gate["rollback_causes"],
+                where="acceptance gate rollback",
+                branch=_compute_run_branch(st.run_id))
+            final = initial
     if (not gate.get("audited") and _acceptance_measured(final)
             and _acceptance_any_fails(final)):
         # A set still failing after the repair rounds is audited and, on any
@@ -77830,13 +77808,6 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         else:
             log("phase 5: acceptance gate — held-out sets pass on the "
                 "integrated tree")
-    if gate.get("rollback_failed"):
-        # The repair the gate decided to revert ships anyway: the next run
-        # must hear of it even when its sets pass (a red test axis).
-        res = gate.setdefault("residual", {
-            "failing_sets": 0,
-            "total_sets": len(_acceptance_measured(final)), "cases": []})
-        res["rollback_failed"] = True
     acc["gate"] = gate
     st.data["acceptance"] = acc
     # The gate has its verdict: its rounds are no longer its to take back.
@@ -77944,8 +77915,8 @@ def _acceptance_round_kept(entry: dict) -> bool:
 def _acceptance_residual_add(old: object, new: dict) -> dict:
     """The residual `old` with the failing sets of `new` (an
     `_acceptance_residual_of` of sets `old` holds nothing of) added: what
-    `old` records is kept as it is, its flags (`unmeasured_final`,
-    `rollback_failed`) included (DESIGN §8 *An unmeasured held-out set is
+    `old` records is kept as it is, its `unmeasured_final` flag
+    included (DESIGN §8 *An unmeasured held-out set is
     unfinished work*)."""
     out = dict(old) if isinstance(old, dict) else {}
     for k in ("failing_sets", "held_back_failing_sets", "total_sets"):
@@ -78086,7 +78057,8 @@ ROLLBACK_GAP_SOURCE = "round_rolled_back"
 def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
                            *, causes: Iterable[str], pre_sha: str,
                            post_sha: str = "", landed: bool = True,
-                           within_round: bool = False) -> None:
+                           within_round: bool = False,
+                           error: str | None = None) -> None:
     """Say why a worker's round was rolled back (DESIGN §8 *A rollback says
     why*): a `round_rollbacks` row, a log line and a `Not verified by this
     run` entry, all from the one reason, and its typed `causes` (each in
@@ -78105,7 +78077,7 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
             f"{reason}")
     else:
         log(f"  WARNING: {worker} {label}: rollback to {pre_sha[:12] or '?'} "
-            f"FAILED, its commits remain — {reason}")
+            f"did not land — git: {error} — {reason}")
     data = getattr(st, "data", None)
     if not isinstance(data, dict):
         return
@@ -78116,13 +78088,16 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
     if prior is not None:
         rows.remove(prior)
         post_sha = str(prior.get("post_sha") or "") or post_sha
-    rows.append({"site": site, "worker": worker, "label": label,
-                 "reason": reason, "causes": causes, "pre_sha": pre_sha,
-                 "post_sha": post_sha, "rolled_back": landed})
+    row = {"site": site, "worker": worker, "label": label,
+           "reason": reason, "causes": causes, "pre_sha": pre_sha,
+           "post_sha": post_sha, "rolled_back": landed}
+    if not landed:
+        row["error"] = error
+    rows.append(row)
     data["round_rollbacks"] = rows
     _ledger_rollback(st, worker, label, reason, causes, pre_sha=pre_sha,
                      post_sha=post_sha, landed=landed,
-                     within_round=within_round)
+                     within_round=within_round, error=error)
     # What the reviewer is to do first: `_PR_ENTRY_MAX` cuts the reason, and
     # must not cut that.
     what = ("check whether this PR still needs what it tried, since its "
@@ -78357,7 +78332,8 @@ def _close_round(st: "State", worker: str, label: str, *, end_sha: str,
 
 def _ledger_rollback(st: "State", worker: str, label: str, reason: str,
                      causes: list[str], *, pre_sha: str, post_sha: str,
-                     landed: bool, within_round: bool = False) -> None:
+                     landed: bool, within_round: bool = False,
+                     error: str | None = None) -> None:
     """A rollback's `rollback` event; the round it took away, when open, ends
     `rolled_back` with its causes (`_close_round`). One back to a commit the
     open round made (`within_round`) took away only what came after it: the
@@ -78373,6 +78349,7 @@ def _ledger_rollback(st: "State", worker: str, label: str, reason: str,
                  begin=rec.get("begin") if isinstance(rec, dict) else None,
                  kind=worker, label=label, causes=causes, reason=reason,
                  pre_sha=pre_sha, post_sha=post_sha, landed=landed,
+                 error=error,
                  round_open=isinstance(rec, dict),
                  within_round=isinstance(rec, dict) and within_round)
 
@@ -78509,7 +78486,8 @@ def _settle_prefixed(st: "State", *prefixes: str) -> None:
 
 def _settle(st: "State", key: str) -> None:
     """Drop `key`: the step it named has its outcome (kept, rolled back, or a
-    rollback that did not land, whose commits ship)."""
+    rollback that landed). A rollback that did not land is not an outcome:
+    its entry stays (DESIGN §6 *A reset that does not land is pending*)."""
     for record in _settle_records(st):
         reg = record.get("unsettled")
         if not isinstance(reg, dict):
@@ -78546,28 +78524,34 @@ async def _roll_back_round(st: "State", tree: str | Path, rev: str, *,
                            worker: str, label: str, reason: str,
                            causes: Iterable[str], where: str,
                            branch: str | None) -> bool:
-    """Roll a worker's round back to `rev` (`_restore_tree`, whose `where`
-    names the step) and record why (`_record_round_rollback`). The one way
-    to take a round's work away: the reason and its typed `causes` are
-    required arguments, so no round is reset without them. Returns the reset's result. On the run
-    branch the target is written ahead (`rewind`, DESIGN §6 *Only a settled
-    tip is brought back*) and dropped once the reset has run, landed or
-    not: a rollback that did not land leaves commits that ship."""
+    """Roll a worker's round back to `rev` (`_restore_tree_error`, whose
+    `where` names the step) and record why (`_record_round_rollback`, with
+    git's own error when the reset did not land). The one way to take a
+    round's work away: the reason and its typed `causes` are required
+    arguments, so no round is reset without them. Returns whether the reset
+    landed. On the run branch the target is written ahead (`rewind`, DESIGN
+    §6 *Only a settled tip is brought back*) and dropped once the reset has
+    landed; a reset that did not land keeps it and stops the run with git's
+    error (`_stop_for_unlanded_rewind`), so on the run branch this returns
+    only True."""
     head = await _branch_head_sha(str(tree))
     within = await _rollback_within_round(st, tree, rev, worker, label)
     rewind = _is_run_branch(st, branch)
     if rewind:
         _rewind_ahead(st, rev)
-    ok = await _restore_tree(tree, rev, where=where, branch=branch)
-    if rewind:
+    error = await _restore_tree_error(tree, rev, where=where, branch=branch)
+    if rewind and error is None:
         _settle(st, "rewind")
     _record_round_rollback(st, worker, label, reason, causes=causes,
                            pre_sha=rev,
                            post_sha="" if head == rev else (head or ""),
-                           landed=ok, within_round=within)
+                           landed=error is None, within_round=within,
+                           error=error)
     if rewind:
         _save_if_state(st)
-    return ok
+        if error is not None:
+            _stop_for_unlanded_rewind(where, rev, error)
+    return error is None
 
 
 async def _rollback_within_round(st: "State", tree: str | Path, rev: str,
@@ -78596,14 +78580,98 @@ def _rewind_ahead(st: "State", rev: str) -> None:
 
 
 def _rewind_done(st: "State") -> None:
-    """The reset has run, landed or not: a reset that did not land leaves
-    commits that ship, so it pins nothing."""
+    """The reset has landed: its target pins nothing any more."""
     _settle(st, "rewind")
     _save_if_state(st)
 
 
+def _stop_for_unlanded_rewind(where: str, rev: str, error: str) -> None:
+    """A reset of the run branch did not land: the run stops with git's own
+    error, its `rewind` entry kept on disk, so the bring-back holds the
+    commits back and the resume takes the reset again first
+    (`_retake_pending_rewind`; DESIGN §6 *A reset that does not land is
+    pending*). leerie never ships or judges a commit it decided to take
+    away."""
+    die(f"{where}: the run branch could not be reset to {rev[:12] or '?'} — "
+        f"git: {error}. leerie decided to take the commits after it away, so "
+        "they are held back from the bring-back and nothing judges them; "
+        "fix the cause, then `leerie resume` takes the reset again (DESIGN "
+        "§6 *A reset that does not land is pending*).")
+
+
+async def _rewind_run_branch(st: "State", tree: str | Path, rev: str, *,
+                             where: str, forward: bool = False) -> str | None:
+    """Reset the run branch's tree to `rev` for a step that is no worker's
+    round (a back-out, a restart, a resume's restore): written ahead
+    (`_rewind_ahead`), restored (`_restore_tree_error`, DESIGN §8 *One
+    restore*), and settled once it has landed (`_rewind_done`). A reset that
+    did not land stops the run with git's error, its entry kept
+    (`_stop_for_unlanded_rewind`). `forward`: `rev` descends from the tree's
+    commit (a step moving staging onto a commit it made), so a reset that
+    did not land takes nothing away — the entry is settled and git's error
+    returned for the caller's own failure path. None when it landed."""
+    _rewind_ahead(st, rev)
+    error = await _restore_tree_error(tree, rev, where=where,
+                                      branch=_compute_run_branch(st.run_id))
+    if error is not None and not forward:
+        _stop_for_unlanded_rewind(where, rev, error)
+    _rewind_done(st)
+    return error
+
+
+async def _retake_pending_rewind(st: "State") -> None:
+    """A reset of the run branch a stopped process decided and did not land
+    — its `rewind` entry still recorded (`_repo_record`: the bound
+    repository's) — is taken again on its staging tree, before any wave,
+    round or judge reads it (DESIGN §6 *A reset that does not land is
+    pending*). Its rollback rows that read not landed then read landed. A
+    reset that still does not land stops the run again with git's error.
+    Nothing when nothing is pending."""
+    reg = _repo_record(st.data).get("unsettled")
+    rev = reg.get("rewind") if isinstance(reg, dict) else None
+    if not rev:
+        return
+    log(f"resume: taking the pending reset of the run branch to {rev[:12]} "
+        "again before anything reads the tree")
+    await _rewind_run_branch(st, _staging_path(st.run_dir), rev,
+                             where="resume of a reset that did not land")
+    # Landed (a reset that did not stopped the run above): only now do its
+    # rows read so.
+    for row in st.data.get("round_rollbacks") or []:
+        if isinstance(row, dict) and row.get("pre_sha") == rev \
+                and row.get("rolled_back") is False:
+            row["rolled_back"] = True
+            row["retaken"] = True
+    st.save()
+
+
 async def _restore_tree(tree: str | Path, rev: str, *, where: str,
                         branch: str | None) -> bool:
+    """`_restore_tree_error`, as whether the reset landed: for a tree that is
+    not the run branch (a subtask tree, a disposable checkout). A reset that
+    did not land is logged with git's own error."""
+    error = await _restore_tree_error(tree, rev, where=where, branch=branch)
+    if error is not None:
+        log(f"  WARNING: {where}: {tree} was not reset to "
+            f"{rev[:12] or '?'} — git: {error}")
+    return error is None
+
+
+def _git_failure(proc: subprocess.CompletedProcess) -> str | None:
+    """A git step's own error, its first non-empty stderr line (else its
+    exit status); None when it succeeded."""
+    if proc.returncode == 0:
+        return None
+    err = proc.stderr
+    if isinstance(err, bytes):
+        err = err.decode(errors="replace")
+    line = next((ln.strip() for ln in (err or "").splitlines()
+                 if ln.strip()), "")
+    return line or f"exit status {proc.returncode}"
+
+
+async def _restore_tree_error(tree: str | Path, rev: str, *, where: str,
+                              branch: str | None) -> str | None:
     """THE restore primitive (DESIGN §8 *One restore*): `tree` back to `rev`
     with nothing uncommitted — leerie's settings copied back over the run
     repository's (`_restore_settings`), the owner's write bits restored
@@ -78616,14 +78684,15 @@ async def _restore_tree(tree: str | Path, rev: str, *, where: str,
     --hard <rev>` (ending any merge), `git clean -ffdq` (nested
     repositories too; ignored files kept) — every git step through the
     run's settings (`_git_view`), so the reset and `clean` see what the
-    checker sees. True when HEAD is then `rev`, on `branch`; False when the
-    reset did not land (a stale index.lock: the caller's own failure path).
-    Its postcondition is I1's checker, the branch line included: dirt
+    checker sees. None when HEAD is then `rev`, on `branch`; else git's own
+    error for the reset that did not land (a stale index.lock: the caller's
+    own failure path — on the run branch a stop, DESIGN §6 *A reset that
+    does not land is pending*). Its postcondition is I1's checker, the branch line included: dirt
     `_tree_dirt` still reads after a reset that landed is not the
     orchestrator's own, and stops the run there with the lines (`where`
     names the step)."""
     if not rev:
-        return False
+        return "no commit to reset to"
     await asyncio.to_thread(_restore_settings, tree)
     prefix, env = await asyncio.to_thread(_git_view, tree)
     await asyncio.to_thread(_restore_write_bits, tree)
@@ -78642,35 +78711,44 @@ async def _restore_tree(tree: str | Path, rev: str, *, where: str,
                             "--stdin"], input=paths, capture_output=True,
                            check=False, env=env)
     await asyncio.to_thread(_drop_lying_index, tree, prefix, env)
-    landed = False
+    error: str | None = "HEAD could not be read after the reset"
     # Up to three attempts, a second apart: a spawn failure (EAGAIN) on the
     # reset or an unreadable HEAD afterwards is not yet a failed reset.
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(1)
         try:
+            failed = None
             if branch:
-                subprocess.run(["git", *prefix, "checkout", "-q", "-f",
-                                branch],
-                               capture_output=True, check=False, env=env)
-            subprocess.run(["git", *prefix, "reset", "-q", "--hard", rev],
-                           capture_output=True, check=False, env=env)
+                failed = _git_failure(subprocess.run(
+                    ["git", *prefix, "checkout", "-q", "-f", branch],
+                    capture_output=True, text=True, check=False, env=env))
+            failed = _git_failure(subprocess.run(
+                ["git", *prefix, "reset", "-q", "--hard", rev],
+                capture_output=True, text=True, check=False,
+                env=env)) or failed
             on = subprocess.run(["git", *prefix, "symbolic-ref", "-q", "HEAD"],
                                 capture_output=True, text=True, check=False,
                                 env=env).stdout.strip()
-        except OSError:
+        except OSError as e:
+            error = f"git could not be started: {e}"
             continue
         head = await _branch_head_sha(str(tree))
         if head:
-            landed = head == rev and (not branch
-                                      or on == f"refs/heads/{branch}")
+            if head != rev:
+                error = failed or f"HEAD is at {head[:12]}, not {rev[:12]}"
+            elif branch and on != f"refs/heads/{branch}":
+                error = failed or (f"HEAD is not on {branch} "
+                                   f"({on or 'detached'})")
+            else:
+                error = None
             break
     # The reset moved the branch in the tree's own repository; leerie takes
     # it into the run repository (DESIGN §6 *A repository per committing
     # tree (I6)*), whether or not it landed.
     await _take_after_worker(tree)
-    if not landed:
-        return False
+    if error is not None:
+        return error
     subprocess.run(["git", *prefix, "clean", "-ffdq"], capture_output=True,
                    check=False, env=env)
     left = await _tree_dirt(tree, branch=branch)
@@ -78683,7 +78761,7 @@ async def _restore_tree(tree: str | Path, rev: str, *, where: str,
             + (f" (+{len(lines) - 20} more)" if len(lines) > 20 else "")
             + ". Not the orchestrator's own files (DESIGN §8 *One "
             "restore*); remove them, then `leerie resume`.")
-    return True
+    return None
 
 
 async def _acceptance_write_or_skip(task: str, st: "State", caps: dict,
@@ -90689,14 +90767,14 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
         return unmade("the commit putting its tests' comments back was not "
                       "made")
     if head != post_sha:
-        _rewind_ahead(st, head)
-        if not await _restore_tree(
-                staging, head, where="re-drive comment restore",
-                branch=_compute_run_branch(st.run_id)):
-            _rewind_done(st)
+        # Onto a commit this step made on top of the round's: a move that
+        # does not land takes nothing away, and the step is not made.
+        error = await _rewind_run_branch(st, staging, head,
+                                         where="re-drive comment restore",
+                                         forward=True)
+        if error is not None:
             return unmade("staging was not moved to the commit putting its "
-                          "tests' comments back")
-        _rewind_done(st)
+                          f"tests' comments back (git: {error})")
     kept_files = sorted({u[0] for u in needs})
     rec: dict = {"sha": head, "base": base,
                  "restored": [f for f in agreed if f not in kept_files],
@@ -91663,9 +91741,8 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict],
         if ge.get("rolled_back"):
             a.update(outcome="rolled_back", fixed=[],
                      reason=str(ge.get("rollback_reason") or ""))
-        elif ge.get("no_change") or ge.get("rollback_failed"):
-            a.update(outcome="no_change" if ge.get("no_change")
-                     else "rollback_failed", fixed=[])
+        elif ge.get("no_change"):
+            a.update(outcome="no_change", fixed=[])
         else:
             a.update(outcome="kept", fixed=sorted(
                 set(ge.get("base_form_fixed") or []) & set(n["cases"])))
@@ -93694,7 +93771,7 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
         log(f"phase 5: acceptance gate — repair round {pending['round']} "
             f"rolled back to {str(pending['rollback_to'])[:12]}: "
             f"{pending['reason']}")
-        ok = await _roll_back_round(
+        await _roll_back_round(
             st, staging, pending["rollback_to"], worker="acceptance repair",
             label=f"round {pending['round']}", reason=pending["reason"],
             causes=("regressed_met_item",),
@@ -93702,15 +93779,8 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
             branch=_compute_run_branch(st.run_id))
         gate = dict((st.data.get("acceptance") or {}).get("gate") or {})
         pending = gate["item_flips"][-1]
-        pending["landed"] = ok
+        pending["landed"] = True
         _settle(st, "item_flip")
-        if not ok:
-            pending["rollback_failed"] = True
-            save_gate(gate)
-            log("  WARNING: acceptance gate: a flip's rollback did not land "
-                "— the round's commits stay on staging")
-            await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
-            return
         by_round: dict[int, list[dict]] = {}
         for c in pending.get("culprits") or []:
             by_round.setdefault(int(c["round"]), []).append(c)
@@ -94366,8 +94436,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     was recorded for its commit (`_redrive_step`), so a replay walks the
     path the group took from `drive_sha` and measures only on HEAD. Closes
     the group's charge, settles and pops `in_flight`. Returns the pass state
-    the loop carries to its next group: `{F, H, H_known, ids_before, stop}`
-    (`stop`: a rollback that did not land)."""
+    the loop carries to its next group: `{F, H, H_known, ids_before}`."""
 
     def _save() -> None:
         st.data["delivery_redrive"] = rec
@@ -94410,9 +94479,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     # its ledger `end` reads its cases from.
     after_fail: dict | None = None
 
-    def result(stop: bool) -> dict:
+    def result() -> dict:
         return {"F": F, "H": H, "H_known": H_known,
-                "ids_before": ids_before, "stop": stop}
+                "ids_before": ids_before}
 
 
     post_sha = vrec["drive_sha"]
@@ -95011,15 +95080,14 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
                     + _redrive_contest_text(c_))
             ge["rollback_reason"] = _redrive_rollback_reason(ge)
-            ok = await _roll_back_round(
+            await _roll_back_round(
                 st, staging, pre_sha, worker="delivery re-drive",
                 label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
                 causes=_redrive_rollback_causes(ge),
                 where="re-drive rollback",
                 branch=_compute_run_branch(st.run_id))
-            ge["rolled_back"] = ok
-            passed = (_redrive_passing_rollback(ge, live)
-                      if ok else [])
+            ge["rolled_back"] = True
+            passed = _redrive_passing_rollback(ge, live)
             if passed:
                 # It fixed these items and was undone for harm
                 # elsewhere: the first time, their keys read
@@ -95038,7 +95106,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         if len(rp[hk]) == 1:
                             handed.discard(hk)
                 rec["evidence_handed"] = sorted(handed)
-            if ok and withdrawn:
+            if withdrawn:
                 # The evidence changed, not the tree: no re-read
                 # the tree's moves trigger reaches these items, so
                 # they are read now without the withdrawn probe.
@@ -95051,18 +95119,6 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         st, ver, now_sha,
                         await _committed_tree_sha(str(staging)))
                     _save()
-            if not ok:
-                ge["rollback_failed"] = True
-                log("  WARNING: delivery re-drive: stopping with the "
-                    "group's commits on staging")
-                rec["rollback_failed"] = True
-                await _settle_redrive_group(
-                    st, rec, staging, rnd, gi, _redrive_group_items(
-                        live, after_fail, ge.get("probes_after")))
-                _settle(st, "redrive")
-                _charge_redrive_time(st, _worker_seconds() - w0)
-                _save()
-                return result(stop=True)
             have = {n["key"] for n in rec["pending_controls"]}
             for k in newv["new"]:
                 if k not in have:
@@ -95215,7 +95271,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             live, after_fail, ge.get("probes_after")))
     _settle(st, "redrive")
     _save()
-    return result(stop=False)
+    return result()
 
 
 def _redrive_group_items(live: list[dict], failing: dict | None,
@@ -95299,14 +95355,13 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
                                "--is-ancestor", want, head])
         if anc.returncode != 0:
             return False
-        if not await _roll_back_round(
-                st, staging, want, worker="delivery re-drive", label=label,
-                reason="a step of its verdict was cut off before it was "
-                       "recorded",
-                causes=("interrupted",),
-                where="re-drive resume",
-                branch=_compute_run_branch(st.run_id)):
-            return False
+        await _roll_back_round(
+            st, staging, want, worker="delivery re-drive", label=label,
+            reason="a step of its verdict was cut off before it was "
+                   "recorded",
+            causes=("interrupted",),
+            where="re-drive resume",
+            branch=_compute_run_branch(st.run_id))
     # Only a clean tree on the recorded commit matches the record: what
     # stands beside it (a verdict step that raised in this process leaves
     # its files; no resume reset them) is unknown, so the group is undone.
@@ -95847,33 +95902,27 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
 
     async def roll_back_kept_from(kept: list[tuple[int, int, dict]], at: int,
                                   reason: str, causes: tuple[str, ...]
-                                  ) -> bool:
+                                  ) -> None:
         # Kept group `at` goes, and every kept group after it, which was
         # built on its commit (one restore: staging back to its start); what
         # they were handed is open again. A reset that does not land stops
-        # the re-drive with their commits on staging.
+        # the run (`_roll_back_round`).
         r0, g0, ge0 = kept[at]
         label = f"r{r0}g{g0}"
-        ok = await _roll_back_round(
+        await _roll_back_round(
             st, staging, ge0["pre_sha"], worker="delivery re-drive",
             causes=causes, label=label, reason=reason,
             where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
-        if ok:
-            for r_, g_, ge_ in kept[at:]:
-                ge_["rolled_back"] = True
-                ge_["rollback_reason"] = (
-                    reason if (r_, g_) == (r0, g0)
-                    else f"built on {label}, rolled back: {reason}")
-                _redrive_base_form_unkept(rec, r_, g_,
-                                          ge_["rollback_reason"])
+        for r_, g_, ge_ in kept[at:]:
+            ge_["rolled_back"] = True
+            ge_["rollback_reason"] = (
+                reason if (r_, g_) == (r0, g0)
+                else f"built on {label}, rolled back: {reason}")
+            _redrive_base_form_unkept(rec, r_, g_, ge_["rollback_reason"])
         _redrive_defects_unkept(rec)
-        if not ok:
-            ge0["rollback_failed"] = True
-            rec["rollback_failed"] = True
-        return ok
 
-    async def roll_back_flips(culprits: list[tuple[dict, dict]]) -> bool:
+    async def roll_back_flips(culprits: list[tuple[dict, dict]]) -> None:
         # The earliest culprit goes, and every kept group after it.
         kept = _redrive_kept_groups(rec)
         pos = {(r_, g_): n for n, (r_, g_, _ge) in enumerate(kept)}
@@ -95895,17 +95944,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         for r_, g_, ge_ in kept[at:]:
             if by_group.get((r_, g_)):
                 ge_["flip_regressed"] = by_group[(r_, g_)]
-        ok = await roll_back_kept_from(kept, at, reason,
-                                       ("regressed_met_item",))
+        await roll_back_kept_from(kept, at, reason, ("regressed_met_item",))
         rec.setdefault("flip_rollbacks", []).append({
             "group": label, "pre_sha": first["pre_sha"],
-            "items": [c["item_index"] for c, _s in culprits],
-            "landed": ok})
-        if not ok:
-            log("  WARNING: delivery re-drive: a flip's rollback did not "
-                "land — stopping with the group's commits on staging")
-            _save()
-            return False
+            "items": [c["item_index"] for c, _s in culprits]})
         have = {n["key"] for n in rec["pending_controls"]}
         for c, smp in culprits:
             i = c["item_index"]
@@ -95914,14 +95956,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     i, normalized[i]["item"], smp))
         log(f"  delivery re-drive: {label} rolled back — {reason}")
         _save()
-        return True
 
     async def roll_back_unfixed_defects() -> bool:
         # A group whose zero progress waited for the judgment of the
         # solution defects it was handed, which reported every one of them
         # again: it fixed nothing it could be measured on (DESIGN §8
         # *Delivery re-drive* rule 4; #784). The earliest goes, and every
-        # kept group after it. True when a rollback landed.
+        # kept group after it. True when one was rolled back.
         unfixed = _redrive_unfixed_defect_groups(rec)
         if not unfixed:
             return False
@@ -95932,13 +95973,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             "it fixed no failing case it could be measured on, and the "
             "judgment after it reported again every solution defect it was "
             "handed: " + ", ".join(ge0["zero_progress_deferred"]))
-        ok = await roll_back_kept_from(kept, at, reason, ("no_progress",))
-        if not ok:
-            log("  WARNING: delivery re-drive: a rollback of a group that "
-                "fixed nothing did not land — stopping with the group's "
-                "commits on staging")
-            _save()
-            return False
+        await roll_back_kept_from(kept, at, reason, ("no_progress",))
         ge0["zero_progress"] = True
         log(f"  delivery re-drive: r{r0}g{g0} rolled back — {reason}")
         _save()
@@ -95966,10 +96001,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     while True:
         # Whether any group drove this pass: the outer re-entry below re-enters
         # only after real work (a drive always charges the budget), so a pass
-        # that drives nothing — a failed rollback, a head it could not read,
-        # every group skipped, no open work left — cannot spin here.
+        # that drives nothing — a head it could not read, every group
+        # skipped, no open work left — cannot spin here.
         drove_this_pass = False
-        while not rec.get("rollback_failed"):
+        while True:
             if float(st.data.get("redrive_spent_sec") or 0.0) >= budget:
                 log("  delivery re-drive: redrive_budget_sec spent — stopping")
                 stopped_on_budget = True
@@ -96344,13 +96379,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                          f"r{rnd} g{gi}", unclean)
                     ge["rollback_reason"] = _unclean_reason("its implementer",
                                                             unclean)
-                    ok = await _roll_back_round(
+                    await _roll_back_round(
                         st, staging, pre_sha, worker="delivery re-drive",
                         label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
                         causes=("unclean_tree",),
                         where="re-drive rollback",
                         branch=_compute_run_branch(st.run_id))
-                    ge["rolled_back"] = ok
+                    ge["rolled_back"] = True
                     _redrive_base_form_settled(rec, bf_live, ge)
                     _redrive_keep_both_settled(rec, kb_live, ge)
                     drove = True
@@ -96361,13 +96396,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         st, rec, staging, rnd, gi, _redrive_group_items(
                             live, None, ge.get("probes_after")))
                     _settle(st, "redrive")
-                    if not ok:
-                        ge["rollback_failed"] = True
-                        rec["rollback_failed"] = True
-                        log("  WARNING: delivery re-drive: stopping with the "
-                            "group's commits on staging")
-                        _save()
-                        break
                     _save()
                     continue
                 drove = True
@@ -96418,8 +96446,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 F, H, H_known = got["F"], got["H"], got["H_known"]
                 ids_before = got["ids_before"]
                 trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
-                if got["stop"]:
-                    break
                 # A group kept with its zero progress waiting for the
                 # judgment of the defects it was handed is judged now, on its
                 # own tree, before any group builds on it (rule 4; #784): one
@@ -96437,8 +96463,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             H_known, _u = await measure(
                                 held, f"redrive-defects-r{rnd}g{gi}-held")
                             H = dict(H_known)
-                    elif rec.get("rollback_failed"):
-                        break
             if not drove:
                 break
             now = await _branch_head_sha(str(staging))
@@ -96528,7 +96552,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                          if smp is not None else None)
                     if c is not None:
                         culprits.append((c, smp))
-                if culprits and await roll_back_flips(culprits):
+                if culprits:
+                    await roll_back_flips(culprits)
                     now = await _branch_head_sha(str(staging))
                     now_tree = await _committed_tree_sha(str(staging))
                     # What the rolled-back groups had fixed is open again,
@@ -98426,21 +98451,23 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 continue
             pre = str(m.get("pre_sha") or "")
             tree = _subtask_worktree_path(leerie_dir, sid)
-            ok = False
+            error: str | None = "no commit to put the branch back to"
             if pre and tree.is_dir():
-                ok = await _restore_tree(
+                error = await _restore_tree_error(
                     tree, pre, where="re-drive rollback",
                     branch=_compute_subtask_branch(st.run_id, sid))
             elif pre and st.repo_root:
                 ref = f"refs/heads/leerie/subtasks/{st.run_id}/{sid}"
-                ok = (await _run_proc(["git", "--git-dir", str(_run_repo(st)),
-                                      "update-ref", ref, pre])).returncode == 0
+                error = _git_failure(await _run_proc(
+                    ["git", "--git-dir", str(_run_repo(st)), "update-ref",
+                     ref, pre]))
                 # A tree repository the tree outlived would hand the round's
                 # commits back at the next take (`leerie_tree` takes a stale
                 # one): it goes, untaken (DESIGN §6 *A repository per
                 # committing tree (I6)*).
                 await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
                                         tree.name, take=False)
+            ok = error is None
             statuses = st.data.setdefault("subtask_status", {})
             if ok and m.get("status"):
                 statuses[sid] = m["status"]
@@ -98469,7 +98496,8 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                     st, f"{m.get('kind')} re-drive",
                     f"{sid} round {m.get('round')}",
                     "interrupted before it reached a verdict",
-                    causes=("interrupted",), pre_sha=pre, landed=ok)
+                    causes=("interrupted",), pre_sha=pre, landed=ok,
+                    error=error)
             log(f"  {sid}: {m.get('kind')} re-drive round {m.get('round')} was "
                 "interrupted — "
                 + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
@@ -103152,29 +103180,17 @@ async def _back_out_unmerged(st: State, staging: Path, sid: str,
     `integrate.sh` ran — a failing integrator may have committed anyway),
     and settle `sid` `unconverged` with its lost work recorded, so the wave
     continues. The record carries `outcome: "backed_out"`, which a resume
-    skips. A reset that does not land is the one state left to `die()` on:
-    the repository, not the merge, is then broken."""
+    skips. A reset that does not land stops the run with git's error, and
+    the resume takes it again (`_rewind_run_branch`, DESIGN §6 *A reset that
+    does not land is pending*)."""
     # Untracked files too (ignored ones kept): the next worker in staging
     # starts from the tree I1 held (DESIGN §8 *A worker leaves its tree
     # clean*), never one with this merge's leftovers in it.
-    _rewind_ahead(st, pre_sha)
-    await _restore_tree(staging, pre_sha, where=f"back-out of {sid}",
-                        branch=_compute_run_branch(st.run_id))
-    _rewind_done(st)
-    head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
-    if not pre_sha or head != pre_sha:
-        st.data.setdefault("blocked", {})[sid] = (
-            f"integration back-out failed: staging is at {head or '?'}, "
-            f"not {pre_sha or '?'}")
-        st.save()
-        die(f"could not back {sid} out of the run branch: `git reset --hard "
-            f"{pre_sha or '<unknown>'}` left staging at {head or 'no HEAD'} "
-            f"({reason}). The staging worktree needs a manual look before "
-            "`resume`.")
+    await _rewind_run_branch(st, staging, pre_sha, where=f"back-out of {sid}")
     st.data.setdefault("integration_gate", {})[sid] = {
         "defects": [], "advisories": [], "merge_commit_sha": "",
         "accepted": False, "outcome": "backed_out",
-        "fallback_reason": reason, "reset_to": head}
+        "fallback_reason": reason, "reset_to": pre_sha}
     _record_integration_loss(
         st, sid, f"backed out of the run branch ({reason}); none of "
         f"{sid}'s work is in this PR", [])
@@ -103228,11 +103244,8 @@ async def _run_integration_judge_gate(
     if await _tree_dirt(staging, branch=run_branch) != []:
         tip = (await _git_text(staging, "rev-parse", "--verify", "-q",
                                f"refs/heads/{run_branch}") or "").strip()
-        _rewind_ahead(st, tip)
-        await _restore_tree(staging, tip,
-                            where=f"integration gate for {sid} (resume)",
-                            branch=run_branch)
-        _rewind_done(st)
+        await _rewind_run_branch(
+            st, staging, tip, where=f"integration gate for {sid} (resume)")
     flight = rec.get("in_round")
     if isinstance(flight, dict) and flight.get("pre") \
             and not rec.get("backing_out"):
@@ -103279,11 +103292,9 @@ async def _run_integration_judge_gate(
         if anc.returncode == 1:
             log(f"  integration gate for {sid}: the recorded merge "
                 f"{rec_merge[:12]} is not on staging; restoring it")
-            _rewind_ahead(st, rec_merge)
-            await _restore_tree(staging, rec_merge,
-                                where=f"integration gate for {sid} (resume)",
-                                branch=run_branch)
-            _rewind_done(st)
+            await _rewind_run_branch(
+                st, staging, rec_merge,
+                where=f"integration gate for {sid} (resume)")
     head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
     merge_sha = rec.get("merge_commit_sha") or head
     parents = (await _git_text(staging, "rev-list", "--parents", "-n", "1",
@@ -103321,24 +103332,10 @@ async def _run_integration_judge_gate(
             _persist()
         target = (await _git_text(staging, "rev-parse", "--verify", "-q",
                                   f"{merge_sha}^1") or "").strip()
-        _rewind_ahead(st, target)
-        if not await _restore_tree(staging, target,
-                                   where=f"back-out of {sid}",
-                                   branch=run_branch):
-            _rewind_done(st)
-            # The record must never say the work left the PR when the
-            # reset did not land (review round 16 claims H2).
-            head_now = (await _git_text(staging, "rev-parse", "HEAD")
-                        or "").strip()
-            st.data.setdefault("blocked", {})[sid] = (
-                f"integration back-out failed: staging is at "
-                f"{head_now or '?'}, not {target or '?'}")
-            st.save()
-            die(f"could not back {sid} out of the run branch: the reset to "
-                f"{target[:12] or '<unknown>'} left staging at "
-                f"{head_now[:12] or 'no HEAD'} ({reason}). The staging "
-                "worktree needs a manual look before `resume`.")
-        _rewind_done(st)
+        # A reset that does not land stops the run before the record says
+        # the work left the PR (review round 16 claims H2).
+        await _rewind_run_branch(st, staging, target,
+                                 where=f"back-out of {sid}")
         rec.pop("backing_out", None)
         rec.update({"accepted": False, "outcome": "backed_out",
                     "fallback_reason": reason,
@@ -103860,11 +103857,8 @@ async def _reintegrate_settled_head(staging: Path, st: "State", sid: str,
     head = (st.data.get("settled_heads") or {}).get(sid) or ""
     log(f"  {sid}: the merge left its settled head {head[:12]} off the run "
         "branch — integrating once more from that head")
-    _rewind_ahead(st, pre_sha)
-    await _restore_tree(staging, pre_sha,
-                        where=f"re-integration of {sid}",
-                        branch=_compute_run_branch(st.run_id))
-    _rewind_done(st)
+    await _rewind_run_branch(st, staging, pre_sha,
+                             where=f"re-integration of {sid}")
     # The subtask branch is leerie's, in the run repository (DESIGN §6 *A
     # repository per committing tree (I6)*); integrate.sh fetches it into
     # staging's repository for the merge.
@@ -103906,16 +103900,10 @@ async def _restart_integration_merge(staging: Path, st: "State", sid: str,
     abort whatever merge is in progress, reset staging to the merge's first
     parent (dropping a merge a dying integrator may have committed), and
     run `integrate.sh` again. None when staging is mid-merge with the
-    conflict again; otherwise why the retry cannot proceed."""
-    _rewind_ahead(st, pre_sha)
-    await _restore_tree(staging, pre_sha,
-                        where=f"restart of {sid}'s integration merge",
-                        branch=_compute_run_branch(st.run_id))
-    _rewind_done(st)
-    head = (await _git_text(staging, "rev-parse", "HEAD") or "").strip()
-    if not pre_sha or head != pre_sha:
-        return (f"the reset before a retry left staging at "
-                f"{head[:12] or 'no HEAD'}, not {pre_sha[:12] or '?'}")
+    conflict again; otherwise why the retry cannot proceed. A reset that
+    does not land stops the run (`_rewind_run_branch`)."""
+    await _rewind_run_branch(st, staging, pre_sha,
+                             where=f"restart of {sid}'s integration merge")
     proc = await _integrate_merge(staging, st, sid)
     if proc.returncode != 1:
         msg = (proc.stderr or proc.stdout or "").strip()[:200]
@@ -104318,6 +104306,10 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
             if proc.returncode != 0:
                 die(f"run setup failed: {proc.stderr.strip()}")
             _log_working_branch_fallback(proc, "phase 4")
+            # A reset the last process decided and could not land is taken
+            # again before anything reads staging (DESIGN §6 *A reset that
+            # does not land is pending*).
+            await _retake_pending_rewind(st)
             # The commit the run branch was cut from (DESIGN §6 *The run's own
             # repository*): leerie's own comparisons against the base read this,
             # never a branch name a worker can move. Recorded once, at the cut —
