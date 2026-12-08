@@ -123,11 +123,18 @@ while (queue.length) {
 }
 // facts over reachable code
 const strLits = []; const reads = []; const execs = []; const evals = []; const dyn = [];
-function litsIn(n, depth = 0) { // string literals in an expression, resolving const identifiers
+function litsIn(n, depth = 0) { // string literals in an expression, resolving its names through the probe's bindings
   const out = [];
   (function v(x) {
     const s = strOf(x); if (s != null) out.push(s);
-    if (ts.isIdentifier(x) && depth < 4) { const d = decls.get(x.text); if (d && d.initializer) out.push(...litsIn(d.initializer, depth + 1)); }
+    if (ts.isIdentifier(x) && depth < 4) {
+      // The probe's own binding, by lexical scope, wherever it is declared
+      // (a `const` in the case or a helper as much as one at the top):
+      // every value it is given (#847).
+      const es = bindExpr.get(keyOf(x));
+      if (es) for (const e of es) out.push(...litsIn(e, depth + 1));
+      else { const d = decls.get(x.text); if (d && d.initializer) out.push(...litsIn(d.initializer, depth + 1)); }
+    }
     ts.forEachChild(x, v);
   })(n);
   return out;
@@ -227,6 +234,8 @@ const arrOf = (k) => (k === 'P' ? 'A' : k === 'N' ? 'NA' : k === T ? T : B);
 const isArr = (k) => k === 'A' || k === 'NA' || k === T;
 const safeSeg = (s) => !s.startsWith('/') && !s.split(/[\\/]/).includes('..');
 const bindKind = new Map(); const bindSrc = new Map(); // binding key -> [thunk]
+const bindExpr = new Map(); // binding key -> [expression it is given] (`litsIn`)
+const addExpr = (id, e) => { const k = keyOf(id); if (!bindExpr.has(k)) bindExpr.set(k, []); bindExpr.get(k).push(e); };
 const retKind = new Map(); const retSrc = new Map(); // function node -> [expr | null]
 const fnByKey = new Map(); // binding key -> function node (null when bound twice)
 const bottom = () => B;
@@ -246,11 +255,11 @@ const ARRAY_CB = new Set(['map', 'flatMap', 'filter', 'forEach', 'find', 'findLa
     const fo = x.parent && x.parent.parent;
     if (fo && ts.isForOfStatement(fo) && fo.initializer === x.parent) bindAll(x.name, ts.isIdentifier(x.name) ? () => elemOf(kind(fo.expression)) : bottom);
     else if (fo && ts.isForInStatement(fo) && fo.initializer === x.parent) bindAll(x.name, bottom);
-    else if (ts.isIdentifier(x.name)) { if (x.initializer) addSrc(x.name, () => kind(x.initializer)); }
+    else if (ts.isIdentifier(x.name)) { if (x.initializer) { addSrc(x.name, () => kind(x.initializer)); addExpr(x.name, x.initializer); } }
     else bindAll(x.name, bottom);
   } else if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
     const l = unwrap(x.left); const plain = x.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-    if (ts.isIdentifier(l)) addSrc(l, plain ? () => kind(x.right) : bottom);
+    if (ts.isIdentifier(l)) { addSrc(l, plain ? () => kind(x.right) : bottom); if (plain) addExpr(l, x.right); }
     else if (ts.isElementAccessExpression(l) && ts.isIdentifier(unwrap(l.expression))) addSrc(unwrap(l.expression), plain ? () => arrOf(kind(x.right)) : bottom);
     else if (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l)) bindAll(l, bottom);
   } else if ((ts.isForOfStatement(x) || ts.isForInStatement(x)) && !ts.isVariableDeclarationList(x.initializer)) {

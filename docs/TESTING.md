@@ -12026,9 +12026,9 @@ reaches no copy, but the `copies` case puts `src/lib.ts` at the path `reads`
 reads. The facts' `file_writes` carries it, and the read counts. Without
 that case it is the run's output.
 
-`tests/test_sandbox_written_files.py` (4 tests, runs on any host) pins the
-shim's `_written_files` over two plain directories standing in for the
-overlay's layers:
+Four of `tests/test_sandbox_written_files.py`'s tests (it runs on any host)
+pin the shim's `_written_files` over two plain directories standing in for
+the overlay's layers:
 - a new file and a rewritten one are listed;
 - a copy-up with the lower's modification time, a link and a placed file
   are not;
@@ -12050,6 +12050,62 @@ Mutants:
 - `_falsifier_gates` passing `written_into=None` fails the confirm test;
 - the shim's modification-time comparison removed fails 1 of
   `test_sandbox_written_files.py`.
+
+## A probe's read of generated output stays behaviour when the probe removes it (#847)
+
+The issue's probes wrote fixtures to templated names, ran the program, which
+wrote a file into a per-run directory inside the checkout, read that file
+through a `const` declared in the case or a helper, and removed the directory
+in their teardown. Each of the three was an R1 proxy.
+
+`tests/test_landlock_isolation.py::test_a_file_the_run_made_and_removed_is_written`
+runs the real `--sandbox` with `--written-fd` (skipped where the host cannot
+build one; run in the leerie image with a mounted pytest). The run makes
+`out-<pid>/nested/gen.ts` and `pkg/sites/run-<pid>/contract.ts` (inside a
+directory the view has, so the overlay copies it up first) and removes both;
+writes a file in the placed probe's directory, moves it and removes it;
+removes a tree file; writes in its private `/tmp`; leaves `stays.ts`. The
+list holds the two removed generated files, the placed directory's two names
+and `stays.ts`, and not the removed tree file or the `/tmp` file; the view on
+disk is unchanged. With origin/main's shim it fails (neither generated file is
+listed).
+
+`tests/test_sandbox_written_files.py` adds 4 tests (8 in the file):
+- `_written_files(…, created)`: a made-and-removed file is listed once, a
+  removed tree file, a placed file and a still-present file are not added;
+- the `WRITTEN_MAX` bound covers the added files;
+- `_fan_events` over records built as the kernel writes them, and
+  `_created_paths`: nested new directories, a rename, a name outside the
+  root and a name in a directory that was there before the watch;
+- `_UpperWatch.drain`/`finish` over a pipe holding the records, passing an
+  overflow record over.
+
+`tests/test_delivery_detection.py`:
+- `TestCouplingPolicy` adds 4 tests (5 cases) on a TS probe of the issue's
+  shape, through the real facts script in the held-out sandbox and the real
+  policy: a read through a `const` in a helper and one in the case are not
+  coupled with the generated file among `written`; the same read with an
+  empty `written` counts (`R1 readFileSync(..,out,probe-${},schema.ts)`); a
+  `const` naming the tracked `src/lib.ts` counts; a fixture written to
+  `${…}.ts` counts.
+- `TestWrittenPolicy` adds 9 cases (27 in the class): a substitution inside a
+  segment names text within it (`run-${}` names `run-7`, never `other`;
+  `${}.ts` stays ambiguous with a tracked `.ts`), and a write target counts
+  only where it may be the read (`${}-capture.json` and
+  `fixtures/${}-${}.json` do not; `${}.ts`, `sche${}` and `out/${}` do).
+- `TestAReadOfWhatTheRunWrote` adds 1 test (5 in the class): through the
+  real `_falsifier_gates`, a sample whose only failed gate is `not_coupled`
+  is logged with its reasons, and a confirmed one is not.
+
+Mutants:
+- the shim's added files dropped fails 2 of `test_sandbox_written_files.py`
+  and the container test;
+- the watch marked without `FAN_MOVED_TO` fails the container test (the
+  copied-up directory's chain is lost);
+- `litsIn` resolving only the file's and suites' declarations fails 5 of
+  the 15 new `test_delivery_detection.py` tests;
+- `_coupling_lit_tail` cutting at any segment holding `${}` fails 5 of them;
+- the log removed fails 1.
 
 ## A reader of the run's change is told where the run started
 

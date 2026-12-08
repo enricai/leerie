@@ -69,7 +69,8 @@ CMD.
 
 `--written-fd N` (`--sandbox`): once CMD's namespace has ended, the paths
 (relative to the view, NUL-separated) of the view's files the run wrote —
-new, or with another modification time than beneath the overlay, never a
+new, or with another modification time than beneath the overlay, or made
+while it ran and removed before its end where the view has no file, never a
 placed file — are written to N (DESIGN §8 *Delivery detection*).
 
 `--place SRC REL` (`--sandbox`): the held-out file SRC is placed at REL,
@@ -1286,11 +1287,17 @@ _HOME_WATCH: HomeWatch | None = None
 
 def _wait_signal(watched: set) -> "signal.struct_siginfo | None":
     """`sigwaitinfo`, waking every `HOME_SAMPLE_SEC` to sample the home
-    when one is watched; None on such a wake."""
-    if _HOME_WATCH is None:
+    when one is watched, and every `UPPER_WAIT_SEC` (or as soon as one is
+    queued) to take the upper layer's events when it is watched
+    (`_UpperWatch`); None on such a wake."""
+    if _HOME_WATCH is None and _UPPER_WATCH is None:
         return signal.sigwaitinfo(watched)
-    _HOME_WATCH.sample()
-    return signal.sigtimedwait(watched, HOME_SAMPLE_SEC)
+    if _HOME_WATCH is not None:
+        _HOME_WATCH.sample()
+    if _UPPER_WATCH is None:
+        return signal.sigtimedwait(watched, HOME_SAMPLE_SEC)
+    _UPPER_WATCH.wait(UPPER_WAIT_SEC)
+    return signal.sigtimedwait(watched, 0)
 
 
 def _home_full() -> str | None:
@@ -1964,15 +1971,50 @@ def _copy_report(report: str | None, report_fd: int | None) -> None:
         pass
 
 
+def _lower_has_file(rel: str, lower_fd: int | None) -> bool:
+    try:
+        lo = (os.stat(rel, dir_fd=lower_fd, follow_symlinks=False)
+              if lower_fd is not None else None)
+    except OSError:
+        return False
+    return lo is not None and stat.S_ISREG(lo.st_mode)
+
+
 def _written_files(upper: str, lower_fd: int | None,
-                   skip: set[str]) -> list[str]:
+                   skip: set[str],
+                   created: list[str] | tuple[str, ...] = ()) -> list[str]:
     """The view's files the run wrote (DESIGN §6 *A held-out evaluation
     runs alone*): the regular files under the view's upper layer, relative
     to the view, that the view beneath the overlay (`lower_fd`) has no
     regular file at, or one with another modification time. A copy-up
     alone (a `chmod`, a `touch -a`, an open for writing that writes
     nothing) keeps the lower's time, so it is not a write (measured).
+    `created`: the file names the run made in the upper layer while it
+    ran (`_UpperWatch`); one that is gone by now is written when the
+    view beneath has no regular file there (a file the run made and then
+    removed, #847), never when it has (a tree file the run removed).
     `skip`: the held-out files leerie placed. At most `WRITTEN_MAX`."""
+    out = _upper_written(upper, lower_fd, skip)
+    have = set(out)
+    for rel in sorted(set(created)):
+        if len(out) >= WRITTEN_MAX:
+            break
+        if rel in skip or rel in have:
+            continue
+        try:
+            os.lstat(os.path.join(upper, rel))
+            continue          # still there: the walk above judged it
+        except OSError:
+            pass
+        if _lower_has_file(rel, lower_fd):
+            continue
+        out.append(rel)
+        have.add(rel)
+    return out
+
+
+def _upper_written(upper: str, lower_fd: int | None,
+                   skip: set[str]) -> list[str]:
     out: list[str] = []
     for d, dirs, files in os.walk(upper):
         dirs.sort()
@@ -2001,12 +2043,226 @@ def _written_files(upper: str, lower_fd: int | None,
     return out
 
 
-def _copy_written(written_fd: int | None, skip: set[str]) -> None:
+# --- the names a run creates in the view's upper layer -----------------------
+# DESIGN §6 *A held-out evaluation runs alone*: the upper layer at the end
+# lacks what the run made and removed (a test's teardown removing the code
+# under test's output, #847), so the shim watches it while the run runs. A
+# filesystem fanotify mark on the sandbox's private `/tmp` (its `tmpfs`,
+# mounted in the sandbox's own user namespace, so no privilege outside it)
+# reports each name created or moved in with its directory's file handle,
+# and each new directory's own handle: a path is the chain of names from
+# the upper layer's handle. Where the kernel refuses the mark the list is
+# the upper layer's alone.
+
+_FAN_CLOEXEC = 0x1
+_FAN_NONBLOCK = 0x2
+_FAN_REPORT_FID = 0x200
+_FAN_REPORT_DFID_NAME = 0x400 | 0x800
+_FAN_REPORT_TARGET_FID = 0x1000
+_FAN_MARK_ADD = 0x1
+_FAN_MARK_FILESYSTEM = 0x100
+_FAN_MOVED_TO = 0x80
+_FAN_CREATE = 0x100
+_FAN_Q_OVERFLOW = 0x4000
+_FAN_ONDIR = 0x40000000
+_FAN_INFO_FID = 1
+_FAN_INFO_DFID_NAME = 2
+_AT_HANDLE_FID = 0x200
+_HANDLE_MAX = 128
+_EVENT_META = struct.Struct("=IBBHQii")
+_INFO_HEADER = struct.Struct("=BBH")
+_FSID_BYTES = 8
+_HANDLE_HEAD = struct.Struct("=Ii")
+
+
+class _FileHandle(ctypes.Structure):
+    _fields_ = [("handle_bytes", ctypes.c_uint),
+                ("handle_type", ctypes.c_int),
+                ("f_handle", ctypes.c_ubyte * _HANDLE_MAX)]
+
+
+def _handle_key(htype: int, raw: bytes) -> bytes:
+    return struct.pack("=i", htype) + raw
+
+
+def _path_handle(path: str) -> bytes | None:
+    """`path`'s file handle as fanotify reports it, or None."""
+    libc = _libc()
+    for flags in (_AT_HANDLE_FID, 0):
+        fh = _FileHandle()
+        fh.handle_bytes = _HANDLE_MAX
+        mount_id = ctypes.c_int()
+        try:
+            r = libc.name_to_handle_at(-100, os.fsencode(path),
+                                       ctypes.byref(fh),
+                                       ctypes.byref(mount_id), flags)
+        except AttributeError:
+            return None
+        if r == 0:
+            return _handle_key(fh.handle_type,
+                               bytes(fh.f_handle[:fh.handle_bytes]))
+    return None
+
+
+def _fan_events(buf: bytes) -> list[tuple[int, bytes | None, bytes | None,
+                                          str | None]]:
+    """`(mask, directory handle, own handle, name)` per fanotify event in
+    `buf` (a `FAN_REPORT_DFID_NAME | FAN_REPORT_FID |
+    FAN_REPORT_TARGET_FID` group's records); a part the event lacks is
+    None."""
+    out = []
+    i = 0
+    while i + _EVENT_META.size <= len(buf):
+        ln, _ver, _res, meta, mask, _fd, _pid = _EVENT_META.unpack_from(buf, i)
+        if ln < _EVENT_META.size or i + ln > len(buf):
+            break
+        j, end = i + meta, i + ln
+        dirh = own = name = None
+        while j + _INFO_HEADER.size <= end:
+            kind, _pad, rl = _INFO_HEADER.unpack_from(buf, j)
+            if rl < _INFO_HEADER.size or j + rl > end:
+                break
+            h = j + _INFO_HEADER.size + _FSID_BYTES
+            if h + _HANDLE_HEAD.size <= j + rl:
+                hb, ht = _HANDLE_HEAD.unpack_from(buf, h)
+                raw = buf[h + _HANDLE_HEAD.size:h + _HANDLE_HEAD.size + hb]
+                key = _handle_key(ht, raw)
+                if kind == _FAN_INFO_DFID_NAME:
+                    dirh = key
+                    tail = buf[h + _HANDLE_HEAD.size + hb:j + rl]
+                    name = os.fsdecode(tail.split(b"\0", 1)[0])
+                elif kind == _FAN_INFO_FID:
+                    own = key
+            j += rl
+        out.append((mask, dirh, own, name))
+        i += ln
+    return out
+
+
+def _created_paths(root: bytes, dirs: dict[bytes, tuple[bytes, str]],
+                   names: "set[tuple[bytes, str]] | list[tuple[bytes, str]]"
+                   ) -> list[str]:
+    """The paths, relative to the directory whose handle is `root`, of the
+    `names` (each a directory handle and an entry name) whose directory
+    reaches `root` through `dirs` (a directory's handle → its parent's
+    handle and its name, the latest one wins); a name whose directory is
+    not beneath `root` (the overlay's work directory, the rest of `/tmp`)
+    is not one of the view's."""
+    def rel(h: bytes) -> list[str] | None:
+        parts: list[str] = []
+        seen = set()
+        while h != root:
+            if h in seen or h not in dirs:
+                return None
+            seen.add(h)
+            h, nm = dirs[h]
+            parts.append(nm)
+        return parts[::-1]
+
+    out = []
+    for d, nm in names:
+        p = rel(d)
+        if p is not None:
+            out.append("/".join([*p, nm]))
+    return out
+
+
+class _UpperWatch:
+    """The names a run creates in the view's upper layer (`start` before PID
+    1 is forked; `wait` while it runs; `finish` once it has exited)."""
+
+    def __init__(self, fd: int, root: bytes,
+                 dirs: dict[bytes, tuple[bytes, str]]) -> None:
+        self.fd = fd
+        self.root = root
+        self.dirs = dirs
+        self.names: set[tuple[bytes, str]] = set()
+
+    @classmethod
+    def start(cls, upper: str) -> "_UpperWatch | None":
+        if not os.path.isdir(upper):
+            return None
+        root = _path_handle(upper)
+        if root is None:
+            return None
+        libc = _libc()
+        try:
+            fd = libc.fanotify_init(
+                _FAN_CLOEXEC | _FAN_NONBLOCK | _FAN_REPORT_FID
+                | _FAN_REPORT_DFID_NAME | _FAN_REPORT_TARGET_FID,
+                os.O_RDONLY | os.O_CLOEXEC)
+        except AttributeError:
+            return None
+        if fd < 0:
+            return None
+        libc.fanotify_mark.argtypes = [ctypes.c_int, ctypes.c_uint,
+                                       ctypes.c_uint64, ctypes.c_int,
+                                       ctypes.c_char_p]
+        if libc.fanotify_mark(fd, _FAN_MARK_ADD | _FAN_MARK_FILESYSTEM,
+                              _FAN_CREATE | _FAN_MOVED_TO | _FAN_ONDIR,
+                              -100, os.fsencode(upper)) != 0:
+            os.close(fd)
+            return None
+        # The directories already there (a placed file's), so a name made
+        # in one reaches the root.
+        dirs: dict[bytes, tuple[bytes, str]] = {}
+        for d, subs, _files in os.walk(upper):
+            dh = root if d == upper else _path_handle(d)
+            for s in subs:
+                sh = _path_handle(os.path.join(d, s))
+                if dh is not None and sh is not None:
+                    dirs[sh] = (dh, s)
+        return cls(fd, root, dirs)
+
+    def drain(self) -> None:
+        while True:
+            try:
+                buf = os.read(self.fd, 1 << 16)
+            except OSError:
+                return
+            if not buf:
+                return
+            for mask, dirh, own, name in _fan_events(buf):
+                if mask & _FAN_Q_OVERFLOW or dirh is None or name is None:
+                    continue
+                if mask & _FAN_ONDIR:
+                    if own is not None:
+                        self.dirs[own] = (dirh, name)
+                else:
+                    self.names.add((dirh, name))
+
+    def wait(self, timeout: float) -> None:
+        """Up to `timeout` for events, then take every one queued. A
+        thread cannot read them: once the shim has unshared its PID
+        namespace the kernel refuses it a thread (`CLONE_THREAD`), so the
+        shim's own wait for PID 1 drains them (`_wait_signal`)."""
+        import select  # noqa: PLC0415 - only the watching shim needs it
+        with contextlib.suppress(InterruptedError, OSError, ValueError):
+            select.select([self.fd], [], [], timeout)
+        self.drain()
+
+    def finish(self) -> list[str]:
+        """Every path the run created in the upper layer, relative to it."""
+        self.drain()
+        with contextlib.suppress(OSError):
+            os.close(self.fd)
+        return _created_paths(self.root, self.dirs, self.names)
+
+
+# The shim's watch of the view's upper layer while PID 1 runs; set in the
+# outer shim only, after PID 1 is forked (`run_sandbox`).
+_UPPER_WATCH: _UpperWatch | None = None
+UPPER_WAIT_SEC = 0.05
+
+
+def _copy_written(written_fd: int | None, skip: set[str],
+                  watch: _UpperWatch | None = None) -> None:
     if written_fd is None:
         return
+    created = watch.finish() if watch is not None else []
     try:
         data = b"".join(os.fsencode(r) + b"\0" for r in _written_files(
-            _VIEW_UPPER, _VIEW_LOWER_FD, skip))
+            _VIEW_UPPER, _VIEW_LOWER_FD, skip, created))
         os.lseek(written_fd, 0, os.SEEK_SET)
         os.ftruncate(written_fd, 0)
         os.write(written_fd, data)
@@ -2138,6 +2394,7 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
     1 has exited, the view's files the run wrote are listed there
     (`_written_files`): this process is in the sandbox's mount namespace
     and never confined, so it reads the overlay's layers."""
+    global _UPPER_WATCH
     enter = None
     try:
         _n, view_ro = isolate(rw, ro, sandbox=True, view=view,
@@ -2158,8 +2415,11 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
     written = _watch_home(overlays)
     if report_fd is not None:
         os.set_inheritable(report_fd, False)
+    watch = None
     if written_fd is not None:
         os.set_inheritable(written_fd, False)
+        # Before PID 1 runs anything, after leerie's own placements.
+        watch = _UpperWatch.start(_VIEW_UPPER)
     status_r, status_w = os.pipe()
     watched = {signal.SIGCHLD, *_STOP_SIGNALS}
     old = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
@@ -2182,6 +2442,7 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
             os._exit(0)
         run_as_init(cmd, report, report_fd, status_w, old, enter)
     os.close(status_w)
+    _UPPER_WATCH = watch
     while True:
         try:
             pid, _ = os.waitpid(init, os.WNOHANG)
@@ -2197,8 +2458,9 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
                 pass
     with os.fdopen(status_r, "rb") as f:
         word = f.read().decode(errors="replace")
+    _UPPER_WATCH = None
     _copy_written(written_fd, {os.path.normpath(r) for _s, r in
-                               [*place_pairs, *over_pairs]})
+                               [*place_pairs, *over_pairs]}, watch)
     full = _home_full()
     if full is not None:
         return _refused(full)

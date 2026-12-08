@@ -82065,17 +82065,53 @@ def _coupling_referenced_elsewhere(name: str, module: str, repo: str | Path,
 
 def _coupling_lit_tail(lit: str) -> list[str]:
     """A path literal's tail: its `/`-separated segments after the last one
-    that is empty, `.`, `..` or holds a template's `${}` (the facts'
-    rendering of a substitution) — the part that names a file whatever the
-    prefix resolved to. Empty when there is none."""
+    that is empty, `.`, `..` or only a template's substitution (`${}`, the
+    facts' rendering of one) — the part that names a file whatever the
+    prefix resolved to. A segment holding a substitution beside text stays,
+    a pattern (`_coupling_seg_meets`). Empty when there is none."""
     segs = lit.split("/")
     cut = max((i for i, x in enumerate(segs)
-               if x in ("", ".", "..") or "${}" in x), default=-1)
+               if x in ("", ".", "..", "${}")), default=-1)
     return segs[cut + 1:]
 
 
+def _coupling_seg_re(pat: str) -> re.Pattern[str]:
+    return re.compile("[^/]*".join(re.escape(x) for x in pat.split("${}")))
+
+
+def _coupling_seg_meets(a: str, b: str) -> bool:
+    """True when the segments `a` and `b` may name the same entry: a
+    substitution (`${}`) stands for any text within its segment (#847), so
+    `${}-capture.json` meets `7-capture.json` and never `contract.ts`. Two
+    patterns meet unless their fixed starts or ends disagree."""
+    sub_a, sub_b = "${}" in a, "${}" in b
+    if not sub_a and not sub_b:
+        return a == b
+    if not sub_b:
+        return _coupling_seg_re(a).fullmatch(b) is not None
+    if not sub_a:
+        return _coupling_seg_re(b).fullmatch(a) is not None
+    ha, hb = a.split("${}")[0], b.split("${}")[0]
+    ta, tb = a.split("${}")[-1], b.split("${}")[-1]
+    return ((ha.startswith(hb) or hb.startswith(ha))
+            and (ta.endswith(tb) or tb.endswith(ta)))
+
+
+def _coupling_tails_meet(a: list[str], b: list[str]) -> bool:
+    """True when the non-empty tails `a` and `b` end one another: their
+    last segments, as many as the shorter has, meet pairwise."""
+    if not a or not b:
+        return False
+    n = min(len(a), len(b))
+    return all(_coupling_seg_meets(x, y) for x, y in zip(a[-n:], b[-n:]))
+
+
 def _coupling_tail_ends(path: str, tail: list[str]) -> bool:
-    return bool(tail) and path.split("/")[-len(tail):] == tail
+    """True when the non-empty `tail` ends the file `path`, segment by
+    segment (`_coupling_seg_meets`)."""
+    segs = path.split("/")
+    return (bool(tail) and len(segs) >= len(tail)
+            and _coupling_tails_meet(segs, tail))
 
 
 def _coupling_names_written(lit: str, written: frozenset[str],
@@ -82098,8 +82134,9 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
     detection*): the facts carry the whole file's writes (`file_writes`)
     and execs (`file_execs`); no exec names a text or copying tool; every
     write names its target by a path literal; and no target's tail and a
-    read literal's tail end one another. Facts without either list (an
-    older script) say nothing: False."""
+    read literal's tail end one another (`_coupling_tails_meet`, a
+    substitution standing for any text within its segment). Facts without
+    either list (an older script) say nothing: False."""
     writes, execs = facts.get("file_writes"), facts.get("file_execs")
     if not isinstance(writes, list) or not isinstance(execs, list):
         return False
@@ -82117,9 +82154,7 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
             return False
         for t in targets:
             for r in reads:
-                if (not t or not r
-                        or _coupling_tail_ends("/".join(t), r)
-                        or _coupling_tail_ends("/".join(r), t)):
+                if not t or not r or _coupling_tails_meet(t, r):
                     return False
     return True
 
@@ -83079,6 +83114,14 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             with contextlib.suppress(OSError):
                 os.unlink(src)
         out["confirmed"] = all(g.values())
+        if (g.get("not_coupled") is False
+                and all(v for k, v in g.items() if k != "not_coupled")):
+            # A demonstration every other gate confirmed, discarded for its
+            # coupling alone: said, so an item read `met` over it is
+            # visible (#847).
+            log(f"  delivery detection: falsifier {label}: every gate but "
+                f"not_coupled passed; not confirmed — coupled: "
+                f"{'; '.join(out['coupling'].get('reasons') or [])[:300]}")
         return out
 
 

@@ -1153,6 +1153,113 @@ class TestCouplingPolicy:
                       "reasons": ["R1 readFileSync(out/schema.ts)"]}
                      if with_copier else {"coupled": False, "reasons": []})
 
+    # #847: a probe that writes its fixtures to templated names in a fresh
+    # directory, runs the program, which writes `schema.ts` into a per-run
+    # directory inside the checkout, reads that file through a `const`
+    # declared in the case (or in a helper), and removes the directory in
+    # its teardown.
+    GEN_OUTPUT_PROBE = (
+        "import { spawnSync } from 'child_process';\n"
+        "import { mkdtempSync, readFileSync, rmSync, writeFileSync } "
+        "from 'fs';\n"
+        "import { tmpdir } from 'os';\n"
+        "import { join } from 'path';\n"
+        "import { afterAll, expect, it } from 'vitest';\n"
+        "const ROOT = join(__dirname, '..');\n"
+        "const outDir = join(ROOT, 'out', `probe-${process.pid}`);\n"
+        "afterAll(() => rmSync(outDir, { recursive: true, force: true }));\n"
+        "function generate(): string {\n"
+        "  const work = mkdtempSync(join(tmpdir(), 'probe-'));\n"
+        "  let n = 0;\n"
+        "  for (const body of ['a', 'b'])\n"
+        "    writeFileSync(join(work, `${String(n++)}-capture.json`), body);\n"
+        "  spawnSync('node', [join(ROOT, 'bin', 'gen.js'), work, outDir]);\n"
+        "  const file = join(outDir, 'schema.ts');\n"
+        "  return readFileSync(file, 'utf8');\n"
+        "}\n"
+        "it('helper read', () => {\n"
+        "  expect(generate()).toContain('note?');\n"
+        "});\n"
+        "it('case read', () => {\n"
+        "  const work = mkdtempSync(join(tmpdir(), 'probe-'));\n"
+        "  writeFileSync(join(work, `${process.pid}-capture.json`), '{}');\n"
+        "  spawnSync('node', [join(ROOT, 'bin', 'gen.js'), work, outDir]);\n"
+        "  const path = join(outDir, 'schema.ts');\n"
+        "  expect(readFileSync(path, 'utf8')).toContain('note?');\n"
+        "});\n"
+        "it('source read', () => {\n"
+        "  const path = join(ROOT, 'src', 'lib.ts');\n"
+        "  expect(readFileSync(path, 'utf8')).toContain('note?');\n"
+        "});\n")
+    # What the shim lists for the confirm runs: the generated file, made
+    # and removed while they ran.
+    GEN_OUTPUT_WRITTEN = frozenset({"out/probe-4242/schema.ts"})
+
+    def _gen_output_facts(self, leerie, tmp_path, case, src=None):
+        tree = tmp_path / "tree"
+        (tree / "node_modules").mkdir(parents=True)
+        os.symlink(_ts_dir(), tree / "node_modules" / "typescript")
+        probe = tmp_path / "probe-src.test.ts"
+        probe.write_text(src or self.GEN_OUTPUT_PROBE)
+        facts = _placed_facts(leerie, tmp_path, tree, probe,
+                              "probe/x.test.ts", case)
+        assert facts.get("title") == case, facts
+        return facts
+
+    def _gen_output_cp(self, leerie, tmp_path, facts, written):
+        crepo, sha = self._repo(tmp_path / "c")
+        return _held(leerie, leerie._falsifier_coupling, facts,
+                     "probe/x.test.ts", crepo, sha, "", tree=crepo,
+                     grants=_all_grants(leerie), written=written)
+
+    @pytest.mark.parametrize("case", ["helper read", "case read"])
+    def test_a_read_of_generated_output_through_a_binding_is_not_coupling(
+            self, leerie, tmp_path, case):
+        """The real facts script, in the held-out sandbox, then the real
+        policy: the read's path literal comes from the `const` in the case
+        or helper, the templated fixture writes cannot be `schema.ts`, and
+        the file the teardown removed is among what the runs wrote."""
+        facts = self._gen_output_facts(leerie, tmp_path, case)
+        assert [r["lits"][-1] for r in facts["reads"]] == ["schema.ts"]
+        assert sorted(w["lits"][-1] for w in facts["file_writes"]) == [
+            "${}-capture.json", "${}-capture.json"]
+        r = self._gen_output_cp(leerie, tmp_path, facts,
+                                self.GEN_OUTPUT_WRITTEN)
+        assert r == {"coupled": False, "reasons": []}
+
+    def test_the_same_read_counts_when_the_run_did_not_write_it(
+            self, leerie, tmp_path):
+        """Without the generated file among what the runs wrote — what the
+        upper layer alone showed once the teardown had removed it — the
+        same read counts."""
+        facts = self._gen_output_facts(leerie, tmp_path, "case read")
+        r = self._gen_output_cp(leerie, tmp_path, facts, frozenset())
+        assert r == {"coupled": True, "reasons": [
+            "R1 readFileSync(..,out,probe-${},schema.ts)"]}
+
+    def test_a_read_of_the_trees_source_through_a_binding_still_counts(
+            self, leerie, tmp_path):
+        """A `const` in the case naming the tracked `src/lib.ts`: followed
+        to its literals, it names the commit's file, which the runs did
+        not write."""
+        facts = self._gen_output_facts(leerie, tmp_path, "source read")
+        r = self._gen_output_cp(leerie, tmp_path, facts,
+                                self.GEN_OUTPUT_WRITTEN)
+        assert r == {"coupled": True, "reasons": [
+            "R1 readFileSync(..,src,lib.ts)"]}
+
+    def test_a_templated_write_that_can_be_the_read_file_counts(
+            self, leerie, tmp_path):
+        """The probe file itself writes `${…}.ts` into the output directory:
+        that may be `schema.ts`, so the read counts."""
+        src = self.GEN_OUTPUT_PROBE.replace(
+            "`${String(n++)}-capture.json`", "`${String(n++)}.ts`")
+        facts = self._gen_output_facts(leerie, tmp_path, "case read", src)
+        r = self._gen_output_cp(leerie, tmp_path, facts,
+                                self.GEN_OUTPUT_WRITTEN)
+        assert r == {"coupled": True, "reasons": [
+            "R1 readFileSync(..,out,probe-${},schema.ts)"]}
+
     def test_fresh_reads_policy(self, leerie, tmp_path):
         """The policy over facts alone: a fresh read is skipped, unless a
         copy or a shell copy may have put the tree's text in its place;
@@ -1857,6 +1964,27 @@ class TestAReadOfWhatTheRunWrote:
         assert out["gates"]["not_coupled"] is False
         assert out["confirmed"] is False
 
+    def test_a_sample_discarded_for_coupling_alone_is_logged(
+            self, leerie, gen_env, monkeypatch):
+        """#847: every gate but `not_coupled` passed — a demonstration the
+        coupling check alone discarded — and the log says so, with its
+        reasons; a sample that also failed another gate is not this."""
+        lines: list[str] = []
+        monkeypatch.setattr(leerie, "log",
+                            lambda msg, *a, **k: lines.append(str(msg)))
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[
+            {"fn": "readFileSync", "lits": ["gen.py"]}], **GEN_FILE)
+        assert [k for k, v in out["gates"].items() if not v] == [
+            "not_coupled"]
+        assert [x for x in lines if "every gate but not_coupled" in x] == [
+            "  delivery detection: falsifier t: every gate but not_coupled "
+            "passed; not confirmed — coupled: R1 readFileSync(gen.py)"]
+        lines.clear()
+        out = _gen_gates(leerie, gen_env, monkeypatch, reads=[GEN_READ],
+                         **GEN_FILE)
+        assert out["confirmed"] is True
+        assert not [x for x in lines if "every gate but not_coupled" in x]
+
     def test_a_copy_in_the_probe_makes_the_written_read_count(
             self, leerie, gen_env, monkeypatch):
         """A copy whose source is not fresh may have put the tree's text at
@@ -1975,6 +2103,43 @@ class TestWrittenPolicy:
                       reads=[GEN_READ],
                       execs=[{"fn": "execSync", "lits": ["cp src/a out/b"]}])
         assert cp["reasons"] == ["R1 readFileSync(out/schema.ts)"]
+
+    @pytest.mark.parametrize("lits,written,coupled", [
+        # A substitution inside a segment stands for text within it (#847).
+        (["out", "run-${}", "schema.ts"], {"out/run-7/schema.ts"}, False),
+        (["out/run-${}/schema.ts"], {"out/run-7/schema.ts"}, False),
+        # ... and never for another segment's worth.
+        (["out/run-${}/schema.ts"], {"out/other/schema.ts"}, True),
+        # A tracked file the pattern may name is still ambiguous.
+        (["${}.ts"], {"out/a.ts"}, True),
+    ])
+    def test_a_substitution_stands_for_text_within_its_segment(
+            self, leerie, tmp_path, lits, written, coupled):
+        repo, sha = self._repo(tmp_path)
+        cp = self._cp(leerie, repo, sha, written,
+                      reads=[{"fn": "readFileSync", "lits": lits}])
+        assert cp["coupled"] is coupled, cp
+
+    @pytest.mark.parametrize("target,coupled", [
+        # A fixture written to a templated name that cannot be the read's.
+        ("${}-capture.json", False),
+        ("fixtures/${}-${}.json", False),
+        # One that may be it.
+        ("${}.ts", True),
+        ("sche${}", True),
+        ("out/${}", True),
+    ])
+    def test_a_templated_write_counts_only_where_it_may_be_the_read(
+            self, leerie, tmp_path, target, coupled):
+        repo, sha = self._repo(tmp_path)
+        cp = self._cp(leerie, repo, sha, {"out/schema.ts"},
+                      reads=[GEN_READ],
+                      file_writes=[{"fn": "writeFileSync",
+                                    "lits": ["tmp-", target]}],
+                      file_execs=[])
+        assert cp["coupled"] is coupled, cp
+        assert cp["reasons"] == (["R1 readFileSync(out/schema.ts)"]
+                                 if coupled else [])
 
 
 # === _run_delivery_detection end to end ====================================

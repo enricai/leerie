@@ -433,6 +433,60 @@ def test_the_files_the_run_wrote_come_out(root):
     assert not (v / "gen").exists()
 
 
+def test_a_file_the_run_made_and_removed_is_written(root):
+    """#847: what the code under test generated and the test's own teardown
+    removed is among what the run wrote — recorded while it ran, not read
+    from what is left at its end — in a directory the run made and in one
+    the view already has (which the overlay copies up first). A tree file
+    the run removed, a file written in a placed directory and then moved,
+    and a file made outside the view are judged as the rule says (DESIGN §6
+    *A held-out evaluation runs alone*)."""
+    v = _view(root)
+    (v / "keep.ts").write_text("tree file\n")
+    (v / "pkg" / "sites").mkdir(parents=True)
+    (v / "pkg" / "sites" / "kept.ts").write_text("tree file\n")
+    src = root / "probe.py"
+    src.write_text("probe\n")
+    out = root / "written.out"
+    with open(out, "w+b") as f:
+        v_ = root / "view"
+        opts = ["--sandbox", "--view", str(v_), "--rw", str(v_), "--rw",
+                "/dev/null", "--ro", "/", "--place", str(src),
+                "probe/p.py", "--written-fd", str(f.fileno())]
+        r = _shim(opts, """
+            import os, shutil, tempfile
+            d = f"out-{os.getpid()}/nested"
+            os.makedirs(d)
+            open(f"{d}/gen.ts", "w").write("generated")
+            open("probe/side.ts", "w").write("x")
+            os.rename("probe/side.ts", "probe/moved.ts")
+            os.unlink("probe/moved.ts")
+            shutil.rmtree(d.split("/")[0])
+            # Inside a directory the view already has: the overlay copies
+            # it up before the run's directory is made in it.
+            s = f"pkg/sites/run-{os.getpid()}"
+            os.makedirs(s)
+            open(f"{s}/contract.ts", "w").write("generated")
+            shutil.rmtree(s)
+            os.unlink("keep.ts")
+            t = tempfile.mkdtemp()
+            open(os.path.join(t, "elsewhere.ts"), "w").write("x")
+            open("stays.ts", "w").write("x")
+            """, cwd=v_, extra_fds=(f.fileno(),))
+        assert r.returncode == 0, r.stderr
+        f.seek(0)
+        got = sorted(x.decode() for x in f.read().split(b"\0") if x)
+    gen = [g for g in got if g.endswith("/nested/gen.ts")]
+    assert len(gen) == 1 and gen[0].startswith("out-"), got
+    site = [g for g in got if g.endswith("/contract.ts")]
+    assert len(site) == 1 and site[0].startswith("pkg/sites/run-"), got
+    assert sorted(set(got) - set(gen) - set(site)) == [
+        "probe/moved.ts", "probe/side.ts", "stays.ts"], got
+    assert (v / "keep.ts").read_text() == "tree file\n"
+    assert sorted(p.name for p in (v / "pkg" / "sites").iterdir()) == [
+        "kept.ts"]
+
+
 # --- isolation for every confined process (--isolate) ----------------------
 
 

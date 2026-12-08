@@ -6384,9 +6384,38 @@ command, so it does not run: <step>: <errno>`). Functions, in call order:
   copy-up a `chmod`, `touch -a` or empty open for writing caused keeps
   the lower's modification time, so it is not listed. At most
   `WRITTEN_MAX = 10000` paths: a cut listing exempts fewer reads, never
-  more. `_copy_written(written_fd, skip)` writes the list.
-  `run_sandbox(…, written_fd=None)` calls it once it has read PID 1's
-  status, and `main()` passes `--written-fd` there.
+  more. `_written_files(upper, lower_fd, skip, created=())` then adds
+  each `created` path (sorted, once) that is not in `skip`, has no entry
+  left in the upper layer (`lstat`) and has no regular file in the lower
+  view (`_lower_has_file`): a file the run made and removed before its
+  end (#847); the upper layer's own walk is `_upper_written(upper,
+  lower_fd, skip)`. `created` comes from `_UpperWatch` (DESIGN §6 *A
+  held-out evaluation runs alone*): `_UpperWatch.start(upper)`, called
+  by `run_sandbox` after `isolate()` (after the placements) and before
+  PID 1 is forked, takes the upper directory's handle (`_path_handle`:
+  `name_to_handle_at` with `AT_HANDLE_FID`, else 0), opens
+  `fanotify_init(FAN_CLOEXEC | FAN_NONBLOCK | FAN_REPORT_FID |
+  FAN_REPORT_DFID_NAME | FAN_REPORT_TARGET_FID)` and marks the upper
+  layer's filesystem (`FAN_MARK_FILESYSTEM`, the sandbox's private `/tmp`
+  `tmpfs`) for `FAN_CREATE | FAN_MOVED_TO | FAN_ONDIR`, then walks the
+  directories already in the upper layer into its chain; None (no
+  watch, the list is the upper layer's alone) when any step fails.
+  `_fan_events(buf)` parses the records into `(mask, directory handle,
+  own handle, name)`; `drain()` puts each directory's `(parent handle,
+  name)` in the chain under its own handle and each other name in a set,
+  passing over `FAN_Q_OVERFLOW`; `finish()` drains, closes, and returns
+  `_created_paths(root, dirs, names)`: each name whose directory's chain
+  reaches the upper layer's handle, as a path relative to it (the
+  overlay's work directory and the rest of `/tmp` do not). The kernel
+  refuses a thread once the shim has unshared its PID namespace, so the
+  outer shim's wait for PID 1 drains it: `run_sandbox` sets the module's
+  `_UPPER_WATCH` after the fork, and `_wait_signal` then waits up to
+  `UPPER_WAIT_SEC = 0.05` (or until a record is queued) on its
+  descriptor, drains it and polls the stop signals; `_UPPER_WATCH` is
+  cleared before the list is written. `_copy_written(written_fd, skip,
+  watch=None)` writes the list. `run_sandbox(…, written_fd=None)` calls
+  it once it has read PID 1's status, and `main()` passes `--written-fd`
+  there.
 - `isolation_error() -> str | None` — runs the shim itself, `--isolate
   --ro / -- true`, in a child process; None when it exits 0, else the last
   line of its stderr (the step and errno). Tests use it to skip on a host
@@ -13353,12 +13382,23 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_falsifier_coupling(…, written=)` gets
   the paths, relative to the confirm checkout, that `_falsifier_gates`
   collected from its first run and its B\* reruns
-  (`_capture_failing_test_ids(…, written_into=set)`).
+  (`_capture_failing_test_ids(…, written_into=set)`). A sample whose
+  only failed gate is `not_coupled` is logged by `_falsifier_gates`:
+  `  delivery detection: falsifier <label>: every gate but not_coupled
+  passed; not confirmed — coupled: <reasons joined by "; ", 300 chars>`
+  (#847).
   - `_coupling_lit_tail(lit) -> list[str]`: a literal's `/`-separated
-    segments after the last one that is empty, `.`, `..` or holds `${}`
-    (the facts' rendering of a template's substitution).
-  - `_coupling_tail_ends(path, tail) -> bool`: a non-empty tail is the
-    path's last segments.
+    segments after the last one that is empty, `.`, `..` or only `${}`
+    (the facts' rendering of a template's substitution); a segment
+    holding `${}` beside text stays, as a pattern.
+  - `_coupling_seg_meets(a, b) -> bool`: two segments may name the same
+    entry — equal, or `${}` in one standing for any text within the
+    segment (`_coupling_seg_re`, a `fullmatch` of the other), or, with
+    `${}` in both, fixed starts and fixed ends that do not disagree (#847).
+  - `_coupling_tails_meet(a, b) -> bool`: both tails non-empty and their
+    last `min(len(a), len(b))` segments meet pairwise.
+  - `_coupling_tail_ends(path, tail) -> bool`: a non-empty tail meets the
+    path's last segments, the path having at least as many.
   - `_coupling_names_written(lit, written, tracked) -> bool`: the tail is
     non-empty, ends a written path, and ends no path tracked at `sha`
     (`_git_paths_at`) that is not written. A literal that also names an
@@ -13371,7 +13411,19 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
     - no `file_execs` command matches `_COUPLING_TEXT_TOOLS_RE` or
       `_COUPLING_COPY_TOOLS_RE`;
     - every `file_writes` entry has a pathy literal;
-    - no entry's tail and a read literal's tail end one another.
+    - no entry's tail and a read literal's tail meet
+      (`_coupling_tails_meet`), so a fixture written to
+      `${}-capture.json` is not the read's `schema.ts`.
+
+  A call's `lits` (`litsIn` in the facts script) are the string literals
+  of its argument, a template rendered with `${}` for each substitution,
+  each identifier in it followed through the probe's own bindings by
+  lexical scope (`keyOf`) to every value it is given — a declaration's
+  initialiser and each plain `=` assignment (`bindExpr`) — four levels
+  deep, so a `const` declared in the case or in a helper gives its
+  literals as one at the top of the file does (#847); a name with no
+  such binding falls back to the file's and enclosing suites' own
+  declarations, and one with neither gives none.
 
   The facts script emits `file_writes`, each `{fn, lits}`, over the whole
   file rather than the case's reachable code:
