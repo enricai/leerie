@@ -10226,6 +10226,26 @@ there, as it should); with the `ahead` call in `_measure_axes` disabled the two
 rejection cases and the resume case fail; with `checks_first` a plain dict, not
 `vrec.steps`, the resume case fails.
 
+`tests/test_ratchet_read_runs_first.py` (DESIGN §8 *The ratchet's read of the
+met items is one of these checks*, issue #840) reuses those worlds: the re-drive
+world gains a second required item met before the group, and the acceptance case
+is `test_delivery_ratchet.py`'s hedge-then-fix pair over the slow closure. Only
+`claude_p` is stubbed; the judge answers from the tree it is given (its `cwd`),
+so a read of the wrong commit gives the wrong verdict. The read's cost is seeded
+as `delivery_ratchet.read_sec`, the field a real read writes. A read recorded
+cheaper than the tests that finds the item regressed rolls the round back with
+no test run under its label, `tests_not_run` naming the read, and one judge read
+of the commit (three samples); recorded dearer, it keeps its place after the
+tests; finding nothing, it is the ratchet's, one judge sample and never a second
+read. A rejection read first leaves the next round the same note the ratchet's
+own judge would (#841): the judge's unmet requirement and its verified citation,
+the invented quote dropped, since the read's judge record, `unmet` included, is
+the ratchet's. On `origin/main` the three rejection cases and the recorded-cost
+case fail; with the read dropped from `_round_checks_ahead` the three rejection
+cases fail; with `unmet` dropped from the read's judge record when the ratchet
+takes it the note case fails; with the ratchet's reuse of the early read disabled
+the reuse case fails.
+
 `tests/test_ratchet_ids_behind_a_wrapper_script.py` (DESIGN §9 *Which failures
 are new*) extends the same `Run` with a test command leerie cannot see a runner
 in: a shell script that runs pytest, as `web`'s `pnpm run test` runs

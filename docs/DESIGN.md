@@ -20285,6 +20285,42 @@ of the steps the group's record keeps (§6 *A delivery re-drive group whose
 commit is on record is finished, never redone*): a resume reads it, and
 neither runs the checks again nor, when one rejected the group, its tests.
 
+*The ratchet's read of the met items is one of these checks.* *Issue #840.*
+The rule above placed the merge checks alone, but they are not the round's
+only check that decides by itself. The ratchet re-reads the items met before
+the round (*A repair that regresses met work is rolled back*): the
+verifiability classifier types them, and the judge re-reads the ones read in
+the tree, on the round's commit and its diff. A regression it confirms rolls
+the round back whatever the tests show, it needs nothing the test stages
+produce, and it takes minutes. Yet it ran last, after the closure, the base
+form and B\*. Both re-drive rounds of one run (a TypeScript repository,
+leerie 0.113.147) were rolled back only for a met item that read unmet, each
+after 40 to 50 minutes of measurement that could not change the verdict.
+
+So the read is placed by cost like the merge checks. Its cost is its own
+recorded wall on this run: every read of met items records how long its
+judge took (the classifier runs once per run and is cached by then). Just
+before a test stage, every check not yet held whose recorded cost is below
+the stage's runs, cheapest first, and the first that rejects the round stops
+the rest: no further check, and not the stage. A regression the read
+confirms rejects the round there: its reading is the ratchet's, its test
+record says the read rejected it first, and the rollback hands the next
+round what its judge found unmet, as the ratchet's own reading would (*A
+repair that regresses met work is rolled back*, issue #841). Otherwise its
+reading is the ratchet's too: the ratchet does not read the same items on
+the same commit again. Two cases make a new read rather than reuse the
+early one, since they are new inputs: the test stages typed an
+intermittent regression (evidence the judge is given), or the items left to
+judge differ (an item settled by its passing command, when that command
+gave no verdict, is judged instead). The execution-typed items still wait
+for the ID diff they need. A run's first read has no recorded cost and
+keeps its place. The held-out sets and probes still run before any of
+these checks: a rolled-back group hands on what they measured, the items it
+fixed (*Delivery re-drive* rule 8) and the controls it broke. As with the
+merge checks, the read goes first in a re-drive group only when the group's
+commit is the one that ships. It is kept with the group's other steps, so a
+resume reads it.
+
 **Every post-execution verdict is of the committed tree.** The invariant:
 *a verdict becomes `met` only on a read of a commit, or on a measurement
 the orchestrator itself made of the committed tree.* Review round 9

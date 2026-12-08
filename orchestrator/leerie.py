@@ -60008,7 +60008,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     `ahead`, for a round's tests: awaited with what the `tests` run about to
     start costs by the recorded durations (`_planned_test_sec`), once it is
     known there is something to run; True means a cheaper check rejected the
-    round first (`_merge_checks_ahead`, DESIGN §8 *A round's checks run
+    round first (`_round_checks_ahead`, DESIGN §8 *A round's checks run
     cheapest first*), and the axis is not run: unmeasured, `skip_kind:
     "rejected_first"`, in no memo and no ledger.
 
@@ -60213,9 +60213,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             results[axis] = {
                 "ran": False, "measured": False, "passed": None,
                 "command": run_cmd, "skip_kind": "rejected_first",
-                "summary": "not run: a merge check rejected the round first"}
-            log(f"  {log_prefix}: tests not run — a merge check that costs "
-                "less rejected the round first")
+                "summary": "not run: a check that costs less rejected the "
+                           "round first"}
+            log(f"  {log_prefix}: tests not run — a check that costs less "
+                "rejected the round first")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
@@ -77382,7 +77383,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             measured once per commit and kept on disk (`gate.test_ids`), so
             a round's start is measured before its worker runs and a resume
             never re-measures a tree that moved since. `ahead`/`held`: the
-            round's `_merge_checks_ahead` and its record; a run a merge
+            round's `_round_checks_ahead` and its record; a run a cheaper
             check rejected first is no measurement of the tree and is not
             kept."""
             cache = gate.setdefault("test_ids", {})
@@ -77418,17 +77419,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 before = (gate.get("test_ids") or {}).get(pre)
                 if isinstance(before, dict) and before.get("unmeasured"):
                     before = None
-                # Its merge checks run before any of its tests that cost
-                # more (DESIGN §8 *A round's checks run cheapest first*); a
-                # measurement its worker's gate already made of this commit
-                # is that early result, whatever it cost (DESIGN §8 *A
-                # round's worker sees the merge checks its commit broke*).
+                # Its merge checks and its read of the met items run before
+                # any of its tests that cost more (DESIGN §8 *A round's
+                # checks run cheapest first*, *The ratchet's read of the met
+                # items is one of these checks*); a merge-check measurement
+                # its worker's gate already made of this commit is that early
+                # result, whatever it cost (DESIGN §8 *A round's worker sees
+                # the merge checks its commit broke*).
                 held: dict = {}
                 known = _merge_checks_of(steps.get("merge_checks"), pre, post)
                 if known is not None:
                     held["merge_checks"] = known
-                ahead = _merge_checks_ahead(st, caps, staging, pre, post,
-                                            label=label, held=held)
+                ahead = _round_checks_ahead(st, caps, models, efforts,
+                                            staging, pre, post, label=label,
+                                            held=held)
                 ex = await _near_rejection(st, caps, staging, pre, post,
                                            before, label=label,
                                            log_path=repair_log, ahead=ahead)
@@ -77442,10 +77446,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                                  base_form=True,
                                                  models=models,
                                                  efforts=efforts)
-                if _rejected_first(held):
-                    ex = _merge_checks_rejection(held["merge_checks"])
-                elif "merge_checks" in held:
-                    ex = {**(ex or {}), "merge_checks": held["merge_checks"]}
+                ex = (_first_rejection(held) if _rejected_first(held)
+                      else _with_first_checks(ex, held))
                 if steps:
                     steps["exec"] = ex
                     _save_gate()
@@ -88452,11 +88454,79 @@ async def _ratchet_judge(st: "State", caps: dict, models: dict,
                  "unmet": {}, "met_evidence": {}, "errors": []}
     system_prompt = (_load_prompt("delivery_judge") + "\n\n"
                      + _load_prompt("delivery_ratchet"))
+    t0 = time.monotonic()
     async with _judge_checkout(st, staging, "delivery-ratchet") as cwd:
-        return await _ratchet_judge_packs(
+        got = await _ratchet_judge_packs(
             st, caps, models, efforts, cwd, packs, normalized, prior,
             pre_sha, diff, diff_files, typed_evidence, system_prompt, label,
             out)
+    # What a read of the met items costs, as this run recorded it: what
+    # places the next read among a round's checks (DESIGN §8 *The ratchet's
+    # read of the met items is one of these checks*).
+    rec = _ratchet_record(st)
+    rec["read_sec"] = round(time.monotonic() - t0, 3)
+    st.data["delivery_ratchet"] = rec
+    st.save()
+    return got
+
+
+def _ratchet_read_recorded_sec(st: "State") -> float | None:
+    """What the ratchet's read of the met items costs to reach a verdict, as
+    this run recorded it: the wall of the newest read (`_ratchet_judge`,
+    `delivery_ratchet.read_sec`); None before any (DESIGN §8 *The ratchet's
+    read of the met items is one of these checks*)."""
+    sec = _ratchet_record(st).get("read_sec")
+    return (float(sec) if isinstance(sec, (int, float))
+            and not isinstance(sec, bool) else None)
+
+
+def _ratchet_judge_candidates(normalized: list[dict],
+                              prior: dict[int, str]) -> list[int]:
+    """The prior met items the ratchet's judge may read: those code does not
+    settle — no `untouched_paths`, no `_item_passing_command` — and no ID
+    diff types `execution` (`_test_id_diff_item`); the verifiability
+    classifier then keeps its `in_tree` ones."""
+    return [i for i in sorted(prior)
+            if not (isinstance(normalized[i].get("untouched_paths"), list)
+                    and normalized[i]["untouched_paths"])
+            and _item_passing_command(normalized[i]) is None
+            and not _test_id_diff_item(normalized[i])]
+
+
+async def _ratchet_read(st: "State", caps: dict, models: dict,
+                        efforts: dict, staging: Path, pre_sha: str,
+                        post_sha: str, *, label: str) -> dict:
+    """The ratchet's read of the met items, ahead of the round's tests
+    (DESIGN §8 *The ratchet's read of the met items is one of these
+    checks*): the verifiability classifier types the prior met items
+    `_ratchet_judge_candidates` gives, and the judge reads the `in_tree`
+    ones on `post_sha` (staging) against `pre_sha` with no typed evidence,
+    which the round's tests have not produced yet. `{post_sha, judged,
+    regressed, judge?, skipped?}`: `regressed` the items it confirmed
+    unmet, which reject the round; `_delivery_ratchet` reads it rather than
+    reading the same items on the same commit again."""
+    out: dict = {"post_sha": post_sha, "judged": [], "regressed": []}
+    prior = _ratchet_prior_met(st)
+    normalized = [_delivery_norm_item(it)
+                  for it in st.data.get("required_items") or []]
+    cands = _ratchet_judge_candidates(normalized, prior)
+    if not cands:
+        return out
+    kinds = await _ratchet_verifiability(st, caps, models, efforts)
+    if kinds is None:
+        out["skipped"] = "verifiability classifier failed"
+        return out
+    out["judged"] = [i for i in cands if kinds.get(i) != "execution"]
+    if out["judged"]:
+        out["judge"] = await _ratchet_judge(
+            st, caps, models, efforts, staging, pre_sha, post_sha, prior,
+            out["judged"], typed_evidence=[], label=label)
+        out["regressed"] = sorted(out["judge"]["confirmed"])
+        if out["regressed"]:
+            log(f"  {label}: the met items' read found "
+                f"{len(out['regressed'])} previously met item(s) regressed "
+                f"{out['regressed']} — round rejected before its tests")
+    return out
 
 
 async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
@@ -88623,56 +88693,94 @@ def _ratchet_start(before: dict | None, after: dict | None) -> dict | None:
             "start_unreported": True}
 
 
-def _merge_checks_ahead(st: "State", caps: dict, staging: Path,
-                        pre_sha: str, post_sha: str, *, label: str,
+def _round_checks_ahead(st: "State", caps: dict, models: dict,
+                        efforts: dict, staging: Path, pre_sha: str,
+                        post_sha: str, *, label: str,
                         held: dict) -> Callable[[float], Awaitable[bool]]:
     """The `ahead` of one round's test stages (DESIGN §8 *A round's checks
-    run cheapest first*): awaited with what the stage about to run costs,
-    it runs the round's merge checks first (`_ci_round_regressions` on
-    `post_sha` against `pre_sha`, once) when their recorded cost
-    (`_ci_recorded_sec`) is known and lower, and says whether one broke.
-    Their result is kept in `held["merge_checks"]` for the ratchet, which
-    reads it rather than measuring the commit again; a measurement that
-    raises is kept as `{error, post_sha}`, decides nothing and rejects
-    nothing, as in the ratchet. The caller passes it only when `post_sha`
-    is the commit that ships if the round is kept."""
+    run cheapest first*): awaited with what the stage about to run costs, it
+    runs each of the round's decisive checks not yet in `held` whose
+    recorded cost is known and lower — the merge checks
+    (`_ci_round_regressions` on `post_sha` against `pre_sha`, cost
+    `_ci_recorded_sec`) and the ratchet's read of the met items
+    (`_ratchet_read`, cost `_ratchet_read_recorded_sec`, DESIGN §8 *The
+    ratchet's read of the met items is one of these checks*) — cheapest
+    first, once each, stopping at the first that rejects the round, and says
+    whether one did. Each result is kept in `held` (`merge_checks`,
+    `ratchet_read`) for the ratchet, which reads it rather than measuring or
+    reading the commit again; a check that raises is kept as `{error,
+    post_sha}`, decides nothing and rejects nothing, as in the ratchet. The
+    caller passes it only when `post_sha` is the commit that ships if the
+    round is kept."""
+    async def merge_checks() -> dict:
+        return await _ci_round_regressions(st, caps, staging, pre_sha,
+                                           post_sha, label=label)
+
+    async def met_items() -> dict:
+        return await _ratchet_read(st, caps, models, efforts, staging,
+                                   pre_sha, post_sha, label=label)
+    checks = {"merge_checks": ("merge checks", _ci_recorded_sec,
+                               merge_checks),
+              "ratchet_read": ("the met items' read",
+                               _ratchet_read_recorded_sec, met_items)}
+
     async def ahead(planned_sec: float) -> bool:
-        if "merge_checks" in held:
-            return _rejected_first(held)
-        cost = _ci_recorded_sec(st)
-        if cost is None or cost >= planned_sec:
-            return False
-        log(f"  {label}: merge checks first — {cost:.0f}s recorded, against "
-            f"{planned_sec:.0f}s of tests")
-        try:
-            mc = await _ci_round_regressions(st, caps, staging, pre_sha,
-                                             post_sha, label=label)
-        except Exception as e:
-            mc = {"error": f"{type(e).__name__}: {e}"[:300],
-                  "post_sha": post_sha}
-            log(f"  {label}: the merge checks raised {mc['error']} — not "
-                "measured on this round; the tree that ships is measured "
-                "again before the outcome")
-        held["merge_checks"] = mc
-        return bool(mc.get("broke"))
+        if _rejected_first(held):
+            return True
+        due = sorted((cost, key) for key, (_w, cost_of, _r) in checks.items()
+                     if key not in held
+                     for cost in [cost_of(st)]
+                     if cost is not None and cost < planned_sec)
+        for cost, key in due:
+            what, _cost_of, run = checks[key]
+            log(f"  {label}: {what} first — {cost:.0f}s recorded, against "
+                f"{planned_sec:.0f}s of tests")
+            try:
+                got = await run()
+            except Exception as e:
+                got = {"error": f"{type(e).__name__}: {e}"[:300],
+                       "post_sha": post_sha}
+                log(f"  {label}: {what} raised {got['error']} — not "
+                    "measured on this round; the tree that ships is measured "
+                    "again before the outcome")
+            held[key] = got
+            if _rejected_first(held):
+                return True
+        return False
     return ahead
 
 
 def _rejected_first(held: dict) -> bool:
-    """Whether `_merge_checks_ahead`'s record `held` holds a merge check the
-    round broke: the round is rejected before its remaining tests."""
-    return bool((held.get("merge_checks") or {}).get("broke"))
+    """Whether `_round_checks_ahead`'s record `held` holds a check that
+    rejected the round before its remaining tests: a merge check the round
+    broke, or a met item the ratchet's read found it regressed."""
+    return (bool((held.get("merge_checks") or {}).get("broke"))
+            or bool((held.get("ratchet_read") or {}).get("regressed")))
 
 
-def _merge_checks_rejection(mc: dict) -> dict:
-    """A round's test record when a merge check rejected it before its tests
-    ran (`_merge_checks_ahead`): nothing measured, the checks' result
+def _first_rejection(held: dict) -> dict:
+    """A round's test record when a cheaper check rejected it before its
+    tests ran (`_round_checks_ahead`): nothing measured, the checks' results
     carried for the ratchet (DESIGN §8 *A round's checks run cheapest
     first*)."""
+    by_checks = bool((held.get("merge_checks") or {}).get("broke"))
     return {"new": [], "pre_existing": [], "no_verdict": [],
             "resource_affected": [], "unmeasured": True,
-            "intermittent_regression": [], "merge_checks": mc,
-            "tests_not_run": "a merge check rejected the round first"}
+            "intermittent_regression": [],
+            **{k: held[k] for k in ("merge_checks", "ratchet_read")
+               if k in held},
+            "tests_not_run": ("a merge check rejected the round first"
+                              if by_checks else "the read of the met items "
+                              "rejected the round first")}
+
+
+def _with_first_checks(ex: dict | None, held: dict) -> dict | None:
+    """A round's test record `ex` carrying the results its cheaper checks
+    gave before its tests (`held`), for the ratchet to read; `ex` as it is
+    when none ran."""
+    first = {k: held[k] for k in ("merge_checks", "ratchet_read")
+             if k in held}
+    return {**(ex or {}), **first} if first else ex
 
 
 async def _near_rejection(st: "State", caps: dict, staging: Path,
@@ -88688,7 +88796,7 @@ async def _near_rejection(st: "State", caps: dict, staging: Path,
     then runs only what these did not settle (the ledger holds them). Only
     the round's own tree can reject the round: staging moved past `post_sha`
     (an interrupted attempt committed before a resume) is None. `ahead`:
-    the round's cheaper checks first (`_merge_checks_ahead`)."""
+    the round's cheaper checks first (`_round_checks_ahead`)."""
     if not pre_sha or await _branch_head_sha(str(staging)) != post_sha:
         return None
     near = await _ratchet_test_ids(st, caps, str(staging),
@@ -89074,9 +89182,15 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     (`_redrive_verdict`), passes `breaks_may_be_kept`: then the merge checks
     run whatever the tests found, since the round may still be kept. When
     they ran before the round's tests, being cheaper (`exec_result`'s
-    `merge_checks` for `post_sha`, `_merge_checks_ahead`), that result is
+    `merge_checks` for `post_sha`, `_round_checks_ahead`), that result is
     read and nothing runs again (DESIGN §8 *A round's checks run cheapest
-    first*);
+    first*). So is the met items' read (`exec_result`'s `ratchet_read` for
+    `post_sha`, `_ratchet_read`): a regression it confirmed is the result,
+    `read_first` set, with nothing else measured or read; otherwise its
+    judge record is this ratchet's when it judged the same items and the
+    tests typed no intermittent regression, else the judge reads again
+    (DESIGN §8 *The ratchet's read of the met items is one of these
+    checks*);
     `unverified` the prior met items no route read on `post_sha` (a
     failed classifier or judge pack, or an execution item its ID diff did
     not measure — `exec_unchecked`), which the caller marks unknown
@@ -89100,6 +89214,25 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
                                            or []),
                  "intermittent_regression": list(
                      ex.get("intermittent_regression") or [])}
+    # The met items' read ran before the round's tests when it cost less
+    # (DESIGN §8 *The ratchet's read of the met items is one of these
+    # checks*): a regression it confirmed on this commit rolls the round
+    # back on its own, and nothing else is measured or read.
+    read_first = ex.get("ratchet_read")
+    read_first = (read_first if isinstance(read_first, dict)
+                  and read_first.get("post_sha") == post_sha
+                  and not read_first.get("error") else None)
+    if read_first is not None and read_first.get("regressed"):
+        out["prior_met"] = sorted(_ratchet_prior_met(st))
+        out["judge"] = read_first.get("judge")
+        out["regressed"] = sorted(read_first["regressed"])
+        out["read_first"] = True
+        if isinstance(ex.get("merge_checks"), dict):
+            out["merge_checks"] = dict(ex["merge_checks"])
+        log(f"  delivery ratchet {label}: {len(out['regressed'])} previously "
+            f"met item(s) regressed {out['regressed']}, read before the "
+            "round's tests")
+        return out
     # The merge checks ran before the round's tests when they cost less
     # (DESIGN §8 *A round's checks run cheapest first*): their result on
     # this commit is read, never measured again.
@@ -89208,10 +89341,17 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         if judged:
             sec = _intermittent_regression_evidence_section(
                 out["intermittent_regression"])
-            out["judge"] = await _ratchet_judge(
-                st, caps, models, efforts, staging, pre_sha, post_sha,
-                prior, judged, typed_evidence=[sec] if sec else [],
-                label=label)
+            if (read_first is not None and not sec
+                    and isinstance(read_first.get("judge"), dict)
+                    and read_first.get("judged") == judged):
+                # The same items, read on this commit before the round's
+                # tests with the same inputs: that read is this one.
+                out["judge"] = read_first["judge"]
+            else:
+                out["judge"] = await _ratchet_judge(
+                    st, caps, models, efforts, staging, pre_sha, post_sha,
+                    prior, judged, typed_evidence=[sec] if sec else [],
+                    label=label)
             regressed |= set(out["judge"]["confirmed"])
     # Unverified is what no route read on `post_sha`, derived from what
     # each route did read rather than listed per failure: a failed
@@ -95324,9 +95464,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                      post_sha)) if m is not None]
                 if gated:
                     checks_first["merge_checks"] = gated[-1]
-            if _ci_recorded_sec(st) is not None and ships:
-                ahead = _merge_checks_ahead(
-                    st, caps, staging, pre_sha, post_sha,
+            # Its read of the met items is placed the same way (DESIGN §8
+            # *The ratchet's read of the met items is one of these checks*),
+            # and kept in the same record.
+            if ships and (_ci_recorded_sec(st) is not None
+                          or _ratchet_read_recorded_sec(st) is not None):
+                ahead = _round_checks_ahead(
+                    st, caps, models, efforts, staging, pre_sha, post_sha,
                     label=f"redrive-r{rnd}g{gi}", held=checks_first)
             newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
                 lambda: _near_rejection(
@@ -95350,11 +95494,9 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             log_path=st.run_dir / "logs" / _REDRIVE_LOG,
                             base_form=True, models=models,
                             efforts=efforts, may_keep=may_keep))
-            if _rejected_first(checks_first):
-                newv = _merge_checks_rejection(checks_first["merge_checks"])
-            elif "merge_checks" in checks_first:
-                newv = {**(newv or {}),
-                        "merge_checks": checks_first["merge_checks"]}
+            newv = (_first_rejection(checks_first)
+                    if _rejected_first(checks_first)
+                    else _with_first_checks(newv, checks_first))
             # A shown probe never forces a change that breaks what an
             # existing test pins (rule 4): a commit that made a probe
             # pass and broke such a case contests the probe — measured,
@@ -95661,11 +95803,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ge["gate"] = eg
             void = void or eg["void"]
         rat: dict = {}
-        # A group a merge check rejected before its tests still goes
-        # through the ratchet, which reads that result and names the check
-        # (DESIGN §8 *A round's checks run cheapest first*).
-        if not (v["worse"] or void) or bool(
-                (newv.get("merge_checks") or {}).get("broke")):
+        # A group a cheaper check rejected before its tests — a merge check
+        # or the read of its met items — still goes through the ratchet,
+        # which reads that result and names what it found (DESIGN §8 *A
+        # round's checks run cheapest first*).
+        if not (v["worse"] or void) or _rejected_first(newv):
             # The delivery ratchet (DESIGN §8 *A repair that
             # regresses met work is rolled back*): the items met
             # before this group are re-verified on its tree, and
