@@ -10920,7 +10920,9 @@ stores are that tree's alone. A read-only worker cannot write what its
 manager writes there as it builds (Go's build cache), as it cannot write
 its tree. A tree leerie never installs for — a subtask's worktree and
 staging, which leerie measures only through their committed views (§8
-*Every measurement reads the committed view*), and every judge checkout —
+*Every measurement reads the committed view*), and every judge checkout
+but the `pr_reviewer`'s, which leerie installs at its commit (§8 *A
+worker that does not commit never runs in a tree leerie measures*) —
 keeps its workers on their side's cache, where those workers' own installs
 land. Since 2026-11-13 such a worker also has the tree's home layer as
 the top lower layer of its own home (*Every confined process has its own
@@ -20236,12 +20238,32 @@ its own disposable detached checkout of the commit it reviews
 whatever is in it — write bits restored first, so a read-only directory or
 a nested repository goes too. Nothing is restored anywhere, because
 nothing of it was ever in a measured tree. The `pr_reviewer` runs the
-repo's build and test verbs, so its checkout is given staging's ignored
-paths (installed dependencies, nested `node_modules`, a generated client)
-as its own, files hard-linked, the way the re-drive's self-check's copy is
-(*The self-check's copy is a tree of its own*); a write in place through a
-linked file lands only in an ignored path, which no measured tree's
-cleanliness counts. The `ci_checks` and `integration_judge` workers run nothing by
+repo's build and test verbs, so its checkout holds an install of exactly
+the commit it reviews, made there by leerie before the reviewer starts:
+the provision recipe's install and build entries, confined, from the
+run's stores (`_ensure_worktree_deps`, as every tree leerie measures is
+installed), its stores removed with the checkout. It is the contract the
+re-drive's database session follows (§6 *No database server leerie
+starts is ever unconfined*, #686): a worker granted the repository's
+build or test verbs starts in a tree leerie installed at its commit,
+never in one holding another tree's leftovers.
+
+**Root cause (#817).** The checkout was given staging's ignored paths,
+hard-linked, on the premise that staging held the installed dependencies.
+It holds none: leerie never installs staging, whose measurements run in
+its committed view, and when a re-drive's database session did install
+it, that install is of the commit staging was at then — leerie installs a
+tree once per process — not of the commit a later review reads. Measured
+on a finished run (leerie 0.113.145, outcome `done`): the reviewer's
+`pnpm run test` on the touched test files stopped with `vitest: not
+found`, "the checkout has no `node_modules`", so every finding came from
+reading alone, and the final conformer then hit the same empty staging.
+Rejected: sharing the committed view's install of the same commit into
+the checkout — a file shared is a hard link, so a write in place by a
+command the reviewer runs would reach a tree leerie measures, the very
+thing this rule keeps out; checking staging's install and sharing it when
+it is of the commit — staging's install is a worker's leftover, not
+leerie's, in every case but the database session's. The `ci_checks` and `integration_judge` workers run nothing by
 default (their tools read files and git), and under
 `--dangerously-skip-permissions`, which widens their tools with the
 build verbs, they still run where nothing is measured; their checkouts
@@ -20752,9 +20774,11 @@ filesystem still cannot link (`EXDEV`, `EPERM` under
 `protected_hardlinks`, `EMLINK`) has its bytes copied instead, the way
 every package manager that links from its store does, and the call's
 log counts both (`linked`, `copied`). The walk follows no link: every
-step is relative to an open directory, because the `pr_reviewer`'s
-checkout is given staging's ignored paths the same way, by leerie,
-unconfined.
+step is relative to an open directory (§6 *Leerie never writes through a
+path confined code shaped*). The `pr_reviewer`'s checkout was once given
+staging's ignored paths the same way; it is now installed by leerie at
+its own commit instead (§8 *A worker that does not commit never runs in a
+tree leerie measures*, #817).
 
 What this keeps and gives up. A file is still shared, so a write in
 place through it reaches the worker tree's file — and the run store's,
@@ -27812,10 +27836,10 @@ once per run, after the delivery gate's first half and before this final
 pass, a `pr_reviewer` worker reviews the whole PR the way that reviewer
 would: the task, its referenced reports, the required items (numbered,
 plus the audited defect contract), and the full diff from the working
-branch, in its own disposable checkout of staging's HEAD with staging's
-ignored paths shared (§8 *A worker that does not commit never runs in a
-tree leerie measures*), allowed to run the repo's build and test verbs to
-confirm a suspicion. Those are the verbs the repo's
+branch, in its own disposable checkout of staging's HEAD, which leerie
+installs at that commit before the reviewer starts (§8 *A worker that
+does not commit never runs in a tree leerie measures*), allowed to run
+the repo's build and test verbs to confirm a suspicion. Those are the verbs the repo's
 build, lint and test commands invoke, plus every spelling of the
 canonical test runner (`python -m pytest` as well as `pytest`), and the
 whole-suite deny (§9 *The whole suite is orchestrator-owned*) still

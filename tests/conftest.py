@@ -1751,6 +1751,6 @@ def judge_checkout_in_place(leerie, monkeypatch) -> None:
     import contextlib
 
     @contextlib.asynccontextmanager
-    async def in_place(st, staging, name, *, rev=None, share_ignored=False):
+    async def in_place(st, staging, name, *, rev=None, install_caps=None):
         yield staging
     monkeypatch.setattr(leerie, "_judge_checkout", in_place)

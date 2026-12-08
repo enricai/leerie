@@ -7665,8 +7665,10 @@ M1): the reviewer's driver (`test_zz_r15e_pr_review_leftover_dies.py`)
 inverted — the real `_run_pr_review` with a worker that leaves a file in a
 read-only directory, a dangling symlink or a nested repository, then the
 real `_run_final_conformance`, which now runs its conformer instead of
-`die()`ing; the reviewer reads staging's installed dependency through
-`_judge_checkout(share_ignored=True)`; `_ci_discover` and
+`die()`ing; the reviewer reads leerie's install of the commit it reviews,
+made in its own checkout (`_judge_checkout(install_caps=caps)`, #817), never
+staging's ignored paths — with staging uninstalled, and with a stale install
+left in staging; `_ci_discover` and
 `_integration_judge_verdict` run in their own checkouts. Tests that fake
 git with a made-up commit use `tests.conftest.judge_checkout_in_place`.
 `tests/test_judge_checkout_per_invocation.py` (3 tests, DESIGN §8 *Such a
