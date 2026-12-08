@@ -1126,7 +1126,7 @@ STATE_FIELDS = (
     "run_written_base_status",
     # Run-level memo of completed intermittent discoveries that failed
     # nothing (DESIGN §9 *A tree already discovered is not discovered
-    # again*): {_discovery_memo_key(tree, base, cmd, files, reps, budget):
+    # again*): {_discovery_memo_key(tree, cmd, files, reps, budget):
     # result}.
     # Absent until one is kept.
     "discovery_memo",
@@ -62461,11 +62461,13 @@ def _discovery_select(ranked: list[str], durations: dict[str, float],
             if chosen else 0.0}
 
 
-def _discovery_memo_key(tree: str, base_sha: str, cmd: str,
-                        files: list[str], reps: int, budget: float) -> str:
+def _discovery_memo_key(tree: str, cmd: str, files: list[str], reps: int,
+                        budget: float) -> str:
     """The inputs a discovery's result depends on (DESIGN §9 *A tree already
-    discovered is not discovered again*), as a hex SHA-256."""
-    payload = json.dumps({"tree": tree, "base": base_sha, "cmd": cmd,
+    discovered is not discovered again*), as a hex SHA-256. Not the base a
+    caller diffs from: it only chooses `files`, and the repeats run on
+    `tree` alone."""
+    payload = json.dumps({"tree": tree, "cmd": cmd,
                           "files": sorted(files),
                           "reps": int(reps), "budget": float(budget)},
                          sort_keys=True, separators=(",", ":"))
@@ -62612,7 +62614,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
         tree = await _worktree_tree_sha(staging)
         if tree:
             memo_key = _discovery_memo_key(
-                tree, base_sha, cmd, files, reps,
+                tree, cmd, files, reps,
                 float(caps.get("confirm_budget_sec",
                                DEFAULT_CAPS["confirm_budget_sec"])))
             memo = st.data.get("discovery_memo")
@@ -62623,7 +62625,10 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                     f"{len(kept.get('files') or [])} import-coupled test "
                     f"file(s) already reran {kept.get('repeats_run')}/"
                     f"{kept.get('repeats_required')} time(s) with no failure")
-                return {**copy.deepcopy(kept), "reused": True, "_runs": []}
+                # The coupling is this caller's, from its own base: what it
+                # types its failures by, not what the repeats measured.
+                return {**copy.deepcopy(kept), "coupled": out["coupled"],
+                        "reused": True, "_runs": []}
 
         def _defer(covers: int) -> dict:
             out.update(deferred=True, repeats_required=0, skipped=(

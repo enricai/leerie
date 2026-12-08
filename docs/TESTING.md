@@ -7278,10 +7278,19 @@ discovered again*) drives the real `_intermittent_discovery` over
 `test_discovery_budget.py`'s `hub` fixture with only the tree identity
 stubbed: a second discovery of the same tree, and a rollback to a tree
 already discovered (barnacle #790's A → B → A), rerun nothing; another
-base or budget runs again; a result that failed an ID or that the budget
+budget runs again; a result that failed an ID or that the budget
 cut is never kept; a partial result is not reused off the tree that ships;
-a dirty tree is neither served nor stored. 4 of its 8 fail on the pre-fix
-code (the other 4 pin where nothing may be reused).
+a dirty tree is neither served nor stored. 4 of its first 8 failed on the
+code before the memo (the other 4 pin where nothing may be reused).
+#854 adds one, which also stubs `_changed_files` and `_coupled_test_files`
+so each base couples the same files to a different change: a discovery of
+the same tree and files from another base (the re-drive ratchet's round
+start, then the failing-test-ID diff's run base) reruns nothing and returns
+its own coupling, not the first's. On the code before #854, 2 of the 9
+fail: that test (40 repeats, not 20) and the five-input key test (the old
+signature rejects its call). Mutation: putting the base back in
+`_discovery_memo_key` fails it on the repeats; returning the kept
+`coupled` fails it on the coupling.
 `tests/test_acceptance_discovery_kept.py` (DESIGN §8 *A rerun already paid
 for on a tree is not paid for again*, #738) drives the real
 `_evaluate_acceptance_sets` over a real git repository, the run's own

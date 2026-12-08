@@ -6,7 +6,9 @@ Barnacle held-out batch (leerie 0.93.0), #790: the last discovery (80 files x
 20, 29.7 min) reran the tree its first had covered — every re-drive round
 between them rolled back, and the failing-test-ID diff's memo held only the
 latest tree. These drive the real `_intermittent_discovery` over the
-`hub` fixture's fake runner; only the tree identity is stubbed.
+`hub` fixture's fake runner; only the tree identity is stubbed, and for
+#854's test (another base, same tree and files) the changed files and their
+coupling, so each base couples the same files to a different change.
 """
 from __future__ import annotations
 
@@ -63,13 +65,39 @@ def test_rollback_to_a_discovered_tree_reuses_it(leerie, hub, monkeypatch):
     assert _repeats(hub) == 40 and back["reused"] is True
 
 
-def test_another_base_or_budget_is_another_discovery(leerie, hub, monkeypatch):
+def test_another_budget_is_another_discovery(leerie, hub, monkeypatch):
     _arm(leerie, hub, monkeypatch, {"sha": "T"})
     _discover(leerie, hub)
-    _discover(leerie, hub, base="other-base")  # a group's own pre_sha
-    assert _repeats(hub) == 40
     _discover(leerie, hub, confirm_budget_sec=3600)
-    assert _repeats(hub) == 60
+    assert _repeats(hub) == 40
+
+
+def test_another_base_reuses_the_trees_discovery_with_its_own_coupling(
+        leerie, hub, monkeypatch, capsys):
+    # #854: the re-drive ratchet diffs from its round's start, the
+    # failing-test-ID diff from the run's base; same tree, same files.
+    _arm(leerie, hub, monkeypatch, {"sha": "T"})
+
+    async def changed(_staging, base):
+        return [f"src/changed-since-{base}.ts"]
+    monkeypatch.setattr(leerie, "_changed_files", changed)
+    monkeypatch.setattr(leerie, "_coupled_test_files",
+                        lambda _s, _h, ch, _g, **_k: {f: list(ch)
+                                                      for f in hub["files"]})
+    first = _discover(leerie, hub, base="round-start")
+    assert _repeats(hub) == 20
+    calls, t = len(hub["calls"]), hub["clock"].t
+    again = _discover(leerie, hub, base="run-base")
+    assert len(hub["calls"]) == calls and hub["clock"].t == t  # ran nothing
+    assert again["reused"] is True and again["_runs"] == []
+    assert again["files"] == first["files"] and again["repeats_run"] == 20
+    assert "discovery reused" in capsys.readouterr().out
+    # Its failures are typed by what changed since ITS base, not the first's.
+    assert set(map(tuple, first["coupled"].values())) == {
+        ("src/changed-since-round-start.ts",)}
+    assert set(map(tuple, again["coupled"].values())) == {
+        ("src/changed-since-run-base.ts",)}
+    assert again["coupled"].keys() == first["coupled"].keys()
 
 
 def test_a_discovery_that_failed_an_id_is_not_kept(leerie, hub, monkeypatch):
@@ -120,13 +148,12 @@ def test_a_dirty_tree_is_neither_served_nor_stored(leerie, hub, monkeypatch):
 def test_memo_key_names_every_input(leerie):
     k = leerie._discovery_memo_key
     f = ["a", "b"]
-    base = k("t", "b", "c", f, 20, 1800.0)
-    assert base == k("t", "b", "c", f, 20, 1800)
+    base = k("t", "c", f, 20, 1800.0)
+    assert base == k("t", "c", f, 20, 1800)
     # The files it reruns are an input; their order is not.
-    assert base == k("t", "b", "c", ["b", "a"], 20, 1800.0)
-    assert len({base, k("t2", "b", "c", f, 20, 1800.0),
-                k("t", "b2", "c", f, 20, 1800.0),
-                k("t", "b", "c2", f, 20, 1800.0),
-                k("t", "b", "c", ["a"], 20, 1800.0),
-                k("t", "b", "c", f, 10, 1800.0),
-                k("t", "b", "c", f, 20, 900.0)}) == 7
+    assert base == k("t", "c", ["b", "a"], 20, 1800.0)
+    assert len({base, k("t2", "c", f, 20, 1800.0),
+                k("t", "c2", f, 20, 1800.0),
+                k("t", "c", ["a"], 20, 1800.0),
+                k("t", "c", f, 10, 1800.0),
+                k("t", "c", f, 20, 900.0)}) == 6

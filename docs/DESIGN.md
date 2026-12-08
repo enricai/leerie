@@ -29400,18 +29400,27 @@ adds two steps:
    That is not an intermittent failure, and it is not a failure of the
    command the repository runs.
    *A tree already discovered is not discovered again.* What a discovery
-   runs depends on nothing but its inputs: the tree, the base it couples
-   against, the command, the files it reruns, the repeat count and the
-   budget. So a discovery
+   runs depends on nothing but its inputs: the tree, the command, the files
+   it reruns, the repeat count and the budget. So a discovery
    that ran every repeat it required and failed nothing is kept by those
    inputs, and a later discovery with the same inputs reuses it instead of
-   rerunning. The evidence is of that exact tree, so none of the doubts
-   about carrying test results across a change applies: no import graph has
-   to be trusted to find every dependency, and no test can have turned
-   flaky through something it does not import. The failing-test-ID diff's
-   own memo held only the latest tree, so a re-drive that moved the tree
-   and then rolled back to one already discovered discovered it again in
-   full. Measured on the barnacle held-out batch (leerie 0.93.0, 11 runs,
+   rerunning. The base a caller diffs from is not one of them: it only
+   chooses which files are coupled, and the files are already in the key;
+   the repeats run on the tree alone. A caller that reaches the same files
+   on the same tree from another base — the re-drive ratchet from its
+   round's start, the failing-test-ID diff from the run's base — reuses the
+   result, and takes its own coupling with it (which production files each
+   test imports that changed since its base), since that is what it types
+   its failures by, not part of what was measured. Measured (#854): keyed
+   by base as well, one TypeScript run reran the same file on the same tree
+   20 times for the ratchet (960 s) and 20 more for the acceptance gate's
+   diff (1,094 s), both with no failure. The evidence is of that exact
+   tree, so none of the doubts about carrying test results across a change
+   applies: no import graph has to be trusted to find every dependency, and
+   no test can have turned flaky through something it does not import.
+   The failing-test-ID diff's own memo held only the latest tree, so a
+   re-drive that moved the tree and then rolled back to one already
+   discovered discovered it again in full. Measured on the barnacle held-out batch (leerie 0.93.0, 11 runs,
    637 discovery minutes): #790's last discovery (80 files × 20, 29.7 min)
    reran the tree its first had covered, every re-drive round between them
    having rolled back. A discovery that failed an ID is not kept (its
