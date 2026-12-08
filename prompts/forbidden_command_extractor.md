@@ -28,3 +28,10 @@ test suite unnecessarily"). Return each in `forbidden_commands`:
   forbids the command outright.
 
 Return an empty list when the task forbids nothing.
+
+A task can also limit WHICH tests may run at all rather than name a command
+("run only the test files you added or touched; never a broad
+multi-directory sweep"). Return that in `test_selection_limit`: an object
+with `limit` (`touched_only`: only the test files the run adds or changes
+may run) and `evidence_quote` (the task's own words, copied verbatim as
+above). Return `null` when the task puts no such limit.

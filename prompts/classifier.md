@@ -133,6 +133,17 @@ database"). Extract each as structured data in `process_constraints`:
     suite (running specific test files is still allowed); `any` when it
     forbids the command outright.
 
+A task can also limit WHICH tests may run at all, rather than name a
+command ("run only the test files you added or touched; never the whole
+suite or a broad multi-directory sweep"). Record that in
+`process_constraints.test_selection_limit`: an object with `limit`
+(`touched_only`: only the test files the run adds or changes may run) and
+`evidence_quote` (the task's own words, copied verbatim and checked like a
+forbidden command's). Leave it `null` (or omit it) when the task puts no
+such limit; a whole-suite prohibition alone is a `forbidden_commands`
+entry, not a limit. The orchestrator then runs only those test files
+itself.
+
 The orchestrator denies every way of running these commands to every
 worker, and does not run them itself (in place of a forbidden whole suite,
 it runs the tests coupled to the run's changes). Do this extraction yourself, from
@@ -247,6 +258,11 @@ diagnosis, fix and test sections to it with `supports`.
   quote it. The run settles such an item by running the command on the
   final tree, never by reading. An item that names no command, or also
   asks for something else, leaves it unset.
+- `test_selection_limit` (boolean, optional): `true` on the item that
+  states the task's limit on which tests may run (the one recorded in
+  `process_constraints.test_selection_limit`). The run holds its own test
+  runs against that limit from its records; the item is otherwise typed as
+  usual.
 - `sweeps` (array, optional): decide this for EVERY part (or item) that
   says something holds across the whole codebase or site — "the entire
   site", "everywhere", "every …", "all …", "no … anywhere", "complete".
