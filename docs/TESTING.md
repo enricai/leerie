@@ -2669,6 +2669,34 @@ silence/`holds` control passes; with the clearing branch
 disabled in `_standing_defect_cleared` (`_quote_in_tree` never consulted) the
 two that need a defect to leave fail.
 
+### A standing defect answered `incorrect` is adjudicated, not cleared on the quote (#885)
+
+`tests/test_standing_defect_incorrect_adjudicated.py` pins DESIGN §9 *One
+claim, one decision* for #885, on the
+`tests/test_defect_standing_from_shipped_tree.py` harness (real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
+`_redecide_final_defects`, `_apply_shipped_set_aside_answers`,
+`_intent_open_questions` and `_decide_outcome`; real git, State and run
+repository; only `claude_p` stubbed). The round answers a standing defect
+whose code is still in the file `incorrect`, quoting a line that is in the
+shipped file but does not answer it. Paths covered: the resolver, asked the
+set-aside question of the defect's words and that quote (under
+`_standing_defect_qid`), decides `yes` and the defect stays as its own row,
+outcome not `done`; its `no` takes it out, outcome `done`; left open, the
+defect stays, its question is listed open (`row` None, `restated` and
+`same_as` its key) and asked at the stop, and the operator's `no` takes it
+out while a `yes` keeps it with nothing beside it; a later re-decision on
+the same file reads the decision without asking, and one after that file
+changed asks again; and #885's sequence, the same finding back as `prs-0` on
+the next tree, linked to the standing defect it restates, adds no row.
+`tests/test_standing_defect_no_location.py` adds the location-less case
+decided `yes` (both stay), and its #803 replay, the `incorrect` control in
+`tests/test_standing_defect_answered_by_id.py` and the quote-present half of
+`tests/test_defect_standing_from_shipped_tree.py`'s `incorrect` test now set
+the resolver's `no`. On main c1989b962 all six new tests fail; with the
+decision check removed from `_standing_defect_cleared` (a verified quote
+clears it again) five of the six fail, plus the location-less `yes` case.
+
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
 `tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9

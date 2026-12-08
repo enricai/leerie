@@ -49,22 +49,47 @@ def _defect_log_lines(capsys) -> list[str]:
 def test_803_incorrect_with_its_quote_in_the_shipped_tree_clears_it(
         leerie, tmp_path, monkeypatch, capsys):
     """The issue's run: both answered `incorrect`, each quoting code that is
-    in the tree that ships. Both leave and the run is done."""
+    in the tree that ships, and the resolver, asked, decides the task does
+    not require resolving either (#885). Both leave and the run is done."""
     w, wk, m, e, _ = _untyped(leerie, tmp_path, monkeypatch)
     wk.rejudge = _answers(("defect-0", "incorrect", FIXED_BOTH[0]),
                           ("defect-1", "incorrect", FIXED_BOTH[1]))
+    wk.resolve = "no"
     out, reasons, calls = _finalize_tail(leerie, w, wk, m, e)
     assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
     assert out == "done" and reasons == []
     lines = _defect_log_lines(capsys)
     assert len(lines) == 2
-    assert all(ln.endswith("left — set aside as `incorrect`, its quote in a "
-                           "file of the tree that ships") for ln in lines)
+    assert all(" left — set aside as `incorrect`, its quote in a file of the "
+               "tree that ships, and the task does not require resolving it "
+               "(intent-defect-" in ln for ln in lines), lines
+    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 2
     # The round was shown both as location-less rows.
     [call] = [c for c in calls if c["sid"] == "final-conformer-shipped"]
     rows = _section(call["prompt"], "UNFIXED SOLUTION DEFECTS")
     assert [(r["defect_id"], r["file"]) for r in rows] == [
         ("defect-0", ""), ("defect-1", "")]
+
+
+def test_803_a_verified_quote_is_still_adjudicated(
+        leerie, tmp_path, monkeypatch, capsys):
+    """A quote found in the tree proves only that the line exists (#885): the
+    resolver, asked, decides the task requires resolving both, and both
+    stay, logged as answered and decided so."""
+    w, wk, m, e, standing = _untyped(leerie, tmp_path, monkeypatch)
+    wk.rejudge = _answers(("defect-0", "incorrect", FIXED_BOTH[0]),
+                          ("defect-1", "incorrect", FIXED_BOTH[1]))
+    wk.resolve = "yes"
+    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
+            == [leerie._residual_defect_row(d) for d in standing])
+    [why] = reasons
+    assert out == "unconverged" and why.startswith("2 solution defect(s)")
+    assert "late results are dropped" in why and "empty list" in why
+    lines = _defect_log_lines(capsys)
+    assert len(lines) == 2 and all(
+        " stays — answered `incorrect`, and the task requires resolving it "
+        "(intent-defect-" in ln for ln in lines), lines
 
 
 def test_a_quote_absent_from_the_shipped_tree_keeps_it_logged_as_answered(
@@ -76,6 +101,7 @@ def test_a_quote_absent_from_the_shipped_tree_keeps_it_logged_as_answered(
     w, wk, m, e, standing = _untyped(leerie, tmp_path, monkeypatch)
     wk.rejudge = _answers(("defect-0", "incorrect", "export const nowhere"),
                           ("defect-1", "incorrect", FIXED_BOTH[1]))
+    wk.resolve = "no"
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
             == [leerie._residual_defect_row(standing[0])])

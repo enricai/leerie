@@ -293,7 +293,8 @@ def test_a_defect_still_in_the_code_stays_on_a_moved_tree_too(
 def test_set_aside_as_incorrect_needs_a_quote_that_is_in_the_shipped_file(
         leerie, tmp_path, monkeypatch):
     """The explicit verdict: `defect-<j>` set aside as `incorrect`. With a
-    quote that is in the file it clears the defect; with one that is not, the
+    quote that is in the file it clears the defect once the resolver decides
+    the task does not require resolving it (#885); with one that is not, the
     defect stays."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
                        lines=[FIXED_BOTH[0], EMPTY["quote"]])
@@ -311,6 +312,7 @@ def test_set_aside_as_incorrect_needs_a_quote_that_is_in_the_shipped_file(
     w.st.data["conformance"].pop("_shipped")
     w.st.save()
     wk.rejudge = aside(EMPTY["quote"])
+    wk.resolve = "no"
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
 
