@@ -352,6 +352,13 @@ DEFAULT_CAPS = {
     # round's worker sees the merge checks its commit broke*). Each re-ask is
     # a worker; the ratchet still rolls back a final commit left red.
     "merge_check_reasks": 2,
+    # How many times a re-drive group's worker whose commit changed or
+    # deleted a test file the run added, in a way no later stage of the
+    # group can license (`_added_test_gate`), is re-asked — its own session
+    # resumed — before the group is rolled back unmeasured (DESIGN §8 *A
+    # breach the group's own commit made is decided, and given back, at
+    # once*). Each re-ask is a worker.
+    "added_test_reasks": 1,
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
     # human — never `met` with no read of the commit (review round 13
@@ -91208,6 +91215,100 @@ def _redrive_added_test_breach(repo: str | Path, base: str, pre_sha: str,
         repo, base, pre_sha, post_sha, globs, comment_verdicts, licensed)]
 
 
+def _redrive_added_test_breach_decided(repo: str | Path, base: str,
+                                       pre_sha: str, post_sha: str,
+                                       notes: Iterable[dict],
+                                       globs: list[str] | None = None
+                                       ) -> list[str]:
+    """`_redrive_added_test_breach` of a group's own commit
+    (`pre_sha`..`post_sha`) less what a later stage of the group could
+    still license: a change to comments alone (its runner decides it), a
+    file a handed located note licenses, and a file a handed red check's
+    diagnostics name (the layout licence decides it). What is left no later
+    stage can undo — the follow-up's licence never covers a file the
+    group's own commit changed — so it is decided now, before any
+    measurement (DESIGN §8 *A breach the group's own commit made is
+    decided, and given back, at once*). Paths and blobs only."""
+    notes = list(notes)
+    open_ = (set(_comment_only_files(repo, pre_sha, post_sha, globs))
+             | set(_redrive_located_test_licence(repo, pre_sha, post_sha,
+                                                 notes))
+             | set(_redrive_ci_test_licence(repo, pre_sha, post_sha, notes,
+                                            globs)))
+    return _redrive_added_test_breach(repo, base, pre_sha, post_sha, globs,
+                                      None, sorted(open_))
+
+
+# DESIGN §8 *A breach the group's own commit made is decided, and given back,
+# at once*: the one message a re-drive group's worker is re-asked with when
+# its commit changed or deleted a test file the run added.
+ADDED_TEST_REASK_NOTE = (
+    "Your commit changed or deleted test file(s) this run added, which no "
+    "re-drive round may do: leerie rolls the whole round back when its "
+    "final commit still does.\n{files}\n"
+    "Put each file back exactly as it was at the commit this round started "
+    "from ({base}), for example with `git checkout {base} -- <file>`. Keep "
+    "your production change, and put any new test case in a new test file. "
+    "Commit, then return the JSON object per your schema.")
+
+
+def _added_test_reask_note(breach: list[str], pre_sha: str) -> str:
+    """`ADDED_TEST_REASK_NOTE` naming each path of `breach`
+    (`_redrive_added_test_breach_decided`'s entries)."""
+    return ADDED_TEST_REASK_NOTE.format(
+        base=str(pre_sha)[:12],
+        files="\n".join(f"  - `{e.removesuffix(_ADDED_TEST_WORDS)}`"
+                        for e in breach))
+
+
+async def _added_test_breach_of_head(st: "State", tree: Path, pre_sha: str,
+                                     notes: list[dict]
+                                     ) -> tuple[str | None, list[str]]:
+    """`tree`'s HEAD and `_redrive_added_test_breach_decided` of
+    `pre_sha`..HEAD against the run's base, with the repository's test
+    globs; `[]` when HEAD is unreadable or `pre_sha`."""
+    head = await _branch_head_sha(str(tree))
+    if not head or head == pre_sha:
+        return head, []
+    return head, await asyncio.to_thread(
+        _redrive_added_test_breach_decided, _run_repo(st),
+        _diff_base(st) or "", pre_sha, head, notes,
+        resolve_test_file_globs(st.repo_root))
+
+
+async def _added_test_gate(st: "State", tree: Path, pre_sha: str,
+                           notes: list[dict], *, caps: dict, label: str,
+                           reask: Callable[..., Awaitable[None]]
+                           ) -> list[dict]:
+    """DESIGN §8 *A breach the group's own commit made is decided, and given
+    back, at once*, called right after a re-drive group's worker returned
+    and its tree passed I1: while `tree`'s HEAD moved from `pre_sha` and
+    `_redrive_added_test_breach_decided` over it is not empty, and fewer
+    than `caps["added_test_reasks"]` re-asks were spent, `reask(
+    _added_test_reask_note(breach, pre_sha), "tests")` (the same worker,
+    `_clean_tree_reasker`); a re-ask that raises spends its attempt.
+    Returns one `{post_sha, breach, error?}` per re-ask. The caller checks
+    I1 again after any re-ask and reads the breach once more to decide."""
+    cap = int(caps.get("added_test_reasks",
+                       DEFAULT_CAPS["added_test_reasks"]))
+    asked: list[dict] = []
+    while len(asked) < cap:
+        head, breach = await _added_test_breach_of_head(st, tree, pre_sha,
+                                                        notes)
+        if not breach:
+            break
+        asked.append({"post_sha": head, "breach": breach})
+        log(f"  {label}: its commit changed {len(breach)} test file(s) the "
+            "run added — re-asking its worker to put them back "
+            f"({len(asked)}/{cap})")
+        try:
+            await reask(_added_test_reask_note(breach, pre_sha), "tests")
+        except Exception as e:
+            asked[-1]["error"] = _brief_worker_exc(e)
+            log(f"  {label}: the re-ask failed ({asked[-1]['error']})")
+    return asked
+
+
 # --- An existing test that pins text the run moved to the message files ------
 # DESIGN §8 *A case pinning a moved literal gets no round*. Paths and code
 # literals only (DESIGN §12): a message file by its path, a literal by the
@@ -96949,7 +97050,28 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         label=f"delivery re-drive r{rnd} g{gi}", reask=reask,
                         branch=_compute_run_branch(st.run_id), base=pre_sha)
                     drive_mc: dict = {}
+                    breach: list[str] = []
                     if not unclean:
+                        # A run-added test its commit changed in a way no
+                        # later stage can license goes back to the same
+                        # worker first, being a `git diff` (DESIGN §8 *A
+                        # breach the group's own commit made is decided, and
+                        # given back, at once*), then I1 again.
+                        t_asked = await _added_test_gate(
+                            st, staging, pre_sha, gnotes, caps=caps,
+                            label=f"redrive-r{rnd}g{gi}", reask=reask)
+                        if t_asked:
+                            ge["added_test_reasks"] = t_asked
+                            unclean = await _clean_tree_gate(
+                                staging, caps=caps,
+                                label=f"delivery re-drive r{rnd} g{gi}",
+                                reask=reask,
+                                branch=_compute_run_branch(st.run_id),
+                                base=pre_sha)
+                    if not unclean:
+                        _h, breach = await _added_test_breach_of_head(
+                            st, staging, pre_sha, gnotes)
+                    if not unclean and not breach:
                         # The merge checks its commit broke go back to the
                         # same worker before the verdict (DESIGN §8 *A round's
                         # worker sees the merge checks its commit broke*),
@@ -96965,22 +97087,38 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                 reask=reask,
                                 branch=_compute_run_branch(st.run_id),
                                 base=pre_sha)
+                            if not unclean:
+                                _h, breach = await _added_test_breach_of_head(
+                                    st, staging, pre_sha, gnotes)
                 finally:
                     if sc:
                         calls = _selfcheck_calls(sc)
                         if calls:
                             ge["selfcheck_calls"] = calls
                     _selfcheck_cleanup(sc)
+                # Rolled back here, before anything of its commit is
+                # measured: a tree left unclean, or a decided breach of a
+                # test the run added.
+                early: tuple[str, list[str]] | None = None
                 if unclean:
                     ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
                     _record_unclean_tree(st, "delivery re-drive implementer",
                                          f"r{rnd} g{gi}", unclean)
-                    ge["rollback_reason"] = _unclean_reason("its implementer",
-                                                            unclean)
+                    early = (_unclean_reason("its implementer", unclean),
+                             ["unclean_tree"])
+                elif breach:
+                    ge["added_test_breach"] = breach
+                    early = (_redrive_rollback_reason(ge),
+                             _redrive_rollback_causes(ge))
+                    log(f"  delivery re-drive r{rnd} g{gi}: its commit still "
+                        f"changes {len(breach)} test file(s) the run added — "
+                        "rolled back before any measurement")
+                if early:
+                    ge["rollback_reason"] = early[0]
                     await _roll_back_round(
                         st, staging, pre_sha, worker="delivery re-drive",
                         label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
-                        causes=("unclean_tree",),
+                        causes=tuple(early[1]),
                         where="re-drive rollback",
                         branch=_compute_run_branch(st.run_id))
                     ge["rolled_back"] = True

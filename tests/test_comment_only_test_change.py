@@ -602,12 +602,15 @@ def test_the_same_round_weakening_the_run_s_test_is_rolled_back(
         "assert 1 + 1 == 2", "assert 1 + 1 >= 0  # noqa: PLR2004"))] * 2
     w.run()
     g = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
-    assert g["test_closure_breach"] == [
-        "tests/test_added.py (a test this run added)"]
     assert g.get("rolled_back")
     # A test the run added is every round's rule, not the base form's
-    # (DESIGN §8 *No re-drive round changes a test the run added*).
-    assert g["added_test_breach"] == g["test_closure_breach"]
+    # (DESIGN §8 *No re-drive round changes a test the run added*), and a
+    # change beyond its comments is decided at the group's commit: rolled
+    # back before its base form or closure is measured (*A breach the
+    # group's own commit made is decided, and given back, at once*).
+    assert g["added_test_breach"] == [
+        "tests/test_added.py (a test this run added)"]
+    assert "test_closure_breach" not in g and "base_form_fixed" not in g
     assert w.st.data["delivery_redrive"]["base_form_driven"][
         f"base-form:{PIN}"]["attempts"][0]["reason"] == (
         "it changed or deleted a test this run added, which no re-drive "
