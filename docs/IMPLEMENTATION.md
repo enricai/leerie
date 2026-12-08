@@ -16471,6 +16471,24 @@ it*; *A validity tree that could not be built is a measurement failure*.
   delivery re-drive's end (label `redrive-final`) and
   `_acceptance_item_flips`' restored commit (label `gate-item-flip`) call it
   too, so it is `_acceptance_remeasure_final`'s only caller.
+  Every set `_acceptance_remeasure_final` is asked for (all, or `only`)
+  is first looked up in `heldout_results` (`_heldout_results_on(st,
+  targets, sha)`): a set with a result recorded on `sha` takes it, only the
+  rest go to `_evaluate_acceptance_sets` (none at all when every set has
+  one), and the verdict is built from both, sorted by index, as if all had
+  been measured. `_heldout_result_key(st, s_, sha) -> str | None`: SHA-256
+  over `sha`, the set's `index`, its `defect_files` / `control_files` /
+  `support_files`, `{file: content SHA-256}` over each (read beneath
+  `s_["dir"]`), its held cases per defect file (`_acceptance_held_cases`) and the channel — the
+  browser suite's `template` for a `via_browser_suite` set, else
+  `resolve_test_files_scoped(st.repo_root)`; None (nothing recorded or
+  reused) when a file cannot be read. `_heldout_result_put(st, s_,
+  result)` records a result that is not `unmeasured` under it, keyed by the
+  result's own `sha`; `_evaluate_acceptance_sets_inner` calls it for each
+  result when `confirm` (DESIGN §8 *A finished verdict is reused only on
+  the commit it was measured on*: a delivery re-drive round's measurement
+  of its shown sets on the commit that ships is what the re-drive's end
+  takes, #872).
   `_acceptance_unmeasured_lines` lists a counted valid set `final` lacks
   (`no verdict on the final tree — measured after the acceptance gate's
   verdict was taken, and not since`).
@@ -19484,6 +19502,7 @@ command line overrides it.
 | `blt_results` | dict[str, dict] | Per-run memo of orchestrator-measured build/lint/test verdicts (DESIGN §9). |
 | `blt_durations` | dict[str, list[dict]] | Per-run wall time of each axis command's runs, `_duration_family` → `[{sec, files, timed_out}]`, from which `_measurement_budget` derives the next run's budget (DESIGN §9 *A measurement's budget is its own command's recorded time*). |
 | `blt_timeouts` | dict[str, dict] | Per-run record of axes whose measurement timed out (unmeasured, never a verdict; keyed without the budget, the record's `timeout_sec` saying what it spent), kept beside `blt_results` (DESIGN §9), and of saved-probe runs `_redrive_probe_flips` saw time out (axis `flip-probe`, keyed by `_flip_probe_timeout_key`). |
+| `heldout_results` | dict[str, dict] \| absent | Per-run record of held-out set results on a commit (DESIGN §8 *A finished verdict is reused only on the commit it was measured on*), keyed by `_heldout_result_key(st, set, sha)` → `{index, sha, result}` (`result` the set's `_evaluate_acceptance_sets` entry). Written by `_heldout_result_put` from `_evaluate_acceptance_sets_inner` for each set that gave a verdict, when the evaluation confirms (`confirm=True`); read by `_heldout_results_on` in `_acceptance_remeasure_final`. Created on the first write. |
 | `probe_results` | dict[str, dict] \| absent | Per-run record of saved-probe readings (DESIGN §8 *A saved probe's result on a commit is measured once*), keyed by `_probe_result_key(probe bytes, case_id, channel, sha)` → `{verdict: pass \| fail, settled, sha, case_id, by: flip \| set \| falsifier}` (`settled`: B\* settled it; never replaced by a single reading). Written by `_probe_result_put` from `_redrive_probe_flips`, `_saved_probe_rerun_verdict` and `_falsifier_gates`; read by `_redrive_probe_flips`. Created on the first write. |
 | `unreviewed_subtasks` | list[str] | subtask ids whose conformer produced no result at all (worker crash, or the 5400 s timeout), so a subtask that was never reviewed is distinguishable from one that passed. |
 | `symptom_absence` | dict[str, dict] | subtask id -> `{"falsifier": {"confirmed": bool, "samples": [...]}, "proceeded"?: str}` (`proceeded`: why the check let the run go on, written on every fix subtask at once so the check is decided once): the base-tree falsifier's outcome on a fix subtask whose implementer reported the symptom absent (`_finish_if_every_fix_absent_on_base`, written by `_falsify_satisfied_drops`; seeded from `satisfied_probe_cache[sid]["falsifier"]` when that entry's `base_sha` is the run's `base_sha`), so a resume does not sample it again (DESIGN §8 *A plan whose fixes are all already on HEAD ends as no work*). |

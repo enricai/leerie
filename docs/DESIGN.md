@@ -21488,6 +21488,27 @@ start or read detection of an older commit, so a re-drive that drove nothing
 (its budget spent) re-ran every set on the commit the acceptance gate had
 just measured, and again on each resume: four repeats of an 80-minute
 measurement, the last ending with no verdict on a commit that held one.
+"Recorded for that commit" is every measurement of a set there, not only
+the gate's verdict: a held-out set's result on a commit is a fact about
+that set (its index), its files and their bytes, its held cases, the
+channel it runs through (the repository's scoped test command or the run's
+browser suite) and that commit, so whoever measures it — a delivery re-drive round's shown or held
+sets, a re-check, the gate itself, the final conformer's flip check —
+records it under exactly those inputs (`heldout_results`), and re-measuring
+the final verdict on a commit measures only the sets with no result
+recorded there, taking the rest from the record. A set whose files, bytes
+or held cases change after (a rewrite, a scope judgment) is another key and
+is measured again; a set that gave no verdict, and an evaluation that does
+not confirm its failures under B\*, record nothing. No budget is in the key:
+a verdict, unlike a timeout, does not depend on the time it was given (*A
+saved probe's result on a commit is measured once*). CI parity reuses a
+repair round's run of the merge checks on the same commit the same way
+(`ci_parity.measured`). Until #872 the re-drive's end re-measured every set
+whenever the gate's verdict was of another commit, though the last kept
+round had just measured the shown sets on the commit that ships: on one
+TypeScript run, 13 set files (sets 1–3) ran again on that commit, one after
+another, 12.8 min under the exclusive execution lock; only sets 4 and 5,
+held back from the round, needed measuring there.
 The re-drive's own verdict is re-keyed rather than
 re-measured: when the detection it routed from was of the commit it
 started on, and it has re-checked on the commit it ends on every item

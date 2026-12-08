@@ -936,6 +936,10 @@ STATE_FIELDS = (
     # those two carry a documented adjacency pin (one records the review, the
     # other its absence) and must not be separated.
     "blt_results", "blt_timeouts", "blt_durations",
+    # Per-run record of held-out set results, keyed by (set inputs, channel,
+    # commit) — see `_heldout_result_key` (DESIGN §8 *A finished verdict is
+    # reused only on the commit it was measured on*).
+    "heldout_results",
     # Per-run record of saved-probe readings, keyed by (probe, case,
     # channel, commit) — see `_probe_result_key` (DESIGN §8 *A saved
     # probe's result on a commit is measured once*).
@@ -74564,8 +74568,16 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
                                        confirm=confirm)
     # The commit each result was measured on: what a saved probe's reading
     # is recorded against (DESIGN §8 *A saved probe's result on a commit is
-    # measured once*).
-    return [{**r, "sha": head.stdout.strip()} for r in res]
+    # measured once*), and what each set's result is recorded under, whoever
+    # measured it (*A finished verdict is reused only on the commit it was
+    # measured on*).
+    out = [{**r, "sha": head.stdout.strip()} for r in res]
+    if confirm:
+        by_index = {s_.get("index"): s_ for s_ in sets}
+        for r in out:
+            if r.get("index") in by_index:
+                _heldout_result_put(st, by_index[r["index"]], r)
+    return out
 
 
 def _acceptance_set_suite(st: "State", s_: dict) -> dict | None | bool:
@@ -75034,6 +75046,65 @@ def _keep_acceptance_discovery_run(st: "State", key: str) -> None:
         st.data["acceptance_discovery_kept"] = kept
     kept[key] = int(kept.get(key) or 0) + 1
     st.save()
+
+
+def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
+    """The `heldout_results` key of one held-out set's result on commit
+    `sha` (DESIGN §8 *A finished verdict is reused only on the commit it
+    was measured on*): the set's index, its file lists, the bytes of each
+    file it places, its held cases per defect file, the channel it runs
+    through and the commit. No budget: a verdict does not depend on the
+    time it was given. None when a file cannot be read: nothing is recorded
+    or reused."""
+    files = {k: [str(f) for f in s_.get(k) or []]
+             for k in ("defect_files", "control_files", "support_files")}
+    content: dict[str, str] = {}
+    for rel in sorted({f for fs in files.values() for f in fs}):
+        try:
+            data = _read_beneath(Path(s_["dir"]), Path(s_["dir"]) / rel,
+                                 limit=READ_LIMIT_TEXT)
+        except OSError:
+            return None
+        content[rel] = hashlib.sha256(data).hexdigest()
+    suite = _acceptance_set_suite(st, s_)
+    channel = (resolve_test_files_scoped(st.repo_root) if suite is None
+               else "" if suite is False else str(suite.get("template")))
+    payload = json.dumps({
+        "sha": sha, "index": s_.get("index"), "files": files,
+        "content": content,
+        "held": {rel: sorted(_acceptance_held_cases(s_, rel))
+                 for rel in files["defect_files"]},
+        "channel": channel or ""}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _heldout_result_put(st: "State", s_: dict, result: dict) -> None:
+    """Record a set's `result` on the commit it names (`result["sha"]`)
+    under `_heldout_result_key`; a result with no verdict records nothing."""
+    sha = str(result.get("sha") or "")
+    if not sha or result.get("unmeasured"):
+        return
+    key = _heldout_result_key(st, s_, sha)
+    if key is None:
+        return
+    rec = st.data.setdefault("heldout_results", {})
+    rec[key] = {"index": s_.get("index"), "sha": sha,
+                "result": json.loads(json.dumps(result))}
+    st.save()
+
+
+def _heldout_results_on(st: "State", sets: list[dict],
+                        sha: str) -> dict[int, dict]:
+    """`{set index: result}` for each of `sets` with a result recorded on
+    `sha` under its current inputs (`_heldout_result_key`)."""
+    rec = st.data.get("heldout_results") or {}
+    out: dict[int, dict] = {}
+    for s_ in sets:
+        key = _heldout_result_key(st, s_, sha)
+        got = rec.get(key) if key else None
+        if isinstance(got, dict) and isinstance(got.get("result"), dict):
+            out[s_.get("index")] = json.loads(json.dumps(got["result"]))
+    return out
 
 
 async def _acceptance_discover(st: "State", caps: dict, wt: Path,
@@ -77367,10 +77438,23 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
     acceptance tests*). With `only` (sets the `final` verdict of `sha`
     holds no result for), only those are measured and their results added
     to that verdict, measured or not: the results it holds stay as they
-    are (DESIGN §8 *An unmeasured held-out set is unfinished work*)."""
-    res = await _evaluate_acceptance_sets(st, caps, staging,
-                                          sets if only is None else only,
-                                          label, rev=sha)
+    are (DESIGN §8 *An unmeasured held-out set is unfinished work*). A set
+    with a result already recorded on `sha` (`heldout_results`, whoever
+    measured it) takes that result and is not measured again."""
+    targets = sets if only is None else only
+    # A set measured on `sha` already, by whoever measured it, is taken from
+    # the record (DESIGN §8 *A finished verdict is reused only on the commit
+    # it was measured on*); only the rest are measured.
+    kept = _heldout_results_on(st, targets, sha)
+    todo = [s_ for s_ in targets if s_.get("index") not in kept]
+    if kept:
+        log(f"phase 5: acceptance gate — set(s) {sorted(kept)} "
+            f"already measured on {sha[:12]}; taking those results, "
+            f"measuring {[s_.get('index') for s_ in todo]}")
+    res = sorted(list(kept.values()) + (
+        await _evaluate_acceptance_sets(st, caps, staging, todo, label,
+                                        rev=sha) if todo else []),
+                 key=lambda r: int(r.get("index") or 0))
     acc = st.data.get("acceptance") or {}
     g = dict(acc.get("gate") or {})
     if only is not None:
@@ -77442,8 +77526,11 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
     when it is of `sha` but was taken without sets (`gate.final_lacks`),
     those alone are measured on `sha`
     and added; otherwise (another commit, or no verdict) every set is
-    measured there. `tree` is any git directory holding `sha`. True when
-    anything was measured. The one way the sets are measured again on a
+    measured there. Either way a set with a result already recorded on
+    `sha` (`heldout_results`, whoever measured it) takes that result and is
+    not run (`_acceptance_remeasure_final`). `tree` is any git directory
+    holding `sha`. True when the verdict was rewritten, even from the
+    record alone. The one way the sets are measured again on a
     commit: a resume, the delivery re-drive's end and an item flip's
     rollback all come through here."""
     acc = st.data.get("acceptance") or {}
