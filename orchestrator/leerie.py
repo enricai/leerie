@@ -66845,7 +66845,7 @@ _JUDGE_CHECKOUT_SEQ = itertools.count(1)
 @contextlib.asynccontextmanager
 async def _judge_checkout(st: "State", staging: Path, name: str, *,
                           rev: str | None = None,
-                          share_ignored: bool = False
+                          install_caps: dict | None = None
                           ) -> AsyncIterator[Path]:
     """Where a worker that does not commit reads and runs (DESIGN §8 *Every
     post-execution verdict is of the committed tree*, *A worker that does
@@ -66855,9 +66855,13 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     (`_JUDGE_CHECKOUT_SEQ`), so no other call in flight shares it; removed
     afterwards with whatever was made in it. Never staging: its ignored
     files are readable by a judge's `grep -r`/`cat`, and anything a worker runs there is left in a tree
-    leerie measures. No install unless `share_ignored` (the pr_reviewer,
-    which runs the repo's build and test verbs): then staging's ignored
-    paths are made the checkout's own (`_share_ignored_paths`). Raises
+    leerie measures. No install unless `install_caps` (the pr_reviewer,
+    which runs the repo's build and test verbs): then leerie installs the
+    checkout itself at its commit (`_ensure_worktree_deps`, confined, from
+    the run's stores) before the worker starts — never another tree's
+    ignored paths: staging holds no install of leerie's, and one a worker
+    left there is of whatever commit it was then (#817). Its stores and
+    install records go with the checkout. Raises
     WorkerError when the checkout cannot be made — the worker read nothing,
     so it takes its crash path."""
     wt = _helper_worktree_path(st, f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
@@ -66875,6 +66879,11 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         subprocess.run(["git", *_git_at(reg), "worktree", "remove",
                         "--force", str(wt)], capture_output=True,
                        check=False)
+        # What leerie's install made outside the tree goes with it, and no
+        # record of it outlives the tree (as a view's, `_committed_view`).
+        _rmtree_owned(_stores_home(wt.parent.parent) / TREE_STORES_DIRNAME
+                      / wt.name)
+        _forget_installs(wt)
     _remove()
     try:
         if head:
@@ -66887,8 +66896,12 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         if add is None or add.returncode != 0:
             raise WorkerError(f"{name}: no checkout of the committed tree "
                               "could be made")
-        if share_ignored:
-            await asyncio.to_thread(_share_ignored_paths, staging, wt)
+        if install_caps is not None and not await _ensure_worktree_deps(
+                str(wt), st, install_caps,
+                log_path=st.run_dir / "logs" / f"{name}-install.log",
+                verbosity="quiet", label_prefix=name, log_prefix=name):
+            log(f"  {name}: the dependency install failed in its checkout "
+                "— a command it runs may find no dependency")
         yield wt
     finally:
         _remove()
@@ -79486,8 +79499,9 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     """One `pr_reviewer` call on commit `head`: the reviewer reads the
     task, its reports, the required items and the full diff from `base`,
     and may run the repo's build verbs to confirm a suspicion — in its own
-    checkout of `head` (`_judge_checkout(name, share_ignored=True)`) with
-    staging's ignored paths shared, never in staging: it does not commit,
+    checkout of `head` (`_judge_checkout(name, install_caps=caps)`), which
+    leerie installs at that commit before the reviewer starts (#817),
+    never in staging: it does not commit,
     so nothing it runs may land in a tree leerie measures (DESIGN §8 *A
     worker that does not commit never runs in a tree leerie measures*),
     and whatever it made goes with the checkout. Each finding is checked
@@ -79538,7 +79552,7 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                     "diff_cut": cut, "findings": []}
     try:
         async with _judge_checkout(st, staging, name, rev=head,
-                                   share_ignored=True) as cwd:
+                                   install_caps=caps) as cwd:
             st.bump_workers(caps)
             out = await claude_p(
                 user_prompt="\n".join(parts),

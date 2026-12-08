@@ -84,29 +84,105 @@ def test_what_the_reviewer_leaves_never_stops_the_run(
     assert [c for c in calls if c["schema_key"] == "conformer"]
 
 
-def test_the_reviewer_runs_with_stagings_installed_dependencies(
-        env, monkeypatch):  # noqa: F811
-    """It runs the repo's build and test verbs, so its checkout shares
-    staging's ignored paths (symlinked, nothing installed)."""
-    leerie = env["leerie"]
-    _review_env(env)
-    st_ = env["staging"]
+def _ignore_node_modules(st_: Path) -> None:
     (st_ / ".gitignore").write_text("node_modules/\n")
     subprocess.run(["git", "add", ".gitignore"], cwd=st_, check=True)
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                     "commit", "-qm", "ignore"], cwd=st_, check=True)
-    (st_ / "node_modules" / "dep").mkdir(parents=True)
-    (st_ / "node_modules" / "dep" / "index.js").write_text("ok\n")
-    got: list[str] = []
+
+
+def _fake_install(leerie, monkeypatch, env) -> list[dict]:
+    """The provision recipe's install, at the process boundary
+    (`_run_streaming`): it writes, where it runs, the dependency of the
+    commit checked out there, so a read of it names both the tree and the
+    commit it was installed for."""
+    env["st"].data["provision"] = {"recipe": [
+        {"kind": "install", "command": ["pkg-manager", "install"]}]}
+    runs: list[dict] = []
+
+    async def fake(cmd, **kw):
+        cwd = Path(kw["cwd"])
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd,
+                              capture_output=True, text=True,
+                              check=True).stdout.strip()
+        runs.append({"cmd": cmd, "cwd": cwd, "head": head})
+        dep = cwd / "node_modules" / "dep"
+        dep.mkdir(parents=True, exist_ok=True)
+        (dep / "index.js").write_text(f"installed at {head}\n")
+        return (0, "ok")
+    monkeypatch.setattr(leerie, "_run_streaming", fake)
+    return runs
+
+
+def _reviewer_reads_dep(leerie, monkeypatch) -> list[dict]:
+    seen: list[dict] = []
 
     def read_dep(cwd: Path) -> None:
-        got.append((cwd / "node_modules" / "dep" / "index.js").read_text())
+        dep = cwd / "node_modules" / "dep" / "index.js"
+        seen.append({"cwd": cwd,
+                     "dep": dep.read_text() if dep.exists() else None,
+                     "stores": leerie._installed_tree_stores(cwd)})
     _stub_reviewer(leerie, monkeypatch, [], mutate=read_dep)
+    return seen
+
+
+def test_the_reviewer_runs_on_leeries_install_of_the_commit_it_reviews(
+        env, monkeypatch):  # noqa: F811
+    """#817: it runs the repo's build and test verbs, so its checkout holds
+    leerie's install of exactly the reviewed commit, made there before it
+    starts. Staging carries no install (leerie installs only its committed
+    view), so a checkout given staging's ignored paths had none: the
+    reviewer's test runner was "not found"."""
+    leerie = env["leerie"]
+    _review_env(env)
+    st_ = env["staging"]
+    _ignore_node_modules(st_)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=st_,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+    runs = _fake_install(leerie, monkeypatch, env)
+    seen = _reviewer_reads_dep(leerie, monkeypatch)
+    rec = asyncio.run(leerie._run_pr_review(
+        env["run_dir"], env["st"], env["caps"], MODELS, EFFORTS))
+    assert "error" not in rec, rec
+    (r,) = seen
+    # The install ran once, in the reviewer's own checkout, at the reviewed
+    # commit, and the reviewer read what it made.
+    assert [(x["cmd"], x["cwd"], x["head"]) for x in runs] == [
+        (["pkg-manager", "install"], r["cwd"], head)]
+    assert r["dep"] == f"installed at {head}\n"
+    # It runs on that install's stores, the checkout's own.
+    assert r["stores"] is not None and r["stores"].name == r["cwd"].name
+    # Staging stayed as it was: nothing installed there.
+    assert not (st_ / "node_modules").exists()
+    assert _porcelain(st_) == ""
+    # The checkout, its stores and leerie's record of its install are gone.
+    assert not r["cwd"].exists() and not r["stores"].exists()
+    assert os.path.realpath(r["cwd"]) not in leerie._DEPS_INSTALLED
+
+
+def test_the_reviewer_never_reads_an_install_staging_was_left_with(
+        env, monkeypatch):  # noqa: F811
+    """An install in staging is a leftover of another commit (a re-drive's
+    database session installs staging once per process, at the commit it
+    had then): the reviewer reads leerie's install of its own commit, not
+    staging's, which stays untouched."""
+    leerie = env["leerie"]
+    _review_env(env)
+    st_ = env["staging"]
+    _ignore_node_modules(st_)
+    (st_ / "node_modules" / "dep").mkdir(parents=True)
+    (st_ / "node_modules" / "dep" / "index.js").write_text("stale\n")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=st_,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+    _fake_install(leerie, monkeypatch, env)
+    seen = _reviewer_reads_dep(leerie, monkeypatch)
     asyncio.run(leerie._run_pr_review(
         env["run_dir"], env["st"], env["caps"], MODELS, EFFORTS))
-    assert got == ["ok\n"]
-    # The share is a link: removing the checkout left staging's install.
-    assert (st_ / "node_modules" / "dep" / "index.js").read_text() == "ok\n"
+    assert [s["dep"] for s in seen] == [f"installed at {head}\n"]
+    assert (st_ / "node_modules" / "dep" / "index.js").read_text() \
+        == "stale\n"
     assert _porcelain(st_) == ""
 
 
