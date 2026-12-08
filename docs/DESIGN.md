@@ -28417,8 +28417,10 @@ unless one of
 these holds: the round sets it aside as `incorrect` quoting code
 that is in the shipped file its `file` names — or, for a defect with no
 location (no `file`, no `item`), in a file of the tree that ships (#803) —
-and does not also answer it
-`holds` (two answers that disagree are no evidence it left); or the round,
+does not also answer it
+`holds` (two answers that disagree are no evidence it left), and the
+independent adjudication of that set-aside decides the task does not
+require resolving it (*One claim, one decision*, below); or the round,
 shown it, does not answer it and the code it was found on is gone from the
 shipped tree —
 every verified review quote at its location is no longer in that file or,
@@ -28476,12 +28478,57 @@ measured, a `defect_id` string property takes the hardened schema from
 grammar compiler rejected it (§9 *A defect's location is typed* hit the
 same bound). `set_aside` is already where the round answers a standing
 defect by its id (`incorrect`), and its `reason_kind` carries no enum on
-the wire, so the second answer costs no schema byte. The adjudication never
-asks the resolver about it: a `defect-<j>` id is no shown review finding. A
+the wire, so the second answer costs no schema byte. An `incorrect` answer
+by that id is adjudicated as a shown finding's set-aside is (*One claim, one
+decision*, below). A
 round that restates a standing defect in `solution_defects` anyway, against
 the note, is not trusted to have been right to: that row is asked whether it
 is a standing defect before it is added (*Every row a re-decision adds is
 asked first*, below).
+
+*One claim, one decision: an `incorrect` answer to a standing defect is
+adjudicated* (#885). "The code does not have this defect" is one claim,
+whichever id it arrives under. Set aside as `incorrect` on a shown finding
+(`pr-<k>`, `prs-<k>`), it is a question for the intent resolver (below). Set
+aside as `incorrect` on a standing defect (`defect-<j>`), it took the defect
+out on the final fixer's answer plus the presence of the line it quoted. That
+check proves only that the cited line exists, not that it answers the
+defect, so the decision was the fixer's own report. Which of the two paths
+decided depended on which items the latest delivery verdict called unmet: the
+first review's findings on a met item are scoped out, so the claim arrived as
+`defect-<j>`. That scope moves from tree to tree. In one unattended run a
+standing defect left this way on one tree, quoting the line that passes a
+value along. A kept re-drive group then changed the file elsewhere (the
+quoted line byte-identical), delivery detection measured that finding's item
+unmet again, and the same finding, back in scope as `pr-<k>`, was set aside
+`incorrect` once more. The resolver ruled that the quote answers only part of
+the finding, "so the code has to change". With no standing defect left to
+link it to, it became a new row: the residual count went 6 → 9 on one
+re-decision. Had the item stayed measured met, the finding would have stayed
+out of scope and the run could have ended `done` with the defect in the code.
+
+So an `incorrect` answer to a standing defect is adjudicated exactly as a
+shown finding's set-aside is. Its quote is checked first, where it is checked
+now (the file the defect's `file` names on the tree that ships, or a file of
+that tree for a defect with no location): an answer whose quote is not there
+is no evidence, and the defect stays, logged as answered with a quote not
+found. A verified answer is then the set-aside question, of the defect's
+words and the fixer's quote, asked of the resolver. The defect leaves only on
+`no`, the task does not require resolving it. `yes` keeps it as its own row,
+words and re-drive key unchanged, and, since the round answered it, the code
+exits do not apply. A question the resolver leaves open keeps it too, and is
+asked of the operator at the stop after the re-decision, as an open set-aside
+of a shown finding is: the operator's `no` takes it out of that record, a
+`yes` adds nothing beside it. The question is recorded against the defect's
+re-drive key, the reason and the code it is about (the shipped file's
+content, or the tree's for a defect with no location): a later re-decision,
+or a resume, on that same code reads that decision rather than asking again;
+once that code changes, the claim is about other code, and it is asked again,
+so a `yes` never holds a defect the re-drive has since fixed. A defect the
+resolver keeps stays a standing defect, so a later finding that restates it
+is linked to it and adds no row (*Every row a re-decision adds is asked
+first*, below). A defect leaves because the independent check says so, never
+because the scope that would have raised it again moved.
 
 *One finding, one decision: a standing defect the same as a set-aside
 finding* (#785). A standing defect and a shown review finding can record the
@@ -30884,9 +30931,10 @@ the evidence, and its answer is applied by code:
    conformance pass for (b) (an answer `yes` then becomes a residual
    defect the re-drive drives), before the final re-decision on the tree
    that ships for anything still open, and once more after it for a
-   set-aside that re-decision's resolver left open (§9 *The final
-   conformance's verdict is of the tree that ships*; its answer is applied
-   to that re-decision's record). A question of an earlier re-decision that
+   set-aside that re-decision's resolver left open — a shown finding's, or
+   a standing defect's `incorrect` answer (§9 *One claim, one decision*;
+   #885) — (§9 *The final conformance's verdict is of the tree that ships*;
+   its answer is applied to that re-decision's record). A question of an earlier re-decision that
    the latest one no longer has open (the re-drive fixed that code, or the
    tree moved) is not asked: nothing the outcome reads rests on it, and the
    PR lists it as not asked. `--clarify` does not gate it: a run that would

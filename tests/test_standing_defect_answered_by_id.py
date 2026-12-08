@@ -124,10 +124,13 @@ def test_holds_and_incorrect_together_keep_it(leerie, tmp_path, monkeypatch):
     assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
             == [leerie._residual_defect_row(standing)])
     assert out == "unconverged"
-    # The control: `incorrect` alone, with that quote, clears it.
+    # The control: `incorrect` alone, with that quote, clears it once the
+    # resolver, asked, decides the task does not require resolving it
+    # (DESIGN §9 *One claim, one decision*; #885).
     w.st.data["conformance"].pop("_shipped")
     w.st.save()
     wk.rejudge = _answers(("defect-1", "incorrect", EMPTY["quote"]))
+    wk.resolve = "no"
     wk.reviews.append([])
     out, _, _ = _finalize_tail(leerie, w, wk, m, e)
     assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
