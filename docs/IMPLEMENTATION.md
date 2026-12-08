@@ -5417,7 +5417,13 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   `os.environ` with `_confined_cli_env(run_dir, "smoke")` laid on it, the
   same as its `_invoke`'s `env_extra`.
   `_run_implementer` passes `notes_id=sid`; `_redrive_drive`
-  `notes_id=members[0]` and `selfcheck_dir` (its `bin/`'s parent).
+  `_redrive_session(members, label=, bin_dir=, db=)` — `notes_id=members[0]`,
+  `db`, `db_key=label` and, with a self-check, its `bin/` first on `PATH`
+  (`env_extra`) and `selfcheck_dir` (its `bin/`'s parent). Their re-asks
+  (`_clean_tree_reasker(session_kw=)`) pass the same keywords (#855).
+  `claude_p(db_key=)` names the worker's database (`_test_db_argv(st, cwd,
+  db_key or sid)`), so a re-ask's database is the one the self-check's
+  config names (`_test_db_target(st, staging, label)`).
 - `HOST_SEAM_CAP = "_host_seam"` — a key set True only on the caps
   `_resolve_host_seam_settings` returns (`run_rebaser`,
   `run_recapture_deps`), read only by `claude_p`.
@@ -9823,13 +9829,18 @@ gate, shared by every site:
   leerie's settings back first, so it means leerie's copy could not be
   restored, and `_clean_tree_gate` `die()`s naming it.
 - `_clean_tree_reasker(st, caps, *, log_sid, cwd, schema_key,
-  system_prompt, model, effort, max_turns) -> Callable[[str],
+  system_prompt, model, effort, max_turns, session_kw=None) -> Callable[[str],
   Awaitable[None]]` — the re-ask of the SAME worker: `_log_session_id(
   _worker_log_path(<run>, <log_sid>, schema_key))` (`logs/transcripts/<log_sid>.log`) (on the second call, the first re-ask's
   log), then `st.bump_workers(caps)` and `claude_p(user_prompt=note,
   system_prompt, schema_key, cwd, allowed_tools=ACT_TOOLS, max_turns,
   autonomous=True, model, effort, sid=f"{log_sid}-<kind><n>",
-  resume_session=<session>)`; the structured result is not read. No
+  resume_session=<session>, **session_kw)`; the structured result is not read.
+  `session_kw` is the `claude_p` keywords the worker's first call ran with
+  (DESIGN §8 *A worker leaves its tree clean*, *Bounded*: a re-ask is the
+  same worker, #855): `{"notes_id": sid}` for the implementer
+  (`_run_implementer`), `_redrive_session(…)` for the re-drive group and
+  its run-test follow-up; None for a worker whose first call has none. No
   recorded session → `WorkerError`, no worker spent. The returned
   `reask(note, kind="clean")`: `kind` `clean` for `_clean_tree_gate`,
   `checks` for `_merge_check_gate`; `<n>` counts every re-ask of the one
@@ -15058,7 +15069,9 @@ and saved as it finishes:
   (`_rmtree_owned`) and appends `{ts,
   args, subset, name_filter, files, shared, linked, copied, rc, secs_*}`
   to the config's `log` (`shared` the number of paths shared). After the
-  drive the group records the calls (`selfcheck_calls`, first 50) and
+  group's last re-ask (its `_clean_tree_gate` and `_merge_check_gate`, whose
+  re-asks run with the drive's `_redrive_session`, #855) the group records
+  the calls (`selfcheck_calls`, first 50, the re-asks' included) and
   `_selfcheck_cleanup(sc)` removes `<run>/selfcheck/<label>/` and
   `_selfcheck_copies(<run>, <label>)`; a resumed crash removes
   `<run>/selfcheck/` and `<run>/worktrees.<alias>/.selfcheck/` whole. `_selfcheck_prepare`
@@ -15099,7 +15112,8 @@ and saved as it finishes:
   allowed_tools=ACT_TOOLS, max_turns=120, autonomous=True,
   sid="delivery-redrive-r<round>-g<group>")`, effort the resolved
   implementer effort or `EFFORT_REDRIVE_ESCALATION`, with the self-check's
-  bin first on `PATH`; it returns `{status, summary, probe_objections?}`,
+  bin first on `PATH` (its keywords `_redrive_session(…)`, which its
+  re-asks are given too); it returns `{status, summary, probe_objections?}`,
   the worker's raw `probe_objections`, first 10). `_redrive_note` renders
   an `unmet_item` note's `probe` as `{test_file, failing_case,
   failing_assertion, why_it_fails}` and, when any note has one, a PROBES

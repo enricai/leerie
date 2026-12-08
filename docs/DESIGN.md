@@ -20592,7 +20592,22 @@ The gate:
   or a worker with no session to resume, spends its attempt. The same
   re-ask carries a round worker's broken merge checks (§8 *A round's
   worker sees the merge checks its commit broke*), after which I1 is
-  checked again.
+  checked again. A re-ask is the same worker, so it runs with everything
+  its first call was given: the same grants (its notes directory, its
+  self-check directory), the self-check's `bin` first on its `PATH`, and
+  the same database when the first call had one (keyed as the first call's
+  was, so the self-check recognises it). What leerie gave the worker for
+  its part of the round — the re-drive's self-check — lives until that
+  part ends, after its last re-ask, never only until its first call
+  returns: a resumed session is never told about a tool it can no longer
+  reach. *Issue #855:* the self-check was removed as soon as a re-drive
+  group's first call returned, and its re-asks ran with none of the first
+  call's grants. In one run both re-drive rounds' workers, re-asked over a
+  red lint check, fixed the lint in about a minute, found their self-check
+  gone and measured the tests by hand: one re-ask for 53 minutes, the
+  other until its 5400 s wall-clock ceiling. That worker time spent the
+  re-drive budget, and eight items ended with their latest confirmed
+  evidence handed to no re-drive worker.
 - *Exhaustion is unfinished work, never a guess.* When the tree is still
   dirty after the last re-ask, the worker's round is rolled back by the
   rule that already undoes that round — a subtask is settled `unconverged`

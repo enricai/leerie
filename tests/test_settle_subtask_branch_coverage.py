@@ -543,6 +543,29 @@ def test_implementer_reasked_commits_its_untracked_module(env, monkeypatch):  # 
                 cwd=env["worktree"]).stdout.strip() == "helpers.py"
 
 
+def test_implementer_reask_keeps_its_notes_grant(env, monkeypatch):  # noqa: F811
+    """#855: the re-ask is the same worker, so it runs with its first
+    call's grants — `_run_implementer` passes `notes_id=sid`, and the
+    resumed session (told to keep its checkpoint in its notes directory)
+    gets that same notes directory."""
+    leerie_mod = env["leerie"]
+    calls: list = []
+    _stub_impl_leaving(leerie_mod, env, monkeypatch, calls)
+    reasks: list[dict] = []
+
+    async def fake_claude_p(**kw):
+        reasks.append(kw)
+        _git("add", "helpers.py", cwd=env["worktree"])
+        _git("commit", "-q", "-m", "helpers", cwd=env["worktree"])
+        return {}
+    monkeypatch.setattr(leerie_mod, "claude_p", fake_claude_p)
+
+    _settle(leerie_mod, env, caps_overrides={"failed_retries": 3})
+
+    assert [(r["sid"], r["resume_session"], r.get("notes_id"))
+            for r in reasks] == [("t1-clean1", "sess-impl", "t1")]
+
+
 def test_implementer_left_dirty_settles_unconverged(env, monkeypatch):  # noqa: F811
     leerie_mod = env["leerie"]
     calls: list = []

@@ -7689,6 +7689,28 @@ prepared URL runs the sets (the unfixed defect fails, exit 1); and outside
 a database repository `database_url` is None and the self-check runs as
 before. Mutation-checked: dropping the install fails the first; dropping
 the database check fails the second; writing no `database_url` fails both.
+
+`tests/test_redrive_reask_keeps_selfcheck.py` (#855; DESIGN §8 *A worker
+leaves its tree clean*, *Bounded*) pins that a re-drive group's self-check
+lives until the group's last re-ask and that every re-ask runs with its
+first call's session (`_redrive_session`: notes, database and its
+`db_key`, the self-check's `bin/` first on `PATH`, its directory's grant).
+Three tests over the whole `_run_delivery_redrive` with the real
+`_clean_tree_reasker` and `_clean_tree_gate`: a merge-check re-ask (the gate
+stood in for, re-asking once) sees the wrapper, and it is still there when
+the re-ask returns; an I1 re-ask (`-clean1`) sees it too; and on the real
+`_merge_check_gate` (the #745 harness's check scripts and B\* reruns, with a
+shown set) a commit that turns the typecheck red is re-asked with the
+wrapper on its `PATH` and the first call's session, fixes it, and the group
+is kept. Each also asserts the self-check directory is gone after the
+group. Beside them, `tests/test_settle_subtask_branch_coverage.py::test_implementer_reask_keeps_its_notes_grant`
+(the implementer's I1 re-ask gets `notes_id=sid`) and
+`tests/test_heldout_sandbox_callers.py::test_a_reask_gets_the_database_its_first_call_was_keyed_by`
+(the real `claude_p` names the wrapper's database by `db_key`, not the
+re-ask's sid). All five fail on the code before the fix. Mutation-checked:
+removing the self-check right after the first call fails the three re-drive
+tests; dropping the re-ask's session keywords fails those three and the
+implementer's; naming the database by sid again fails the `db_key` test.
 `tests/test_heldout_bytes_never_reach_history.py` keeps the anti-cheat
 history check (spans of the shown sets' source in any commit void a
 group); its staging and unstage tests went with the staging.
