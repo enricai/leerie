@@ -6264,6 +6264,13 @@ SCHEMAS: dict[str, dict] = {
             "task_quote": {"type": "string"},
             "term": {"type": "string"},
             "explanation": {"type": "string", "minLength": 1},
+            # Only with evidence of rolled-back keep-both rounds (DESIGN §8
+            # *A keep-both round the required items rolled back is evidence
+            # about the case*): the required item, of those the evidence
+            # names, that is the other side; -1 when it is a task sentence
+            # tied by `term`. Not required: the input without evidence is
+            # the benched one.
+            "item_index": {"type": "integer"},
         },
     },
 }
@@ -9877,7 +9884,12 @@ def _pr_tracked_test_lines(state: dict) -> list[str]:
                     "- existing test changed because the task asks for what "
                     f"it contradicts: {_pr_code(str(r.get('id') or ''))} — "
                     f"line {r.get('line')} fails, and the task says "
-                    f"{_pr_code(str(r.get('task_quote') or ''))}")
+                    f"{_pr_code(str(r.get('task_quote') or ''))}"
+                    + (f" — re-drive round(s) "
+                       f"{', '.join(r.get('evidence_rounds') or [])} kept it "
+                       "passing and were rolled back on required item "
+                       f"{r['item_index']}" if r.get("evidence_rounds")
+                       else ""))
                 continue
             entries.append(
                 f"- existing test changed because required item "
@@ -91803,7 +91815,13 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict],
                                ge: dict) -> None:
     """What the attempt at each base-form note came to: `rolled_back` (with
     the reason), `no_change`, or `kept` with the cases it fixed, which join
-    the file's `fixed`."""
+    the file's `fixed`. A rolled-back attempt whose commit held some of its
+    cases in their base form, rolled back on required items the ratchet's
+    judge confirmed unmet with cited parts, records those cases (`held`)
+    and items (`unmet`, `_redrive_rollback_unmet`): evidence about the
+    cases (DESIGN §8 *A keep-both round the required items rolled back is
+    evidence about the case*)."""
+    unmet = _redrive_rollback_unmet(ge) if ge.get("rolled_back") else []
     for n in notes:
         d = rec.setdefault("base_form_driven", {}).setdefault(n["key"], {
             "file": n["file"], "cases": list(n["cases"]), "fixed": [],
@@ -91812,6 +91830,10 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict],
         if ge.get("rolled_back"):
             a.update(outcome="rolled_back", fixed=[],
                      reason=str(ge.get("rollback_reason") or ""))
+            held = sorted(set(ge.get("base_form_fixed") or [])
+                          & set(n["cases"]))
+            if held and unmet:
+                a.update(held=held, unmet=unmet)
         elif ge.get("no_change"):
             a.update(outcome="no_change", fixed=[])
         else:
@@ -91821,6 +91843,25 @@ def _redrive_base_form_settled(rec: dict, notes: list[dict],
         if d.get("reopened"):
             d["reopened"] = sorted(set(d["reopened"]) - set(a["fixed"]))
         d["outcome"] = a["outcome"]
+
+
+def _redrive_rollback_unmet(ge: dict) -> list[dict]:
+    """The required items a rolled-back group's ratchet confirmed regressed
+    through its judge with at least one verified citation in an unmet part,
+    each `{item_index, parts}` (the judge's `unmet[str(i)]["parts"]`, its
+    citations checked against the judged commit); none for a rollback on
+    anything else, or on an item no judge citation names (a watched probe,
+    a passing command)."""
+    rat = ge.get("ratchet") or {}
+    judge = rat.get("judge") if isinstance(rat.get("judge"), dict) else {}
+    unmet = judge.get("unmet") or {}
+    out: list[dict] = []
+    for i in sorted(set(ge.get("ratchet_regressed") or [])
+                    & set(judge.get("confirmed") or [])):
+        ps = (unmet.get(str(i)) or {}).get("parts") or []
+        if any(p_.get("cites") for p_ in ps if isinstance(p_, dict)):
+            out.append({"item_index": i, "parts": ps})
+    return out
 
 
 def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
@@ -92232,7 +92273,9 @@ def _bounded_occurs(term: str, text: str) -> bool:
 
 
 def _task_contradiction_check(res: dict, *, task: str, line: str,
-                              case: str, rel: str) -> list[str]:
+                              case: str, rel: str,
+                              evidence_items: Iterable[int] = ()
+                              ) -> list[str]:
     """Code's check of a `task_contradiction_judge` answer; no failures is
     verified. The pinned side is not the judge's to choose: `line` is the
     line of the base form the runner reported the case failing at. The
@@ -92240,16 +92283,25 @@ def _task_contradiction_check(res: dict, *, task: str, line: str,
     and at most `_TASK_CONTRADICTION_QUOTE_MAX` characters; `term` ties the
     two: at least `_TASK_CONTRADICTION_TERM_MIN` characters with a letter
     or digit, a whole word of `task_quote` and of the failing line or the case's
-    name, and no word of the test file's path (`_bounded_occurs`)."""
+    name, and no word of the test file's path (`_bounded_occurs`). An
+    `item_index` among `evidence_items` — a required item a rolled-back
+    round that kept this case regressed (`_task_contradiction_evidence`) —
+    ties them in place of `term`: the tie is the measured rollback (DESIGN
+    §8 *A keep-both round the required items rolled back is evidence about
+    the case*)."""
     fails: list[str] = []
     q = _ws_norm(str(res.get("task_quote") or ""))
     term = str(res.get("term") or "").strip()
+    ix = res.get("item_index")
     if not q:
         fails.append("no task quote")
     elif q not in _ws_norm(task):
         fails.append(f"task quote not found: {q[:160]}")
     elif len(q) > _TASK_CONTRADICTION_QUOTE_MAX:
         fails.append("the task quote is longer than one sentence")
+    if (isinstance(ix, int) and not isinstance(ix, bool)
+            and ix in set(evidence_items)):
+        return fails
     if (len(term) < _TASK_CONTRADICTION_TERM_MIN
             or not any(c.isalnum() for c in term)):
         fails.append(f"no term ({term[:40]!r})")
@@ -92297,10 +92349,14 @@ def _task_contradiction_code(repo: str | Path, base: str, head: str,
 
 def _task_contradiction_prompt(task: str, items: list, rel: str, case: str,
                                line_no: int, line: str, message: str,
-                               pinned: str, code: dict[str, str]) -> str:
+                               pinned: str, code: dict[str, str],
+                               evidence: list[dict] | None = None) -> str:
     """The judge's whole input: the task, the required items, the pinned
     file at the run's base with its case, failing line and failure, and
-    the production files the run changed, at the base."""
+    the production files the run changed, at the base; with `evidence`
+    (`_task_contradiction_evidence`), last, the rolled-back rounds that kept
+    the case and the cited unmet parts of the items that rolled each
+    back."""
     out = ["TASK", "", task.strip(), "", "REQUIRED ITEMS", ""]
     for i, it in enumerate(items):
         out.append(f"[item {i}] {_item_text_parts(it)[0]}")
@@ -92316,7 +92372,45 @@ def _task_contradiction_prompt(task: str, items: list, rel: str, case: str,
                "PRODUCTION FILES THE RUN CHANGED: none could be shown.")
     for f, text in code.items():
         out += ["", f"`{f}`:", fence, text, fence]
+    if evidence:
+        out += ["", "ROUNDS THAT KEPT THIS CASE AND WERE ROLLED BACK:"]
+        for e in evidence:
+            out += ["", f"Round {e.get('round')}, group {e.get('group')} "
+                    f"({e.get('model')}): the pinned case passed as written "
+                    "on its commit; rolled back because these required "
+                    "items, met before it, were read unmet:"]
+            for it in e.get("items") or []:
+                out.append(f"[item {it.get('item_index')}]")
+                for p_ in it.get("parts") or []:
+                    out.append(f"- unmet: {p_.get('requirement')}")
+                    for c in p_.get("cites") or []:
+                        out.append(f"  cites {c.get('path')}:"
+                                   f"{c.get('line_start')}-"
+                                   f"{c.get('line_end')}: "
+                                   f"{c.get('quote')}")
     return "\n".join(out) + "\n"
+
+
+def _task_contradiction_evidence(st: "State", cid: str) -> list[dict]:
+    """The rolled-back keep-both rounds that are evidence about case `cid`
+    (DESIGN §8 *A keep-both round the required items rolled back is
+    evidence about the case*): each `delivery_redrive.base_form_driven`
+    attempt recorded `rolled_back` with `cid` in its `held` and items in its
+    `unmet` (`_redrive_base_form_settled`), as `{round, group, model,
+    items[{item_index, parts}]}`, in round order."""
+    rec = st.data.get("delivery_redrive")
+    driven = rec.get("base_form_driven") if isinstance(rec, dict) else None
+    out: list[dict] = []
+    for d in (driven or {}).values():
+        attempts = d.get("attempts") if isinstance(d, dict) else None
+        for a in attempts or []:
+            if (isinstance(a, dict) and a.get("outcome") == "rolled_back"
+                    and cid in (a.get("held") or []) and a.get("unmet")):
+                out.append({"round": a.get("round"), "group": a.get("group"),
+                            "model": a.get("model"),
+                            "items": list(a["unmet"])})
+    return sorted(out, key=lambda e: (e.get("round") or 0,
+                                      e.get("group") or 0))
 
 
 async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
@@ -92347,8 +92441,16 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
         return out
     line = lines[n - 1]
     out.update(line=n, line_text=line.strip()[:_TASK_CONTRADICTION_TEXT_MAX])
-    key = hashlib.sha256("\0".join((cid, rel, base, line, task)).encode()
-                         ).hexdigest()[:16]
+    evidence = _task_contradiction_evidence(st, cid)
+    ev_items = sorted({it["item_index"] for e in evidence
+                       for it in e["items"]
+                       if isinstance(it.get("item_index"), int)})
+    # The evidence is part of the question: a verdict given before it is
+    # not reused after it. None keeps every earlier key.
+    key = hashlib.sha256("\0".join(
+        (cid, rel, base, line, task)
+        + ((json.dumps(evidence, sort_keys=True),) if evidence else ())
+    ).encode()).hexdigest()[:16]
     out["key"] = key
     for v in verdicts:
         if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
@@ -92359,6 +92461,10 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                          EFFORT_DEFAULT_PER_WORKER.get(
                              "task_contradiction_judge"))
     out.update(model=model, effort=effort)
+    if evidence:
+        out["evidence_items"] = ev_items
+        out["evidence_rounds"] = [f"r{e.get('round')}g{e.get('group')}"
+                                  for e in evidence]
     code = await asyncio.to_thread(_task_contradiction_code, repo, base,
                                    head, resolve_test_file_globs(
                                        st.repo_root))
@@ -92370,8 +92476,12 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                 task, st.data.get("required_items") or [], rel, case, n,
                 line, _BASE_FORM_ANSI_RE.sub("", str(row.get("message")
                                                       or "")),
-                pinned[:_TASK_CONTRADICTION_PINNED_MAX], code),
-            system_prompt=_load_prompt("task_contradiction_judge"),
+                pinned[:_TASK_CONTRADICTION_PINNED_MAX], code,
+                evidence=evidence),
+            system_prompt=(_load_prompt("task_contradiction_judge")
+                           + ("\n\n" + _load_prompt(
+                               "_task_contradiction_evidence")
+                              if evidence else "")),
             schema_key="task_contradiction_judge",
             cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS,
             max_turns=TASK_CONTRADICTION_MAX_TURNS, autonomous=False,
@@ -92383,7 +92493,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
         return out
     res = res if isinstance(res, dict) else {}
     fails = _task_contradiction_check(res, task=task, line=line, case=case,
-                                      rel=rel)
+                                      rel=rel, evidence_items=ev_items)
     out.update(same_behaviour=res.get("same_behaviour"),
                mutually_exclusive=res.get("mutually_exclusive"),
                task_quote=_ws_norm(str(res.get("task_quote") or ""))[
@@ -92392,6 +92502,8 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                explanation=str(res.get("explanation") or "")[
                    :_TASK_CONTRADICTION_TEXT_MAX],
                failures=fails, status=_task_contradiction_status(res, fails))
+    if evidence:
+        out["item_index"] = res.get("item_index")
     verdicts.append(out)
     return out
 
@@ -92431,7 +92543,13 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
             keep.append(r)
             continue
         moved.append({**r, "task_quote": v.get("task_quote"),
-                      "term": v.get("term"), "line": v.get("line")})
+                      "term": v.get("term"), "line": v.get("line"),
+                      # The evidence that tied a whole-change item to the
+                      # case, when it did (`_task_contradiction_check`).
+                      **({"item_index": v["item_index"],
+                          "evidence_rounds": v.get("evidence_rounds")}
+                         if v.get("item_index") in (v.get("evidence_items")
+                                                    or []) else {})})
     st.save()
     if len(keep) == len(rows):
         return 0
