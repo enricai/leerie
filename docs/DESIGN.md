@@ -19101,6 +19101,63 @@ on the record it already writes, `redrive_recheck.unmet_parts`, in
 detection's shape, for every item its judge read. This adds evidence and
 decides nothing: no verdict, `by`, evidence text or outcome reads it.
 
+**Reads that split on unchanged lines are a reading of the task, asked
+once.** Every delivery-judge read — the pre-pass and its recheck, final
+detection, a re-drive's re-check, the re-stamp on the tree that ships —
+returned its own 2-of-3 majority and replaced the verdict before it. That
+is right when the item's code changed. When the lines that decide it did
+not, two reads that disagree are two readings of what the task asks, and
+the verdict is whichever draw came last. Measured on one target
+repository's run (#809): a whole-change constraint item ("the fix names no
+site, provider or plugin from the report") was read on seven trees. Its
+unmet votes always quoted the same lines, a noise rule whose pattern holds
+two URL path shapes the report itself proposed as structural. Its met votes
+quoted those same lines and called them host-independent. Five reads
+called it met, two (2-of-3 each) unmet. The re-drive's one round on it was
+rolled back. A full 3-sample re-check then read it met, so the remaining
+rounds drove other items. After the last resume, final detection drew
+unmet again, and the run ended `unconverged` on lines four reads and one
+full vote had called met. The same mechanism ends a run `done` when the
+last draw lands on met.
+
+So code compares each judge read of an item with the last read that
+reached the other verdict, and keeps both:
+
+1. *A read's lines* are the whole lines each of its verified file
+   citations quotes, with their path, taken from the commit it read. For
+   an unmet read, its unmet votes' unmet parts; for a met read, its met
+   votes' parts. An unmet read is compared only when every unmet part
+   rests on at least one such line: a part resting only on the executed
+   record, an absence claim or nothing shows no lines to compare.
+2. *Two reads split on the same lines* when one is unmet and the other met,
+   every unmet line is present, byte-identical and whole, in its file at
+   both reads' commits, and the met read's votes quote at least one of
+   those lines. They read the same code and disagreed on it. A met that
+   rests only on other lines — new code elsewhere that answers the
+   objection — is not a split, and the newer read stands. A commit that
+   cannot be read is a changed one.
+3. *A split is one intent question* (§11 source (f)): the item, the unmet
+   parts with their quoted lines, and the met read's evidence; does the
+   task require the run not to do what those lines do, so the code must
+   change? The question is keyed on the item and its unmet lines, so the
+   same disagreement is asked once. An open question stops and asks there,
+   as §11 step 4 does; a resume reads the answer.
+4. *A settled answer decides every later read whose settled lines are all
+   still present.* `yes`: the item is unmet, its target the settled unmet
+   parts, whatever the draw. `no`: the item is met when the read is met or
+   its unmet lines are among the settled ones. An unmet read that quotes a
+   line the ruling did not cover is new evidence and stands. A read on
+   which a settled line is gone is judged afresh. Code applies the answer
+   from typed fields only: the verdicts, the quoted lines and the decision.
+   It never reads the item's wording.
+
+The item's detail on each read records the settlement, `reading_split`:
+the question, its decision, the two reads that disagreed (commit and
+verdict) and the verdict applied. The verdict ledger carries it as the
+item's evidence, with the intent resolver among its checks (§14 *The
+verdict ledger*). No cap and no retry: the rule keys on what the lines are,
+not on how often they are read.
+
 **Every item the tree that ships reports met passed detection's bar on
 it.** The re-check reaches only the items the re-drive routed. Every other
 met item was read after a kept group by the delivery ratchet's judge alone
@@ -29649,7 +29706,7 @@ the evidence, and its answer is applied by code:
    `high` answered report-wins or unsettled 6/6, sonnet 2/6; the band-aid
    and responsive-header questions and four narrow controls 6/6 each, every
    code/task/report quote verifying. So it runs on opus at `high` (§12).
-2. **Five sources ask it.**
+2. **Six sources ask it.**
    - **(a) The plan against the items, explicit conflicts only.** Once the
      plan is scheduled and before its specs are written, a tool-less
      `plan_item_checker` on opus at `high` reads the required items and
@@ -29740,6 +29797,16 @@ the evidence, and its answer is applied by code:
      in its words. Only `yes` confirms the sample; `no` leaves it
      unconfirmed; an open question is asked once the item's samples have
      run, and the answer decides the same sample on a resume.
+   - **(f) Delivery-judge reads that split on unchanged lines** (§8 *Reads
+     that split on unchanged lines are a reading of the task, asked once*).
+     One read of a required item is unmet and another met, the unmet votes'
+     quoted lines are byte-identical at both reads' commits, and the met
+     votes quote them too. The question: does the task require the run not
+     to do what those lines do, so the code must change? — with the item,
+     the unmet parts and their lines, and the met read's evidence. `yes`
+     makes the item unmet on every later read where those lines stand,
+     `no` keeps it met there; an open question stops the run where the
+     read is made, and the answer decides the same read on a resume.
 3. **A settled verdict is applied.** For (a), `yes` amends the plan: each
    conflicting quoted span is struck from its field and replaced by the
    ruling, and a `verify` criterion containing it is dropped, before the
