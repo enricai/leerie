@@ -472,6 +472,10 @@ _LEERIE_OWN = {
     "_remove_trees_private_tmps", "_sweep_measure_dirs", "_reap_idle_worktrees",
     "_reap_launcher_logs",
     "_cleanup_on_abnormal_exit", "_ensure_run_repo", "_resumed_wid",
+    # The names of the run's trees and whether each has a persisted install
+    # record (`kept-installs.<alias>/`, no grant names it): the listing the
+    # abnormal exit's cleanup and the release share.
+    "_kept_tree_names",
     "_worker_dirs", "_remove_worker_dirs", "_claude_config_template", "_run_last_activity",
     "_invoke", "_restore_settings",
     # Names only, listed beneath the run directory's `task-files/` (leerie's

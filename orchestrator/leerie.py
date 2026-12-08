@@ -7683,11 +7683,7 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
         # A kept tree whose install leerie recorded stays for the resume,
         # and with it the run's stores that install reads; a purge keeps
         # nothing.
-        kept = set() if full_purge or not worktrees_dir.is_dir() else {
-            e.name for e in worktrees_dir.iterdir()
-            if e.is_dir() and not e.is_symlink()
-            and (rec := _kept_install_record_path(e)) is not None
-            and rec.is_file()}
+        kept = set() if full_purge else _kept_tree_names(worktrees_dir)
         if kept:
             kept.add(STORES_HOME_NAME)
             log(f"  cleanup: keeping {len(kept) - 1} kept tree(s) with a "
@@ -8611,7 +8607,8 @@ def _forget_installs(tree: Path) -> None:
     made again at its path installs afresh."""
     real = os.path.realpath(tree)
     for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
-                 _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED):
+                 _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED,
+                 _KEPT_REBUILT):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
@@ -8637,6 +8634,19 @@ def _kept_install_record_path(tree: str | Path) -> Path | None:
     if alias is None:
         return None
     return t.parent.parent / f"{KEPT_INSTALLS_NAME}.{alias}" / f"{t.name}.json"
+
+
+def _kept_tree_names(worktrees_dir: Path) -> set[str]:
+    """The kept trees in `worktrees_dir` whose install a resume moves: each
+    directory (never a link) with a persisted install record. What the
+    non-purging cleanup keeps and the process's release leaves (DESIGN §8
+    *A kept tree's install survives a resume*)."""
+    if not worktrees_dir.is_dir():
+        return set()
+    return {e.name for e in worktrees_dir.iterdir()
+            if e.is_dir() and not e.is_symlink()
+            and (rec := _kept_install_record_path(e)) is not None
+            and rec.is_file()}
 
 
 def _install_toolchain_identity(st: "State") -> str | None:
@@ -8694,27 +8704,28 @@ def _drop_kept_install_record(tree: str | Path) -> None:
         _unlink_beneath(path.parent.parent, path)
 
 
-def _load_kept_install(st: "State", tree_key: str) -> None:
+def _load_kept_install(st: "State", tree_key: str) -> str | None:
     """Restore, into this process, the persisted install record of the kept
     tree `tree_key` (a realpath) when it was made with this process's
     toolchain (`_install_toolchain_identity`); one made with another is
     dropped. What it restores is only a claim: the install key at the next
     tip and the move's re-verification of the outputs (`_move_view`,
     `_install_intact`) still decide whether the install is kept (DESIGN §8
-    *A kept tree's install survives a resume*)."""
+    *A kept tree's install survives a resume*). None when it restored one,
+    else why not: `toolchain_changed`, or `no_record`."""
     path = _kept_install_record_path(tree_key)
     ident = _install_toolchain_identity(st)
     if path is None or ident is None or not path.is_file():
-        return
+        return "no_record"
     try:
         record = json.loads(_read_text_beneath(
             path.parent.parent, path, limit=READ_LIMIT_LARGE,
             errors="strict"))
     except (OSError, ValueError):
-        return
+        return "no_record"
     if record.get("toolchain") != ident:
         _drop_kept_install_record(tree_key)
-        return
+        return "toolchain_changed"
     key, (outs, listing, digest), (files, opened), *rest = record["install"]
     reads = (frozenset(files), frozenset(opened))
     _KEPT_INSTALLS[tree_key] = (
@@ -8727,6 +8738,7 @@ def _load_kept_install(st: "State", tree_key: str) -> None:
                                    / record["clone_cache"])
     if record.get("clone_times") is not None:
         _CLONE_TIMES[tree_key] = record["clone_times"]
+    return None
 
 
 async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> None:
@@ -14479,20 +14491,25 @@ def _command_purpose(purpose: str | None = None, *,
 
 
 # The install a recipe's own commands run with, declared where the recipe
-# starts (`_command_install`): (its key, whether a move kept it). None
-# outside a recipe, where a command's record looks its install up by `cwd`.
-_COMMAND_INSTALL: contextvars.ContextVar[tuple[str | None, bool] | None] = (
+# starts (`_command_install`): (its key, whether a move kept it, why a kept
+# tree was made afresh instead). None outside a recipe, where a command's
+# record looks its install up by `cwd`.
+_COMMAND_INSTALL: contextvars.ContextVar[
+    tuple[str | None, bool, str | None] | None] = (
     contextvars.ContextVar("leerie_command_install", default=None))
 
 
 @contextlib.contextmanager
-def _command_install(key: str | None, reused: bool) -> Iterator[None]:
+def _command_install(key: str | None, reused: bool,
+                     rebuilt: str | None = None) -> Iterator[None]:
     """Declare, for every repository command started inside, the install it
-    runs with: `key` and whether it is one a moved view kept (DESIGN §14
-    *Every repository command leaves one record*). The recipe drops the
-    tree's install memos before its first entry runs, so its own commands
-    cannot look theirs up by directory. Read by `_command_facts`."""
-    token = _COMMAND_INSTALL.set((key, reused))
+    runs with: `key`, whether it is one a moved view kept, and `rebuilt`, why
+    the kept tree it runs in was made afresh rather than moved
+    (`_KEPT_REBUILT`; DESIGN §14 *Every repository command leaves one
+    record*, §8 *A kept tree's install survives a resume*). The recipe drops
+    the tree's install memos before its first entry runs, so its own
+    commands cannot look theirs up by directory. Read by `_command_facts`."""
+    token = _COMMAND_INSTALL.set((key, reused, rebuilt))
     try:
         yield
     finally:
@@ -14548,12 +14565,14 @@ async def _command_facts(cwd: str | None,
     fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
     say; the install `cwd` holds — its key and whether
     it ran over what a moved view kept — or, for a recipe's own commands,
-    the one declared where the recipe started (`_command_install`); and for
+    the one declared where the recipe started (`_command_install`), with
+    why a kept tree was made afresh rather than moved; and for
     a held-out sandbox the
     SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
     repository command leaves one record*)."""
     facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
-                   "install_key": None, "install_reused": None}
+                   "install_key": None, "install_reused": None,
+                   "kept_rebuilt": None}
     if cwd is not None:
         tree = os.path.abspath(cwd)
         facts["tree"] = await _committed_tree_sha(tree)
@@ -14564,7 +14583,8 @@ async def _command_facts(cwd: str | None,
             facts["dirty"] = None if dirt is None else dirt != []
     declared = _COMMAND_INSTALL.get()
     if declared is not None:
-        facts["install_key"], facts["install_reused"] = declared
+        (facts["install_key"], facts["install_reused"],
+         facts["kept_rebuilt"]) = declared
     elif cwd is not None:
         key = os.path.realpath(cwd)
         made = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
@@ -17499,11 +17519,11 @@ _OWNED_RUN_DIRS: dict[str, tuple[Callable[[], object] | None, int]] = {}
 
 def _run_scratch_names(run_dir: str | Path) -> tuple[str, ...]:
     # The ref-less clones' git directories (`_run_clone_gits`) too: each
-    # belongs to a checkout a later process makes again (the falsifier's
-    # are kept, but only within one process: `_KEPT_TREES`).
-    # The run's stores too: a resumed process installs again, cold, rather
-    # than every finished run keeping a store until it is pruned (DESIGN §6
-    # *The stores a view installs from are leerie's*).
+    # belongs to a checkout a later process makes again. The run's stores
+    # too: a resumed process installs again, cold, rather than every
+    # finished run keeping a store until it is pruned (DESIGN §6 *The stores
+    # a view installs from are leerie's*). Both but for what a kept tree
+    # whose install a resume moves needs, which `_release_run_dir` leaves.
     # A self-check's copies too: one outlives only a killed call. And the
     # base-tree readers' repositories, each a call's (`_reader_repo_acquire`).
     names = [MEASURE_DIRNAME, READER_REPOS_DIRNAME]
@@ -17517,7 +17537,9 @@ def _run_scratch_names(run_dir: str | Path) -> tuple[str, ...]:
 def _release_run_dir(run_dir: Path) -> bool:
     """Remove what the run's process made in `run_dir` for its own use: the
     workers' directories and the template (`_remove_worker_dirs`) and the
-    run's scratch (`_run_scratch_names`). True when all are gone. Called
+    run's scratch (`_run_scratch_names`), but for what a kept tree with a
+    persisted install record is moved with (`_kept_tree_names`: its clone's
+    git directory and the run's stores). True when all are gone. Called
     when a process takes the run's lock (what an earlier owner left, by an
     exit that ran no handler) and when it exits (its own)."""
     gone = _remove_worker_dirs(run_dir)
@@ -17525,11 +17547,34 @@ def _release_run_dir(run_dir: Path) -> bool:
     # measurement directories (DESIGN §6 *A confined command's scratch is
     # short and private*), whose sidecars name them.
     _remove_trees_private_tmps(Path(run_dir) / MEASURE_DIRNAME)
-    for name in _run_scratch_names(run_dir):
-        path = Path(run_dir) / name
-        if not _rmtree_owned(path):
-            gone = False
-            log(f"cleanup: could not remove {_operator_path(path)}")
+    # A kept tree whose install a resume moves is the tree's, not this
+    # process's: its ref-less clone's git directory, through which alone
+    # leerie moves a writer's checkout, and the stores its install links
+    # from stay with it, as the non-purging cleanup keeps them (DESIGN §8 *A
+    # kept tree's install survives a resume*; #810).
+    spared: set[Path] = set()
+    clone_gits: dict[Path, set[str]] = {}
+    for alias in _run_dir_aliases(run_dir):
+        kept = _kept_tree_names(_run_worktrees(Path(run_dir), alias))
+        if kept:
+            spared.add(_stores_home(run_dir, alias))
+            clone_gits[_run_clone_gits(run_dir, alias)] = kept
+    paths = [Path(run_dir) / name for name in _run_scratch_names(run_dir)]
+    for path in paths:
+        if path in spared:
+            continue
+        entries = [path]
+        if path in clone_gits:
+            # Listed without a link: one in its place is removed whole, as
+            # any other scratch is.
+            with contextlib.suppress(OSError):
+                entries = [path / n
+                           for n in _listdir_beneath(Path(run_dir), path)
+                           if n not in clone_gits[path]]
+        for entry in entries:
+            if not _rmtree_owned(entry):
+                gone = False
+                log(f"cleanup: could not remove {_operator_path(entry)}")
     return gone
 
 
@@ -56546,7 +56591,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # this tip; a fresh install has none until its reads are recorded.
     held = (_VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
             if reused or kept else None)
-    declared = (held[0] if held is not None else None, reused or bool(kept))
+    declared = (held[0] if held is not None else None, reused or bool(kept),
+                _KEPT_REBUILT.pop(key, None))
     if kept:
         rerun = "kept_outputs"
     if not reused:
@@ -58214,6 +58260,11 @@ _VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
 _KEPT_TREES: dict[str, tuple[Path, str]] = {}
 _KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
                                 str]] = {}
+# kept tree realpath -> why `_reuse_or_rebuild_kept_tree` made it afresh
+# rather than moving it, consumed when its install starts: read by that
+# install's commands' records (DESIGN §8 *A kept tree's install survives a
+# resume*; §14 *Every repository command leaves one record*).
+_KEPT_REBUILT: dict[str, str | None] = {}
 # view realpath -> the outputs of the install it was moved with, to a new
 # tip whose tracked listing differs: the recipe runs there again in full,
 # and the install finds them in place.
@@ -72953,7 +73004,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     removed as one (`_remove_acceptance_checkout`) and made again
     (`_acceptance_writer_checkout`), returned as a `CompletedProcess` whose
     `returncode` is 1 for a failed kind and whose `stderr` is the kind.
-    Either way the tree is opted into the view snapshot/key recording (`_KEPT_TREES`, read by
+    A rebuild records why the tree was not moved (`_KEPT_REBUILT`), which
+    its install's command records carry as `kept_rebuilt` (DESIGN §8 *A kept
+    tree's install survives a resume*). Either way the tree is opted into the view snapshot/key recording (`_KEPT_TREES`, read by
     `is_view` in `_ensure_worktree_deps` and by `_record_view_install`) —
     but on a failed add it is not, so nothing records an install for a tree
     that is not there. The caller still runs `_ensure_worktree_deps` in `wt`:
@@ -72961,12 +73014,18 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     builds run (`_kept_install_moved`, `_DEPS_REUSED`); at another, a kept
     install finds its own output in place and does only what `tip` needs."""
     key = os.path.realpath(wt)
+    # Why the tree is made afresh rather than moved, if it is: its install's
+    # commands' records say so (`_KEPT_REBUILT`; DESIGN §8 *A kept tree's
+    # install survives a resume*).
+    rebuilt: str | None = None if wt.is_dir() else "no_tree"
     if key not in _KEPT_INSTALLS and wt.is_dir():
         # A tree kept across a resume: this process has no record of its
         # install yet, the one an earlier process persisted stands in
         # (DESIGN §8 *A kept tree's install survives a resume*).
-        await asyncio.to_thread(_load_kept_install, st, key)
+        rebuilt = await asyncio.to_thread(_load_kept_install, st, key)
     made = _KEPT_INSTALLS.get(key)
+    if made is None and rebuilt is None:
+        rebuilt = "no_record"
     # A writer's checkout installed on one side's cache set is not the
     # checkout another writer (or leerie alone) would get fresh: what the
     # install linked from that cache is that side's (DESIGN §8 *The
@@ -72976,24 +73035,31 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     # Nor is a writer's checkout that fell back to a worktree
     # (`_acceptance_writer_checkout`): only a clone's move undoes what its
     # worker left.
-    if writer_checkout and (_CLONE_CACHES.get(key) != cache
-                            or _admin_dir_of(repo, wt) is not None):
-        made = None
+    if writer_checkout and made is not None:
+        if _CLONE_CACHES.get(key) != cache:
+            made, rebuilt = None, "cache_set_differs"
+        elif _admin_dir_of(repo, wt) is not None:
+            made, rebuilt = None, "not_a_clone"
     if wt.is_dir() and made is not None:
         recipe = (st.data.get("provision") or {}).get("recipe") or []
         now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
                                       made[2])
-        if now is not None and now[0] == made[0] and \
-                await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
+        if now is None or now[0] != made[0]:
+            rebuilt = "inputs_changed"
+        elif await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
             _kept_install_moved(key, made, now)
             _KEPT_TREES[key] = (repo, tip)
+            _KEPT_REBUILT.pop(key, None)
             # A clone's move records its new file times
             # (`_keep_unchanged_times`).
             await asyncio.to_thread(_persist_kept_install, st, key)
             return None
+        else:
+            rebuilt = "move_refused"
     if writer_checkout:
         await asyncio.to_thread(_remove_acceptance_checkout, st, wt)
         _forget_installs(wt)
+        _KEPT_REBUILT[key] = rebuilt
         kind = await asyncio.to_thread(_acceptance_writer_checkout, st, wt,
                                        tip, writer=writer)
         failed = kind.startswith("failed")
@@ -73006,6 +73072,7 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         return subprocess.CompletedProcess(["checkout"], int(failed), "",
                                            kind)
     await asyncio.to_thread(_kept_teardown, repo, wt)
+    _KEPT_REBUILT[key] = rebuilt
     # Add through the default repository (the run's own, which `repo` already
     # is for a kept tree), not `repo=repo`: the default path keeps the
     # invariant that a missing run repository stops the run rather than
