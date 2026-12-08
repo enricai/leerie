@@ -6645,6 +6645,14 @@ def _guard_terminal_streams() -> None:
             setattr(sys, name, _TerminalStream(cur))
 
 
+# DESIGN §14 *The run log says the run is working while its commands end*:
+# when `log()` last printed a line, and how many repository commands have
+# ended since (`_note_command_ended`).
+RUN_LOG_PROGRESS_SEC = 120.0
+_LOG_LAST_AT: float = time.monotonic()
+_LOG_QUIET_COMMANDS: int = 0
+
+
 def log(msg: str) -> None:
     """Emit one orchestrator line. **Never raises.** `msg` is printed as
     `_terminal_text` (the host-side seams that load this module call `log`
@@ -6674,6 +6682,7 @@ def log(msg: str) -> None:
     The trade is deliberate: a swallowed write loses output. The alternative
     loses the run.
     """
+    global _LOG_LAST_AT, _LOG_QUIET_COMMANDS
     # The WHOLE body is guarded, not just the write. `os.getcwd()` raises
     # FileNotFoundError when the cwd has been unlinked — which this codebase
     # does routinely (the N31 mid-run worktree prune, and cleanup on every
@@ -6684,6 +6693,9 @@ def log(msg: str) -> None:
         repo = Path(os.environ.get("USER_REPO") or os.getcwd()).name or "?"
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
         print(_terminal_text(f"{ts} [leerie] [{repo}] {msg}"), flush=True)
+        # Any line is the log saying the run is alive (DESIGN §14 *The run
+        # log says the run is working while its commands end*).
+        _LOG_LAST_AT, _LOG_QUIET_COMMANDS = time.monotonic(), 0
 
 
 # Module-level run id, set once `State.__init__` has assigned a run
@@ -14709,6 +14721,28 @@ def _record_command(argv: list[str], *, label: str | None, facts: dict,
         "start": start, "end": now(),
         "duration_sec": round(time.monotonic() - t0, 3),
         "outcome": outcome, "rc": rc})
+    _note_command_ended(label, why, outcome, rc, time.monotonic() - t0)
+
+
+def _note_command_ended(label: str | None, why: "CommandPurpose",
+                        outcome: str, rc: int | None,
+                        duration_sec: float) -> None:
+    """The run log's progress line (DESIGN §14 *The run log says the run is
+    working while its commands end*): count one more repository command
+    ended and, when the log has had no line for `RUN_LOG_PROGRESS_SEC`,
+    say so in one line. Driven by commands ending, never a timer, so a run
+    whose commands stop ending stays silent."""
+    global _LOG_QUIET_COMMANDS
+    _LOG_QUIET_COMMANDS += 1
+    silent = time.monotonic() - _LOG_LAST_AT
+    if silent < RUN_LOG_PROGRESS_SEC:
+        return
+    reasons = (f"; rerun: {', '.join(why.reasons)}" if why.reasons else "")
+    ended = outcome if rc is None else f"{outcome} {rc}"
+    log(f"  working: {_LOG_QUIET_COMMANDS} repository command(s) ended "
+        f"since the run log's last line {silent / 60:.1f} min ago; latest "
+        f"{label or '(unlabelled)'} ({why.purpose or 'no purpose'}{reasons}),"
+        f" {ended} after {duration_sec:.0f} s")
 
 
 async def _run_streaming(

@@ -2720,6 +2720,17 @@ record*): one line per confined repository command, at
   record's own git reads are never the install's inputs.
 - The record is written inside the shim refusals' check: a refusal
   replaces a record that could not be written.
+- The run log's progress line (DESIGN §14 *The run log says the run is
+  working while its commands end*): `_record_command`, once its line is
+  appended, calls `_note_command_ended(label, why, outcome, rc,
+  duration_sec)`, which adds one to `_LOG_QUIET_COMMANDS` and, when
+  `time.monotonic() - _LOG_LAST_AT >= RUN_LOG_PROGRESS_SEC` (120), writes
+  one `log()` line: `working: <n> repository command(s) ended since the
+  run log's last line <m> min ago; latest <label> (<purpose>; rerun:
+  <reasons>), <outcome> [<rc>] after <s> s`. `log()` sets `_LOG_LAST_AT`
+  to `time.monotonic()` and `_LOG_QUIET_COMMANDS` to 0 after every line it
+  prints (both start at import), so any line resets the clock. No timer: a
+  run whose commands stop ending writes nothing.
 - Purpose and reasons: `_command_purpose(purpose=None, reason=None)`, a
   context manager over the `_COMMAND_PURPOSE` context variable; an inner
   `purpose` replaces the outer one, a `reason` is appended to the outer
