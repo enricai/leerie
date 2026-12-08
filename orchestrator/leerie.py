@@ -817,9 +817,10 @@ STATE_FIELDS = (
     "pr_review_shipped_earlier", "pr_review_shown",
     # DESIGN §11 *Intent conflicts are settled with evidence, else asked*.
     "plan_item_check", "intent_questions",
-    # item_reads: per required item (str index), the last delivery-judge
-    # read that reached each verdict, `{met?, unmet?}` — each `{sha,
-    # verdict, lines[{path, text}] | null, parts[], evidence, phase, at}`:
+    # item_reads: per required item (str index), the last judge read (the
+    # delivery judge's or the delivery ratchet's) that reached each
+    # verdict, `{met?, unmet?}` — each `{sha, verdict, lines[{path, text}]
+    # | null, parts[], evidence, phase, at}`:
     # what a later read is compared with (DESIGN §8 *Reads that split on
     # unchanged lines are a reading of the task, asked once*).
     "item_reads",
@@ -69227,8 +69228,8 @@ def _split_qid(i: int, lines: list[dict]) -> str:
 def _split_question(i: int, item_text: str, unmet: dict, met: dict) -> str:
     """The intent question a split asks (DESIGN §11 source (f)), built from
     the two reads' typed records."""
-    out = [f"Required item {i} (\"{item_text}\") was read twice by the "
-           "delivery judge on the same lines, with opposite verdicts.",
+    out = [f"Required item {i} (\"{item_text}\") was read twice by a "
+           "judge on the same lines, with opposite verdicts.",
            f"The read of commit {str(unmet['sha'])[:12]} found it unmet:"]
     for p in unmet.get("parts") or []:
         out.append(f"- {p.get('requirement') or ''}")
@@ -89156,16 +89157,16 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
         per = [sorted(i for i, v in s_.items() if v.get("met") is False)
                for s_ in samples]
         out["per_sample_regressed"].append(per)
+        confirmed: list[int] = []
+        # The ratchet's judge reads no executed-commands record.
+        cite_cache: dict = {}
         if len(samples) == 3:
             confirmed = [i for i in sorted(cand)
                          if sum(i in x for x in per) >= 2]
-            out["confirmed"] += confirmed
             # What made each confirmed item unmet, read while the judged
             # commit's checkout still exists to check its citations: the
             # rollback's note hands it to the next worker (DESIGN §8 *A
-            # repair that regresses met work is rolled back*, #841). The
-            # ratchet's judge reads no executed-commands record.
-            cite_cache: dict = {}
+            # repair that regresses met work is rolled back*, #841).
             for i in confirmed:
                 votes = [s_[i] for s_ in samples
                          if s_.get(i, {}).get("met") is False]
@@ -89183,11 +89184,66 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
         for i, v in v1.items():
             if v.get("met") is True and v.get("evidence"):
                 out["met_evidence"][str(i)] = str(v["evidence"])[:1200]
+        # Each read is a read of the item like any other: kept, and
+        # compared with the last read of the other verdict on the same
+        # lines (DESIGN §8 *Reads that split on unchanged lines are a
+        # reading of the task, asked once*, #876).
+        out["confirmed"] += await _ratchet_settle_splits(
+            st, caps, models, efforts, cwd, normalized, samples, confirmed,
+            pre_sha, cite_cache, label, out)
     for k in ("sample1_flags", "touched", "candidates", "confirmed",
               "unverified"):
         if k in out:
             out[k] = sorted(set(out[k]))
     return out
+
+
+async def _ratchet_settle_splits(st: "State", caps: dict, models: dict,
+                                 efforts: dict, cwd: Path,
+                                 normalized: list[dict], samples: list[dict],
+                                 confirmed: list[int], pre_sha: str,
+                                 cite_cache: dict, label: str,
+                                 out: dict) -> list[int]:
+    """One ratchet pack's reads through `_settle_reading_splits`, in the
+    judged commit's checkout `cwd`; returns the pack's confirmed items once
+    a settled answer is applied (DESIGN §8 *Reads that split on unchanged
+    lines are a reading of the task, asked once*, #876). `no` drops a
+    confirmed item and its `unmet` reading. `yes` on a met read drops its
+    met evidence, and confirms it — the settled unmet parts its reading —
+    only when the round brought a settled line in: one that stood at
+    `pre_sha` too made the item unmet there already, which no rollback of
+    this round removes."""
+    votes = {i: [s_[i] for s_ in samples if i in s_]
+             for i in sorted({i for s_ in samples for i in s_})}
+    entries = [{"item_index": i, "item": normalized[i]["item"],
+                "evidence": out["unmet"][str(i)]["evidence"]}
+               for i in confirmed]
+    details: dict = {i: {} for i in votes}
+    settled = {u["item_index"]: u for u in await _settle_reading_splits(
+        st, cwd, normalized, votes, entries, details, "", cite_cache, caps,
+        models, efforts, f"ratchet-{label}")}
+    memo: dict = {}
+    kept: list[int] = []
+    for i in sorted(votes):
+        split = details[i].get("reading_split")
+        if split is not None:
+            out.setdefault("reading_split", {})[str(i)] = split
+        if i not in settled:
+            out["unmet"].pop(str(i), None)
+            continue
+        if i in confirmed:
+            kept.append(i)
+            continue
+        out["met_evidence"].pop(str(i), None)
+        ctx = (st.data["intent_questions"][split["qid"]].get("context")
+               or {})
+        if _lines_present_at(cwd, pre_sha, ctx.get("lines") or [], memo):
+            continue
+        kept.append(i)
+        out["unmet"][str(i)] = {
+            "parts": list(details[i].get("unmet_parts") or []),
+            "evidence": str(settled[i]["evidence"])[:_REDRIVE_EVIDENCE_MAX]}
+    return kept
 
 
 async def _ratchet_test_ids(st: "State", caps: dict, tree: str, *,

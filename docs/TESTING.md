@@ -8075,6 +8075,24 @@ open-question cases); with the met-overlap condition dropped from
 `_reads_split` 1 fails (the met read on other lines); with the re-check's
 copy of `reading_split` removed 1 fails.
 
+`tests/test_ratchet_reads_split_with_judge_reads.py` (4 tests; DESIGN §8
+*Reads that split on unchanged lines are a reading of the task, asked once*,
+*The ratchet's judge reads are reads of the item too*, #876), through the
+real `_ratchet_judge` and `_delivery_judge_unmet` over a real run tree, each
+in its own checkout of the judged commit, only `claude_p` and the resolver's
+checkout (`_intent_reading`) stubbed: a ratchet met read is kept in
+`item_reads` (its commit, phase `ratchet-<label>` and quoted line) and a
+later 3-of-3 unmet delivery-judge read on the unchanged line is one `split`
+question, asked once, whose `no` keeps the item met; a delivery-judge unmet
+read then a ratchet met read asks at the ratchet, and `yes` on a line that
+stood at the round's start confirms nothing but drops the met evidence; `yes`
+on a line the round brought in confirms the regression, the settled parts
+(the rule's line) its `unmet` reading; and `no` stops a 2-of-3 unmet ratchet
+draw on lines an earlier read called met from being confirmed. Before the fix
+the first fails (`assert [0] == []`: unmet, nobody asked). With the
+`_ratchet_settle_splits` call removed all 4 fail; with its brought-in-lines
+check removed 1 fails (the `yes` on a line that stood at the start).
+
 `tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
 confirmed probe's reading is the task's to settle*, #699, #760), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload
