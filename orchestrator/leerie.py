@@ -84634,6 +84634,8 @@ _REDRIVE_PROD_RE = re.compile(r"\.(ts|tsx|js|mjs|cjs)$")
 _REDRIVE_LOG = "delivery-redrive.log"
 # What a note shows of an item's evidence and a set file's case names.
 _REDRIVE_EVIDENCE_MAX = 1200
+# The unmet parts a rolled-back item's note hands on (#841).
+_REDRIVE_REGRESSION_PARTS_MAX = 5
 _REDRIVE_CASES_MAX = 12
 _REDRIVE_LOCATIONS_MAX = 12
 
@@ -88229,7 +88231,7 @@ async def _ratchet_judge(st: "State", caps: dict, models: dict,
                  "diff_bytes": diff_bytes, "sample1_flags": [],
                  "touched": [], "candidates": [],
                  "per_sample_regressed": [], "confirmed": [], "samples": 0,
-                 "met_evidence": {}, "errors": []}
+                 "unmet": {}, "met_evidence": {}, "errors": []}
     system_prompt = (_load_prompt("delivery_judge") + "\n\n"
                      + _load_prompt("delivery_ratchet"))
     async with _judge_checkout(st, staging, "delivery-ratchet") as cwd:
@@ -88318,8 +88320,29 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                for s_ in samples]
         out["per_sample_regressed"].append(per)
         if len(samples) == 3:
-            out["confirmed"] += [i for i in sorted(cand)
-                                 if sum(i in x for x in per) >= 2]
+            confirmed = [i for i in sorted(cand)
+                         if sum(i in x for x in per) >= 2]
+            out["confirmed"] += confirmed
+            # What made each confirmed item unmet, read while the judged
+            # commit's checkout still exists to check its citations: the
+            # rollback's note hands it to the next worker (DESIGN §8 *A
+            # repair that regresses met work is rolled back*, #841). The
+            # ratchet's judge reads no executed-commands record.
+            cite_cache: dict = {}
+            for i in confirmed:
+                votes = [s_[i] for s_ in samples
+                         if s_.get(i, {}).get("met") is False]
+                parts: list[dict] = []
+                for v in votes:
+                    for part in _delivery_unmet_parts(v, cwd, "",
+                                                      cite_cache):
+                        if part not in parts:
+                            parts.append(part)
+                # Confirmed on 2 of 3 unmet votes: `votes` has at least two.
+                out["unmet"][str(i)] = {
+                    "parts": parts,
+                    "evidence": str(votes[0].get("evidence") or "")
+                    [:_REDRIVE_EVIDENCE_MAX]}
         for i, v in v1.items():
             if v.get("met") is True and v.get("evidence"):
                 out["met_evidence"][str(i)] = str(v["evidence"])[:1200]
@@ -93659,6 +93682,47 @@ def _redrive_flip_note(i: int, item: str, smp: dict, *,
             "test": f"required item {i}", "detail": detail}
 
 
+def _redrive_regression_note(i: int, item: str, rat: dict,
+                             command: str | None = None) -> dict:
+    """The pending `control_regression` note a ratchet regression of met
+    item `i` leaves for the next groups when no confirmed probe flipped
+    (`_redrive_flip_note` carries that one's sample): the item, then what
+    found it unmet on the rolled-back commit, by route (DESIGN §8 *A repair
+    that regresses met work is rolled back*, #841) — the judge's unmet
+    parts with their citations (`rat.judge.unmet`), else its evidence; the
+    files an untouched-paths item's commit changed (`rat.untouched`); the
+    exit code of a passing-command item's `command` (`rat.commands`). The
+    item alone told the next worker what to keep, not what not to repeat."""
+    detail = ("an earlier re-drive attempt made this required item, "
+              "verified met before it, unmet again and was reverted. "
+              "Keep it met: " + item[:400])
+    judged = ((rat.get("judge") or {}).get("unmet") or {}).get(str(i))
+    if judged:
+        parts = judged["parts"]
+        if parts:
+            detail += ("\nWhat the ratchet's judge found unmet on that "
+                       "attempt's commit — do not rebuild it:")
+            for p in parts[:_REDRIVE_REGRESSION_PARTS_MAX]:
+                detail += "\n- " + str(p.get("requirement") or "")
+                for c in p.get("cites") or []:
+                    detail += (f"\n  {c.get('path')}:{c.get('line_start')}-"
+                               f"{c.get('line_end')}: "
+                               + str(c.get("quote") or "")[:300])
+        elif judged.get("evidence"):
+            detail += "\nIts evidence: " + str(judged["evidence"])
+    for u in rat.get("untouched") or []:
+        if u.get("item_index") == i and u.get("met") is False:
+            detail += ("\nIts commit changed files under the paths this "
+                       "item keeps unchanged: " + ", ".join(
+                           (u.get("files") or [])[:_REDRIVE_LOCATIONS_MAX]))
+    for c in rat.get("commands") or []:
+        if c.get("item_index") == i and c.get("met") is False and command:
+            detail += (f"\nOn that attempt's commit `{command}` exited "
+                       f"{c.get('rc')}.")
+    return {"kind": "control_regression", "key": f"met-item-{i}",
+            "test": f"required item {i}", "detail": detail}
+
+
 def _acceptance_kept_rounds(gate: dict) -> list[dict]:
     """Every acceptance repair round whose commit is still in staging's
     history, in the order they landed: it committed (`sha` other than its
@@ -95146,13 +95210,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         _redrive_flip_note(
                             i, normalized[i]["item"], flipped_[0]))
                     continue
-                rec["pending_controls"].append({
-                    "kind": "control_regression", "key": key,
-                    "test": f"required item {i}", "detail": (
-                        "an earlier re-drive attempt made this "
-                        "required item, verified met before it, "
-                        "unmet again and was reverted. Keep it met: "
-                        + normalized[i]["item"][:400])})
+                rec["pending_controls"].append(
+                    _redrive_regression_note(
+                        i, normalized[i]["item"], rat,
+                        _item_passing_command(normalized[i])))
         else:
             F = F1
             if pinned:
