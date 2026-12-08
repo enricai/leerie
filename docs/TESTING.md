@@ -10338,7 +10338,15 @@ case sonnet could not keep driven once more on opus at high and alone, a case
 neither keeps left `existing_behaviour_changed` with no third round, the
 escalation carrying only the cases still failing, a round that drops a case
 that still holds rolled back, an interrupted attempt replaced, and no note for
-another tree's record. `_redrive_dropped_cases` itself runs over real git and
+another tree's record. Issue #824: a file whose two attempts are finished
+with a case still failing has that case ride along with a later round driven
+for other work (a residual solution defect), shown as a `base_form_case` with
+its failure and the `git show <base>:<file>` command, with no third attempt
+recorded and no model raised; a riding round that breaches the test closure
+is rolled back; and `_redrive_base_form_riding` keeps exactly the cases two
+finished attempts left failing (a fixed case stays out unless reopened, a
+task-required case is out, an interrupted attempt does not count).
+`_redrive_dropped_cases` itself runs over real git and
 a real confined pytest (`tests/test_existing_behaviour_base_form.py`'s World).
 The test closure (`_base_form_closure`) and its breach
 (`_base_form_closure_breach`) run over a real git repository: the case file,

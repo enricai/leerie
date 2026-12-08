@@ -8510,6 +8510,7 @@ against the task before anything restores it*; rows below).
 | `_task_contradiction_prompt(task, items, rel, case, line_no, line, message, pinned, code) -> str` | `TASK`, `REQUIRED ITEMS` (`[item i] <text>`), the `PINNED test file` at the base (≤ `_TASK_CONTRADICTION_PINNED_MAX` = 40000 characters), `PINNED case`, `Failing line (line N): <line>`, the runner's failure message (ANSI stripped), and `PRODUCTION FILES THE RUN CHANGED (before the run)`, each in a fence longer than any backtick run in them (`_unmet_fence`). |
 | `_redrive_base_form_notes(st, staging)` | The re-drive's `base_form_case` notes, from `existing_behaviour` when its `tree_sha` is staging's `_view_tree_sha` and it has no `error`: one per file of `changed` less the cases in `cause_open` and `cause_unkept`, `{kind, key: "base-form:<file>", file, base, cases[], messages[] (ANSI stripped, ≤ `_REDRIVE_BASE_FORM_MESSAGE` = 300 chars), exercised: [file]}`; `[]` otherwise. Computed once per pass into `delivery_redrive.base_form_open`. |
 | `_redrive_base_form_open(rec)` | The notes still to drive: a file with no finished attempt (an `interrupted` one does not count), as found; a file with one finished attempt whose cases are not all in `fixed`, once more for the rest only, `escalation: True`; a file with two finished attempts, none. |
+| `_redrive_base_form_riding(rec)` | The base-form notes that ride along (DESIGN §8 *A fix that keeps both, on opus when sonnet could not*, "The two attempts bound the rounds a file is driven on, never what a later fixer is told"): each `base_form_open` note whose file has two finished attempts (an `interrupted` one does not count), its cases less those in `fixed` and not in `reopened` and less `_redrive_task_required_cases(rec)`, with their `messages`; a note with no case left, none. No `escalation`. The group loop appends them, less a key already live, to the `pending_controls` every group carries (`pend`): they open no round, draw no counter, record no attempt (`bf_live` is the group's live notes only). |
 | `_redrive_base_form_attempt(rec, notes, *, rnd, group, model, effort)` | Before a group's worker runs: appends `{round, group, cases, escalation, model, effort, outcome: "interrupted", fixed: []}` to `base_form_driven[key].attempts` (replacing a trailing `interrupted` one). |
 | `_redrive_base_form_settled(rec, notes, ge)` | After the group's verdict: the last attempt's `outcome` (`rolled_back` + `reason`, `no_change`, `rollback_failed`, or `kept` + `fixed` = `ge.base_form_fixed` ∩ its cases); the file's `fixed` accumulates. |
 | `_redrive_base_form_unkept(rec, rnd, group, reason)` | A kept group the flip rollback (`roll_back_flips`) later rolls back: each of its `kept` base-form attempts (matched by `round`, `group`) becomes `rolled_back` with `reason` and no `fixed`; that file's `fixed` is recomputed from its still-`kept` attempts and its `outcome` is its last attempt's. |
@@ -8586,7 +8587,9 @@ Where it runs:
   opus when sonnet could not*). They join the pass's notes (the start check,
   the log line, `notes`), are routed by `_redrive_route` like a control, and
   each is live in a group while `_redrive_base_form_open` offers its key and
-  no earlier group of the same round drove it. A group holding an
+  no earlier group of the same round drove it; once its file has two
+  finished attempts, its cases still failing ride along with every later
+  group (`_redrive_base_form_riding`), never live. A group holding an
   `escalation` note drives those notes alone, with
   `models["implementer"] = MODEL_BASE_FORM_ESCALATION` and
   `effort = EFFORT_BASE_FORM_ESCALATION` (also for its clean-tree re-ask).
@@ -8616,9 +8619,11 @@ Where it runs:
   breach checks); any entry voids it
   (`_redrive_rollback_reason`: "it changed or deleted a test this run
   added, which no re-drive round may: …"; DESIGN §8 *No re-drive round
-  changes a test the run added*). A base-form group also records
-  `test_closure_breach` (`_base_form_closure_breach` with the base-form
-  notes' files, the same verdicts, the same `licensed`, and `followed` =
+  changes a test the run added*). A group carrying a base-form note, live
+  or riding along (`_redrive_base_form_riding`), also records
+  `test_closure_breach` (`_base_form_closure_breach` with the files of
+  every `base_form_case` in the group's notes, `gnotes`, the same
+  verdicts, the same `licensed`, and `followed` =
   the `_redrive_licensed_test_files` part of it alone) and
   `dropped_cases`
   (`_redrive_dropped_cases`, `["(not measured)"]` for None); a group with a
@@ -15222,7 +15227,8 @@ and saved as it finishes:
   hands on what it broke: its `base_form_changed` cases join their file's
   `base_form_open` note, or a new one (`_redrive_reopen_base_forms`,
   `_redrive_base_form_note`), so `_redrive_base_form_open` offers them with
-  the base to read, within the file's attempt budget; its confirmed `new`
+  the base to read, within the file's attempt budget, and past it ride
+  along (`_redrive_base_form_riding`); its confirmed `new`
   IDs and `ctl_new` keys not already there join `pending_controls` as
   `control_regression` notes, which open no round of their own and ride
   along with every later group; a `new` ID the group's

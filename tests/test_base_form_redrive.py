@@ -920,3 +920,121 @@ def test_the_flip_rollback_path_unkeeps_each_group_it_rolls_back(
     g1 = r.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
     assert g1["rolled_back"] is True
     assert seen == [(1, 0, g1["rollback_reason"])]
+
+
+# --- a file past its two attempts rides along (#824) -------------------------
+
+RESIDUAL = {"kind": "unhandled_path", "where": "src/b.ts:12",
+            "file": "src/b.ts", "line": 12,
+            "concrete_case": "results arrive after the first read",
+            "why_ships_a_defect": "Enter is sent on a partial list"}
+
+
+def _spent(leerie, w, cases=(CASE_A,), fixed=(), reopened=()):
+    """A pass whose base-form note's two attempts are finished, and a
+    residual solution defect still open: the next round is the defect's."""
+    key = f"base-form:{PIN}"
+    note = leerie._redrive_base_form_note(
+        PIN, [{"id": c, "message": f"expected 2 to be 5 ({c})"}
+              for c in cases], w.base)
+    att = [{"round": r, "group": 0, "cases": list(cases),
+            "escalation": r == 2, "model": m, "effort": e,
+            "outcome": "rolled_back", "fixed": [],
+            "reason": "it fixed no failing case"}
+           for r, m, e in ((1, "sonnet", "low"), (2, "opus", "high"))]
+    w.st.data["delivery_redrive"] = {
+        "base_form_open": [note],
+        "base_form_driven": {key: {
+            "file": PIN, "cases": list(cases), "fixed": list(fixed),
+            "reopened": list(reopened), "attempts": att,
+            "outcome": "rolled_back"}}}
+    w.st.data["conformance"] = {"_final": {
+        "result": None, "warnings": [], "blocked": False,
+        "residual_defects": [dict(RESIDUAL)]}}
+    w.st.save()
+    return key
+
+
+def test_a_spent_files_failing_cases_ride_along_with_a_later_round(
+        leerie, tmp_path, monkeypatch):
+    """The replayed shape: two base-form attempts finished, the cases still
+    failing, and a later round driven for other work on the same code. Its
+    fixer is told the cases fail, as base-form cases with the original
+    test's command — and no third attempt is recorded, no model raised."""
+    w = _world(leerie, tmp_path, monkeypatch)
+    key = _spent(leerie, w)
+    w.edits = [None]
+    w.run()
+    (call,) = w.calls
+    n = _note(call)
+    shown = json.JSONDecoder().raw_decode(n[n.index("\n[") + 1:])[0]
+    kinds = sorted(e["kind"] for e in shown)
+    assert kinds == ["base_form_case", "solution_defect"]
+    (bf,) = [e for e in shown if e["kind"] == "base_form_case"]
+    assert bf["test_file"] == PIN
+    assert bf["base_form"] == f"git show {w.base}:{PIN}"
+    assert bf["failing"] == [{"case": CASE_A,
+                              "failure": f"expected 2 to be 5 ({CASE_A})"}]
+    # Riding along is not an attempt: the record and the model are as the
+    # two attempts left them.
+    d = w.st.data["delivery_redrive"]["base_form_driven"][key]
+    assert [a["round"] for a in d["attempts"]] == [1, 2]
+    assert w.models == ["sonnet"] and call["effort"] == "low"
+    g = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
+    assert g["notes"] == ["solution_defect"]
+
+
+def test_a_riding_round_that_breaches_the_closure_is_rolled_back(
+        leerie, tmp_path, monkeypatch):
+    """A round shown a base-form case may not change what its test runs
+    with, whether it drives the case or the case rides along."""
+    w = _world(leerie, tmp_path, monkeypatch)
+    _spent(leerie, w)
+    start = _git(w.staging, "rev-parse", "HEAD")
+    seen: list[list[str]] = []
+
+    def breach(repo, base, pre, post, files, *a, **k):
+        seen.append(list(files))
+        return ["vitest.setup.ts (its cases' test closure, not put back "
+                "exactly as at the run's base)"]
+    monkeypatch.setattr(leerie, "_base_form_closure_breach", breach)
+    w.edits = [lambda w: w.write("export const a = 1; // PINNED\n")]
+    w.run()
+    assert seen == [[PIN]]
+    g = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
+    assert g["rolled_back"] is True
+    assert "changed what a base-form case's test is" in g["rollback_reason"]
+    assert _git(w.staging, "rev-parse", "HEAD") == start
+
+
+def test_what_rides_along_is_what_two_attempts_left_failing(leerie,
+                                                            monkeypatch):
+    case_c = "src/a.test.ts :: pins the floor"
+    note = leerie._redrive_base_form_note(
+        PIN, [{"id": c, "message": f"m-{c[-5:]}"}
+              for c in (CASE_A, CASE_B, case_c)], "b0")
+    done = [{"outcome": "kept"}, {"outcome": "rolled_back"}]
+
+    def rec(attempts, fixed=(), reopened=()):
+        return {"base_form_open": [note], "base_form_driven": {
+            note["key"]: {"attempts": attempts, "fixed": list(fixed),
+                          "reopened": list(reopened)}}}
+    # Not spent: no attempt, one attempt, or one finished and one cut off.
+    for a in ([], done[:1], [*done[:1], {"outcome": "interrupted"}]):
+        assert leerie._redrive_base_form_riding(rec(a)) == []
+    # Spent: a fixed case stays fixed, unless a later group broke it again.
+    (n,) = leerie._redrive_base_form_riding(rec(done, fixed=[CASE_A]))
+    assert (n["cases"], n["messages"]) == (
+        [CASE_B, case_c], [f"m-{CASE_B[-5:]}", f"m-{case_c[-5:]}"])
+    assert "escalation" not in n and n["key"] == note["key"]
+    (n,) = leerie._redrive_base_form_riding(
+        rec(done, fixed=[CASE_A, CASE_B], reopened=[CASE_A]))
+    assert n["cases"] == [CASE_A, case_c]
+    # A case a required item's probe contradicts is task-required: it is
+    # changed, never kept, so it does not ride along.
+    monkeypatch.setattr(leerie, "_redrive_task_required_cases",
+                        lambda r: {case_c: {}})
+    (n,) = leerie._redrive_base_form_riding(rec(done, fixed=[CASE_A]))
+    assert n["cases"] == [CASE_B]
+    assert leerie._redrive_base_form_riding(
+        rec(done, fixed=[CASE_A, CASE_B])) == []

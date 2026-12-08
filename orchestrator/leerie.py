@@ -91496,6 +91496,32 @@ def _redrive_base_form_open(rec: dict) -> list[dict]:
     return out
 
 
+def _redrive_base_form_riding(rec: dict) -> list[dict]:
+    """The base-form notes that ride along with every later group: a file
+    two attempts finished on, its cases a kept attempt did not fix (or a
+    later kept group broke again) and no required item's probe contradicts.
+    The two attempts bound the rounds the file is driven on, never what a
+    later fixer is told: those rounds rewrite the code its cases pin (DESIGN
+    §8 *A fix that keeps both, on opus when sonnet could not*; #824)."""
+    out: list[dict] = []
+    settled = _redrive_task_required_cases(rec)
+    for n in rec.get("base_form_open") or []:
+        d = (rec.get("base_form_driven") or {}).get(n["key"]) or {}
+        done = [a for a in d.get("attempts") or []
+                if a.get("outcome") != "interrupted"]
+        if len(done) < 2:
+            continue
+        fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
+        msgs = list(n.get("messages") or [])
+        keep = [i for i, c in enumerate(n["cases"])
+                if c not in fixed and c not in settled]
+        if keep:
+            out.append({**n, "cases": [n["cases"][i] for i in keep],
+                        "messages": [msgs[i] for i in keep
+                                     if i < len(msgs)]})
+    return out
+
+
 def _redrive_base_form_attempt(rec: dict, notes: list[dict], *, rnd: int,
                                group: int, model: str,
                                effort: str | None) -> None:
@@ -94619,11 +94645,17 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             _diff_base(st) or "", pre_sha, post_sha,
             resolve_test_file_globs(st.repo_root), comment_v,
             licensed_files)
-        if bf_live:
+        # A round shown a base-form case, driven or riding along, changes
+        # what its test is run against no more than a round driving it
+        # (DESIGN §8 *A round changes what the test is run against, never
+        # the test*).
+        bf_shown = sorted({n["file"] for n in gnotes
+                           if n["kind"] == "base_form_case"})
+        if bf_shown:
             ge["test_closure_breach"] = await asyncio.to_thread(
                 _base_form_closure_breach, _run_repo(st),
                 _diff_base(st) or "", pre_sha, post_sha,
-                sorted({n["file"] for n in bf_live}),
+                bf_shown,
                 resolve_test_file_globs(st.repo_root),
                 comment_v, licensed_files, followed=followed_files)
             # Whether, putting an original test back, it dropped
@@ -95999,7 +96031,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                            if n["kind"] == "unmet_item"})
                     _save()
                     continue
-                pend = [n for n in rec["pending_controls"]
+                # A base-form file past its two attempts rides along as
+                # what it is, never driven on its own (DESIGN §8 *A fix that
+                # keeps both, on opus when sonnet could not*).
+                pend = [n for n in [*rec["pending_controls"],
+                                    *_redrive_base_form_riding(rec)]
                         if n["key"] not in {x["key"] for x in live}]
                 gnotes = live + pend
                 set_idx = {n["set_index"] for n in live if "set_index" in n}

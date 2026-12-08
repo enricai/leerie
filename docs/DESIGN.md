@@ -18822,7 +18822,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    earlier attempt had fixed, which is no longer fixed — within its file's
    two attempts; past them it stays what it is, a case the base pinned that
    fails on the tree, which the existing-behaviour check of the tree that
-   ships records and the outcome reads (never done). A new failure or
+   ships records and the outcome reads (never done), and it rides along
+   with every later group as what it is (*A fix that keeps both, on opus
+   when sonnet could not*). A new failure or
    control rides along with later rounds; a pinned case a required item's
    probe contradicts (task-required) rides along as what it is, a test
    case to change to what the item requires, never one to make pass
@@ -22389,11 +22391,32 @@ was kept, and that run ended `unconverged`. #365's flip rollback would now
 roll such a group back when the item's confirmed probe passed on its start;
 its base-form attempt then reads `rolled_back`, like any other group's.
 
+**The two attempts bound the rounds a file is driven on, never what a later
+fixer is told.** *Designed 2026-12-08, #824.* A file's cases still failing
+after its two attempts (less those a kept attempt fixed and no later group
+broke again, and those a required item's probe contradicts) are no longer
+driven on their own: no round is opened for them, no counter drawn, no model
+raised, no attempt recorded. They still ride along with every later group of
+the re-drive, as what they are — a `base_form_case` with its cases, their
+failures and the command that shows the original test
+(`_redrive_base_form_riding`) — as a pending control does. Each later round
+is routed by other work (an unmet item, a solution defect, a probe), and
+that work rewrites the same code the pinned cases exercise; a fixer cannot
+keep behaviour it is never told is broken. A riding case is no case of the
+round's progress and no rollback of its own: the round's own base-form check
+measures from its start, where the case already failed, so the existing-
+behaviour check of the tree that ships stays its verdict. Measured (56
+unconverged runs, 2026-12-07): broken pinned cases were 67 open obligations
+in 16 runs, the third-largest category; in one run, rounds r3 to r16 each
+rewrote the ranking function three spent cases pinned, 13 of their 15
+implementer responses naming it and none of their prompts naming the cases,
+and the three were three of the run's four open obligations at its end.
+
 **A round changes what the test is run against, never the test.** A base-form
 case asks whether the base's test, in its original form, passes on the new
-code — and the test's form includes what it runs with. So a round driving
-base-form notes may change only files outside its cases' **test closure**
-(`_base_form_closure`): the case files, every test-side file they import
+code — and the test's form includes what it runs with. So a round shown
+base-form notes, driving them or riding along, may change only files outside
+its cases' **test closure** (`_base_form_closure`): the case files, every test-side file they import
 transitively (test files, the import graph's test-support modules,
 `__mocks__`), the runner's configuration and the setup or support files it
 names, and a Python case's `conftest.py` chain. A closure file the
