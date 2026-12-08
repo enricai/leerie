@@ -148,6 +148,19 @@ def test_a_name_the_environment_holds_is_not_the_readers_own(leerie, tree):
     assert _decide(hook, tree, command, myvar="set") is None
 
 
+def test_the_readers_own_name_is_not_decided_by_case(leerie, tree):
+    """#873: a name is the reader's own when neither the environment holds it
+    nor bash gives it a meaning (`BASH_SHELL_VARIABLES`) — an upper-case
+    name bash does not read is as much its own as a lower-case one, and a
+    lower-case name bash reads is not."""
+    hook = _guard_hook(leerie, tree, leerie.TREE_READER_TOOLS)
+    assert _decide(hook, tree, "F=a.txt; cat $F") == ALLOW
+    assert _decide(hook, tree, "for F in a.txt; do cat $F; done") == ALLOW
+    for command in ("IFS=x; cat a.txt", "CDPATH=/; cd sub && ls",
+                    "histchars=x; cat a.txt", "read HOME; cat a.txt"):
+        assert _decide(hook, tree, command) is None, command
+
+
 def test_the_grant_decides_so_another_list_allows_its_own_verbs(leerie,
                                                                 tree):
     """`git log` is in the inspect list, not the tree reader's: the same

@@ -309,3 +309,69 @@ def test_git_run_outside_the_readers_own_repository_is_denied(
         # A cd inside its own tree is not another repository.
         assert _decide(hook, repo, "cd sub && git show HEAD:sub/g.txt") in (
             None, ALLOW), tools
+
+
+# --- #873: a plain statement is a shell variable, not git's environment ----
+
+
+def test_a_plain_statement_of_a_given_commit_is_allowed_by_its_value(
+        leerie, repo):
+    """A delivery judge's `B=<run base>; git diff --stat $B` was refused 52
+    times in one run as "git with an environment assignment": the statement
+    was read as git's environment and the upper-case name as one git reads.
+    An unexported `B` never reaches git; its value is an expansion, checked
+    as the revision it names. Granted by the hook, not left to the CLI,
+    which refuses any variable."""
+    base = _git(repo, "rev-parse", "HEAD~1")
+    given = _hook(leerie, repo, leerie.TREE_READER_TOOLS, [base])
+    for command in (f"B={base}; git diff --stat $B",
+                    f"B={base}; git diff --stat $B; git diff $B -- f.txt",
+                    f"BASE={base}; git diff $BASE -- f.txt",
+                    f"b={base}; git diff --stat $b"):
+        assert _decide(given, repo, command) == ALLOW, command
+    # The value is what is checked: another commit stays denied.
+    out = _decide(given, repo, "B=other; git diff --stat $B")
+    assert out["permissionDecisionReason"] == (
+        "`git diff --stat $B`: this session reads HEAD's tree only and "
+        f"{base}'s; this names another commit or tree")
+
+
+@pytest.mark.parametrize("command", [
+    "export B={base}; git diff $B",
+    "GIT_DIR=/elsewhere/.git git diff HEAD",
+    "b=x git diff HEAD",
+    "env -C .. git diff HEAD",
+    "export GIT_DIR=/elsewhere/.git; git diff",
+    "GIT_DIR=/elsewhere/.git; export GIT_DIR; git diff",
+    "declare -x GIT_DIR=/elsewhere/.git; git diff",
+    "set -a; GIT_DIR=/elsewhere/.git; git diff",
+    "set -ea; GIT_DIR=/elsewhere/.git; git diff",
+    "set -o allexport; GIT_DIR=/elsewhere/.git; git diff",
+    "if true; then export GIT_DIR=/elsewhere/.git; fi; git diff",
+    "f() {{ local -x GIT_DIR=/elsewhere/.git; git diff; }}; f",
+    "source ./vars; git diff HEAD",
+    # Bash's own variables change how it runs git, exported or not.
+    "IFS=:; git diff HEAD",
+    "CDPATH=..; cd sub && git diff HEAD",
+])
+def test_a_setting_that_reaches_git_or_the_shell_is_denied(leerie, repo,
+                                                         command):
+    base = _git(repo, "rev-parse", "HEAD~1")
+    given = _hook(leerie, repo, leerie.TREE_READER_TOOLS, [base])
+    out = _decide(given, repo, command.format(base=base))
+    assert _denied(out), (command, out)
+    assert "exported, prefixed or shell setting" in out[
+        "permissionDecisionReason"], out
+
+
+def test_a_name_the_environment_holds_reaches_git(leerie, repo):
+    """An inherited name is exported: assigning it changes git's
+    environment, whatever its case."""
+    base = _git(repo, "rev-parse", "HEAD~1")
+    given = _hook(leerie, repo, leerie.TREE_READER_TOOLS, [base])
+    for command in (f"RB={base}; git diff --stat $RB",
+                    f"rb={base}; git diff --stat $rb"):
+        assert _decide(given, repo, command) == ALLOW, command
+        name = command.split("=", 1)[0]
+        assert _denied(_decide(given, repo, command, **{name: "set"})), \
+            command
