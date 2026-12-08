@@ -24764,6 +24764,38 @@ whole program. Barnacle's `smoke-load-dist` loads the `dist/` that its
 `build` writes, so it has no files of its own. A check names no inputs,
 and its reach would be guessed.
 
+**An axis whose command is a gate's command is that check, in the same
+record.** *Built 2026-12-08 (#870; found by a finished run's telemetry
+audit).* The base-health baseline and the final conformance measure the
+build and lint axes; CI parity measures the merge checks. When an axis's
+command is a gate's command, the two measured the same command on the same
+commit, each for its own memo — the axes' keyed by tree, CI parity's by
+commit — and neither read the other's, nor did the base's CI baseline read
+either. Measured (0.113.139–146, a TypeScript repository): the build ran
+twice on the base (515 s and 569 s), on a round's commit (720 s and 557 s)
+and on the shipped commit (410 s and 268 s); about 25 min of the run's
+critical path. **Invariant: an axis run on a commit that runs exactly as a
+gate's CI job runs is that check's measurement on that commit, kept in the
+commit's one record; the axes, the base's CI baseline and every reader above
+take it from there, whichever ran first.** Exactly: the axis command's argv
+(its leading assignments read off, §9 *An axis command runs in the
+environment its merge check declares*) is the gate's argv at the repository
+root, the check gates a merge and its provenance holds; the environment is
+the same — the axis's CI environment is the check's, and every variable the
+command sets itself the check declares with the same value, since the
+environment is part of a measurement's identity; and it is the whole command,
+on a tree with nothing uncommitted (its commit is what the record is keyed
+by), not a scoped, carried or near form nor one asking for a report. So that
+it runs as the CI job runs, the check's own prerequisites run in the axis's
+tree before the command, after its install, as an item's run of the check
+does. A check that needs a database is not one: its run gets a throwaway
+database the axis's does not. An axis takes only a green result from the
+record: a red one it measures itself, since its readers need the output (the
+conformer's context, B\*), as the final pass measures a red gate. The base's
+CI baseline reads the plain run of a check that is no coverage check from the
+record; a strict form still runs. An axis no gate runs this way keeps its own
+memo, as before.
+
 **A set that keeps failing is audited, and rewritten once.** A held-out
 set can be wrong in ways validity at the own start cannot see: it fails
 there for the reported reason, and then fails every correct fix too,
@@ -30018,6 +30050,21 @@ it: a report request that adds to a variable the CI sets (pytest's
 report run would collect what the verdict run does not. So discovery runs first, before the base-health baseline. The
 environment is part of a measurement's identity, so a remembered result is
 keyed by it too. An axis no check runs keeps running as before.
+
+*Amended 2026-12-08, from issue #870 (a finished run's telemetry audit).* The
+match compared the axis command's words with the check's argv as they stood,
+so an axis command that carries its environment inline — `env NAME=VALUE …
+<argv>`, or the shell's bare `NAME=VALUE … <argv>` — matched no check. The
+run's build axis was `env DATABASE_URL=… <5 more> pnpm run build` and its
+merge check `pnpm run build` with those six variables and `NODE_ENV=production`:
+no axis environment was recorded, so the base-health baseline and the final
+conformance measured the build without a variable the repository's CI sets.
+**Rule: the match reads the command's argv after its leading assignments** — a
+leading `env` with no options of its own, then every `NAME=VALUE` word, or the
+`NAME=VALUE` words alone. They are a mechanical string, read as one: the
+assignments are what the command sets itself, so they are composed onto the
+check's environment as any run's own variables are, and the axis's environment
+is the check's.
 
 **A command runs in the environment its merge check declares, whoever runs
 it.** *Decided 2026-12-05, from issue #708.* The rule above keyed the CI's
