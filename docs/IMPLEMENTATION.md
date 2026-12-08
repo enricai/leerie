@@ -13306,7 +13306,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   that case from the last of its runs that gave one, cut to
   `_UNMET_MESSAGE_MAX` characters, and `failure_line`, the line that message
   names in the probe (`_evidence_line`), or neither when the runner gave
-  none — read only by `_record_unmet_evidence`);
+  none — read only by `_record_unmet_evidence`; a sample every gate
+  confirms whose case B\* did not confirm on a budget shortfall
+  (`budget_short`) records `_probe_result_put(st, _probe_result_key(probe
+  bytes, case_id, channel, sha), "fail", settled=True, by="falsifier")`,
+  DESIGN §8 *A saved probe's result on a commit is measured once*);
   then `_probe_case_facts_placed(st, tree, src, rel, case)` (node
   `scripts/test-case-facts.cjs <tree>/<rel> <case> <report>` through
   `_run_streaming` in the same kind of sandbox, alone, the probe placed,
@@ -15134,6 +15138,17 @@ and saved as it finishes:
   `_saved_probe_rerun_verdict` reads `unmeasured`, never the exit; a
   failing file with neither a failing case's message nor that record —
   no readable report — reads `fail`, as before).
+  `_saved_probe_rerun_verdict(st, staging, probe_dir, rel, quote, r, *,
+  via_browser_suite=False)` reading `pass` records, for each case of
+  `r["passing_cases"][rel]` and the commit `r["sha"]`,
+  `_probe_result_put(..., "pass", by="set")` under `_probe_result_key`
+  with the channel the set ran through (DESIGN §8 *A saved probe's result
+  on a commit is measured once*); a result with no `sha` or no passing
+  case records nothing. `_evaluate_acceptance_sets` results carry `sha`
+  (the commit `rev` resolved to, on every result of a set that ran) and
+  `passing_cases {rel: [case id]}` (the cases the first run's report lists
+  `passed`, for each file that did not end failing: `_run_acceptance_file`'s
+  `cases_out["passing_cases"]`).
   At the final re-check a broken probe does not keep its item unmet: the
   item goes to `_redrive_falsify_met`, which re-runs the falsifier; a run
   that produced no measurement at all still keeps the item unmet.
@@ -15702,7 +15717,22 @@ and saved as it finishes:
   install or run, and a side whose run timed out writes that record
   `{unmeasured_reason: "timed_out", timeout_sec, axis: "flip-probe", sha,
   case_id}`; a failed install is never recorded there (the next checkout
-  installs again, up to `deps_install_retries`). The typed reason of a run
+  installs again, up to `deps_install_retries`). DESIGN §8 *A saved
+  probe's result on a commit is measured once*: before a side runs, a
+  record in `probe_results` under `_probe_result_key(probe bytes, case_id,
+  channel, sha)` (no budget) serves its `verdict` (`pass` | `fail`) without
+  its checkout, install or run (logged "the probe's case already read
+  <verdict> on <sha> [under B*] — not re-running"); each side measured
+  `pass` or `fail` (a `post` fail only after `_rerun_probe_verdict`) writes `_probe_result_put(st, key, verdict,
+  sha=, case_id=, by="flip")`; after B\*, a case `new` puts `post` `fail`
+  and one `pre_existing` puts `pre` `fail`, both `settled: True`. Inside
+  B\*, a side whose record is `settled` is served by its runner — `{cid}`
+  for `post`, `_SideResult({cid}, ∅)` for `pre` — and runs nothing; a side
+  whose record is a single reading (`settled` False) is run by B\* as
+  before. Only a side B\* will run needs a checkout: the readings and B\*
+  run under one `_held_out_section` hold, except when B\* needs a side whose
+  tree was not made for a reading (its recorded single reading stood in),
+  which is made outside the hold before B\* takes it again. The typed reason of a run
   comes from `_capture_failing_test_ids(..., why=)`: given a dict, it is
   filled with `{reason: "timed_out", budget_sec}` when the run hit its
   budget (`subprocess.TimeoutExpired`), else `{reason:
@@ -19106,6 +19136,7 @@ command line overrides it.
 | `blt_results` | dict[str, dict] | Per-run memo of orchestrator-measured build/lint/test verdicts (DESIGN §9). |
 | `blt_durations` | dict[str, list[dict]] | Per-run wall time of each axis command's runs, `_duration_family` → `[{sec, files, timed_out}]`, from which `_measurement_budget` derives the next run's budget (DESIGN §9 *A measurement's budget is its own command's recorded time*). |
 | `blt_timeouts` | dict[str, dict] | Per-run record of axes whose measurement timed out (unmeasured, never a verdict; keyed without the budget, the record's `timeout_sec` saying what it spent), kept beside `blt_results` (DESIGN §9), and of saved-probe runs `_redrive_probe_flips` saw time out (axis `flip-probe`, keyed by `_flip_probe_timeout_key`). |
+| `probe_results` | dict[str, dict] \| absent | Per-run record of saved-probe readings (DESIGN §8 *A saved probe's result on a commit is measured once*), keyed by `_probe_result_key(probe bytes, case_id, channel, sha)` → `{verdict: pass \| fail, settled, sha, case_id, by: flip \| set \| falsifier}` (`settled`: B\* settled it; never replaced by a single reading). Written by `_probe_result_put` from `_redrive_probe_flips`, `_saved_probe_rerun_verdict` and `_falsifier_gates`; read by `_redrive_probe_flips`. Created on the first write. |
 | `unreviewed_subtasks` | list[str] | subtask ids whose conformer produced no result at all (worker crash, or the 5400 s timeout), so a subtask that was never reviewed is distinguishable from one that passed. |
 | `symptom_absence` | dict[str, dict] | subtask id -> `{"falsifier": {"confirmed": bool, "samples": [...]}, "proceeded"?: str}` (`proceeded`: why the check let the run go on, written on every fix subtask at once so the check is decided once): the base-tree falsifier's outcome on a fix subtask whose implementer reported the symptom absent (`_finish_if_every_fix_absent_on_base`, written by `_falsify_satisfied_drops`; seeded from `satisfied_probe_cache[sid]["falsifier"]` when that entry's `base_sha` is the run's `base_sha`), so a resume does not sample it again (DESIGN §8 *A plan whose fixes are all already on HEAD ends as no work*). |
 | `symptom_findings` | dict[str, list[str]] | subtask id -> `check_symptom_evidence` findings, for subtasks whose plan entry declares `fixes_reported_symptom: true` (NOT those whose id begins `bugfix-`: ids are re-homed by plan merges and synthesised for verification-only work, so the prefix is not evidence a symptom exists) (DESIGN §9 *A stale finding is not a bug*). |

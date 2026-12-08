@@ -365,7 +365,8 @@ def test_a_watched_probe_with_no_verdict_rolls_back_no_clean_round(
     ships could still try it. The same probe on the same commit under the
     same budget — as the culprit search would run it — is served from the
     timeout record and never run again; after a failed install it installs
-    again and measures."""
+    again and measures. Its start, measured passing, is read from the
+    probe's recorded result there and never run again."""
     r = _replay(leerie, tmp_path, monkeypatch, [FIX_MUL, FIX_ADD_KEEP_MUL])
     budget = int(r.caps["worker_timeout_sec"])
     ran = _fault_on(leerie, monkeypatch, fault,
@@ -397,12 +398,16 @@ def test_a_watched_probe_with_no_verdict_rolls_back_no_clean_round(
             (g2["post_sha"], budget)]
         assert again["post_unmeasured"] == {"reason": "timed_out",
                                             "budget_sec": budget}
-        assert "again-post" not in ran and "again-pre" in ran
+        assert "again-post" not in ran
         assert "install again-post" not in ran
     else:
         assert recs == []
         assert "install again-post" in ran and "again-post" in ran
         assert (again["pre"], again["post"]) == ("pass", "pass")
+    # The start was measured passing on that commit: read from the record,
+    # never run again (DESIGN §8 *A saved probe's result on a commit is
+    # measured once*, #850).
+    assert again["pre"] == "pass" and "again-pre" not in ran
 
 
 def test_a_probe_that_never_gives_a_verdict_again_pins_no_group(

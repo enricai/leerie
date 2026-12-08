@@ -419,8 +419,18 @@ def test_a_crashed_evaluations_worktree_is_replaced(leerie, tmp_path):
     _commit_fix(staging)
     res = asyncio.run(leerie._evaluate_acceptance_sets(
         st, _caps(leerie, 1), str(staging), _make_sets(leerie, st, 1), "t"))
+    # The commit it measured and each file's passing cases: what a saved
+    # probe's reading is recorded from (#850).
     assert res == [{"index": 1, "passed": True, "unmeasured": False,
-                    "failing_files": []}]
+                    "failing_files": [],
+                    "sha": _git(staging, "rev-parse", "HEAD").strip(),
+                    "passing_cases": {
+                        "acc/test_defect_1.py": [
+                            "acc.test_defect_1 :: "
+                            "acc.test_defect_1.test_add_sums"],
+                        "acc/test_control_1.py": [
+                            "acc.test_control_1 :: "
+                            "acc.test_control_1.test_add_zero"]}}]
     # The crash's leftover is gone — a fresh checkout at the fix, which does
     # not carry it (the install memo did not survive the new process, so the
     # tree was remade, not reused).
@@ -642,7 +652,15 @@ def test_helper_beside_the_tests_travels_with_the_set(leerie, tmp_path,
     # nothing here.
     assert res[0].pop("discovery")["found"] == []
     assert res == [{"index": 1, "passed": True, "unmeasured": False,
-                    "failing_files": []}]
+                    "failing_files": [],
+                    "sha": _git(staging, "rev-parse", "HEAD").strip(),
+                    "passing_cases": {
+                        "tests/test_defect_h.py": [
+                            "tests.test_defect_h :: "
+                            "tests.test_defect_h.test_add_sums"],
+                        "tests/test_control_zero.py": [
+                            "tests.test_control_zero :: "
+                            "tests.test_control_zero.test_add_zero"]}}]
 
 
 def test_cache_and_provision_paths(leerie):
@@ -1724,7 +1742,15 @@ def test_undeclared_helper_travels_with_the_set(leerie, tmp_path,
     # nothing here.
     assert res[0].pop("discovery")["found"] == []
     assert res == [{"index": 1, "passed": True, "unmeasured": False,
-                    "failing_files": []}]
+                    "failing_files": [],
+                    "sha": _git(staging, "rev-parse", "HEAD").strip(),
+                    "passing_cases": {
+                        "acc/test_defect_h.py": [
+                            "acc.test_defect_h :: "
+                            "acc.test_defect_h.test_add_sums"],
+                        "acc/test_control_zero.py": [
+                            "acc.test_control_zero :: "
+                            "acc.test_control_zero.test_add_zero"]}}]
 
 
 def test_writer_editing_a_tracked_file_discards_the_set(leerie, tmp_path,
@@ -2646,11 +2672,13 @@ def _passing(n):
 
 def _no_cases(results):
     """A measured verdict without the runner's per-case IDs, messages and
-    the basis of each failing file's verdict (which only the evaluation
-    knows), for comparing with `_failing`/`_passing`."""
+    the basis of each failing file's verdict, its passing cases and the
+    commit it ran on (which only the evaluation knows), for comparing with
+    `_failing`/`_passing`."""
     return [{k: v for k, v in r.items()
              if k not in ("failing_cases", "failing_case_evidence",
-                          "failing_basis", "failing_run_messages")}
+                          "failing_basis", "failing_run_messages",
+                          "passing_cases", "sha")}
             for r in results]
 
 

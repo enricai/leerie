@@ -30,11 +30,16 @@ def _flips(leerie, st, caps, smp, pre: str, post: str, label: str) -> dict:
 @pytest.fixture()
 def flips(leerie, env, monkeypatch, tmp_path):
     st, staging, caps = env
-    probe = tmp_path / "probe"
-    probe.mkdir()
-    (probe / "probe.test").write_text("probe\n")
-    smp = {"probe_saved": {"dir": str(probe), "file": "probe.test"},
-           "case_id": CID}
+
+    def smp(item: str) -> dict:
+        # Each watched item its own probe: one probe's reading on a commit
+        # is measured once (DESIGN §8 *A saved probe's result on a commit
+        # is measured once*), so the same probe would not run again.
+        probe = tmp_path / f"probe-{item}"
+        probe.mkdir(exist_ok=True)
+        (probe / "probe.test").write_text(f"probe {item}\n")
+        return {"probe_saved": {"dir": str(probe), "file": "probe.test"},
+                "case_id": CID}
     clones: list[tuple[str, str]] = []
     real = leerie._acceptance_writer_checkout
 
@@ -62,7 +67,8 @@ def test_flip_trees_are_kept_across_items_and_groups(leerie, flips):
     g0_post = _commit(leerie, staging, {"src/a.txt": "3"})
     g1_post = _commit(leerie, staging, {"src/a.txt": "4"})
     for label in ("r3g0-watch-i1", "r3g0-watch-i5"):
-        out = _flips(leerie, st, caps, smp, g0_pre, g0_post, label)
+        out = _flips(leerie, st, caps, smp(label[-2:]), g0_pre, g0_post,
+                     label)
         assert (out["pre"], out["post"], out["flip"]) == ("pass", "pass",
                                                           False)
     post = leerie._helper_worktree_path(st, "flip-post")
@@ -75,7 +81,8 @@ def test_flip_trees_are_kept_across_items_and_groups(leerie, flips):
     # install key is compared with.
     for tree in (post, pre):
         assert os.path.realpath(tree) in leerie._KEPT_INSTALLS
-    out = _flips(leerie, st, caps, smp, g0_post, g1_post, "r3g1-watch-i1")
+    out = _flips(leerie, st, caps, smp("i7"), g0_post, g1_post,
+                 "r3g1-watch-i7")
     assert out["pre"] == "pass"
     assert leerie._KEPT_TREES[os.path.realpath(post)][1] == g1_post
     assert leerie._KEPT_TREES[os.path.realpath(pre)][1] == g0_post

@@ -12690,3 +12690,31 @@ the item run not recorded 3, the record replaced instead of merged 3, a
 result held whatever parts it carries 1, every check run when one must 2, a
 recorded red gate read 1, only the last missing check run 2, a recorded
 `strict_unmeasured` not holding its ratchet 1.
+
+## A saved probe's result on a commit is measured once (#850)
+
+`tests/test_probe_result_reuse.py` (DESIGN §8 *A saved probe's result on a
+commit is measured once*) drives the real `_redrive_probe_flips` over real
+git and the run's own repository, with the real kept checkouts, installs
+and B\* (`_confirm_new_failures`); only the probe's runner
+(`_capture_failing_test_ids`) and the assertion reader are stubbed, and
+every assertion is on which side's run happened, by its label. Pinned: a
+start the round measured passing (the real `_saved_probe_rerun_verdict` on
+a set result with `sha` and `passing_cases`) is not run again by the watch
+(`test_a_start_the_round_measured_passing_is_not_run_again`); a set pass
+whose report does not list the case as passed records nothing, so the
+start is measured (`test_a_set_pass_that_did_not_run_the_case_is_no_reading`);
+a watched probe's commit this round is the next round's start, read from
+the record, the same call again runs nothing and another probe's bytes run
+again (`test_the_next_rounds_watch_reads_this_rounds_commit`); a final tree
+the falsifier's B\* settled failing is served inside B\*, which runs its
+pairs' start side alone (`test_a_final_tree_b_star_settled_failing_runs_only_the_start`);
+a commit side with one reading is still re-run by B\*, and what B\* settles
+is recorded (`test_a_single_reading_is_still_confirmed_by_b_star`); and the
+real `_falsifier_gates` over a real pytest run records its confirmed case
+settled failing on the commit
+(`test_a_confirmed_sample_records_its_case_settled_failing`). On origin/main
+5 of the 6 fail (the skipped-case one passes there by design). With the
+record lookup undone, 4 fail; with B\*'s serving of a settled side undone,
+2. `tests/test_acceptance_gate.py`'s three exact set results now assert the
+commit measured and each file's passing cases.
