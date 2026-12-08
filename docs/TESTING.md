@@ -10423,6 +10423,36 @@ of the previous section); a one-sided confirm that ignores the start (the
 over-read and B\* tests); and a start that need not record the case as
 passed (the did-not-load test).
 
+## An item already unmet is tried too
+
+`tests/test_unmet_item_flip_rolls_back_its_group.py` (DESIGN §8, issue
+#851) on the same harness: the real re-drive, ratchet, re-checks, falsifier
+gates and the flip's B\* reruns on pristine checkouts; only `claude_p` and
+the TS AST facts are stubbed. Item 1 is unmet at detection; round 1 makes
+`mul` multiply except for equal arguments, breaking `mul(2, 2) == 4`, which
+passed on the round's start; the judge is fooled by that half-fix and reads
+unmet only where `mul` still adds.
+
+- The re-check after round 1 confirms the probe; the culprit search runs
+  right there and rolls round 1 back (`flip_regressed` item 1, `was_met`
+  false, B\* `new`, cause `regressed_unmet_item`, reason naming "required
+  item(s)"); round 2 starts on round 1's start with the `met-item-1`
+  `control_regression` note in its "unmet before it" wording, is kept, and
+  the run ships item 1 met.
+- A met item's flip, found by the end-of-pass read, still records
+  `was_met` true, cause `regressed_met_item` and the "met before it" note.
+  The end-of-pass reads of open and unverified items add their verdicts to
+  the same `read_final` this test drives through `flip_culprits` and
+  `roll_back_flips`; no replay of its own covers an open item no round
+  routes.
+- Units pin `_redrive_flip_note`'s two wordings and `_redrive_met_items`.
+
+On origin/main all four fail (round 1 kept: `KeyError: 'rolled_back'`).
+Falsified two ways, each turning the first test red: the per-round culprit
+search removed (round 1 kept); and `_redrive_read_by_detection_bar` removed
+(after the rollback the re-read re-runs only the flipped probe, which
+passes on the restored tree, so item 1 reads met and no round 2 runs).
+
 ## An item's confirmed probe that a kept repair made pass is watched from that repair on
 
 `tests/test_ratchet_watches_probe_made_pass.py` (DESIGN §8, issue #484) on
