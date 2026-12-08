@@ -83,8 +83,8 @@ def test_resolve_blt_no_config_inference_values_used(leerie, tmp_path,
     """No config file — the commands read from the repository are
     returned (DESIGN §6½ *A repository's build, lint and test commands are
     read from it*)."""
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT",
-                        {"build": "", "lint": "", "test": "pytest"})
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS",
+                        {leerie._repo_alias(): {"build": "", "lint": "", "test": "pytest"}})
     result = leerie.resolve_blt(tmp_path)
     assert result["test"] == "pytest"
     assert result["build"] == ""

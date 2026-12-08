@@ -313,7 +313,8 @@ def test_phase5_refreshes_after_the_acceptance_gate_and_before_finalize(
     i_acc = src.index("await _run_acceptance_gate(")
     i_r1 = src.index('label="test-id-diff-acceptance"')
     i_det = src.index("await _run_delivery_detection(")
-    i_red = src.index("await _run_delivery_redrive(")
+    # Every repository's re-drive, each bound (`_redrive_every_repository`).
+    i_red = src.index("await _redrive_every_repository(")
     i_r2 = src.index('label="test-id-diff-final"')
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on its own path.
@@ -330,5 +331,6 @@ def test_phase5_refreshes_after_the_acceptance_gate_and_before_finalize(
     # ships*).
     assert between.count("await ") == 3
     assert "await _check_existing_behaviour(" in between
-    assert "await _redecide_final_defects(" in between
+    # Every repository's, each bound (`_redecide_every_repository`).
+    assert "await _redecide_every_repository(" in between
     assert "await _run_shipping_pr_review(" in between

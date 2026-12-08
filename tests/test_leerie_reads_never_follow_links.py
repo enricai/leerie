@@ -486,6 +486,9 @@ _LEERIE_OWN = {
     # Names only, listed beneath the run directory's `task-files/` (leerie's
     # copies of the task's references); no content is read.
     "_task_files_section",
+    # Names only, listed in the run directory's `worktrees.<alias>/`, to
+    # remove the provider link views (`peer-link-<tip>`) no tree holds.
+    "_drop_unheld_link_views",
     # The held-out sets and probes: leerie's copies, made through
     # `_read_beneath`, so regular files only.
     "_set_production_imports", "_acceptance_mechanical_findings",
@@ -508,6 +511,9 @@ _LEERIE_OWN = {
     # `subtasks/<sid>.json`, and the aliases its per-repo siblings are named
     # for (names only): leerie's own, which no grant names for writing.
     "_provider_repos", "_sid_repo", "_run_dir_aliases",
+    # The plan's item claims, from the run directory's `plan.json`, routing
+    # the unmet items to each repository's final conformance.
+    "_unmet_items_of_repo",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.

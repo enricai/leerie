@@ -1164,7 +1164,8 @@ def test_run_phases_redrives_after_the_merge_checks(leerie):
     import inspect
     src = inspect.getsource(leerie._run_phases)
     i_ci = src.index("await _run_ci_parity_final(leerie_dir, st, caps)")
-    i_rd = src.index("await _run_delivery_redrive(leerie_dir, st, caps")
+    # Every repository's re-drive, each bound (`_redrive_every_repository`).
+    i_rd = src.index("await _redrive_every_repository(leerie_dir, st, caps")
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on its own path.
     i_fin = src.rindex("await phase_finalize(")

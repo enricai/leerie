@@ -54,7 +54,7 @@ def repo_root(tmp_path, monkeypatch, leerie):
     monkeypatch.delenv("LEERIE_WORKER_MEMORY_MAX", raising=False)
     # Restored after each test: `_write_node_repo` sets the commands the
     # run read from the repository.
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT", None)
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
     monkeypatch.setitem(_MODULE, "leerie", leerie)
     return tmp_path
 
@@ -226,9 +226,9 @@ def _write_node_repo(repo_root, scripts, *, lockfile="pnpm-lock.yaml"):
     # package manager running its own scripts.
     pm = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn",
           "package-lock.json": "npm"}.get(lockfile, "npm")
-    _MODULE["leerie"]._DISCOVERED_BLT = {
+    _MODULE["leerie"]._DISCOVERED_BLTS = {_MODULE["leerie"]._repo_alias(): {
         "build": f"{pm} run build" if "build" in scripts else "",
-        "lint": "", "test": f"{pm} run test" if "test" in scripts else ""}
+        "lint": "", "test": f"{pm} run test" if "test" in scripts else ""}}
 
 
 def test_heap_declared_in_package_json_is_found(leerie, repo_root):

@@ -875,7 +875,7 @@ def test_run_phases_asks_where_the_answer_is_needed(leerie):
     tail = src[src.index("await _run_final_conformance("):]
     order = [tail.index(s) for s in (
         "_stop_for_intent_questions(st)", "_apply_set_aside_answers(st)",
-        "await _run_delivery_redrive(")]
+        "await _redrive_every_repository(")]
     assert order == sorted(order)
     stops = [i for i in range(len(tail))
              if tail.startswith("_stop_for_intent_questions(st)", i)]
@@ -883,8 +883,8 @@ def test_run_phases_asks_where_the_answer_is_needed(leerie):
     # tree that ships — the stop for a set-aside its resolver left open
     # (#638), each followed by applying its answers to that record.
     assert len(stops) == 3
-    final_redecide = tail.rindex("await _redecide_final_defects(")
-    assert (tail.index("await _run_delivery_redrive(") < stops[1]
+    final_redecide = tail.rindex("await _redecide_every_repository(")
+    assert (tail.index("await _redrive_every_repository(") < stops[1]
             < final_redecide < stops[2] < tail.index("await phase_finalize("))
     applies = [i for i in range(len(tail))
                if tail.startswith("_apply_shipped_set_aside_answers(st)", i)]

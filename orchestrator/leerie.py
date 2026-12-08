@@ -723,8 +723,11 @@ STATE_FIELDS = (
     # unavailable_steps: step -> the roadmap stage that delivers it, for each
     # step a run of several repositories does not run (`_record_unavailable`).
     # unverified_couplings: [[provider, consumer], …], the cross-repo
-    # dependencies nothing links or verifies in such a run.
-    "unavailable_steps", "unverified_couplings",
+    # dependencies of the schedule nothing links in such a run.
+    # unverified_links: {consumer: {tree key: {tree id: [provider, …]}}},
+    # the links that could not be applied the last time a tree's were
+    # (`_record_tree_links`).
+    "unavailable_steps", "unverified_couplings", "unverified_links",
     # repo_merge_order: the aliases in the order their PRs should merge,
     # provider first, resolved from the merged plan's cross-repo edges
     # (`_resolve_repo_merge_order`).
@@ -1148,7 +1151,8 @@ STATE_FIELDS = (
     # The base side of a scoped replacement (DESIGN §9 *The base is measured
     # with the scoped command too*): per test file measured on the base
     # commit, its verdict, and the base's failing IDs on those files. Absent
-    # until a scoped final result fails.
+    # until a scoped final result fails. Per repository at several
+    # (`st.data["repos"][alias]`, `_repo_record`), beside its baseline.
     "scoped_base",
     # Run-level memo of the base-side pre_existing determination (DESIGN §9
     # *A settled base verdict is reused, never recomputed*): {memo_key:
@@ -1799,7 +1803,7 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
 
 # Memoized on what the verbs are derived from: the repository (whose
 # `.leerie/config.toml` declares axes) and the commands read from it
-# (`_DISCOVERED_BLT`, set in phase 1½). `resolve_blt` reads config, runs
+# (`_DISCOVERED_BLTS`, set in phase 1½). `resolve_blt` reads config, runs
 # inference AND logs a "BLT: config axes=..." line; called per judgment
 # worker (there are dozens) that would be dozens of identical lines and
 # dozens of redundant file reads. Keyed on the repository alone, a phase-1
@@ -1828,8 +1832,8 @@ def _blt_verbs(repo_root: Path) -> list[str]:
     (`_BLT_VERBS_CACHE`): `resolve_blt` reads config, runs inference AND
     logs, so an uncached call per judgment worker would be dozens of
     identical lines."""
-    found = _DISCOVERED_BLT
-    key = (str(repo_root), None if found is None else tuple(
+    found = _discovered_blt()
+    key = (str(repo_root), _BOUND_REPO.get(), None if found is None else tuple(
         found.get(ax, "") for ax in ("build", "lint", "test")))
     if key in _BLT_VERBS_CACHE:
         return list(_BLT_VERBS_CACHE[key])
@@ -4970,6 +4974,24 @@ SCHEMAS: dict[str, dict] = {
                     },
                 },
             },
+            # Cross-repo package links (DESIGN §6 *Link step*): how this
+            # repository consumes another workspace repository's package.
+            # Validated by `link_step.validate_links`.
+            "links": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["consumer_dir", "ecosystem", "package",
+                                 "provider_repo", "provider_subdir"],
+                    "properties": {
+                        "consumer_dir": {"type": "string"},
+                        "ecosystem": {"type": "string"},
+                        "package": {"type": "string"},
+                        "provider_repo": {"type": "string"},
+                        "provider_subdir": {"type": "string"},
+                    },
+                },
+            },
             "confidence": _confidence_schema(["recipe_correctness"]),
         },
     },
@@ -6476,11 +6498,39 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
     "integration_judge": (
         (("properties", "defects", "items"), "object"),
         (("properties", "defects", *_ITEMS, "coverage_elsewhere"), "object")),
+    # A held-out set belongs to one repository: the writer's result names it
+    # (an enum of the aliases) and `_write_acceptance_set` holds it to the
+    # repository the writer ran in.
+    "acceptance_writer": ((((), "object")),),
     "conformer": (
         ((), "object"),
         (("properties", "solution_defects", "items"), "object"),
         (("properties", "file_updates", "items"), "object"),
         (("properties", "rules_files_read"), "list")),
+    # Run per repository, bound: the result names the repository it is of,
+    # and its paths (`recipe[].working_dir`, `links[].consumer_dir`, an
+    # axis's `source_file`, a check's paths) are relative to it.
+    "provision": ((((), "object")),),
+    "blt_discovery": ((((), "object")),),
+    "ci_checks": ((((), "object")),),
+    # Run per held-out set, bound to the set's repository.
+    "set_auditor": ((((), "object")),),
+    "surrogate_fixer": ((((), "object")),),
+    # Whole-change workers, over the workspace checkout: each path names the
+    # repository whose child of the checkout holds it. The falsifier's
+    # `repo` is where its probe is saved and run.
+    "falsifier": ((((), "object")),),
+    "delivery_enumerator": (
+        (("properties", "sets", *_ITEMS, "members", "items"), "object"),
+        (("properties", "sets", *_ITEMS, "searches", "items"), "object")),
+    "delivery_judge": ((("$defs", "cite"), "object"),),
+    "delivery_ratchet": (
+        (("$defs", "cite"), "object"),
+        (("properties", "verdicts", *_ITEMS, "evidence_files"), "list")),
+    "observability_judge": (
+        (("properties", "items", *_ITEMS, "parts", *_ITEMS, "cites",
+          "items"), "object"),),
+    "pr_reviewer": ((("properties", "findings", "items"), "object"),),
 }
 
 # Path-like fields that are not repository paths, each with why.
@@ -6494,18 +6544,11 @@ REPO_EXEMPT_FIELDS: dict[tuple[str, str], str] = {
         "external data the report names",
 }
 
-# Workers a run of several repositories does not spawn until the stage that
-# delivers their step adds their `REPO_SCOPED_FIELDS` rows.
-REPO_DEFERRED_SCHEMAS: frozenset[str] = frozenset({
-    "provision", "blt_discovery", "ci_checks", "acceptance_writer",
-    "set_auditor", "surrogate_fixer", "falsifier",
-    "delivery_enumerator", "delivery_judge", "delivery_ratchet",
-    "observability_judge", "pr_reviewer",
-})
-
 # Schemas that spell the repo enum once, in `$defs`, for the strict-output
-# grammar budget (tests/test_conformer_schema_size.py).
-_REPO_SHARED_DEF_SCHEMAS = frozenset({"conformer"})
+# grammar budget (tests/test_conformer_schema_size.py): the conformer's, and
+# each whose `$defs/cite` many places reference.
+_REPO_SHARED_DEF_SCHEMAS = frozenset({
+    "conformer", "delivery_judge", "delivery_ratchet"})
 
 
 def _workspace_schema(schema_key: str, aliases: Sequence[str]) -> dict:
@@ -7771,6 +7814,15 @@ def _sid_repo(leerie_dir: Path, sid: str) -> str:
     return _subtask_repo(json.loads(spec.read_text()))
 
 
+def _sid_record(st: "State", sid: str) -> dict:
+    """The record subtask `sid`'s own entries live in (its `conformance`
+    entry): its repository's (`_repo_record`), named by its spec whatever is
+    bound. `st.data` itself in a run of one repository."""
+    if not _multi_repo():
+        return st.data
+    return _repo_record(st.data, _sid_repo(st.run_dir, sid))
+
+
 def _bound_subtask(leerie_dir: Path,
                    sid: str) -> contextlib.AbstractContextManager[str]:
     """Bind `sid`'s repository (DESIGN §6 *The workspace*, *One repo per
@@ -8214,9 +8266,11 @@ def _content_install_key(tree: str | Path) -> str | None:
     return "c-" + h.hexdigest() if found else None
 
 
-def _keyed_store(run_dir: Path, key: str, var: str) -> Path:
-    """The store of `var` for install key `key`."""
-    return (_stores_home(run_dir) / RUN_STORES_DIRNAME / "keyed" / key
+def _keyed_store(run_dir: Path, key: str, var: str,
+                 alias: str | None = None) -> Path:
+    """The store of `var` for install key `key`, in repository `alias`'s
+    stores (the bound repository's by default)."""
+    return (_stores_home(run_dir, alias) / RUN_STORES_DIRNAME / "keyed" / key
             / _STORE_VARS[var])
 
 
@@ -8243,9 +8297,9 @@ def _adopt_install_store(tree: str, key: str) -> None:
     for var in sorted(_KEYED_STORE_VARS):
         src = found[1] / _STORE_VARS[var]
         if ckey and ckey != key and filled(csrc := _keyed_store(
-                run_dir, ckey, var)):
+                run_dir, ckey, var, _tree_alias(found[0]))):
             src = csrc
-        dst = _keyed_store(run_dir, key, var)
+        dst = _keyed_store(run_dir, key, var, _tree_alias(found[0]))
         if not filled(src) or filled(dst):
             continue
         # Every step from the run directory, which no grant names, without
@@ -8283,7 +8337,8 @@ def _tree_stores_dir(cwd: str | Path | None) -> tuple[Path, Path] | None:
                 if os.path.realpath(d) in _CLONE_CACHES
                 or _is_git_dir(_repo_of_tree(d))],
               *[d for d in ups if (d / ".git").exists()]):
-        return d, _stores_home(d.parent.parent) / TREE_STORES_DIRNAME / d.name
+        return d, (_stores_home(d.parent.parent, _tree_alias(d))
+                   / TREE_STORES_DIRNAME / d.name)
     return None
 
 
@@ -8306,6 +8361,11 @@ def _tree_store_env(env: MutableMapping[str, str], cwd: str | Path | None
     found = _tree_stores_dir(cwd)
     if found is None:
         return
+    _tree_tools_file_env(env, cwd)
+    # A linked tree's link environment (`_apply_links`), for every command
+    # in it: the gates read a provider's change through it (DESIGN §6 *Link
+    # step*).
+    env.update(_LINK_ENV.get(os.path.realpath(found[0]), {}))
     cache = _tree_cache(cwd)
     if cache is not None:
         env.update({k: v for k, v in _cache_vars(cache).items()
@@ -8317,7 +8377,8 @@ def _tree_store_env(env: MutableMapping[str, str], cwd: str | Path | None
     for var in sorted(_TREE_STORE_VARS | _KEYED_STORE_VARS):
         dst = root / _STORE_VARS[var]
         if var in _KEYED_STORE_VARS and key:
-            dst = _keyed_store(found[0].parent.parent, key, var)
+            dst = _keyed_store(found[0].parent.parent, key, var,
+                               _tree_alias(found[0]))
         elif var in _KEYED_STORE_VARS and _is_shared_run_store(
                 env.get(var), found[0].parent.parent):
             # A tree with no install inputs to key by has nothing of its own
@@ -8363,8 +8424,9 @@ def _tree_cache(cwd: str | Path | None) -> Path | None:
     run_dir = tree.parent.parent
     # The directory, not what is in it: its committing worker writes the
     # repository's contents, never the entry in `tree-repos/`.
-    if (_run_tree_repos(run_dir) / tree.name).is_dir():
-        return _stores_home(run_dir) / WORKER_CACHE_DIR
+    alias = _tree_alias(tree)
+    if (_run_tree_repos(run_dir, alias) / tree.name).is_dir():
+        return _stores_home(run_dir, alias) / WORKER_CACHE_DIR
     return None
 
 
@@ -8395,7 +8457,7 @@ def _installed_tree_stores(cwd: str | Path | None) -> Path | None:
 # (`_record_view_install`): what `_visible_keyed_stores` keys another tree of
 # the run by, so a tree leerie did not install for finds the keyed stores
 # existing for its own install inputs.
-_KEYED_INPUTS: dict[str, tuple[list, "InstallReads"]] = {}
+_KEYED_INPUTS: dict[str, tuple[list, "InstallReads", dict[str, str]]] = {}
 
 
 def _visible_keyed_stores(cwd: str | Path | None) -> dict[str, Path]:
@@ -8424,19 +8486,37 @@ def _visible_keyed_stores(cwd: str | Path | None) -> dict[str, Path]:
         return {}
     run_dir = tree.parent.parent
     seen: set[str] = set()
-    for recipe, reads in list(_KEYED_INPUTS.values()):
-        key = _install_key(tree, head, recipe, reads)
+    inputs = list(_KEYED_INPUTS.values())
+    # Keyed at the providers' tips now, as an install in this tree would
+    # be: a store an install made against a provider tip since moved is not
+    # this tree's (`_install_key` folds them). Each provider's tip read once
+    # for every recorded install. The run directory is named by its run id
+    # (`State.run_dir`).
+    tips_now = _run_branch_tips(run_dir, run_dir.name, sorted(
+        {p for _r, _rd, tips in inputs for p in tips}))
+    for recipe, reads, tips in inputs:
+        now = {p: tips_now[p] for p in tips} if tips else tips
+        key = _install_key(tree, head, recipe, reads, now)
         if key is None or key in seen:
             continue
         seen.add(key)
         out = {v: d for v in sorted(_KEYED_STORE_VARS)
-               if (d := _keyed_store(run_dir, key, v)).is_dir()}
+               if (d := _keyed_store(run_dir, key, v,
+                                     _tree_alias(tree))).is_dir()}
         if out:
             return out
     return {}
 
 
 TREE_HOME_NAME = "home"
+# Where a linked tree's out-of-tree link files lie, in its own stores
+# (`_apply_links`).
+LINK_SCRATCH_NAME = "link"
+# A link command's bound: an install of one package.
+LINK_TIMEOUT_SEC = 600
+# Where a linked tree's private copies of the provider views its link
+# commands install from lie, in its measurement directory (`_apply_links`).
+LINK_COPIES_NAME = "link-src"
 
 
 def _home_work(upper: Path) -> Path:
@@ -8809,6 +8889,8 @@ def _forget_installs(tree: Path) -> None:
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
+    _DEPS_PROVIDER_TIPS.pop(real, None)
+    _release_link_views(real)
     _drop_kept_install_record(real)
 
 
@@ -8855,7 +8937,9 @@ def _install_toolchain_identity(st: "State") -> str | None:
     image = os.environ.get(IMAGE_ID_ENV, "")
     if not image:
         return None
-    versions = (st.data.get("provision") or {}).get("mise_versions") or {}
+    versions = ({a: _recorded_provision(st, a).get("mise_versions") or {}
+                 for a in _repo_aliases()} if _multi_repo()
+                else _recorded_provision(st).get("mise_versions") or {})
     return hashlib.sha256(json.dumps(
         [_read_version(), os.environ.get("LEERIE_COMMIT", ""), image,
          versions], sort_keys=True).encode()).hexdigest()
@@ -8888,6 +8972,7 @@ def _persist_kept_install(st: "State", tree_key: str) -> None:
                         os.path.relpath(cache, _stores_home(st.run_dir))),
         "clone_times": _CLONE_TIMES.get(tree_key),
         "recipe": None if keyed is None else keyed[0],
+        "providers": None if keyed is None else keyed[2],
     }
     run_dir = path.parent.parent
     _mkdir_private(path.parent, run_dir)
@@ -8929,7 +9014,8 @@ def _load_kept_install(st: "State", tree_key: str) -> str | None:
         key, (tuple(outs), base64.b64decode(listing), digest), reads, *rest)
     _TREE_INSTALL_KEYS[tree_key] = key
     if record.get("recipe") is not None:
-        _KEYED_INPUTS[key] = (record["recipe"], reads)
+        _KEYED_INPUTS[key] = (record["recipe"], reads,
+                              record.get("providers") or {})
     if record.get("clone_cache") is not None:
         _CLONE_CACHES[tree_key] = (_stores_home(st.run_dir)
                                    / record["clone_cache"])
@@ -9661,15 +9747,20 @@ def _pr_operator_accepted_lines(state: dict) -> list[str]:
     by `leerie accept-heldout`, by set, file and name, said to be the
     operator's call (DESIGN §8 *An operator accepts a held-out case the task
     does not require*). [] when there is none."""
-    acc = state.get("acceptance") if isinstance(state, dict) else None
-    sets = acc.get("sets") if isinstance(acc, dict) else None
     rows: list[str] = []
-    for s_ in sets if isinstance(sets, list) else []:
+    # Every repository's sets; at several, a set is named with its
+    # repository, whose indices are its own.
+    sets = [(s_, alias) for alias, holder in _acceptance_holders(state)
+            if isinstance(acc := holder.get("acceptance"), dict)
+            and isinstance(acc.get("sets"), list)
+            for s_ in acc["sets"]]
+    for s_, alias in sets:
         rec = (s_.get("operator_accepted") if isinstance(s_, dict)
                else None)
         if not isinstance(rec, dict):
             continue
-        k = s_.get("index")
+        k = (s_.get("index") if alias is None
+             else f"{alias}/{s_.get('index')}")
         whole = rec.get("whole_set")
         if isinstance(whole, dict):
             rows.append(f"- Held-out set {_pr_entry(k)}: every case "
@@ -9991,27 +10082,31 @@ def _pr_advisory(state: dict) -> list[str]:
         out.extend(["**Held-out cases withheld by the task's settled bar**",
                     *[f"- {_pr_entry(line.strip())}" for line in withheld],
                     ""])
-    acc = state.get("acceptance")
-    gate = acc.get("gate") if isinstance(acc, dict) else None
-    final = gate.get("final") if isinstance(gate, dict) else None
     why = {"budget_exhausted": "the confirm budget ran out"}
+    # Every repository's gate verdict; at several, a set is named with its
+    # repository, whose indices are its own.
+    finals = [(alias, r) for alias, holder in _acceptance_holders(state)
+              if isinstance(acc := holder.get("acceptance"), dict)
+              and isinstance(gate := acc.get("gate"), dict)
+              and isinstance(gate.get("final"), list)
+              for r in gate["final"]]
     block("Held-out discovery that did not finish", "acceptance.gate.final",
-          [f"- set {_pr_entry(r.get('index'))}: held cases in "
+          [f"- set "
+           + (f"{_pr_entry(alias)}/" if alias else "")
+           + f"{_pr_entry(r.get('index'))}: held cases in "
            + ", ".join(_pr_code(f) for f in d.get("files") or [])
            + f" rerun {d.get('repeats_run', 0)} of "
            f"{d.get('repeats_required', 0)} time(s) — "
            + why.get(str(d.get("reason")), "stopped early")
            + "; an intermittent defect there may be unseen"
-           for r in (final if isinstance(final, list) else [])
+           for alias, r in finals
            if isinstance(r, dict) and isinstance(d := r.get("discovery"),
                                                  dict)
            and _acceptance_discovery_stopped_short(d)])
-    hits = state.get("site_token_warnings")
     block("Report site tokens on added lines", "site_token_warnings",
           [f"- {_pr_code(h.get('token'))} in {_pr_code(h.get('file'))}: "
            f"{_pr_entry(h.get('added_line'))}"
-           for h in (hits if isinstance(hits, list) else [])
-           if isinstance(h, dict)])
+           for h in _site_token_hits_of(state)])
     while out and out[-1] == "":
         out.pop()
     return out
@@ -15384,7 +15479,8 @@ async def _run_confined_capture(cmd: list[str], *, grants: WorkerGrants,
                 r = await _run_proc(
                     _confined_argv(grants, list(cmd), refusal_fd=refusal_fd,
                                    cpus=_cpus_arg(cpu)),
-                    cwd=cwd, env=_grant_env(_repo_command_env(env), grants),
+                    cwd=cwd, env=_grant_env(_tree_tools_file_for(
+                        _repo_command_env(env), cwd), grants),
                     timeout=timeout, pass_fds=(refusal_fd,))
                 outcome, rc = "exited", r.returncode
             except subprocess.TimeoutExpired:
@@ -15486,6 +15582,9 @@ TREE_REPOS_NAME, CLONE_GITS_NAME = "tree-repos", "clone-gits"
 PLANNING_CWD_NAME = "planning-cwd"
 # `_payload_only_cwd`'s directory under the run directory.
 PAYLOAD_ONLY_CWD_NAME = "payload-only"
+# Where `_judge_workspace_checkout` makes a run of several repositories'
+# workspace checkouts, one directory each, under the run directory.
+WORKSPACE_CHECKOUTS_NAME = "workspace-checkouts"
 
 
 # The launcher-to-orchestrator workspace contract (DESIGN §6 *The
@@ -15529,10 +15628,10 @@ def _workspace_delivers(st: "State") -> bool:
     return len(_repo_aliases()) == 1
 
 
-def _record_unavailable(st: "State", *steps: str, stage: int = 3) -> None:
+def _record_unavailable(st: "State", *steps: str, stage: int) -> None:
     """Record in `unavailable_steps` the steps a run of several repositories
     does not run, each with the roadmap stage that delivers it (DESIGN §6
-    *The workspace*, *N>1 before stages 3–5*): never run against one
+    *The workspace*, *N>1 before stages 4–5*): never run against one
     repository for the workspace, and never recorded as passed."""
     record = st.data.setdefault("unavailable_steps", {})
     new = [s_ for s_ in steps if s_ not in record]
@@ -15793,6 +15892,21 @@ def _repo_record(data: dict, alias: str | None = None) -> dict:
     if not _multi_repo():
         return data
     return data.setdefault("repos", {}).setdefault(alias or _repo_alias(), {})
+
+
+def _repo_holders(data: object) -> list[tuple[str | None, dict]]:
+    """Every repository's record (`_repo_record`) of a plain state dict, by
+    alias: `[(None, data)]` at one repository, each repository's at several.
+    What reads a per-repository record for the whole run — the outcome, the
+    PR body, a whole-change step — reads every one of these."""
+    if not isinstance(data, dict):
+        return []
+    if not _multi_repo():
+        return [(None, data)]
+    repos = data.get("repos")
+    repos = repos if isinstance(repos, dict) else {}
+    return [(a, repos[a]) for a in _repo_aliases()
+            if isinstance(repos.get(a), dict)]
 
 
 def _user_checkouts(st: "State") -> list[str]:
@@ -18152,19 +18266,41 @@ def _is_planning_cwd(st: "State", cwd: str | Path) -> bool:
 
 def _is_repoless_cwd(run_dir: str | Path, cwd: str | Path) -> bool:
     """True when `cwd`, in a run of several repositories, is a directory of
-    the run's that is no repository's tree: the neutral judgment cwd or the
-    payload-only directory. A worker started there belongs to no
-    repository."""
-    return _multi_repo() and os.path.realpath(cwd) in {
+    the run's that is no repository's tree: the neutral judgment cwd, the
+    payload-only directory or a workspace checkout. A worker started there
+    belongs to no repository."""
+    return _multi_repo() and (os.path.realpath(cwd) in {
         os.path.realpath(Path(run_dir) / name)
         for name in (PLANNING_CWD_NAME, PAYLOAD_ONLY_CWD_NAME)}
+        or _is_workspace_checkout(run_dir, cwd))
 
 
-def _workspace_block(st: "State") -> str:
-    """The `## Workspace repositories` block of a planning worker's prompt in
-    a run of several repositories."""
+def _is_workspace_checkout(run_dir: str | Path, cwd: str | Path) -> bool:
+    """True when `cwd` is one of the run's workspace checkouts
+    (`_judge_workspace_checkout`)."""
+    return (Path(os.path.realpath(cwd)).parent
+            == Path(os.path.realpath(run_dir)) / WORKSPACE_CHECKOUTS_NAME)
+
+
+def _workspace_checkout_children(run_dir: str | Path, cwd: str | Path
+                                 ) -> dict[str, Path]:
+    """{alias: real path of its checkout} of the workspace checkout `cwd`:
+    each child is leerie's link to that repository's `_judge_checkout`. Empty
+    when `cwd` is no workspace checkout."""
+    if not _multi_repo() or not _is_workspace_checkout(run_dir, cwd):
+        return {}
+    return {a: Path(os.path.realpath(Path(cwd) / a)) for a in _repo_aliases()
+            if os.path.islink(Path(cwd) / a)}
+
+
+def _workspace_block(st: "State",
+                     trees: Mapping[str, str | Path] | None = None) -> str:
+    """The `## Workspace repositories` block of a worker's prompt in a run of
+    several repositories: each repository's tree, by default its planning
+    tree (a workspace checkout's worker is given its children)."""
+    shown = _planning_trees(st) if trees is None else trees
     return "## Workspace repositories\n" + "\n".join(
-        f"{alias}: {tree}" for alias, tree in _planning_trees(st).items())
+        f"{alias}: {tree}" for alias, tree in shown.items())
 
 
 def _planning_roots(st: "State") -> "Path | dict[str, Path]":
@@ -18358,7 +18494,8 @@ def _run_last_activity(run_dir: Path) -> float:
     for f in _RUN_ACTIVITY_FILES:
         with contextlib.suppress(OSError):
             ts.append((run_dir / f).stat().st_mtime)
-    for p in (run_dir / "logs", _transcripts_dir(run_dir / "logs"),
+    for p in (*(q for d in _every_logs_dir(run_dir)
+                for q in (d, _transcripts_dir(d))),
               *(_run_worktrees(run_dir, a)
                 for a in _run_dir_aliases(run_dir))):
         with contextlib.suppress(OSError):
@@ -23848,10 +23985,6 @@ async def _falsify_satisfied_drops(
             todo.append(sid)
     if not todo:
         return
-    if _multi_repo() and "falsifier" in REPO_DEFERRED_SCHEMAS:
-        log(f"  {label}: falsifier not run — it is not run over several "
-            "repositories yet; its drops stand")
-        return
     log(f"{phase}: falsifier on {len(todo)} subtask(s) the {label} "
         "found already met — a drop stands only when no probe shows the "
         "criterion unmet on the base (DESIGN §8)")
@@ -25175,6 +25308,16 @@ CAPTURED_DEPS_FILE = "captured-deps.json"
 CAPTURED_DEPS_APPLIED_FILE = "captured-deps.applied.json"
 
 
+def _captured_deps_name() -> str:
+    """The run's capture record of the bound repository: `captured-deps.json`
+    for one repository, `captured-deps.<alias>.json` for each of several.
+    Applying a run of several repositories' captures to their checkouts is
+    delivery (stage 4)."""
+    if not _multi_repo():
+        return CAPTURED_DEPS_FILE
+    return CAPTURED_DEPS_FILE.replace(".json", f".{_repo_alias()}.json")
+
+
 def _merge_capture_into_config(cfg_path: Path, setup_packages: list[str],
                                replace: bool) -> dict[str, str]:
     """Merge one capture into `cfg_path` as it is now (DESIGN §6½): union /
@@ -25228,7 +25371,7 @@ def _record_capture(record_in: Path, from_run: str, setup_packages: list[str],
     if problems:
         log("capture: refused, nothing recorded: " + "; ".join(problems))
         return
-    path = record_in / CAPTURED_DEPS_FILE
+    path = record_in / _captured_deps_name()
     try:
         entries = json.loads(path.read_text()) if path.is_file() else []
     except (OSError, ValueError):
@@ -25353,7 +25496,7 @@ async def capture_repo_deps(
     log_dir = getattr(st, "run_dir", None)
     if log_dir is None:
         return
-    log_dir = Path(log_dir) / "logs"
+    log_dir = _logs_dir(Path(log_dir))
     if not log_dir.is_dir():
         return
     # Manifests-first corpus (DESIGN §6½): manifest files are primary ground
@@ -25451,7 +25594,7 @@ async def _backstop_capture_prior_runs(
     for run_dir in sorted(runs_dir.iterdir(), reverse=True):
         if not run_dir.is_dir():
             continue
-        log_dir = run_dir / "logs"
+        log_dir = _logs_dir(run_dir)
         if not log_dir.is_dir():
             continue
         # An EMPTY logs/ is a skeleton, not a run: `main()` mkdirs the run
@@ -27048,20 +27191,21 @@ async def _best_effort_capture_deps(
     names which pause this capture attempt belongs to (e.g. "disk-low
     pause", "cancel-arm capture").
     """
-    if not _workspace_delivers(st):
-        _record_unavailable(st, "dependency_capture")
-        return
-    try:
-        await capture_repo_deps(
-            st.repo_root, st,
-            caps=caps, models=models, efforts=efforts,
-            record_in=st.run_dir,
-        )
-    except (Exception, KeyboardInterrupt, TerminalAuthFailure,
-            RateLimitedExit, ContextOverflow, DiskLowSpace,
-            WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
-        log(f"capture: {_capture_failure_note(_cap_exc)} during "
-            f"{context_label} ({_cap_exc})")
+    # Each repository's own capture, under its binding (IMPLEMENTATION §0.5
+    # *Stage 3*): its logs, its config, its record.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await capture_repo_deps(
+                    st.repo_root, st,
+                    caps=caps, models=models, efforts=efforts,
+                    record_in=st.run_dir,
+                )
+            except (Exception, KeyboardInterrupt, TerminalAuthFailure,
+                    RateLimitedExit, ContextOverflow, DiskLowSpace,
+                    WorkerBudgetExhausted, ConfinementRefused) as _cap_exc:
+                log(f"capture: {_capture_failure_note(_cap_exc)} during "
+                    f"{context_label} ({_cap_exc})")
 
 
 def _brief_worker_exc(exc: BaseException) -> str:
@@ -29077,13 +29221,13 @@ def _get_progress(st: "State") -> tuple[int, int, int, int, int] | None:
     if not wave:
         return None
     statuses = st.data.get("subtask_status", {})
-    conformance = st.data.get("conformance", {})
     running = in_conformer = done = 0
     for sid in wave:
         status = statuses.get(sid)
         if status not in _TERMINAL_STATUSES:
             running += 1
-        elif status == "complete" and sid not in conformance:
+        elif status == "complete" and sid not in _sid_record(st, sid).get(
+                "conformance", {}):
             in_conformer += 1
         else:
             done += 1
@@ -31045,8 +31189,29 @@ def _granted_cache_dir(grants: "WorkerGrants | None",
     return _stores_home(run_dir) / WORKER_CACHE_DIR
 
 
+def _logs_dir(run_dir: str | Path) -> Path:
+    """The run's log directory: `<run>/logs`, and at N>1 under a binding the
+    bound repository's sibling `<run>/logs.<alias>` (at the same depth, like
+    every per-repository sibling), so two repositories' steps of the same
+    name never write one log or transcript (DESIGN §6 *The workspace*)."""
+    bound = _BOUND_REPO.get()
+    if _multi_repo() and bound:
+        return Path(run_dir) / f"{LOGS_DIRNAME}.{bound}"
+    return Path(run_dir) / LOGS_DIRNAME
+
+
+def _every_logs_dir(run_dir: str | Path) -> list[Path]:
+    """Every log directory run `run_dir` has: `logs/`, and each
+    repository's `logs.<alias>/` a run of several made (read from the run
+    directory's own names, so another run's are found too)."""
+    rd = Path(run_dir)
+    return [rd / LOGS_DIRNAME, *(
+        d for a in _run_dir_aliases(rd)
+        if (d := rd / f"{LOGS_DIRNAME}.{a}").is_dir())]
+
+
 def _held_out_logs(run_dir: str | Path) -> Path:
-    return Path(run_dir) / "logs" / HELD_OUT_LOGS_DIRNAME
+    return _logs_dir(run_dir) / HELD_OUT_LOGS_DIRNAME
 
 
 # Worker transcripts live in their own directory under a log directory,
@@ -31057,6 +31222,7 @@ def _held_out_logs(run_dir: str | Path) -> Path:
 # transcript*). When the two shared `<logs>/<name>.log`, the acceptance
 # writer's transcript and its set's validation run were one file.
 TRANSCRIPTS_DIRNAME = "transcripts"
+LOGS_DIRNAME = "logs"
 
 
 def _transcripts_dir(log_dir: str | Path) -> Path:
@@ -31069,7 +31235,7 @@ def _worker_log_path(run_dir: str | Path, sid: str, schema_key: str) -> Path:
     """Where `claude_p` writes worker `sid`'s transcript."""
     return _transcripts_dir(
         _held_out_logs(run_dir) if schema_key in HELD_OUT_LOG_WORKERS
-        else Path(run_dir) / "logs") / f"{sid}.log"
+        else _logs_dir(Path(run_dir))) / f"{sid}.log"
 
 
 def _in_transcripts_dir(path: Path) -> bool:
@@ -31728,7 +31894,8 @@ def _extra_view_reads(run_dir: Path,
     where it is granted (I5)*): each view, and the run repository it is a
     worktree of unless `repositories` is false (a base-tree reader, DESIGN
     §8 *A base-tree reader's repository holds only the commits it is
-    given*, reads the views alone). A view is a planning tree or a peer view of this run,
+    given*, reads the views alone). A view is a planning tree, a peer view or
+    a workspace checkout's child (`_judge_workspace_checkout`) of this run,
     directly under one of its `worktrees.<alias>/`, that the run repository
     of that alias records as its own worktree (`_run_tree_location`);
     anything else under the state root or outside it die()s."""
@@ -31736,7 +31903,8 @@ def _extra_view_reads(run_dir: Path,
         return []
     run_dir = Path(run_dir).resolve()
     planning = _worktree_dirname(run_dir.name, "planning")
-    peer = _worktree_dirname(run_dir.name, "peer-")
+    prefixes = [_worktree_dirname(run_dir.name, p)
+                for p in ("peer-", WORKSPACE_CHILD_PREFIX)]
     out: list[str] = []
     for path in extra_reads:
         view = Path(path).resolve()
@@ -31745,7 +31913,8 @@ def _extra_view_reads(run_dir: Path,
         if (alias in _repo_aliases()
                 and view.parent == _run_worktrees(run_dir, alias).resolve()
                 and (view.name == planning
-                     or (view.name.startswith(peer) and view.name != peer))):
+                     or any(view.name.startswith(p) and view.name != p
+                            for p in prefixes))):
             loc = _run_tree_location(view)
         repo = _run_repo_path(run_dir, alias).resolve() if loc else None
         if not loc or loc[0].resolve() != repo:
@@ -31821,7 +31990,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
                      *([home] if home else []),
                      str(run_dir / CLAUDE_CONFIG_TEMPLATE),
                      # What `MISE_GLOBAL_CONFIG_FILE` names: the run's tools.
-                     str(run_dir / MISE_TOOLS_NAME)]
+                     *_mise_tools_paths(run_dir)]
     if schema_key in _COMMITTING_WORKERS:
         rw.append(str(cwd_r))
         git_rw, git_ro = _tree_git_dirs(cwd_r, run_dir)
@@ -31869,7 +32038,13 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         copies = _selfcheck_copies(run_dir, sc.name)
         _mkdir_private(copies, run_dir)
         rw.append(str(copies))
-    ro += _extra_view_reads(run_dir, extra_reads, repositories=not reader)
+    # A linked tree's provider views (`_link_provider_reads`), read as its
+    # commands read them: the tree's `_LINK_ENV` (a `GOWORK`, `UV_NO_SYNC`)
+    # reaches a worker started there (`_tree_store_env`), so its own `go`
+    # or `uv` reads them too (DESIGN §6 *Link step*).
+    ro += _extra_view_reads(run_dir, list(dict.fromkeys(
+        [*extra_reads, *_link_provider_reads(cwd_r)])),
+        repositories=not reader)
     # The stores of a tree leerie installed for, as the tree itself is
     # granted: the worker sees that install (DESIGN §6 *A worker started in
     # a tree leerie installed for runs on that tree's stores*). In a tree a
@@ -32218,7 +32393,10 @@ def _measure_private() -> tuple[str, ...]:
         f"{_run_worktrees(rd, a).name}/{STORES_HOME_NAME}",
         _run_repo_settings(rd, a).name, _run_tree_repos(rd, a).name,
         _run_repo_path(rd, a).name)]
-    return ("state.json", "acceptance", "logs", WORKERS_DIR, "tmp",
+    acceptance = sorted({_acceptance_dirname(a) for a in _repo_aliases()})
+    logs = [LOGS_DIRNAME, *(f"{LOGS_DIRNAME}.{a}" for a in _repo_aliases()
+                            if _multi_repo())]
+    return ("state.json", *acceptance, *logs, WORKERS_DIR, "tmp",
             *per_repo, MEASURE_DIRNAME, RUN_LAYER_NAME, RUN_LAYER_NEW_NAME)
 
 
@@ -32956,7 +33134,8 @@ def _measurement_grants(st: "State", tree: str | Path,
     if root != t:
         t, dirs = root, _git_dirs_of(root)
     # Looked up by the checkout: a command run beneath it reads them too.
-    views = _extra_view_reads(run_dir, [*extra_reads, *_peer_view_paths(t)])
+    views = _extra_view_reads(run_dir, list(dict.fromkeys(
+        [*extra_reads, *_peer_view_paths(t), *_link_provider_reads(t)])))
     for name in _measure_private():
         p = run_dir / name
         if p.is_relative_to(t) or t.is_relative_to(p):
@@ -32974,10 +33153,11 @@ def _measurement_grants(st: "State", tree: str | Path,
     _mkdir_private(stores, run_dir)
     rw: list[str] = list(_WORKER_DEVICES) + [str(t), str(own), str(stores)]
     tree_home: Path | None = None
-    if t.parent == (_run_worktrees(run_dir)).resolve():
+    if t.parent == (_run_worktrees(run_dir, _tree_alias(t))).resolve():
         # The tree's own stores (`_tree_store_env`), which no other tree
         # reads.
-        tree_stores = _stores_home(run_dir) / TREE_STORES_DIRNAME / t.name
+        tree_stores = (_stores_home(run_dir, _tree_alias(t))
+                       / TREE_STORES_DIRNAME / t.name)
         _mkdir_private(tree_stores, run_dir)
         rw.append(str(tree_stores))
         tree_home = tree_stores / TREE_HOME_NAME
@@ -32985,7 +33165,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     # are: `/tmp` is not in the reads outside the state root, and either
     # may lie beneath it.
     home = os.path.realpath(os.environ.get("HOME") or Path.home())
-    ro: list[str] = [str(ROOT), str(run_dir / MISE_TOOLS_NAME),
+    ro: list[str] = [str(ROOT), *_mise_tools_paths(run_dir),
                      *_measured_git_reads(t, run_dir, dirs), *views]
     if not Path(os.path.realpath(SHARED_TMP)).is_relative_to(home):
         ro.append(home)
@@ -33260,7 +33440,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     legitimate caller is `preflight`'s smoke test, which has no run-level
     `max_parallel` context to gate against."""
     log_path = _transcripts_dir(log_dir if log_dir is not None
-                                else leerie_dir / "logs") / f"{sid}.log"
+                                else _logs_dir(leerie_dir)) / f"{sid}.log"
     _register_worker_transcript(log_path, sid)
     # `limit=10MB` overrides asyncio's StreamReader 64KB-per-line default.
     # A single `claude -p` event can plausibly exceed 64KB: the
@@ -33362,6 +33542,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # runs on that tree's stores*; review round 23 exec M1).
     if _tree_cache(cwd) is not None or _granted_tree_stores(grants, cwd):
         _tree_store_env(worker_env, cwd)
+    # Its repository's tools file, at several (`_tree_tools_file_env`).
+    _tree_tools_file_env(worker_env, cwd)
     # A tree leerie did not install for: the keyed stores existing for its
     # install inputs (BUNDLE_PATH), so its hooks find the dependencies.
     for var, d in (await asyncio.to_thread(_visible_keyed_stores, cwd)
@@ -34403,15 +34585,25 @@ def _verdict_item_evidence(row: dict) -> dict:
 
 
 def _verdict_round(data: dict) -> dict | None:
-    rec = data.get("delivery_redrive")
-    if not isinstance(rec, dict):
-        return None
-    fl = rec.get("in_flight")
-    if isinstance(fl, dict) and "round" in fl:
-        return {"round": fl.get("round"), "group": fl.get("group")}
-    done = [r.get("round") for r in rec.get("rounds") or []
-            if isinstance(r, dict) and isinstance(r.get("round"), int)]
-    return {"round": done[-1], "group": None} if done else None
+    """The re-drive round a verdict was reached in: the group in flight,
+    else the last round run. At several repositories each repository's
+    re-drive record is read (`_repo_holders`; the passes run in workspace
+    order, so the last with a round ran last), and the round names it."""
+    last = None
+    for alias, holder in _repo_holders(data):
+        rec = holder.get("delivery_redrive")
+        if not isinstance(rec, dict):
+            continue
+        where = {"repo": alias} if alias is not None else {}
+        fl = rec.get("in_flight")
+        if isinstance(fl, dict) and "round" in fl:
+            return {"round": fl.get("round"), "group": fl.get("group"),
+                    **where}
+        done = [r.get("round") for r in rec.get("rounds") or []
+                if isinstance(r, dict) and isinstance(r.get("round"), int)]
+        if done:
+            last = {"round": done[-1], "group": None, **where}
+    return last
 
 
 def _verdict_pass_entries(stage: str, judged: object) -> dict[str, dict]:
@@ -40020,10 +40212,6 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             f"claude_p called with unknown schema_key {schema_key!r}; "
             f"expected one of {sorted(_allowed_schema_keys)}"
         )
-    if _multi_repo() and schema_key in REPO_DEFERRED_SCHEMAS:
-        raise ValueError(
-            f"claude_p: {schema_key!r} is not run over several repositories "
-            "yet; its paths name no repository (REPO_DEFERRED_SCHEMAS)")
     # Only a run of several repositories rewrites the schema; a host seam of
     # one repository names no alias and needs none.
     worker_schema = (_workspace_schema(schema_key, _repo_aliases())
@@ -40043,6 +40231,16 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             [*_planning_add_dirs(st), *(add_dirs or ())]))
         extra_reads = list(dict.fromkeys([*extra_reads, *trees]))
         user_prompt = f"{user_prompt.rstrip()}\n\n{_workspace_block(st)}"
+    # A worker of the whole change, in a workspace checkout: each child is
+    # leerie's link to one repository's checkout, read where it really is.
+    children = (_workspace_checkout_children(st.run_dir, cwd)
+                if _multi_repo() else {})
+    if children:
+        real = [str(p) for p in children.values()]
+        add_dirs = list(dict.fromkeys([*real, *(add_dirs or ())]))
+        extra_reads = list(dict.fromkeys([*extra_reads, *real]))
+        user_prompt = (f"{user_prompt.rstrip()}\n\n" + _workspace_block(
+            st, {a: Path(cwd) / a for a in children}))
 
     # A committing worker of a subtask with cross-repo predecessors reads
     # their repositories (`_make_peer_views`), resumed sessions included.
@@ -40089,8 +40287,12 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         if (st.data.get("dangerously_skip_permissions", False)
                 and allowed_tools == INSPECT_TOOLS):
             if repoless:
-                for root in _user_checkouts(st):
-                    widened = _widen_inspect_tools(INSPECT_TOOLS, Path(root))
+                # Every repository's verbs, each read under its binding
+                # (`_blt_verbs` reads the bound repository's commands).
+                for alias, root in _workspace_roots(st.config_root).items():
+                    with _bound_repo(alias):
+                        widened = _widen_inspect_tools(INSPECT_TOOLS,
+                                                       Path(root))
                     allowed_tools = ",".join(dict.fromkeys(
                         f"{allowed_tools}{widened[len(INSPECT_TOOLS):]}"
                         .split(",")))
@@ -40179,6 +40381,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             state_root=_checked_state_root(st), extra_reads=extra_reads,
             checkouts=_workspace_checkouts(st),
             reader_repo=reader_dir)
+        # The link views that grant names, held from here until the worker
+        # ends (`_hold_worker_link_views`, below: nothing awaits between).
+        link_views = ([] if grants is None
+                      else _link_provider_reads(Path(cwd).resolve()))
     # Where its processes can write, told to a confined worker with a
     # shell, from the grant itself (never a fixed sentence the grant can
     # outgrow: the implementer also writes its notes directory).
@@ -40204,6 +40410,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             getattr(st, "run_dir", None), system_prompt)
 
     reader_held = False
+    link_hold = _hold_worker_link_views(map(str, link_views))
     try:
         if reader_dir is not None:
             await _reader_repo_acquire(reader_dir, cwd, reader_commits)
@@ -40620,6 +40827,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
 
         raise WorkerError(f"worker failed schema-valid output twice: {last_problem}")
     finally:
+        _release_worker_link_views(link_hold)
         if reader_held:
             _reader_repo_release(reader_dir)
         if system_prompt_file is not None:
@@ -41800,7 +42008,7 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
     Dockerfile that installs it at image-build time and override
     `IMAGE_TAG`. Out of scope for leerie to automate.
     """
-    prov = st.data.setdefault("provision", {})
+    prov = _provision_record(st)
     if prov.get("sh_hook_ran"):
         return
     hook = repo_root / ".leerie-setup.sh"
@@ -41837,7 +42045,13 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
     # failed, or killed between the rename and the save) is no hook's
     # finished work: the hook starts from none.
     run_dir = _run_dir_of(st)
-    for name in (RUN_LAYER_NEW_NAME, RUN_LAYER_NAME):
+    # One layer serves the run: the published layer of another repository's
+    # hook is that hook's finished work, not this one's leftover.
+    stale = ((RUN_LAYER_NEW_NAME,) if _multi_repo()
+             and any(_recorded_provision(st, a).get("sh_hook_ran")
+                     for a in _repo_aliases() if a != _repo_alias())
+             else (RUN_LAYER_NEW_NAME, RUN_LAYER_NAME))
+    for name in stale:
         if os.path.lexists(run_dir / name) \
                 and not _rmtree_owned(run_dir / name):
             die(f"leerie could not remove {run_dir / name}, left by an "
@@ -41861,6 +42075,16 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
     # Published whole, after the hook: no process reads a layer still
     # being written (DESIGN §6 *The setup hook writes the run layer*, 4).
     if (run_dir / RUN_LAYER_NEW_NAME).is_dir():
+        if (run_dir / RUN_LAYER_NAME).is_dir():
+            # One layer serves the run (DESIGN §6 *The setup hook writes
+            # the run layer*, 7): two hooks' uppers cannot both be it.
+            publisher = ", ".join(
+                a for a in _repo_aliases() if a != _repo_alias()
+                and _recorded_provision(st, a).get("sh_hook_ran"))
+            die(f".leerie-setup.sh of {_repo_alias()} wrote to the run layer "
+                f"the .leerie-setup.sh of {publisher} already published: one "
+                "layer serves the run, so only one repository's hook may "
+                "write beneath `~` or `MISE_DATA_DIR`")
         os.replace(run_dir / RUN_LAYER_NEW_NAME, run_dir / RUN_LAYER_NAME)
     prov["sh_hook_ran"] = True
     st.save()
@@ -41994,13 +42218,126 @@ def _mise_tools_toml(entries: Mapping[str, str]) -> str:
             "repository's own.\n[tools]\n" + body)
 
 
+def _mise_tools_paths(run_dir: Path) -> list[str]:
+    """Every tools file the run may lay: `mise-tools.toml` at one
+    repository, `mise-tools.<alias>.toml` for each at several."""
+    if not _multi_repo():
+        return [str(run_dir / MISE_TOOLS_NAME)]
+    stem, _, ext = MISE_TOOLS_NAME.rpartition(".")
+    return [str(run_dir / f"{stem}.{a}.{ext}") for a in _repo_aliases()]
+
+
+def _tools_file_path(run_dir: Path, alias: str | None = None) -> Path:
+    """The tools file of the bound repository (DESIGN §6½): the run's
+    `mise-tools.toml` at one repository, a sibling per alias at several."""
+    if not _multi_repo():
+        return run_dir / MISE_TOOLS_NAME
+    stem, _, ext = MISE_TOOLS_NAME.rpartition(".")
+    return run_dir / f"{stem}.{alias or _repo_alias()}.{ext}"
+
+
+def _provision_record(st: "State") -> dict:
+    """The provision record the bound repository's provisioning writes:
+    `st.data["provision"]` at one repository, `st.data["repos"][alias]
+    ["provision"]` at several."""
+    if not _multi_repo():
+        return st.data.setdefault("provision", {})
+    return st.data.setdefault("repos", {}).setdefault(
+        _repo_alias(), {}).setdefault("provision", {})
+
+
+def _repo_worker_cwd(st: "State") -> str:
+    """The cwd of a provisioning worker (`tool_discovery`, `blt_discovery`,
+    `provision`, `provision_judge`): the bound repository's planning tree
+    (`_planning_tree`), as the satisfied probe's. At several repositories
+    never the neutral judgment cwd, which `claude_p` gives every
+    repository's planning tree and the `## Workspace repositories` block:
+    no other repository's content reaches its measurements. At one, the
+    judgment cwd, as before."""
+    return _planning_tree(st) if _multi_repo() else _judgment_cwd(st)
+
+
+def _repo_worker_dirs(st: "State") -> list[str] | None:
+    """The `add_dirs` of a provisioning worker: the inspect dirs, its
+    repository being its cwd (`_repo_worker_cwd`)."""
+    return list(st.data.get("inspect_dirs") or []) or None
+
+
+def _repo_worker_note(st: "State") -> str:
+    """What a provisioning worker of a run of several repositories is told
+    about its repository: the alias its results name, and that its cwd,
+    that repository's planning tree, is the one it reads."""
+    if not _multi_repo():
+        return ""
+    return (f"## Repository\n{_repo_alias()}: {_planning_tree(st)}\n"
+            "Read this repository only; every path you name is relative to "
+            "its root.\n\n")
+
+
+def _provision_roots(st: "State") -> dict[str, str]:
+    """{alias: root} each repository is provisioned from: the recorded
+    roots at several, `st.repo_root` at one."""
+    if _multi_repo():
+        return _recorded_repo_roots(st)
+    return {_repo_alias(): str(st.repo_root)}
+
+
+def _recorded_provision(st: "State", alias: str | None = None) -> dict:
+    """`_provision_record`, read-only, of `alias` (the bound repository by
+    default): `{}` when none is recorded."""
+    if not _multi_repo():
+        return st.data.get("provision") or {}
+    return ((st.data.get("repos") or {}).get(alias or _repo_alias()) or {}
+            ).get("provision") or {}
+
+
+def _tree_recipe(st: "State", tree: str | Path) -> list:
+    """The provision recipe of the repository the tree `tree` belongs to
+    (`_tree_alias`; the bound repository for a tree outside every run)."""
+    rec = _recorded_provision(st, _tree_alias(tree) if _multi_repo()
+                              else None)
+    recipe = rec.get("recipe")
+    return recipe if isinstance(recipe, list) else []
+
+
 def _use_run_tools_file(env: MutableMapping[str, str],
                         path: str | Path | None) -> None:
     """Point mise at the run's tools file (`MISE_GLOBAL_CONFIG_FILE`):
     every later command — `mise install`, every confined command, every
-    worker — reads it beneath the repository's own configuration."""
+    worker — reads it beneath the repository's own configuration. At one
+    repository only: at several, each tree's own (`_tree_tools_file_env`)."""
     if path:
         env["MISE_GLOBAL_CONFIG_FILE"] = str(path)
+
+
+def _tree_tools_file_for(env: dict[str, str], cwd: str | Path | None
+                         ) -> dict[str, str]:
+    """`env` with `_tree_tools_file_env` applied for `cwd`."""
+    _tree_tools_file_env(env, cwd)
+    return env
+
+
+def _tree_tools_file_env(env: MutableMapping[str, str],
+                         cwd: str | Path | None) -> None:
+    """At several repositories, `MISE_GLOBAL_CONFIG_FILE` of a command or
+    worker in a run tree: the tools file of the tree's own repository
+    (`_tree_alias`, `_tools_file_path`) when its provisioning wrote one,
+    else none — never another repository's, whichever is bound or was
+    provisioned last (IMPLEMENTATION §0.5 *Stage 3*, **The mise tools
+    file**). At one repository the run's file laid on the process
+    (`_use_run_tools_file`) stands; outside every run tree `env` is left."""
+    if not _multi_repo():
+        return
+    found = _tree_stores_dir(cwd)
+    if found is None:
+        return
+    alias = _tree_alias(found[0])
+    path = (_tools_file_path(found[0].parent.parent, alias)
+            if alias else None)
+    if path is not None and path.is_file():
+        env["MISE_GLOBAL_CONFIG_FILE"] = str(path)
+    else:
+        env.pop("MISE_GLOBAL_CONFIG_FILE", None)
 
 
 _BLT_SHELL_OPERATORS = ("&&", "||", "|", ";", ">", "<", "`", "$(")
@@ -42196,7 +42533,7 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     worker reads how the repository builds, lints and tests itself, told
     the install steps the run runs first; each command's program is held to
     what the run can run (`_blt_command_issues`, asked again on a miss).
-    Recorded at `provision.blt` and set as `_DISCOVERED_BLT`. A worker that
+    Recorded at `provision.blt` and set in `_DISCOVERED_BLTS`. A worker that
     gives no answer leaves every undeclared axis empty, as it was for a
     repository the old table did not know. Each command is also held to the
     invocation it was read from (`_blt_source_issues`), and the install
@@ -42204,9 +42541,9 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     `provision.blt_install`) for the recipe. A non-empty `feedback` is the
     provision gate's reason that an install step this worker chose would
     fail (DESIGN §8 *A failing step goes back to whatever chose it*)."""
-    global _DISCOVERED_BLT
-    prov = st.data.setdefault("provision", {})
-    parts: list[str] = [_blt_discovery_user_prompt(recipe)]
+    prov = _provision_record(st)
+    parts: list[str] = [_repo_worker_note(st)
+                        + _blt_discovery_user_prompt(recipe)]
     if feedback:
         parts.append(feedback)
     fixed_parts = len(parts)
@@ -42214,11 +42551,12 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
 
     async def _invoke() -> dict:
         st.bump_workers(caps)
-        return await claude_p(
+        # Held to the bound repository: one naming another is sent back.
+        return _ingest_subtask_result("blt_discovery", await claude_p(
             user_prompt="\n\n".join(parts),
             system_prompt=_load_prompt("blt_discovery"),
             schema_key="blt_discovery",
-            cwd=_judgment_cwd(st),
+            cwd=_repo_worker_cwd(st),
             allowed_tools=INSPECT_TOOLS,
             max_turns=30,
             autonomous=False,
@@ -42226,7 +42564,8 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
             model=models.get("blt_discovery", MODEL_DEFAULT),
             effort=efforts.get("blt_discovery"),
             sid="blt_discovery",
-        )
+            add_dirs=_repo_worker_dirs(st),
+        ), _repo_alias())
 
     async def _on_fb(fb: str) -> dict:
         # The round's own feedback replaces the last round's; the gate's
@@ -42239,7 +42578,8 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
         result, warnings = await _run_checked_loop(
             invoke=_invoke,
             check=lambda r: (
-                _blt_command_issues(r, repo_root, bin_paths,
+                list(r.get("repo_mismatches") or [])
+                + _blt_command_issues(r, repo_root, bin_paths,
                                     os.environ.get("PATH", ""),
                                     _run_dir_of(st))
                 + _blt_source_issues(r, repo_root, bin_paths,
@@ -42301,18 +42641,24 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     prov["blt"] = found
     prov["blt_install"] = install
     st.save()
-    _DISCOVERED_BLT = dict(found)
+    _DISCOVERED_BLTS[_repo_alias()] = dict(found)
     log("  the repository's own commands: " + ", ".join(
         f"{ax}={found[ax] or '(none)'}" for ax in ("build", "lint", "test")))
     for step in install:
         log("  installed for them, as the repository does: "
             + shlex.join(step["command"]))
-    _resolve_memory_caps(caps, repo_root)
+    if _multi_repo():
+        _resolve_memory_caps(caps, repo_root,
+                             by_alias=_recorded_repo_roots(st))
+    else:
+        _resolve_memory_caps(caps, repo_root)
     return install
 
 
 def _resolve_memory_caps(caps: dict, repo_root: Path,
-                         *more_roots: Path) -> None:
+                         *more_roots: Path,
+                         by_alias: Mapping[str, str | Path] | None = None
+                         ) -> None:
     """Resolve the per-worker memory ceiling and demand estimate (N14-16)
     against the Node heap the repository's build/lint/test commands
     declare. Run at start, and again once phase 1½ (or a resume) has the
@@ -42321,7 +42667,14 @@ def _resolve_memory_caps(caps: dict, repo_root: Path,
     repository's build, lint and test commands are read from it*).
     The heap is repository content, so a run of several passes every
     repository's root and the largest declared one sizes the ceiling."""
-    heaps = [_declared_node_heap_bytes(r) for r in (repo_root, *more_roots)]
+    # A run of several: each repository's heap is read as that repository's
+    # own, its commands being the ones read from it; `repo_root` then only
+    # locates the host.
+    heaps = ([] if by_alias else
+             [_declared_node_heap_bytes(r) for r in (repo_root, *more_roots)])
+    for alias, root in (by_alias or {}).items():
+        with _bound_repo(alias):
+            heaps.append(_declared_node_heap_bytes(Path(root)))
     declared = max((h for h in heaps if h is not None), default=None)
     caps["worker_memory_max_bytes"] = resolve_worker_memory_max(
         repo_root, caps["max_parallel"], caps.get("worker_memory_max_cli"),
@@ -42341,12 +42694,15 @@ def _resume_provision_env(st: "State",
     provisioning chose for every later command: the run's tools file
     (DESIGN §6½ *The tools a repository needs are read from it*) and the
     build, lint and test commands read from the repository (DESIGN §6½)."""
-    global _DISCOVERED_BLT
-    prov = st.data.get("provision") or {}
-    _use_run_tools_file(env, prov.get("tools_file"))
-    if isinstance(prov.get("blt"), dict):
-        _DISCOVERED_BLT = {ax: str(prov["blt"].get(ax) or "")
-                           for ax in ("build", "lint", "test")}
+    # At several repositories no file is the process's: each tree's command
+    # and worker sets `MISE_*` to its own repository's (`_tree_tools_file_env`).
+    if not _multi_repo():
+        _use_run_tools_file(env, _recorded_provision(st).get("tools_file"))
+    for alias in _repo_aliases():
+        blt = _recorded_provision(st, alias).get("blt")
+        if isinstance(blt, dict):
+            _DISCOVERED_BLTS[alias] = {
+                ax: str(blt.get(ax) or "") for ax in ("build", "lint", "test")}
 
 
 async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
@@ -42359,7 +42715,7 @@ async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
     does not hold is asked about again (`_check_tool_discovery_output`),
     and never written. A worker that fails leaves the run on the
     repository's own pins, as before this step existed."""
-    prov = st.data.setdefault("provision", {})
+    prov = _provision_record(st)
     registry = await _mise_registry_names(st)
     if not registry:
         log("  tool discovery skipped: mise's registry could not be read")
@@ -42367,7 +42723,7 @@ async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
         st.save()
         return
     sys_prompt = _load_prompt("tool_discovery")
-    parts: list[str] = [TOOL_DISCOVERY_USER_PROMPT]
+    parts: list[str] = [_repo_worker_note(st) + TOOL_DISCOVERY_USER_PROMPT]
 
     async def _invoke() -> dict:
         st.bump_workers(caps)
@@ -42375,7 +42731,7 @@ async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
             user_prompt="\n\n".join(parts),
             system_prompt=sys_prompt,
             schema_key="tool_discovery",
-            cwd=_judgment_cwd(st),
+            cwd=_repo_worker_cwd(st),
             allowed_tools=INSPECT_TOOLS,
             max_turns=30,
             autonomous=False,
@@ -42383,6 +42739,7 @@ async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
             model=models.get("tool_discovery", MODEL_DEFAULT),
             effort=efforts.get("tool_discovery"),
             sid="tool_discovery",
+            add_dirs=_repo_worker_dirs(st),
         )
 
     async def _on_fb(fb: str) -> dict:
@@ -42414,12 +42771,13 @@ async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
     stated = _tools_file_entries(tools, registry)
     exact = await _resolve_tool_versions(st, stated)
     text = _mise_tools_toml(exact)
-    path = st.run_dir / MISE_TOOLS_NAME
+    path = _tools_file_path(st.run_dir)
     _write_beneath(st.run_dir, path, text.encode())
     prov["tools"] = tools
     prov["tools_file"] = str(path)
     st.save()
-    _use_run_tools_file(os.environ, path)
+    if not _multi_repo():
+        _use_run_tools_file(os.environ, path)
     named = [f"{n}@{v}" + (f" ({exact[n]})" if exact[n] != v else "")
              for n, v in stated.items()]
     log(f"  tools the repository needs: {', '.join(named) or '(none)'}")
@@ -42634,7 +42992,7 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
         versions = json.loads(result.stdout if result.stdout else "{}")
     except (ValueError, TypeError):
         versions = {}
-    prov = st.data.setdefault("provision", {})
+    prov = _provision_record(st)
     prov["mise_versions"] = versions
     st.save()
 
@@ -43568,7 +43926,8 @@ def _derive_site_sweep_items(items: list, defect_scope: object,
     return out, record
 
 
-def _sweep_still_present(items: list, tree: str | Path,
+def _sweep_still_present(items: list,
+                         tree: "str | Path | Mapping[str, str]",
                          rev: str = "HEAD") -> dict[int, list[dict]]:
     """Per derived item, its base instances still on `tree` at `rev`: the
     sweep re-enumerated there, an instance present when its file still holds
@@ -43692,6 +44051,54 @@ def _d1_untouched_verdict(cwd: str | Path, own_start: str | None,
         return None
     files = [f for f in r.stdout.splitlines() if f.strip()]
     return {"met": not files, "files": files}
+
+
+def _untouched_verdict(st: "State", tree: str | Path,
+                       paths: list) -> dict | None:
+    """`_d1_untouched_verdict` of an item's `untouched_paths` against the
+    run's own start: in `tree` at one repository; at several each entry
+    names its repository (`{repo, path}`), and each repository's entries are
+    read in its own staging against its own start, the files shown
+    `<alias>:<path>`. `{met, files, base}`, `base` what the paths were
+    compared from — the own start at one repository, `{alias: own start}`
+    of the repositories they name at several (DESIGN §8 *A settlement in
+    code is a check, and it is recorded where the verdict is*). None (the
+    item is judged) when any repository's reading is."""
+    if not _multi_repo():
+        start = _acceptance_own_start(st)
+        v = _d1_untouched_verdict(tree, start, paths)
+        return None if v is None else {**v, "base": start}
+    by_repo: dict[str, list] = {}
+    for p in paths:
+        if not (isinstance(p, Mapping) and p.get("repo") in _repo_aliases()):
+            return None
+        by_repo.setdefault(p["repo"], []).append(p.get("path"))
+    files: list[str] = []
+    bases: dict[str, str | None] = {}
+    for alias, own in by_repo.items():
+        with _bound_repo(alias):
+            bases[alias] = _acceptance_own_start(st)
+            v = _d1_untouched_verdict(_staging_path(st.run_dir),
+                                      bases[alias], own)
+        if v is None:
+            return None
+        files += [_repo_path_label(alias, f) for f in v["files"]]
+    return {"met": not files, "files": files, "base": bases}
+
+
+async def _committed_trees(tree: str | Path):
+    """`_committed_tree_sha` of a whole-change step's tree, in the form
+    `_test_outcome_verdict` reads: of `tree` at one repository; at several
+    `{alias: tree}` of each child of the workspace tree (`_repo_tree`), a
+    child whose HEAD cannot be read left out."""
+    if not _multi_repo():
+        return await _committed_tree_sha(str(tree))
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        t = await _committed_tree_sha(str(_repo_tree(tree, alias)))
+        if t:
+            out[alias] = t
+    return out
 
 
 def _forbidden_extractor_prompt(sources: list[str], units: dict,
@@ -44110,7 +44517,7 @@ async def _confirm_no_work_on_converged_gate(
             "judge_evidence": judge_evidence,
             "checked": list(out.get("checked", []) or []),
         }
-        if _workspace_delivers(st) and _acceptance_can_check(st):
+        if _acceptance_can_check(st):
             # DESIGN §8 *No work is declared on executed evidence*: hold the
             # confirmation until the held-out sets have run on HEAD, which
             # needs provisioning first (`_settle_pending_no_work`).
@@ -44733,12 +45140,13 @@ async def _ensure_toolchain_installed(st: State) -> None:
     A run that recorded no version (none provisioned yet, or nothing
     pinned) installs nothing; `phase_provision` does a fresh run's install.
     Fails closed, like `_run_mise_install`."""
-    tools = _recorded_mise_tools(st.data.get("provision") or {})
+    tools = sorted({t for a in _repo_aliases() for t in
+                    _recorded_mise_tools(_recorded_provision(st, a))})
     if not tools:
         return
     cwd = st.run_dir / "toolchain"
     _mkdir_private(cwd, st.run_dir)
-    await _run_mise_install(cwd, st.run_dir / "logs", st, tools=tools)
+    await _run_mise_install(cwd, _logs_dir(st.run_dir), st, tools=tools)
 
 
 async def phase_provision(repo_root: Path, st: State, caps: dict,
@@ -44787,8 +45195,8 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
     log("phase 1½: detecting per-repo deps")
     st.data["current_phase"] = "phase 1½: provision"
     st.save()
-    prov = st.data.setdefault("provision", {})
-    log_dir = st.run_dir / "logs"
+    prov = _provision_record(st)
+    log_dir = _logs_dir(st.run_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. The provisioning checkout. 2–3 run in a throwaway checkout of the
@@ -44796,7 +45204,8 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
     # `mise` (`mise.lock`, a configured `.venv`) may write their working
     # directory, and the container never writes the user's checkout (DESIGN
     # §6 *The explicit channel*, §6½).
-    planning = st.data.get("planning_worktree")
+    planning = (_planning_trees(st).get(_repo_alias())
+                if _multi_repo() else st.data.get("planning_worktree"))
     if not planning:
         die("phase 1½: no planning worktree to provision from (it is made "
             "before phase 1)")
@@ -44838,15 +45247,19 @@ async def _detect_provision_recipe(repo_root: Path, st: State, caps: dict,
     recipe is dropped first and recorded again only once whole, so a run
     killed part-way resumes into a full `phase_provision`, never into a
     recipe whose steps' origins (`_recipe_step_origin`) no longer match
-    `provision.blt_install`."""
-    prov = st.data.setdefault("provision", {})
+    `provision.blt_install`. A base built here also settles the bound
+    repository's links to the workspace's other repositories
+    (`_discover_links`, the `provision` worker's own `links` its fallback);
+    a kept base keeps the links recorded with it."""
+    prov = _provision_record(st)
     if prov.pop("recipe", None) is not None:
         st.save()
     if base is not None:
         recipe = list(base)
     else:
-        recipe = await _detect_base_recipe(repo_root, st, caps, models,
-                                           efforts, provision_feedback)
+        recipe, worker_result = await _detect_base_recipe(
+            repo_root, st, caps, models, efforts, provision_feedback)
+        prov["links"] = await _discover_links(st, repo_root, worker_result)
 
     # How the repository builds, lints and tests itself, read from it once
     # the run knows how it installs (DESIGN §6½ *A repository's build, lint
@@ -44870,14 +45283,17 @@ async def _detect_provision_recipe(repo_root: Path, st: State, caps: dict,
 async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
                               models: dict[str, str],
                               efforts: dict[str, str | None],
-                              feedback: str = "") -> list[dict]:
+                              feedback: str = ""
+                              ) -> tuple[list[dict], dict | None]:
     """The recipe's base, validated and normalized, with its origin recorded
     at `provision.source`: the lockfile table's entries (`table`), else the
     `provision` worker's (`llm`), told `feedback` — the provision gate's
-    reason a step it chose would fail — when there is one."""
-    prov = st.data.setdefault("provision", {})
+    reason a step it chose would fail — when there is one; and that worker's
+    result, None when the table gave the base."""
+    prov = _provision_record(st)
     # 4a. Detect install commands — table first.
     recipe = _detect_recipe_from_lockfiles(repo_root)
+    llm_links_result: dict | None = None
 
     if recipe:
         prov["source"] = "table"
@@ -44888,18 +45304,21 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
         fixtures = _gather_provision_fixtures(repo_root)
         sys_prompt = _load_prompt("provision")
         prov_up_parts: list[str] = [
-            _format_provision_user_prompt(fixtures, st.data["task"])]
+            _repo_worker_note(st)
+            + _format_provision_user_prompt(fixtures, st.data["task"])]
         if feedback:
             prov_up_parts.append(feedback)
         fixed_parts = len(prov_up_parts)
 
         async def _invoke_provision() -> dict:
             st.bump_workers(caps)
-            return await claude_p(
+            # Held to the repository being provisioned: a result naming
+            # another is sent back by the check below.
+            return _ingest_subtask_result("provision", await claude_p(
                 user_prompt="\n\n".join(prov_up_parts),
                 system_prompt=sys_prompt,
                 schema_key="provision",
-                cwd=_judgment_cwd(st),
+                cwd=_repo_worker_cwd(st),
                 allowed_tools=INSPECT_TOOLS,
                 max_turns=30,
                 autonomous=False,
@@ -44907,8 +45326,8 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
                 model=models.get("provision", MODEL_DEFAULT),
                 effort=efforts.get("provision"),
                 sid="provision",
-                add_dirs=st.data.get("inspect_dirs") or None,
-            )
+                add_dirs=_repo_worker_dirs(st),
+            ), _repo_alias())
 
         async def _on_prov_fb(fb: str) -> dict:
             # The round's own feedback replaces the last round's; the
@@ -44920,7 +45339,8 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
         bin_paths = list(prov.get("bin_paths") or [])
         result, prov_warnings = await _run_checked_loop(
             invoke=_invoke_provision,
-            check=lambda r: (check_provision_output(r, repo_root)
+            check=lambda r: (list(r.get("repo_mismatches") or [])
+                             + check_provision_output(r, repo_root)
                              + _recipe_program_issues(
                                  r.get("recipe") or [], repo_root, bin_paths,
                                  os.environ.get("PATH", ""),
@@ -44936,6 +45356,7 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
         if result is None:
             die("provision worker crashed and produced no result")
         recipe = result.get("recipe") or []
+        llm_links_result = result
         prov["source"] = "llm"
 
     # Validate the recipe shape. §12 carve-out: any drift from the
@@ -44957,7 +45378,7 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
     # Cap Node/pnpm build tooling's thread pool so it doesn't size to the
     # host's full core count and exhaust the worker's pids.max cgroup cap
     # (N22). See _normalize_node_threadpool.
-    return _normalize_node_threadpool(recipe)
+    return _normalize_node_threadpool(recipe), llm_links_result
 
 
 def _recipe_step_origin(prov: dict, step: int | None) -> str:
@@ -44979,6 +45400,78 @@ def _recipe_step_origin(prov: dict, step: int | None) -> str:
     return "blt_discovery" if step >= len(recipe) - added else base_origin
 
 
+async def _discover_links(st: "State", repo_root: Path,
+                          llm_result: dict | None) -> list[dict]:
+    """The bound repository's links to other workspace repositories (DESIGN
+    §6 *Link step*): the manifest table first, over the packages the other
+    repositories publish; only when it finds none, the provision worker's
+    `links`, validated as JSON. [] at one repository."""
+    if not _multi_repo():
+        return []
+    ls = _link_step()
+    me = _repo_alias()
+    aliases = [a for a in _repo_aliases() if a != me]
+    roots = _provision_roots(st)
+    providers: dict[str, list[dict]] = {}
+    for a in aliases:
+        root = roots.get(a)
+        if not root:
+            continue
+        read = _reader_beneath(Path(root))
+        for eco in ls.SUPPORTED_ECOSYSTEMS:
+            for sub, pkg in await asyncio.to_thread(
+                    ls.published_packages, Path(root), eco, read=read):
+                providers.setdefault(eco, []).append(
+                    {"repo": a, "subdir": sub, "package": pkg})
+    found: list[dict] = []
+    read = _reader_beneath(Path(repo_root))
+    for eco, provs in providers.items():
+        for cdir in await asyncio.to_thread(
+                ls.consumer_dirs, Path(repo_root), eco,
+                exists=_exists_beneath(Path(repo_root)),
+                listdir=lambda d: _listdir_beneath(Path(repo_root), d)):
+            found += ls.detect_links(repo_root, cdir, eco, provs, read=read)
+    links, errs = ls.validate_links(found, aliases)
+    if not links and llm_result:
+        links, errs = ls.validate_links(llm_result.get("links"), aliases)
+        for e in errs:
+            log(f"  provision links: {e}")
+    if links:
+        log(f"  {len(links)} cross-repo link(s) for {me}")
+    return links
+
+
+def _exists_beneath(*anchors: Path) -> Callable[[Path], bool]:
+    """The link step's presence test (`link_step.Exists`): whether a path
+    beneath one of `anchors` is a regular file, reached without following a
+    link (`_regular_file_beneath`) and never read, so a lockfile over
+    `READ_LIMIT_CONFIG` is still found; False beneath none of them."""
+    roots = [Path(a) for a in anchors]
+
+    def exists(path: Path) -> bool:
+        p = Path(path)
+        return any(_regular_file_beneath(a, p) for a in roots
+                   if p.is_relative_to(a))
+    return exists
+
+
+def _reader_beneath(*anchors: Path) -> Callable[[Path], str]:
+    """The link step's reader (`link_step.Reader`): a file beneath one of
+    `anchors` (a repository's checkout, a committed view) read without
+    following a link a repository holds (DESIGN §6 *Leerie never reads
+    through a link a repository holds*), within `READ_LIMIT_CONFIG`;
+    OSError for a path beneath none of them."""
+    roots = [Path(a) for a in anchors]
+
+    def read(path: Path) -> str:
+        p = Path(path)
+        for a in roots:
+            if p.is_relative_to(a):
+                return _read_text_beneath(a, p, limit=READ_LIMIT_CONFIG)
+        raise OSError(f"{p} is beneath no tree the link step reads")
+    return read
+
+
 def _record_provision_gate(st: State, repo_root: Path, result: str) -> None:
     """The provision gate's result (`skipped`, `degraded`, `passed`) on the
     run's provision record, so a resume does not run it again (review round
@@ -44987,10 +45480,7 @@ def _record_provision_gate(st: State, repo_root: Path, result: str) -> None:
     the repository's test command — so the forbidden-command record is
     finalized first (`_finalize_process_constraints`)."""
     _finalize_process_constraints(st, repo_root)
-    prov = st.data.get("provision")
-    prov = dict(prov) if isinstance(prov, dict) else {}
-    prov["gate"] = result
-    st.data["provision"] = prov
+    _provision_record(st)["gate"] = result
     st.save()
 
 
@@ -45021,7 +45511,7 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
     `die()`s if a failure is still found. A `provision_judge`
     `WorkerError` degrades: the recipe is preserved (the deterministic checks
     already ran). Cheap-skips when no recipe was detected (`kind: none`)."""
-    prov = st.data.get("provision") or {}
+    prov = _recorded_provision(st)
     recipe = prov.get("recipe") or []
     # kind:none (nothing to install) → nothing to attack.
     kinds = {(e.get("kind") if isinstance(e, dict) else None) for e in recipe}
@@ -45050,9 +45540,9 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
 
     async def _invoke_judge() -> dict:
         st.bump_workers(caps)
-        cur_recipe = (st.data.get("provision") or {}).get("recipe") or []
+        cur_recipe = _recorded_provision(st).get("recipe") or []
         user_prompt = (
-            _image_runtime_context() + "\n\n"
+            _repo_worker_note(st) + _image_runtime_context() + "\n\n"
             "DETECTED INSTALL RECIPE (attack it; name each failing step by "
             "its `step`):\n" +
             json.dumps([{"step": i, **e} for i, e in enumerate(cur_recipe)],
@@ -45061,12 +45551,12 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
         )
         return await claude_p(
             user_prompt=user_prompt, system_prompt=sys_prompt,
-            schema_key="provision_judge", cwd=_judgment_cwd(st),
+            schema_key="provision_judge", cwd=_repo_worker_cwd(st),
             allowed_tools=INSPECT_TOOLS, max_turns=30, autonomous=False,
             caps=caps, st=st,
             model=models.get("provision_judge", MODEL_DEFAULT),
             effort=efforts.get("provision_judge"), sid="provision_judge",
-            add_dirs=st.data.get("inspect_dirs") or None,
+            add_dirs=_repo_worker_dirs(st),
         )
 
     def _gating(judge_result: dict) -> list[dict]:
@@ -45123,7 +45613,7 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
         failures = _gating(judge_result)
         if not failures:
             break
-        cur = st.data.get("provision") or {}
+        cur = _recorded_provision(st)
         by_origin: dict[str, list[dict]] = {}
         for f in failures:
             by_origin.setdefault(
@@ -45166,7 +45656,10 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
             "lockfiles/config so detection is unambiguous."
         )
 
-    st.data["provision_recipe_gate"] = judge_result
+    if _multi_repo():
+        prov["recipe_gate"] = judge_result
+    else:
+        st.data["provision_recipe_gate"] = judge_result
     _record_provision_gate(st, repo_root, "passed")
     log("phase 1½: provision recipe gate clean")
 
@@ -51861,11 +52354,14 @@ def _log_run_weight(tel: dict | None, st: State) -> None:
 
 
 def _delivery_latest_verdict(delivery: object
-                             ) -> tuple[list, str, str] | None:
+                             ) -> tuple[list, "str | dict[str, str]", str] | None:
     """`(unmet, tree, which)` of the latest delivery verdict
     `delivery_gate` holds — final detection's (`unmet_final`,
     `final_tree`), else the recheck's, else the pre-pass's (their
-    `judged_*.tree`) — or None when no pass recorded one."""
+    `judged_*.tree`) — or None when no pass recorded one. `tree` is the
+    stamp as recorded: a tree SHA at one repository, `{alias: tree}` of the
+    whole change at several, which `_of_shipping` compares with
+    `_shipping_trees` whole ("" when none was recorded)."""
     if not isinstance(delivery, dict):
         return None
     for unmet_key, tree_of, which in (
@@ -51875,8 +52371,10 @@ def _delivery_latest_verdict(delivery: object
             ("unmet_before", lambda d: (d.get("judged_before") or {}).get(
                 "tree"), "the pre-pass")):
         if unmet_key in delivery:
+            tree = tree_of(delivery)
             return (list(delivery.get(unmet_key) or []),
-                    str(tree_of(delivery) or ""), which)
+                    dict(tree) if isinstance(tree, Mapping)
+                    else str(tree or ""), which)
     return None
 
 
@@ -51910,7 +52408,7 @@ def _required_items_read_on_shipping_tree(st: "State") -> bool:
     verdict = _delivery_latest_verdict(gate)
     if verdict is None or verdict[2] != "final detection":
         return False
-    shipping = _shipping_tree(st)
+    shipping = _shipping_trees(st)
     if not _of_shipping(verdict[1], shipping):
         return False
     judge = gate.get("final_judge")
@@ -52010,6 +52508,10 @@ def _of_shipping(stamped: object, shipping: str) -> bool | None:
     result is keyed to the commit it was made on*)."""
     if not shipping:
         return None
+    # At several repositories `shipping` is `{alias: tree}`: one that leaves
+    # a repository out (unreadable) could not be read whole.
+    if isinstance(shipping, Mapping) and not _epoch_complete(shipping):
+        return None
     return bool(stamped) and stamped == shipping
 
 
@@ -52020,6 +52522,16 @@ def _diff_base(st: "State") -> str | None:
     ref a worker can move (DESIGN §6 *The run's own repository*). None
     before the cut."""
     return st.repo_get("base_sha") or None
+
+
+def _change_base(st: "State"):
+    """The base of the whole change, in the stored epoch form: `_diff_base`
+    at one repository; at several `{alias: base_sha}` of every repository,
+    None until every repository's run branch is cut."""
+    if not _multi_repo():
+        return _diff_base(st)
+    bases = {a: st.repo_get("base_sha", a) for a in _repo_aliases()}
+    return bases if all(bases.values()) else None
 
 
 def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
@@ -52072,7 +52584,42 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     left unread there (`_items_unread_on_shipping_tree`). A test command
     the task forbids is the task's own constraint, not a gap here."""
     out: list[str] = []
-    data = st.data
+    # The tests and the merge checks, then the base forms, are each
+    # repository's, read bound on that repository's tree that ships; the
+    # held-out sets and the required items are read across the run.
+    out += _per_repo_lines(st, _repo_tests_ci_unmeasured)
+    sets = _acceptance_unmeasured_lines(st.data)
+    if sets:
+        out.append(f"{len(sets)} held-out acceptance check(s) gave no "
+                   "verdict on the tree that ships")
+    out += _per_repo_lines(st, _repo_behaviour_unmeasured)
+    unread = _items_unread_on_shipping_tree(st)
+    if unread:
+        out.append(f"{len(unread)} required item(s) were not read on the "
+                   "tree that ships: the final delivery judge read nothing "
+                   "for them (" + ", ".join(f"item {i}" for i in unread)
+                   + ")")
+    return out
+
+
+
+
+def _per_repo_lines(st: State, lines: Callable[[State, dict], list[str]]
+                    ) -> list[str]:
+    """`lines(st, record)` of every repository's record (`_repo_holders`),
+    bound to it, each line prefixed `<alias>: ` at several repositories."""
+    out: list[str] = []
+    for alias, holder in _repo_holders(st.data):
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            out += [f"{alias}: {x}" if alias else x
+                    for x in lines(st, holder)]
+    return out
+
+
+def _repo_tests_ci_unmeasured(st: State, data: dict) -> list[str]:
+    """The bound repository's tests and merge checks not measured on its
+    tree that ships (`_unmeasured_on_shipping_tree`)."""
+    out: list[str] = []
     diff = data.get("test_id_diff")
     diff = diff if isinstance(diff, dict) else {}
     try:
@@ -52164,10 +52711,13 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
             "measurement on the tree that ships, so whether the run added a "
             "diagnostic is unknown: " + ", ".join(
                 f"{u.get('id')} ({u.get('why')})" for u in blind))
-    sets = _acceptance_unmeasured_lines(data)
-    if sets:
-        out.append(f"{len(sets)} held-out acceptance check(s) gave no "
-                   "verdict on the tree that ships")
+    return out
+
+
+def _repo_behaviour_unmeasured(st: State, data: dict) -> list[str]:
+    """The bound repository's existing tests' base forms not measured on
+    its tree that ships (`_unmeasured_on_shipping_tree`)."""
+    out: list[str] = []
     behaviour = data.get("existing_behaviour")
     if isinstance(behaviour, dict):
         # Recorded only by phase 5's check: present, it must be of the tree
@@ -52208,12 +52758,6 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                 + _budget_unsettled_why(
                     {**verdict, "budget_sec": behaviour.get("budget_sec")},
                     unsettled) + ")")
-    unread = _items_unread_on_shipping_tree(st)
-    if unread:
-        out.append(f"{len(unread)} required item(s) were not read on the "
-                   "tree that ships: the final delivery judge read nothing "
-                   "for them (" + ", ".join(f"item {i}" for i in unread)
-                   + ")")
     return out
 
 
@@ -52231,7 +52775,7 @@ def _items_unread_on_shipping_tree(st: State) -> list[int]:
     gate = st.data.get("delivery_gate")
     verdict = _delivery_latest_verdict(gate)
     if (verdict is None or verdict[2] != "final detection"
-            or not _of_shipping(verdict[1], _shipping_tree(st))):
+            or not _of_shipping(verdict[1], _shipping_trees(st))):
         # No verdict of the tree that ships at all: the decider says so.
         return []
     ratchet = {str(i) for i in _ratchet_record(st).get("unverified") or {}}
@@ -52253,6 +52797,48 @@ def _stale_verdict_reason(verdict: str, tree: object, shipping: str) -> str:
             f"({shipping[:12]}): not measured there")
 
 
+# The reason a run of several repositories with commits is never `done`
+# until delivery for several repositories is (stage 4).
+MULTI_REPO_UNDELIVERED_REASON = (
+    "delivery for more than one repository is not delivered (stage 4): "
+    "nothing was pushed and no PR was opened")
+
+
+def _acceptance_outcome_reasons(st: State, acc: object,
+                                keyed: Callable[[object, str, str], str],
+                                where: str) -> list[str]:
+    """The outcome reason one repository's held-out record gives: its sets
+    still failing on its gate's final verdict (else its residual), keyed by
+    `keyed` to the commit that verdict was measured on. `where` names the
+    repository at several."""
+    gate = (acc.get("gate") or {}) if isinstance(acc, dict) else {}
+    if not isinstance(gate, dict):
+        return []
+    # A set the set audit typed broken is not unfinished work (DESIGN §8
+    # *A set that keeps failing is audited, and rewritten once*).
+    # Nor is a variant set of a report-pointer task (DESIGN §8 *A task
+    # that points at a report is bounded by the report's own scenarios*).
+    sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
+    by_index = {s_.get("index"): s_ for s_ in sets}
+    final = gate.get("final")
+    failing = (sum(1 for r in final if isinstance(r, dict)
+                   and r.get("passed") is False and not r.get("unmeasured")
+                   and _acceptance_result_has_work(
+                       by_index.get(r.get("index")) or {},
+                       r.get("failing_files") or [],
+                       r.get("failing_cases")))
+               if isinstance(final, list) else 0)
+    residual = _acceptance_residual_unbroken(
+        gate.get("residual") or {}, sets) or {}
+    if not failing and isinstance(residual, dict):
+        failing = int(residual.get("failing_sets") or 0)
+    if not failing:
+        return []
+    return [keyed(_commit_tree(st, gate.get("final_sha")),
+                  f"{failing} held-out acceptance set(s){where} still fail",
+                  f"{failing} held-out acceptance set(s){where} failing")]
+
+
 def _decide_outcome(st: State, *, any_commits: bool) -> str:
     """The run's single verdict — `done`, `no_work` or `unconverged` —
     written to `st.data["outcome"]` (and run.json) here and nowhere else
@@ -52261,35 +52847,6 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
     undone is never reported as "no work required". Benched as the P7
     outcome simulation (90 historical runs)."""
     reasons: list[str] = []
-    if not _workspace_delivers(st):
-        # No one tree ships, and nothing verified the change as a whole: a
-        # run of several repositories is never `done` (IMPLEMENTATION §0.5
-        # *Stage 2: the boundary at N>1*).
-        unconverged = sorted(
-            s for s, v in (st.data.get("subtask_status") or {}).items()
-            if v == "unconverged")
-        if any_commits:
-            reasons.append(
-                "the delivered work is not verified: per-repository "
-                "measurement and the cross-change gates are not delivered "
-                "for a run of several repositories (stage 3)")
-        if unconverged:
-            reasons.append(f"{len(unconverged)} subtask(s) unconverged: "
-                           + ", ".join(unconverged))
-        reasons += _unclean_tree_reasons(st)
-        if any_commits:
-            reasons += [_coupling_line(pair) for pair in
-                        st.data.get("unverified_couplings") or []]
-        outcome = ("unconverged" if reasons
-                   else "no_work")
-        st.data["outcome"] = outcome
-        st.data["outcome_reasons"] = reasons
-        st.save()
-        _write_run_json(st.run_dir, outcome=outcome)
-        log(f"outcome: {outcome}"
-            + (f" — {'; '.join(reasons)}" if reasons else ""))
-        return outcome
-
     def _keyed(tree: object, current: str, verdict: str) -> str:
         # One stale policy: a failure recorded on another tree than the one
         # that ships is said as of that tree. A record with no stamp, or a
@@ -52312,50 +52869,37 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         if unconverged:
             reasons.append(f"{len(unconverged)} subtask(s) unconverged: "
                            + ", ".join(unconverged))
-    diff = st.data.get("test_id_diff")
-    if isinstance(diff, dict) and diff.get("new"):
-        short = [x for x in diff.get("budget_short") or []
-                 if x in diff["new"]]
-        cut = (f" ({len(short)} on fewer than every base/final pair: the "
-               "confirm budget cut the rest)" if short else "")
-        # `stale_for_tree` is written by every refresh that could not
-        # measure the tree that ships — the re-drive's tail and phase 5's
-        # own — so the reason names that tree, not one stage.
-        reasons.append(_keyed(
-            diff.get("tree_sha"),
-            f"{len(diff['new'])} test(s) newly failing on "
-            + ("an earlier tree (the tree that ships could not be "
-               "measured), " if diff.get("stale_for_tree")
-               else "the final tree, ")
-            + "confirmed against the base" + cut,
-            f"{len(diff['new'])} test(s) newly failing, confirmed against "
-            "the base" + cut))
-    acc = st.data.get("acceptance") or {}
-    gate = (acc.get("gate") or {}) if isinstance(acc, dict) else {}
-    if isinstance(gate, dict):
-        # A set the set audit typed broken is not unfinished work (DESIGN §8
-        # *A set that keeps failing is audited, and rewritten once*).
-        # Nor is a variant set of a report-pointer task (DESIGN §8 *A task
-        # that points at a report is bounded by the report's own scenarios*).
-        sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
-        by_index = {s_.get("index"): s_ for s_ in sets}
-        final = gate.get("final")
-        failing = (sum(1 for r in final if isinstance(r, dict)
-                       and r.get("passed") is False and not r.get("unmeasured")
-                       and _acceptance_result_has_work(
-                           by_index.get(r.get("index")) or {},
-                           r.get("failing_files") or [],
-                           r.get("failing_cases")))
-                   if isinstance(final, list) else 0)
-        residual = _acceptance_residual_unbroken(
-            gate.get("residual") or {}, sets) or {}
-        if not failing and isinstance(residual, dict):
-            failing = int(residual.get("failing_sets") or 0)
-        if failing:
-            reasons.append(_keyed(
-                _commit_tree(st, gate.get("final_sha")),
-                f"{failing} held-out acceptance set(s) still fail",
-                f"{failing} held-out acceptance set(s) failing"))
+    # Each repository's failing-test diff, keyed to its own tree that ships.
+    for alias, holder in _repo_holders(st.data):
+        where = f"{alias}: " if alias else ""
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            diff = holder.get("test_id_diff")
+            if isinstance(diff, dict) and diff.get("new"):
+                short = [x for x in diff.get("budget_short") or []
+                         if x in diff["new"]]
+                cut = (f" ({len(short)} on fewer than every base/final "
+                       "pair: the confirm budget cut the rest)"
+                       if short else "")
+                # `stale_for_tree` is written by every refresh that could
+                # not measure the tree that ships — the re-drive's tail and
+                # phase 5's own — so the reason names that tree, not one
+                # stage.
+                reasons.append(where + _keyed(
+                    diff.get("tree_sha"),
+                    f"{len(diff['new'])} test(s) newly failing on "
+                    + ("an earlier tree (the tree that ships could not be "
+                       "measured), " if diff.get("stale_for_tree")
+                       else "the final tree, ")
+                    + "confirmed against the base" + cut,
+                    f"{len(diff['new'])} test(s) newly failing, confirmed "
+                    "against the base" + cut))
+    # Every repository's held-out record, each keyed to its own repository's
+    # tree that ships (`_acceptance_holders`; bound, so `_keyed` reads it).
+    for alias, holder in _acceptance_holders(st.data):
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            reasons += _acceptance_outcome_reasons(
+                st, holder.get("acceptance") or {}, _keyed,
+                f" in {alias}" if alias else "")
     delivery = st.data.get("delivery_gate")
     # An item a kept group's ratchet could not re-verify, and no later read
     # settled, was not read on the tree that ships.
@@ -52376,13 +52920,14 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         # (review round 14 M2): an earlier tree's "nothing unmet" says
         # nothing of what ships.
         unmet, tree, which = verdict
-        shipping = _shipping_tree(st)
+        shipping = _shipping_trees(st)
         if not _of_shipping(tree, shipping):
             reasons.append(
                 "the required items were not read on the tree that ships: "
                 f"the last delivery verdict ({which}) is of "
-                + (f"tree {tree[:12]}" if tree else "an unrecorded tree")
-                + (f", the PR ships tree {shipping[:12]}" if shipping
+                + (f"tree {_epoch_text(tree)}" if tree
+                   else "an unrecorded tree")
+                + (f", the PR ships tree {_epoch_text(shipping)}" if shipping
                    else ", and the tree that ships could not be read"))
         elif unmet:
             reasons.append(f"{len(unmet)} required item(s) still unmet")
@@ -52391,8 +52936,10 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             # recorded as reaching none*).
             open_idx = {u.get("item_index") for u in unmet
                         if isinstance(u, dict)}
-            unrouted = [u for u in ((st.data.get("delivery_redrive") or {})
-                                    .get("unrouted_items") or [])
+            rd_all = [h.get("delivery_redrive") or {}
+                      for _a, h in _repo_holders(st.data)]
+            unrouted = [u for rd in rd_all
+                        for u in rd.get("unrouted_items") or []
                         if isinstance(u, dict)
                         and u.get("item_index") in open_idx]
             if unrouted:
@@ -52404,8 +52951,8 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             # Why no worker was handed it, said where the reader looks
             # (DESIGN §8 *Delivery re-drive* rule 4): the probe is
             # held-out content, so only the item words it tested are named.
-            driven = set((st.data.get("delivery_redrive") or {})
-                         .get("items_driven") or [])
+            driven = {i for rd in rd_all
+                      for i in rd.get("items_driven") or []}
             for u in unrouted:
                 i = u["item_index"]
                 if u.get("reason") == "unreproducible":
@@ -52437,77 +52984,113 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             # A probe a measured conflict contested, for a person to decide
             # (rule 4): the item stays unmet, and the tests it conflicts
             # with are named. A fixer's objection is named as its words.
-            rd_ = st.data.get("delivery_redrive") or {}
-            for i, c in _redrive_contests_by_item(
-                    rd_.get("contested_probes")).items():
-                if i in open_idx:
-                    reasons.append(_redrive_contest_text(c))
-            for i, objs in _redrive_objections_by_item(
-                    rd_.get("probe_objections")).items():
-                if i in open_idx:
-                    reasons += [_redrive_objection_text(o) for o in objs]
+            for rd_ in rd_all:
+                for i, c in _redrive_contests_by_item(
+                        rd_.get("contested_probes")).items():
+                    if i in open_idx:
+                        reasons.append(_redrive_contest_text(c))
+                for i, objs in _redrive_objections_by_item(
+                        rd_.get("probe_objections")).items():
+                    if i in open_idx:
+                        reasons += [_redrive_objection_text(o) for o in objs]
     # A regressed bar is work: a run that changed nothing did not do it
     # (DESIGN §8 *Done is a fixed bar per task*).
-    regressed = (acc.get("settled_bar") or {}) if isinstance(acc, dict) else {}
-    if regressed.get("status") == "regressed" and not any_commits:
-        reasons.append(f"{int(regressed.get('failed') or 0)} test(s) that "
-                       "passed when this task last ended done fail on this "
-                       "tree, and the run changed nothing")
-    behaviour = st.data.get("existing_behaviour")
-    if isinstance(behaviour, dict) and behaviour.get("changed"):
-        # Behaviour an existing test pinned on the base, gone from a tree:
-        # the same as any new failure, whoever changed the test (DESIGN §8
-        # *What an existing test pins on the base holds on the tree that
-        # ships*). Of the tree that ships, or `_unmeasured_on_shipping_tree`
-        # says it was not measured.
-        text = _base_form_reason(
-            [r for r in behaviour["changed"] if isinstance(r, dict)])
-        reasons.append(_keyed(behaviour.get("tree_sha"), text, text))
-    if isinstance(behaviour, dict) and behaviour.get("literal_restored"):
-        # Text the task asked to move into the message files, back in the
-        # production code it left (DESIGN §8 *A broken base-form case whose
-        # cause is a change the run made is a question first*).
-        text = _literal_restored_reason(
-            [r for r in behaviour["literal_restored"] if isinstance(r, dict)])
-        reasons.append(_keyed(behaviour.get("tree_sha"), text, text))
-    ci_unmet = _ci_parity_unmet(st)
-    if ci_unmet:
-        ids = ", ".join(str(u.get("id")) for u in ci_unmet)
-        reasons.append(_keyed(
-            _commit_tree(st, (st.data.get("ci_parity") or {}).get(
-                "final", {}).get("sha")),
-            f"{len(ci_unmet)} of the repository's own merge check(s) red "
-            f"on the final tree: {ids}",
-            f"{len(ci_unmet)} of the repository's own merge check(s) red: "
-            + ids))
-    redrive = st.data.get("delivery_redrive")
-    # A red check the re-drive settled, typed (DESIGN §8 *A red check no
-    # kept change can close is handed once, then settled*, #958).
-    unclosable = ((redrive or {}).get("ci_unclosable")
-                  if isinstance(redrive, dict) else None) or {}
-    for u in ci_unmet:
-        got = unclosable.get(str(u.get("id")))
-        # Only while what the final tree reads is what it was settled on.
-        if isinstance(got, dict) and u.get("diagnostics") and set(
-                u["diagnostics"]) <= set(got.get("diagnostics") or []):
-            reasons.append(
-                f"merge check {u.get('id')} is red only in test file(s) this "
-                f"run added ({', '.join(got.get('files') or [])}), which no "
-                "change a re-drive round may keep can close: it was handed "
-                "to a re-drive worker once, then settled "
-                f"({got.get('reason')})")
-    for conflict in _redrive_conflicts(redrive):
-        if conflict.get("reason"):
-            reasons.append(str(conflict["reason"]))
-    residual_defects = _residual_defects_reason(st)
-    if residual_defects:
-        reasons.append(_keyed((_final_defects_record(st) or ({}, ""))[1],
-                              residual_defects, residual_defects))
+    # Each repository's bar.
+    for _alias, holder in _acceptance_holders(st.data):
+        acc = holder.get("acceptance")
+        regressed = ((acc.get("settled_bar") or {}) if isinstance(acc, dict)
+                     else {})
+        if regressed.get("status") == "regressed" and not any_commits:
+            reasons.append(f"{int(regressed.get('failed') or 0)} test(s) "
+                           "that passed when this task last ended done fail "
+                           "on this tree, and the run changed nothing")
+    # Each repository's base forms and merge checks, keyed to its own tree
+    # that ships.
+    for alias, holder in _repo_holders(st.data):
+        where = f"{alias}: " if alias else ""
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            behaviour = holder.get("existing_behaviour")
+            if isinstance(behaviour, dict) and behaviour.get("changed"):
+                # Behaviour an existing test pinned on the base, gone from a
+                # tree: the same as any new failure, whoever changed the
+                # test (DESIGN §8 *What an existing test pins on the base
+                # holds on the tree that ships*). Of the tree that ships, or
+                # `_unmeasured_on_shipping_tree` says it was not measured.
+                text = _base_form_reason(
+                    [r for r in behaviour["changed"] if isinstance(r, dict)])
+                reasons.append(
+                    where + _keyed(behaviour.get("tree_sha"), text, text))
+            if (isinstance(behaviour, dict)
+                    and behaviour.get("literal_restored")):
+                # Text the task asked to move into the message files, back
+                # in the production code it left (DESIGN §8 *A broken
+                # base-form case whose cause is a change the run made is a
+                # question first*).
+                text = _literal_restored_reason(
+                    [r for r in behaviour["literal_restored"]
+                     if isinstance(r, dict)])
+                reasons.append(
+                    where + _keyed(behaviour.get("tree_sha"), text, text))
+            ci_unmet = _ci_final_unmet(holder)
+            if ci_unmet:
+                ids = ", ".join(str(u.get("id")) for u in ci_unmet)
+                reasons.append(where + _keyed(
+                    _commit_tree(st, (holder.get("ci_parity") or {}).get(
+                        "final", {}).get("sha")),
+                    f"{len(ci_unmet)} of the repository's own merge "
+                    f"check(s) red on the final tree: {ids}",
+                    f"{len(ci_unmet)} of the repository's own merge "
+                    "check(s) red: " + ids))
+            redrive = holder.get("delivery_redrive")
+            # A red check the re-drive settled, typed (DESIGN §8 *A red
+            # check no kept change can close is handed once, then
+            # settled*, #958).
+            unclosable = ((redrive or {}).get("ci_unclosable")
+                          if isinstance(redrive, dict) else None) or {}
+            for u in ci_unmet:
+                got = unclosable.get(str(u.get("id")))
+                # Only while what the final tree reads is what it was
+                # settled on.
+                if isinstance(got, dict) and u.get("diagnostics") and set(
+                        u["diagnostics"]) <= set(got.get("diagnostics") or []):
+                    reasons.append(
+                        f"{where}merge check {u.get('id')} is red only in "
+                        "test file(s) this run added "
+                        f"({', '.join(got.get('files') or [])}), which no "
+                        "change a re-drive round may keep can close: it was "
+                        "handed to a re-drive worker once, then settled "
+                        f"({got.get('reason')})")
+    for _alias, holder in _repo_holders(st.data):
+        for conflict in _redrive_conflicts(holder.get("delivery_redrive")):
+            if conflict.get("reason"):
+                reasons.append(str(conflict["reason"]))
+    # Each repository's final conformance (`_repo_holders`), bound, so its
+    # record and `_keyed` read that repository's tree that ships.
+    for alias, _holder in _repo_holders(st.data):
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            residual_defects = _residual_defects_reason(st)
+            if residual_defects:
+                if alias:
+                    residual_defects = f"{alias}: {residual_defects}"
+                reasons.append(_keyed(
+                    (_final_defects_record(st) or ({}, ""))[1],
+                    residual_defects, residual_defects))
     reasons += _unclean_tree_reasons(st)
     # `done` only on what was measured on the tree that ships; a run with
     # no commits has nothing that ships to measure.
     if any_commits:
         reasons += _unmeasured_on_shipping_tree(st)
+        # Couplings no link made verifiable (DESIGN §6 *Link step*): the
+        # schedule's unlinkable pairs, and the links not applied in a tree
+        # that ships.
+        pairs = list(st.data.get("unverified_couplings") or [])
+        pairs += [p for p in _unlinked_shipping_pairs(st) if p not in pairs]
+        reasons += [_coupling_line(pair) for pair in pairs]
+    if any_commits and not _workspace_delivers(st):
+        # Nothing of a run of several repositories is delivered (stage 4):
+        # the change is measured, never `done` (IMPLEMENTATION §0.5 *Stage
+        # 3*, **The outcome at N>1**).
+        reasons.insert(0, MULTI_REPO_UNDELIVERED_REASON)
     if reasons:
         outcome = "unconverged"
     elif not any_commits:
@@ -52519,10 +53102,12 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
     # This decision read every held-out case the operator accepted so far
     # (DESIGN §8 *An operator accepts a held-out case the task does not
     # require*).
-    for s_ in (acc.get("sets") or []) if isinstance(acc, dict) else []:
-        rec = s_.get("operator_accepted") if isinstance(s_, dict) else None
-        if isinstance(rec, dict):
-            rec.pop("pending", None)
+    for _alias, holder in _acceptance_holders(st.data):
+        acc = holder.get("acceptance")
+        for s_ in (acc.get("sets") or []) if isinstance(acc, dict) else []:
+            rec = s_.get("operator_accepted") if isinstance(s_, dict) else None
+            if isinstance(rec, dict):
+                rec.pop("pending", None)
     st.save()
     if outcome == "done":
         # The task's settled bar, when it has none yet (DESIGN §8 *Done is a
@@ -52797,14 +53382,27 @@ def _coupling_line(pair: Sequence[str]) -> str:
 def _record_unverified_couplings(
     st: "State", subtasks: dict[str, dict], preds: dict[str, set[str]],
 ) -> None:
-    """The link step is not delivered (stage 3): every cross-repo dependency
-    of the schedule is recorded in `unverified_couplings` and reported."""
+    """Record in `unverified_couplings` only the cross-repo dependencies of
+    the schedule no link covers (DESIGN §6 *Link step*): a pair
+    `[provider, consumer]` with a link of the consumer to the provider that
+    the link step can render is verified; the rest are reported. Added to
+    the pairs already recorded, never in place of them. A link that could
+    not be applied in a tree is not one of these: it is recorded against
+    that tree (`_record_tree_links`)."""
     graph = _repo_dependency_graph(subtasks, preds)
-    pairs = sorted([provider, consumer]
-                   for consumer, providers in graph.items()
-                   for provider in providers)
-    st.data["unverified_couplings"] = pairs
-    _record_unavailable(st, "link_step")
+    ls = _link_step()
+    recorded = st.data.setdefault("unverified_couplings", [])
+    pairs = []
+    for consumer, providers in sorted(graph.items()):
+        links = _recorded_links(st, consumer)
+        for provider in sorted(providers):
+            if any(l["provider_repo"] == provider
+                   and l["ecosystem"] in ls.SUPPORTED_ECOSYSTEMS
+                   for l in links):
+                continue
+            if [provider, consumer] not in recorded:
+                pairs.append([provider, consumer])
+    recorded.extend(pairs)
     for pair in pairs:
         log(f"  {_coupling_line(pair)}: nothing is linked")
 
@@ -53557,7 +54155,7 @@ def _implementer_base_prompt(sid: str, leerie_dir: Path, caps: dict,
           "neither the codebase nor research can resolve; when false, you "
           "must make a best-effort decision and proceed)."]
     recipe_section = _format_provision_recipe_section(
-        (st.data.get("provision") or {}).get("recipe") or [],
+        _recorded_provision(st).get("recipe") or [],
         audience="implementer")
     if recipe_section is not None:
         up.append(recipe_section)
@@ -53867,18 +54465,25 @@ def _format_convention_docs_section(repo_root: Path) -> str | None:
 # The build, lint and test commands the run read from the repository
 # (`_discover_blt`; DESIGN §6½ *A repository's build, lint and test commands
 # are read from it*), set by phase 1½ and again on `resume`; None before.
-_DISCOVERED_BLT: dict[str, str] | None = None
+_DISCOVERED_BLTS: dict[str, dict[str, str]] = {}
 
 
-def _infer_build_lint_test(repo_root: Path) -> dict[str, str]:
+def _discovered_blt(alias: str | None = None) -> dict[str, str] | None:
+    """The commands read from `alias`'s repository (the bound one when
+    none is named); None before phase 1½ has read them."""
+    return _DISCOVERED_BLTS.get(alias or _repo_alias())
+
+
+def _infer_build_lint_test(repo_root: Path,
+                           alias: str | None = None) -> dict[str, str]:
     """The repository's build / lint / test commands where its
     `.leerie/config.toml` declares none: the ones the `blt_discovery` worker
-    read from it this run (`_DISCOVERED_BLT`). Empty strings — not
+    read from it this run (`_DISCOVERED_BLTS[alias]`). Empty strings — not
     applicable — for an axis the repository has no step for, and for every
     axis before phase 1½ has read them. There is no table of files to
     commands: which command a repository runs, and through which manager,
     is the repository's to say (DESIGN §6½)."""
-    found = _DISCOVERED_BLT or {}
+    found = _discovered_blt(alias) or {}
     return {ax: (found.get(ax) or "") for ax in ("build", "lint", "test")}
 
 
@@ -54621,16 +55226,6 @@ _DEFERRED_AXIS: dict = {"ran": False, "measured": False, "passed": None,
                         "summary": "deferred to the whole-tree pass"}
 
 
-# An axis of a run of several repositories, where leerie runs no repository's
-# command (`_workspace_delivers`): unmeasured, never green, and neither red nor
-# a reason to re-spend.
-_UNAVAILABLE_AXIS: dict = {
-    "ran": False, "measured": False, "passed": None, "command": "",
-    "unavailable": True,
-    "summary": "not measured: per-repository measurement is not delivered for "
-               "a run of several repositories (stage 3)"}
-
-
 def _axis_verdicts(measured: dict | None) -> dict[str, str]:
     """`"axis:<name>"` -> `pass` | `fail` | `unmeasured`: a conformer round's
     measured axes as the round ledger records them (DESIGN §14 *The round
@@ -54682,8 +55277,11 @@ def _load_blt_config(repo_root: Path) -> dict[str, str] | None:
     return out
 
 
-def resolve_blt(repo_root: Path) -> dict[str, str]:
-    """Return the effective build/lint/test commands for the repo.
+def resolve_blt(repo_root: Path,
+                alias: str | None = None) -> dict[str, str]:
+    """Return the effective build/lint/test commands for the repo, bound
+    as `alias` (the bound repository when none is named): only that
+    repository's `.leerie/config.toml` and the commands read from it.
 
     Resolution order (per axis):
     1. Declared value in .leerie/config.toml — wins unconditionally,
@@ -54693,7 +55291,7 @@ def resolve_blt(repo_root: Path) -> dict[str, str]:
     Logs which axes came from config vs inference so the conformer's worker
     log makes the source visible."""
     declared = _load_blt_config(repo_root)
-    inferred = _infer_build_lint_test(repo_root)
+    inferred = _infer_build_lint_test(repo_root, alias)
 
     if declared is None:
         log("BLT: no .leerie/config.toml — using inference for all axes")
@@ -55689,7 +56287,7 @@ def _append_conformer_context_sections(up: list[str], blt_results: dict[str, dic
     if baseline_section is not None:
         up.append(baseline_section)
     recipe_section = _format_provision_recipe_section(
-        (st.data.get("provision") or {}).get("recipe") or [],
+        _recorded_provision(st).get("recipe") or [],
         audience="conformer")
     if recipe_section is not None:
         up.append(recipe_section)
@@ -56260,7 +56858,7 @@ def _tests_verdict_of(st: "State", tree_sha: str | None) -> dict | None:
     """The failing-test-ID diff's verdict (`test_id_diff`) when it is of the
     tree whose content sha is `tree_sha` and its final side's IDs were
     known, else None: a verdict of another tree types nothing here."""
-    v = st.data.get("test_id_diff")
+    v = _repo_record(st.data).get("test_id_diff")
     if (not tree_sha or not isinstance(v, dict)
             or v.get("tree_sha") != tree_sha or v.get("ids_unknown")):
         return None
@@ -57012,7 +57610,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # (DESIGN §9 *The signal that continues the loop is a delta, not a
     # verdict*). `None` when the baseline was skipped or not captured,
     # which restores the pre-change absolute-verdict behaviour.
-    baseline = (st.data.get("conformance") or {}).get("_baseline")
+    baseline = (_repo_record(st.data).get("conformance") or {}).get("_baseline")
     # Snapshot the implementer's committed HEAD ONCE, before any conformer
     # round runs, for the clobber-survival check (DESIGN §9 *No clobbering
     # the implementer's work*). Must be captured here, not per-round: a
@@ -57031,29 +57629,22 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # set is the implementer's diff, and a conformer's own commits do not
     # widen what this subtask is responsible for.
     scoped_mode = st.data.get("subtask_tests") or "scoped"
-    delivers = _workspace_delivers(st)
-    subtask_axes: dict[str, str] = {}
-    blt_scope = "unavailable"
-    deferred: list[str] = []
-    if delivers:
-        blt = resolve_blt(repo_root)
-        changed = await _changed_files(worktree, run_branch)
-        subtask_axes, blt_scope = _select_subtask_axes(
-            blt, resolve_blt_scoped(repo_root), changed, run_branch,
-            scoped_mode, resolve_test_file_globs(repo_root),
-            direct=resolve_test_files_scoped(repo_root),
-            named_tests=[str(f) for f in subtask.get("files_likely_touched")
-                         or [] if isinstance(f, str)])
-        deferred = _deferred_axes(subtask_axes, blt, scoped_mode)
-    else:
-        _record_unavailable(st, "subtask_measurements")
+    blt = resolve_blt(repo_root)
+    changed = await _changed_files(worktree, run_branch)
+    subtask_axes, blt_scope = _select_subtask_axes(
+        blt, resolve_blt_scoped(repo_root), changed, run_branch,
+        scoped_mode, resolve_test_file_globs(repo_root),
+        direct=resolve_test_files_scoped(repo_root),
+        named_tests=[str(f) for f in subtask.get("files_likely_touched")
+                     or [] if isinstance(f, str)])
+    deferred = _deferred_axes(subtask_axes, blt, scoped_mode)
     if deferred:
         log(f"  {sid}: {', '.join(deferred)} deferred to the whole-tree pass "
             f"(no delta proxy for this diff)")
     # A command log, in `logs/`: the axes' output is the repository's, never
     # the conformer's transcript, which is under `logs/transcripts/` (DESIGN
     # §8 *What a worker ran is read from its own transcript*).
-    conf_log = leerie_dir / "logs" / f"{sid}-conformer-axes.log"
+    conf_log = _logs_dir(leerie_dir) / f"{sid}-conformer-axes.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
 
     async def _measure(label: str) -> dict[str, dict]:
@@ -57066,9 +57657,6 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # Recorded, not omitted -- see `_DEFERRED_AXIS`.
         for axis in deferred:
             measured[axis] = dict(_DEFERRED_AXIS)
-        if not delivers:
-            measured = {axis: dict(_UNAVAILABLE_AXIS)
-                        for axis in ("build", "lint", "tests")}
         return measured
 
     # The round open in the ledger and its latest measured axes: a round
@@ -57410,6 +57998,12 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
 # container has an empty worktree) and cheap against the shared
 # package-manager caches (DESIGN §6½).
 _DEPS_INSTALLED: set[str] = set()
+# The provider tips (`_provider_tips`) each tree's install and links were
+# made at, beside `_DEPS_INSTALLED`: a memo hit counts only while they equal
+# the tips now, so a provider's moved run branch re-keys the consumer's
+# install (`_install_key` folds them) and applies its links again (DESIGN §6
+# *Link step*). Empty for a tree with no links, and at N=1.
+_DEPS_PROVIDER_TIPS: dict[str, dict[str, str]] = {}
 # The subset of `_DEPS_INSTALLED` whose last install failed, each with the
 # number of installs that have failed there in a row: a memo hit answers
 # what the install did, never "installed", and installs again while that
@@ -57460,6 +58054,18 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # its commands' records say so (DESIGN §14 *Every repository command
     # leaves one record*).
     rerun: str | None = None
+    # The recipe of the repository the tree is a tree of (DESIGN §6 *The
+    # workspace*: each repository is provisioned on its own).
+    tree_alias = ((_tree_alias(Path(tree)) or _repo_alias())
+                  if _multi_repo() else None)
+    tips = (await asyncio.to_thread(_provider_tips, st, tree_alias)
+            if tree_alias else {})
+    if key in _DEPS_INSTALLED and _DEPS_PROVIDER_TIPS.get(key, {}) != tips:
+        # A provider's run branch moved since the install here: what it and
+        # the links were made against is not what the gates must read.
+        log(f"  {log_prefix}: a provider's run branch moved since the "
+            "install here — installing and linking again")
+        _DEPS_INSTALLED.discard(key)
     if key in _DEPS_INSTALLED:
         fails = _DEPS_FAILED.get(key)
         if fails is None:
@@ -57482,8 +58088,9 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
             rerun = "new_path"
     _DEPS_INSTALLED.add(key)
     _INSTALL_PATHS.add(key)
+    _DEPS_PROVIDER_TIPS[key] = tips
     ok = True
-    recipe = (st.data.get("provision") or {}).get("recipe") or []
+    recipe = _recorded_provision(st, tree_alias).get("recipe") or []
     # The repository's own install, as the repository runs it — its
     # manager's defaults, its `postinstall` — against the tree's stores: the
     # run's own, or in a tree a worker writes that side's cache, which it
@@ -57567,6 +58174,15 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
             prep = set()
     _PREP_READS.pop(key, None)
     snap_due = False
+    # A consumer's links (DESIGN §6 *Link step*): applied after each install
+    # entry, before its outputs are snapshotted, and in any case before the
+    # first build entry — over an install kept rather than run, a failed
+    # install, or a process restarted with no `_LINK_ENV` — so no build and
+    # no gate runs without them.
+    linked = False
+    # The provider copies this install's link applications made (`{copy:
+    # view}`): copied once per install, not per application.
+    copied: dict[str, str] = {}
 
     async def _snap() -> None:
         _INSTALL_OUTPUTS.pop(key, None)
@@ -57598,6 +58214,12 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                 continue
             if reused and e.get("kind") == "install":
                 continue
+            if e.get("kind") == "build" and tree_alias and not linked:
+                await _apply_links_or_report(
+                    st, tree_alias, tree, tips=tips, log_path=log_path,
+                    verbosity=verbosity, log_prefix=log_prefix,
+                    copied=copied)
+                linked = True
             if snap_due and e.get("kind") == "build":
                 await _snap()
                 snap_due = False
@@ -57665,6 +58287,12 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                     ok = False
                     _DEPS_FAIL_REASON[key] = (
                         f"install exited {rc}: {' '.join(e['command'])}")
+                if rc == 0 and e.get("kind") == "install" and tree_alias:
+                    await _apply_links_or_report(
+                        st, tree_alias, tree, tips=tips, log_path=log_path,
+                        verbosity=verbosity, log_prefix=log_prefix,
+                        copied=copied)
+                    linked = True
                 if e.get("kind") == "install" and made is not None:
                     post = await asyncio.to_thread(_ignored_paths, tree)
                     made = (made | (post - pre)
@@ -57688,6 +58316,10 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                     f"({type(ex).__name__}): {' '.join(e['command'])}")
         if snap_due:
             await _snap()
+        if tree_alias and not linked:
+            await _apply_links_or_report(
+                st, tree_alias, tree, tips=tips, log_path=log_path,
+                verbosity=verbosity, log_prefix=log_prefix, copied=copied)
     if is_view:
         # Kept with the tree it was read on: a measurement of any other one
         # takes nothing from it.
@@ -59343,15 +59975,561 @@ def _drain_reads(w: _ReadWatch) -> bool:
             (w.opened if mask & _IN_ISDIR else w.files).add(rel)
 
 
+_LINK_STEP_MOD = None
+
+
+def _link_step():
+    """The link step module (`orchestrator/link_step.py`), loaded beside
+    this file."""
+    global _LINK_STEP_MOD
+    if _LINK_STEP_MOD is None:
+        path = Path(__file__).resolve().with_name("link_step.py")
+        spec = importlib.util.spec_from_file_location("leerie_link_step", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("leerie_link_step", mod)
+        spec.loader.exec_module(mod)
+        _LINK_STEP_MOD = mod
+    return _LINK_STEP_MOD
+
+
+def _recorded_links(st: "State", alias: str) -> list[dict]:
+    """The validated links recorded for consumer `alias` at provision."""
+    if not _multi_repo():
+        return []
+    prov = ((st.data.get("repos") or {}).get(alias) or {}).get(
+        "provision") or {}
+    return list(prov.get("links") or [])
+
+
+def _provider_tips(st: "State", alias: str | None) -> dict[str, str]:
+    """{provider alias: tip SHA of its run branch} for every link of
+    consumer `alias`; empty with no links (and at N=1), so an install key
+    without links is what it always was. A tip git cannot read is `-`."""
+    if not alias:
+        return {}
+    run_id = getattr(st, "run_id", None)
+    run_dir = getattr(st, "run_dir", None)
+    if not run_id or not run_dir:
+        return {}
+    return _run_branch_tips(run_dir, run_id, [
+        l["provider_repo"] for l in _recorded_links(st, alias)])
+
+
+def _run_branch_tips(run_dir: str | Path, run_id: str,
+                     providers: Iterable[str]) -> dict[str, str]:
+    """{provider alias: tip SHA of the run branch `run_id` in its run
+    repository under `run_dir`} for each of `providers` now; "" when that
+    repository has no run branch yet (`phase_execute` has not cut it: the
+    provider has no unmerged change), `-` for a tip git cannot read.
+    Blocking git: an async caller runs it off the loop."""
+    out: dict[str, str] = {}
+    for prov in providers:
+        if prov in out:
+            continue
+        reg = _run_repo_path(run_dir, prov)
+        try:
+            # `for-each-ref` answers an absent ref with nothing and success,
+            # and a repository it cannot read with a failure: the two are
+            # told apart. No ref lies under the run branch's name
+            # (`_compute_run_branch`), so its pattern matches that ref only.
+            r = subprocess.run(
+                ["git", *_git_at(reg), "for-each-ref",
+                 "--format=%(objectname)",
+                 f"refs/heads/{_compute_run_branch(run_id)}"],
+                capture_output=True, text=True, check=False, timeout=30)
+            out[prov] = r.stdout.strip() if r.returncode == 0 else "-"
+        except (OSError, subprocess.TimeoutExpired):
+            out[prov] = "-"
+    return out
+
+
+def _tips_for_tree(st: "State", tree: str | Path) -> dict[str, str]:
+    """`_provider_tips` of the repository the tree `tree` belongs to."""
+    return _provider_tips(st, _tree_alias(tree)) if _multi_repo() else {}
+
+
+# The environment every command in a linked tree runs with (`_apply_links`),
+# by the tree's realpath: read by `_tree_store_env`, so the gates get it as
+# the install did. Leerie's own record, never the tree's: confined code
+# could write a file in the tree's stores, and no file it can write chooses
+# another command's environment.
+_LINK_ENV: dict[str, dict[str, str]] = {}
+
+
+# The provider link views each consumer tree holds (`_apply_links`), by the
+# tree's realpath: what a command in the tree is granted to read
+# (`_link_provider_reads`), and what keeps a view from being removed
+# (`_drop_unheld_link_views`). A view is held from before it is made.
+_LINK_VIEW_REFS: dict[str, set[str]] = {}
+
+
+def _link_provider_view_path(run_dir: str | Path, provider: str,
+                             tip: str) -> Path:
+    """The view of provider `provider` at its run branch tip `tip` that a
+    consumer's link reads: a peer view (`<run-dir>/worktrees.<provider>/
+    <prefix>-peer-link-<tip>`), so a measurement's grant reads it as it
+    reads a subtask's peer views (`_extra_view_reads`). One per tip: a view
+    never changes under a consumer installed against it."""
+    return _peer_view_path(Path(run_dir), provider, f"link-{tip}")
+
+
+def _link_provider_reads(tree: str | Path) -> list[Path]:
+    """The provider views the tree `tree`'s links read (`_LINK_VIEW_REFS`)
+    that exist: what a command in the tree, and a worker started there
+    (`_worker_grants`), is granted to read."""
+    if not _multi_repo():
+        return []
+    found = _tree_stores_dir(tree)
+    root = found[0] if found is not None else tree
+    held = _LINK_VIEW_REFS.get(os.path.realpath(root), ())
+    return sorted(Path(v) for v in held if Path(v).is_dir())
+
+
+async def _link_provider_view(st: "State", provider: str,
+                              held: set[str], tip: str) -> Path | None:
+    """Provider `provider`'s run branch at `tip` — the tip the consumer's
+    install was recorded at (`_DEPS_PROVIDER_TIPS`), never read again here,
+    so the links and that record agree — as its link view, added to `held`
+    (the consumer tree's `_LINK_VIEW_REFS`) before it is made, so no
+    removal takes it from under the tree. The view of one tip is made once
+    and never rebuilt for another: a moved tip is a new view beside it.
+    None when `tip` could not be read (`-`), or the view cannot be had,
+    which the caller records as a link not applied in its tree."""
+    if not tip or tip == "-":
+        return None
+    run_dir = Path(st.run_dir)
+    repo = _run_repo_path(run_dir, provider)
+    view = _link_provider_view_path(run_dir, provider, tip)
+    held.add(str(view))
+    # One maker of a view at a time: two consumer trees asking for the same
+    # tip at once would otherwise remove and add it under each other.
+    async with _link_view_lock(view):
+        if view.is_dir():
+            if await _branch_head_sha(str(view)) == tip:
+                return view
+            # A view of this very tip whose HEAD does not read as it: made
+            # again, at the same tip, only when no other tree holds it — one
+            # that does may be reading it, and a HEAD that failed to read
+            # once says nothing of its content. This tree then has none.
+            if any(str(view) in h for h in _LINK_VIEW_REFS.values()
+                   if h is not held):
+                return None
+        await asyncio.to_thread(_remove_peer_view, run_dir, provider, view)
+        add = await _worktree_add_detached_async(st, view, tip, repo=repo)
+        return view if add.returncode == 0 else None
+
+
+# The lock of each provider link view, by its path (`_link_provider_view`,
+# `_drop_unheld_link_views`), per event loop for the same cross-loop reason
+# as `_BLT_SEMS`.
+_LINK_VIEW_LOCKS: ("weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "
+                   "dict[str, asyncio.Lock]]") = weakref.WeakKeyDictionary()
+
+
+def _link_view_lock(view: Path) -> asyncio.Lock:
+    """The lock that serialises making and removing the link view `view`
+    on the running loop."""
+    locks = _LINK_VIEW_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    lock = locks.get(str(view))
+    if lock is None:
+        lock = locks[str(view)] = asyncio.Lock()
+    return lock
+
+
+def _release_link_views(tree: str | Path) -> None:
+    """Let go of what the tree `tree` holds of the link step
+    (`_LINK_VIEW_REFS`, `_LINK_ENV`) as leerie removes the tree: the next
+    `_drop_unheld_link_views` reaps a view no other tree holds."""
+    real = os.path.realpath(tree)
+    _LINK_VIEW_REFS.pop(real, None)
+    _LINK_ENV.pop(real, None)
+
+
+# The source of each running worker's own `_LINK_VIEW_REFS` key
+# (`_hold_worker_link_views`): never a realpath, so no tree's.
+_WORKER_LINK_HOLD_IDS = itertools.count()
+
+
+def _hold_worker_link_views(views: Iterable[str]) -> str | None:
+    """Hold the link views `views` a worker's grant names
+    (`_link_provider_reads` of its tree) for as long as the worker runs:
+    a re-link of its tree at a new tip lets the tree's old views go, and
+    `_drop_unheld_link_views` must not reap one the worker may still read
+    under its grant. Returns the hold's key for
+    `_release_worker_link_views`; None when the grant names none."""
+    held = {str(v) for v in views}
+    if not held:
+        return None
+    key = f"worker:{next(_WORKER_LINK_HOLD_IDS)}"
+    _LINK_VIEW_REFS[key] = held
+    return key
+
+
+def _release_worker_link_views(key: str | None) -> None:
+    """Let go of the hold `_hold_worker_link_views` made, as the worker
+    ends: the next `_drop_unheld_link_views` reaps a view no tree or other
+    worker holds."""
+    if key is not None:
+        _LINK_VIEW_REFS.pop(key, None)
+
+
+async def _drop_unheld_link_views(st: "State") -> None:
+    """Remove every provider link view (`_link_provider_view_path`) no tree
+    holds (`_LINK_VIEW_REFS`): a consumer lets one go only once its links
+    are applied again at another tip, and one an earlier process made is
+    held by no tree of this one, every tree applying its links again before
+    it is measured."""
+    run_dir = Path(st.run_dir)
+    held = set().union(*_LINK_VIEW_REFS.values())
+    prefix = _worktree_dirname(run_dir.name, "peer-link-")
+    for alias in _repo_aliases():
+        try:
+            names = os.listdir(_run_worktrees(run_dir, alias))
+        except OSError:
+            continue
+        for name in sorted(names):
+            view = _run_worktrees(run_dir, alias) / name
+            if not name.startswith(prefix) or str(view) in held:
+                continue
+            async with _link_view_lock(view):
+                # Held since the listing: a consumer is making it now.
+                if any(str(view) in h for h in _LINK_VIEW_REFS.values()):
+                    continue
+                await asyncio.to_thread(_remove_peer_view, run_dir, alias,
+                                        view)
+
+
+def _fresh_link_copy(run_dir: Path, view: Path, copy: Path) -> None:
+    """`copy`, beneath `run_dir`, made afresh as a copy of the provider
+    link view `view` without its `.git` (`_copytree_beneath`: a link is
+    copied as a link): what a link command installs from and may write."""
+    _remove_beneath(run_dir, copy)
+    _mkdir_private(copy, run_dir)
+    _copytree_beneath(view, run_dir, copy, ignore=lambda d, names: (
+        [".git"] if Path(d) == view else []))
+
+
+def _note_unlinked(unlinked: set[str], provider: str, consumer: str,
+                   why: str) -> None:
+    """Add `provider` to `unlinked`, the providers whose links one
+    application in a tree of `consumer` could not apply, and say so: it is
+    reported as an unlinkable pair is (DESIGN §6 *Link step*), never read
+    as a verified coupling."""
+    unlinked.add(provider)
+    log(f"  {_coupling_line([provider, consumer])}: {why}")
+
+
+def _record_tree_links(st: "State", consumer: str, tree_key: str,
+                       tree_id: str, unlinked: Iterable[str]) -> None:
+    """Record what the last application of consumer `consumer`'s links did
+    in the tree `tree_id` (`_links_tree_id`) whose committed tree is
+    `tree_key` (`unverified_links[consumer][tree_key][tree_id]`, the
+    providers it could not link, sorted), replacing what an earlier
+    application in that same tree recorded: several trees can stand at one
+    committed tree, each measured on its own, so none overwrites another's.
+    One that linked every provider removes the tree's entry, and a
+    committed tree or consumer left empty. Saved only when it changed;
+    nothing is written while every link applies."""
+    failed = sorted(set(unlinked))
+    every = st.data.get("unverified_links") or {}
+    by_sha = every.get(consumer) or {}
+    by_tree = by_sha.get(tree_key) or {}
+    if by_tree.get(tree_id, []) == failed:
+        return
+    if failed:
+        st.data.setdefault("unverified_links", {}).setdefault(
+            consumer, {}).setdefault(tree_key, {})[tree_id] = failed
+    else:
+        by_tree.pop(tree_id, None)
+        if not by_tree:
+            by_sha.pop(tree_key, None)
+        if not by_sha:
+            every.pop(consumer, None)
+        if not every:
+            st.data.pop("unverified_links", None)
+    st.save()
+
+
+def _unlinked_shipping_pairs(st: "State") -> list[list[str]]:
+    """`[provider, consumer]` for each link that could not be applied in a
+    tree measured at the consumer's tree that ships (`unverified_links` at
+    its `_shipping_trees` tree, in any physical tree there; DESIGN §6 *Link
+    step*), or in a tree whose committed tree could not be read (`-`:
+    whether it ships is unknown). A failure on a tree that does not ship,
+    or one a later application in that same tree undid, is not one. A
+    consumer whose run branch is not cut (`_run_branch_tips`' `""`) ships
+    nothing, so nothing is reported for it; one whose run branch or tree
+    that ships cannot be read has every entry reported: nothing shows the
+    links of what ships were applied."""
+    every = st.data.get("unverified_links") or {}
+    if not every:
+        return []
+    shipping = _shipping_trees(st)
+    branches = _run_branch_tips(st.run_dir, st.run_id, sorted(every))
+    out: list[list[str]] = []
+    for consumer, by_sha in sorted(every.items()):
+        if branches.get(consumer) == "":
+            continue
+        tree = ((shipping.get(consumer) if isinstance(shipping, Mapping)
+                 else shipping) if branches.get(consumer) != "-" else "")
+        keys = [tree, "-"] if tree else list(by_sha)
+        provs = sorted({p for k in keys
+                        for ps in (by_sha.get(k) or {}).values()
+                        for p in ps})
+        out += [[p, consumer] for p in provs]
+    return out
+
+
+async def _links_tree_key(tree: str | Path) -> str:
+    """The committed tree a tree's link record is kept under
+    (`_committed_tree_sha`, what `_shipping_trees` names for the tree that
+    ships), `-` when git cannot read it."""
+    return await _committed_tree_sha(str(tree)) or "-"
+
+
+def _links_tree_id(tree: str | Path) -> str:
+    """The physical tree a link record is of, among the trees at one
+    committed tree: the realpath of the tree's stores root
+    (`_tree_stores_dir`, the key `_LINK_VIEW_REFS` holds its views under),
+    else of the tree itself."""
+    found = _tree_stores_dir(tree)
+    return os.path.realpath(found[0] if found is not None else tree)
+
+
+async def _apply_links_or_report(st: "State", alias: str,
+                                 tree: str | Path, *, tips: Mapping[str, str],
+                                 log_path: Path, verbosity: str,
+                                 log_prefix: str,
+                                 copied: dict[str, str] | None = None
+                                 ) -> None:
+    """`_apply_links`, never raising: a link step that raises is a link
+    that could not be applied, so each of the consumer's providers with a
+    run branch is recorded for the tree (`_record_tree_links`, DESIGN §6
+    *Link step*), and the install's own verdict is left as the install made
+    it."""
+    try:
+        await _apply_links(st, alias, tree, tips=tips, log_path=log_path,
+                           verbosity=verbosity, log_prefix=log_prefix,
+                           copied=copied)
+    except Exception as ex:  # a link not applied, never a failed install
+        unlinked: set[str] = set()
+        for prov in sorted({l["provider_repo"]
+                            for l in _recorded_links(st, alias)}):
+            if tips.get(prov, "-") != "":
+                _note_unlinked(unlinked, prov, alias,
+                               f"the link step raised {type(ex).__name__}")
+        _record_tree_links(st, alias, await _links_tree_key(tree),
+                           _links_tree_id(tree), unlinked)
+
+
+async def _apply_links(st: "State", alias: str, tree: str | Path, *,
+                       tips: Mapping[str, str], log_path: Path,
+                       verbosity: str, log_prefix: str = "links",
+                       copied: dict[str, str] | None = None) -> None:
+    """Apply consumer `alias`'s links in the tree `tree`, after an install
+    and before the gates (DESIGN §6 *Link step*; an install reverts a
+    link). Each link reads its provider's view at the run branch tip. The
+    link's commands are repository commands, run confined
+    (`_measurement_grants`, the install kind, the provider views read
+    only) and past the task's forbid (`_blt_shell_argv`); its files lie
+    outside the tree, in the tree's own stores and, for Cargo, the tree's
+    home layer, which every command in the tree reads beneath its home.
+    The environment the gates need is `_LINK_ENV`'s for the tree. Each
+    provider is linked at its tip in `tips` (`_provider_tips`, as the
+    caller's install recorded them): one with no run branch yet (`""`) has
+    no unmerged change, so its links are not applied and nothing is
+    recorded for it. A link that cannot be applied is recorded against the
+    tree (`_record_tree_links`, replacing what its last application
+    recorded); nothing is installed from a registry. `copied` (`{copy:
+    view}`), shared by the applications of one install, keeps a provider
+    copy made at the same view rather than copying it again."""
+    every = _recorded_links(st, alias)
+    if not every:
+        return
+    unlinked: set[str] = set()
+    links = [l for l in every if tips.get(l["provider_repo"], "-") != ""]
+    found = _tree_stores_dir(tree)
+    if found is None:
+        # No stores to apply them in: the tree is measured unlinked, and
+        # says so.
+        for prov in sorted({l["provider_repo"] for l in links}):
+            _note_unlinked(unlinked, prov, alias,
+                           "the tree has no stores to link in")
+        # Linked to no view: it holds none.
+        _LINK_VIEW_REFS.pop(_links_tree_id(tree), None)
+        _record_tree_links(st, alias, await _links_tree_key(tree),
+                           _links_tree_id(tree), unlinked)
+        return
+    root, stores = found
+    _LINK_ENV.pop(os.path.realpath(root), None)
+    # The views this tree held stay held until its links are applied again
+    # (a command still reading one keeps its grant); the new ones are held
+    # from before they are made. However this application ends, the tree
+    # then holds the views it got, never what it held before.
+    held = _LINK_VIEW_REFS.setdefault(os.path.realpath(root), set())
+    views: dict[str, str] = {}
+    try:
+        run_dir = _run_dir_of(st)
+        ls = _link_step()
+        for prov in sorted({l["provider_repo"] for l in links}):
+            v = await _link_provider_view(st, prov, held,
+                                          tips.get(prov, "-"))
+            if v is not None:
+                views[prov] = str(v)
+        scratch = stores / LINK_SCRATCH_NAME
+        _mkdir_private(scratch, run_dir)
+        # A link command that installs from the provider builds there (a
+        # setuptools `build/` and `*.egg-info`, an npm `prepare`): it
+        # installs from a private copy of the view, made afresh in the tree's
+        # measurement directory, which the command writes; the view stays
+        # read-only.
+        copies: dict[str, str] = {}
+        for prov in sorted({l["provider_repo"] for l in links
+                            if l["ecosystem"] in ls.INSTALLED_FROM_COPY}
+                           & views.keys()):
+            copy = _measure_dir(st, root) / LINK_COPIES_NAME / prov
+            # Once per install: a later application of the same install, at the
+            # same view (so the same tip), installs from the copy made.
+            if (copied is None or copied.get(str(copy)) != views[prov]
+                    or not copy.is_dir()):
+                await asyncio.to_thread(_fresh_link_copy, run_dir,
+                                        Path(views[prov]), copy)
+                if copied is not None:
+                    copied[str(copy)] = views[prov]
+            copies[prov] = str(copy)
+        renders = ls.render_links(
+            links, str(root), views, str(scratch),
+            read=_reader_beneath(Path(root), *map(Path, views.values())),
+            exists=_exists_beneath(Path(root), *map(Path, views.values())),
+            consumer_repo=alias, install_from=copies)
+        reads = [Path(v) for v in views.values()]
+        grants = _measurement_grants(st, root, INSTALL_KIND, extra_reads=reads)
+        env: dict[str, str] = {}
+        patches: list[tuple[dict, tuple[str, str, str]]] = []
+        applied = 0
+        for r in renders:
+            prov = r.link["provider_repo"]
+            if not r.linked:
+                _note_unlinked(
+                    unlinked, prov, alias,
+                    f"{r.link['ecosystem']} {r.link['package']}: "
+                    + ("no view of the provider" if prov not in views
+                       else "the ecosystem has no link"))
+                continue
+            for path, content in r.files.items():
+                _write_beneath(run_dir, Path(path), content.encode(),
+                               mode=0o600)
+            for d in r.empty_dirs:
+                _remove_beneath(run_dir, Path(d))
+                _mkdir_private(Path(d), run_dir)
+            failed = ""
+            for command in r.commands:
+                try:
+                    argv = _blt_shell_argv(command, _forbidden_specs(st.data))
+                    with _command_purpose("install"):
+                        rc, _tail = await _run_streaming(
+                            argv, grants=grants,
+                            cwd=str(root / r.link["consumer_dir"]),
+                            env={**os.environ, **r.env},
+                            timeout=LINK_TIMEOUT_SEC,
+                            log_path=log_path,
+                            label=f"link: {' '.join(command)}",
+                            verbosity=verbosity)
+                except ForbiddenByTask as ex:
+                    failed = f"refused — {ex}"
+                except subprocess.TimeoutExpired:
+                    failed = f"timed out: {' '.join(command)}"
+                else:
+                    failed = "" if rc == 0 else (
+                        f"exited {rc}: {' '.join(command)}")
+                if failed:
+                    break
+            if failed:
+                _note_unlinked(unlinked, prov, alias,
+                               f"the link command {failed}")
+                continue
+            if r.cargo_patch is not None:
+                patches.append((r.link, r.cargo_patch))
+            env.update(r.env)
+            applied += 1
+        # Written whenever the consumer has a Cargo link, none taken
+        # included: the config names this application's patches, never an
+        # earlier one's view `_drop_unheld_link_views` removes.
+        if any(l["ecosystem"] == "cargo" for l in every):
+            applied -= await _apply_cargo_patches(
+                st, alias, root, patches, reads, unlinked, log_path=log_path,
+                verbosity=verbosity)
+        if env:
+            _LINK_ENV[os.path.realpath(root)] = env
+        log(f"  {log_prefix}: applied {applied} link(s) in {root.name}")
+    finally:
+        _LINK_VIEW_REFS[os.path.realpath(root)] = set(views.values())
+    _record_tree_links(st, alias, await _links_tree_key(root),
+                       _links_tree_id(root), unlinked)
+    await _drop_unheld_link_views(st)
+
+
+async def _apply_cargo_patches(
+        st: "State", alias: str, root: Path,
+        patches: list[tuple[dict, tuple[str, str, str]]],
+        reads: list[Path], unlinked: set[str], *, log_path: Path,
+        verbosity: str) -> int:
+    """Write `patches` (each link with its rendered patch) as the Cargo
+    config of the tree `root`'s home layer (`_tree_home_layer`: every
+    command in the tree reads it beneath its home, and it lies outside the
+    tree) — an empty config when there are none — then read from `cargo
+    metadata`, in each link's own consumer directory, whether its crate
+    resolves to its provider: a consumer lock pinning another version keeps
+    the registry's, and that provider is added to `unlinked`
+    (`_note_unlinked`). Returns how many patches were not taken."""
+    run_dir = _run_dir_of(st)
+    home = _tree_home_layer(root)
+    ls = _link_step()
+    _write_beneath(run_dir, home / ".cargo" / "config.toml",
+                   ls.cargo_config([p for _l, p in patches]).encode(),
+                   mode=0o600)
+    grants = _measurement_grants(st, root, MEASURE_KIND, extra_reads=reads)
+    missed = 0
+    for link, (_src, crate, pdir) in patches:
+        cwd = root / link["consumer_dir"]
+        try:
+            # The repository's own tool, so past the task's forbid like
+            # every link command (DESIGN §9).
+            argv = _blt_shell_argv(
+                ["cargo", "metadata", "--format-version", "1"],
+                _forbidden_specs(st.data))
+            with _command_purpose("install"):
+                r = await _run_confined_capture(
+                    argv, grants=grants, cwd=str(cwd), env=dict(os.environ),
+                    timeout=LINK_TIMEOUT_SEC, label="link: cargo metadata")
+            taken = r.returncode == 0 and ls.cargo_linked(
+                r.stdout if isinstance(r.stdout, str)
+                else r.stdout.decode(errors="replace"), crate, pdir)
+            why = ("the consumer's Cargo.lock keeps another version of "
+                   f"{crate}" if r.returncode == 0
+                   else f"cargo metadata exited {r.returncode}")
+        except ForbiddenByTask as ex:
+            taken, why = False, f"cargo metadata refused — {ex}"
+        except subprocess.TimeoutExpired:
+            taken, why = False, "cargo metadata timed out"
+        if not taken:
+            missed += 1
+            _note_unlinked(unlinked, link["provider_repo"], alias, why)
+    return missed
+
+
 def _install_key(repo: Path, tip: str, recipe: list,
-                 reads: InstallReads) -> str | None:
+                 reads: InstallReads,
+                 providers: Mapping[str, str] | None = None) -> str | None:
     """The install key of `tip` (`_install_keys`' first), or None."""
-    keys = _install_keys(repo, tip, recipe, reads)
+    keys = _install_keys(repo, tip, recipe, reads, providers)
     return keys[0] if keys is not None else None
 
 
 def _install_keys(repo: Path, tip: str, recipe: list,
-                  reads: InstallReads) -> tuple[str, str] | None:
+                  reads: InstallReads,
+                  providers: Mapping[str, str] | None = None,
+                  ) -> tuple[str, str] | None:
     """The install key of `tip` and its tracked-listing key, from one
     listing (DESIGN §8 *A view moves to the next tip when the install's
     inputs are unchanged*). The install key: the recipe's `install` entries
@@ -59388,6 +60566,11 @@ def _install_keys(repo: Path, tip: str, recipe: list,
             h.update(json.dumps([e["command"], e.get("working_dir") or ".",
                                  e.get("env") or {}], sort_keys=True
                                 ).encode() + b"\0")
+    # The provider repositories' run-branch tips of the consumer's links: a
+    # moved provider reinstalls the consumer (DESIGN §6 *Link step*).
+    for alias, sha in sorted((providers or {}).items()):
+        h.update(b"p " + os.fsencode(alias) + b"\0" + os.fsencode(sha)
+                 + b"\0")
     files, opened = reads
     for path in sorted(files):
         h.update(b"f " + os.fsencode(path) + b"\0"
@@ -60008,6 +61191,17 @@ def _kept_install_moved(tree_key: str,
         _DEPS_KEPT[tree_key] = made[1][0]
 
 
+async def _install_provider_tips(st: "State", tree_key: str
+                                 ) -> dict[str, str]:
+    """The provider tips the install just made in the tree at `tree_key`
+    was made at (`_DEPS_PROVIDER_TIPS`), so its key is that install's; read
+    now (`_tips_for_tree`, off the loop) only for a tree with no record."""
+    made_at = _DEPS_PROVIDER_TIPS.get(tree_key)
+    if made_at is not None:
+        return dict(made_at)
+    return await asyncio.to_thread(_tips_for_tree, st, tree_key)
+
+
 async def _record_view_install(st: "State", view_key: str,
                                reads: InstallReads) -> None:
     """Record, for the committed view at `view_key`, the install key of its
@@ -60025,14 +61219,15 @@ async def _record_view_install(st: "State", view_key: str,
     kept_entry = _KEPT_TREES.get(view_key)
     if kept_entry is not None:
         reg, tip = kept_entry
-        recipe = (st.data.get("provision") or {}).get("recipe") or []
+        recipe = _tree_recipe(st, view_key)
+        tips = await _install_provider_tips(st, view_key)
         keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                       reads)
+                                       reads, tips)
         snap = _INSTALL_OUTPUTS.get(view_key)
         if keys is not None and snap is not None:
             ikey = keys[0]
             _KEPT_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
-            _KEYED_INPUTS[ikey] = (list(recipe), reads)
+            _KEYED_INPUTS[ikey] = (list(recipe), reads, tips)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
             # Persisted for a resumed process (DESIGN §8 *A kept tree's
@@ -60042,16 +61237,17 @@ async def _record_view_install(st: "State", view_key: str,
     for tree_key, (tip, path) in list(_VIEWS.items()):
         if os.path.realpath(path) != view_key:
             continue
-        recipe = (st.data.get("provision") or {}).get("recipe") or []
+        recipe = _tree_recipe(st, view_key)
+        tips = await _install_provider_tips(st, view_key)
         reg = await asyncio.to_thread(_view_repo, st, tree_key)
         keys = (await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                        reads)
+                                        reads, tips)
                 if reg is not None else None)
         snap = _INSTALL_OUTPUTS.get(view_key)
         if keys is not None and snap is not None:
             ikey = keys[0]
             _VIEW_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
-            _KEYED_INPUTS[ikey] = (list(recipe), reads)
+            _KEYED_INPUTS[ikey] = (list(recipe), reads, tips)
             _adopt_install_store(view_key, ikey)
             _TREE_INSTALL_KEYS[view_key] = ikey
         return
@@ -60125,18 +61321,24 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
             "committed view*)")
     key = os.path.realpath(tree)
     have = _VIEWS.get(key)
-    if have and have[0] == tip and have[1].is_dir():
-        return have[1]
     wt = _helper_worktree_path(st, f"view-{Path(key).name}")
+    tips = await asyncio.to_thread(_tips_for_tree, st, wt)
+    # Kept while the tip stands and its providers' tips are the ones its
+    # install and links were made at (`_DEPS_PROVIDER_TIPS`): a moved
+    # provider re-keys the install (`_install_keys`), so the view is moved
+    # or replaced as for a moved tip.
+    if have and have[0] == tip and have[1].is_dir() and \
+            _DEPS_PROVIDER_TIPS.get(os.path.realpath(have[1]), tips) == tips:
+        return have[1]
     # The view moves to the new tip, its install kept, when the install's
     # inputs are the same there and the install is as leerie's last install
     # left it (DESIGN §8 *A view moves to the next tip when the install's
     # inputs are unchanged*).
     made = _VIEW_INSTALLS.get(os.path.realpath(wt))
     if have and have[1].is_dir() and made is not None:
-        recipe = (st.data.get("provision") or {}).get("recipe") or []
+        recipe = _tree_recipe(st, wt)
         now = await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                      made[2])
+                                      made[2], tips)
         if now is not None and now[0] == made[0] and \
                 await asyncio.to_thread(_move_view, reg, wt, tip, made[1]):
             _VIEWS[key] = (tip, wt)
@@ -60155,6 +61357,7 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
         _rmtree_owned(_stores_home(wt.parent.parent) / TREE_STORES_DIRNAME
                       / wt.name)
     await asyncio.to_thread(_remove)
+    _release_link_views(wt)
     _VIEWS.pop(key, None)
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
     _DEPS_REUSED.discard(os.path.realpath(wt))
@@ -61119,36 +62322,70 @@ def _set_final_diff_gap(st: "State", detail: str | None) -> None:
     entry saying the failing-test-ID diff could not be measured on the tree
     that ships (DESIGN §8 *Delivery re-drive*, *The final diff describes the
     tree that ships*) — listed whether or not a required item names the test
-    outcome. One entry, the latest tree's."""
-    _replace_gaps(st, FINAL_DIFF_GAP_SOURCE,
-                  [{"source": FINAL_DIFF_GAP_SOURCE, "detail": detail}]
-                  if detail else [])
+    outcome. One entry, the latest tree's (one per
+    repository, `_replace_repo_gap`)."""
+    _replace_repo_gap(st, FINAL_DIFF_GAP_SOURCE, detail)
+
+
+def _replace_repo_gap(st: "State", source: str, detail: str | None, *,
+                      save: str = "on_change") -> None:
+    """Record (`detail`) or clear (None) `source`'s one "Needs human
+    verification" entry of a per-repository step: at several repositories
+    one per repository, the bound one's, each naming it as `repo`, so one
+    repository's step never replaces another's. `save` as `_replace_gaps`'."""
+    alias = _repo_alias() if _multi_repo() else None
+    _replace_gaps(st, source,
+                  [{"source": source, "detail": detail,
+                    **({"repo": alias} if alias else {})}]
+                  if detail else [],
+                  match=(lambda e: e.get("repo") == alias) if alias else None,
+                  save=save)
 
 
 TEST_SELECTION_GAP_SOURCE = "test_selection_limit"
 
 
 async def _test_selection_limit_check(st: "State",
-                                      staging: str | Path) -> dict | None:
+                                      staging: str | Path | None
+                                      ) -> dict | None:
     """Leerie's own test runs held against the task's limit on which tests
     may run (DESIGN §9 *A limit the task puts on which tests run binds
     leerie's own runs*): every record of the run's `commands.ndjson` that
     declares `test_files` (`_command_tests`) is `checked`; one that ran the
     axis command whole, or named a file outside the test case files any
-    commit of the run touched (`<baseline>..HEAD` of `staging`), is a
-    violation. None without a limit or a baseline."""
+    commit of the run touched in its repository, is a violation. What the
+    run touched is `<baseline>..HEAD` of `staging` at one repository; at
+    several, of each repository's own staging from its own baseline, and a
+    record is of the repository whose tree its `cwd` is in (DESIGN §6 *The
+    workspace*). None without a limit or a baseline."""
     limit = _test_selection_limit(getattr(st, "data", None))
-    base = ((((getattr(st, "data", None) or {}).get("conformance") or {})
-             .get("_baseline") or {}).get("sha") or "")
-    if limit is None or not base:
+    if limit is None:
         return None
-    r = await _run_proc(["git", *_tree_git_args(str(staging)), "log", "-z",
-                         "--format=", "--name-only", f"{base}..HEAD"],
-                        cwd=str(staging))
-    globs = resolve_test_file_globs(st.repo_root)
-    touched = {p.strip("\n") for p in (r.stdout.split("\0")
-                                        if r.returncode == 0 else [])}
-    allowed = {p for p in touched if p and _is_test_case_file(p, globs)}
+    # The test case files the run touched, by repository (None at one).
+    allowed: dict[str | None, set[str]] = {}
+    for alias in (_repo_aliases() if _multi_repo() else [None]):
+        with (_bound_repo(alias) if alias else contextlib.nullcontext()):
+            base = (((_repo_record(getattr(st, "data", None) or {})
+                      .get("conformance") or {}).get("_baseline") or {})
+                    .get("sha") or "")
+            if not base:
+                return None
+            tree = str(_staging_path(st.run_dir) if alias else staging)
+            r = await _run_proc(["git", *_tree_git_args(tree), "log", "-z",
+                                 "--format=", "--name-only", f"{base}..HEAD"],
+                                cwd=tree)
+            globs = resolve_test_file_globs(st.repo_root)
+        touched = {p.strip("\n") for p in (r.stdout.split("\0")
+                                            if r.returncode == 0 else [])}
+        allowed[alias] = {p for p in touched
+                          if p and _is_test_case_file(p, globs)}
+
+    def _repo_of(rec: dict) -> str | None:
+        if not _multi_repo():
+            return None
+        found = _tree_stores_dir(rec.get("cwd"))
+        return _tree_alias(found[0]) if found else None
+
     checked = 0
     violations: list[dict] = []
     path = Path(st.run_dir) / COMMANDS_RECORD_NAME
@@ -61161,7 +62398,8 @@ async def _test_selection_limit_check(st: "State",
         if not isinstance(files, list):
             violations.append({"argv": argv, "whole": True})
             continue
-        outside = sorted(str(f) for f in files if f not in allowed)
+        own = allowed.get(_repo_of(rec), set())
+        outside = sorted(str(f) for f in files if f not in own)
         if outside:
             violations.append({"argv": argv, "outside": outside})
     return {"limit": limit["limit"], "checked": checked,
@@ -61170,7 +62408,7 @@ async def _test_selection_limit_check(st: "State",
 
 async def _settle_test_selection_limit(st: "State", rows: list[dict],
                                        normalized: list[dict],
-                                       staging: str | Path) -> dict | None:
+                                       staging: str | Path | None) -> dict | None:
     """Final delivery detection's reading of leerie's own test runs against
     the task's limit (`_test_selection_limit_check`): copied as
     `command_records` onto each row whose required item states the limit
@@ -61247,7 +62485,10 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
                "the task limits test runs to the test files the run added "
                f"or touched (\"{(limit or {}).get('evidence_quote', '')}\")")
     data = getattr(st, "data", None) or {}
-    base = (((data.get("conformance") or {}).get("_baseline") or {})
+    # The baseline of the repository the tree belongs to.
+    rec = ((data.get("repos") or {}).get(_tree_alias(tree)) or {}
+           if _multi_repo() else data)
+    base = (((rec.get("conformance") or {}).get("_baseline") or {})
             .get("sha") or "")
     if not base:
         log(f"  {log_prefix}: tests not run here — {because}; "
@@ -62568,6 +63809,7 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                        check=False)
         _rmtree_owned(wt)
         _DEPS_INSTALLED.discard(os.path.realpath(wt))
+        _release_link_views(wt)
 
     weak = set(intermittent)
     memo_key = _base_verdict_memo_key(base_sha, cmd, replace, remove_base)
@@ -62734,11 +63976,13 @@ _SCOPED_BASE_MISSES: dict[tuple[str, str], str] = {}
 
 
 def _scoped_base_record(st: "State") -> dict | None:
-    """`state.data["scoped_base"]` when it is of the current base commit
-    (`conformance._baseline.sha`), else None."""
-    sha = str(((st.data.get("conformance") or {}).get("_baseline") or {})
+    """The bound repository's `scoped_base` (`_repo_record`: `state.data`
+    at one repository) when it is of that repository's current base commit
+    (`conformance._baseline.sha`), else None. Kept beside the baseline it is
+    keyed by, so two repositories' never evict each other."""
+    sha = str(((_repo_record(st.data).get("conformance") or {}).get("_baseline") or {})
               .get("sha") or "")
-    rec = st.data.get("scoped_base")
+    rec = _repo_record(st.data).get("scoped_base")
     if not sha or not isinstance(rec, dict) or rec.get("sha") != sha:
         return None
     return rec
@@ -62749,13 +63993,14 @@ async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
     """Measure the base side of a scoped replacement (DESIGN §9 *The base is
     measured with the scoped command too*): every one of `files` not yet
     recorded for the base commit is run on it with the same scoped runner,
-    once, and kept in `state.data["scoped_base"]`. A baseline measurement —
+    once, and kept in the bound repository's `scoped_base` (`_repo_record`).
+    A baseline measurement —
     `worker_timeout_sec`, as the final measurement it pairs with — in the
     kept `confirm-base` tree B* reuses. A file the base lacks is recorded
     `absent`; one whose measurement gave no verdict, with its reason, kept
     in state when the same run would give none again, else only for this
     process (`_SCOPED_BASE_MISSES`)."""
-    sha = str(((st.data.get("conformance") or {}).get("_baseline") or {})
+    sha = str(((_repo_record(st.data).get("conformance") or {}).get("_baseline") or {})
               .get("sha") or "")
     if not sha:
         # No base was recorded: there is no commit to measure.
@@ -62764,7 +64009,7 @@ async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
     if rec is None:
         rec = {"sha": sha, "files": {}, "failing_ids": [],
                "failing_id_files": {}}
-        st.data["scoped_base"] = rec
+        _repo_record(st.data)["scoped_base"] = rec
     need = sorted({str(f) for f in files if f}
                   - set(rec["files"])
                   - {f for (s, f) in _SCOPED_BASE_MISSES if s == sha})
@@ -62856,7 +64101,7 @@ def _baseline_for(st: "State", tests: dict | None) -> dict | None:
     base has measured. Then a copy whose `tests` axis is that measurement:
     red when the base fails any of their tests, green only when every
     failing test's file has a base verdict and the base fails none."""
-    base = (st.data.get("conformance") or {}).get("_baseline")
+    base = (_repo_record(st.data).get("conformance") or {}).get("_baseline")
     if (not isinstance(tests, dict) or not tests.get("scoped_replacement")
             or not isinstance(base, dict)):
         return base
@@ -62936,7 +64181,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     again first (`_retry_failed_baseline`), and a prior verdict whose base
     install failed is never reused."""
     await _retry_failed_baseline(st, caps, log_path=log_path)
-    base_ids = st.data.get("baseline_failing_ids")
+    base_ids = _repo_record(st.data).get("baseline_failing_ids")
     tests = (post or {}).get("tests") or {}
     scoped = bool(tests.get("scoped_replacement"))
     # The base's IDs unknown (no report on it, a timeout, a failed install,
@@ -62984,7 +64229,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     # that committed nothing): a second confirm would only re-measure noise.
     if tree_sha is None:
         tree_sha = await _view_tree_sha(st, staging)
-    prior = st.data.get("test_id_diff") or {}
+    prior = _repo_record(st.data).get("test_id_diff") or {}
     same = (tree_sha and prior.get("tree_sha") == tree_sha
             and not prior.get("base_install_failed")
             and bool(prior.get("ids_unknown")) == ids_unknown
@@ -63004,7 +64249,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
                                          and prior.get("discovery_deferred")):
         return prior
     cmd = tests.get("command") or ""
-    base_sha = ((st.data.get("conformance") or {}).get("_baseline")
+    base_sha = ((_repo_record(st.data).get("conformance") or {}).get("_baseline")
                 or {}).get("sha") or ""
     if not base_sha:
         base_sha = await _merge_base_sha(
@@ -63072,7 +64317,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
                        **({"discovery_deferred": True}
                           if disc.get("deferred") else {}))
         verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
-        st.data["test_id_diff"] = verdict
+        _repo_record(st.data)["test_id_diff"] = verdict
         st.save()
         _set_confirm_budget_gap(st, _FINAL_DIFF_SITE, [])
         return verdict
@@ -63139,7 +64384,7 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         c: id_files.get(c) for c in all_cand
         if c not in _settled_ids(verdict) and c not in answered})
     verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
-    st.data["test_id_diff"] = verdict
+    _repo_record(st.data)["test_id_diff"] = verdict
     st.save()
     return verdict
 
@@ -63835,7 +65080,7 @@ async def _capture_conformance_baseline(
     container/provisioning could not make the repo green before starting —
     the operator's signal to suspect provisioning / memory / missing deps,
     distinct from a genuinely red base branch."""
-    conf = st.data.get("conformance") or {}
+    conf = _repo_record(st.data).get("conformance") or {}
     if conf.get("_baseline") is not None:
         log("phase 4: base-health baseline already captured — skipping (resume)")
         # The measured peak outlives the process that measured it; the caps
@@ -63856,7 +65101,7 @@ async def _capture_conformance_baseline(
 
     log("phase 4: capturing base-tree health baseline on staging")
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
-    log_path = st.run_dir / "logs" / "base-baseline.log"
+    log_path = _logs_dir(st.run_dir) / "base-baseline.log"
 
     # Install the provision recipe into staging so the suite can run.
     # Deps live only in worktrees (§6½); staging starts bare. Failure to
@@ -63895,13 +65140,13 @@ async def _capture_conformance_baseline(
     red = [a for a in ("build", "lint", "tests")
            if _axis_measured(axes[a]) and not axes[a].get("passed")]
     baseline = {"axes": axes, "red_axes": red, "sha": base_sha}
-    conf = st.data.setdefault("conformance", {})
+    conf = _repo_record(st.data).setdefault("conformance", {})
     conf["_baseline"] = baseline
     # The base side of the failing-test-ID diff (DESIGN §9 *Which failures
     # are new*): None when no structured report could be read, which keeps
     # the axis verdict in charge downstream.
     _ids = (axes.get("tests") or {}).get("failing_ids")
-    st.data["baseline_failing_ids"] = (
+    _repo_record(st.data)["baseline_failing_ids"] = (
         list(_ids) if isinstance(_ids, list)
         # A base measured without its dependencies fails everything: its
         # IDs would make every final failure read as the base's own.
@@ -63951,7 +65196,7 @@ async def _retry_failed_baseline(st: "State", caps: dict, *,
     baseline's axes, `red_axes` and `baseline_failing_ids`, and True is
     returned. Staging has moved on, so the base cannot be measured there.
     Advisory: never raises past git or the measurement."""
-    conf = st.data.get("conformance") or {}
+    conf = _repo_record(st.data).get("conformance") or {}
     base = conf.get("_baseline")
     if not isinstance(base, dict):
         return False
@@ -63989,10 +65234,10 @@ async def _retry_failed_baseline(st: "State", caps: dict, *,
         return False
     red = [a for a in ("build", "lint", "tests")
            if _axis_measured(axes.get(a)) and not axes[a].get("passed")]
-    conf = st.data.setdefault("conformance", {})
+    conf = _repo_record(st.data).setdefault("conformance", {})
     conf["_baseline"] = {**base, "axes": axes, "red_axes": red}
     ids = (axes.get("tests") or {}).get("failing_ids")
-    st.data["baseline_failing_ids"] = (list(ids) if isinstance(ids, list)
+    _repo_record(st.data)["baseline_failing_ids"] = (list(ids) if isinstance(ids, list)
                                        else None)
     st.save()
     log("  base-baseline: the base is measured with its dependencies now"
@@ -64363,7 +65608,7 @@ def _ci_axis_env(st: "State", axis: str) -> dict[str, str]:
     (`ci_parity.axis_env`, from `_ci_command_env_map`), {} when it declares
     none. Every run of the axis takes it — its whole command or a scoped
     form of it, on any tree — so base and final are measured alike."""
-    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    ci = _repo_record(getattr(st, "data", None) or {}).get("ci_parity")
     envs = ci.get("axis_env") if isinstance(ci, dict) else None
     got = envs.get(axis) if isinstance(envs, dict) else None
     return dict(got) if isinstance(got, dict) else {}
@@ -64387,7 +65632,7 @@ def _axis_ci_check(st: "State", cmd: str,
         inline, argv = _peel_env_prefix(shlex.split((cmd or "").strip()))
     except ValueError:
         return None
-    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    ci = _repo_record(getattr(st, "data", None) or {}).get("ci_parity")
     if not argv or not isinstance(ci, dict):
         return None
     if ci.get("baseline_done"):
@@ -64457,7 +65702,7 @@ def _ci_argv_env(st: "State", argv: list[str],
     (after its leading assignments, `_peel_env_prefix`) `argv` begins with,
     longest first, since every form of an axis takes it;
     else {}. Mechanical: argv words, typed fields."""
-    ci = (getattr(st, "data", None) or {}).get("ci_parity")
+    ci = _repo_record(getattr(st, "data", None) or {}).get("ci_parity")
     ci = ci if isinstance(ci, dict) else {}
     checks = ci.get("checks")
     if checks is None:
@@ -64603,18 +65848,29 @@ def _ci_coverage_fired(rec: dict, final_pcts: dict, touched: list[str],
 
 def _ci_parity_unmet(st: "State") -> list[dict]:
     """The final tree's confirmed-red merge checks — the record a delivery
-    re-drive reads (DESIGN §9). Empty when CI parity did not run."""
+    re-drive reads (DESIGN §9). Empty when CI parity did not run. Every
+    repository's (`_ci_parity_unmet_from`)."""
     return _ci_parity_unmet_from(st.data)
 
 
 def _ci_parity_unmet_from(data: dict) -> list[dict]:
     """`_ci_parity_unmet` over a plain state dict (the PR renderer has no
-    `State`); only dict entries."""
-    ci = data.get("ci_parity") if isinstance(data, dict) else None
+    `State`); only dict entries. Every repository's record is read
+    (`_repo_holders`); at several, each entry names its repository as
+    `repo`, which the stored entry does not carry."""
+    return [({**u, "repo": alias} if alias else u)
+            for alias, holder in _repo_holders(data)
+            for u in _ci_final_unmet(holder)]
+
+
+def _ci_final_unmet(record: dict) -> list[dict]:
+    """The confirmed-red merge checks of one repository's record's final
+    CI-parity verdict; only dict entries."""
+    ci = record.get("ci_parity")
     final = ci.get("final") if isinstance(ci, dict) else None
     unmet = final.get("unmet") if isinstance(final, dict) else None
-    return ([u for u in unmet if isinstance(u, dict)]
-            if isinstance(unmet, list) else [])
+    return [u for u in (unmet if isinstance(unmet, list) else [])
+            if isinstance(u, dict)]
 
 
 async def _ci_worktree(st: "State", name: str, sha: str, *,
@@ -64661,6 +65917,7 @@ def _ci_teardown(st: "State", wt: Path) -> None:
                     "--force", str(wt)], capture_output=True, check=False)
     _rmtree_owned(wt)
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
+    _release_link_views(wt)
 
 
 async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
@@ -64680,7 +65937,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     for e in rec.get("env") or []:
         if e.get("name"):
             env[str(e["name"])] = str(e.get("value") or "")
-    log_path = st.run_dir / "logs" / "ci" / f"{label}.log"
+    log_path = _logs_dir(st.run_dir) / "ci" / f"{label}.log"
     with contextlib.suppress(OSError):
         log_path.unlink()
     timeout = float(caps.get("worker_timeout_sec")
@@ -64790,31 +66047,39 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
     ask = {k: rec.get(k) for k in ("id", "kind", "argv", "cwd", "env",
                                    "source")}
     tail = _ci_log_text(srun)[-2000:]
+    prompt = (
+        "Repository root: the current working directory. One merge check's "
+        "strict form could not launch where its plain command runs.\n\n"
+        "The check:\n" + json.dumps(ask, indent=1)
+        + "\n\nIts strict form: " + json.dumps(old)
+        + "\nWhy it gave no measurement: " + str(_ci_run_unmeasured(srun))
+        + "\nThe end of its output:\n" + tail
+        + "\n\nReturn `checks` holding exactly this one check, with the "
+        "same id and plain argv, whose `strict_argv` runs in the plain "
+        "argv's launch context per the system prompt (`[]` when none can), "
+        "and `excluded` empty.")
     st.bump_workers(caps)
     try:
         async with _judge_checkout(st, staging, "ci-checks-strict",
                                    rev=base_sha) as cwd:
-            res = await claude_p(
-                user_prompt=(
-                    "Repository root: the current working directory. One "
-                    "merge check's strict form could not launch where its "
-                    "plain command runs.\n\nThe check:\n"
-                    + json.dumps(ask, indent=1)
-                    + "\n\nIts strict form: " + json.dumps(old)
-                    + "\nWhy it gave no measurement: "
-                    + str(_ci_run_unmeasured(srun))
-                    + "\nThe end of its output:\n" + tail
-                    + "\n\nReturn `checks` holding exactly this one check, "
-                    "with the same id and plain argv, whose `strict_argv` "
-                    "runs in the plain argv's launch context per the system "
-                    "prompt (`[]` when none can), and `excluded` empty."),
-                system_prompt=_load_prompt("ci_checks"),
-                schema_key="ci_checks", cwd=str(cwd),
-                allowed_tools=INSPECT_TOOLS, max_turns=40,
-                autonomous=False, caps=caps, st=st,
-                model=models.get("ci_checks", MODEL_DEFAULT),
-                effort=efforts.get("ci_checks"),
-                sid=f"ci-checks-strict-{rec['id']}")
+
+            async def _once(feedback: list[str]) -> dict:
+                # Held to the bound repository, as discovery's answer is
+                # (`_resend_repo_mismatches`), each re-send a worker of
+                # its own.
+                if feedback:
+                    st.bump_workers(caps)
+                return _ingest_subtask_result("ci_checks", await claude_p(
+                    user_prompt="\n\n".join([prompt, *feedback]),
+                    system_prompt=_load_prompt("ci_checks"),
+                    schema_key="ci_checks", cwd=str(cwd),
+                    allowed_tools=INSPECT_TOOLS, max_turns=40,
+                    autonomous=False, caps=caps, st=st,
+                    model=models.get("ci_checks", MODEL_DEFAULT),
+                    effort=efforts.get("ci_checks"),
+                    sid=f"ci-checks-strict-{rec['id']}"), _repo_alias())
+
+            res = await _resend_repo_mismatches(_once, caps, "ci_checks")
     except (WorkerError, subprocess.TimeoutExpired) as e:
         return [], [f"ci_checks failed: {_brief_worker_exc(e)}"]
     got = [c for c in res.get("checks") or [] if isinstance(c, dict)]
@@ -64900,7 +66165,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     (DESIGN §8 *A round's checks run cheapest first*)."""
     t0 = time.monotonic()
     installed = await _ensure_worktree_deps(
-        str(tree), st, caps, log_path=st.run_dir / "logs" / "ci-parity.log",
+        str(tree), st, caps, log_path=_logs_dir(st.run_dir) / "ci-parity.log",
         verbosity="quiet", label_prefix=f"ci-{side}", log_prefix="ci parity")
     done = set() if done is None else done
     # In a kept tree, the prerequisites already run at its commit, across
@@ -64912,7 +66177,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     if at is None or held is None or held[0] != at[1]:
         held = None
     ran = set(held[1]) if held is not None else set()
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     recorded = ci.get("checks") if isinstance(ci, dict) else None
     # Only a selected check passed provenance (`_ci_check_problems`): its
     # env is the step's, traced to the file it cites.
@@ -65090,26 +66355,36 @@ async def _ci_discover(staging: Path, st: "State", caps: dict,
     files = _ci_config_files(staging)
     if not files:
         return {"skipped": "no CI configuration or blocking hook file"}
+    prompt = ("Repository root: the current working directory. CI "
+              "and hook files found there:\n"
+              + "\n".join(f"- {f}" for f in files)
+              + "\n\nList every merge-gating check this repository's "
+              "CI and blocking git hooks run, per the system prompt, "
+              "and return the JSON object per your schema.")
     st.bump_workers(caps)
     try:
         # Its own checkout of the base, never staging (DESIGN §8 *A worker
         # that does not commit never runs in a tree leerie measures*):
         # widened by --dangerously-skip-permissions, its tools run builds.
         async with _judge_checkout(st, staging, "ci-checks") as cwd:
-            res = await claude_p(
-                user_prompt=(
-                    "Repository root: the current working directory. CI "
-                    "and hook files found there:\n"
-                    + "\n".join(f"- {f}" for f in files)
-                    + "\n\nList every merge-gating check this repository's "
-                    "CI and blocking git hooks run, per the system prompt, "
-                    "and return the JSON object per your schema."),
-                system_prompt=_load_prompt("ci_checks"),
-                schema_key="ci_checks", cwd=str(cwd),
-                allowed_tools=INSPECT_TOOLS, max_turns=40,
-                autonomous=False, caps=caps, st=st,
-                model=models.get("ci_checks", MODEL_DEFAULT),
-                effort=efforts.get("ci_checks"), sid="ci-checks")
+
+            async def _once(feedback: list[str]) -> dict:
+                # Held to the bound repository: one naming another is
+                # asked again (`_resend_repo_mismatches`), each re-send a
+                # worker of its own.
+                if feedback:
+                    st.bump_workers(caps)
+                return _ingest_subtask_result("ci_checks", await claude_p(
+                    user_prompt="\n\n".join([prompt, *feedback]),
+                    system_prompt=_load_prompt("ci_checks"),
+                    schema_key="ci_checks", cwd=str(cwd),
+                    allowed_tools=INSPECT_TOOLS, max_turns=40,
+                    autonomous=False, caps=caps, st=st,
+                    model=models.get("ci_checks", MODEL_DEFAULT),
+                    effort=efforts.get("ci_checks"), sid="ci-checks"),
+                    _repo_alias())
+
+            res = await _resend_repo_mismatches(_once, caps, "ci_checks")
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  ci parity: ci_checks failed ({_brief_worker_exc(e)}) — "
             "skipped (advisory)")
@@ -65191,9 +66466,11 @@ def _browser_suite_candidate(recs: list[dict], tree: Path,
 
 
 def _browser_suite(st: "State") -> dict | None:
-    """The run's browser channel: `ci_parity.browser_suite` when code saw it
-    run here (`viable`), else None."""
-    return _browser_suite_of(getattr(st, "data", None))
+    """The bound repository's browser channel: its `ci_parity.browser_suite`
+    when code saw it run here (`viable`), else None."""
+    data = getattr(st, "data", None)
+    return _browser_suite_of(_repo_record(data) if isinstance(data, dict)
+                             else data)
 
 
 def _browser_suite_of(data: object) -> dict | None:
@@ -65370,7 +66647,7 @@ async def _discover_ci_checks(
     build/lint/test commands, by axis); `_capture_ci_parity_baseline` runs
     what it found. Idempotent: a recorded discovery, or a finished baseline,
     is kept."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if isinstance(ci, dict) and ("discovery" in ci
                                  or ci.get("baseline_done")):
         return
@@ -65388,15 +66665,23 @@ async def _discover_ci_checks(
     for a, env in envs.items():
         log(f"  ci parity: the {a} axis runs in its CI environment "
             f"({', '.join(sorted(env))[:200]})")
-    st.data["ci_parity"] = {"discovery": disc, "axis_env": envs}
+    _repo_record(st.data)["ci_parity"] = {"discovery": disc, "axis_env": envs}
     st.save()
 
 
-# The run's base CI-parity baseline while it runs beside the waves, by run
-# directory (DESIGN §9 *The base's merge checks run beside the waves*): a
-# per-process handle, never run state — a resume starts it again from
-# `ci_parity.baseline_done`, keeping `ci_parity.baseline_progress`.
-_CI_PARITY_BASELINE_TASKS: dict[str, asyncio.Task] = {}
+# The run's base CI-parity baselines while they run beside the waves, one
+# per repository, by run directory and alias (DESIGN §9 *The base's merge
+# checks run beside the waves*; §6 *The workspace*: each repository's own
+# record): a per-process handle, never run state — a resume starts each
+# again from its `ci_parity.baseline_done`, keeping its
+# `ci_parity.baseline_progress`.
+_CI_PARITY_BASELINE_TASKS: dict[tuple[str, str], asyncio.Task] = {}
+
+
+def _ci_parity_baseline_keys(st: State) -> list[tuple[str, str]]:
+    """The run's entries in `_CI_PARITY_BASELINE_TASKS`: every
+    repository's baseline still held, whatever is bound."""
+    return [k for k in _CI_PARITY_BASELINE_TASKS if k[0] == str(st.run_dir)]
 
 
 async def _capture_ci_parity_baseline(
@@ -65412,14 +66697,14 @@ async def _capture_ci_parity_baseline(
     the waves*), registered for the run and returned, awaited by
     `_await_ci_parity_baseline`. None when nothing is left to run. Advisory
     and idempotent (`ci_parity.baseline_done`)."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if isinstance(ci, dict) and ci.get("baseline_done"):
         return None
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return None
     await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
-    found = st.data.get("ci_parity") or {}
+    found = _repo_record(st.data).get("ci_parity") or {}
     disc = found.get("discovery") or {}
     ci = {"baseline_done": True, "config_files": disc.get("config_files")
           or [], "excluded_by_worker": disc.get("excluded") or [],
@@ -65432,7 +66717,7 @@ async def _capture_ci_parity_baseline(
     if disc.get("skipped"):
         ci["skipped"] = disc["skipped"]
         ci["checks"] = []
-        st.data["ci_parity"] = ci
+        _repo_record(st.data)["ci_parity"] = ci
         st.save()
         log(f"  ci parity: skipped — {disc['skipped']}")
         return None
@@ -65440,7 +66725,7 @@ async def _capture_ci_parity_baseline(
     task = asyncio.create_task(_run_ci_parity_baseline(
         st, caps, ci, list(disc.get("checks") or []), staging, models,
         efforts))
-    _CI_PARITY_BASELINE_TASKS[str(st.run_dir)] = task
+    _CI_PARITY_BASELINE_TASKS[(str(st.run_dir), _repo_alias())] = task
     return task
 
 
@@ -65449,7 +66734,7 @@ def _ci_baseline_progress(st: State, base_sha: str) -> dict:
     (`ci_parity.baseline_progress`): `{base_sha, prepare_sec?,
     checks{id: record}, browser_suite?}`, {} when none was saved at that
     commit (DESIGN §9 *The base's merge checks run beside the waves*)."""
-    found = st.data.get("ci_parity")
+    found = _repo_record(st.data).get("ci_parity")
     got = found.get("baseline_progress") if isinstance(found, dict) else None
     if not isinstance(got, dict) or got.get("base_sha") != base_sha:
         return {}
@@ -65463,7 +66748,7 @@ def _ci_baseline_progress_keep(st: State, base_sha: str, key: str,
     `_ci_prepare` wall as `prepare_sec` and the browser suite's record as
     `browser_suite` (`key`), a check's record under `checks` by its id.
     Discovery's record stays whole; the finished baseline replaces both."""
-    found = st.data.get("ci_parity")
+    found = _repo_record(st.data).get("ci_parity")
     if not isinstance(found, dict):
         return
     prog = {"base_sha": base_sha, **_ci_baseline_progress(st, base_sha)}
@@ -65507,7 +66792,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     if checks and wt is None:
         ci["skipped"] = f"no base worktree at {str(base_sha)[:12]}"
         ci["checks"] = []
-        st.data["ci_parity"] = ci
+        _repo_record(st.data)["ci_parity"] = ci
         st.save()
         log(f"  ci parity: skipped — {ci['skipped']}")
         return
@@ -65674,51 +66959,54 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     await _establish_browser_suite(
         st, caps, ci, base_sha,
         kept=_ci_baseline_progress(st, base_sha).get("browser_suite"))
-    st.data["ci_parity"] = ci
+    _repo_record(st.data)["ci_parity"] = ci
     st.save()
 
 
 async def _await_ci_parity_baseline(st: State) -> None:
-    """Wait for the run's base CI-parity baseline running beside the waves
-    (DESIGN §9 *The base's merge checks run beside the waves*); a no-op when
-    none is. Under `asyncio.shield`: a reader cancelled while it waits
-    leaves the baseline running. Advisory, as CI parity is: an error is
-    logged and the run proceeds without it; a `WorkerError` stops the run."""
-    task = _CI_PARITY_BASELINE_TASKS.get(str(st.run_dir))
-    if task is None:
-        return
-    try:
-        await asyncio.shield(task)
-    except WorkerError:
-        raise
-    except asyncio.CancelledError:
-        if not task.cancelled():
+    """Wait for the run's base CI-parity baselines running beside the waves,
+    every repository's (DESIGN §9 *The base's merge checks run beside the
+    waves*): what reads CI parity after the waves reads each repository's;
+    a no-op when none is. Under `asyncio.shield`: a reader cancelled while
+    it waits leaves the baselines running. Advisory, as CI parity is: an
+    error is logged and the run proceeds without it; a `WorkerError` stops
+    the run."""
+    for key in _ci_parity_baseline_keys(st):
+        task = _CI_PARITY_BASELINE_TASKS[key]
+        try:
+            await asyncio.shield(task)
+        except WorkerError:
             raise
-    except Exception as e:
-        log(f"phase 4: CI parity baseline errored "
-            f"({type(e).__name__}: {e}); proceeding without it")
-    _CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
+        except asyncio.CancelledError:
+            if not task.cancelled():
+                raise
+        except Exception as e:
+            log(f"phase 4: CI parity baseline errored "
+                f"({type(e).__name__}: {e}); proceeding without it")
+        _CI_PARITY_BASELINE_TASKS.pop(key, None)
 
 
 async def _cancel_ci_parity_baseline(st: State) -> None:
-    """Cancel the run's base CI-parity baseline if it is still running and
-    wait for its trees' teardown: nothing will read it (DESIGN §9 *The
-    base's merge checks run beside the waves*). It is not recorded as done,
-    so a resume runs it again at the same cut, keeping what it finished
-    there (`ci_parity.baseline_progress`). One that already ended in an
-    error no reader awaited has it logged, as a reader would."""
-    task = _CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
-    if task is None:
-        return
-    if not task.done():
+    """Cancel the run's base CI-parity baselines still running, every
+    repository's, and wait for their trees' teardown: nothing will read
+    them (DESIGN §9 *The base's merge checks run beside the waves*). None is
+    recorded as done, so a resume runs each again at the same cut, keeping
+    what it finished there (its `ci_parity.baseline_progress`). One that already
+    ended in an error no reader awaited has it logged, as a reader would."""
+    tasks = [_CI_PARITY_BASELINE_TASKS.pop(k)
+             for k in _ci_parity_baseline_keys(st)]
+    running = [t for t in tasks if not t.done()]
+    for task in running:
         task.cancel()
+    if running:
         # `wait`, not `await task`: a cancellation of the caller itself
         # still propagates.
-        await asyncio.wait([task])
-    err = None if task.cancelled() else task.exception()
-    if err is not None:
-        log(f"phase 4: CI parity baseline errored "
-            f"({type(err).__name__}: {err}); proceeding without it")
+        await asyncio.wait(running)
+    for task in tasks:
+        err = None if task.cancelled() else task.exception()
+        if err is not None:
+            log(f"phase 4: CI parity baseline errored "
+                f"({type(err).__name__}: {err}); proceeding without it")
 
 
 def _ci_gate_argv(rec: dict) -> list[str]:
@@ -65729,7 +67017,7 @@ def _ci_gate_argv(rec: dict) -> list[str]:
 def _ci_gating_recs(st: "State") -> list[dict]:
     """The checks the baseline made gates or ratchets — the ones every
     measurement of a later tree runs, in their recorded order."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if not isinstance(ci, dict):
         return []
     return [r for r in ci.get("checks") or []
@@ -65804,7 +67092,7 @@ def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
     the ids `raw` names are replaced whole, the commit's other results are
     kept. `prepare_sec` (`_ci_prepare`'s wall) is read by
     `_ci_recorded_sec`. Saved by the caller."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if not isinstance(ci, dict) or not sha:
         return
     memo = dict(ci.get("measured") or {})
@@ -65844,7 +67132,7 @@ def _ci_result_holds(rec: dict, res: object) -> bool:
 def _ci_recorded_results(st: "State", sha: str) -> dict[str, dict]:
     """Commit `sha`'s kept results per check id (`ci_parity.measured`), {}
     when none."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     memo = ci.get("measured") if isinstance(ci, dict) else None
     got = memo.get(sha) if isinstance(memo, dict) and sha else None
     res = got.get("results") if isinstance(got, dict) else None
@@ -65870,7 +67158,7 @@ def _ci_recorded_sec(st: "State") -> float | None:
     each check's `base.wall_sec` plus `ci_parity.prepare_sec`. None when no
     check gates or neither holds them all."""
     recs = _ci_gating_recs(st)
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if not recs or not isinstance(ci, dict):
         return None
 
@@ -65931,7 +67219,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     commit*).
     Persists `ci_parity.final` and returns the unmet list. Advisory;
     idempotent per final commit."""
-    ci = st.data.get("ci_parity")
+    ci = _repo_record(st.data).get("ci_parity")
     if not isinstance(ci, dict) or not ci.get("checks"):
         return []
     recs = _ci_gating_recs(st)
@@ -66344,7 +67632,7 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     recs = _ci_gating_recs(st)
     if not recs or not pre_sha or not post_sha or pre_sha == post_sha:
         return {}
-    ci = st.data["ci_parity"]
+    ci = _repo_record(st.data)["ci_parity"]
     out: dict = {"pre_sha": pre_sha, "post_sha": post_sha,
                  "checks": [r["id"] for r in recs], "broke": [],
                  "pre_existing": [], "resource_affected": [],
@@ -66896,10 +68184,18 @@ def _acceptance_case_ids_relative(data: dict) -> dict:
     `_parse_runner_report` took the tree recorded absolute, per-worktree IDs
     (DESIGN §8 *A case has one name in every tree*); read through here — on
     every `State.load` and by `_prior_delivery_residual` — a resumed run and
-    the next run's residual compare like with like. Idempotent."""
-    acc = data.get("acceptance") if isinstance(data, dict) else None
-    if not isinstance(acc, dict):
-        return data
+    the next run's residual compare like with like. Idempotent. Every
+    repository's record (`_acceptance_holders`)."""
+    for _alias, holder in _acceptance_holders(data):
+        acc = holder.get("acceptance")
+        if isinstance(acc, dict):
+            holder["acceptance"] = _acceptance_ids_relative(acc)
+    return data
+
+
+def _acceptance_ids_relative(acc: dict) -> dict:
+    """One held-out record with its case IDs made relative
+    (`_acceptance_case_ids_relative`)."""
     rels: set[str] = set()
 
     def _gather(x: object) -> None:
@@ -66914,7 +68210,7 @@ def _acceptance_case_ids_relative(data: dict) -> dict:
                 _gather(v)
     _gather(acc)
     if not rels:
-        return data
+        return acc
 
     def _fix(x: object) -> object:
         if isinstance(x, str):
@@ -66925,8 +68221,7 @@ def _acceptance_case_ids_relative(data: dict) -> dict:
             return {(_case_id_relative(k, rels) if isinstance(k, str)
                      else k): _fix(v) for k, v in x.items()}
         return x
-    data["acceptance"] = _fix(acc)
-    return data
+    return _fix(acc)
 
 
 def _acceptance_set_broken(set_: dict) -> bool:
@@ -67018,13 +68313,16 @@ def _acceptance_repair_fails(results: list[dict], sets: list[dict]) -> bool:
 def _acceptance_operator_pending(data: dict) -> bool:
     """Whether the operator accepted held-out cases since the run's outcome
     was last decided: a set record whose `operator_accepted.pending` the
-    verb set and `_decide_outcome` has not yet cleared."""
-    acc = data.get("acceptance") if isinstance(data, dict) else None
-    sets = acc.get("sets") if isinstance(acc, dict) else None
-    return any(isinstance(s_, dict)
+    verb set and `_decide_outcome` has not yet cleared. Any repository's."""
+    for _alias, holder in _acceptance_holders(data):
+        acc = holder.get("acceptance")
+        sets = acc.get("sets") if isinstance(acc, dict) else None
+        if any(isinstance(s_, dict)
                and isinstance(s_.get("operator_accepted"), dict)
                and s_["operator_accepted"].get("pending") is True
-               for s_ in (sets if isinstance(sets, list) else []))
+               for s_ in (sets if isinstance(sets, list) else [])):
+            return True
+    return False
 
 
 def _acceptance_counted_files(set_: dict) -> set[str] | None:
@@ -67094,6 +68392,32 @@ def _acceptance_work_fails(results: list[dict], sets: list[dict]) -> bool:
                                                r.get("failing_files") or [],
                                                r.get("failing_cases"))
                for r in _acceptance_measured(results) if not r["passed"])
+
+
+def _acceptance_residual_across(data: dict) -> dict | None:
+    """A run's held-out residual as the next run reads it
+    (`_acceptance_residual_unbroken`), over every repository's record: at
+    several, the counts summed, a flag set when any repository's is, and
+    each case named with its repository."""
+    found = [(alias, got) for alias, holder in _acceptance_holders(data)
+             if (got := _acceptance_residual_unbroken(
+                 ((holder.get("acceptance") or {}).get("gate") or {})
+                 .get("residual"),
+                 (holder.get("acceptance") or {}).get("sets") or []))]
+    if not _multi_repo():
+        return found[0][1] if found else None
+    if not found:
+        return None
+    return {
+        "failing_sets": sum(int(r.get("failing_sets") or 0)
+                            for _a, r in found),
+        "total_sets": sum(int(r.get("total_sets") or 0) for _a, r in found),
+        "unmeasured_final": any(r.get("unmeasured_final")
+                                for _a, r in found),
+        "held_back_failing_sets": sum(
+            int(r.get("held_back_failing_sets") or 0) for _a, r in found),
+        "cases": [f"{alias}:{c}" for alias, r in found
+                  for c in r.get("cases") or []]}
 
 
 def _acceptance_residual_unbroken(residual: dict | None,
@@ -67201,16 +68525,13 @@ def _prior_delivery_residual(st: "State") -> dict | None:
         except OSError:
             continue
         gate = data.get("delivery_gate") or {}
-        acc_residual = ((data.get("acceptance") or {}).get("gate")
-                        or {}).get("residual")
         # Final detection's verdict, when it ran, is the latest word on
         # the shipped tree (DESIGN §8 *Delivery detection*).
         unmet_after = ((gate.get("unmet_final") if "unmet_final" in gate
                         else gate.get("unmet_after")) or [])
         contract_after = gate.get("contract_after") or {}
         residual: dict = {}
-        acc_residual = _acceptance_residual_unbroken(
-            acc_residual, (data.get("acceptance") or {}).get("sets") or [])
+        acc_residual = _acceptance_residual_across(data)
         if acc_residual:
             # Held-out acceptance residual (DESIGN §8 *Held-out acceptance
             # tests*): the case NAMES that still failed — never test
@@ -67238,8 +68559,9 @@ def _prior_delivery_residual(st: "State") -> dict | None:
             # owner, or is recorded as reaching none*).
             still = {u.get("item_index") for u in unmet_after
                      if isinstance(u, dict)}
-            unrouted = [u for u in ((data.get("delivery_redrive") or {})
-                                    .get("unrouted_items") or [])
+            unrouted = [u for _a, h in _repo_holders(data)
+                        for u in ((h.get("delivery_redrive") or {})
+                                  .get("unrouted_items") or [])
                         if isinstance(u, dict)
                         and u.get("item_index") in still]
             if unrouted:
@@ -67249,9 +68571,10 @@ def _prior_delivery_residual(st: "State") -> dict | None:
                     for u in unrouted[:3]]
         # The repository's own merge checks that run left red (DESIGN §9
         # *The repository's own merge checks run too*): typed, never output.
-        ci_final = (data.get("ci_parity") or {}).get("final") or {}
-        ci_unmet = [u for u in (ci_final.get("unmet") or [])
-                    if isinstance(u, dict)]
+        # Every repository's, named by its repository at several.
+        ci_unmet = [({**u, "id": f"{a}: {u.get('id')}"} if a else u)
+                    for a, h in _repo_holders(data)
+                    for u in _ci_final_unmet(h)]
         if ci_unmet:
             residual["ci_unmet"] = [
                 {"id": str(u.get("id"))[:80], "why": u.get("why"),
@@ -67329,10 +68652,11 @@ def _executed_commands_digest(entries: list[tuple[str, str]]) -> str:
     return "\n".join(e for e, _c in entries)
 
 
-def _executed_command_entries(leerie_dir: Path, repo_root: Path,
+def _executed_command_entries(leerie_dir: Path, repo_root: Path | None,
                               max_entries: int = 40,
                               tail_chars: int = 300,
-                              repro_command: str | None = None
+                              repro_command: str | None = None,
+                              blt_verbs: Collection[str] | None = None
                               ) -> list[tuple[str, str]]:
     """The run's build/lint/test executions, extracted from the workers'
     registered transcripts (`_worker_transcripts`) for the delivery judge (DESIGN §8 *Execution-shaped items are
@@ -67349,14 +68673,16 @@ def _executed_command_entries(leerie_dir: Path, repo_root: Path,
     log-heavy run (newest workers first, so the final-conformer's and
     late conformers' runs — the ones that verify the shipping tree —
     survive truncation)."""
-    verbs = set(_blt_verbs(repo_root)) | _repro_verbs(repro_command)
+    verbs = (set(blt_verbs) if blt_verbs is not None
+             else set(_blt_verbs(repo_root))) | _repro_verbs(repro_command)
     if not verbs:
         return []
     entries: list[tuple[str, str]] = []
     # Registered transcripts only: `logs/` also holds leerie's runs of the
     # repository's commands, whose output the code under measurement prints
     # (DESIGN §8 *What a worker ran is read from its own transcript*).
-    for sid, lf in _worker_transcripts(leerie_dir / "logs"):
+    for sid, lf in [t for d in _every_logs_dir(leerie_dir)
+                    for t in _worker_transcripts(d)]:
         for kind, inp, result in _iter_log_tool_use(lf):
             if kind != "Bash":
                 continue
@@ -67450,13 +68776,14 @@ class _ExecutedRecord(str):
     # evidence (`_verify_delivery_cite`).
     base_status: dict
     # The commit the run started from (`_acceptance_own_start`): what an
-    # `UNCHANGED:<pathspec>` cite is diffed against. None verifies none.
-    own_start: str | None
+    # `UNCHANGED:<pathspec>` cite is diffed against. None verifies none. At
+    # several repositories `{alias: commit}`, read for the cite's `repo`.
+    own_start: "str | Mapping[str, str] | None"
 
     def __new__(cls, text: str, own: str = "",
                 workers: Iterable[tuple[str, str]] = (),
                 base_status: dict | None = None,
-                own_start: str | None = None
+                own_start: "str | Mapping[str, str] | None" = None
                 ) -> "_ExecutedRecord":
         obj = super().__new__(cls, text)
         obj.own = own
@@ -67464,6 +68791,20 @@ class _ExecutedRecord(str):
         obj.base_status = dict(base_status or {})
         obj.own_start = own_start or None
         return obj
+
+
+def _cite_scope(cite: object, tree: str | Path, cache: dict | None
+                ) -> tuple[str | Path, dict | None]:
+    """The tree a citation of a whole-change worker is read in, and its
+    memo: `tree` and `cache` themselves at one repository; at several the
+    child of the workspace tree the citation's `repo` names
+    (`_repo_tree`), with that repository's own memo inside `cache`, so two
+    repositories' equal paths are never one entry."""
+    if not _multi_repo():
+        return tree, cache
+    repo = cite.get("repo") if isinstance(cite, dict) else None
+    memo = cache if cache is not None else {}
+    return _repo_tree(tree, repo), memo.setdefault(("REPO", repo), {})
 
 
 def _delivery_cite_rel(path: str, tree: str | Path) -> str:
@@ -67674,14 +69015,22 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
     `unchanged_unmeasured` for `path: "UNCHANGED:<pathspec>"`
     (`_verify_unchanged_cite`). Substring checks after NFC/whitespace
     normalisation with backslashes removed from both sides
-    (`_delivery_cite_norm`) — never a parse of the judge's prose."""
+    (`_delivery_cite_norm`) — never a parse of the judge's prose. At
+    several repositories `tree` is a workspace tree, read in the child the
+    citation's `repo` names (`_cite_scope`)."""
+    tree, cache = _cite_scope(cite, tree, cache)
     path = str(cite.get("path") or "").strip()
     quote = cite.get("quote") if isinstance(cite.get("quote"), str) else ""
     head = path.upper()
+    # The run's own start in the repository the citation is read in: at
+    # several repositories the record holds one per alias.
+    own = getattr(record, "own_start", None)
+    if isinstance(own, Mapping):
+        own = own.get(cite.get("repo"))
     if head == "ABSENT_ADDED" or head.startswith("ABSENT_ADDED:"):
         return _verify_added_absent_cite(
             quote, path.split(":", 1)[1].strip() if ":" in path else "",
-            tree, getattr(record, "own_start", None), cache), 0, 0
+            tree, own, cache), 0, 0
     if head == "ABSENT" or head.startswith("ABSENT:"):
         raw = quote.strip()
         if not raw:
@@ -67700,8 +69049,7 @@ def _delivery_cite_located(cite: dict, tree: str | Path, record: str,
         return memo[key], 0, 0
     if head.startswith("UNCHANGED:"):
         return _verify_unchanged_cite(
-            path.split(":", 1)[1].strip(), tree,
-            getattr(record, "own_start", None), cache), 0, 0
+            path.split(":", 1)[1].strip(), tree, own, cache), 0, 0
     q = _delivery_cite_norm(quote)
     short = len(q) < _DELIVERY_CITE_MIN_QUOTE
     ls, le = cite.get("line_start"), cite.get("line_end")
@@ -67757,9 +69105,12 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
     status, lo, hi = _delivery_cite_located(cite, tree, record, cache)
     if status not in ("ok", "drift"):
         return status
+    tree, cache = _cite_scope(cite, tree, cache)
     rel = _delivery_cite_rel(str(cite.get("path") or "").strip(), tree)
     memo = cache if cache is not None else {}
-    entry = (getattr(record, "base_status", None) or {}).get(rel)
+    # At several repositories a file's base status is keyed by its label.
+    entry = (getattr(record, "base_status", None) or {}).get(
+        _repo_path_label(cite.get("repo"), rel) if _multi_repo() else rel)
     if isinstance(entry, dict) and (entry.get("cases")
                                     or entry.get("unchanged")
                                     or entry.get("head_load_error")):
@@ -67798,7 +69149,7 @@ def _delivery_entry_cite_status(cite: dict, entry: dict | None,
     (DESIGN §8 *A part's citation of the hunk its own entry lists locates
     code too*, *So does a part's citation of the file its own member entry
     lists*): a citation inside the place its entry lists
-    (`_delivery_entry_place`) shows the very code the entry asks about, so
+    (`_delivery_entry_place`), in the entry's repository, shows the very code the entry asks about, so
     it is checked for its file, lines and content only — `ok` when
     `_delivery_cite_located` says so. Every other citation is
     `_verify_delivery_cite`'s, the base-status rule included (#612, #891:
@@ -67808,6 +69159,7 @@ def _delivery_entry_cite_status(cite: dict, entry: dict | None,
     if place is not None:
         s = _delivery_cite_span(cite, tree)
         if (s is not None and s[0] == place[0]
+                and cite.get("repo") == entry.get("repo")
                 and s[1] <= place[2] and s[2] >= place[1]
                 and _delivery_cite_located(cite, tree, record, cache)[0]
                 == "ok"):
@@ -68265,7 +69617,8 @@ def _relative_cites(v: dict, cwd: str | Path) -> dict:
         if path.upper() in ("RECORD", "TASK") or path.upper().startswith(
                 ("ABSENT", "UNCHANGED:")):
             return c
-        return {**c, "path": _delivery_cite_rel(path, cwd)}
+        return {**c, "path": _delivery_cite_rel(
+            path, _cite_scope(c, cwd, None)[0])}
 
     def rels(cs: object) -> object:
         return [rel(c) for c in cs] if isinstance(cs, list) else cs
@@ -68613,7 +69966,8 @@ def _delivery_cite_span(c: object, tree: str | Path
     if (not isinstance(ls, int) or not isinstance(le, int)
             or isinstance(ls, bool) or isinstance(le, bool) or ls > le):
         return None
-    return _delivery_cite_rel(str(c.get("path") or ""), tree), ls, le
+    return _delivery_cite_rel(str(c.get("path") or ""),
+                              _cite_scope(c, tree, None)[0]), ls, le
 
 
 # What a break check is shown as the rule a decision would break (DESIGN §8
@@ -69181,8 +70535,11 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
                        check=False)
         # What leerie's install made outside the tree goes with it, and no
         # record of it outlives the tree (as a view's, `_committed_view`).
-        _rmtree_owned(_stores_home(wt.parent.parent) / TREE_STORES_DIRNAME
-                      / wt.name)
+        # The stores are the tree's repository's, named from the tree as the
+        # install named them (`_tree_stores_dir`): a workspace checkout's
+        # child is removed after its repository's binding has ended.
+        _rmtree_owned(_stores_home(wt.parent.parent, _tree_alias(wt))
+                      / TREE_STORES_DIRNAME / wt.name)
         _forget_installs(wt)
     _remove()
     try:
@@ -69198,13 +70555,68 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
                               "could be made")
         if install_caps is not None and not await _ensure_worktree_deps(
                 str(wt), st, install_caps,
-                log_path=st.run_dir / "logs" / f"{name}-install.log",
+                log_path=_logs_dir(st.run_dir) / f"{name}-install.log",
                 verbosity="quiet", label_prefix=name, log_prefix=name):
             log(f"  {name}: the dependency install failed in its checkout "
                 "— a command it runs may find no dependency")
         yield wt
     finally:
         _remove()
+
+
+# The name prefix of a workspace checkout's per-repository `_judge_checkout`:
+# the one name of a run tree a whole-change worker reads besides planning
+# trees and peer views (`_extra_view_reads`).
+WORKSPACE_CHILD_PREFIX = "workspace-"
+
+
+@contextlib.asynccontextmanager
+async def _judge_workspace_checkout(st: "State", name: str, revs=None, *,
+                                    staging: Path | None = None,
+                                    install_caps: dict | None = None
+                                    ) -> AsyncIterator[Path]:
+    """Where a worker that judges the whole change reads (IMPLEMENTATION
+    *Stage 3* *The workspace checkout*). `revs` is an epoch, in either
+    stored form (`_epoch_load`); a repository it does not name is checked
+    out at its staging HEAD. At one repository the one `_judge_checkout` of
+    `staging` (the caller's, by default the run's) itself. At several, one
+    directory `<run>/workspace-checkouts/<run-id[:12]>-<name>-<n>` whose
+    child `<alias>` is leerie's link to that repository's `_judge_checkout`
+    of its own staging, each made under that repository's binding; every
+    checkout and the directory are removed afterwards. Raises WorkerError
+    when a checkout cannot be made, as `_judge_checkout` does."""
+    epoch = _epoch_load(revs)
+    if not _multi_repo():
+        tree = Path(staging) if staging is not None else _staging_path(
+            st.run_dir)
+        async with _judge_checkout(st, tree, name,
+                                   rev=epoch.get(_repo_alias()),
+                                   install_caps=install_caps) as wt:
+            yield wt
+        return
+    top = Path(st.run_dir) / WORKSPACE_CHECKOUTS_NAME
+    ws = top / _worktree_dirname(Path(st.run_dir).name,
+                                 f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
+    _rmtree_owned(ws)
+    _mkdir_private(ws, Path(st.run_dir))
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            for alias in _repo_aliases():
+                with _bound_repo(alias):
+                    child = await stack.enter_async_context(_judge_checkout(
+                        st, _staging_path(st.run_dir),
+                        f"{WORKSPACE_CHILD_PREFIX}{name}",
+                        rev=epoch.get(alias), install_caps=install_caps))
+                os.symlink(child, ws / alias, target_is_directory=True)
+            yield ws
+    finally:
+        _rmtree_owned(ws)
+
+
+def _repo_tree(tree: str | Path, repo: str) -> Path:
+    """The tree of repository `repo` within `tree`: `tree` itself at one
+    repository, its child `<repo>` at several (a workspace checkout)."""
+    return Path(tree) / repo if _multi_repo() else Path(tree)
 
 
 def _base_shares_failure(final: dict, base: object) -> str:
@@ -69248,93 +70660,119 @@ def _orchestrator_results_digest(st: "State",
     committed tree they measured (`tree_sha`, None when that was not a
     committed tree), the held-out sets the commit (`final_sha`)."""
     lines: list[str] = []
-    head_sha, head_tree = _head_identity(tree)
-    final = ((st.data.get("conformance") or {}).get("_final") or {})
-    res = (final.get("result") if isinstance(final, dict) and head_tree
-           and final.get("tree_sha") == head_tree else None)
-    base_axes = (((st.data.get("conformance") or {}).get("_baseline")
-                  or {}).get("axes") or {})
-    for axis in ("build", "lint", "tests"):
-        a = (res or {}).get(axis) if isinstance(res, dict) else None
-        if not isinstance(a, dict) or not a.get("command"):
-            continue
-        verdict = ("not measured" if not a.get("measured", True)
-                   or a.get("deps_failed")
-                   else "passed" if a.get("passed") else "failed")
-        if verdict == "failed":
-            verdict += _base_shares_failure(a, base_axes.get(axis))
-        summary = str(a.get("summary") or "").replace("\n", " | ")[:200]
-        carried = a.get("carried") if isinstance(a.get("carried"), dict) else {}
-        lines.append(f"[orchestrator final-tree {axis}] $ "
-                     f"{str(a['command'])[:200]}\n    result: {verdict}"
-                     + (f" — {summary}" if summary else "")
-                     + (f"\n    carried: {carried.get('files')} test file(s) "
-                        "from the trees they were measured on, which the "
-                        "later change cannot reach"
-                        if carried.get("files") else "")
-                     + (f"\n    near stage only: {a['near_stage'].get('files')} "
-                        f"of {a['near_stage'].get('of')} test file(s); the "
-                        "rest were not measured on this tree"
-                        if isinstance(a.get("near_stage"), dict) else ""))
-    diff = st.data.get("test_id_diff")
-    if (isinstance(diff, dict) and diff.get("candidates") is not None
-            and head_tree and diff.get("tree_sha") == head_tree):
-        new = [str(x)[:160] for x in (diff.get("new") or [])]
-        lines.append("[orchestrator B* failing-test diff] tests newly "
-                     "failing on the final tree, confirmed against the base: "
-                     + ("; ".join(new[:10]) if new else "none"))
-        pre = [str(x)[:160] for x in (diff.get("pre_existing") or [])]
-        if pre:
-            lines.append(
-                f"[orchestrator B* failing-test diff] {len(pre)} test(s) "
-                "failing on every base rerun too (pre-existing, not this "
-                "run's): " + "; ".join(pre[:10])
-                + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
-    acc = st.data.get("acceptance") or {}
+    head_sha, tree_head = _head_identity(tree)
+    # Every repository's final axes and B* diff (`_repo_holders`), each only
+    # while it is of that repository's own staging HEAD; at several each
+    # line names its repository.
+    for alias, holder in _repo_holders(st.data):
+        head_tree = (tree_head if alias is None else
+                     _head_identity(_staging_path(st.run_dir, alias))[1])
+        where = f" ({alias})" if alias else ""
+        final = ((holder.get("conformance") or {}).get("_final") or {})
+        res = (final.get("result") if isinstance(final, dict) and head_tree
+               and final.get("tree_sha") == head_tree else None)
+        base_axes = (((holder.get("conformance") or {}).get("_baseline")
+                      or {}).get("axes") or {})
+        for axis in ("build", "lint", "tests"):
+            a = (res or {}).get(axis) if isinstance(res, dict) else None
+            if not isinstance(a, dict) or not a.get("command"):
+                continue
+            verdict = ("not measured" if not a.get("measured", True)
+                       or a.get("deps_failed")
+                       else "passed" if a.get("passed") else "failed")
+            if verdict == "failed":
+                verdict += _base_shares_failure(a, base_axes.get(axis))
+            summary = str(a.get("summary") or "").replace("\n", " | ")[:200]
+            carried = (a.get("carried") if isinstance(a.get("carried"), dict)
+                       else {})
+            lines.append(f"[orchestrator final-tree {axis}{where}] $ "
+                         f"{str(a['command'])[:200]}\n    result: {verdict}"
+                         + (f" — {summary}" if summary else "")
+                         + (f"\n    carried: {carried.get('files')} test "
+                            "file(s) from the trees they were measured on, "
+                            "which the later change cannot reach"
+                            if carried.get("files") else "")
+                         + (f"\n    near stage only: "
+                            f"{a['near_stage'].get('files')} of "
+                            f"{a['near_stage'].get('of')} test file(s); the "
+                            "rest were not measured on this tree"
+                            if isinstance(a.get("near_stage"), dict) else ""))
+        diff = holder.get("test_id_diff")
+        if (isinstance(diff, dict) and diff.get("candidates") is not None
+                and head_tree and diff.get("tree_sha") == head_tree):
+            new = [str(x)[:160] for x in (diff.get("new") or [])]
+            lines.append(f"[orchestrator B* failing-test diff{where}] tests "
+                         "newly failing on the final tree, confirmed against "
+                         "the base: "
+                         + ("; ".join(new[:10]) if new else "none"))
+            pre = [str(x)[:160] for x in (diff.get("pre_existing") or [])]
+            if pre:
+                lines.append(
+                    f"[orchestrator B* failing-test diff{where}] {len(pre)} "
+                    "test(s) failing on every base rerun too (pre-existing, "
+                    "not this run's): " + "; ".join(pre[:10])
+                    + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
+    # Every repository's held-out verdict, each only while it is of that
+    # repository's own staging HEAD (the tree it ships).
+    for alias, holder in _acceptance_holders(st.data):
+        sha = (head_sha if alias is None
+               else _head_identity(_staging_path(st.run_dir, alias))[0])
+        lines += _acceptance_digest_lines(holder.get("acceptance") or {},
+                                          sha, f"{alias}/" if alias else "")
+    return "\n".join(lines)
+
+
+def _acceptance_digest_lines(acc: object, head_sha: str,
+                             where: str) -> list[str]:
+    """`_orchestrator_results_digest`'s lines for one repository's held-out
+    record: each set's final verdict, while it is of `head_sha`. `where`
+    prefixes a set's index with its repository at several."""
+    lines: list[str] = []
     gate = (acc.get("gate") or {}) if isinstance(acc, dict) else {}
     final_sets = (gate.get("final") if isinstance(gate, dict) and head_sha
                   and gate.get("final_sha") == head_sha else None)
-    if isinstance(final_sets, list):
-        all_sets = [s_ for s_ in (acc.get("sets") or [])
-                    if isinstance(s_, dict) and "index" in s_]
-        by_index = {s_["index"]: s_ for s_ in all_sets}
-        shown = _acceptance_shown_indices(all_sets)
-        for r in final_sets:
-            if not isinstance(r, dict):
-                continue
-            k = r.get("index")
-            set_ = by_index.get(k)
-            if set_ is None:
-                continue   # no set record: no verdict on any set
-            failing = list(r.get("failing_files") or [])
-            ids = (r.get("failing_cases")
-                   if isinstance(r.get("failing_cases"), dict) else {})
-            if r.get("unmeasured"):
-                verdict = "not measured"
-            elif r.get("passed"):
-                verdict = "passed"
-            elif _acceptance_set_broken(set_):
-                # DESIGN §8 *Delivery re-drive* rule 1: settled, so it
-                # makes no item unmet through this record either.
-                verdict = ("failed — typed broken by the set audit: "
-                           "settled, not unfinished work")
-            elif not _acceptance_result_has_work(set_, failing, ids):
-                verdict = ("failed only on cases outside the report's own "
-                           "scenarios (a variant set): not unfinished work")
-            elif k not in shown:
-                verdict = "failed (a held-back set: its tests are not named)"
-            else:
-                # The cases that FAILED, never every case the writer
-                # declared in a failing file: a declared case that passed
-                # is false evidence (ddd383ea).
-                names = [str(c)[:160] for rel in failing
-                         for c in (ids.get(rel) or [])][:5]
-                verdict = ("failed: " + ", ".join(
-                    str(f) for f in failing[:5])
-                    + (f" (cases: {'; '.join(names)})" if names else ""))
-            lines.append(f"[orchestrator held-out acceptance set {k}] "
-                         f"result on the final tree: {verdict}")
-    return "\n".join(lines)
+    if not isinstance(final_sets, list):
+        return lines
+    all_sets = [s_ for s_ in (acc.get("sets") or [])
+                if isinstance(s_, dict) and "index" in s_]
+    by_index = {s_["index"]: s_ for s_ in all_sets}
+    shown = _acceptance_shown_indices(all_sets)
+    for r in final_sets:
+        if not isinstance(r, dict):
+            continue
+        k = r.get("index")
+        set_ = by_index.get(k)
+        if set_ is None:
+            continue   # no set record: no verdict on any set
+        failing = list(r.get("failing_files") or [])
+        ids = (r.get("failing_cases")
+               if isinstance(r.get("failing_cases"), dict) else {})
+        if r.get("unmeasured"):
+            verdict = "not measured"
+        elif r.get("passed"):
+            verdict = "passed"
+        elif _acceptance_set_broken(set_):
+            # DESIGN §8 *Delivery re-drive* rule 1: settled, so it
+            # makes no item unmet through this record either.
+            verdict = ("failed — typed broken by the set audit: "
+                       "settled, not unfinished work")
+        elif not _acceptance_result_has_work(set_, failing, ids):
+            verdict = ("failed only on cases outside the report's own "
+                       "scenarios (a variant set): not unfinished work")
+        elif k not in shown:
+            verdict = "failed (a held-back set: its tests are not named)"
+        else:
+            # The cases that FAILED, never every case the writer
+            # declared in a failing file: a declared case that passed
+            # is false evidence (ddd383ea).
+            names = [str(c)[:160] for rel in failing
+                     for c in (ids.get(rel) or [])][:5]
+            verdict = ("failed: " + ", ".join(
+                str(f) for f in failing[:5])
+                + (f" (cases: {'; '.join(names)})" if names else ""))
+        lines.append(f"[orchestrator held-out acceptance set {where}{k}] "
+                     f"result on the final tree: {verdict}")
+    return lines
 
 
 def _delivery_record(leerie_dir: Path, st: "State",
@@ -69344,23 +70782,42 @@ def _delivery_record(leerie_dir: Path, st: "State",
     orchestrator's own results, which also ride apart as `own` — the only
     part a `RECORD` cite verifies against. A torn log degrades to the
     orchestrator's half, never takes the pass down."""
+    # At several repositories the commands of every repository count
+    # (`_blt_verbs` of each, bound), read once from the run's transcripts.
+    verbs: set[str] | None = None
+    if _multi_repo():
+        verbs = set()
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                verbs |= set(_blt_verbs(Path(st.repo_root)))
     try:
         entries = _executed_command_entries(
-            leerie_dir, Path(st.repo_root),
-            repro_command=repro_command)
+            leerie_dir, None if verbs is not None else Path(st.repo_root),
+            repro_command=repro_command, blt_verbs=verbs)
     except Exception as e:
         log(f"  delivery gate: executed-commands digest failed "
             f"({type(e).__name__}) — judging without the workers' record")
         entries = []
     workers = _executed_commands_digest(entries)
-    own = _orchestrator_results_digest(st,
-                                       _staging_path(leerie_dir))
+    # At several the digest reads each repository's own staging.
+    own = _orchestrator_results_digest(
+        st, None if _multi_repo() else _staging_path(leerie_dir))
     bs = (st.data.get("run_written_base_status") or {}).get("delivery")
     files = (bs.get("files") if isinstance(bs, dict) and bs.get("measured")
              else None)
+    # An `UNCHANGED:` cite is diffed against its own repository's start.
+    starts: "str | dict[str, str] | None"
+    if _multi_repo():
+        starts = {}
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                if own_start := _acceptance_own_start(st):
+                    starts[alias] = own_start
+    else:
+        starts = _acceptance_own_start(st)
     return _ExecutedRecord("\n".join(x for x in (workers, own) if x), own,
                            entries, files if isinstance(files, dict) else None,
-                           _acceptance_own_start(st))
+                           starts)
 
 
 async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
@@ -69372,20 +70829,50 @@ async def _refresh_delivery_case_status(leerie_dir: Path, st: "State",
     it fails on the base*). Memoised: the same test files on the same base
     are not measured again. Never raises but a BaseException."""
     try:
-        staging = (_staging_path(Path(leerie_dir))).resolve()
-        base = _diff_base(st)
-        got: dict = {"measured": False, "files": {}}
-        if not staging.is_dir() or not base:
-            got["why"] = "no staging tree or no recorded base"
+        if _multi_repo():
+            got = await _workspace_case_base_status(leerie_dir, st, caps)
         else:
-            got = await _run_written_case_base_status(
-                st, caps, str(staging), base, label="delivery-cases",
-                log_path=Path(st.run_dir) / "logs" / "delivery-cases.log")
+            got = await _repo_case_base_status(leerie_dir, st, caps)
         st.data.setdefault("run_written_base_status", {})["delivery"] = got
         st.save()
     except Exception as e:
         log(f"  delivery-cases: base status not recorded "
             f"({type(e).__name__}: {_brief_worker_exc(e)})")
+
+
+async def _repo_case_base_status(leerie_dir: Path, st: "State",
+                                 caps: dict) -> dict:
+    """`_run_written_case_base_status` of the bound repository's staging
+    HEAD against its base, as `_refresh_delivery_case_status` records it."""
+    staging = (_staging_path(Path(leerie_dir))).resolve()
+    base = _diff_base(st)
+    if not staging.is_dir() or not base:
+        return {"measured": False, "files": {},
+                "why": "no staging tree or no recorded base"}
+    return await _run_written_case_base_status(
+        st, caps, str(staging), base, label="delivery-cases",
+        log_path=_logs_dir(Path(st.run_dir)) / "delivery-cases.log")
+
+
+async def _workspace_case_base_status(leerie_dir: Path, st: "State",
+                                      caps: dict) -> dict:
+    """At several repositories, each repository's
+    `_repo_case_base_status`, bound, in one record: its files keyed
+    `<alias>:<path>` (`_repo_path_label`, the key a cite naming its `repo`
+    reads), measured only when every repository's was."""
+    out: dict = {"measured": True, "files": {}}
+    whys: list[str] = []
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            got = await _repo_case_base_status(leerie_dir, st, caps)
+        out["files"].update({_repo_path_label(alias, rel): v for rel, v in
+                             (got.get("files") or {}).items()})
+        if not got.get("measured"):
+            out["measured"] = False
+            whys.append(f"{alias}: {got.get('why') or 'not measured'}")
+    if whys:
+        out["why"] = "; ".join(whys)
+    return out
 
 
 def _test_id_diff_item(it: object) -> bool:
@@ -69547,12 +71034,15 @@ def _command_settlement(sha: str, command: str, v: dict) -> dict:
                if v["source"] == "run" else {})}
 
 
-def _untouched_settlement(sha: str, base: str | None, paths: list,
-                          v: dict) -> dict:
-    """What settled an item by `_d1_untouched_verdict` `v`: `paths`
-    compared from `base` to `sha`, and the files that changed."""
+def _untouched_settlement(sha, base, paths: list, v: dict) -> dict:
+    """What settled an item by `_untouched_verdict` `v`: `paths` compared
+    from `base` to `sha` — at several repositories each an `{alias: sha}`
+    and each path shown `<alias>:<path>` (`_repo_path_label`) — and the
+    files that changed."""
     return {"settled_by": "untouched_paths", "met": v["met"], "commit": sha,
-            "base": base, "paths": [str(p) for p in paths],
+            "base": base,
+            "paths": [_repo_path_label(p.get("repo"), p.get("path"))
+                      if isinstance(p, Mapping) else str(p) for p in paths],
             "files": list(v["files"])}
 
 
@@ -69628,7 +71118,8 @@ def _test_outcome_unknown_reason(diff: dict, tree_sha: str | None) -> str:
             "the base — " + "; ".join(why))
 
 
-def _test_outcome_verdict(st: "State", tree_sha: str | None) -> dict:
+def _test_outcome_verdict(st: "State",
+                          tree_sha: str | Mapping[str, str] | None) -> dict:
     """`{verdict, new, reason}` of "no existing test newly fails" on the
     tree whose content sha is `tree_sha`, from the B* failing-test-ID diff
     (`test_id_diff`): `unmet` when it confirmed new failing IDs, `met` only
@@ -69637,8 +71128,33 @@ def _test_outcome_verdict(st: "State", tree_sha: str | None) -> dict:
     moved since, or a candidate B* left unsettled (`no_verdict`,
     `resource_affected`, `budget_short_unsettled`, budget exhausted, base
     unavailable). A candidate the budget alone kept short with at least
-    one finished pair is `new`, so unmet (DESIGN §9 step 4)."""
-    diff = st.data.get("test_id_diff")
+    one finished pair is `new`, so unmet (DESIGN §9 step 4).
+
+    At several repositories the item is of the whole change: every
+    repository's diff (`_repo_record`) is read on its own tree, `tree_sha`
+    being `{alias: tree}` — unmet when any one is, `new` naming each ID's
+    repository; met only when every one is; else unknown, each reason
+    naming its repository."""
+    if not _multi_repo():
+        return _test_outcome_verdict_of(
+            _repo_record(st.data).get("test_id_diff"),
+            tree_sha if not isinstance(tree_sha, Mapping) else None)
+    trees = tree_sha if isinstance(tree_sha, Mapping) else {}
+    each = {a: _test_outcome_verdict_of(
+        ((st.data.get("repos") or {}).get(a) or {}).get("test_id_diff"),
+        trees.get(a)) for a in _repo_aliases()}
+    new = [_shown_path(x, a) for a, v in each.items() for x in v["new"]]
+    if new:
+        return {"verdict": "unmet", "new": new, "reason": ""}
+    unknown = [f"{a}: {v['reason']}" for a, v in each.items()
+               if v["verdict"] == "unknown"]
+    if unknown:
+        return {"verdict": "unknown", "new": [], "reason": "; ".join(unknown)}
+    return {"verdict": "met", "new": [], "reason": ""}
+
+
+def _test_outcome_verdict_of(diff: object, tree_sha: str | None) -> dict:
+    """`_test_outcome_verdict` of one repository's diff `diff`."""
     if not isinstance(diff, dict):
         return {"verdict": "unknown", "new": [],
                 "reason": "no failing-test-ID diff was recorded"}
@@ -69787,17 +71303,15 @@ def _set_ci_unmeasured_gap(st: "State", unmeasured: list[dict]) -> None:
     """Keep at most one "Not verified by this run" entry naming the
     diagnostic ratchets whose strict run gave no measurement on the final
     tree (`ci_parity.final.unmeasured`, DESIGN §9 *A merge check's run that
-    gives no measurement is no verdict*); cleared when there are none.
-    Saved by the caller."""
-    _replace_gaps(st, CI_UNMEASURED_GAP_SOURCE, [{
-        "source": CI_UNMEASURED_GAP_SOURCE,
-        "detail": ("CI parity: run these merge checks on the PR branch by "
-                   "hand — their strict form gave no measurement on the "
-                   "final tree, so whether the run added a diagnostic is "
-                   "unknown: " + "; ".join(
-                       f"{u.get('id')} ({u.get('why')})"
-                       for u in unmeasured))}] if unmeasured else [],
-        save="none")
+    gives no measurement is no verdict*); cleared when there are none — at
+    several repositories one per repository, the bound one's
+    (`_replace_repo_gap`). Saved by the caller."""
+    _replace_repo_gap(st, CI_UNMEASURED_GAP_SOURCE, (
+        "CI parity: run these merge checks on the PR branch by hand — their "
+        "strict form gave no measurement on the final tree, so whether the "
+        "run added a diagnostic is unknown: " + "; ".join(
+            f"{u.get('id')} ({u.get('why')})" for u in unmeasured))
+        if unmeasured else None, save="none")
 
 
 def _set_delivery_unknown_gap(st: "State", source: str, items: list[str],
@@ -69873,10 +71387,11 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
                         "path": "", "line": 0})
             continue
         out.append({"checklist_index": len(out),
-                    "part": (f"{m['path']}"
+                    "part": (_repo_path_label(m.get("repo"), m["path"])
                              + (f":{m['line']}" if m.get("line") else "")
                              + f" — {m.get('place') or ''}").strip(" —"),
                     "member_of": m["member_of"], "path": m["path"],
+                    **({"repo": m["repo"]} if "repo" in m else {}),
                     "line": m.get("line") or 0,
                     **({"addition": True, "end": m.get("end") or 0}
                        if m.get("addition") else {}),
@@ -69906,7 +71421,7 @@ def _delivery_item_entry(item: dict, i: int,
                if checklist else {})}
 
 
-def _run_base_section(base: str | None) -> str | None:
+def _run_base_section(base: "str | Mapping[str, str] | None") -> str | None:
     """The RUN BASE section of a reader of the run's change (DESIGN §8 *A
     reader of the run's change is told where the run started*): the commit
     the run branch was cut from, and the granted `git diff` forms that show
@@ -69915,6 +71430,13 @@ def _run_base_section(base: str | None) -> str | None:
     depth. None when there is no base to name."""
     if not base:
         return None
+    if isinstance(base, Mapping):
+        # A workspace checkout runs no git (`_whole_change_revisions`): the
+        # bases are named, and the change is in the prompt.
+        return ("RUN BASE, per repository (the commit each repository's "
+                "run started from; your cwd's child `<repo>` is that "
+                "repository's commit about to ship):\n" + "\n".join(
+                    f"- {a}: {sha}" for a, sha in base.items()))
     return ("RUN BASE: " + base + " — the commit this run started from. "
             "What this run changed is the diff from it to your cwd: "
             f"`git diff --stat {base}` (every file the run changed), "
@@ -69936,6 +71458,24 @@ def _delivery_enumerator_prompt(task: str, entries: list[dict],
             + "\n\nReturn one `sets` entry per checklist entry that "
             "quantifies over a set, per your schema; none for an entry that "
             "does not.")
+
+
+def _change_addition_hunks(tree: str | Path, base
+                           ) -> list[dict] | None:
+    """`_run_addition_hunks` of the change: `tree`'s at one repository; at
+    several every repository's, in its child of the workspace tree from its
+    commit in the epoch `base`, each hunk carrying its `repo`. None when
+    any repository's cannot be read: the set's members are then unknown."""
+    if not _multi_repo():
+        return _run_addition_hunks(tree, base)
+    bases = _epoch_load(base)
+    out: list[dict] = []
+    for alias in _repo_aliases():
+        got = _run_addition_hunks(_repo_tree(tree, alias), bases.get(alias))
+        if got is None:
+            return None
+        out += [{**h, "repo": alias} for h in got]
+    return out
 
 
 def _run_addition_hunks(tree: str | Path, base: str | None
@@ -70012,12 +71552,36 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
     line, and `decisions: true` for a `run_decisions` set), never the
     worker's members or searches. Every hunk is listed — `cap` counts the
     other sets only — and one the diff cannot be read for is the
-    `unmeasured` member. Malformed fields are skipped, never raised on."""
-    ls = subprocess.run(["git", *_tree_git_args(tree), "ls-tree", "-r",
-                         "--name-only", "-z", "HEAD"],
-                        capture_output=True, check=False)
-    files = (set(ls.stdout.decode("utf-8", "replace").split("\0")) - {""}
-             if ls.returncode == 0 else set())
+    `unmeasured` member. Malformed fields are skipped, never raised on.
+
+    At several repositories `tree` and `cwd` are workspace trees and `base`
+    an epoch: each member and search names its repository, is read in that
+    child (`_repo_tree`), and every member carries its `repo`; a run
+    addition is each repository's own hunk."""
+    multi = _multi_repo()
+    files_memo: dict[str | None, set[str]] = {}
+
+    def files_of(repo: str | None) -> set[str]:
+        if repo not in files_memo:
+            ls = subprocess.run(["git", *_tree_git_args(
+                _repo_tree(tree, repo) if multi else tree), "ls-tree", "-r",
+                "--name-only", "-z", "HEAD"], capture_output=True,
+                check=False)
+            files_memo[repo] = (
+                set(ls.stdout.decode("utf-8", "replace").split("\0")) - {""}
+                if ls.returncode == 0 else set())
+        return files_memo[repo]
+
+    def repo_of(entry: dict) -> str | None:
+        # None at one repository; at several the entry's own, when it is
+        # one of the run's (an unknown one names no file).
+        if not multi:
+            return None
+        r = entry.get("repo")
+        return r if r in _repo_aliases() else ""
+
+    if not multi:
+        files_of(None)
     out: dict[int, list[dict]] = {}
     # The sets one of whose searches was cut (`_delivery_grep`).
     unmeasured: set[tuple[int, int]] = set()
@@ -70031,17 +71595,19 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
                 or not 0 <= j < len(declared)):
             continue
         got = out.setdefault(i, [])
-        seen = {(m["member_of"], m["path"], m["line"]) for m in got}
+        seen = {(m["member_of"], m.get("repo"), m["path"], m["line"])
+                for m in got}
         if s.get("over") in ("run_additions", "run_decisions"):
             # Read once per call: every such set is the same diff.
             if not hunks:
-                hunks.append(_run_addition_hunks(tree, base))
+                hunks.append(_change_addition_hunks(tree, base))
             if hunks[0] is None:
                 unmeasured.add((i, j))
                 continue
             for h in hunks[0]:
-                if h["path"] in files and (j, h["path"], h["line"]) not in seen:
-                    seen.add((j, h["path"], h["line"]))
+                key = (j, h.get("repo"), h["path"], h["line"])
+                if h["path"] in files_of(h.get("repo")) and key not in seen:
+                    seen.add(key)
                     got.append({"member_of": j, **h, "addition": True,
                                 **({"decisions": True}
                                    if s.get("over") == "run_decisions"
@@ -70052,21 +71618,28 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
                                              "add" if s.get("over")
                                              == "run_decisions" else ""))})
             continue
-        named = {m["path"] for m in got if m["member_of"] == j}
+        named = {(m.get("repo"), m["path"]) for m in got
+                 if m["member_of"] == j}
         members = s.get("members")
         for m in members if isinstance(members, list) else []:
             if not isinstance(m, dict):
                 continue
+            repo = repo_of(m)
+            if repo == "":
+                continue
+            read = cwd if cwd is not None else tree
             path = _delivery_cite_rel(str(m.get("path") or ""),
-                                      cwd if cwd is not None else tree)
+                                      _repo_tree(read, repo) if multi
+                                      else read)
             line = m.get("line")
             line = (line if isinstance(line, int)
                     and not isinstance(line, bool) and line > 0 else 0)
-            if path not in files or (j, path, line) in seen:
+            if path not in files_of(repo) or (j, repo, path, line) in seen:
                 continue
-            seen.add((j, path, line))
-            named.add(path)
+            seen.add((j, repo, path, line))
+            named.add((repo, path))
             got.append({"member_of": j, "path": path, "line": line,
+                        **({"repo": repo} if multi else {}),
                         "place": str(m.get("place") or "")[:200]})
         searches = s.get("searches")
         for q in searches if isinstance(searches, list) else []:
@@ -70075,12 +71648,14 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
                 # others find: they would only spend the bound again.
                 continue
             regex = str(q.get("regex") or "").strip()
-            if not regex:
+            repo = repo_of(q)
+            if not regex or repo == "":
                 continue
             spec = str(q.get("pathspec") or "").strip()
             # One line per file (`--max-count=1`): a member is a file, so
             # the output grows with the files hit, never their lines.
-            r = _delivery_grep(tree, "-n", "-z", "-I", "--max-count=1",
+            r = _delivery_grep(_repo_tree(tree, repo) if multi else tree,
+                               "-n", "-z", "-I", "--max-count=1",
                                "-E", "-e", regex, "HEAD", "--",
                                *([spec] if spec else []))
             if r is None:
@@ -70096,13 +71671,15 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
                 if len(cells) < 3 or not cells[0].startswith("HEAD:"):
                     continue
                 f = cells[0][len("HEAD:"):]
-                if f in files and f not in first and cells[1].isdigit():
+                if (f in files_of(repo) and f not in first
+                        and cells[1].isdigit()):
                     first[f] = int(cells[1])
             for f, line in sorted(first.items()):
-                if f in named:
+                if (repo, f) in named:
                     continue
-                named.add(f)
+                named.add((repo, f))
                 got.append({"member_of": j, "path": f, "line": line,
+                            **({"repo": repo} if multi else {}),
                             "place": f"matches the search /{regex[:80]}/"})
     for i, j in sorted(unmeasured):
         out[i] = ([m for m in out[i] if m["member_of"] != j]
@@ -70488,7 +72065,7 @@ async def _delivery_judge_unmet(
     untyped = _untyped_sites(st.data) if contract_ctx is not None else []
     # Routing (DESIGN §8 *Grouped judging at coverage item counts*): code
     # settles what code can before any judge prompt is built.
-    own_start = _acceptance_own_start(st)
+    own_start = None if _multi_repo() else _acceptance_own_start(st)
     spans = (st.data.get("requirement_coverage") or {}).get("spans") or []
     external: list[int] = []
     untouched: list[dict] = []
@@ -70498,7 +72075,7 @@ async def _delivery_judge_unmet(
     head_sha: str | None = None
     confirmed: list[dict] = []
     judge_idx: list[int] = []
-    tid = (_test_outcome_verdict(st, await _committed_tree_sha(str(staging)))
+    tid = (_test_outcome_verdict(st, await _committed_trees(staging))
            if any(_test_id_diff_item(it) for it in normalized) else None)
     wanted = None if only is None else set(only)
     for i, it in enumerate(normalized):
@@ -70514,23 +72091,33 @@ async def _delivery_judge_unmet(
             continue
         paths = it.get("untouched_paths")
         if isinstance(paths, list) and paths:
-            verdict = _d1_untouched_verdict(staging, own_start, paths)
+            verdict = _untouched_verdict(st, staging, paths)
             if verdict is not None:
-                untouched.append({"item_index": i, **verdict})
-                if head_sha is None:
-                    head_sha = await _branch_head_sha(str(staging)) or ""
+                untouched.append({"item_index": i, "met": verdict["met"],
+                                  "files": verdict["files"]})
+                # The commit the reading was on: `staging`'s HEAD, or at
+                # several repositories every staging's (`_untouched_verdict`
+                # reads each repository's own).
+                if _multi_repo():
+                    read_on = _epoch_store(await _workspace_epoch(st))
+                else:
+                    if head_sha is None:
+                        head_sha = await _branch_head_sha(str(staging)) or ""
+                    read_on = head_sha
                 settlements.append({"item_index": i, **_untouched_settlement(
-                    head_sha, own_start, paths, verdict)})
+                    read_on, verdict["base"], paths, verdict)})
                 if not verdict["met"]:
                     confirmed.append({
                         "item_index": i, "item": it["item"],
                         "evidence": (
                             "changed since the run's own start "
-                            f"({str(own_start)[:12]}): "
+                            + (f"({str(own_start)[:12]}): " if own_start
+                               else "(each repository's): ")
                             + ", ".join(verdict["files"][:10])),
                         "settled_by": "untouched_paths"})
                 continue
-        cmd = _item_passing_command(it)
+        # A command names no repository: at several it is judged.
+        cmd = None if _multi_repo() else _item_passing_command(it)
         if cmd is not None:
             if head_sha is None:
                 head_sha = await _branch_head_sha(str(staging)) or ""
@@ -70575,7 +72162,7 @@ async def _delivery_judge_unmet(
     # What the judges compare the run's change against (DESIGN §8 *A reader
     # of the run's change is told where the run started*): the base its
     # "lines this run added" members are computed from.
-    run_base = _diff_base(st)
+    run_base = _change_base(st)
     run_base_section = _run_base_section(run_base)
 
     def _pack_prompt(pack: list[int], with_contract: bool,
@@ -70700,7 +72287,8 @@ async def _delivery_judge_unmet(
                 system_prompt=_load_prompt("delivery_enumerator"),
                 schema_key="delivery_enumerator", cwd=str(judge_cwd[0]),
                 allowed_tools=TREE_READER_TOOLS,
-                read_revisions=[run_base] if run_base else None,
+                read_revisions=(_whole_change_revisions(run_base)
+                                    if run_base else None),
                 max_turns=min(30 + 6 * len(declared), 90),
                 autonomous=False, caps=caps, st=st,
                 model=models.get("delivery_enumerator", MODEL_DEFAULT),
@@ -70944,7 +72532,8 @@ async def _delivery_judge_unmet(
                     system_prompt=_load_prompt("delivery_judge"),
                     schema_key="delivery_judge", cwd=str(judge_cwd[0]),
                     allowed_tools=TREE_READER_TOOLS,
-                    read_revisions=[run_base] if run_base else None,
+                    read_revisions=(_whole_change_revisions(run_base)
+                                    if run_base else None),
                     max_turns=turns,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("delivery_judge", MODEL_DEFAULT),
@@ -71007,7 +72596,8 @@ async def _delivery_judge_unmet(
         for i in pack:
             item_calls.setdefault(i, []).extend(ids)
 
-    async with _judge_checkout(st, staging, "delivery-judge") as cwd:
+    async with _judge_workspace_checkout(st, "delivery-judge",
+                                         staging=staging) as cwd:
         judge_cwd[0] = cwd
         await _gather([_enumerate_limited(p, pack)
                        for p, pack in enumerate(packs)])
@@ -74544,6 +76134,9 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             + (scope.get("defect_shape") or "(none)"), "",
             "REPORT EXAMPLE INPUTS (verbatim from the report):",
             json.dumps(gt.get("inline_examples") or [], indent=1), "",
+            *([f"Repository (`repo`): {_repo_alias()}",
+               "Every set you write belongs to this repository alone: "
+               "return it as `repo`.", ""] if _multi_repo() else []),
             "Your current working directory is a disposable checkout of the "
             "UNFIXED tree. Write the held-out tests per your rules, run them "
             "here, and return the JSON object per your schema.",
@@ -74567,17 +76160,46 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             _place_set(rewrite_of, wt)
             user += "\n\n" + note
 
+        resends = [0]
+
         async def _call(prompt: str, suffix: str = "") -> dict:
-            return await claude_p(
-                user_prompt=prompt,
-                system_prompt=_load_prompt("acceptance_writer"),
-                schema_key="acceptance_writer", cwd=str(wt),
-                allowed_tools=ACT_TOOLS, max_turns=100, autonomous=True,
-                caps=caps, st=st,
-                model=models.get("acceptance_writer", MODEL_DEFAULT),
-                effort=efforts.get("acceptance_writer"),
-                sid=sid + suffix, db=has_db, db_required=has_db)
+            # Held to the repository it is written in (each set belongs to
+            # that one alone, and is evaluated in its view): a result naming
+            # another, or none, is a `RESULT_REPO_MISMATCH` the writer is
+            # asked again about (`_resend_repo_mismatches`), each re-send a
+            # worker. At one repository the first answer, as it is.
+            async def _once(feedback: list[str]) -> dict:
+                more = ""
+                if feedback:
+                    st.bump_workers(caps)
+                    resends[0] += 1
+                    more = f"-repo{resends[0]}"
+                got = await claude_p(
+                    user_prompt="\n\n".join([prompt, *feedback]),
+                    system_prompt=_load_prompt("acceptance_writer"),
+                    schema_key="acceptance_writer", cwd=str(wt),
+                    allowed_tools=ACT_TOOLS, max_turns=100, autonomous=True,
+                    caps=caps, st=st,
+                    model=models.get("acceptance_writer", MODEL_DEFAULT),
+                    effort=efforts.get("acceptance_writer"),
+                    sid=sid + suffix + more, db=has_db, db_required=has_db)
+                return _ingest_subtask_result("acceptance_writer", got,
+                                              _repo_alias())
+            return await _resend_repo_mismatches(_once, caps, sid + suffix)
+
+        def _foreign(r: dict) -> str:
+            # What a writer still naming another repository once its
+            # re-sends are spent leaves: the set is discarded with it.
+            return ("" if not r.get("repo_mismatches") else
+                    f"set names repo {r.get('repo')!r}, not the repository "
+                    f"it was written in ({_repo_alias()!r}), after "
+                    "re-asking")
         res = await _call(user)
+        if _multi_repo():
+            out["repo"] = _repo_alias()
+        if _foreign(res):
+            out["reason"] = _foreign(res)
+            return out
         if db_ctx is not None:
             hits = _prisma_mock_hits(_run_repo(st), base, wt,
                                      _acceptance_new_files(wt, pre_untracked,
@@ -74595,7 +76217,8 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                     "named in DATABASE_URL instead, re-run the files and "
                     "return the JSON object per your schema listing the "
                     "final files.", "-fix")
-                if fix.get("files"):
+                # A fix-up still naming another repository is not taken.
+                if fix.get("files") and not _foreign(fix):
                     res = fix
         out["declared_defect"] = any(
             f.get("kind") == "defect" for f in (res.get("files") or []))
@@ -74616,6 +76239,9 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             res = await _call(user + "\n\nNOTE FROM ORCHESTRATOR: "
                               + _NO_DEFECT_FAILS_NOTE.format(summary=summary),
                               "-r1")
+            if _foreign(res):
+                out["reason"] = _foreign(res)
+                return out
             out["declared_defect"] = any(
                 f.get("kind") == "defect" for f in (res.get("files") or []))
             got = await _collect_acceptance_set(
@@ -74643,7 +76269,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         out["reason"] = f"{type(e).__name__}: {e}"[:200]
         return out
     finally:
-        _rmtree_owned(st.run_dir / "acceptance" / f"{dest_name}.written")
+        _rmtree_owned(_acceptance_dir(st) / f"{dest_name}.written")
         _remove_acceptance_checkout(st, wt)
 
 
@@ -74739,7 +76365,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     # it unless a later pass, the drops made, no longer holds it — never
     # invalid for another reason, nor sent to the writer's retry, on runs
     # that lacked a file it needed.
-    written = st.run_dir / "acceptance" / f"{dest_name}.written"
+    written = _acceptance_dir(st) / f"{dest_name}.written"
     _rmtree_owned(written)
     copies: dict[str, Path] = {}
 
@@ -74895,7 +76521,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         log(f"  acceptance set {k}: validating again without "
             + ", ".join(sorted({rel for _f, rel in declared} - kept)))
         declared = [(f, rel) for f, rel in declared if rel in kept]
-    dest = st.run_dir / "acceptance" / dest_name
+    dest = _acceptance_dir(st) / dest_name
     _rmtree_owned(dest)
     for rel in defect + control + support:
         _copy_beneath(copies[rel], st.run_dir, dest / rel)
@@ -75142,6 +76768,7 @@ def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
     _rmtree_owned(wt)
     _rmtree_owned(_clone_git_dir(wt))
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
+    _release_link_views(wt)
     _CLONE_CACHES.pop(os.path.realpath(wt), None)
     _CLONE_TIMES.pop(os.path.realpath(wt), None)
     _drop_kept_install_record(wt)
@@ -75229,7 +76856,7 @@ async def _acceptance_write_indices(task: str, st: "State", caps: dict,
     whatever stops the phase*): a pause or crash loses only the sets still
     being written. A recorded unmeasured set is no verdict and is written
     again."""
-    written = st.data.get("acceptance_written")
+    written = _repo_record(st.data).get("acceptance_written")
     if not (isinstance(written, dict) and written.get("base") == base):
         written = {"base": base, "sets": []}
     # An unmeasured set is no verdict: unfinished, so written again (DESIGN
@@ -75252,7 +76879,7 @@ async def _acceptance_write_indices(task: str, st: "State", caps: dict,
         # A copy: the whole-list steps after this (the scope judge) write
         # into the set, and the record is the set as it was validated.
         written["sets"].append(copy.deepcopy(r))
-        st.data["acceptance_written"] = written
+        _repo_record(st.data)["acceptance_written"] = written
         st.save()
         return r
     new = await _gather_or_cancel(*[_one(k) for k in todo])
@@ -75278,6 +76905,13 @@ async def _acceptance_write_indices(task: str, st: "State", caps: dict,
         log(f"  acceptance set {d['index']} discarded: {d['reason']}")
     log(f"  acceptance: {len(sets)} of {len(indices)} set(s) valid")
     return sets, unmeasured, discarded
+
+
+def _any_acceptance_unfinished(data: object) -> bool:
+    """Whether any repository's held-out record is unfinished
+    (`_acceptance_unfinished`, `_acceptance_holders`)."""
+    return any(_acceptance_unfinished(holder.get("acceptance"))
+               for _alias, holder in _acceptance_holders(data))
 
 
 def _acceptance_unfinished(acc: object) -> bool:
@@ -75306,7 +76940,7 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
     record is kept exactly as it is: its unmeasured sets still keep the run
     from `done`. Returns the sets that became valid. Budget exhaustion
     propagates; any other exception keeps the record as it was."""
-    acc = st.data.get("acceptance")
+    acc = _repo_record(st.data).get("acceptance")
     if not _acceptance_unfinished(acc):
         return []
     todo = sorted({int(u["index"]) for u in acc["unmeasured"]
@@ -75353,10 +76987,44 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
         gate["final_lacks"] = sorted(
             {*(gate.get("final_lacks") or []),
              *(s_.get("index") for s_ in sets)})
-    st.data["acceptance"] = acc
-    st.data.pop("acceptance_written", None)
+    _repo_record(st.data)["acceptance"] = acc
+    _repo_record(st.data).pop("acceptance_written", None)
     st.save()
     return sets
+
+
+ACCEPTANCE_DIRNAME = "acceptance"
+
+
+def _acceptance_dirname(alias: str | None = None) -> str:
+    """The run directory's entry holding the held-out sets' files of one
+    repository: `acceptance` at one repository, `acceptance.<alias>` at
+    several (`_acceptance_dir`)."""
+    return (ACCEPTANCE_DIRNAME if not _multi_repo()
+            else f"{ACCEPTANCE_DIRNAME}.{alias or _repo_alias()}")
+
+
+def _acceptance_dir(st: "State") -> Path:
+    """`<run>/acceptance/` at one repository, `<run>/acceptance.<alias>/`
+    of the bound repository at several: each repository's held-out sets
+    are its own record's (IMPLEMENTATION Stage 3 *Held-out sets*)."""
+    return Path(st.run_dir) / _acceptance_dirname()
+
+
+def _acceptance_path(*rest: object) -> list:
+    """The `st.data` path of the bound repository's held-out record
+    (`_repo_record`) followed by `rest`, for a round counter kept in it."""
+    head: list = (["repos", _repo_alias()] if _multi_repo() else [])
+    return [*head, "acceptance", *rest]
+
+
+def _acceptance_holders(data: object) -> list[tuple[str | None, dict]]:
+    """Every record holding a repository's held-out `acceptance` record, by
+    alias (`_repo_record`): `[(None, data)]` at one repository, each
+    repository's at several. What reads the whole run's held-out verdicts
+    from a plain state dict — the outcome, the PR body, a migration — reads
+    every one of these."""
+    return _repo_holders(data)
 
 
 def _acceptance_own_start(st: "State") -> str | None:
@@ -75493,9 +77161,10 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         elif _admin_dir_of(repo, wt) is not None:
             made, rebuilt = None, "not_a_clone"
     if wt.is_dir() and made is not None:
-        recipe = (st.data.get("provision") or {}).get("recipe") or []
+        recipe = _tree_recipe(st, wt)
+        tips = await asyncio.to_thread(_tips_for_tree, st, wt)
         now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
-                                      made[2])
+                                      made[2], tips)
         # Back at the commit its check prerequisites ran at, the tree keeps
         # what they left when it is as they left it; anywhere else, or
         # otherwise, the install alone, and they run again (DESIGN §9 *What
@@ -76331,6 +78000,19 @@ ACCEPTANCE_UNMEASURED_WHY: dict[str, str] = {
 
 
 def _acceptance_unmeasured_lines(state: dict) -> list[str]:
+    """`_acceptance_unmeasured_lines_of` over every repository's held-out
+    record (`_acceptance_holders`); at several repositories each line names
+    its repository, whose set indices are its own."""
+    out: list[str] = []
+    for alias, holder in _acceptance_holders(state):
+        lines = _acceptance_unmeasured_lines_of(holder.get("acceptance"))
+        out += (lines if alias is None else
+                [f"- [ ] {_pr_code(alias)}: {line.removeprefix('- [ ] ')}"
+                 for line in lines])
+    return out
+
+
+def _acceptance_unmeasured_lines_of(acc: object) -> list[str]:
     """The "Needs human verification" lines for the held-out sets the final
     tree left unmeasured (DESIGN §8 *A held-out set the final tree leaves
     unmeasured is never silent*): one per unmeasured `gate.final` result,
@@ -76341,7 +78023,6 @@ def _acceptance_unmeasured_lines(state: dict) -> list[str]:
     `_acceptance_final_missing`). A set
     typed broken, or a variant set (bounded, no counted file), is never
     work and is skipped. Pure; malformed shapes give no line."""
-    acc = state.get("acceptance") if isinstance(state, dict) else None
     if not isinstance(acc, dict) or acc.get("skipped"):
         return []
     sets = {s_.get("index"): s_ for s_ in acc.get("sets") or []
@@ -77147,16 +78828,24 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                 DEFAULT_CAPS["set_audit_samples"])))
         for i in range(1, n + 1):
             st.bump_workers(caps)       # budget exhaustion propagates
-            try:
-                res = await claude_p(
-                    user_prompt=user,
+
+            async def _once(feedback: list[str], i: int = i) -> dict:
+                # Held to the set's repository, which is bound: a sample
+                # naming another is asked again, each re-send a worker.
+                if feedback:
+                    st.bump_workers(caps)
+                return _ingest_subtask_result("set_auditor", await claude_p(
+                    user_prompt="\n\n".join([user, *feedback]),
                     system_prompt=_load_prompt("set_auditor"),
                     schema_key="set_auditor", cwd=str(wt),
                     allowed_tools=TREE_READER_TOOLS, max_turns=60,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("set_auditor", MODEL_DEFAULT),
                     effort=efforts.get("set_auditor"),
-                    sid=f"set-auditor-{label}-s{i}")
+                    sid=f"set-auditor-{label}-s{i}"), _repo_alias())
+            try:
+                res = await _resend_repo_mismatches(
+                    _once, caps, f"set-auditor-{label}-s{i}")
             except (WorkerError, subprocess.TimeoutExpired) as e:
                 log(f"  acceptance: set audit sample {i} for {label} "
                     f"failed ({_brief_worker_exc(e)}) — no finding")
@@ -77242,6 +78931,7 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         _DEPS_INSTALLED.discard(real)
         _DEPS_FAILED.pop(real, None)
         _DEPS_FAIL_REASON.pop(real, None)
+        _release_link_views(real)
 
     async def _build() -> str:
         _teardown()
@@ -77395,7 +79085,7 @@ async def _acceptance_surrogate_fix(st: "State", caps: dict, models: dict,
                                     efforts: dict, own: str, wt: Path
                                     ) -> dict | None:
     """`_acceptance_surrogate`'s work in its checkout `wt`."""
-    log_path = st.run_dir / "logs" / "acceptance-surrogate.log"
+    log_path = _logs_dir(st.run_dir) / "acceptance-surrogate.log"
     if (await asyncio.to_thread(_acceptance_writer_checkout, st, wt, own,
                                 writer="surrogate_fixer")
             ).startswith("failed"):
@@ -77421,15 +79111,23 @@ async def _acceptance_surrogate_fix(st: "State", caps: dict, models: dict,
         "Fix the report per your rules and return the JSON object per your "
         "schema."])
     st.bump_workers(caps)
-    try:
-        await claude_p(
-            user_prompt=user, system_prompt=_load_prompt("surrogate_fixer"),
+
+    async def _once(feedback: list[str]) -> dict:
+        # Held to the set's repository, which is bound: a result naming
+        # another is asked again, each re-send a worker of its own.
+        if feedback:
+            st.bump_workers(caps)
+        return _ingest_subtask_result("surrogate_fixer", await claude_p(
+            user_prompt="\n\n".join([user, *feedback]),
+            system_prompt=_load_prompt("surrogate_fixer"),
             schema_key="surrogate_fixer", cwd=str(wt),
             allowed_tools=ACT_TOOLS, max_turns=150, autonomous=True,
             caps=caps, st=st,
             model=models.get("surrogate_fixer", MODEL_DEFAULT),
             effort=efforts.get("surrogate_fixer"),
-            sid="acceptance-surrogate", db=True)
+            sid="acceptance-surrogate", db=True), _repo_alias())
+    try:
+        await _resend_repo_mismatches(_once, caps, "acceptance-surrogate")
     except (WorkerError, subprocess.TimeoutExpired) as e:
         return {"abstained": _brief_worker_exc(e)}
     # Only the report copies made above go; never a tracked file.
@@ -77509,7 +79207,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     a set still typed broken (by the audit) after its rewrite is marked
     `broken`. Returns `final` with each rewritten set's new verdict. State
     is saved after every step, so a resume never repeats a rewrite."""
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     sets = acc.get("sets") or []
     by_index = {s_["index"]: s_ for s_ in sets}
     results = {r["index"]: r for r in final}
@@ -77549,7 +79247,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             and int(by_index[i].get("rewrite_rounds") or 0) < cap]
 
     def _save() -> None:
-        st.data["acceptance"] = acc
+        _repo_record(st.data)["acceptance"] = acc
         st.save()
 
     def _record(audit: dict) -> dict:
@@ -77622,11 +79320,11 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             if not triggers:
                 continue
             s_["rewrite"] = {"triggers": [t["kind"] for t in triggers]}
-            st.data["acceptance"] = acc
+            _repo_record(st.data)["acceptance"] = acc
             # The draw and its record in one save; the outcome closes it.
             s_["rewrite"]["charge"] = _charge_round(
-                st, [["acceptance", "sets", {"index": idx},
-                      "rewrite_rounds"]])
+                st, [_acceptance_path("sets", {"index": idx},
+                                      "rewrite_rounds")])
             _save()
             log(f"  acceptance set {idx}: still failing after repair; "
                 f"rewriting once at the own start "
@@ -77978,7 +79676,7 @@ def _record_settled_change(st: "State", leerie_root: Path,
                            key: str) -> dict | None:
     """This `done` run's change, from its own repository: its own start to
     its run branch (the gate's final tree when it has no branch)."""
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     own = (acc.get("validity_base")
            or (_repo_record(st.data).get("repo_state_before_planning") or {}).get("head"))
     repo = _run_repo(st)
@@ -78006,7 +79704,7 @@ def _record_settled_bar(st: "State") -> dict | None:
     `unlanded`, and adds nothing to it otherwise. Idempotent per run. Returns
     what was recorded, or None."""
     task = (st.data.get("task") or "").strip()
-    acc = st.data.get("acceptance")
+    acc = _repo_record(st.data).get("acceptance")
     if not task or not isinstance(acc, dict):
         return None
     gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
@@ -78103,7 +79801,7 @@ def _record_settled_bar_safely(st: "State") -> None:
     except Exception as e:
         log(f"  settled bar: not recorded ({type(e).__name__}: {e})")
         return
-    acc = st.data.get("acceptance")
+    acc = _repo_record(st.data).get("acceptance")
     if got and isinstance(acc, dict):
         acc["settled_bar_recorded"] = got
         st.save()
@@ -78111,12 +79809,17 @@ def _record_settled_bar_safely(st: "State") -> None:
 
 def _settled_bar_advisory(state: dict) -> list[dict]:
     """The fresh cases this run's held bar withheld, `{set, file, case}`.
-    Reads a plain state dict: the PR composer has no `State`."""
-    acc = state.get("acceptance") if isinstance(state, dict) else None
-    bar = acc.get("settled_bar") if isinstance(acc, dict) else None
-    got = bar.get("advisory") if isinstance(bar, dict) else None
-    return [a for a in got if isinstance(a, dict)] if isinstance(got,
-                                                                 list) else []
+    Reads a plain state dict: the PR composer has no `State`. Every
+    repository's bar; at several, each case also names its `repo`."""
+    out: list[dict] = []
+    for alias, holder in _acceptance_holders(state):
+        acc = holder.get("acceptance")
+        bar = acc.get("settled_bar") if isinstance(acc, dict) else None
+        got = bar.get("advisory") if isinstance(bar, dict) else None
+        out += [a if alias is None else {**a, "repo": alias}
+                for a in (got if isinstance(got, list) else [])
+                if isinstance(a, dict)]
+    return out
 
 
 def _settled_bar_advisory_lines(state: dict) -> list[str]:
@@ -78130,7 +79833,8 @@ def _settled_bar_advisory_lines(state: dict) -> list[str]:
     for a in cases:
         rel, case = str(a.get("file") or "?"), a.get("case")
         name = str(case).removeprefix(f"{rel} :: ") if case else "(whole file)"
-        lines.append(f"  set {a.get('set')}: {rel} :: {name}")
+        where = f"{a['repo']}/" if a.get("repo") else ""
+        lines.append(f"  set {where}{a.get('set')}: {rel} :: {name}")
     return lines
 
 
@@ -78450,7 +80154,7 @@ def _inject_settled_bar_sets(st: "State", sets: list[dict],
                 + [int(s_.get("index") or 0) for s_ in sets])
     for entry, edir, per, fails in failures:
         acc_n += 1
-        dest = st.run_dir / "acceptance" / f"bar-{acc_n}"
+        dest = _acceptance_dir(st) / f"bar-{acc_n}"
         _rmtree_owned(dest)
         for rel in _settled_bar_entry_files(entry):
             _copy_beneath(edir / rel, st.run_dir, dest / rel,
@@ -78512,22 +80216,32 @@ def _settled_bar_settles_run(st: "State") -> bool:
     confirmation and tells the planners what regressed, without a re-measure
     (the bar has just run on this tree) or the dispute bound (a bar case is
     no re-sampled test). False on anything else: the run goes on as if it
-    had no bar."""
-    acc = st.data.get("acceptance")
-    bar = acc.get("settled_bar") if isinstance(acc, dict) else None
-    status = bar.get("status") if isinstance(bar, dict) else None
+    had no bar. At several repositories a bar is each repository's: the run
+    is no work only when every repository's holds, and any one regressed
+    overturns the confirmation."""
+    bars = [(acc, bar) for _alias, holder in _acceptance_holders(st.data)
+            if isinstance(acc := holder.get("acceptance"), dict)
+            and isinstance(bar := acc.get("settled_bar"), dict)]
+    statuses = [bar.get("status") for _acc, bar in bars]
+    holds = (len(bars) == len(_acceptance_holders(st.data)) and bool(bars)
+             and all(s_ == "holds" for s_ in statuses))
+    status = ("holds" if holds else "regressed" if "regressed" in statuses
+              else None)
     if status == "holds":
         st.data.pop("no_work_pending", None)
         withheld = _settled_bar_advisory_lines(st.data)[1:]
         st.data["no_work_acceptance"] = {
             "verdict": "settled_bar_holds",
             "advisory": len(_settled_bar_advisory(st.data))}
-        ch = bar.get("change") if isinstance(bar.get("change"), dict) else {}
-        on = (f"the change run {str(ch.get('run'))[:12]} shipped when this "
-              "task ended done is on this tree, and " if ch.get("landed")
-              else "")
+        changes = [ch for _acc, bar in bars
+                   if isinstance(ch := bar.get("change"), dict)
+                   and ch.get("landed")]
+        on = "".join(f"the change run {str(ch.get('run'))[:12]} shipped "
+                     "when this task ended done is on this tree, and "
+                     for ch in changes)
+        passed = sum(int(bar.get("passed") or 0) for _acc, bar in bars)
         _finish_no_work_run(st, {"<settled bar holds>": (
-            f"{on}this task's {int(bar.get('passed') or 0)} recorded test "
+            f"{on}this task's {passed} recorded test "
             "case(s) still pass on this tree"
             + (f". {SETTLED_BAR_ADVISORY_NOTE} Withheld: "
                + "; ".join(x.strip() for x in withheld) if withheld else ""))},
@@ -78535,11 +80249,15 @@ def _settled_bar_settles_run(st: "State") -> bool:
                      "and its recorded tests still pass — nothing to plan")
         return True
     if status == "regressed":
-        by_index = {s_.get("index"): s_ for s_ in acc.get("sets") or []}
-        cases = [str(c) for i in bar.get("injected") or []
-                 for ids in ((by_index.get(i) or {}).get("scope") or {})
-                 .get("counted_cases", {}).values() for c in ids]
-        cases += [str(c) for c in bar.get("change_failed") or []]
+        cases: list[str] = []
+        for acc, bar in bars:
+            if bar.get("status") != "regressed":
+                continue
+            by_index = {s_.get("index"): s_ for s_ in acc.get("sets") or []}
+            cases += [str(c) for i in bar.get("injected") or []
+                      for ids in ((by_index.get(i) or {}).get("scope") or {})
+                      .get("counted_cases", {}).values() for c in ids]
+            cases += [str(c) for c in bar.get("change_failed") or []]
         conf = st.data.get("no_work_confirmation") or {}
         st.data.pop("no_work_pending", None)
         st.data["no_work_acceptance"] = {"verdict": "settled_bar_regressed",
@@ -78562,14 +80280,18 @@ async def _run_acceptance_gate(leerie_dir: Path, st: "State", caps: dict,
     acceptance tests*): at most two high-effort repair rounds, non-blocking,
     with a mechanical rollback if the repair turns the test axis red; then
     the set audit and one rewrite of a set still failing. Each command that
-    needs a database has its own (`_test_db_argv`).
+    needs a database has its own (`_test_db_argv`). Per repository: each
+    one's sets are gated in its own staging, against its own record.
 
     The phase is stamped here, at its entry, before any path through it
     measures — the resume re-measure of a finished verdict included (DESIGN
     §6 *Resumable planning*: every phase stamps `current_phase` at entry)."""
     st.data["current_phase"] = "phase 5: acceptance gate"
     st.save()
-    await _run_acceptance_gate_inner(leerie_dir, st, caps, models, efforts)
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _run_acceptance_gate_inner(leerie_dir, st, caps, models,
+                                             efforts)
 
 
 async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
@@ -78600,7 +80322,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
         await _evaluate_acceptance_sets(st, caps, staging, todo, label,
                                         rev=sha) if todo else []),
                  key=lambda r: int(r.get("index") or 0))
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     g = dict(acc.get("gate") or {})
     if only is not None:
         added = {r.get("index") for r in res}
@@ -78623,7 +80345,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
                 if isinstance(g.get("residual"), dict) and g["residual"]
                 else _acceptance_residual_of(g["final"], sets))
         acc["gate"] = g
-        st.data["acceptance"] = acc
+        _repo_record(st.data)["acceptance"] = acc
         st.save()
         return bool(_acceptance_measured(res))
     if not _acceptance_measured(res):
@@ -78632,7 +80354,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
         # unmeasured is never silent*).
         g["final_unremeasured"] = {"sha": sha, "label": label}
         acc["gate"] = g
-        st.data["acceptance"] = acc
+        _repo_record(st.data)["acceptance"] = acc
         st.save()
         return False
     g.pop("final_unremeasured", None)
@@ -78644,7 +80366,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
     else:
         g.pop("residual", None)
     acc["gate"] = g
-    st.data["acceptance"] = acc
+    _repo_record(st.data)["acceptance"] = acc
     st.save()
     return True
 
@@ -78678,7 +80400,7 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
     record alone. The one way the sets are measured again on a
     commit: a resume, the delivery re-drive's end and an item flip's
     rollback all come through here."""
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     sets = [s_ for s_ in acc.get("sets") or [] if isinstance(s_, dict)]
     gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
     if not sets:
@@ -78713,7 +80435,7 @@ async def _conformer_flip_check(st: "State", caps: dict, staging: str,
     (`_acceptance_broken_cases`) — and, when there are any, the culprit
     (`_conformer_flip_culprit`): `culprit_round`, `rollback_to` (its start)
     and `start_results` (the sets' verdict there)."""
-    fin = (st.data.get("conformance") or {}).get("_final")
+    fin = (_repo_record(st.data).get("conformance") or {}).get("_final")
     if not isinstance(fin, dict):
         return None
     starts = [str(x or "") for x in fin.get("round_starts") or []]
@@ -78790,9 +80512,9 @@ async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
     else:
         gate.pop("initial", None)
         gate.pop("initial_sha", None)
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     acc["gate"] = gate
-    st.data["acceptance"] = acc
+    _repo_record(st.data)["acceptance"] = acc
     _settle(st, "conformer_flip")
     st.save()
 
@@ -78801,7 +80523,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                      caps: dict, models: dict,
                                      efforts: dict) -> None:
     """`_run_acceptance_gate`'s body."""
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     sets = acc.get("sets") or []
     if not sets:
         return
@@ -78856,7 +80578,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 start_results = flip.pop("start_results", None)
                 gate["conformer_flip"] = flip
                 acc["gate"] = gate
-                st.data["acceptance"] = acc
+                _repo_record(st.data)["acceptance"] = acc
                 if flip.get("rollback_to"):
                     # The decision and its target, in one save.
                     _unsettle(st, "conformer_flip", flip["rollback_to"])
@@ -78901,7 +80623,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         if not gate.get("before_sha"):
             gate["before_sha"] = await _branch_head_sha(str(staging))
             acc["gate"] = gate
-            st.data["acceptance"] = acc
+            _repo_record(st.data)["acceptance"] = acc
         # Saved with `before_sha`, before any repair can commit: the gate's
         # rounds, and the whole-gate rollback, can take the branch back to it
         # until the gate's verdict (DESIGN §6 *Only a settled tip is brought
@@ -78918,7 +80640,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             try:
                 pre = (await _measure_axes(
                     str(staging), {"tests": test_cmd}, st, caps,
-                    log_path=leerie_dir / "logs" / "acceptance-repair.log",
+                    log_path=_logs_dir(leerie_dir) / "acceptance-repair.log",
                     verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
                     label_prefix="acceptance-pre",
                     log_prefix="acceptance", failing_ids_axes={"tests"},
@@ -78930,7 +80652,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             gate["pre_tests_passed"] = bool(
                 pre.get("passed") and pre.get("measured", True))
             acc["gate"] = gate
-            st.data["acceptance"] = acc
+            _repo_record(st.data)["acceptance"] = acc
             st.save()
         pre_tests = {"passed": gate.get("pre_tests_passed", False)}
         shape = (st.data.get("defect_scope") or {}).get("defect_shape") or ""
@@ -78943,10 +80665,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             rounds = 0
         def _save_gate() -> None:
             acc["gate"] = gate
-            st.data["acceptance"] = acc
+            _repo_record(st.data)["acceptance"] = acc
             st.save()
 
-        repair_log = leerie_dir / "logs" / "acceptance-repair.log"
+        repair_log = _logs_dir(leerie_dir) / "acceptance-repair.log"
 
         def _ids_known(got: object) -> dict | None:
             """A `gate.test_ids` entry as a round's start: None for one
@@ -79371,7 +81093,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     try:
                         post_tests = (await _measure_axes(
                             str(staging), {"tests": test_cmd}, st, caps,
-                            log_path=(leerie_dir / "logs"
+                            log_path=(_logs_dir(leerie_dir)
                                       / "acceptance-repair.log"),
                             verbosity=st.data.get("verbosity",
                                                   VERBOSITY_DEFAULT),
@@ -79396,7 +81118,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                             reason, confirm = (
                                 await _acceptance_confirm_red_axis(
                                     st, caps, staging, before_sha, test_cmd,
-                                    log_path=(leerie_dir / "logs"
+                                    log_path=(_logs_dir(leerie_dir)
                                               / "acceptance-repair.log")))
                         except Exception as e:
                             # A confirm that raises is no verdict, as on
@@ -79451,7 +81173,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 gate["rollback_reason"] = reason
                 gate["rollback_causes"] = causes
                 acc["gate"] = gate
-                st.data["acceptance"] = acc
+                _repo_record(st.data)["acceptance"] = acc
                 st.save()
         if gate.get("rolled_back"):
             # Also the path a resume after the decision takes: the reset is
@@ -79516,7 +81238,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             log("phase 5: acceptance gate — held-out sets pass on the "
                 "integrated tree")
     acc["gate"] = gate
-    st.data["acceptance"] = acc
+    _repo_record(st.data)["acceptance"] = acc
     # The gate has its verdict: its rounds are no longer its to take back.
     _settle(st, "acceptance")
     st.save()
@@ -79687,10 +81409,16 @@ def _acceptance_residual_of(basis: list[dict], sets: list[dict]) -> dict:
 
 def _acceptance_can_check(st: "State") -> bool:
     """Whether held-out acceptance sets can be produced for this run —
-    the precondition for holding a no-work confirmation pending them."""
-    return (not st.data.get("skip_acceptance_check")
-            and "bug-fixing" in (st.data.get("categories") or [])
-            and bool(resolve_test_files_scoped(st.repo_root)))
+    the precondition for holding a no-work confirmation pending them. True
+    when any repository's can (IMPLEMENTATION Stage 3 *Held-out sets*)."""
+    if (st.data.get("skip_acceptance_check")
+            or "bug-fixing" not in (st.data.get("categories") or [])):
+        return False
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            if resolve_test_files_scoped(st.repo_root):
+                return True
+    return False
 
 
 def _restore_write_bits(tree: str | Path) -> None:
@@ -80607,6 +82335,237 @@ async def _restore_tree_error(tree: str | Path, rev: str, *, where: str,
     return None
 
 
+# --- Workspace epoch (DESIGN §6 *The workspace*) ---------------------------
+# An epoch is `{alias: sha}`: every repository's run-branch tip at one moment.
+# It stands where a single SHA stood ahead of a cross-change step. Stored form
+# at N=1: an epoch is still written as a plain SHA string (`_epoch_store`), so
+# values already in a state file stay readable and nothing changes; at N>1 it
+# is the dict. `_epoch_load` reads either form.
+
+
+def _epoch_load(value, *, aliases: tuple[str, ...] | None = None
+               ) -> dict[str, str]:
+    """An epoch as `{alias: sha}` from a stored value: a dict (kept, empty
+    shas dropped) or the N=1 form, a bare SHA string, taken as the one
+    repository's tip. Anything else (None, "") is the empty epoch."""
+    if isinstance(value, Mapping):
+        return {str(a): str(v) for a, v in value.items() if v}
+    if isinstance(value, str) and value:
+        names = aliases if aliases is not None else _repo_aliases()
+        if len(names) == 1:
+            return {names[0]: value}
+    return {}
+
+
+def _epoch_store(epoch: Mapping[str, str]):
+    """The stored form of `epoch`: the bare SHA at one repository (so N=1
+    state files are unchanged; "" for an unreadable HEAD, as a SHA read
+    there always was), the `{alias: sha}` dict otherwise."""
+    if not _multi_repo():
+        return next(iter(epoch.values()), "")
+    return dict(epoch)
+
+
+async def _workspace_epoch(st: "State") -> dict[str, str]:
+    """`{alias: tip}` of every repository's staging worktree HEAD now. A
+    repository whose tip cannot be read is left out, so it never equals a
+    recorded epoch."""
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        tip = await _branch_head_sha(
+            str(_staging_path(st.run_dir, alias)))
+        if tip:
+            out[alias] = tip
+    return out
+
+
+def _epoch_equal(a, b, *, aliases: tuple[str, ...] | None = None) -> bool:
+    """True only when both epochs name every repository of the run
+    (`aliases`, default `_repo_aliases()`; `_epoch_complete`) with equal
+    SHAs: two epochs that both leave out the same unreadable repository
+    are not equal. Accepts stored forms."""
+    names = aliases if aliases is not None else _repo_aliases()
+    ea, eb = _epoch_load(a, aliases=names), _epoch_load(b, aliases=names)
+    return bool(ea) and set(ea) == set(names) and ea == eb
+
+
+
+def _workspace_epoch_sync(st: "State") -> dict[str, str]:
+    """`_workspace_epoch` for a synchronous caller (`_head_identity` per staging)."""
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        tip = _head_identity(_staging_path(st.run_dir, alias))[0]
+        if tip:
+            out[alias] = tip
+    return out
+
+
+def _epoch_key(value) -> str:
+    """A stored epoch, or its trees, as the key of a record kept per commit
+    or tree (`delivery_item_reads`, `_keep_displaced_judgment`): the SHA
+    itself at one repository and for a single repository's commit or tree
+    (so N=1 state files are unchanged), `alias@sha` of each repository it
+    names, in alias order and comma-joined, at several; "" when it names
+    none."""
+    if isinstance(value, str) or not _multi_repo():
+        return str(value or "")
+    return ",".join(f"{a}@{sha}" for a, sha in
+                    sorted(_epoch_load(value).items()))
+
+
+def _epoch_text(value) -> str:
+    """A stored epoch as a log or a reason shows it: the SHA's first 12
+    characters at one repository (as a SHA was always shown), `alias@sha12`
+    of each repository it names at several; "" when it names none."""
+    if isinstance(value, str) or not _multi_repo():
+        return str(value or "")[:12]
+    return ", ".join(f"{a}@{sha[:12]}" for a, sha in
+                     _epoch_load(value).items())
+
+
+def _epoch_trees(st: "State", epoch) -> dict[str, str]:
+    """`{alias: tree}` of each commit of `epoch` (either stored form), read
+    in that repository's run repository (`_commit_tree`). A commit that is
+    not there is left out."""
+    out: dict[str, str] = {}
+    for alias, sha in _epoch_load(epoch).items():
+        with _bound_repo(alias):
+            tree = _commit_tree(st, sha)
+        if tree:
+            out[alias] = tree
+    return out
+
+
+def _stamp_epoch(st: "State", epoch) -> dict:
+    """`_stamp` of a whole-change step that read the epoch `epoch`: at one
+    repository `_stamp` of its one commit, so a stored stamp keeps its
+    form; at several `{sha: {alias: sha}, tree: {alias: tree}}`
+    (IMPLEMENTATION Stage 3 *Epoch conversion*)."""
+    if not _multi_repo():
+        return _stamp(st, epoch if isinstance(epoch, str)
+                      else next(iter(_epoch_load(epoch).values()), ""))
+    return {"sha": dict(_epoch_load(epoch)), "tree": _epoch_trees(st, epoch)}
+
+
+def _shipping_epoch(st: "State"):
+    """The commits the run ships, in the stored epoch form: the run branch's
+    head in each repository's run repository (`_shipping_commit`); a
+    repository whose ref cannot be read is left out, so it never equals a
+    recorded epoch."""
+    if not _multi_repo():
+        return _shipping_commit(st)
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            commit = _shipping_commit(st)
+        if commit:
+            out[alias] = commit
+    return out
+
+
+def _shipping_trees(st: "State"):
+    """The trees the run ships, stored like `_stamp_epoch`'s `tree`: the
+    one `_shipping_tree` at one repository, `{alias: tree}` at several."""
+    if not _multi_repo():
+        return _shipping_tree(st)
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            tree = _shipping_tree(st)
+        if tree:
+            out[alias] = tree
+    return out
+
+
+def _stagings_present(leerie_dir: Path) -> bool:
+    """Whether the staging worktree is there: the one at one repository,
+    every repository's at several."""
+    if not _multi_repo():
+        return _staging_path(leerie_dir).resolve().is_dir()
+    return all(_staging_path(leerie_dir, a).is_dir() for a in _repo_aliases())
+
+
+def _whole_change_staging(leerie_dir: Path) -> Path | None:
+    """The staging a whole-change step reads at one repository; None at
+    several, where no single staging is the workspace: the step reads the
+    workspace checkout (`_whole_change_tree`) and each repository's own
+    staging, bound."""
+    return None if _multi_repo() else _staging_path(leerie_dir).resolve()
+
+
+def _epoch_complete(value) -> bool:
+    """Whether a stored epoch names every repository of the run: a HEAD
+    that could not be read leaves its repository out (`_workspace_epoch`)."""
+    ep = _epoch_load(value)
+    return bool(ep) and set(ep) == set(_repo_aliases())
+
+
+async def _shipped_trees_of(st: "State", staging: Path | None, epoch):
+    """The committed tree(s) a whole-change verdict of `epoch` is of, in the
+    form `_test_outcome_verdict` reads: staging's HEAD tree at one
+    repository (`_committed_tree_sha`), `{alias: tree}` of the epoch's
+    commits at several (`_epoch_trees`)."""
+    if not _multi_repo():
+        return await _committed_tree_sha(str(staging))
+    return _epoch_trees(st, epoch)
+
+
+async def _whole_change_head(st: "State", staging: Path):
+    """What a whole-change record (an item's re-check, the delivery verdict)
+    made from a step bound to one repository is stamped with: `staging`'s
+    HEAD at one repository, the workspace epoch's stored form at several
+    (the step's own repository is one of its commits)."""
+    if not _multi_repo():
+        return await _branch_head_sha(str(staging))
+    return _epoch_store(await _workspace_epoch(st))
+
+
+@contextlib.asynccontextmanager
+async def _whole_change_tree(st: "State", leerie_dir: Path, name: str,
+                             epoch=None) -> AsyncIterator[Path]:
+    """The tree a whole-change step's own readers resolve a worker's paths
+    in (`_repo_tree`, `_cite_scope`): staging itself at one repository, as
+    always; at several the workspace checkout of `epoch` (default: every
+    staging's HEAD), whose child `<alias>` is that repository's commit
+    (`_judge_workspace_checkout`) — no single staging is the workspace."""
+    if not _multi_repo():
+        yield _staging_path(leerie_dir).resolve()
+        return
+    async with _judge_workspace_checkout(st, name, epoch) as tree:
+        yield tree
+
+
+async def _acceptance_write_every_repo(task: str, st: "State", caps: dict,
+                                       models: dict, efforts: dict) -> None:
+    """Each repository's held-out record, written bound to it into its own
+    record (`_repo_record`) and saved, unless it is there already: the
+    record's presence is the write half's resume checkpoint, per
+    repository (IMPLEMENTATION Stage 3 *Held-out sets*). Its per-set
+    records (`acceptance_written`) end in the save that records the whole
+    (DESIGN §8 *A held-out set that is written is kept, whatever stops the
+    phase*)."""
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            rec = _repo_record(st.data)
+            if "acceptance" in rec:
+                continue
+            rec["acceptance"] = await _acceptance_write_or_skip(
+                task, st, caps, models, efforts)
+            rec.pop("acceptance_written", None)
+            st.save()
+
+
+async def _acceptance_measure_every_repo(task: str, st: "State", caps: dict,
+                                         models: dict, efforts: dict) -> None:
+    """`_acceptance_measure_unmeasured` for each repository whose record
+    is unfinished, bound to it."""
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            if _acceptance_unfinished(_repo_record(st.data).get("acceptance")):
+                await _acceptance_measure_unmeasured(task, st, caps, models,
+                                                     efforts)
+
+
 async def _acceptance_write_or_skip(task: str, st: "State", caps: dict,
                                     models: dict, efforts: dict) -> dict:
     """`phase_acceptance_write`, recording any failure as a skip — except a
@@ -80659,19 +82618,24 @@ async def _acceptance_results_on_head(st: "State", caps: dict
     None when there are none. A measured result is reused for the same
     commit within this invocation (a resume measures afresh); one that
     measured nothing is not, so a later check can still succeed after a
-    one-off install failure."""
-    acc = st.data.get("acceptance") or {}
+    one-off install failure. Of the bound repository: its sets, on its
+    planning tree."""
+    acc = _repo_record(st.data).get("acceptance") or {}
     sets = acc.get("sets") or []
     if not sets:
         return None
-    wt = st.data.get("planning_worktree")
+    # Keyed by the repository's own acceptance directory: two repositories
+    # may share a commit, never their sets.
+    key = str(_acceptance_dir(st))
+    wt = ((st.data.get("planning_worktrees") or {}).get(_repo_alias())
+          if _multi_repo() else st.data.get("planning_worktree"))
     if wt and Path(wt).is_dir():
         sha = await _branch_head_sha(wt)
-        hit = _HEAD_ACCEPTANCE_RESULTS.get((str(st.run_dir), sha))
+        hit = _HEAD_ACCEPTANCE_RESULTS.get((key, sha))
         if sha and hit is not None:
             return hit
     await _ensure_planning_worktree(st)
-    tree = str(_judgment_cwd(st))
+    tree = str(_planning_tree(st))
     sha = await _branch_head_sha(tree)
     if sha and sha == acc.get("validity_base"):
         # Validated on this very commit (the run's own start, DESIGN §8):
@@ -80687,15 +82651,16 @@ async def _acceptance_results_on_head(st: "State", caps: dict
     res = await _evaluate_acceptance_sets(st, caps, tree, sets, "head",
                                           rev=sha or "HEAD")
     if sha and _acceptance_measured(res):
-        _HEAD_ACCEPTANCE_RESULTS[(str(st.run_dir), sha)] = res
+        _HEAD_ACCEPTANCE_RESULTS[(key, sha)] = res
     return res
 
 
 async def _acceptance_passes_on_head(st: "State", caps: dict) -> bool:
     """The held-out sets pass on HEAD as far as work goes: measured, and no
-    failure that is work (a variant set failing is not)."""
+    failure that is work (a variant set failing is not). Of the bound
+    repository."""
     res = await _acceptance_results_on_head(st, caps)
-    sets = (st.data.get("acceptance") or {}).get("sets") or []
+    sets = (_repo_record(st.data).get("acceptance") or {}).get("sets") or []
     return (res is not None and bool(_acceptance_measured(res))
             and not _acceptance_work_fails(res, sets))
 
@@ -80706,10 +82671,17 @@ async def _held_out_shows_no_work_on_head(st: "State", caps: dict) -> bool:
     discarded because its defect cases already pass at the run's start (the
     runner's per-case verdict, and what a symptom that no longer happens
     produces), or the sets measured on HEAD pass. No set, or none
-    measurable, is no evidence."""
-    if _acceptance_all_fixed_by_execution(st.data.get("acceptance") or {}):
-        return True
-    return await _acceptance_passes_on_head(st, caps)
+    measurable, is no evidence. At several repositories every repository's
+    sets must show it, each on its own planning tree: one that shows work,
+    or no evidence, is work (IMPLEMENTATION Stage 3 *Held-out sets*)."""
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            if _acceptance_all_fixed_by_execution(
+                    _repo_record(st.data).get("acceptance") or {}):
+                continue
+            if not await _acceptance_passes_on_head(st, caps):
+                return False
+    return True
 
 
 def _prior_acceptance_dispute_record(st: "State") -> dict | None:
@@ -80774,11 +82746,23 @@ async def _fix_ids_held_out_sets_protect(st: "State", caps: dict,
     sets are not run; nor are they when the planning worktree's HEAD is the
     sets' `validity_base`, where every set failed during validation, so
     `fix_ids` is returned outright. The caller ensures the planning
-    worktree first."""
+    worktree first. At several repositories any repository's sets failing
+    on its own planning tree protect them."""
     if not fix_ids or st.data.get("skip_satisfied_check"):
         return set()
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            if await _repo_held_out_sets_protect(st, caps, fix_ids):
+                return set(fix_ids)
+    return set()
+
+
+async def _repo_held_out_sets_protect(st: "State", caps: dict,
+                                      fix_ids: set[str]) -> bool:
+    """`_fix_ids_held_out_sets_protect`'s rule on the bound repository's
+    sets: True when they protect `fix_ids`."""
     try:
-        acc = st.data.get("acceptance") or {}
+        acc = _repo_record(st.data).get("acceptance") or {}
         base = acc.get("validity_base")
         sets = acc.get("sets") or []
         if sets and base:
@@ -80786,20 +82770,20 @@ async def _fix_ids_held_out_sets_protect(st: "State", caps: dict,
             # failed here: the answer is known without running them again.
             # The caller has just ensured the planning worktree. Only a set
             # whose failure is work protects (a variant set does not).
-            if await _branch_head_sha(str(_judgment_cwd(st))) == base:
-                return set(fix_ids) if any(
+            if await _branch_head_sha(str(_planning_tree(st))) == base:
+                return any(
                     _acceptance_result_has_work(
                         s_, s_.get("defect_files") or [],
                         s_.get("base_failing_cases"))
-                    for s_ in sets) else set()
+                    for s_ in sets)
         res = await _acceptance_results_on_head(st, caps)
     except Exception as e:
         log(f"acceptance: the pre-sweep check raised {type(e).__name__}: "
             f"{e} — the satisfied-probe sees every subtask")
-        return set()
+        return False
     if res is None or not _acceptance_measured(res):
-        return set()
-    return set(fix_ids) if _acceptance_work_fails(res, sets) else set()
+        return False
+    return bool(_acceptance_work_fails(res, sets))
 
 
 async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
@@ -80908,9 +82892,9 @@ async def _finish_if_every_fix_absent_on_base(
     each wave and after the last, and decided once: a decision to proceed is
     recorded on every fix subtask's `symptom_absence` entry (`proceeded`),
     since none of its inputs changes between waves, so no later wave runs
-    the falsifier or the held-out sets again."""
-    if not _workspace_delivers(st):
-        return False
+    the falsifier or the held-out sets again. Each repository's fix subtasks
+    are probed on that repository's own base (DESIGN §6 *The workspace*); the
+    run finishes only when every repository's fixes are absent."""
     fix_ids, absent = _symptom_absent_fix_ids(st)
     if not fix_ids or absent != fix_ids:
         return False
@@ -80931,24 +82915,33 @@ async def _finish_if_every_fix_absent_on_base(
         return False
 
     try:
-        base_sha = str(st.repo_get("base_sha") or "")
         probe_cache = st.data.get("satisfied_probe_cache") or {}
-        for sid in fix_ids:
-            entry = cache.setdefault(sid, {})
-            planned = probe_cache.get(sid) or {}
-            # The planning sweep's falsifier on this same base already
-            # answered for this criterion: it is not sampled again.
-            if ("falsifier" not in entry and base_sha
-                    and planned.get("base_sha") == base_sha
-                    and isinstance(planned.get("falsifier"), dict)):
-                entry["falsifier"] = dict(planned["falsifier"])
-        st.save()
-        # Every claim stands as a drop until a falsifier probe takes it out.
-        claims = {sid: {"reason": "already_satisfied"} for sid in fix_ids}
-        await _falsify_satisfied_drops(
-            st, caps, models, efforts, base_sha,
-            (st.data.get("plan_snapshot") or {}).get("subtasks") or {},
-            claims, cache, phase="phase 5", label="symptom check")
+        snap = (st.data.get("plan_snapshot") or {}).get("subtasks") or {}
+        by_repo: dict[str, list[str]] = {}
+        for sid in sorted(fix_ids):
+            by_repo.setdefault(_subtask_repo(snap[sid]), []).append(sid)
+        claims: dict[str, dict] = {}
+        for repo, sids in by_repo.items():
+            with _bound_repo(repo):
+                base_sha = str(st.repo_get("base_sha") or "")
+                for sid in sids:
+                    entry = cache.setdefault(sid, {})
+                    planned = probe_cache.get(sid) or {}
+                    # The planning sweep's falsifier on this same base
+                    # already answered for this criterion: it is not
+                    # sampled again.
+                    if ("falsifier" not in entry and base_sha
+                            and planned.get("base_sha") == base_sha
+                            and isinstance(planned.get("falsifier"), dict)):
+                        entry["falsifier"] = dict(planned["falsifier"])
+                st.save()
+                # Every claim stands as a drop until a falsifier probe takes
+                # it out.
+                mine = {sid: {"reason": "already_satisfied"} for sid in sids}
+                await _falsify_satisfied_drops(
+                    st, caps, models, efforts, base_sha, snap,
+                    mine, cache, phase="phase 5", label="symptom check")
+                claims.update(mine)
         if set(claims) != fix_ids:
             return _proceed("a falsifier probe shows "
                             + ", ".join(sorted(fix_ids - set(claims)))
@@ -81115,50 +83108,37 @@ async def _no_work_unless_falsified(st: "State", caps: dict, models: dict,
     return False
 
 
-async def _settle_pending_no_work(st: "State", caps: dict,
-                                  models: dict | None = None,
-                                  efforts: dict | None = None) -> bool:
-    """Decide a held no-work confirmation on executed evidence (DESIGN §8
-    *No work is declared on executed evidence, and a dispute is
-    bounded*). Every way it ends the run as no work without a failing set
-    first asks the falsifier (`_no_work_unless_falsified`). Returns True
-    when the run ended as no work."""
-    models, efforts = models or {}, efforts or {}
-    conf = st.data.get("no_work_confirmation") or {}
-    judge_evidence = conf.get("judge_evidence") or ""
-    res = await _acceptance_results_on_head(st, caps)
-    if res is None and _acceptance_all_fixed_by_execution(
-            st.data.get("acceptance") or {}):
+def _settle_no_work_evidence(acc: dict, res: list[dict] | None
+                             ) -> tuple[dict, str]:
+    """One repository's no-work record and the words it adds to the basis,
+    when its sets show no work on HEAD (`_settle_pending_no_work`)."""
+    if res is None and _acceptance_all_fixed_by_execution(acc):
         # Every set written was discarded because its defect cases pass on
         # this HEAD: executed evidence, not the judge's reading.
-        acc = st.data.get("acceptance") or {}
-        return await _no_work_unless_falsified(
-            st, caps, models, efforts,
-            {"verdict": "fixed_on_head_by_execution",
-             "discarded": list(acc.get("discarded") or [])},
-            judge_evidence + " — and every held-out acceptance set's defect "
-            "cases pass on HEAD (fixed_on_head_by_execution)")
+        return ({"verdict": "fixed_on_head_by_execution",
+                 "discarded": list(acc.get("discarded") or [])},
+                " — and every held-out acceptance set's defect cases pass on "
+                "HEAD (fixed_on_head_by_execution)")
     if res is None or not _acceptance_measured(res):
         # No valid sets, or none could be run on HEAD: no evidence either
         # way, so the judge's confirmation stands unless the falsifier shows
         # an item unmet.
-        return await _no_work_unless_falsified(
-            st, caps, models, efforts,
-            {"verdict": "no valid sets" if res is None else "not measurable"},
-            judge_evidence)
-    if not _acceptance_work_fails(
-            res, (st.data.get("acceptance") or {}).get("sets") or []):
-        # A variant set failing is not work (DESIGN §8 *A task that points
-        # at a report is bounded by the report's own scenarios*).
-        return await _no_work_unless_falsified(
-            st, caps, models, efforts, {"verdict": "pass", "results": res},
-            judge_evidence + " — and the held-out acceptance sets pass on "
-            "HEAD")
-    sets = {s_["index"]: s_ for s_ in
-            (st.data.get("acceptance") or {}).get("sets") or []}
+        return ({"verdict": "no valid sets" if res is None
+                 else "not measurable"}, "")
+    # A variant set failing is not work (DESIGN §8 *A task that points at a
+    # report is bounded by the report's own scenarios*).
+    return ({"verdict": "pass", "results": res},
+            " — and the held-out acceptance sets pass on HEAD")
+
+
+def _settle_dispute_names(acc: dict, res: list[dict]
+                          ) -> tuple[int, int, list[list[str]], bool]:
+    """One repository's part of a dispute: its failing and measured set
+    counts, the names each failing file that is work gives, and whether a
+    shown set failed."""
+    sets = {s_["index"]: s_ for s_ in acc.get("sets") or []}
     # Counts are over measured sets only: an unrunnable set is no evidence.
     measured = _acceptance_measured(res)
-    failing_sets = sum(1 for r in measured if not r["passed"])
     # Names from shown sets only: the dispute evidence reaches the planners
     # and through them the implementers, and the held-back sets must stay
     # unseen until the gate re-judges on them (DESIGN §8). And only the
@@ -81177,10 +83157,61 @@ async def _settle_pending_no_work(st: "State", caps: dict,
         if _acceptance_counted_files(sets[r["index"]]) is None
         or _acceptance_file_has_work(sets[r["index"]], rel,
                                      r.get("failing_cases"))]
+    return (sum(1 for r in measured if not r["passed"]), len(measured),
+            named, any(not r["passed"] and r["index"] in shown
+                       for r in measured))
+
+
+async def _settle_pending_no_work(st: "State", caps: dict,
+                                  models: dict | None = None,
+                                  efforts: dict | None = None) -> bool:
+    """Decide a held no-work confirmation on executed evidence (DESIGN §8
+    *No work is declared on executed evidence, and a dispute is
+    bounded*). Every way it ends the run as no work without a failing set
+    first asks the falsifier (`_no_work_unless_falsified`). Returns True
+    when the run ended as no work. Each repository's sets are measured on
+    its own planning tree: the run is no work only when every repository's
+    check on HEAD settles so, and any whose sets fail there make it work
+    (IMPLEMENTATION Stage 3 *Held-out sets*)."""
+    models, efforts = models or {}, efforts or {}
+    conf = st.data.get("no_work_confirmation") or {}
+    judge_evidence = conf.get("judge_evidence") or ""
+    looks: list[tuple[str, dict, list[dict] | None]] = []
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            looks.append((alias,
+                          _repo_record(st.data).get("acceptance") or {},
+                          await _acceptance_results_on_head(st, caps)))
+    many = _multi_repo()
+    fails = [(alias, acc, got) for alias, acc, got in looks
+             if got is not None and _acceptance_measured(got)
+             and _acceptance_work_fails(got, acc.get("sets") or [])]
+    if not fails:
+        settled = [(alias, *_settle_no_work_evidence(acc, got))
+                   for alias, acc, got in looks]
+        if not many:
+            record, why = settled[0][1], settled[0][2]
+        else:
+            record = {"verdict": "every repository",
+                      "repos": {alias: rec for alias, rec, _w in settled}}
+            why = "".join(f" — {alias}:{w.removeprefix(' —')}"
+                          for alias, _rec, w in settled if w)
+        return await _no_work_unless_falsified(
+            st, caps, models, efforts, record, judge_evidence + why)
+    parts = [(alias, _settle_dispute_names(acc, got))
+             for alias, acc, got in fails]
+    # At several repositories a case is named with its repository, and the
+    # verdict the run ends on is each failing repository's.
+    named = [[f"{alias}:{c}" if many else c for c in names]
+             for alias, part in parts for names in part[2]]
+    failing_sets = sum(part[0] for _alias, part in parts)
+    total_sets = sum(part[1] for _alias, part in parts)
+    res: list[dict] | dict[str, list[dict]] = (
+        {alias: got for alias, _acc, got in fails} if many else fails[0][2])
     cases = [c for names in named for c in names][:20]
     # With no names, say why: held back, or a failing shown set named none.
     no_names = ("the failing cases were not named" if any(
-        not r["passed"] and r["index"] in shown for r in measured)
+        part[3] for _alias, part in parts)
         else "every failing case is held back from planning")
     # Named and unnamed failures mixed: say the names are not the whole list.
     cases_note = ("; other failing tests named no cases"
@@ -81192,7 +83223,7 @@ async def _settle_pending_no_work(st: "State", caps: dict,
         # newest completed same-task run, so without this the run after an
         # accepted one would dispute again — every other re-run.
         st.data["acceptance_dispute"] = {
-            "failing_sets": failing_sets, "total_sets": len(measured),
+            "failing_sets": failing_sets, "total_sets": total_sets,
             "cases": cases, "accepted": True}
         log("  WARNING: held-out acceptance sets still fail on HEAD, but the "
             "previous run of this task already disputed on them — accepting "
@@ -81211,7 +83242,7 @@ async def _settle_pending_no_work(st: "State", caps: dict,
     st.data["no_work_acceptance"] = {"verdict": "dispute", "results": res,
                                      "cases": cases}
     st.data["acceptance_dispute"] = {
-        "failing_sets": failing_sets, "total_sets": len(measured),
+        "failing_sets": failing_sets, "total_sets": total_sets,
         "cases": cases}
     # Reaching here past an unacted prior dispute makes this the one
     # allowed re-dispute; if it too goes unacted, the next run accepts.
@@ -81222,13 +83253,13 @@ async def _settle_pending_no_work(st: "State", caps: dict,
         "judge_evidence": ("Held-out acceptance tests written from the "
                            "report fail on HEAD: " + ("; ".join(cases)
                            + cases_note if cases
-                           else f"{failing_sets} of {len(measured)} sets; "
+                           else f"{failing_sets} of {total_sets} sets; "
                            + no_names)),
         "checked": []}
     st.data.pop("no_work_pending", None)
     st.save()
     log("  no-work confirmation DISPUTED by the held-out acceptance sets on "
-        f"HEAD ({failing_sets} of {len(measured)} measured set(s) "
+        f"HEAD ({failing_sets} of {total_sets} measured set(s) "
         "fail) — planning the work")
     return False
 
@@ -81342,7 +83373,8 @@ def _warn_site_token_leaks(st: "State", leerie_dir: Path) -> list[dict]:
     Persists every hit as `site_token_warnings` [{token, file, added_line,
     report_example}] and returns it. The hits reach the delivery judge as a
     typed section (`_site_token_evidence_section`); nothing re-drives on a
-    hit alone."""
+    hit alone. Per repository: it runs bound, on that repository's diff,
+    and keeps the hits in its record (`_repo_record`)."""
     ds = st.data.get("defect_scope")
     tokens = _site_tokens_from_scope(ds)
     base = _diff_base(st)
@@ -81378,9 +83410,22 @@ def _warn_site_token_leaks(st: "State", leerie_dir: Path) -> list[dict]:
             "advisory):")
         for h in hits[:10]:
             log(f"    • {h['token']!r} in {h['file']}")
-    st.data["site_token_warnings"] = hits
+    _repo_record(st.data)["site_token_warnings"] = hits
     st.save()
     return hits
+
+
+def _site_token_hits_of(state: dict) -> list[dict]:
+    """Every repository's persisted site-token hits (`_repo_holders`); at
+    several each hit's `file` is shown with its repository
+    (`_shown_path`)."""
+    return [({**h, "file": _shown_path(str(h.get("file") or ""), alias)}
+             if alias else h)
+            for alias, holder in _repo_holders(state)
+            for h in (holder.get("site_token_warnings")
+                      if isinstance(holder.get("site_token_warnings"), list)
+                      else [])
+            if isinstance(h, dict)]
 
 
 def _site_token_evidence_section(hits: list[dict]) -> str | None:
@@ -81514,7 +83559,7 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
     # Sits ABOVE the resume early-returns — a resume that recorded
     # unmet_before and then lost working_branch must not hand the
     # caller a truthy list that triggers the recheck (round 2).
-    if not _diff_base(st):
+    if not _change_base(st):
         log("phase 5: delivery gate skipped — base_sha not in "
             "state (the final-conformer pass it routes into would skip "
             "for the same reason)")
@@ -81527,8 +83572,7 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
         # Resumed between the two halves: reuse the recorded verdict so
         # the recheck still runs without re-spending the pre-judge.
         return list(existing.get("unmet_before") or [])
-    staging = (_staging_path(leerie_dir)).resolve()
-    if not staging.is_dir():
+    if not _stagings_present(leerie_dir):
         log("phase 5: delivery gate skipped — staging worktree absent")
         return []
     log(f"phase 5: delivery gate — verifying {len(items)} required "
@@ -81561,15 +83605,18 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
     evidence, ev_counts = _delivery_typed_evidence(
         st, leerie_dir, refresh_tokens=False)
     details: dict = {}
-    judged_sha = await _branch_head_sha(str(staging))
-    judged_tree = _stamp(st, judged_sha)["tree"]
+    # The workspace epoch the gate reads, recorded before it reads it.
+    judged_epoch = _epoch_store(await _workspace_epoch(st))
+    judged_tree = _stamp_epoch(st, judged_epoch)["tree"]
     try:
-        unmet, n, contract = await _delivery_judge_unmet(
-            st.data.get("task", ""), items, staging, st, caps, models,
-            efforts, phase_label="pre", contract_ctx=contract_ctx,
-            exec_digest=exec_digest, ground_truth=ground_truth,
-            routing=routing, typed_evidence=evidence,
-            item_details=details)
+        async with _whole_change_tree(st, leerie_dir, "delivery-gate",
+                                      judged_epoch) as staging:
+            unmet, n, contract = await _delivery_judge_unmet(
+                st.data.get("task", ""), items, staging, st, caps, models,
+                efforts, phase_label="pre", contract_ctx=contract_ctx,
+                exec_digest=exec_digest, ground_truth=ground_truth,
+                routing=routing, typed_evidence=evidence,
+                item_details=details)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  delivery_judge crashed ({_brief_worker_exc(e)}); "
             "gate skipped (advisory)")
@@ -81580,7 +83627,7 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
                   # judges is still this commit (DESIGN §8 *Delivery
                   # detection*).
                   "judged_before": _delivery_judged_record(
-                      judged_sha, unmet, details, judged_tree, routing)}
+                      judged_epoch, unmet, details, judged_tree, routing)}
     if routing:
         gate["routed_before"] = routing
         _log_delivery_routing(routing)
@@ -81640,13 +83687,12 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     # Own copy of the working_branch guard (round 2): this function
     # consults gate state directly, so it must not rely on the prejudge
     # having filtered the resume path in the same invocation.
-    if not _diff_base(st):
+    if not _change_base(st):
         log("  delivery gate recheck skipped — base_sha not in "
             "state (no final-conformer pass ran to re-verify against)")
         return
     items = st.data.get("required_items") or []
-    staging = (_staging_path(leerie_dir)).resolve()
-    if not items or not staging.is_dir():
+    if not items or not _stagings_present(leerie_dir):
         log("  delivery gate recheck skipped — items or staging absent")
         return
     ds = st.data.get("defect_scope") or {}
@@ -81669,16 +83715,18 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     evidence, ev_counts = _delivery_typed_evidence(
         st, leerie_dir, refresh_tokens=True)
     details: dict = {}
-    judged_sha = await _branch_head_sha(str(staging))
-    judged_tree = _stamp(st, judged_sha)["tree"]
+    judged_epoch = _epoch_store(await _workspace_epoch(st))
+    judged_tree = _stamp_epoch(st, judged_epoch)["tree"]
     try:
-        unmet, n, contract = await _delivery_judge_unmet(
-            st.data.get("task", ""), items, staging, st, caps, models,
-            efforts, phase_label="recheck", contract_ctx=contract_ctx,
-            exec_digest=exec_digest, ground_truth=ground_truth,
-            routing=routing, typed_evidence=evidence,
-            item_details=details,
-            full_vote=_judge_majority_items(unmet_before))
+        async with _whole_change_tree(st, leerie_dir, "delivery-gate",
+                                      judged_epoch) as staging:
+            unmet, n, contract = await _delivery_judge_unmet(
+                st.data.get("task", ""), items, staging, st, caps, models,
+                efforts, phase_label="recheck", contract_ctx=contract_ctx,
+                exec_digest=exec_digest, ground_truth=ground_truth,
+                routing=routing, typed_evidence=evidence,
+                item_details=details,
+                full_vote=_judge_majority_items(unmet_before))
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  delivery_judge recheck crashed ({_brief_worker_exc(e)}); "
             "residual unrecorded (advisory)")
@@ -81700,7 +83748,7 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     gate["unknown_after"] = unknown_after
     gate["samples_after"] = n
     gate["evidence_after"] = ev_counts
-    gate["judged_after"] = _delivery_judged_record(judged_sha, unmet,
+    gate["judged_after"] = _delivery_judged_record(judged_epoch, unmet,
                                                    details, judged_tree,
                                                    routing)
     if routing:
@@ -81975,21 +84023,29 @@ def _check_contract_literals(st: "State", leerie_dir: Path) -> list[dict]:
     as it is now, writing `flag` / `why` onto each `contract_literal_checks`
     record; returns the flagged records. Never raises."""
     records = st.data.get("contract_literal_checks") or {}
-    staging = _staging_path(leerie_dir)
-    if not records or not staging.is_dir():
+    # Each repository's staging, by alias (the one at one repository): the
+    # two sides of a contract may be subtasks of different repositories.
+    stagings = ({a: _staging_path(leerie_dir, a) for a in _repo_aliases()}
+                if _multi_repo() else {None: _staging_path(leerie_dir)})
+    if not records or not all(t.is_dir() for t in stagings.values()):
         return []
     try:
-        tree = subprocess.run(
-            ["git", *_tree_git_args(staging), "ls-tree", "-r", "--name-only",
+        tree = [f for t in stagings.values() for f in subprocess.run(
+            ["git", *_tree_git_args(t), "ls-tree", "-r", "--name-only",
              "HEAD"], capture_output=True, text=True,
-            check=False).stdout.splitlines()
+            check=False).stdout.splitlines()]
         added: dict[str, list[tuple[str, str]] | None] = {}
         files: dict[str, set[str]] = {}
+
+        def _repo_of(sid: str) -> str | None:
+            return _planned_repo(st.data, sid) if _multi_repo() else None
 
         def _side(sid: str) -> None:
             if sid in added:
                 return
-            sha = _integration_commit(staging, sid)
+            staging = stagings.get(_repo_of(sid))
+            sha = (_integration_commit(staging, sid)
+                   if staging is not None else None)
             if sha is None:
                 added[sid], files[sid] = None, set()
                 return
@@ -82006,23 +84062,30 @@ def _check_contract_literals(st: "State", leerie_dir: Path) -> list[dict]:
             if not isinstance(ext, dict):
                 continue
             lit = ext.get("literal") or ""
+            _side(rec["owner_sid"])
+            owner = _repo_of(rec["owner_sid"])
             grep: list[tuple[str, str]] = []
-            if lit:
+            for alias, staging in (stagings.items() if lit else ()):
                 out = subprocess.run(
                     ["git", *_tree_git_args(staging), "grep", "-n", "-F", "-e",
                      lit, "HEAD", "--"], capture_output=True, text=True,
                     errors="replace", check=False).stdout
                 for line in out.splitlines():
                     parts = line.split(":", 3)
-                    if len(parts) == 4:
+                    # At several repositories the owner's own files are
+                    # left out here, by repository: an equal path of
+                    # another repository is not the owner's.
+                    if len(parts) == 4 and not (
+                            _multi_repo() and alias == owner
+                            and parts[1] in files[rec["owner_sid"]]):
                         grep.append((parts[1], parts[3]))
-            _side(rec["owner_sid"])
             cp = ext.get("counterpart_sid")
             if cp:
                 _side(cp)
             flag, why = _contract_literal_verdict(
                 ext, tree_files=tree, grep=grep,
-                own_files=files[rec["owner_sid"]],
+                own_files=(set() if _multi_repo()
+                           else files[rec["owner_sid"]]),
                 cp_added=added.get(cp) if cp else None)
             rec["flag"], rec["why"] = flag, why
             if flag:
@@ -82066,21 +84129,25 @@ def _intermittent_regression_rows(state: dict) -> list[dict]:
     """The typed `intermittent_regression` rows of the latest final ID diff
     (`test_id_diff`), then those of every kept repair's delivery ratchet
     (`delivery_ratchet.intermittent_regression`) not already listed, or
-    []."""
+    []. Every repository's diff (`_repo_holders`); at several each of its
+    rows names its repository as `repo`."""
     out: list[dict] = []
     if not isinstance(state, dict):
         return out
-    diff = state.get("test_id_diff")
     rat = state.get("delivery_ratchet")
-    for rows in ((diff.get("intermittent_regression")
-                  if isinstance(diff, dict) else None),
-                 (rat.get("intermittent_regression")
-                  if isinstance(rat, dict) else None)):
+    sources = [(alias, (h.get("test_id_diff") or {}).get(
+                    "intermittent_regression")
+                if isinstance(h.get("test_id_diff"), dict) else None)
+               for alias, h in _repo_holders(state)]
+    sources.append((None, rat.get("intermittent_regression")
+                    if isinstance(rat, dict) else None))
+    for alias, rows in sources:
         if not isinstance(rows, list):
             continue
-        have = {r["id"] for r in out}
-        out += [r for r in rows if isinstance(r, dict) and r.get("id")
-                and r["id"] not in have]
+        have = {(r.get("repo"), r["id"]) for r in out}
+        out += [({**r, "repo": alias} if alias else r) for r in rows
+                if isinstance(r, dict) and r.get("id")
+                and (alias or r.get("repo"), r["id"]) not in have]
     return out
 
 
@@ -82110,8 +84177,18 @@ def _delivery_typed_evidence(st: "State", leerie_dir: Path, *,
     sections: list[str] = []
     counts = {"site_token_hits": 0, "contract_flags": 0}
     try:
-        hits = (_warn_site_token_leaks(st, leerie_dir) if refresh_tokens
-                else (st.data.get("site_token_warnings") or []))
+        hits: list[dict] = []
+        if refresh_tokens:
+            # A whole-change judge's evidence: every repository's diff,
+            # each read bound to it.
+            for alias in _repo_aliases():
+                with _bound_repo(alias):
+                    hits += [
+                        ({**h, "file": _shown_path(h["file"], alias)}
+                         if _multi_repo() else h)
+                        for h in _warn_site_token_leaks(st, leerie_dir)]
+        else:
+            hits = _site_token_hits_of(st.data)
         sec = _site_token_evidence_section(hits)
         if sec:
             sections.append(sec)
@@ -82129,9 +84206,12 @@ def _delivery_typed_evidence(st: "State", leerie_dir: Path, *,
         sections.append(sec)
         counts["intermittent_regressions"] = len(rows)
     items = st.data.get("required_items") or []
-    staging = _staging_path(leerie_dir)
-    if staging.is_dir() and any(isinstance(it, dict) and it.get("sweep_of")
-                                for it in items):
+    # At several repositories each sweep is read in its own repository's
+    # staging (`_sweep_tree` picks it by the sweep's `repo`).
+    staging = ({a: str(_staging_path(leerie_dir, a)) for a in _repo_aliases()}
+               if _multi_repo() else _staging_path(leerie_dir))
+    if _stagings_present(leerie_dir) and any(
+            isinstance(it, dict) and it.get("sweep_of") for it in items):
         try:
             present = _sweep_still_present(items, staging)
             sec = _sweep_evidence_section(items, present)
@@ -82295,20 +84375,23 @@ async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
     check decides) and, when it is of the tree that ships, the PR; a crash
     is recorded.
 
-    Runs once: skipped when `pr_review` exists or the final conformance
-    already ran (resume)."""
+    Runs once: skipped when `pr_review` exists or any repository's final
+    conformance already ran (resume)."""
     if "pr_review" in st.data:
         return st.data["pr_review"]
-    if (st.data.get("conformance") or {}).get("_final") is not None:
+    if any((h.get("conformance") or {}).get("_final") is not None
+           for _a, h in _repo_holders(st.data)):
         return None
-    base = _diff_base(st)
-    staging = (_staging_path(leerie_dir)).resolve()
-    if not base or not staging.is_dir():
+    base = _change_base(st)
+    if not base or not _stagings_present(leerie_dir):
         return None
     log("phase 5: advisory whole-PR review (DESIGN §9)")
     st.data["current_phase"] = "phase 5: pr review"
     st.save()
-    head = (await _git_out(staging, "rev-parse", "HEAD")).strip()
+    staging = _whole_change_staging(leerie_dir)
+    # The epoch the review reads, recorded as its `head`.
+    head = (_epoch_store(await _workspace_epoch(st)) if _multi_repo()
+            else (await _git_out(staging, "rev-parse", "HEAD")).strip())
     record = await _pr_review_record(st, caps, models, efforts, staging,
                                      base, head, "pr-review")
     st.data["pr_review"] = record
@@ -82348,17 +84431,19 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
     (DESIGN §9 *A finished judgment of a tree is kept with that tree*;
     #856)."""
     first = st.data.get("pr_review")
-    base = _diff_base(st)
-    staging = (_staging_path(leerie_dir)).resolve()
+    base = _change_base(st)
     if (not isinstance(first, dict) or not first.get("head") or not base
-            or not staging.is_dir()):
+            or not _stagings_present(leerie_dir)):
         return None
-    commit, tree = _shipping_commit(st), _shipping_tree(st)
-    if not commit or not tree or _of_shipping(
-            _commit_tree(st, first["head"]), tree):
+    # At several repositories the commits and trees of every repository:
+    # the review is of the whole change.
+    commit, tree = _shipping_epoch(st), _shipping_trees(st)
+    if (not commit or not tree or (_multi_repo() and len(tree) != len(
+            _repo_aliases())) or _of_shipping(
+                _stamp_epoch(st, first["head"])["tree"], tree)):
         return None
     prev = st.data.get("pr_review_shipped")
-    prev_tree = (_commit_tree(st, prev.get("head"))
+    prev_tree = (_stamp_epoch(st, prev.get("head"))["tree"]
                  if isinstance(prev, dict) else "")
     if _of_shipping(prev_tree, tree):
         return prev
@@ -82366,16 +84451,18 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
                                "pr_review_shipped_earlier", tree, prev_tree)
     if kept is not None:
         st.save()
-        log(f"phase 5: whole-PR review of the shipping tree {tree[:12]} "
+        log(f"phase 5: whole-PR review of the shipping tree {_epoch_text(tree)} "
             "reused — the run branch returned to a tree already reviewed "
             "(DESIGN §9)")
         return kept
     log(f"phase 5: whole-PR review again — the run branch moved from "
-        f"{str(first['head'])[:12]} to {commit[:12]} since the review "
-        "(DESIGN §9, for the PR and the final conformance's re-decision)")
+        f"{_epoch_text(first['head'])} to {_epoch_text(commit)} since the "
+        "review (DESIGN §9, for the PR and the final conformance's "
+        "re-decision)")
     st.data["current_phase"] = "phase 5: pr review of the shipping tree"
     st.save()
-    record = await _pr_review_record(st, caps, models, efforts, staging,
+    record = await _pr_review_record(st, caps, models, efforts,
+                                     _whole_change_staging(leerie_dir),
                                      base, commit, "pr-review-shipped")
     _keep_displaced_judgment(st.data, "pr_review_shipped",
                              "pr_review_shipped_earlier", prev_tree)
@@ -82400,10 +84487,11 @@ def _keep_displaced_judgment(holder: dict, slot: str, kept: str,
     finished judgment of a tree is kept with that tree*; #856). A crashed
     one judged nothing and is dropped."""
     old = holder.get(slot)
-    if isinstance(old, dict) and "error" not in old and tree:
+    at = _epoch_key(tree)
+    if isinstance(old, dict) and "error" not in old and at:
         store = holder.setdefault(kept, {})
-        store.pop(tree, None)
-        store[tree] = old
+        store.pop(at, None)
+        store[at] = old
 
 
 def _reinstate_judgment(holder: dict, slot: str, kept: str, tree: str,
@@ -82413,11 +84501,11 @@ def _reinstate_judgment(holder: dict, slot: str, kept: str, tree: str,
     (`_keep_displaced_judgment`) — so each record lives in one place. None,
     nothing moved, when none of `tree` is kept (DESIGN §9 *A finished
     judgment of a tree is kept with that tree*; #856)."""
-    rec = (holder.get(kept) or {}).get(tree)
+    rec = (holder.get(kept) or {}).get(_epoch_key(tree))
     if not isinstance(rec, dict):
         return None
     _keep_displaced_judgment(holder, slot, kept, slot_tree)
-    holder[kept].pop(tree)
+    holder[kept].pop(_epoch_key(tree))
     holder[slot] = rec
     return rec
 
@@ -82466,8 +84554,9 @@ def _record_pr_review_shown(st: "State") -> None:
 
 
 async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
-                            efforts: dict[str, str | None], staging: Path,
-                            base: str, head: str, name: str) -> dict:
+                            efforts: dict[str, str | None],
+                            staging: Path | None, base, head,
+                            name: str) -> dict:
     """One `pr_reviewer` call on commit `head`: the reviewer reads the
     task, its reports, the required items and the full diff from `base`,
     and may run the repo's build verbs to confirm a suspicion — in its own
@@ -82482,12 +84571,12 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     n_verified, at, error?}`; a `WorkerError`/timeout is its `error`."""
     task = st.data.get("task", "")
     items = _pr_review_items(st)
-    diff = await _git_out(staging, "diff", f"{base}...{head}")
-    names = await _git_out(staging, "diff", "--name-only", f"{base}...{head}")
+    diff = await _change_diff(st, staging, base, head)
+    names = await _change_diff(st, staging, base, head, "--name-only")
     cut = len(diff) > _PR_REVIEW_DIFF_MAX
     parts = ["TASK:", task.strip(), ""]
     try:
-        reports = _d1_report_sources(task, Path(st.repo_root))
+        reports = _change_report_sources(st, task)
     except Exception:
         reports = {}
     for rel, text in reports.items():
@@ -82496,35 +84585,30 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     parts += ["REQUIRED ITEMS (derived from the task; use these ids for "
               "`item_id`):", json.dumps(items, indent=1, ensure_ascii=False),
               "",
-              f"PULL REQUEST: base `{base}`, head {head} (checked out in "
-              "your cwd).",
+              *_pr_review_revisions(base, head),
               "CHANGED FILES:", names.strip(), "",
-              f"FULL DIFF (`git diff {base}...HEAD`)"
+              ("FULL DIFF (each repository's `git diff <base>...HEAD`, "
+               "every path shown `<repo>:<path>`)" if _multi_repo() else
+               f"FULL DIFF (`git diff {base}...HEAD`)")
               + (f" — cut at {_PR_REVIEW_DIFF_MAX} characters; read the "
                  "rest with git" if cut else "") + ":",
               "```diff", diff[:_PR_REVIEW_DIFF_MAX].rstrip("\n"), "```", ""]
-    tools, prefixes, canonical = _pr_review_tools(staging,
-                                                  Path(st.repo_root))
+    tools, prefixes, test_line = _change_review_tools(
+        staging, st.run_dir, _repo_roots(st))
     parts += ["COMMANDS YOU MAY RUN (besides read-only file, search and "
               "git inspection; anything else is refused):"]
     parts += ([f"- `{p} ...`" for p in prefixes] if prefixes else
               ["- none: this repository has no known build, lint or test "
                "command, so none is granted to you."])
-    parts += [f"The repository's test command is `{canonical}`; run it on "
-              "specific test files, never on the whole suite."
-              if canonical and any(canonical == p
-                                   or canonical.startswith(p + " ")
-                                   for p in prefixes) else
-              "No test runner is granted to you: do not try to run tests. "
-              "Confirm a suspicion by reading the code instead.", "",
+    parts += [test_line, "",
               "Review this PR and return your findings per your schema."]
     record: dict = {"base": base, "head": head,
                     "model": models.get("pr_reviewer", MODEL_DEFAULT),
                     "effort": efforts.get("pr_reviewer"),
                     "diff_cut": cut, "findings": []}
     try:
-        async with _judge_checkout(st, staging, name, rev=head,
-                                   install_caps=caps) as cwd:
+        async with _judge_workspace_checkout(st, name, head, staging=staging,
+                                             install_caps=caps) as cwd:
             st.bump_workers(caps)
             out = await claude_p(
                 user_prompt="\n".join(parts),
@@ -82534,10 +84618,11 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                 max_turns=PR_REVIEW_MAX_TURNS, autonomous=False, caps=caps,
                 st=st, model=record["model"], effort=record["effort"],
                 sid="pr_reviewer")
+            # Each finding is checked in the repository it names.
             for f in (out or {}).get("findings") or []:
                 if isinstance(f, dict):
-                    record["findings"].append(
-                        {**f, **_verify_pr_finding(f, cwd, items)})
+                    record["findings"].append({**f, **_verify_pr_finding(
+                        f, _repo_tree(cwd, f.get("repo")), items)})
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     record["n_findings"] = len(record["findings"])
@@ -82545,6 +84630,123 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                                if f["verified"])
     record["at"] = now()
     return record
+
+
+async def _change_diff(st: "State", staging: Path, base, head,
+                       *opts: str, sep: str = "...") -> str:
+    """`git diff <opts> <base><sep><head>`: of `staging` at one repository;
+    at several, every repository's on its own staging between its commits
+    in the epochs `base` and `head` (`_epoch_load`), each path shown
+    `<alias>:<path>` (`_repo_path_label`). A repository either epoch does
+    not name is left out, logged: its commit could not be read."""
+    if not _multi_repo():
+        return await _git_out(staging, "diff", *opts, f"{base}{sep}{head}")
+    bases, heads = _epoch_load(base), _epoch_load(head)
+    out: list[str] = []
+    for alias in _repo_aliases():
+        if alias not in bases or alias not in heads:
+            log(f"  {alias}: no diff of the change — no commit of it is "
+                "recorded")
+            continue
+        text = await _git_out(
+            _staging_path(st.run_dir, alias), "diff",
+            f"--src-prefix={alias}:", f"--dst-prefix={alias}:", *opts,
+            f"{bases[alias]}{sep}{heads[alias]}")
+        if "--name-only" in opts:
+            text = "".join(f"{_repo_path_label(alias, ln)}\n"
+                           for ln in text.splitlines() if ln)
+        out.append(text)
+    return "".join(out)
+
+
+def _change_diff_files(st: "State", base, head) -> set[tuple[str, str]]:
+    """`(alias, path)` of every file `git diff --name-only <base> <head>`
+    lists in each repository of a run of several, between its commits in
+    the epochs `base` and `head`; a repository either names no commit of is
+    left out."""
+    bases, heads = _epoch_load(base), _epoch_load(head)
+    return {(alias, f) for alias in _repo_aliases()
+            if alias in bases and alias in heads
+            for f in _redrive_git(_staging_path(st.run_dir, alias), "diff",
+                                  "--name-only", bases[alias],
+                                  heads[alias]).split() if f}
+
+
+def _whole_change_revisions(rev: str) -> list[str] | None:
+    """The revisions a base-tree reader of the whole change is given besides
+    HEAD: `rev` at one repository. At several none: the workspace checkout
+    it reads is no git tree, and its CLI's git is pinned to one tree
+    (`_cli_git_env`), so no commit can be read there."""
+    return None if _multi_repo() else [rev]
+
+
+def _pr_review_revisions(base, head) -> list[str]:
+    """The PULL REQUEST line of the reviewer's prompt: its base and head, at
+    several repositories each repository's."""
+    if not _multi_repo():
+        return [f"PULL REQUEST: base `{base}`, head {head} (checked out in "
+                "your cwd)."]
+    bases, heads = _epoch_load(base), _epoch_load(head)
+    return ["PULL REQUEST, per repository (each checked out at "
+            "`<cwd>/<repo>`):",
+            *(f"- {a}: base `{bases.get(a, '')}`, head {heads.get(a, '')}"
+              for a in _repo_aliases())]
+
+
+def _change_report_sources(st: "State", task: str) -> dict[str, str]:
+    """The reports the task points at, from every repository of the run, at
+    several each shown `<alias>:<path>`."""
+    roots = _planning_roots(st)
+    if not isinstance(roots, Mapping):
+        return _d1_report_sources(task, roots)
+    return {_repo_path_label(a, rel): body for a, r in roots.items()
+            for rel, body in _d1_report_sources(task, r).items()}
+
+
+def _pr_review_test_line(canonical: str, prefixes: list[str]) -> str:
+    """What the reviewer is told of running tests: the test command when
+    one of its granted prefixes runs it, else that none is granted."""
+    if canonical and any(canonical == p or canonical.startswith(p + " ")
+                         for p in prefixes):
+        return (f"The repository's test command is `{canonical}`; run it on "
+                "specific test files, never on the whole suite.")
+    return ("No test runner is granted to you: do not try to run tests. "
+            "Confirm a suspicion by reading the code instead.")
+
+
+def _change_review_tools(staging: Path, run_dir: Path,
+                         roots: Mapping[str, str | Path]
+                         ) -> tuple[str, list[str], str]:
+    """`(allowed_tools, command prefixes, test line)` of the change's
+    reviewer (`_pr_review_tools`, `_pr_review_test_line`): `staging`'s at
+    one repository; at several each repository's, read under its binding,
+    the tools and prefixes their union and the test line each repository's
+    own, labelled by its alias."""
+    if not _multi_repo():
+        tools, prefixes, canonical = _pr_review_tools(
+            staging, Path(roots[_repo_alias()]))
+        return tools, prefixes, _pr_review_test_line(canonical, prefixes)
+    # The read-only base every repository's grant widens.
+    tools: list[str] = INSPECT_TOOLS.split(",")
+    prefixes: list[str] = []
+    lines: list[str] = []
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            t, p, c = _pr_review_tools(_staging_path(run_dir),
+                                       Path(roots[alias]))
+        tools += t.split(",")
+        prefixes += p
+        lines.append(f"{alias}: {_pr_review_test_line(c, p)}")
+    return (",".join(dict.fromkeys(tools)), list(dict.fromkeys(prefixes)),
+            "\n".join(lines))
+
+
+def _own_repo_finding(f: dict) -> bool:
+    """True when review finding `f` is the bound repository's to answer:
+    always at one repository; at several, when the repository it names
+    (`pr_reviewer.findings[].repo`) is the bound one, so each repository's
+    final conformance is handed only its own findings."""
+    return not _multi_repo() or f.get("repo") == _repo_alias()
 
 
 def _review_finding_content(f: dict) -> tuple[str, ...]:
@@ -82564,9 +84766,14 @@ def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
     on that tree (`_redecide_final_defects`); the pass's own rounds never see
     them (DESIGN §9)."""
     rec = st.data.get("pr_review_shipped")
-    tree = _shipping_tree(st)
-    if (not isinstance(rec, dict) or "error" in rec or not tree
-            or not _of_shipping(_commit_tree(st, rec.get("head")), tree)):
+    # The review is of the whole change: its head is the epoch it read, of
+    # every repository's tree that ships (`_shipping_trees`).
+    tree = _shipping_trees(st)
+    if not isinstance(rec, dict) or "error" in rec or not tree:
+        return []
+    head = (_epoch_trees(st, rec.get("head")) if _multi_repo()
+            else _commit_tree(st, rec.get("head")))
+    if not _of_shipping(head, tree):
         return []
     first = {_review_finding_content(f)
              for f in (st.data.get("pr_review") or {}).get("findings") or []
@@ -82596,7 +84803,7 @@ def _format_pr_review_section(st: "State",
              for fid, f in [(f"pr-{k}", f) for k, f in
                             enumerate(rec.get("findings") or [])]
              + list(extra or [])
-             if f.get("verified")]
+             if f.get("verified") and _own_repo_finding(f)]
     if keep_pr_ids is not None:
         shown = [s for s in shown if s["finding_id"] in keep_pr_ids]
     if not shown:
@@ -83392,10 +85599,13 @@ def _shipping_question_stale(state: dict, qid: str, q: dict) -> bool:
     (DESIGN §11 step 4)."""
     if not (q.get("context") or {}).get("shipping_tree"):
         return False
-    rec = (state.get("conformance") or {}).get("_shipped")
-    listed = ({o.get("qid") for o in rec.get("open_set_asides") or []
-               if isinstance(o, dict)}
-              if isinstance(rec, dict) and "error" not in rec else set())
+    # Each repository's re-decision has its own record (`_repo_holders`).
+    listed: set = set()
+    for _alias, holder in _repo_holders(state):
+        rec = (holder.get("conformance") or {}).get("_shipped")
+        if isinstance(rec, dict) and "error" not in rec:
+            listed |= {o.get("qid") for o in rec.get("open_set_asides") or []
+                       if isinstance(o, dict)}
     return qid not in listed
 
 
@@ -83499,12 +85709,14 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
         return item
 
     shown = [(f"pr-{k}", f) for k, f in enumerate(rec.get("findings") or [])
-             if isinstance(f, dict) and f.get("verified")]
+             if isinstance(f, dict) and f.get("verified")
+             and _own_repo_finding(f)]
     if scope_items is not None:
         shown = [(fid, f) for fid, f in shown
                  if not isinstance(i := item_of(f), int) or i in scope_items]
     shown = (shown + [(fid, f) for fid, f in extra or []
-                      if isinstance(f, dict) and f.get("verified")]
+                      if isinstance(f, dict) and f.get("verified")
+                      and _own_repo_finding(f)]
              )[:_PR_REVIEW_SHOWN]
     for fid, f in shown:
         item = item_of(f)
@@ -83721,7 +85933,11 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         # A claim about the code is of the code this round leaves: asked
         # again once a later round changes it (#962).
         about = _set_aside_about(st, finding, entry, commit)
-        qid = f"intent-finding-{fid}" + (
+        # At several repositories each pass asks its own: a finding every
+        # repository is shown is set aside, and answered, per repository.
+        alias = _repo_alias() if _multi_repo() else None
+        qid = (f"intent-finding-{alias}-{fid}" if alias
+               else f"intent-finding-{fid}") + (
             "-" + hashlib.sha256(about.encode("utf-8")).hexdigest()[:16]
             if about else "")
         q = _register_intent_question(
@@ -83731,7 +85947,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
              "reason_kind_known": entry.get("reason_kind")
              in SET_ASIDE_REASON_KINDS,
              "quote": entry.get("quote"),
-             **({"about": about, "at": commit} if about else {})})
+             **({"about": about, "at": commit} if about else {}),
+             **({"repo": alias} if alias else {})})
         await _settle_intent_question(st, qid, caps, models, efforts)
         if _intent_decision(st, qid) == "yes":
             # A new list: `res` shares the worker's own (telemetry) list.
@@ -83898,24 +86115,29 @@ def _refused_set_aside_defect(st: "State", qid: str,
 
 def _apply_set_aside_answers(st: "State") -> None:
     """After the final conformance's stop: a set-aside question decided
-    `yes` that no round drove is added to `_final.residual_defects`, for the
-    delivery re-drive. Idempotent."""
-    fin = (st.data.get("conformance") or {}).get("_final")
-    if not isinstance(fin, dict):
-        return
+    `yes` that no round drove is added to `_final.residual_defects` of the
+    repository whose pass asked it (its context's `repo`, at several), for
+    the delivery re-drive. Idempotent."""
     added = 0
-    for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
-        # A question of the shipping-tree re-decision is that record's, not
-        # the pass's: `_apply_shipped_set_aside_answers` applies it there.
-        if (not isinstance(q, dict) or q.get("source") != "set_aside"
-                or (q.get("context") or {}).get("shipping_tree")
-                or q.get("driven") or _intent_decision(st, qid) != "yes"):
+    for alias, holder in _repo_holders(st.data):
+        fin = (holder.get("conformance") or {}).get("_final")
+        if not isinstance(fin, dict):
             continue
-        d = _refused_set_aside_defect(st, qid)
-        fin.setdefault("residual_defects", []).append(
-            _residual_defect_row(d))
-        q["driven"] = True
-        added += 1
+        for qid, q in sorted((st.data.get("intent_questions")
+                              or {}).items()):
+            # A question of the shipping-tree re-decision is that record's,
+            # not the pass's: `_apply_shipped_set_aside_answers` applies it
+            # there.
+            if (not isinstance(q, dict) or q.get("source") != "set_aside"
+                    or (q.get("context") or {}).get("shipping_tree")
+                    or (q.get("context") or {}).get("repo") != alias
+                    or q.get("driven") or _intent_decision(st, qid) != "yes"):
+                continue
+            d = _refused_set_aside_defect(st, qid)
+            fin.setdefault("residual_defects", []).append(
+                _residual_defect_row(d))
+            q["driven"] = True
+            added += 1
     if added:
         st.save()
         log(f"  intent: {added} refused set-aside(s) handed to the delivery "
@@ -83932,10 +86154,16 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
     set-aside in its place — unless standing defects are linked to that
     finding (`restated`, or `same_as`: by the round or the
     `restatement_judge`), which stay its one row (#789), or the reported row
-    of its group (`same_as`, #886) is. Idempotent."""
-    rec = (st.data.get("conformance") or {}).get("_shipped")
-    if not isinstance(rec, dict) or "error" in rec:
-        return
+    of its group (`same_as`, #886) is. Idempotent. Each repository's record
+    (`_repo_holders`)."""
+    for _alias, holder in _repo_holders(st.data):
+        rec = (holder.get("conformance") or {}).get("_shipped")
+        if isinstance(rec, dict) and "error" not in rec:
+            _apply_shipped_set_aside_answers_to(st, rec)
+
+
+def _apply_shipped_set_aside_answers_to(st: "State", rec: dict) -> None:
+    """`_apply_shipped_set_aside_answers` on one repository's `_shipped`."""
     still: list[dict] = []
     applied = 0
     for o in rec.get("open_set_asides") or []:
@@ -84691,18 +86919,22 @@ def _falsifier_reask_reasons(result: dict | None, activity: dict,
                              asked: Iterable[str]) -> list[str]:
     """Why `result` is re-asked, each reason at most once per sample
     (`asked`: the reasons already re-asked): `no_probe`
-    (`_falsifier_needs_reask`) and `conceded` (`_falsifier_conceded`)."""
+    (`_falsifier_needs_reask`), `conceded` (`_falsifier_conceded`) and
+    `repo` (a run of several repositories: the result names another
+    repository than the one its checkout is of, `RESULT_REPO_MISMATCH`)."""
     done = set(asked)
     return [r for r, hit in (("no_probe",
                               _falsifier_needs_reask(result, activity)),
-                             ("conceded", _falsifier_conceded(result)))
+                             ("conceded", _falsifier_conceded(result)),
+                             ("repo", bool((result or {}).get(
+                                 "repo_mismatches"))))
             if hit and r not in done]
 
 
 def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
     """The re-ask's note: `FALSIFIER_REASK_NOTE` for `no_probe`, then
     `FALSIFIER_CONCESSION_NOTE` and the answer's own concession for
-    `conceded`."""
+    `conceded`, then each `RESULT_REPO_MISMATCH` line for `repo`."""
     notes = []
     if "no_probe" in reasons:
         notes.append(FALSIFIER_REASK_NOTE)
@@ -84711,6 +86943,8 @@ def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
             {"observed_deviation": result.get("observed_deviation", ""),
              "untested_scope": result.get("untested_scope") or []},
             indent=1, ensure_ascii=False))
+    if "repo" in reasons:
+        notes.extend(result.get("repo_mismatches") or [])
     return "\n\n".join(notes)
 
 
@@ -85562,7 +87796,7 @@ def _falsifier_save_probe(st: "State", lane: Path, i: int,
     if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
         return None
     base = name or f"i{i}"
-    root = root if root is not None else st.run_dir / "acceptance" / "probes"
+    root = root if root is not None else _acceptance_dir(st) / "probes"
     try:
         if scratch:
             dst_dir = root / base
@@ -85606,6 +87840,62 @@ def _falsifier_persist_final(st: "State", progress: dict) -> None:
     gate["final_progress"] = progress
     st.data["delivery_gate"] = gate
     st.save()
+
+
+async def _falsify_workspace(st: "State", caps: dict, models: dict,
+                             efforts: dict, *, epoch, normalized: list[dict],
+                             indices: list[int],
+                             parts_by_idx: dict[int, list],
+                             progress: dict) -> dict:
+    """Detection's falsifier over the whole change: `_falsify_items` on the
+    one commit at one repository. At several it runs per repository, bound,
+    on that repository's commit in `epoch` (a falsifier reads and runs in
+    one repository's checkout; IMPLEMENTATION Stage 3 *The workspace
+    checkout*): each repository's items in `progress["repos"][alias]`, and
+    `progress["items"]` their union per item — confirmed when any
+    repository's sample is, every repository's samples kept, each naming
+    its `repo`."""
+    if not _multi_repo():
+        return await _falsify_items(
+            st, caps, models, efforts, sha=epoch, normalized=normalized,
+            indices=indices, parts_by_idx=parts_by_idx, progress=progress)
+    ep = _epoch_load(epoch)
+    per = progress.setdefault("repos", {})
+
+    def _persist(st_: "State", _sub: dict) -> None:
+        progress["items"] = _falsifier_union_items(per)
+        _falsifier_persist_final(st_, progress)
+    metas: dict[str, dict] = {}
+    for alias in _repo_aliases():
+        sub = per.setdefault(alias, {"items": {}})
+        with _bound_repo(alias):
+            metas[alias] = await _falsify_items(
+                st, caps, models, efforts, sha=ep[alias],
+                normalized=normalized, indices=indices,
+                parts_by_idx=parts_by_idx, progress=sub, persist=_persist)
+    _persist(st, progress)
+    out: dict = {"enabled": any(m.get("enabled") for m in metas.values()),
+                 "repos": metas}
+    if not out["enabled"]:
+        out["skipped"] = "; ".join(f"{a}: {m.get('skipped')}"
+                                   for a, m in metas.items())
+    return out
+
+
+def _falsifier_union_items(per: Mapping[str, dict]) -> dict[str, dict]:
+    """`{str(i): {item_index, confirmed, samples}}` of every repository's
+    falsifier items (`_falsify_workspace`): an item is confirmed when any
+    repository's is, and keeps every repository's samples."""
+    out: dict[str, dict] = {}
+    for sub in per.values():
+        for key, it in ((sub or {}).get("items") or {}).items():
+            if not isinstance(it, dict):
+                continue
+            cur = out.setdefault(key, {"item_index": it.get("item_index"),
+                                       "confirmed": False, "samples": []})
+            cur["confirmed"] = bool(cur["confirmed"] or it.get("confirmed"))
+            cur["samples"] += list(it.get("samples") or [])
+    return out
 
 
 def _falsifier_item_quotes(entries: object, normalized: list[dict],
@@ -86367,7 +88657,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     todo = [i for i in indices if str(i) not in done]
     if not todo:
         return {"enabled": True}
-    log_path = st.run_dir / "logs" / "falsifier-setup.log"
+    log_path = _logs_dir(st.run_dir) / "falsifier-setup.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
     # The run's browser channel, when the repository's browser suite ran
     # here: its prerequisites (a code generator, the runner's browser)
@@ -86477,11 +88767,16 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                       model=models.get("falsifier", MODEL_DEFAULT),
                       effort=efforts.get("falsifier"), db=True)
         st.bump_workers(caps)
-        res = await claude_p(user_prompt=user, sid=sid, **common)
+        # Its checkout is the bound repository's: a result naming another
+        # is re-asked (`_falsifier_reask_reasons`).
+        res = _ingest_subtask_result(
+            "falsifier", await claude_p(user_prompt=user, sid=sid, **common),
+            _repo_alias())
         # The sets this sample read: what makes its probe showable to a
         # fixer (DESIGN §6 *A falsifier reads only what a fixer may
         # read*, `_falsifier_shown_probe`).
         rec: dict = {"sample": n, "reasked": False, "reask_reasons": [],
+                     **({"repo": _repo_alias()} if _multi_repo() else {}),
                      "lead_sets": sorted(
                          s_["index"] for s_ in
                          _falsifier_lead_sets(sets))}
@@ -86502,10 +88797,10 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             st.bump_workers(caps)
             sids.append(f"{sid}-reask" + (f"{len(sids)}" if len(sids) > 1
                                           else ""))
-            res = await claude_p(user_prompt=_falsifier_reask_note(
-                                     reasons, res),
-                                 sid=sids[-1], resume_session=session,
-                                 **common)
+            res = _ingest_subtask_result("falsifier", await claude_p(
+                user_prompt=_falsifier_reask_note(reasons, res),
+                sid=sids[-1], resume_session=session, **common),
+                _repo_alias())
             rec["reasked"] = True
             rec["reask_reasons"].append(reasons)
         rec.update({key: res.get(key) for key in (
@@ -86787,8 +89082,9 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         if not ready:
             return {"enabled": False, "skipped": "no falsifier checkout "
                     "could be prepared"}
-        sets = [s_ for s_ in ((st.data.get("acceptance") or {}).get("sets")
-                              or []) if isinstance(s_, dict)]
+        sets = [s_ for s_ in ((_repo_record(st.data).get("acceptance")
+                               or {}).get("sets") or [])
+                if isinstance(s_, dict)]
         acc_paths = {rel for s_ in sets
                      for rel in ((s_.get("defect_files") or [])
                                  + (s_.get("control_files") or [])
@@ -86855,12 +89151,34 @@ def _observability_payload(normalized: list[dict],
 
 
 def _observability_user_prompt(task: str, payload: list[dict],
-                               test_cmd: str | None,
-                               suite: dict | None = None) -> str:
-    cmd = (f"`{test_cmd}`" if test_cmd and test_cmd.strip()
-           else "none is configured: the run runs no tests")
+                               test_cmd: "str | None | Mapping[str, str | None]",
+                               suite: "dict | None | Mapping[str, dict | None]"
+                               = None) -> str:
+    """The observability judge's prompt. At several repositories `test_cmd`
+    and `suite` are `{alias: ...}`: each repository's test command, and the
+    browser suite of each that has one, named by its alias."""
+    if isinstance(test_cmd, Mapping):
+        cmd = "; ".join(
+            f"{a}: " + (f"`{c}`" if c and c.strip() else
+                        "none is configured: no tests run in it")
+            for a, c in test_cmd.items())
+    else:
+        cmd = (f"`{test_cmd}`" if test_cmd and test_cmd.strip()
+               else "none is configured: the run runs no tests")
     extra = ""
-    if suite is not None:
+    if isinstance(suite, Mapping) and "viable" not in suite:
+        named = {a: b for a, b in suite.items() if b is not None}
+        if named:
+            extra = "".join(f"\n\n{a}: {_browser_suite_payload(b)}"
+                            for a, b in named.items()) + (
+                "\nSo this run observes in a third way besides the two "
+                "your instructions name, in the repositories named above: a "
+                "test it writes for that repository's suite. A part such a "
+                "test could exercise in a real browser, and would fail on, "
+                "is `test_command`; `rendering_engine` is then only for what "
+                "this browser cannot show (another engine, a real device). "
+                "Cite the suite's configuration for a `neither`.")
+    elif suite is not None:
         # DESIGN §8 *A repository's browser suite is a channel the run
         # provisions*: a third way the run observes, named in the payload
         # only when code saw the suite run here, so a run without one gets
@@ -86934,7 +89252,8 @@ def _observability_unobservable(samples: list[dict | None],
             "part_index": j, "part": known[i][j], "needs": needs,
             "votes": len(vs),
             "cite": {k: cite.get(k) for k in
-                     ("path", "line_start", "line_end", "quote")}})
+                     ("path", "line_start", "line_end", "quote", "repo")
+                     if k != "repo" or "repo" in cite}})
     return out
 
 
@@ -86999,9 +89318,41 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
         return {"sha": sha, "unobservable": {}, "reading_only": [],
                 "samples": 0}
     payload = _observability_payload(normalized, indices)
-    user = _observability_user_prompt(
-        task, payload, resolve_blt(st.repo_root).get("test"),
-        suite=_browser_suite(st))
+    if _multi_repo():
+        # Each repository's own test command and browser suite.
+        cmds: dict[str, str | None] = {}
+        suites: dict[str, dict | None] = {}
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                cmds[alias] = resolve_blt(st.repo_root).get("test")
+                suites[alias] = _browser_suite(st)
+        user = _observability_user_prompt(task, payload, cmds, suite=suites)
+    else:
+        user = _observability_user_prompt(
+            task, payload, resolve_blt(st.repo_root).get("test"),
+            suite=_browser_suite(st))
+    # At several repositories the judges read the workspace checkout of
+    # `sha` (an epoch); at one, staging, as they always have.
+    checkout = (_judge_workspace_checkout(st, "observability-judge", sha)
+                if _multi_repo() else contextlib.nullcontext(staging))
+    try:
+        async with checkout as tree:
+            return await _observability_record(
+                st, caps, models, efforts, tree=tree, sha=sha, user=user,
+                payload=payload)
+    except WorkerError as e:
+        # No checkout to read: no judge ran, so every part stays
+        # observable, and nothing is recorded for the commit.
+        log(f"  delivery detection: observability judge not run "
+            f"({_brief_worker_exc(e)}) — counted as observable")
+        return {"sha": sha, "unobservable": {}, "samples": 0}
+
+
+async def _observability_record(st: "State", caps: dict, models: dict,
+                                efforts: dict, *, tree: Path, sha: str,
+                                user: str, payload: list[dict]) -> dict:
+    """`_observability_verdicts`' samples, each judge run in `tree`, their
+    cites verified there; recorded in `delivery_gate.observability`."""
 
     async def _one(n: int) -> dict | None:
         try:
@@ -87009,7 +89360,7 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
             return await claude_p(
                 user_prompt=user,
                 system_prompt=_load_prompt("observability_judge"),
-                schema_key="observability_judge", cwd=str(staging),
+                schema_key="observability_judge", cwd=str(tree),
                 allowed_tools=TREE_READER_TOOLS,
                 max_turns=OBSERVABILITY_MAX_TURNS, autonomous=False,
                 caps=caps, st=st,
@@ -87022,7 +89373,7 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
             return None
     samples = await asyncio.gather(*[_one(n)
                                      for n in range(OBSERVABILITY_SAMPLES)])
-    found = _observability_unobservable(list(samples), payload, staging)
+    found = _observability_unobservable(list(samples), payload, tree)
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
            "unobservable": {str(i): v for i, v in found.items()},
            "reading_only": _observability_reading_only(list(samples),
@@ -87074,34 +89425,36 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     (`_restamp_verdict_on_head`)."""
     st.data["current_phase"] = "phase 5: delivery detection"
     st.save()
-    staging = (_staging_path(leerie_dir)).resolve()
+    staging = _whole_change_staging(leerie_dir)
     if st.data.get("skip_coverage_check"):
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
         return
     items = st.data.get("required_items") or []
-    if not items or not _diff_base(st):
+    if not items or not _change_base(st):
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
         return
     gate = dict(st.data.get("delivery_gate") or {})
-    if not staging.is_dir():
+    if not _stagings_present(leerie_dir):
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
         return
-    sha = await _branch_head_sha(str(staging))
-    if not sha:
+    # The workspace epoch detection judges, recorded before it reads it.
+    cur_epoch = _epoch_store(await _workspace_epoch(st))
+    if not _epoch_complete(cur_epoch):
         log("  delivery detection skipped — staging HEAD unreadable")
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
         return
-    if "unmet_final" in gate and sha and gate.get("final_sha") == sha:
+    if ("unmet_final" in gate
+            and _epoch_equal(gate.get("final_sha"), cur_epoch)):
         log("phase 5: delivery detection already complete on "
-            f"{sha[:12]} — skipping (resume)")
+            f"{_epoch_text(cur_epoch)} — skipping (resume)")
         return
     if "unmet_final" in gate:
         # A verdict of another tree (a re-drive group kept before a crash
         # moved HEAD): dropped before anything else, so a detection that
         # fails below leaves no verdict rather than a stale one.
         log("phase 5: delivery detection — the recorded verdict is of "
-            f"{str(gate.get('final_sha') or '(unknown)')[:12]}, not "
-            f"staging's HEAD {(sha or '(unreadable)')[:12]}; dropped, "
+            f"{_epoch_text(gate.get('final_sha')) or '(unknown)'}, not "
+            f"staging's HEAD {_epoch_text(cur_epoch)}; dropped, "
             "detection runs again")
         for k_ in _FINAL_VERDICT_KEYS:
             gate.pop(k_, None)
@@ -87112,18 +89465,20 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     # or a re-check's, before the verdict holding it was dropped — takes
     # that read; only the others are read (DESIGN §8 *A finished read of an
     # item is reused on the commit it was made on*).
-    reused = {i: v for i, v in _item_reads_on(st, sha).items()
+    reused = {i: v for i, v in _item_reads_on(st, cur_epoch).items()
               if 0 <= i < len(items)
               and v["row"].get("verdict") in ("met", "unmet")}
     to_read = [i for i, it in enumerate(normalized) if i not in reused
                and it.get("verifiability") != "external"]
     if reused:
         log(f"phase 5: delivery detection — {len(reused)} item(s) already "
-            f"read on {sha[:12]}, that read kept {sorted(reused)}; "
+            f"read on {_epoch_text(cur_epoch)}, that read kept "
+            f"{sorted(reused)}; "
             f"reading {len(to_read)}")
     progress = gate.get("final_progress")
-    if not (isinstance(progress, dict) and progress.get("sha") == sha):
-        progress = {"sha": sha, "items": {}}
+    if not (isinstance(progress, dict)
+            and _epoch_equal(progress.get("sha"), cur_epoch)):
+        progress = {"sha": cur_epoch, "items": {}}
     ds = st.data.get("defect_scope") or {}
     # The run-written cases' base status of the tree judged: which
     # test citations are evidence (DESIGN §8 *A run-written case counts
@@ -87148,22 +89503,25 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             # unknown stands (DESIGN §13 *Judging cannot spend the budget
             # the fixing rounds need*).
             log(f"phase 5: delivery detection — the judge's read of "
-                f"{sha[:12]} was refused at its bound after {refused_at} "
+                f"{_epoch_text(cur_epoch)} was refused at its bound after "
+                f"{refused_at} "
                 f"calls; a new read's bound is {bound:.0f}, no larger, so "
                 "it is not asked again — its items stay unknown (raise "
                 "max_total_workers to read them)")
     if not isinstance(judged, dict):
         for key in ("judged_after", "judged_before"):
             rec = gate.get(key)
-            if isinstance(rec, dict) and rec.get("sha") == sha:
+            if (isinstance(rec, dict)
+                    and _epoch_equal(rec.get("sha"), cur_epoch)):
                 judged = {**rec, "source": key}
                 break
     if not isinstance(judged, dict) and reused and not to_read:
-        judged = {"sha": sha, "unmet": [], "details": [], "source": "reads"}
+        judged = {"sha": cur_epoch, "unmet": [], "details": [],
+                  "source": "reads"}
     if not isinstance(judged, dict):
         log(f"phase 5: delivery detection — judging "
             f"{len(to_read) if reused else len(items)} required "
-            f"item(s) on the final tree {sha[:12]}")
+            f"item(s) on the final tree {_epoch_text(cur_epoch)}")
         # The same typed evidence the recheck hands its judge, recomputed
         # on this tree.
         evidence, _counts = _delivery_typed_evidence(st, leerie_dir,
@@ -87175,13 +89533,16 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             details: dict = {}
             routing: dict = {}
             try:
-                unmet, n, _c = await _delivery_judge_unmet(
-                    st.data.get("task", ""), items, staging, st, caps,
-                    models, efforts, phase_label="final",
-                    exec_digest=record, typed_evidence=evidence,
-                    item_details=details, routing=routing,
-                    only=to_read if reused else None)
-                judged = {**_delivery_judged_record(sha, unmet, details,
+                async with _whole_change_tree(st, leerie_dir,
+                                              "delivery-detection",
+                                              cur_epoch) as tree:
+                    unmet, n, _c = await _delivery_judge_unmet(
+                        st.data.get("task", ""), items, tree, st, caps,
+                        models, efforts, phase_label="final",
+                        exec_digest=record, typed_evidence=evidence,
+                        item_details=details, routing=routing,
+                        only=to_read if reused else None)
+                judged = {**_delivery_judged_record(cur_epoch, unmet, details,
                                                     routing=routing),
                           "source": "final", "samples": n}
                 break
@@ -87192,7 +89553,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 log(f"  delivery_judge (final) read refused at its bound "
                     f"({_brief_worker_exc(e)}) — not retried; its items are "
                     "unknown, the falsifier still runs")
-                judged = {"sha": sha, "unmet": [], "details": [],
+                judged = {"sha": cur_epoch, "unmet": [], "details": [],
                           "source": "final", "error": _brief_worker_exc(e),
                           "attempts": attempt, "refused_at": e.calls,
                           "bound": e.bound}
@@ -87209,7 +89570,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                     f"{attempts}"
                     + ("" if attempt < attempts else
                        "; its items are unknown, the falsifier still runs"))
-                judged = {"sha": sha, "unmet": [], "details": [],
+                judged = {"sha": cur_epoch, "unmet": [], "details": [],
                           "source": "final", "error": _brief_worker_exc(e),
                           "attempts": attempt}
     progress["judge"] = judged
@@ -87226,7 +89587,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     # is asked only what a probe can observe*).
     try:
         obs = await _observability_verdicts(
-            st, caps, models, efforts, staging=staging, sha=sha,
+            st, caps, models, efforts, staging=staging, sha=cur_epoch,
             task=st.data.get("task", ""), normalized=normalized,
             # A "no regressions" item's parts are tests' outcomes and its
             # probe's, both observed by execution.
@@ -87244,8 +89605,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             "only the files' own text — the cited judge settles them")
     asked = [i for i in f_idx if i not in text_only]
     try:
-        fmeta = await _falsify_items(
-            st, caps, models, efforts, sha=sha, normalized=normalized,
+        fmeta = await _falsify_workspace(
+            st, caps, models, efforts, epoch=cur_epoch, normalized=normalized,
             indices=asked,
             parts_by_idx={i: (details_by_idx.get(i) or {}).get(
                 "unmet_parts") or [] for i in asked},
@@ -87274,12 +89635,12 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                                                 copies)
     rows: list[dict] = []
     unmet_final: list[dict] = []
-    tid = (_test_outcome_verdict(st, await _committed_tree_sha(str(staging)))
-           if any(_test_id_diff_item(it) for it in normalized) else None)
+    tid = (_test_outcome_verdict(
+        st, await _shipped_trees_of(st, staging, cur_epoch))
+        if any(_test_id_diff_item(it) for it in normalized) else None)
     unknown_tests: list[str] = []
     crashed = bool(judged.get("error"))
     unjudged: list[str] = []
-    own = _acceptance_own_start(st) if crashed else None
     # What code settled in the pass, per item: written on its row (DESIGN
     # §8 *A settlement in code is a check, and it is recorded where the
     # verdict is*).
@@ -87332,7 +89693,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             continue
         if tid is None and _test_outcome_parts(it):
             tid = _test_outcome_verdict(
-                st, await _committed_tree_sha(str(staging)))
+                st, await _shipped_trees_of(st, staging, cur_epoch))
         outcome_parts = _test_outcome_parts(it)
         if (tid is not None and tid["verdict"] == "unknown"
                 and outcome_parts):
@@ -87366,28 +89727,32 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 "fails under B* on the final tree")
             evidence_by["falsifier"] = evidence[-1][:1200]
         paths = it.get("untouched_paths")
-        settled = (_d1_untouched_verdict(staging, own, paths)
+        settled = (_untouched_verdict(st, staging, paths)
                    if crashed and not by and isinstance(paths, list)
                    and paths else None)
         if settled is not None:
             code = {"item_index": i,
-                    **_untouched_settlement(sha, own, paths, settled)}
+                    **_untouched_settlement(cur_epoch, settled["base"],
+                                            paths, settled)}
         if settled is not None and not settled["met"]:
             by.append("untouched_paths")
             evidence.append("changed under paths the item keeps unchanged: "
                             + ", ".join(settled["files"][:10]))
             evidence_by["untouched_paths"] = evidence[-1][:1200]
-        cmd = _item_passing_command(it)
+        # A command names no repository: at several it is not run.
+        cmd = None if _multi_repo() else _item_passing_command(it)
         if crashed and not by and settled is None and cmd is not None:
             # Its exit code on this commit, as the crashed judge's routing
             # read it (`passing_command_runs`) or run now.
-            cv = await _passing_command_verdict(st, caps, sha, cmd)
+            cv = await _passing_command_verdict(st, caps, cur_epoch, cmd)
             settled = cv
             if cv is not None:
-                code = {"item_index": i, **_command_settlement(sha, cmd, cv)}
+                code = {"item_index": i,
+                        **_command_settlement(cur_epoch, cmd, cv)}
             if cv is not None and not cv["met"]:
                 by.append("passing_command")
-                evidence.append(_passing_command_evidence(cmd, sha, cv))
+                evidence.append(_passing_command_evidence(cmd, cur_epoch,
+                                                          cv))
                 evidence_by["passing_command"] = evidence[-1][:1200]
         unknown_why = _judged_unknown_reason(details_by_idx.get(i))
         if not by and unknown_why:
@@ -87466,8 +89831,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     gate = dict(st.data.get("delivery_gate") or {})
     gate.pop("final_progress", None)
     gate.pop("verdict_dropped", None)
-    stamp = _stamp(st, sha)
-    gate.update(items=rows, unmet_final=unmet_final, final_sha=stamp["sha"],
+    stamp = _stamp_epoch(st, cur_epoch)
+    gate.update(items=rows, unmet_final=unmet_final, final_sha=cur_epoch,
                 final_tree=stamp["tree"],
                 final_judge={k_: judged.get(k_) for k_ in
                              ("source", "samples", "error", "attempts",
@@ -87476,9 +89841,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 falsifier=fmeta, test_selection_check=sel_check)
     st.data["delivery_gate"] = gate
     st.save()
-    # Each item read here is a finished read of `sha`; a kept read's rows
+    # Each item read here is a finished read of `cur_epoch`; a kept read's rows
     # take this tree's test outcome, as every row does.
-    _record_item_reads(st, sha, [i for i in range(len(items))
+    _record_item_reads(st, cur_epoch, [i for i in range(len(items))
                                  if i not in reused], ("met", "unmet"))
     if reused:
         _resettle_test_outcome_rows(st, stamp["tree"])
@@ -89338,7 +91703,11 @@ async def _contradiction_intent(st: "State", caps: dict, models: dict,
     sc = str(v.get("set_case") or "")
     other = ("s" + hashlib.sha256(sc.encode()).hexdigest()[:8] if sc
              else f"i{v.get('item_index')}")
-    qid = (f"intent-contradiction-{case}-{other}"
+    # At several repositories the question is the bound repository's own,
+    # named by it, so another repository's case of the same name is asked
+    # and answered apart (IMPLEMENTATION *Questions and findings at N>1*).
+    alias = f"{_repo_alias()}-" if _multi_repo() else ""
+    qid = (f"intent-contradiction-{alias}{case}-{other}"
            + (f"-run-{str(v.get('key') or '')[:8]}" if run else ""))
     items = st.data.get("required_items") or []
     i = v.get("item_index")
@@ -89560,7 +91929,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
             _write_beneath(run_dir, d / side / p_, text.encode())
         view = await _measured_tree(
             st, str(staging), caps, label="contradiction",
-            log_path=run_dir / "logs" / "contradiction.log")
+            log_path=_logs_dir(run_dir) / "contradiction.log")
         facts = {
             "pinned": await _contradiction_facts(
                 st, view, d / "pinned" / rel, rel, pin_case),
@@ -90325,7 +92694,7 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
         lost = await _redrive_kept_run_cases(
             st, caps, staging, {c: files[c] for c in keep},
             label=f"{label}-kept-cases",
-            log_path=st.run_dir / "logs" / _REDRIVE_LOG, why=why)
+            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG, why=why)
         if lost is None:
             # No verdict, never a failure: the follow-up is unproven, so it
             # is not kept, and why is on record (DESIGN §9 *A timeout is no
@@ -91412,7 +93781,7 @@ async def _redrive_test_ids(st: "State", caps: dict, staging: Path,
     scoped run over the coupled tests, never run raw — the orchestrator
     does not run what the task forbids (DESIGN §9 *A command the task
     forbids*)."""
-    log_path = st.run_dir / "logs" / _REDRIVE_LOG
+    log_path = _logs_dir(st.run_dir) / _REDRIVE_LOG
     return await _ratchet_test_ids(st, caps, str(staging), label=label,
                                    log_path=log_path, ahead=ahead)
 
@@ -91446,7 +93815,7 @@ async def _redrive_new_failures(st: "State", caps: dict, staging: Path,
     verdict = await _confirm_against_base(
         st, caps, base_sha=pre_sha, final_tree=str(staging),
         cmd=after.get("command") or "", candidates=cand, id_files=id_files,
-        label=label, log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+        label=label, log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
         worktree="redrive-base", deps_label=f"{label}-base",
         deps_log="delivery re-drive", run_prefix=label, confirm_label=label,
         intermittent=intermittent, reuse=True)
@@ -91592,6 +93961,23 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
     return got
 
 
+def _ratchet_evidence_keys(verdict: dict, cwd: str | Path) -> set:
+    """The files a ratchet verdict's `evidence_files` names, as the diff's
+    changed files are keyed: repo-relative paths at one repository
+    (`_ratchet_norm_path`), `(repo, path)` at several, each made relative
+    to its repository's child of the workspace checkout."""
+    keys: set = set()
+    for x in verdict.get("evidence_files") or []:
+        if not _multi_repo():
+            if isinstance(x, str):
+                keys.add(_ratchet_norm_path(x, str(cwd)))
+        elif (isinstance(x, dict) and x.get("repo") in _repo_aliases()
+              and isinstance(x.get("path"), str)):
+            keys.add((x["repo"], _ratchet_norm_path(
+                x["path"], str(_repo_tree(cwd, x["repo"])))))
+    return keys
+
+
 def _ratchet_norm_path(path: str, tree: str) -> str:
     """A judge-typed evidence path as a repo-relative path: an absolute path
     inside `tree`, a leading `./` and a `:line` suffix removed."""
@@ -91618,9 +94004,19 @@ async def _ratchet_judge(st: "State", caps: dict, models: dict,
     confirms nothing (recorded)."""
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
-    diff = _redrive_git(staging, "diff", pre_sha, post_sha)
-    diff_files = {f for f in _redrive_git(
-        staging, "diff", "--name-only", pre_sha, post_sha).split() if f}
+    if _multi_repo():
+        # A group's commits are its own repository's (it runs bound): the
+        # change it judges is the workspace with that repository's pair, so
+        # every other repository's diff is empty.
+        now = _workspace_epoch_sync(st)
+        pre_ep = {**now, _repo_alias(): pre_sha}
+        post_ep = {**now, _repo_alias(): post_sha}
+        diff = await _change_diff(st, staging, pre_ep, post_ep, sep="..")
+        diff_files = _change_diff_files(st, pre_ep, post_ep)
+    else:
+        diff = _redrive_git(staging, "diff", pre_sha, post_sha)
+        diff_files = {f for f in _redrive_git(
+            staging, "diff", "--name-only", pre_sha, post_sha).split() if f}
     diff_bytes = len(diff)
     if diff_bytes > RATCHET_DIFF_MAX_BYTES:
         diff = (diff[:RATCHET_DIFF_MAX_BYTES]
@@ -91638,7 +94034,8 @@ async def _ratchet_judge(st: "State", caps: dict, models: dict,
     system_prompt = (_load_prompt("delivery_judge") + "\n\n"
                      + _load_prompt("delivery_ratchet"))
     t0 = time.monotonic()
-    async with _judge_checkout(st, staging, "delivery-ratchet") as cwd:
+    async with _judge_workspace_checkout(st, "delivery-ratchet",
+                                         staging=staging) as cwd:
         got = await _ratchet_judge_packs(
             st, caps, models, efforts, cwd, packs, normalized, prior,
             pre_sha, diff, diff_files, typed_evidence, system_prompt, label,
@@ -91716,7 +94113,7 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                                efforts: dict, cwd: Path,
                                packs: list[list[int]], normalized: list[dict],
                                prior: dict[int, str], pre_sha: str,
-                               diff: str, diff_files: set[str],
+                               diff: str, diff_files: set,
                                typed_evidence: list[str], system_prompt: str,
                                label: str, out: dict) -> dict:
     """`_ratchet_judge`'s packs, each judged with `cwd` — a checkout of the
@@ -91752,7 +94149,7 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                 schema_key="delivery_ratchet", cwd=str(cwd),
                 allowed_tools=TREE_READER_TOOLS,
                 # Its input names `pre_sha` (`git diff <pre_sha> HEAD`).
-                read_revisions=[pre_sha],
+                read_revisions=_whole_change_revisions(pre_sha),
                 max_turns=min(30 + 6 * len(pack), 90), autonomous=False,
                 caps=caps, st=st,
                 model=models.get("delivery_ratchet", MODEL_DEFAULT),
@@ -91768,9 +94165,7 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
             v1 = samples[0]
             flags = {i for i, v in v1.items() if v.get("met") is False}
             touched = {i for i, v in v1.items()
-                       if {_ratchet_norm_path(x, str(cwd))
-                           for x in v.get("evidence_files") or []
-                           if isinstance(x, str)} & diff_files}
+                       if _ratchet_evidence_keys(v, cwd) & diff_files}
             cand = flags | touched
             if cand:
                 samples += [await _sample(1), await _sample(2)]
@@ -92325,7 +94720,7 @@ def _ratchet_watch_join(st: "State", passed: dict[int, dict], sha: str,
     if joined:
         _ratchet_watch_save(st, watch)
         log(f"  delivery ratchet: item(s) {joined} watched from {since} — "
-            "their confirmed probe passes on " + sha[:12])
+            "their confirmed probe passes on " + _epoch_text(sha))
     return joined
 
 
@@ -92377,6 +94772,9 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
               for i, es in sorted(_ratchet_watch(st).items())
               for n, e in enumerate(es)]
     for i, n, smp in probes:
+        if _multi_repo() and smp.get("repo") != _repo_alias():
+            # Saved in another repository, which this repair did not move.
+            continue
         row: dict = {"item_index": i, "case_id": str(smp.get("case_id")),
                      "probe_saved": dict(smp.get("probe_saved") or {}),
                      "pre": "unmeasured", "post": "unmeasured",
@@ -92696,8 +95094,12 @@ def _set_redrive_unsettled_gap(st: "State", kept: list[dict],
                   if isinstance(i, int) and i not in items]
     named = [normalized[i]["item"][:200] for i in sorted(items)
              if 0 <= i < len(normalized)]
+    # One entry per repository at several: each repository's re-drive keeps
+    # its own groups (bound).
     _set_confirm_budget_gap(
-        st, _REDRIVE_UNSETTLED_SITE, sorted(cut), sized_out=sorted(sized),
+        st, _REDRIVE_UNSETTLED_SITE + (f" ({_repo_alias()})"
+                                       if _multi_repo() else ""),
+        sorted(cut), sized_out=sorted(sized),
         where="after a re-drive group that was kept",
         whose="the group",
         tail=("; check by hand the required item(s) its ratchet could "
@@ -92714,8 +95116,10 @@ def _settle_redrive_unsettled_by_diff(st: "State",
     or `pre_existing` — is dropped. Nothing when the diff is not of
     `tree_sha` or one side's IDs were unknown. The record
     (`delivery_redrive.kept_unsettled`) is left as it happened."""
-    kept = (st.data.get("delivery_redrive") or {}).get("kept_unsettled")
-    diff = st.data.get("test_id_diff")
+    # Bound: this repository's re-drive record, read against its own diff.
+    kept = (_repo_record(st.data).get("delivery_redrive")
+            or {}).get("kept_unsettled")
+    diff = _repo_record(st.data).get("test_id_diff")
     if (not kept or not tree_sha or not isinstance(diff, dict)
             or diff.get("tree_sha") != tree_sha or diff.get("ids_unknown")):
         return
@@ -92766,7 +95170,7 @@ def _ratchet_mark_unverified(st: "State", items: list[int], sha: str,
     if not items:
         return
     log(f"  delivery ratchet {label}: {len(items)} item(s) not re-verified "
-        f"on {sha[:12]} — listed unverified {items}")
+        f"on {_epoch_text(sha)} — listed unverified {items}")
     rec = _ratchet_record(st)
     unv = dict(rec.get("unverified") or {})
     for i in items:
@@ -92777,7 +95181,7 @@ def _ratchet_mark_unverified(st: "State", items: list[int], sha: str,
     if isinstance(gate, dict) and isinstance(gate.get("items"), list):
         gate["items"] = [
             {**r, "verdict": "unknown", "by": [],
-             "reason": f"not re-verified on {sha[:12]} after {label}"}
+             "reason": f"not re-verified on {_epoch_text(sha)} after {label}"}
             if isinstance(r, dict) and r.get("item_index") in items
             and r.get("verdict") == "met" else r
             for r in gate["items"]]
@@ -93267,7 +95671,7 @@ def _unchanged_new_failure_files(st: "State", tree_sha: str) -> list[str]:
     """The files of the failing-test-ID diff's confirmed new failures, when
     that diff is of `tree_sha` (`test_id_diff.new_files`): what the
     base-form check also runs there (`_base_form_regressions(also=)`)."""
-    tid = st.data.get("test_id_diff")
+    tid = _repo_record(st.data).get("test_id_diff")
     if (not isinstance(tid, dict) or not tree_sha
             or tid.get("tree_sha") != tree_sha):
         return []
@@ -93286,7 +95690,7 @@ def _base_form_recorded_files(st: "State") -> list[str]:
     changed or excused (`changed`, `task_required`). The run measured each
     reached by its change, so every later base-form measurement runs it."""
     out: set[str] = set()
-    rec = st.data.get("delivery_redrive")
+    rec = _repo_record(st.data).get("delivery_redrive")
     if isinstance(rec, dict):
         for n in rec.get("base_form_open") or []:
             if isinstance(n, dict) and n.get("file"):
@@ -93294,7 +95698,7 @@ def _base_form_recorded_files(st: "State") -> list[str]:
         for d in (rec.get("base_form_driven") or {}).values():
             if isinstance(d, dict) and d.get("file"):
                 out.add(str(d["file"]))
-    eb = st.data.get("existing_behaviour")
+    eb = _repo_record(st.data).get("existing_behaviour")
     if isinstance(eb, dict):
         for key in ("changed", "task_required"):
             for r in eb.get(key) or []:
@@ -93551,7 +95955,7 @@ async def _redrive_base_form_notes(st: "State", staging: Path
     re-drive) records failing in their base form on staging's tree, with
     the base commit the worker reads the original from. None when the
     record is of another tree, or raised."""
-    rec = st.data.get("existing_behaviour")
+    rec = _repo_record(st.data).get("existing_behaviour")
     if not isinstance(rec, dict) or rec.get("error") or not rec.get("changed"):
         return []
     tree = await _view_tree_sha(st, staging) or ""
@@ -95177,7 +97581,7 @@ async def _base_form_moved_literals(st: "State", caps: dict, staging: Path,
     try:
         tree = await _measured_tree(
             st, str(staging), caps, label="moved-literals",
-            log_path=st.run_dir / "logs" / "existing-behaviour.log")
+            log_path=_logs_dir(st.run_dir) / "existing-behaviour.log")
         srcs: dict[str, str] = {}
         for r in rows:
             rel = str(r["file"])
@@ -95233,6 +97637,15 @@ _BASE_FORM_RUN_FORM_PREFIX = ".leerie-run-form."
 # Examples a cause's question shows (literals, files, cases, lines).
 _BASE_FORM_QUESTION_SHOWN = 8
 _BASE_FORM_QID_PREFIX = "intent-base-form-"
+
+
+def _base_form_qid(key: str) -> str:
+    """The question id of base-form cause `key`
+    (`_base_form_cause_key`). At several repositories each repository asks
+    its own, naming it: a cause is of one repository's change, and the
+    restored-literal guard reads its files in that repository."""
+    alias = _repo_alias() if _multi_repo() else None
+    return _BASE_FORM_QID_PREFIX + (f"{alias}-" if alias else "") + key
 
 
 def _js_named_imports(code: str, module: str) -> set[str]:
@@ -95413,7 +97826,7 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
         values = await asyncio.to_thread(_message_file_values, repo, head)
         tree = await _measured_tree(
             st, str(staging), caps, label="base-form-run-form",
-            log_path=st.run_dir / "logs" / "existing-behaviour.log")
+            log_path=_logs_dir(st.run_dir) / "existing-behaviour.log")
         srcs: dict[str, str | None] = {}
         for r in rows:
             cid, rel = str(r["id"]), str(r["file"])
@@ -95513,7 +97926,7 @@ async def _base_form_questions(st: "State", caps: dict, rec: dict,
         for c in cs:
             groups.setdefault(_base_form_cause_key(c), []).append((cid, c))
     for key, rows in sorted(groups.items()):
-        qid = _BASE_FORM_QID_PREFIX + key
+        qid = _base_form_qid(key)
         lits = sorted({(str(c.get("literal")), str(c.get("literal_kind")),
                         str(c.get("file")), bool(c.get("ci")))
                        for _cid, c in rows if c.get("kind") == "moved_literal"})
@@ -95522,7 +97935,8 @@ async def _base_form_questions(st: "State", caps: dict, rec: dict,
             _register_intent_question(
                 st, qid, "base_form", _base_form_cause_question(key, rows),
                 {"cause": key, "cases": len({cid for cid, _c in rows}),
-                 "literals": [list(x) for x in lits]})
+                 "literals": [list(x) for x in lits],
+                 **({"repo": _repo_alias()} if _multi_repo() else {})})
         else:
             ctx = q.setdefault("context", {})
             known = {tuple(x) for x in ctx.get("literals") or []}
@@ -95559,7 +97973,7 @@ def _apply_base_form_rulings(st: "State", rec: dict) -> bool:
         if not cs:
             keep.append(r)
             continue
-        qids = sorted({_BASE_FORM_QID_PREFIX + _base_form_cause_key(c)
+        qids = sorted({_base_form_qid(_base_form_cause_key(c))
                        for c in cs})
         ds = {q: _intent_decision(st, q) for q in qids}
         if "no" in ds.values():
@@ -95587,14 +98001,17 @@ def _base_form_literals_restored(st: "State", rec: dict) -> list[dict]:
     """Every literal of a `moved_literal` question decided yes that a
     production file holds again at the commit `rec` measured, where the run
     had removed it (DESIGN §8: the guard against putting the text back to
-    keep an old test green). `[{literal, file, qid}]`."""
+    keep an old test green). `[{literal, file, qid}]`. Only the bound
+    repository's questions (their context's `repo`, at several)."""
     head = str(rec.get("after") or "")
     if not head:
         return []
     repo = _run_repo(st)
+    alias = _repo_alias() if _multi_repo() else None
     out: list[dict] = []
     for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
         if (not isinstance(q, dict) or q.get("source") != "base_form"
+                or (q.get("context") or {}).get("repo") != alias
                 or _intent_decision(st, qid) != "yes"):
             continue
         for lit in (q.get("context") or {}).get("literals") or []:
@@ -96027,7 +98444,8 @@ def _redrive_redecision_changes(st: "State", key: str) -> list[dict]:
     round reported `key` fixed. Its commit is kept in the run repository
     and never ships; the next fixer reads it as a candidate."""
     out: list[dict] = []
-    for r in (st.data.get("conformance") or {}).get("_redecisions") or []:
+    for r in ((_repo_record(st.data).get("conformance") or {})
+              .get("_redecisions") or []):
         ch = r.get("change") if isinstance(r, dict) else None
         if isinstance(ch, dict) and key in (r.get("residual") or []):
             out.append({"pre_sha": ch["pre_sha"], "commit": ch["commit"],
@@ -96237,13 +98655,13 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     if not base:
         return
     tree_sha = await _view_tree_sha(st, staging) or ""
-    rec = st.data.get("existing_behaviour")
+    rec = _repo_record(st.data).get("existing_behaviour")
     if not (isinstance(rec, dict) and tree_sha
             and rec.get("tree_sha") == tree_sha and not rec.get("error")):
         try:
             rec = await _base_form_regressions(
                 st, caps, staging, base, label="existing-behaviour",
-                log_path=st.run_dir / "logs" / "existing-behaviour.log",
+                log_path=_logs_dir(st.run_dir) / "existing-behaviour.log",
                 also=_unchanged_new_failure_files(st, tree_sha))
         except Exception as e:
             rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
@@ -96257,7 +98675,7 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
         # or the judges resumes from here on this commit, never measures it
         # again (DESIGN §8 *The record is saved before anything consumes
         # it*, #709).
-        st.data["existing_behaviour"] = rec
+        _repo_record(st.data)["existing_behaviour"] = rec
         st.save()
     if rec.get("classify_pending"):
         # A case whose cause is a change the run made — text moved into the
@@ -96310,7 +98728,8 @@ def _existing_behaviour_task_required(st: "State", rec: dict) -> bool:
     settle it, so it is no more unmeasured than a failing one is changed
     (DESIGN §8 *What an existing test pins on the base holds on the tree
     that ships*, #532). Whether any moved."""
-    settled = _redrive_task_required_cases(st.data.get("delivery_redrive"))
+    settled = _redrive_task_required_cases(
+        _repo_record(st.data).get("delivery_redrive"))
     if not settled:
         return False
     moved = list(rec.get("task_required") or [])
@@ -96520,8 +98939,9 @@ def _task_contradiction_evidence(st: "State", cid: str) -> list[dict]:
     evidence about the case*): each `delivery_redrive.base_form_driven`
     attempt recorded `rolled_back` with `cid` in its `held` and items in its
     `unmet` (`_redrive_base_form_settled`), as `{round, group, model,
-    items[{item_index, parts}]}`, in round order."""
-    rec = st.data.get("delivery_redrive")
+    items[{item_index, parts}]}`, in round order. At several repositories
+    the record is the bound repository's, as the re-drive keeps it."""
+    rec = _repo_record(st.data).get("delivery_redrive")
     driven = rec.get("base_form_driven") if isinstance(rec, dict) else None
     out: list[dict] = []
     for d in (driven or {}).values():
@@ -96696,12 +99116,11 @@ def _set_base_form_gap(st: "State", rec: dict) -> None:
                          + (f" (+{len(xs) - 5} more)" if len(xs) > 5 else ""))
     if rec.get("error"):
         parts.append(f"the check raised {rec['error']}")
-    _replace_gaps(st, BASE_FORM_GAP_SOURCE, [{
-        "source": BASE_FORM_GAP_SOURCE,
-        "detail": ("existing tests: run each one the run changed or "
-                   "deleted, in its base form, against the PR branch — "
-                   "whether the behaviour it pinned still holds is "
-                   "unknown. " + "; ".join(parts))}] if parts else [])
+    _replace_repo_gap(
+        st, BASE_FORM_GAP_SOURCE,
+        ("existing tests: run each one the run changed or deleted, in its "
+         "base form, against the PR branch — whether the behaviour it pinned "
+         "still holds is unknown. " + "; ".join(parts)) if parts else None)
 
 
 _SG_ID = r"[A-Za-z_$][\w$]*"
@@ -97029,7 +99448,7 @@ def _redrive_escalate(st: "State", caps: dict, members: list[str],
     rounds = st.data.get("redrive_rounds") or {}
     if any(int(rounds.get(m, 0)) + 1 < cap for m in members):
         return False
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     own = _acceptance_own_start(st)
     if not own or acc.get("validity_base") != own:
         return False
@@ -97447,7 +99866,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     database stays keyed by `label`."""
     if db and not await _ensure_worktree_deps(
             str(staging), st, caps,
-            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
             verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
             label_prefix=label, log_prefix="delivery re-drive"):
         log(f"  {label}: the dependency install failed in staging — the "
@@ -97558,12 +99977,17 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         # judge showed, as detection does*). Evidence only.
         details: dict = {}
         try:
-            unmet, _n, _x = await _delivery_judge_unmet(
-                st.data.get("task", ""), items, staging, st, caps, models,
-                efforts, phase_label="redrive", exec_digest=record,
-                typed_evidence=evidence, only=judge_idx, routing=routing,
-                full_vote=_judge_majority_items(prior.values()),
-                item_details=details)
+            # The items are of the whole change: at several repositories
+            # they are judged in the workspace checkout, whatever is bound.
+            async with (_whole_change_tree(st, leerie_dir, "delivery-recheck")
+                        if _multi_repo()
+                        else contextlib.nullcontext(staging)) as tree:
+                unmet, _n, _x = await _delivery_judge_unmet(
+                    st.data.get("task", ""), items, tree, st, caps, models,
+                    efforts, phase_label="redrive", exec_digest=record,
+                    typed_evidence=evidence, only=judge_idx, routing=routing,
+                    full_vote=_judge_majority_items(prior.values()),
+                    item_details=details)
             hit = {u["item_index"]: u for u in unmet
                    if u.get("item_index") in judge_idx}
             human = (set(routing.get("human_verification") or [])
@@ -97643,13 +100067,18 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             probe = _falsifier_probe_set(
                 i, saved.get("dir"), saved["file"],
                 via_browser_suite=bool(smp.get("via_browser_suite")))
-            res = await _evaluate_acceptance_sets(
-                st, caps, str(staging), [probe], f"redrive-probe-i{i}")
-            r = res[0] if res else {"unmeasured": True}
-            v = await _saved_probe_rerun_verdict(
-                st, staging, str(saved.get("dir")), str(saved["file"]),
-                str(smp.get("assertion_quote") or ""), r,
-                via_browser_suite=bool(smp.get("via_browser_suite")))
+            # Re-run in the repository the sample saved it in, bound.
+            with (_bound_repo(smp["repo"]) if _multi_repo()
+                  else contextlib.nullcontext()):
+                where = (_staging_path(leerie_dir).resolve() if _multi_repo()
+                         else staging)
+                res = await _evaluate_acceptance_sets(
+                    st, caps, str(where), [probe], f"redrive-probe-i{i}")
+                r = res[0] if res else {"unmeasured": True}
+                v = await _saved_probe_rerun_verdict(
+                    st, where, str(saved.get("dir")), str(saved["file"]),
+                    str(smp.get("assertion_quote") or ""), r,
+                    via_browser_suite=bool(smp.get("via_browser_suite")))
             # A probe that failed only in its own setup or teardown is not
             # a failure of the item; no measurement keeps it unmet.
             still = bool(r.get("unmeasured") or (
@@ -97772,7 +100201,8 @@ def _record_item_reads(st: "State", sha: str, indices: Iterable[int],
     """Keep each of `indices`' finished read of commit `sha` — its
     `delivery_gate.items` row, when the row's verdict is in `verdicts`, and
     its `unmet_final` entry or None, as they stand now — in
-    `delivery_item_reads[sha][str(i)]` as `{row, unmet}`, replacing an
+    `delivery_item_reads[_epoch_key(sha)][str(i)]` as `{row, unmet}` (`sha`
+    the workspace epoch at several repositories), replacing an
     earlier read of the item on `sha` (DESIGN §8 *A finished read of an
     item is reused on the commit it was made on*). Copies: a later edit of
     the gate's rows never reaches a kept read."""
@@ -97790,14 +100220,16 @@ def _record_item_reads(st: "State", sha: str, indices: Iterable[int],
     if not keep:
         return
     store = st.data.setdefault("delivery_item_reads", {})
-    store[sha] = {**(store.get(sha) or {}), **keep}
+    at = _epoch_key(sha)
+    store[at] = {**(store.get(at) or {}), **keep}
     st.save()
 
 
 def _item_reads_on(st: "State", sha: str) -> dict[int, dict]:
-    """item_index -> the finished read `{row, unmet}` kept for commit `sha`
-    (`_record_item_reads`)."""
-    kept = (st.data.get("delivery_item_reads") or {}).get(sha) or {}
+    """item_index -> the finished read `{row, unmet}` kept for commit `sha`,
+    the workspace epoch at several repositories (`_record_item_reads`)."""
+    kept = ((st.data.get("delivery_item_reads") or {}).get(_epoch_key(sha))
+            or {})
     return {int(k): v for k, v in kept.items()
             if str(k).isdigit() and isinstance(v, dict)
             and isinstance(v.get("row"), dict)}
@@ -97854,7 +100286,7 @@ def _reuse_item_reads(st: "State", sha: str,
         st.data["delivery_gate"] = gate
         st.save()
         log(f"  delivery verdict: {len(swap)} item(s) already read on "
-            f"{sha[:12]} — that read is kept, not drawn again "
+            f"{_epoch_text(sha)} — that read is kept, not drawn again "
             f"{sorted(swap)}")
     rr = _ratchet_record(st)
     unv = {k: v for k, v in (rr.get("unverified") or {}).items()
@@ -98472,6 +100904,30 @@ def _acceptance_kept_rounds(gate: dict) -> list[dict]:
 async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict[str, str],
                                  efforts: dict[str, str | None]) -> None:
+    """`_repo_acceptance_item_flips` for each repository, bound: each one's
+    kept repair rounds are its own gate's, in its own staging. Detection is
+    of the whole change: after a pass in which any repository rolled a round
+    back it runs again, once, unbound, and the check repeats over the rounds
+    left; a pass that rolled nothing back ends with the verdict re-stamped
+    on the tree that ships (`_restamp_verdict_on_head`)."""
+    while True:
+        flipped = False
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                flipped = await _repo_acceptance_item_flips(
+                    leerie_dir, st, caps, models, efforts) or flipped
+        if not flipped:
+            await _restamp_verdict_on_head(leerie_dir, st, caps, models,
+                                           efforts,
+                                           _whole_change_staging(leerie_dir))
+            return
+        await _run_delivery_detection(leerie_dir, st, caps, models, efforts)
+
+
+async def _repo_acceptance_item_flips(leerie_dir: Path, st: "State",
+                                      caps: dict, models: dict[str, str],
+                                      efforts: dict[str, str | None]
+                                      ) -> bool:
     """A kept acceptance repair round that turned an item's confirmed probe
     from passing to failing is rolled back (DESIGN §8 *A held-out repair
     round that turns a confirmed probe from passing to failing is rolled
@@ -98483,137 +100939,142 @@ async def _acceptance_item_flips(leerie_dir: Path, st: "State", caps: dict,
     is reset to the earliest culprit's start through `_roll_back_round`;
     that round and every kept round after it are marked rolled back, each
     flipped item becomes a `met-item-<i>` note in
-    `delivery_redrive.pending_controls`, and the sets, the shipping diff and
-    detection are measured again on the restored commit — then the check
-    repeats over the rounds left. Advisory: never stops a run."""
+    `delivery_redrive.pending_controls`, and the sets and the shipping diff
+    are measured again on the restored commit. True when a round was rolled
+    back: detection, of the whole change, is the caller's to run again
+    (`_acceptance_item_flips`). Only a sample saved in this repository is
+    tried. Advisory: never stops a run."""
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
-        return
+        return False
     items = st.data.get("required_items") or []
     normalized = [_delivery_norm_item(it) for it in items]
 
     def save_gate(gate: dict) -> None:
-        acc = st.data.get("acceptance") or {}
+        acc = _repo_record(st.data).get("acceptance") or {}
         acc["gate"] = gate
-        st.data["acceptance"] = acc
+        _repo_record(st.data)["acceptance"] = acc
         st.save()
 
-    while True:
-        acc = st.data.get("acceptance") or {}
-        gate = dict(acc.get("gate") or {})
-        flips = list(gate.get("item_flips") or [])
-        pending = (flips[-1] if flips and isinstance(flips[-1], dict)
-                   and flips[-1].get("landed") is None else None)
-        if pending is None:
-            head = await _branch_head_sha(str(staging))
-            dg = st.data.get("delivery_gate") or {}
-            kept = _acceptance_kept_rounds(gate)
-            # Only detection's verdict of the tree that ships is tried, and
-            # only once per commit (a resume reuses the answer).
-            if (not head or not kept or dg.get("final_sha") != head
-                    or gate.get("item_flip_checked") == head):
-                await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
-                return
-            steps = [({"round": int(e.get("round") or 0)},
-                      f"acc-r{e.get('round')}",
-                      e["pre_sha"], e["sha"], e) for e in kept]
-            culprits: list[tuple[dict, dict]] = []
-            for row in sorted((r for r in dg.get("items") or []
-                               if isinstance(r, dict)
-                               and r.get("verdict") == "unmet"
-                               and isinstance(r.get("item_index"), int)),
-                              key=lambda r: r["item_index"]):
-                smp = _redrive_flip_probe(row)
-                if smp is None:
-                    continue
-                c = await _probe_flip_culprit(
-                    st, caps, [s_[:4] for s_ in steps
-                               if (row["item_index"], str(smp["case_id"]))
-                               not in _ratchet_watch_accepted(
-                                   s_[4].get("ratchet"))],
-                    row["item_index"], smp,
-                    where="acceptance gate (repair rounds)")
-                if c is not None:
-                    culprits.append((c, smp))
-            if not culprits:
-                gate["item_flip_checked"] = head
-                save_gate(gate)
-                return
-            order = [int(e.get("round") or 0) for e in kept]
-            first = min((c["round"] for c, _s in culprits), key=order.index)
-            mine = [c for c, _s in culprits if c["round"] == first]
-            pending = {
-                "round": first, "rollback_to": mine[0]["pre_sha"],
-                "from_sha": head,
-                "culprits": [c for c, _s in culprits],
-                "reason": (
-                    "its commit turned the confirmed falsifier probe of "
-                    "item(s) from passing on its start to failing on its "
-                    "commit (B*): " + "; ".join(
-                        f"item {c['item_index']} ({c['case_id']})"
-                        for c in mine)),
-                "notes": [_redrive_flip_note(
-                    c["item_index"], normalized[c["item_index"]]["item"],
-                    smp, who="acceptance repair round", short="round")
-                    for c, smp in culprits
-                    if 0 <= c["item_index"] < len(normalized)],
-                "landed": None}
-            gate["item_flips"] = [*flips, pending]
-            # The decision is on disk before the reset, with its target in
-            # the same save (DESIGN §6 *Only a settled tip is brought
-            # back*): a resume finishes it.
-            _unsettle(st, "item_flip", pending["rollback_to"])
+    acc = _repo_record(st.data).get("acceptance") or {}
+    gate = dict(acc.get("gate") or {})
+    flips = list(gate.get("item_flips") or [])
+    pending = (flips[-1] if flips and isinstance(flips[-1], dict)
+               and flips[-1].get("landed") is None else None)
+    if pending is None:
+        head = await _branch_head_sha(str(staging))
+        dg = st.data.get("delivery_gate") or {}
+        kept = _acceptance_kept_rounds(gate)
+        # Only detection's verdict of the tree that ships is tried, and
+        # only once per commit (a resume reuses the answer).
+        if (not head or not kept or not _epoch_equal(dg.get("final_sha"),
+                                        await _workspace_epoch(st))
+                or gate.get("item_flip_checked") == head):
+            return False
+        steps = [({"round": int(e.get("round") or 0)},
+                  f"acc-r{e.get('round')}",
+                  e["pre_sha"], e["sha"], e) for e in kept]
+        culprits: list[tuple[dict, dict]] = []
+        for row in sorted((r for r in dg.get("items") or []
+                           if isinstance(r, dict)
+                           and r.get("verdict") == "unmet"
+                           and isinstance(r.get("item_index"), int)),
+                          key=lambda r: r["item_index"]):
+            smp = _redrive_flip_probe(row)
+            if smp is None or (_multi_repo()
+                               and smp.get("repo") != _repo_alias()):
+                continue
+            c = await _probe_flip_culprit(
+                st, caps, [s_[:4] for s_ in steps
+                           if (row["item_index"], str(smp["case_id"]))
+                           not in _ratchet_watch_accepted(
+                               s_[4].get("ratchet"))],
+                row["item_index"], smp,
+                where="acceptance gate (repair rounds)")
+            if c is not None:
+                culprits.append((c, smp))
+        if not culprits:
+            gate["item_flip_checked"] = head
             save_gate(gate)
-        log(f"phase 5: acceptance gate — repair round {pending['round']} "
-            f"rolled back to {str(pending['rollback_to'])[:12]}: "
-            f"{pending['reason']}")
-        await _roll_back_round(
-            st, staging, pending["rollback_to"], worker="acceptance repair",
-            label=f"round {pending['round']}", reason=pending["reason"],
-            causes=("regressed_met_item",),
-            where="acceptance repair rollback",
-            branch=_compute_run_branch(st.run_id))
-        gate = dict((st.data.get("acceptance") or {}).get("gate") or {})
-        pending = gate["item_flips"][-1]
-        pending["landed"] = True
-        _settle(st, "item_flip")
-        by_round: dict[int, list[dict]] = {}
-        for c in pending.get("culprits") or []:
-            by_round.setdefault(int(c["round"]), []).append(c)
-        kept_ = _acceptance_kept_rounds(gate)
-        at = next((n for n, e in enumerate(kept_)
-                   if int(e.get("round") or 0) == pending["round"]), None)
-        for e in (kept_[at:] if at is not None else []):
-            r_ = int(e.get("round") or 0)
-            if by_round.get(r_):
-                e["flip_regressed"] = by_round[r_]
-            e["rollback_reason"] = (
-                pending["reason"] if r_ == pending["round"] else
-                f"built on round {pending['round']}, rolled back: "
-                + pending["reason"])
-            e["rolled_back"] = True
-        # The flipped items go to the delivery re-drive, the next fixer, as
-        # #365's note: the cases the round fixed fail again and are driven
-        # there too, with the item held.
-        rd = dict(st.data.get("delivery_redrive") or {})
-        have = {n.get("key") for n in rd.get("pending_controls") or []}
-        rd["pending_controls"] = [*(rd.get("pending_controls") or []),
-                                  *(n for n in pending.get("notes") or []
-                                    if n.get("key") not in have)]
-        st.data["delivery_redrive"] = rd
+            return False
+        order = [int(e.get("round") or 0) for e in kept]
+        first = min((c["round"] for c, _s in culprits), key=order.index)
+        mine = [c for c, _s in culprits if c["round"] == first]
+        pending = {
+            "round": first, "rollback_to": mine[0]["pre_sha"],
+            "from_sha": head,
+            "culprits": [c for c, _s in culprits],
+            "reason": (
+                "its commit turned the confirmed falsifier probe of "
+                "item(s) from passing on its start to failing on its "
+                "commit (B*): " + "; ".join(
+                    f"item {c['item_index']} ({c['case_id']})"
+                    for c in mine)),
+            "notes": [_redrive_flip_note(
+                c["item_index"], normalized[c["item_index"]]["item"],
+                smp, who="acceptance repair round", short="round")
+                for c, smp in culprits
+                if 0 <= c["item_index"] < len(normalized)],
+            "landed": None}
+        gate["item_flips"] = [*flips, pending]
+        # The decision is on disk before the reset, with its target in
+        # the same save (DESIGN §6 *Only a settled tip is brought
+        # back*): a resume finishes it.
+        _unsettle(st, "item_flip", pending["rollback_to"])
         save_gate(gate)
-        # Every verdict below described a tree that no longer ships: the
-        # sets are measured on the restored commit, unless the gate already
-        # holds a verdict of it.
-        await _acceptance_final_cover(st, caps, str(staging),
-                                      pending["rollback_to"],
-                                      "gate-item-flip")
-        await _refresh_shipping_test_id_diff(
-            leerie_dir, st, caps, label="test-id-diff-item-flip")
-        await _run_delivery_detection(leerie_dir, st, caps, models, efforts)
+    log(f"phase 5: acceptance gate — repair round {pending['round']} "
+        f"rolled back to {str(pending['rollback_to'])[:12]}: "
+        f"{pending['reason']}")
+    await _roll_back_round(
+        st, staging, pending["rollback_to"], worker="acceptance repair",
+        label=f"round {pending['round']}", reason=pending["reason"],
+        causes=("regressed_met_item",),
+        where="acceptance repair rollback",
+        branch=_compute_run_branch(st.run_id))
+    gate = dict((_repo_record(st.data).get("acceptance") or {})
+                .get("gate") or {})
+    pending = gate["item_flips"][-1]
+    pending["landed"] = True
+    _settle(st, "item_flip")
+    by_round: dict[int, list[dict]] = {}
+    for c in pending.get("culprits") or []:
+        by_round.setdefault(int(c["round"]), []).append(c)
+    kept_ = _acceptance_kept_rounds(gate)
+    at = next((n for n, e in enumerate(kept_)
+               if int(e.get("round") or 0) == pending["round"]), None)
+    for e in (kept_[at:] if at is not None else []):
+        r_ = int(e.get("round") or 0)
+        if by_round.get(r_):
+            e["flip_regressed"] = by_round[r_]
+        e["rollback_reason"] = (
+            pending["reason"] if r_ == pending["round"] else
+            f"built on round {pending['round']}, rolled back: "
+            + pending["reason"])
+        e["rolled_back"] = True
+    # The flipped items go to the delivery re-drive, the next fixer, as
+    # #365's note: the cases the round fixed fail again and are driven
+    # there too, with the item held.
+    rd = dict(_repo_record(st.data).get("delivery_redrive") or {})
+    have = {n.get("key") for n in rd.get("pending_controls") or []}
+    rd["pending_controls"] = [*(rd.get("pending_controls") or []),
+                              *(n for n in pending.get("notes") or []
+                                if n.get("key") not in have)]
+    _repo_record(st.data)["delivery_redrive"] = rd
+    save_gate(gate)
+    # Every verdict below described a tree that no longer ships: the
+    # sets are measured on the restored commit, unless the gate already
+    # holds a verdict of it.
+    await _acceptance_final_cover(st, caps, str(staging),
+                                  pending["rollback_to"],
+                                  "gate-item-flip")
+    await _refresh_shipping_test_id_diff(
+        leerie_dir, st, caps, label="test-id-diff-item-flip")
+    return True
 
 
-def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
+def _resettle_test_outcome_rows(st: "State",
+                                tree_sha: str | Mapping[str, str] | None
+                                ) -> None:
     """Re-read every `delivery_gate.items` row's test outcome from the
     failing-test-ID diff of `tree_sha` (`_test_outcome_verdict`), so no row
     carries a verdict of another tree (DESIGN §8 *Delivery re-drive*): an
@@ -98623,7 +101084,8 @@ def _resettle_test_outcome_rows(st: "State", tree_sha: str | None) -> None:
     after a row the part alone made unmet (`by == ["test_id_diff"]`, which
     `_settle_test_outcome_part` writes only over a judge's met) is restored
     to met. The "Needs human verification" test-outcome and
-    regression-base gaps are rewritten to match."""
+    regression-base gaps are rewritten to match. At several repositories
+    `tree_sha` is `{alias: tree}`: the rows are of the whole change."""
     gate = st.data.get("delivery_gate")
     items = st.data.get("required_items") or []
     if not isinstance(gate, dict) or not items:
@@ -98727,7 +101189,7 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                           **({"locations": list(v["locations"])}
                              if v.get("locations") else {})})
     rows = []
-    recheck_tree = _commit_tree(st, sha)
+    recheck_tree = _stamp_epoch(st, sha)["tree"]
     for r in gate.get("items") or []:
         if isinstance(r, dict) and r.get("item_index") in verdicts:
             v = verdicts[r["item_index"]]
@@ -98793,7 +101255,7 @@ def _redrive_apply_read(st: "State", verdicts: dict[int, dict], sha: str,
         i: v["probe_pass"] for i, v in verdicts.items()
         if isinstance(v.get("probe_pass"), dict) and not v.get("crashed")
         and not v.get("unmet") and not v.get("unknown")},
-        sha, f"the re-check of {sha[:12]}")
+        sha, f"the re-check of {_epoch_text(sha)}")
     _ratchet_mark_unverified(
         st, sorted(i for i, v in verdicts.items() if v.get("crashed")), sha,
         "the delivery re-drive")
@@ -98805,7 +101267,7 @@ def _final_diff_base_gap(st: "State", diff: dict | None) -> str | None:
     measured after a failed install (`deps_failed`), or B* could not rerun
     the base (`base_unavailable` — no checkout, or `base_install_failed`)
     for candidates that therefore have no verdict. Instruction first."""
-    base = ((((st.data.get("conformance") or {}).get("_baseline") or {})
+    base = ((((_repo_record(st.data).get("conformance") or {}).get("_baseline") or {})
              .get("axes") or {}).get("tests") or {})
     if isinstance(base, dict) and base.get("deps_failed"):
         return ("failing-test-ID diff: run the tests on the PR branch and on "
@@ -98840,7 +101302,7 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
     measured — no command, an unmeasured run — the old diff is kept,
     marked `stale_for_tree`, and `_set_final_diff_gap` lists the gap; a tree
     already tried (`stale_for_tree` is it) is not measured twice."""
-    diff = st.data.get("test_id_diff")
+    diff = _repo_record(st.data).get("test_id_diff")
     diff = diff if isinstance(diff, dict) else None
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
            or "").strip()
@@ -98900,7 +101362,7 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
     # run outcome is decided once*, "`done` rests on measurements that
     # ran"); cleared once it has one.
     skip = str(((post or {}).get("tests") or {}).get("skip_kind") or "")
-    st.data["shipping_tests_gap"] = (
+    _repo_record(st.data)["shipping_tests_gap"] = (
         None if got is not None else
         {"tree_sha": tree_sha, "why": why or "no measurement",
          "skip_kind": skip})
@@ -98912,7 +101374,8 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
             + ("; the old diff is kept, marked stale" if stale else
                "; the old diff is kept" if diff is not None else ""))
         if stale:
-            st.data["test_id_diff"] = {**diff, "stale_for_tree": tree_sha}
+            _repo_record(st.data)["test_id_diff"] = {
+                **diff, "stale_for_tree": tree_sha}
             st.save()
         if skip.startswith("forbidden_") and any(
                 isinstance(e, dict) and e.get("source") == REGRESSION_GAP_SOURCE
@@ -98936,7 +101399,7 @@ async def _redrive_refresh_test_id_diff(leerie_dir: Path, st: "State",
     """The delivery re-drive's tail: the failing-test-ID diff measured again
     on the tree it ends on (`_refresh_test_id_diff`)."""
     await _refresh_test_id_diff(
-        st, caps, staging, log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+        st, caps, staging, log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
         label="redrive-final", log_prefix="delivery re-drive")
 
 
@@ -98947,16 +101410,33 @@ async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
     gate, and once more just before the outcome is decided. Every row's
     test-outcome part is then re-read from the diff of that tree
     (`_resettle_test_outcome_rows`). Advisory: never raises past its
-    caller's guard."""
+    caller's guard. Per repository: it runs bound and refreshes that
+    repository's diff; the rows, of the whole change, are re-read from every
+    repository's diff, each of its own staging's tree."""
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         return
     tree_sha = await _refresh_test_id_diff(
         st, caps, staging,
-        log_path=st.run_dir / "logs" / f"{label}.log", label=label,
+        log_path=_logs_dir(st.run_dir) / f"{label}.log", label=label,
         log_prefix="phase 5")
-    _resettle_test_outcome_rows(st, tree_sha)
+    _resettle_test_outcome_rows(
+        st, await _staging_view_trees(st) if _multi_repo() else tree_sha)
     _settle_redrive_unsettled_by_diff(st, tree_sha)
+
+
+async def _staging_view_trees(st: "State") -> dict[str, str]:
+    """`{alias: tree}`: the tree each repository's staging's committed view
+    measures (`_view_tree_sha`), for a verdict of the whole change read from
+    every repository's per-repository record. A repository whose tree git
+    cannot read is left out, so no verdict is of it."""
+    out: dict[str, str] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            tree = await _view_tree_sha(st, _staging_path(st.run_dir))
+        if tree:
+            out[alias] = tree
+    return out
 
 
 def _redrive_conflicts(rec: object) -> list[dict]:
@@ -99151,7 +101631,7 @@ def _redrive_basis(st: "State") -> dict:
     reads the same (DESIGN §6 *A delivery re-drive group whose commit is on
     record is finished, never redone*): `{all_sets, sets, by_index,
     shown_idx, shown, held, normalized}`; the caller adds `graph`."""
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     all_sets = [s_ for s_ in (acc.get("sets") or []) if isinstance(s_, dict)]
     sets = [s_ for s_ in all_sets if not _acceptance_set_broken(s_)]
     # Split over every valid set, broken ones included, so the held-back
@@ -99217,7 +101697,7 @@ async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
         steps[key] = json.loads(json.dumps(got))
         if moves_to is not None:
             vrec["head"] = moves_to(got) or vrec.get("head")
-        st.data["delivery_redrive"] = rec
+        _repo_record(st.data)["delivery_redrive"] = rec
         st.save()
         return got
     val = json.loads(json.dumps(steps[key]))
@@ -99245,7 +101725,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     the loop carries to its next group: `{F, H, H_known, ids_before}`."""
 
     def _save() -> None:
-        st.data["delivery_redrive"] = rec
+        _repo_record(st.data)["delivery_redrive"] = rec
         st.save()
 
     shown, held = basis["shown"], basis["held"]
@@ -99347,7 +101827,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     fixed = await _redrive_base_form_fixed(
                         st, caps, staging, bf_live,
                         label=f"redrive-r{rnd}g{gi}-base-form",
-                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                         start=bf_start, measured_out=bf_now)
                     return {"fixed": fixed, "now": bf_now}
                 bf = await _redrive_step(st, rec, vrec, "base_form", post_sha,
@@ -99399,7 +101879,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 lambda: _near_rejection(
                     st, caps, staging, pre_sha, post_sha, ids_before,
                     label=f"redrive-r{rnd}g{gi}",
-                    log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                    log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                     named=_redrive_named_controls(rec),
                     ahead=ahead))
             if newv is None and not _rejected_first(checks_first):
@@ -99412,7 +101892,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                         lambda: _ratchet_exec(
                             st, caps, staging, pre_sha, ids_before,
                             ids_after, label=f"redrive-r{rnd}g{gi}",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                             base_form=True, models=models,
                             efforts=efforts, may_keep=may_keep))
             newv = (_first_rejection(checks_first)
@@ -99564,7 +102044,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     near_first=None if bf_live else lambda: _near_before_gate(
                         st, caps, staging, pre_sha, ids_before,
                         label=f"redrive-r{rnd}g{gi}",
-                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                         named=_redrive_named_controls(rec))),
                 moves_to=lambda m: m)
             if not moved:
@@ -99611,7 +102091,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             lambda: _comment_only_verdicts(
                 st, caps, staging, pre_sha, post_sha,
                 label=f"redrive-r{rnd}g{gi}-comments",
-                log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
         # The lines a located process note handed to this group
         # cites (#685): there the test is the code at fault, so
         # its change stays, comments included — the restore
@@ -99627,7 +102107,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 {f: v for f, v in comment_v.items()
                  if f not in located},
                 label=f"redrive-r{rnd}g{gi}-comments",
-                log_path=st.run_dir / "logs" / _REDRIVE_LOG),
+                log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG),
             decode=tuple, moves_to=lambda r: r[0])
         comment_v = {**comment_v, **kept_v}
         if restored:
@@ -99646,7 +102126,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 lambda: _same_cases_verdicts(
                     st, caps, staging, pre_sha, post_sha, laid_out,
                     label=f"redrive-r{rnd}g{gi}-layout",
-                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                    log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
             ).items() if ok is True) if laid_out else []
         if layout_ok:
             ge["ci_layout_licensed"] = layout_ok
@@ -99683,7 +102163,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 lambda: _redrive_dropped_cases(
                     st, caps, staging, pre_sha,
                     label=f"redrive-r{rnd}g{gi}-dropped",
-                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+                    log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
             ge["dropped_cases"] = (
                 dropped if dropped is not None
                 else ["(not measured)"])
@@ -100297,7 +102777,7 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         near_first = await _near_before_gate(
             st, caps, staging, pre_sha, drive["ids_before"],
             label=f"redrive-r{rnd}g{gi}",
-            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
             named=_redrive_named_controls(rec))
     if (not unclean and not breaches
             and (near_first or {}).get("verdict") is None):
@@ -100373,7 +102853,7 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
             st, rec, staging, rnd, gi, _redrive_group_items(
                 live, None, ge.get("probes_after")))
         _settle(st, "redrive")
-        st.data["delivery_redrive"] = rec
+        _repo_record(st.data)["delivery_redrive"] = rec
         st.save()
         return None
     rec["items_driven"] = sorted(
@@ -100398,7 +102878,7 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     # A resume finishes this group from its record: the same attempt
     # (DESIGN §14 *The round ledger*).
     _round_continues(st, f"delivery re-drive r{rnd}g{gi}")
-    st.data["delivery_redrive"] = rec
+    _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     return await _redrive_group_verdict(
         leerie_dir, st, caps, models, efforts, staging, rec, vrec, basis,
@@ -100452,7 +102932,7 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
                                             or [])
     ge["continued_after_pause"] = [*(ge.get("continued_after_pause") or []),
                                    paused]
-    st.data["delivery_redrive"] = rec
+    _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     label = drive["label"]
     log(f"  delivery re-drive r{rnd}g{gi}: cut off by leerie's own "
@@ -100554,7 +103034,7 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
         vrec["finishes"] = int(vrec.get("finishes") or 0) + 1
     flight["charge"] = _redraw_round_charge(st, vrec.get("charge_cells")
                                             or [])
-    st.data["delivery_redrive"] = rec
+    _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     log(f"  delivery re-drive {label}: its commit "
         f"{str(vrec.get('drive_sha'))[:12]} is on record — its verdict is "
@@ -100574,7 +103054,7 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
 
 async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
                                      caps: dict, models: dict, efforts: dict,
-                                     staging: Path) -> bool:
+                                     staging: Path | None = None) -> bool:
     """Settle a delivery re-drive group a crash interrupted, before any
     phase-5 judge reads the tree: finished from its record when its commit
     is on record and staging matches it (`_redrive_finish_in_flight`),
@@ -100583,7 +103063,19 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     undone (rolled back to its `pre_sha`, self-check dirs removed,
     `in_flight` popped). Idempotent: a no-op (False) when nothing is in
     flight."""
-    rec = dict(st.data.get("delivery_redrive") or {})
+    if _multi_repo() and staging is None:
+        # Each repository's re-drive record is its own (`_repo_record`):
+        # a group in flight is settled bound to the repository it drove.
+        settled = False
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                settled = await _resolve_in_flight_redrive(
+                    leerie_dir, st, caps, models, efforts,
+                    _staging_path(leerie_dir).resolve()) or settled
+        return settled
+    if staging is None:
+        staging = _staging_path(leerie_dir).resolve()
+    rec = dict(_repo_record(st.data).get("delivery_redrive") or {})
     flight = rec.get("in_flight")
     if not isinstance(flight, dict):
         return False
@@ -100597,14 +103089,14 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     if await _redrive_finish_in_flight(leerie_dir, st, caps, models, efforts,
                                        staging, rec, flight):
         return True
-    rec = dict(st.data.get("delivery_redrive") or rec)
+    rec = dict(_repo_record(st.data).get("delivery_redrive") or rec)
     flight = rec.get("in_flight") or flight
     # Cut off mid-drive by leerie's own account pause: continued, never
     # redone (DESIGN §6).
     if await _redrive_continue_paused(leerie_dir, st, caps, models, efforts,
                                       staging, rec, flight):
         return True
-    rec = dict(st.data.get("delivery_redrive") or rec)
+    rec = dict(_repo_record(st.data).get("delivery_redrive") or rec)
     flight = rec.get("in_flight") or flight
     # The commit it stopped on, for its ledger round's `interrupted` end.
     stopped = await _branch_head_sha(str(staging)) or ""
@@ -100639,7 +103131,7 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
                     for d in ge.get("charge_draws") or [])}
     rec.pop("in_flight", None)
     _settle(st, "redrive")
-    st.data["delivery_redrive"] = rec
+    _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     return True
 
@@ -100666,9 +103158,16 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
     gate = st.data.get("delivery_gate")
     if not isinstance(gate, dict) or "unmet_final" not in gate:
         return
-    head = (await _branch_head_sha(str(staging))
-            if Path(staging).is_dir() else None)
-    if head and gate.get("final_sha") == head:
+    # The HEAD the verdict is re-read on: staging's at one repository, the
+    # workspace epoch (every repository's, or none) at several.
+    if _multi_repo():
+        head = (_epoch_store(await _workspace_epoch(st))
+                if _stagings_present(leerie_dir) else None)
+        head = head if head and _epoch_complete(head) else None
+    else:
+        head = (await _branch_head_sha(str(staging))
+                if Path(staging).is_dir() else None)
+    if head and _epoch_equal(gate.get("final_sha"), head):
         return
     items = st.data.get("required_items") or []
     idx = sorted({u["item_index"] for u in gate.get("unmet_final") or []
@@ -100701,14 +103200,15 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
         why = "the coverage check is skipped"
     if ver is None:
         log(f"  delivery verdict: recorded for "
-            f"{str(gate.get('final_sha') or '(unknown)')[:12]}, not staging's "
-            f"HEAD {(head or '(unreadable)')[:12]}; {why} — dropped")
+            f"{_epoch_text(gate.get('final_sha')) or '(unknown)'}, not "
+            f"staging's HEAD {_epoch_text(head) or '(unreadable)'}; {why} "
+            "— dropped")
         kept = {k: v for k, v in gate.items() if k not in _FINAL_VERDICT_KEYS}
         kept["verdict_dropped"] = ["unmet_final"]
         st.data["delivery_gate"] = kept
         st.save()
         return
-    tree = await _committed_tree_sha(str(staging))
+    tree = await _shipped_trees_of(st, staging, head)
     _redrive_apply_read(st, ver, head, tree)
     _resettle_test_outcome_rows(st, tree)
     rr = _ratchet_record(st)
@@ -100724,11 +103224,11 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
         _set_ratchet_unverified_gap(st)
     dg = dict(st.data.get("delivery_gate") or {})
     dg.pop("verdict_dropped", None)
-    dg.update(final_sha=head, final_tree=_shipping_tree(st))
+    dg.update(final_sha=head, final_tree=_shipping_trees(st))
     st.data["delivery_gate"] = dg
     st.save()
-    log(f"  delivery verdict: re-read on staging's HEAD {head[:12]} and "
-        "re-stamped")
+    log(f"  delivery verdict: re-read on staging's HEAD {_epoch_text(head)} "
+        "and re-stamped")
 
 
 async def _settle_delivery_verdict(leerie_dir: Path, st: "State", caps: dict,
@@ -100739,16 +103239,33 @@ async def _settle_delivery_verdict(leerie_dir: Path, st: "State", caps: dict,
     judged, then make the verdict of the tree that ships
     (`_restamp_verdict_on_head`). Advisory: an exception is logged and
     finalize proceeds."""
-    staging = (_staging_path(leerie_dir)).resolve()
+    staging = _whole_change_staging(leerie_dir)
     try:
-        if staging.is_dir():
+        if _stagings_present(leerie_dir):
             await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
-                                             efforts, staging)
+                                             efforts)
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts,
                                        staging)
     except Exception as e:
         log(f"delivery verdict re-stamp raised {type(e).__name__}: {e} — "
             "surfaced as advisory, finalize proceeds")
+
+
+async def _redrive_every_repository(leerie_dir: Path, st: "State",
+                                    caps: dict, models: dict[str, str],
+                                    efforts: dict[str, str | None]) -> None:
+    """The delivery re-drive (`_run_delivery_redrive`): the one pass at one
+    repository; at several one pass per repository, bound, in workspace
+    order, so each repository's notes are grouped and driven in it and no
+    group spans repositories (IMPLEMENTATION Stage 3 *The post-wave steps
+    at N>1*). The budget (`redrive_spent_sec`) and the round ledger are the
+    run's, shared by every pass."""
+    if not _multi_repo():
+        await _run_delivery_redrive(leerie_dir, st, caps, models, efforts)
+        return
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _run_delivery_redrive(leerie_dir, st, caps, models, efforts)
 
 
 async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
@@ -100760,10 +103277,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     and the import graph, in sequential groups from the shared re-drive
     budget, each re-checked and rolled back when worse. Advisory: never
     stops a run. Stamped at entry: settling an interrupted round and the
-    owed re-reads come before its groups."""
+    owed re-reads come before its groups.
+
+    At several repositories it runs bound, once per repository
+    (`_redrive_every_repository`): its record is that repository's
+    (`_repo_record`), so every group drives and commits in one repository,
+    and the items it reads again are of the whole change (the workspace
+    epoch, `_whole_change_head`)."""
     st.data["current_phase"] = "phase 5: delivery re-drive"
     st.save()
-    rec = dict(st.data.get("delivery_redrive") or {})
+    rec = dict(_repo_record(st.data).get("delivery_redrive") or {})
     if rec.get("done"):
         return
     staging = (_staging_path(leerie_dir)).resolve()
@@ -100771,22 +103294,24 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return
 
     def _save() -> None:
-        st.data["delivery_redrive"] = rec
+        _repo_record(st.data)["delivery_redrive"] = rec
         st.save()
 
     if await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
                                         efforts, staging):
-        rec = dict(st.data.get("delivery_redrive") or {})
+        rec = dict(_repo_record(st.data).get("delivery_redrive") or {})
     head = await _branch_head_sha(str(staging))
     if not head:
         return
     # The commit the detection verdict this pass routes from was measured
     # on, read before any group moves HEAD.
     det_sha = (st.data.get("delivery_gate") or {}).get("final_sha") or ""
-    # The commit THIS pass starts on, never an earlier pass's: whether the
+    det_epoch = _epoch_load(det_sha)
+    # The tree THIS pass starts on, never an earlier pass's: whether the
     # pass moved the tree is a question about this pass (DESIGN §8 *Every
     # item the tree that ships reports met passed detection's bar on it*).
-    rec["start_sha"] = head
+    start_epoch = await _workspace_epoch(st)
+    rec["start_sha"] = _epoch_store(start_epoch)
     rec.setdefault("rounds", [])
     rec.setdefault("pending_controls", [])
     rec.setdefault("trade_pairs", [])
@@ -100816,12 +103341,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                   if isinstance(u, dict) and "falsifier" in (u.get("by") or [])
                   and _falsifier_withdrawn(rows0.get(u.get("item_index"))))
     if owed:
+        at = await _whole_change_head(st, staging)
         _redrive_apply_read(st, await _redrive_recheck_items(
-            leerie_dir, st, caps, models, efforts, staging, owed), head,
-            await _committed_tree_sha(str(staging)))
+            leerie_dir, st, caps, models, efforts, staging, owed), at,
+            await _shipped_trees_of(st, staging, at))
     # The browser suite's prerequisites run in staging once per pass.
     suite_prepared: set[str] = set()
-    acc = st.data.get("acceptance") or {}
+    acc = _repo_record(st.data).get("acceptance") or {}
     basis = _redrive_basis(st)
     all_sets, sets = basis["all_sets"], basis["sets"]
     by_index, shown_idx = basis["by_index"], basis["shown_idx"]
@@ -100835,6 +103361,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         specs = {}
     if not isinstance(specs, dict):
         specs = {}
+    # At several repositories a pass drives its own repository's subtasks
+    # only, and is handed the items final conformance would hand that
+    # repository (`_unmet_items_of_specs`): one a subtask of it claims, or
+    # one no subtask claims. An item only another repository's subtasks
+    # claim is driven in that repository's pass, in its staging.
+    plan_specs = specs
+    if _multi_repo():
+        specs = {sid: spec for sid, spec in specs.items()
+                 if isinstance(spec, dict)
+                 and _subtask_repo(spec) == _repo_alias()}
     statuses = st.data.get("subtask_status") or {}
     accepted = st.data.get("accepted_blocked") or {}
     # An `unconverged` subtask is re-driven too (rule 2: every claimer):
@@ -100883,8 +103419,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # A probe is shown only when its sample read the sets every group's
         # self-check holds (rule 4); one a measured conflict with an
         # existing test contested is never handed on again.
+        unmet = dg.get("unmet_final") or []
+        if _multi_repo():
+            unmet = _unmet_items_of_specs(
+                plan_specs, [u for u in unmet if isinstance(u, dict)],
+                _repo_alias())
         return _redrive_item_notes(
-            dg.get("unmet_final") or [], claims, len(normalized),
+            unmet, claims, len(normalized),
             dg.get("items") or [],
             shown_idx={s_.get("index") for s_ in shown},
             contested=set(_redrive_contests_by_item(
@@ -101015,7 +103556,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             # What the notes were measured on: the tree this pass starts
             # from, the first group's start (DESIGN §8 rule 4: a case is
             # restored only when it failed on the group's start).
-            eb = st.data.get("existing_behaviour") or {}
+            eb = _repo_record(st.data).get("existing_behaviour") or {}
             _redrive_base_form_remember(rec, {
                 "sha": await _branch_head_sha(str(staging)) or "",
                 "files": sorted(set(eb.get("files") or [])
@@ -101041,7 +103582,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # this record, which `_save` makes the state's own: a defect it
         # reports again leaves `defects_driven`, so it is open again.
         _save()
-        await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
+        await _redecide_every_repository(leerie_dir, st, caps, models,
+                                         efforts)
 
     def never_handed(notes: list[dict]) -> bool:
         return _redrive_never_handed(notes, rec["evidence_handed"],
@@ -101052,8 +103594,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return await _redrive_measure(st, caps, staging, all_sets, subset,
                                       label)
 
-    if gate.get("final_sha") and gate.get("final_sha") == head and isinstance(
-            gate.get("final"), list):
+    if (gate.get("final_sha") and head
+            and gate.get("final_sha") == head
+            and isinstance(gate.get("final"), list)):
         F, _u = _redrive_failing(gate["final"], all_sets, shown_idx)
         H_known, _u = _redrive_failing(gate["final"], all_sets, held_idx)
     elif shown or held:
@@ -101114,7 +103657,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # re-check's, else detection's. Re-judging an unchanged tree only lets
     # sampling noise overturn it (DESIGN §8 *A re-check replaces a verdict
     # only on a tree that changed*; barnacle 48c48629's no-change group).
-    rechecked_sha = rec.get("items_rechecked_sha") or det_sha or None
+    rechecked_sha = rec.get("items_rechecked_sha") or det_epoch or None
 
     def set_note(k: str, v: dict, kind: str) -> dict:
         return _redrive_set_note(basis, k, v, kind)
@@ -101133,7 +103676,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # A verdict stamped on another commit than the one staging stands on (an
     # in-flight round rolled back, detection on an older commit) describes a
     # tree that does not ship: every open item is read again on `head`.
-    reread = bool(det_sha and det_sha != head)
+    reread = bool(det_epoch and not _epoch_equal(det_epoch, await _workspace_epoch(st)))
 
     async def roll_back_kept_from(kept: list[tuple[int, int, dict]], at: int,
                                   reason: str, causes: tuple[str, ...]
@@ -101261,15 +103804,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # groups had fixed is open again, so the items open at the start,
         # those driven and `also` (the flipped items) are re-checked there,
         # and the shown sets and the test-ID baseline measured again.
-        # Returns (F, ids_before, the re-checked commit).
-        now = await _branch_head_sha(str(staging)) or ""
+        # Returns (F, ids_before, the re-checked commit): the whole
+        # change's stamp, as every item read is (`_whole_change_head`).
+        now = await _whole_change_head(st, staging) or ""
         redo = _reuse_item_reads(st, now, sorted(
             set(start_items) | set(rec.get("items_driven") or [])
             | set(also)))
         ver = await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging, redo)
         _redrive_apply_read(st, ver, now,
-                            await _committed_tree_sha(str(staging)))
+                            await _shipped_trees_of(st, staging, now))
         rec["items_rechecked_sha"] = now
         failing, _u = await measure(shown, f"redrive-defects-{label}")
         ids = await _redrive_test_ids(st, caps, staging,
@@ -101382,7 +103926,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 at = (await _branch_head_sha(str(staging))
                       if gchecks or gitems else "")
                 if gchecks:
-                    base_ci = (st.data.get("ci_parity") or {}).get(
+                    base_ci = (_repo_record(st.data).get("ci_parity") or {}).get(
                         "base_sha") or ""
                     touched = (await _ci_touched(staging, base_ci, at)
                                if any(n.get("why") != "red" for n in gchecks)
@@ -101595,7 +104139,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         bf_start = await _redrive_base_form_measure(
                             st, caps, staging, bf_files,
                             label=f"redrive-r{rnd}g{gi}-base-form-start",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG)
+                            log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG)
                         _redrive_base_form_remember(rec, bf_start)
                         _save()
                 # The shown sets' source, for the anti-cheat history check
@@ -101742,14 +104286,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if not drove:
                 break
             now = await _branch_head_sha(str(staging))
-            if routed_items and now and now != rechecked_sha:
+            now_ep = await _whole_change_head(st, staging)
+            if (routed_items and now
+                    and not _epoch_equal(now_ep, rechecked_sha)):
                 met_before = _redrive_met_items(st)
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging,
-                    _reuse_item_reads(st, now, sorted(routed_items)))
-                _redrive_apply_read(st, ver, now,
-                                    await _committed_tree_sha(str(staging)))
-                rechecked_sha = rec["items_rechecked_sha"] = now
+                    _reuse_item_reads(st, now_ep, sorted(routed_items)))
+                _redrive_apply_read(st, ver, now_ep, await _shipped_trees_of(
+                    st, staging, now_ep))
+                rechecked_sha = rec["items_rechecked_sha"] = now_ep
                 _save()
                 # A probe this re-check confirmed that a kept group turned
                 # from passing to failing is that group's regression, met
@@ -101771,9 +104317,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # the whole set, never by a second held-back round.
                 continue
         final = await _branch_head_sha(str(staging))
+        # The whole change's stamp of the tree this pass leaves: what every
+        # item read below is stamped with.
+        final_ep = await _whole_change_head(st, staging)
         # After a flip's rollback the verdicts describe a tree that no
         # longer ships, whatever commit staging is back on.
-        if final and (final != rec["start_sha"] or det_sha != head
+        if final and (not _epoch_equal(rec["start_sha"], final_ep)
+                      or not _epoch_equal(det_epoch, start_epoch)
                       or reread):
             # A verdict the gate already recorded for `final` is reused, and
             # only the sets it lacks are measured (DESIGN §8 *A finished
@@ -101783,11 +104333,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                           "redrive-final")
             await _run_ci_parity_final(leerie_dir, st, caps)
             await _redrive_refresh_test_id_diff(leerie_dir, st, caps, staging)
-            final_tree = await _committed_tree_sha(str(staging))
+            final_tree = await _shipped_trees_of(st, staging, final_ep)
             # An item already read on `final` takes that read, whatever
             # commit its row describes now (DESIGN §8 *A finished read of an
             # item is reused on the commit it was made on*).
-            _reuse_item_reads(st, final,
+            _reuse_item_reads(st, final_ep,
                               range(len(st.data.get("required_items") or [])))
             # Every open item is read on `final`, routed or not; the last
             # round's re-check read only what its groups drove.
@@ -101795,7 +104345,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 st, [*start_items,
                      *(u.get("item_index") for u in (st.data.get(
                          "delivery_gate") or {}).get("unmet_final") or []
-                       if isinstance(u, dict))], final, det_sha)
+                       if isinstance(u, dict))], final_ep, det_sha)
             # Every read below is of a tree kept groups moved: what each one
             # confirms is tried against them, met item or not (DESIGN §8 *An
             # item already unmet is tried too*; #851).
@@ -101804,7 +104354,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if unread:
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, unread)
-                _redrive_apply_read(st, ver, final, final_tree)
+                _redrive_apply_read(st, ver, final_ep, final_tree)
                 read_final.update(ver)
             # A kept group whose ratchet failed left items unverified: they are
             # read once more on `final`; a read that crashes again leaves them
@@ -101815,7 +104365,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, unv)
                 done_ = {i: v for i, v in ver.items() if not v.get("crashed")}
-                _redrive_apply_item_verdicts(st, done_, final, final_tree)
+                _redrive_apply_item_verdicts(st, done_, final_ep, final_tree)
                 read_final.update(done_)
                 rr = _ratchet_record(st)
                 left = {k: v for k, v in (rr.get("unverified") or {}).items()
@@ -101832,16 +104382,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             # detection's bar on it*): a kept group invalidated detection's
             # falsification of every item it can reach, and its ratchet read
             # the items no group was sent for with its judge alone.
-            met = _redrive_met_unread(st, final)
+            met = _redrive_met_unread(st, final_ep)
             if met:
                 log(f"  delivery re-drive: {len(met)} met item(s) not read on "
-                    f"{final[:12]} since a kept group moved it — judged and "
+                    f"{_epoch_text(final_ep)} since a kept group moved it — judged and "
                     f"falsified there {met}")
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, met)
                 # A judge that crashed read nothing: unknown and listed, never
                 # met, and the verdict is not re-keyed to `final` (below).
-                _redrive_apply_read(st, ver, final, final_tree)
+                _redrive_apply_read(st, ver, final_ep, final_tree)
                 read_final.update(ver)
             # An item whose confirmed probe passed on a kept group's start and
             # fails on its commit, under B*, was regressed by that group: it is
@@ -101851,8 +104401,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             culprits = await flip_culprits(read_final, met_before)
             if culprits:
                 await roll_back_flips(culprits)
-                now = await _branch_head_sha(str(staging))
-                now_tree = await _committed_tree_sha(str(staging))
+                now = await _whole_change_head(st, staging)
+                now_tree = await _shipped_trees_of(st, staging, now)
                 # What the rolled-back groups had fixed is open again, and
                 # each flipped item reads met again only by detection's bar,
                 # on the tree staging is back on.
@@ -101873,7 +104423,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 continue
             # The diff may have moved even when no item needed a re-check.
             _resettle_test_outcome_rows(st, final_tree)
-            rec["items_rechecked_sha"] = final
+            rec["items_rechecked_sha"] = final_ep
             # The detection this pass routed from described the tree it started
             # on, its routed items are now re-checked on `final` and every kept
             # group's ratchet re-verified the met ones — unless one failed and
@@ -101882,11 +104432,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             # (DESIGN §8 *A finished verdict is reused only on the commit it was
             # measured on*). Any other start leaves the key as it was.
             dg = st.data.get("delivery_gate")
-            if (isinstance(dg, dict) and "unmet_final" in dg and det_sha
-                    and det_sha == head
+            if (isinstance(dg, dict) and "unmet_final" in dg and det_epoch
+                    and _epoch_equal(det_epoch, start_epoch)
                     and not _ratchet_record(st).get("unverified")):
-                st.data["delivery_gate"] = {**dg, "final_sha": final,
-                                            "final_tree": _shipping_tree(st)}
+                st.data["delivery_gate"] = {**dg, "final_sha": final_ep,
+                                            "final_tree": _shipping_trees(st)}
                 st.save()
         # The re-check of the tree that ships may have surfaced a drivable
         # evidence key of an item no worker was handed any evidence of (the
@@ -101916,7 +104466,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             reread = True
             continue
         break
-    rec["final_sha"] = final
+    rec["final_sha"] = await _whole_change_head(st, staging)
     record_unrouted()
     rec["done"] = True
     _save()
@@ -101930,7 +104480,7 @@ def _final_axes_log(leerie_dir: Path, rnd: int) -> Path:
     log in `logs/`, never that round's worker's transcript, which is under
     `logs/transcripts/` (DESIGN §8 *What a worker ran is read from its own
     transcript*)."""
-    return leerie_dir / "logs" / f"final-conformer-r{rnd}-axes.log"
+    return _logs_dir(leerie_dir) / f"final-conformer-r{rnd}-axes.log"
 
 
 def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
@@ -102014,6 +104564,41 @@ def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _unmet_items_of_repo(leerie_dir: Path, unmet: list[dict],
+                         alias: str) -> list[dict]:
+    """The confirmed-unmet items repository `alias`'s final conformance is
+    handed (IMPLEMENTATION Stage 3 *The post-wave steps at N>1*): each one a
+    subtask of that repository claims (`claims.items`, `_item_claims`), and
+    each one no subtask claims, which every repository is handed. With one
+    repository every subtask is its, so that is every item."""
+    try:
+        plan = json.loads((Path(leerie_dir) / "plan.json").read_text())
+        specs = plan.get("subtasks") or {}
+    except (OSError, ValueError):
+        specs = {}
+    if not isinstance(specs, dict):
+        specs = {}
+    return _unmet_items_of_specs(specs, unmet, alias)
+
+
+def _unmet_items_of_specs(specs: dict, unmet: list[dict],
+                          alias: str) -> list[dict]:
+    """`_unmet_items_of_repo` over the plan's subtasks `specs`: the items
+    of `unmet` a subtask of repository `alias` claims, and those no subtask
+    claims. The one rule both final conformance and the delivery re-drive
+    hand a repository its items by."""
+    claims = _item_claims(specs)
+    out: list[dict] = []
+    for u in unmet:
+        claimers = (claims.get(u.get("item_index")) or {}).get(
+            "claimed_by") or []
+        repos = {_subtask_repo(specs[sid]) for sid in claimers
+                 if isinstance(specs.get(sid), dict)}
+        if not repos or alias in repos:
+            out.append(u)
+    return out
+
+
 async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                                 models: dict[str, str],
                                 efforts: dict[str, str | None],
@@ -102029,8 +104614,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     rather than the run branch), and the absence of a subtask spec /
     criteria file. Advisory: any failure mode (missing staging
     worktree, WorkerError, malformed result, exhausted rounds) is
-    recorded under `st.data["conformance"]["_final"]["warnings"]`,
-    never raised."""
+    recorded under `conformance._final.warnings` of the bound
+    repository's record (`_repo_record`), never raised. Per repository:
+    it runs bound, in that repository's staging."""
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         log("phase 5: final conformance skipped — staging worktree absent")
@@ -102046,11 +104632,12 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # but the final pass leaves no per-round sentinel of its own. On
     # `resume` after this pass already recorded a result, re-running
     # would burn worker budget and could overwrite a clean result with
-    # a different one. `_final` in `st.data["conformance"]` is the
+    # a different one. `_final` in the repository's `conformance` record is the
     # completion sentinel — but only for a pass that CLEARED (DESIGN §9,
     # final-tree pass): a `blocked` pass stopped the run with "fix and
     # resume", and skipping it on that resume would ship the gap unexamined.
-    final_block = (st.data.get("conformance") or {}).get("_final")
+    final_block = (_repo_record(st.data).get("conformance")
+                   or {}).get("_final")
     if final_block is not None and not (isinstance(final_block, dict)
                                         and final_block.get("blocked")):
         log("phase 5: final conformance already complete — skipping (resume)")
@@ -102078,7 +104665,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # reviews the integrated tree, but a base-tree failure is no more this
     # run's doing here than it was per-subtask, so it must not consume the
     # round budget either.
-    baseline = (st.data.get("conformance") or {}).get("_baseline")
+    baseline = (_repo_record(st.data).get("conformance") or {}).get("_baseline")
 
     sys_prompt = _load_prompt("conformer")
     rules_paths_str = _format_rules_paths(rules_files, repo_root)
@@ -102557,7 +105144,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     if final_defects:
         final_rec["residual_defects"] = [
             _residual_defect_row(d) for d in final_defects]
-    st.data.setdefault("conformance", {})["_final"] = final_rec
+    _repo_record(st.data).setdefault("conformance", {})["_final"] = final_rec
     st.save()
     for w in warnings:
         log(f"  final conformance: {w}")
@@ -102604,7 +105191,7 @@ def _final_defects_record(st: "State") -> tuple[dict, str] | None:
     never it (#856). The outcome, the delivery re-drive's open defects and
     the next re-decision's standing defects all read it. None when there is
     none."""
-    conf = st.data.get("conformance") or {}
+    conf = _repo_record(st.data).get("conformance") or {}
     done = [r for r in [conf.get("_shipped"),
                         *reversed(list((conf.get("_shipped_earlier")
                                         or {}).values()))]
@@ -102637,7 +105224,7 @@ def _residual_defects_reason(st: "State") -> str | None:
                       f"{str(d.get('concrete_case') or '')[:200]}"
                       for d in rows[:3])
     more = f" (+{len(rows) - 3} more)" if len(rows) > 3 else ""
-    conf = st.data.get("conformance") or {}
+    conf = _repo_record(st.data).get("conformance") or {}
     if rec is not conf.get("_final"):
         fin = conf.get("_final") if isinstance(conf.get("_final"), dict) else {}
         after = (" after a later step moved the run branch"
@@ -102645,7 +105232,7 @@ def _residual_defects_reason(st: "State") -> str | None:
         return (f"{len(rows)} solution defect(s) on the tree that ships, "
                 f"found by the final conformance decided again there{after}: "
                 f"{shown}{more}")
-    rd = st.data.get("delivery_redrive")
+    rd = _repo_record(st.data).get("delivery_redrive")
     handed = set((rd or {}).get("defects_handed") or []
                  if isinstance(rd, dict) else [])
     n_driven = sum(1 for d in rows if _solution_defect_key(d) in handed)
@@ -102751,7 +105338,8 @@ def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
     return any(q in _ws_norm(t) for t in texts.values())
 
 
-def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
+def _item_met_on_shipping_tree(st: "State", i: int,
+                               tree: "str | Mapping[str, str]") -> bool:
     """Whether final delivery detection measured required item `i` met on
     `tree`, the tree that ships — the evidence an item-anchored defect leaves
     on (DESIGN §9 *The final conformance's verdict is of the tree that
@@ -102800,7 +105388,11 @@ def _standing_defect_overturned(st: "State", d: dict,
     it*; #978)."""
     anchor = _verdict_anchor(d)
     if type(anchor) is int:
-        if _item_met_on_shipping_tree(st, anchor, tree):
+        # The item's verdict is of the whole change: at several
+        # repositories it is read against every repository's tree that
+        # ships, not this repository's alone.
+        if _item_met_on_shipping_tree(
+                st, anchor, _shipping_trees(st) if _multi_repo() else tree):
             return (f"required item {anchor} is measured met on the tree "
                     "that ships")
         return None
@@ -102896,7 +105488,7 @@ def _redrive_defect_claims(st: "State", d: dict) -> list[dict]:
     group rolled back since is not one: its change is gone (DESIGN §8
     *Delivery re-drive* rule 1, §9 *One claim, one decision*; #979)."""
     key = _solution_defect_key(d)
-    rec = st.data.get("delivery_redrive")
+    rec = _repo_record(st.data).get("delivery_redrive")
     out: list[dict] = []
     # Every group not rolled back, a group that committed nothing included:
     # `already_fixed` and `not_reproduced` change no code.
@@ -103112,6 +105704,7 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     quotes = [f for r in reviews if isinstance(r, dict) and "error" not in r
               for f in r.get("findings") or []
               if isinstance(f, dict) and f.get("verified")
+              and _own_repo_finding(f)
               and _ws_norm(str(f.get("quote") or ""))
               and _pr_finding_path(f) == path
               and (lo is None or not (
@@ -103343,17 +105936,58 @@ def _redecision_moved_by(rd: object, commit: str) -> str:
     its final one; else a step after it; and a step after the final
     conformance when no re-drive has a record. Which step made a commit is
     a fact about the commit, not about the call running: a resumed call
-    starts on the commit its earlier call's last kept group made (#994)."""
+    starts on the commit its earlier call's last kept group made (#994).
+    The re-drive stamps the whole change (the workspace epoch at several
+    repositories): `commit`, the bound repository's, is compared with that
+    repository's commit in it."""
     if not isinstance(rd, dict):
         return "a step after the final conformance"
     if any(ge["post_sha"] == commit
            for _r, _g, ge in _redrive_kept_groups(rd)):
         return "the delivery re-drive"
-    if commit == rd.get("start_sha"):
+    start = _epoch_load(rd.get("start_sha")).get(_repo_alias(), "")
+    final = _epoch_load(rd.get("final_sha")).get(_repo_alias(), "")
+    if commit == start:
         return "a step before the delivery re-drive"
-    if not rd.get("done") or commit == rd.get("final_sha"):
+    if not rd.get("done") or commit == final:
         return "the delivery re-drive"
     return "a step after the delivery re-drive"
+
+
+async def _shipping_review_before_redecision(
+        leerie_dir: Path, st: "State", caps: dict, models: dict[str, str],
+        efforts: dict[str, str | None]) -> None:
+    """`_run_shipping_pr_review` ahead of the final conformance's
+    re-decision, so its findings are in before the decision; a raise is
+    logged and the re-decision judges without it."""
+    try:
+        await _run_shipping_pr_review(leerie_dir, st, caps, models, efforts)
+    except Exception as e:
+        log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
+            "— the re-decision judges without it")
+
+
+async def _redecide_every_repository(
+        leerie_dir: Path, st: "State", caps: dict, models: dict[str, str],
+        efforts: dict[str, str | None],
+        on_error: Callable[[Exception], None] | None = None) -> None:
+    """`_redecide_final_defects` for every repository, each bound. At
+    several the review of the tree that ships, which is of the whole change,
+    is made once, unbound, before them all. `on_error`: a re-decision that
+    raises is handed to it and the next repository's runs; without it the
+    raise propagates."""
+    if _multi_repo():
+        await _shipping_review_before_redecision(leerie_dir, st, caps, models,
+                                                 efforts)
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _redecide_final_defects(leerie_dir, st, caps, models,
+                                              efforts)
+            except Exception as e:
+                if on_error is None:
+                    raise
+                on_error(e)
 
 
 async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
@@ -103429,19 +106063,21 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     DESIGN §9 *A finished judgment of a tree is kept with that tree*; #856).
     A crash is the record's `error`: it displaces no finished judgment, and
     the outcome reads the latest finished one, else `_final`, worded as of
-    its own tree."""
-    conf = st.data.get("conformance") or {}
+    its own tree. Per repository: it runs bound, and its records are the
+    bound repository's (`_repo_record`). At several repositories the review
+    of the tree that ships is of the whole change, so it is not made here:
+    the caller makes it once, unbound, before every repository's
+    re-decision (`_redecide_every_repository`)."""
+    conf = _repo_record(st.data).get("conformance") or {}
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
         return None
     commit, tree = _shipping_commit(st), _shipping_tree(st)
     if not commit or not tree:
         return None
-    try:
-        await _run_shipping_pr_review(leerie_dir, st, caps, models, efforts)
-    except Exception as e:
-        log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
-            "— the re-decision judges without it")
+    if not _multi_repo():
+        await _shipping_review_before_redecision(leerie_dir, st, caps, models,
+                                                 efforts)
     # The standing defects are the latest judgment's (DESIGN §9 *Where it
     # runs, and what it starts from*): this runs inside the delivery re-drive
     # and again after it, so an earlier re-decision may have judged them.
@@ -103449,7 +106085,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     latest, latest_tree = _final_defects_record(st)  # type: ignore[misc]
     standing = [d for d in latest.get("residual_defects") or []
                 if isinstance(d, dict)]
-    rd = st.data.get("delivery_redrive")
+    rd = _repo_record(st.data).get("delivery_redrive")
     driven = set((rd or {}).get("defects_driven") or []
                  if isinstance(rd, dict) else [])
     handed = any(_solution_defect_key(d) in driven for d in standing)
@@ -103495,7 +106131,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     "moved_by": (_redecision_moved_by(rd, commit) if moved
                                  else None)}
     standing_keys = {_solution_defect_key(d) for d in standing}
-    log_path = leerie_dir / "logs" / "final-conformer-shipped-axes.log"
+    log_path = _logs_dir(leerie_dir) / "final-conformer-shipped-axes.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
     # The shipped tree's axes, as the pass's rounds get theirs: measured in
     # staging's committed view, which is that tree (I1), and carried from the
@@ -103844,14 +106480,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                     if k not in again_keys]
     finally:
         _remove_acceptance_checkout(st, wt)
-    conf = st.data.setdefault("conformance", {})
+    conf = _repo_record(st.data).setdefault("conformance", {})
     # The record it replaces is kept, a judgment of this tree made before a
     # standing defect was handed included, so a crash here never displaces
     # it; a finished one of this tree supersedes it.
     _keep_displaced_judgment(conf, "_shipped", "_shipped_earlier", prev_tree)
     conf["_shipped"] = record
     if "error" not in record:
-        (conf.get("_shipped_earlier") or {}).pop(tree, None)
+        (conf.get("_shipped_earlier") or {}).pop(_epoch_key(tree), None)
     # `_shipped` is overwritten by the next re-decision; the history keeps
     # each one's account.
     conf.setdefault("_redecisions", []).append({
@@ -103936,7 +106572,7 @@ def _settle_already_satisfied(sid: str, drop: dict, st: State, *,
     # `done`, not perpetually `in_conformer` (that classifier keys on a
     # missing `conformance[sid]`). The real conformer is correctly skipped —
     # a zero-commit subtask has no diff to conform.
-    st.data.setdefault("conformance", {})[sid] = {
+    _sid_record(st, sid).setdefault("conformance", {})[sid] = {
         "result": None,
         "warnings": ["settled complete via satisfied rescue; "
                      "no diff to conform"],
@@ -104181,17 +106817,19 @@ def _mark_round_charges_paused(st: "State", reason: str) -> None:
     for rec in (st.data.get("round_charges") or {}).values():
         if isinstance(rec, dict):
             rec["paused"] = reason
-    flight = (st.data.get("delivery_redrive") or {}).get("in_flight")
-    if isinstance(flight, dict):
-        flight["paused"] = reason
-        if (isinstance(flight.get("drive"), dict)
-                and not isinstance(flight.get("verdict"), dict)):
-            # Its drive is on record: the resume continues the attempt
-            # (DESIGN §6 *A delivery re-drive group leerie's own account
-            # pause cut off is continued, never redone*).
-            _round_continues(st, _round_id(
-                "delivery re-drive",
-                f"r{flight.get('round')}g{flight.get('group')}"))
+    # Each repository's re-drive record (`_repo_holders`).
+    for _alias, holder in _repo_holders(st.data):
+        flight = (holder.get("delivery_redrive") or {}).get("in_flight")
+        if isinstance(flight, dict):
+            flight["paused"] = reason
+            if (isinstance(flight.get("drive"), dict)
+                    and not isinstance(flight.get("verdict"), dict)):
+                # Its drive is on record: the resume continues the attempt
+                # (DESIGN §6 *A delivery re-drive group leerie's own account
+                # pause cut off is continued, never redone*).
+                _round_continues(st, _round_id(
+                    "delivery re-drive",
+                    f"r{flight.get('round')}g{flight.get('group')}"))
     # Each open round too: the resume ends it `interrupted`, paused
     # (`_close_interrupted_rounds`, DESIGN §14 *The round ledger*).
     for rec in (st.data.get("open_rounds") or {}).values():
@@ -105098,7 +107736,7 @@ async def _cov_contained(argv: list[str], *, tree: Path, st: "State",
     for an install (`_install_settles`), else measured."""
     name = _CGROUP_NAME_UNSAFE_RE.sub("-", f"cov-{sid}-{tag}")[:60]
     if log_path is None:
-        log_path = st.run_dir / "logs" / f"coverage-{sid}.log"
+        log_path = _logs_dir(st.run_dir) / f"coverage-{sid}.log"
     env = {**os.environ, "CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0"}
     timeout = float(caps.get("worker_timeout_sec")
                     or DEFAULT_CAPS["worker_timeout_sec"])
@@ -105135,7 +107773,7 @@ async def _cov_contained(argv: list[str], *, tree: Path, st: "State",
 def _coverage_install_log(st: "State", sid: str) -> Path:
     """The log of the coverage detector's install in a subtask's view."""
     safe = _CGROUP_NAME_UNSAFE_RE.sub("-", sid)
-    return st.run_dir / "logs" / f"coverage-{safe}-install.log"
+    return _logs_dir(st.run_dir) / f"coverage-{safe}-install.log"
 
 
 async def _vitest_run(exe: Path, tree: Path, tests: list[str],
@@ -105457,7 +108095,7 @@ async def _tsc_lists_paths(tree: Path, paths: list[str], *, st: "State",
     exe = tree / "node_modules" / ".bin" / "tsc"
     if not paths or not exe.exists() or not (tree / "tsconfig.json").is_file():
         return False
-    log_path = st.run_dir / "logs" / f"coverage-{sid}-tsc.log"
+    log_path = _logs_dir(st.run_dir) / f"coverage-{sid}-tsc.log"
     with contextlib.suppress(OSError):
         log_path.unlink()
     run = await _cov_contained([str(exe), "--noEmit", "--listFiles", "-p",
@@ -105480,8 +108118,7 @@ async def _install_settles(tree: Path, *, st: "State", caps: dict,
     """A `settle_by: install` gap clears when every `install` entry of the
     run's provision recipe exits 0 in the subtask's committed view (the
     measured tree `_settle_typed_gaps` passes)."""
-    entries = [e for e in ((st.data.get("provision") or {}).get("recipe")
-                           or [])
+    entries = [e for e in _tree_recipe(st, tree)
                if isinstance(e, dict) and e.get("kind") == "install"
                and isinstance(e.get("command"), list) and e["command"]]
     if not entries:
@@ -105544,8 +108181,7 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
         elif settle_by == "install":
             row["checkable"] = any(
                 isinstance(x, dict) and x.get("kind") == "install"
-                for x in ((st.data.get("provision") or {}).get("recipe")
-                          or []))
+                for x in _tree_recipe(st, tree))
             if row["checkable"] and await _install_settles(
                     tree, st=st, caps=caps, sid=sid):
                 row.update(settled=True, how="the provision install passed")
@@ -105936,11 +108572,6 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         st.save()
         return record
 
-    if not _workspace_delivers(st):
-        _record_unavailable(st, "subtask_measurements")
-        record["why"] = ("verify commands are not run for a run of several "
-                         "repositories (stage 3)")
-        return _done()
     argvs = _subtask_verify_argvs(subtask)
     if not argvs:
         record["why"] = "the plan gives this subtask no verify argv"
@@ -105972,7 +108603,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         record["dirty"] = pre.stdout.splitlines()[:20]
         return _done()
 
-    log_path = st.run_dir / "logs" / f"settle-exec-{sid}.log"
+    log_path = _logs_dir(st.run_dir) / f"settle-exec-{sid}.log"
     # The verify commands run in the subtask's committed view, installed
     # there: they settle the claim on what is committed (DESIGN §8 *Every
     # measurement reads the committed view*).
@@ -106437,11 +109068,6 @@ async def _settle_nothing_to_change(
     if await _branch_has_commits_ahead(worktree,
                                        _compute_run_branch(st.run_id)):
         return None, "the subtask branch carries commits"
-    if not _workspace_delivers(st):
-        _record_unavailable(st, "subtask_measurements")
-        return None, ("not settled: a claim that there is nothing to change "
-                      "cannot be backed in a run of several repositories, "
-                      "where no command is run (stage 3)")
     planned = [f for f in (subtask.get("files_likely_touched") or [])
                if isinstance(f, str)]
     landed = await _sibling_deliveries(worktree, sid, planned)
@@ -106887,8 +109513,7 @@ def _binary_install_source(name: str, worktree: str, st: "State") -> str:
         for line in _lines(rel):
             if keyed.search(line):
                 return rel
-    prov = st.data.get("provision")
-    for entry in (prov.get("recipe") or [] if isinstance(prov, dict) else []):
+    for entry in _tree_recipe(st, worktree):
         argv = entry.get("command") if isinstance(entry, dict) else None
         if isinstance(argv, list) and name in argv:
             return "the provision recipe"
@@ -107634,9 +110259,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
     # subtask may make a genuinely distinct edit to a shared file), and the
     # probe fails safe to None, so anything short of a confident `satisfied`
     # falls through to the implementer untouched.
-    # No subtask of a run of several is dropped as satisfied (stage 3).
-    if (sid in (st.data.get("provider_subset_sids") or [])
-            and _workspace_delivers(st)):
+    if sid in (st.data.get("provider_subset_sids") or []):
         staging = _staging_path(leerie_dir)
         if staging.is_dir():
             pre_drop = await _probe_criteria_satisfied_on_head(
@@ -108144,7 +110767,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 res["conformance_warnings"] = conf_warnings
                 for w in conf_warnings:
                     log(f"  {sid}: conformance: {w}")
-            st.data.setdefault("conformance", {})[sid] = {
+            _sid_record(st, sid).setdefault("conformance", {})[sid] = {
                 "result": conf_res,
                 "warnings": conf_warnings,
                 # DESIGN §9: a conformer that never produced a result did
@@ -108653,6 +111276,7 @@ def _integration_tree_remove(st: "State", wt: Path) -> None:
                     "--force", str(wt)], capture_output=True, check=False)
     _rmtree_owned(wt)
     _DEPS_INSTALLED.discard(os.path.realpath(wt))
+    _release_link_views(wt)
 
 
 async def _overlay_other_side(tree: Path, other: str, base: str,
@@ -108696,11 +111320,6 @@ async def _integration_test_failures(
     `parent_cache` keeps each parent's failing IDs across rounds."""
     out: dict = {"test_failure": [], "stale_by_other_side": [], "scope": [],
                  "skipped": None}
-    if not _workspace_delivers(st):
-        _record_unavailable(st, "integration_tests")
-        out["skipped"] = ("unmeasured: tests are not run for a run of "
-                          "several repositories (stage 3)")
-        return out
     cmd = (resolve_blt(st.repo_root).get("test") or "").strip()
     if not cmd:
         out["skipped"] = "no test command"
@@ -109291,7 +111910,7 @@ async def _run_integration_judge_gate(
             f"/ {SKIP_INTEGRATION_CHECK_ENV})")
         return True
     leerie_dir = staging.parent.parent
-    log_path = leerie_dir / "logs" / f"integration-{sid}.log"
+    log_path = _logs_dir(leerie_dir) / f"integration-{sid}.log"
     gates = st.data.setdefault("integration_gate", {})
     rec = dict(gates.get(sid) or {})
     # A resumed gate can find a round's uncommitted edits: staging is
@@ -110402,57 +113021,58 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     # Unconditional, and BEFORE the baseline: this fires on resume too (the
     # baseline is sentinel-skipped there) and before any wave spends, which is
     # the only point where the operator can still act on it.
-    if _workspace_delivers(st):
-        try:
-            _warn_scoped_degraded_once(
-                resolve_blt(st.repo_root), resolve_blt_scoped(st.repo_root),
-                st.data.get("subtask_tests") or "scoped")
-        except Exception as e:
-            # Advisory output must never be able to abort a run, and this one
-            # reads the filesystem (`.leerie/config.toml`) at phase entry where
-            # nothing did before. Same defence as the baseline call below.
-            log(f"phase 4: scoped-degrade check errored "
-                f"({type(e).__name__}: {e}); continuing")
+    # One baseline per repository, each on its own staging and BLT (DESIGN §6
+    # *The workspace*, *Per-repo state*).
+    for _alias in _repo_aliases():
+        with _bound_repo(_alias):
+            try:
+                _warn_scoped_degraded_once(
+                    resolve_blt(st.repo_root), resolve_blt_scoped(st.repo_root),
+                    st.data.get("subtask_tests") or "scoped")
+            except Exception as e:
+                # Advisory output must never be able to abort a run, and this one
+                # reads the filesystem (`.leerie/config.toml`) at phase entry where
+                # nothing did before. Same defence as the baseline call below.
+                log(f"phase 4: scoped-degrade check errored "
+                    f"({type(e).__name__}: {e}); continuing")
 
-        if not st.data.get("skip_base_baseline"):
-            # Discovery first: an axis command a merge check runs is
-            # measured in the environment that check declares, from the
-            # baseline on (DESIGN §9 *An axis command runs in the environment
-            # its merge check declares*). Advisory, like the rest of CI
-            # parity.
-            try:
-                await _discover_ci_checks(leerie_dir, st, caps, models,
-                                          efforts)
-            except WorkerError:
-                raise
-            except Exception as e:
-                log(f"phase 4: CI parity discovery errored "
-                    f"({type(e).__name__}: {e}); proceeding without it")
-            try:
-                await _capture_conformance_baseline(leerie_dir, st, caps)
-            except Exception as e:
-                # Defense-in-depth: _capture_conformance_baseline is documented
-                # to never raise, but a bug in its glue must not block the run.
-                log(f"phase 4: base-health baseline errored "
-                    f"({type(e).__name__}: {e}); proceeding with no baseline")
-            # The repository's own merge checks, on the run's recorded cut
-            # (DESIGN §9 *The repository's own merge checks run too*), on a
-            # fresh run and on a resume after a wave alike. Same opt-out: it
-            # is the same kind of whole-repo run. Advisory. Only discovery
-            # is decided here; selection and the checks run beside the waves
-            # in a tree at the cut (*The base's merge checks run beside the
-            # waves*).
-            try:
-                await _capture_ci_parity_baseline(leerie_dir, st, caps, models,
-                                                  efforts)
-            except WorkerError:
-                raise
-            except Exception as e:
-                log(f"phase 4: CI parity baseline errored "
-                    f"({type(e).__name__}: {e}); proceeding without it")
+            if not st.data.get("skip_base_baseline"):
+                # Discovery first: an axis command a merge check runs is
+                # measured in the environment that check declares, from the
+                # baseline on (DESIGN §9 *An axis command runs in the environment
+                # its merge check declares*). Advisory, like the rest of CI
+                # parity.
+                try:
+                    await _discover_ci_checks(leerie_dir, st, caps, models,
+                                              efforts)
+                except WorkerError:
+                    raise
+                except Exception as e:
+                    log(f"phase 4: CI parity discovery errored "
+                        f"({type(e).__name__}: {e}); proceeding without it")
+                try:
+                    await _capture_conformance_baseline(leerie_dir, st, caps)
+                except Exception as e:
+                    # Defense-in-depth: _capture_conformance_baseline is documented
+                    # to never raise, but a bug in its glue must not block the run.
+                    log(f"phase 4: base-health baseline errored "
+                        f"({type(e).__name__}: {e}); proceeding with no baseline")
+                # The repository's own merge checks, on the run's recorded
+                # cut (DESIGN §9 *The repository's own merge checks run
+                # too*), on a fresh run and on a resume after a wave alike.
+                # Same opt-out: it is the same kind of whole-repo run.
+                # Advisory. Only discovery is decided here; selection and the
+                # checks run beside the waves in a tree at the cut (*The
+                # base's merge checks run beside the waves*).
+                try:
+                    await _capture_ci_parity_baseline(leerie_dir, st, caps, models,
+                                                      efforts)
+                except WorkerError:
+                    raise
+                except Exception as e:
+                    log(f"phase 4: CI parity baseline errored "
+                        f"({type(e).__name__}: {e}); proceeding without it")
 
-    else:
-        _record_unavailable(st, "baselines", "coverage_redrive")
 
     waves = st.data["waves"]
     start = st.data.get("completed_waves", 0)
@@ -110535,9 +113155,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                         # (DESIGN §6 *A settled subtask's trees go when it
                         # settles*).
                         covered = (st.data.get("coverage_redrive") or {})
-                        if (_workspace_delivers(st)
-                                and not (covered.get(sid)
-                                         or {}).get("final")):
+                        if not (covered.get(sid) or {}).get("final"):
                             evaluated[sid] = await _evaluate_subtask_coverage(
                                 sid, st, caps, leerie_dir)
                     await _release_settled_trees(sid, leerie_dir, r)
@@ -110666,9 +113284,8 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # Then re-drive completed subtasks whose changed lines no test
         # executes (DESIGN §9), from the same shared budget, still before
         # integrating.
-        if _workspace_delivers(st):
-            await _redrive_uncovered_subtasks(results, redrive_one, st, caps,
-                                              leerie_dir, evaluated)
+        await _redrive_uncovered_subtasks(results, redrive_one, st, caps,
+                                          leerie_dir, evaluated)
         # Stand-in entries for sids whose implementer completed in a prior
         # invocation but who still have a pending, un-accepted
         # integration_gate finding (see `pending_gate_sids` above) — they
@@ -111023,7 +113640,7 @@ def _base_health_payload(st: "State") -> dict | None:
     passes its tests *relative to the base* — the reviewer's signal for
     whether a red suite is this run's fault or inherited, without having to
     check out the branch. Advisory: informational, never a gate."""
-    baseline = (st.data.get("conformance") or {}).get("_baseline")
+    baseline = (_repo_record(st.data).get("conformance") or {}).get("_baseline")
     if not baseline:
         return None
     axes = baseline.get("axes") or {}
@@ -111061,8 +113678,7 @@ def _record_run_health(st: "State") -> None:
     Merges into any existing `health` object (e.g. the `base_suite`
     record the baseline wrote) rather than clobbering it. Best-effort:
     malformed log lines are skipped; a missing logs dir is a no-op."""
-    logs_dir = st.run_dir / "logs"
-    if not logs_dir.is_dir():
+    if not _logs_dir(st.run_dir).is_dir():
         return
     best_sid: str | None = None
     best_ms = 0.0
@@ -111070,8 +113686,10 @@ def _record_run_health(st: "State") -> None:
     # The held-out side's transcripts too: telemetry, read by no worker.
     # Registered transcripts only, keyed by the worker they were spawned as
     # (DESIGN §8 *What a worker ran is read from its own transcript*).
-    for sid, lg in sorted([*_worker_transcripts(logs_dir),
-                           *_worker_transcripts(_held_out_logs(st.run_dir))],
+    for sid, lg in sorted([t for d in _every_logs_dir(st.run_dir)
+                           for t in (*_worker_transcripts(d),
+                                     *_worker_transcripts(
+                                         d / HELD_OUT_LOGS_DIRNAME))],
                           key=lambda x: str(x[1])):
         total_ms = 0.0
         hit_cap = False
@@ -111440,22 +114058,29 @@ async def _remeasure_finished_run(task: str, st: "State", caps: dict,
     ships that holds every valid set (`_acceptance_final_cover`, no repair
     round); and the outcome is decided again from the record
     (`_redecide_finished_run`). No phase runs again; the run stays
-    finalized."""
+    finalized. Each repository's record, bound, on the commit its own run
+    branch ships."""
     phase, finished = st.data.get("current_phase"), st.data.get("finished_at")
-    before = copy.deepcopy(st.data.get("acceptance"))
-    if await _acceptance_measure_unmeasured(task, st, caps, models, efforts):
-        sha = _shipping_commit(st)
-        if sha:
-            await _acceptance_final_cover(st, caps, str(_run_repo(st)), sha,
-                                          "resume-final")
-        else:
-            # The PR says so: a valid set with no final verdict is listed.
-            log("  acceptance: the commit the run ships cannot be read — "
-                "the sets measured again have no verdict on it")
+    before = copy.deepcopy([h.get("acceptance")
+                            for _a, h in _acceptance_holders(st.data)])
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            if not await _acceptance_measure_unmeasured(task, st, caps,
+                                                        models, efforts):
+                continue
+            sha = _shipping_commit(st)
+            if sha:
+                await _acceptance_final_cover(st, caps, str(_run_repo(st)),
+                                              sha, "resume-final")
+            else:
+                # The PR says so: a valid set with no final verdict is
+                # listed.
+                log("  acceptance: the commit the run ships cannot be read "
+                    "— the sets measured again have no verdict on it")
     st.data["current_phase"], st.data["finished_at"] = phase, finished
     st.save()
-    if st.data.get("acceptance") != before or _acceptance_operator_pending(
-            st.data):
+    after = [h.get("acceptance") for _a, h in _acceptance_holders(st.data)]
+    if after != before or _acceptance_operator_pending(st.data):
         _redecide_finished_run(
             st, "held-out set(s) the run left unmeasured were measured again")
 
@@ -111573,14 +114198,16 @@ def _unmet_case(lines: list[str], case: str | None, line: object,
 
 
 def _collect_unmet_evidence(st: "State",
-                            results: list[dict] | None = None
+                            results: (list[dict] | dict[str, list[dict]]
+                                      | None) = None
                             ) -> dict | None:
     """The `unmet_evidence` record (`_record_unmet_evidence`): every item
     the falsifier left unmet, with its confirmed probe, and every held-out
     file still failing with work on the tree that ships, each file copied
     whole under `<run_dir>/unmet-evidence/`. With `results` (the verdict a
     no-work exit ended on), only those held-out results: there is no
-    delivery verdict. None when there is nothing."""
+    delivery verdict; at several repositories, `{alias: results}`. None
+    when there is nothing."""
     root = st.run_dir / UNMET_EVIDENCE_DIRNAME
     _rmtree_owned(root)
     entries: list[dict] = []
@@ -111588,10 +114215,14 @@ def _collect_unmet_evidence(st: "State",
     gate = gate if isinstance(gate, dict) else {}
     rows = {r.get("item_index"): r for r in gate.get("items") or []
             if isinstance(r, dict)}
-    rd_ = st.data.get("delivery_redrive") if results is None else None
-    rd_ = rd_ if isinstance(rd_, dict) else {}
-    contests = _redrive_contests_by_item(rd_.get("contested_probes"))
-    objections = _redrive_objections_by_item(rd_.get("probe_objections"))
+    # Every repository's re-drive record (`_repo_holders`).
+    rds = [h.get("delivery_redrive") for _a, h in _repo_holders(st.data)
+           ] if results is None else []
+    rds = [r for r in rds if isinstance(r, dict)]
+    contests = _redrive_contests_by_item(
+        [c for r in rds for c in r.get("contested_probes") or []])
+    objections = _redrive_objections_by_item(
+        [o for r in rds for o in r.get("probe_objections") or []])
     for u in gate.get("unmet_final") or []:
         if not isinstance(u, dict) or "falsifier" not in (u.get("by") or []):
             continue
@@ -111628,73 +114259,81 @@ def _collect_unmet_evidence(st: "State",
                 for o in objections[i]]
         _unmet_attach(st, entry, dst, text, _acceptance_set_suite(st, s_))
         entries.append(entry)
-    acc = st.data.get("acceptance")
-    acc = acc if isinstance(acc, dict) else {}
-    agate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
-    sets = [x for x in acc.get("sets") or [] if isinstance(x, dict)]
-    by_index = {x.get("index"): x for x in sets}
-    ended_on = results is not None
-    results = [r for r in (results if ended_on
+    # Every repository's held-out record (`_acceptance_holders`); at several,
+    # `results` maps each repository to the verdict it ended on.
+    for alias, holder in _acceptance_holders(st.data):
+        acc = holder.get("acceptance")
+        acc = acc if isinstance(acc, dict) else {}
+        agate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+        sets = [x for x in acc.get("sets") or [] if isinstance(x, dict)]
+        by_index = {x.get("index"): x for x in sets}
+        ended_on = results is not None
+        mine = (results if alias is None or not ended_on
+                else results.get(alias) or [])
+        got = [r for r in (mine if ended_on
                            else agate.get("final") or []
                            if isinstance(agate.get("final"), list) else [])
                if isinstance(r, dict) and r.get("passed") is False
                and not r.get("unmeasured")]
-    residual = ({} if ended_on else _acceptance_residual_unbroken(
-        agate.get("residual") or {}, sets) or {})
-    if not results and residual.get("sets"):
-        # The tree that ships left every set unmeasured: the residual is the
-        # last measured verdict, as `_decide_outcome` reads it.
-        results = [{"index": k, "passed": False, "residual": True,
+        residual = ({} if ended_on else _acceptance_residual_unbroken(
+            agate.get("residual") or {}, sets) or {})
+        if not got and residual.get("sets"):
+            # The tree that ships left every set unmeasured: the residual is
+            # the last measured verdict, as `_decide_outcome` reads it.
+            got = [{"index": k, "passed": False, "residual": True,
                     "failing_files": list((residual.get("files_by_set")
                                            or {}).get(str(k)) or []),
                     "failing_cases": dict((residual.get(
                         "failing_cases_by_set") or {}).get(str(k)) or {})}
                    for k in residual["sets"]]
-    for r in results:
-        set_ = by_index.get(r.get("index"))
-        fc = r.get("failing_cases")
-        fc = fc if isinstance(fc, dict) else None
-        if (not isinstance(set_, dict) or not _acceptance_result_has_work(
-                set_, r.get("failing_files") or [], fc)):
-            continue
-        k = r["index"]
-        dst = root / f"set-{k}"
-        texts = {rel: _unmet_copy(st, dst, set_.get("dir"), rel)
-                 for rel in ((set_.get("support_files") or [])
-                             + (set_.get("defect_files") or [])
-                             + (set_.get("control_files") or []))}
-        bounded = _acceptance_counted_files(set_) is not None
-        counted = ((set_.get("scope") or {}).get("counted_cases") or {}
-                   if bounded else {})
-        basis = r.get("failing_basis") or {}
-        for rel in r.get("failing_files") or []:
-            if bounded and not _acceptance_file_has_work(set_, rel, fc):
+        for r in got:
+            set_ = by_index.get(r.get("index"))
+            fc = r.get("failing_cases")
+            fc = fc if isinstance(fc, dict) else None
+            if (not isinstance(set_, dict) or not _acceptance_result_has_work(
+                    set_, r.get("failing_files") or [], fc)):
                 continue
-            ids = [str(c) for c in (fc or {}).get(rel) or []]
-            if bounded and ids:
-                ids = [c for c in ids if c in set(counted.get(rel) or [])]
-            ev = (r.get("failing_case_evidence") or {}).get(rel) or {}
-            text = texts.get(rel)
-            if text is None and rel not in texts:
-                text = _unmet_copy(st, dst, set_.get("dir"), rel)
-            lines = (text or "").splitlines()
-            cases = [_unmet_case(lines,
-                                 c.split(" :: ", 1)[1] if " :: " in c else c,
-                                 (ev.get(c) or {}).get("line"),
-                                 (ev.get(c) or {}).get("message"))
-                     for c in ids] or [_unmet_case(lines, None, None, None)]
-            entry = {"kind": "held_out", "set_index": k,
-                     "label": f"Held-out set {k}", "file": rel,
-                     "cases": cases,
-                     "bstar": ("residual" if r.get("residual")
-                               else basis.get(rel)
-                               or ("intermittent" if rel in (
-                                   r.get("intermittent_cases") or {})
-                                   else "budget_short" if rel in (
-                                       r.get("budget_short_files") or [])
-                                   else "bstar"))}
-            _unmet_attach(st, entry, dst, text)
-            entries.append(entry)
+            k = r["index"]
+            dst = root / (f"set-{k}" if alias is None else f"{alias}-set-{k}")
+            texts = {rel: _unmet_copy(st, dst, set_.get("dir"), rel)
+                     for rel in ((set_.get("support_files") or [])
+                                 + (set_.get("defect_files") or [])
+                                 + (set_.get("control_files") or []))}
+            bounded = _acceptance_counted_files(set_) is not None
+            counted = ((set_.get("scope") or {}).get("counted_cases") or {}
+                       if bounded else {})
+            basis = r.get("failing_basis") or {}
+            for rel in r.get("failing_files") or []:
+                if bounded and not _acceptance_file_has_work(set_, rel, fc):
+                    continue
+                ids = [str(c) for c in (fc or {}).get(rel) or []]
+                if bounded and ids:
+                    ids = [c for c in ids if c in set(counted.get(rel) or [])]
+                ev = (r.get("failing_case_evidence") or {}).get(rel) or {}
+                text = texts.get(rel)
+                if text is None and rel not in texts:
+                    text = _unmet_copy(st, dst, set_.get("dir"), rel)
+                lines = (text or "").splitlines()
+                cases = [_unmet_case(lines,
+                                     c.split(" :: ", 1)[1] if " :: " in c else c,
+                                     (ev.get(c) or {}).get("line"),
+                                     (ev.get(c) or {}).get("message"))
+                         for c in ids] or [_unmet_case(lines, None, None, None)]
+                entry = {"kind": "held_out", "set_index": k,
+                         **({"repo": alias} if alias else {}),
+                         "label": ("Held-out set "
+                                   + (f"{k}" if alias is None else f"{alias}/{k}")),
+                         "file": rel,
+                         "cases": cases,
+                         "bstar": ("residual" if r.get("residual")
+                                   else basis.get(rel)
+                                   or ("intermittent" if rel in (
+                                       r.get("intermittent_cases") or {})
+                                       else "budget_short" if rel in (
+                                           r.get("budget_short_files") or [])
+                                       else "bstar"))}
+                _unmet_attach(st, entry, dst, text)
+                entries.append(entry)
     if not entries:
         _rmtree_owned(root)
         return None
@@ -111702,7 +114341,8 @@ def _collect_unmet_evidence(st: "State",
 
 
 def _record_unmet_evidence(st: "State",
-                           results: list[dict] | None = None) -> None:
+                           results: (list[dict] | dict[str, list[dict]]
+                                     | None) = None) -> None:
     """Record what is still unmet now that the run has ended, as the tests
     that show it (DESIGN §6 *What is still unmet when the run ends is shown
     as tests the reader can run*): `state.data["unmet_evidence"]`, rendered
@@ -111787,7 +114427,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # rejected — it identifies neither run, because `05f65221` recorded no
     # `dropped_subtasks` at all (its subtasks completed on a prior attempt).
     if not _workspace_delivers(st):
-        await _finalize_workspace_run(st, no_verify)
+        await _finalize_workspace_run(st, no_verify, caps, models, efforts)
         return
     working_branch = st.repo_get("working_branch")
     base = _diff_base(st)
@@ -111978,7 +114618,11 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     _log_run_weight(tel, st)
 
 
-async def _finalize_workspace_run(st: "State", no_verify: bool) -> None:
+async def _finalize_workspace_run(st: "State", no_verify: bool,
+                                  caps: dict | None = None,
+                                  models: dict[str, str] | None = None,
+                                  efforts: dict[str, str | None] | None = None
+                                  ) -> None:
     """`phase_finalize` of a run of several repositories, past its
     wave-completion gate: each repository's run branch is counted and
     verified in its own run repository, nothing is pushed, and the outcome
@@ -112011,8 +114655,10 @@ async def _finalize_workspace_run(st: "State", no_verify: bool) -> None:
         log("  nothing was pushed and no PR is opened: delivery for more "
             "than one repository is not delivered (stage 4)")
 
-    _record_unavailable(st, "dependency_capture")
     _record_unavailable(st, "delivery", stage=4)
+    # Each repository's dependency capture (DESIGN §6½), as a run of one
+    # repository's finalize records its own.
+    await _best_effort_capture_deps(st, caps, models, efforts, "finalize")
     if not any(changed.values()):
         _finish_no_work_run(
             st, {"<finalize>": ("every subtask completed, but no repository's "
@@ -112055,19 +114701,6 @@ async def _finalize_workspace_run(st: "State", no_verify: bool) -> None:
         log(f"note — {len(unreviewed)} subtask(s) completed WITHOUT a "
             f"conformance review: {', '.join(sorted(unreviewed))}")
     _log_run_weight(st.data.get("telemetry", {}), st)
-
-
-def _log_unacted_intent_answers(st: "State") -> None:
-    """In a run of several repositories the delivery re-drive does not run:
-    an intent answer only it would act on is listed as not acted on. A plan
-    question's ruling was applied to the plan."""
-    for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
-        if (isinstance(q, dict) and q.get("source") != "plan"
-                and not q.get("driven")
-                and _intent_decision(st, qid) == "yes"):
-            log(f"  intent: {qid} was answered yes and is not acted on — the "
-                "delivery re-drive is not run for a run of several "
-                "repositories (stage 3)")
 
 
 # =========================================================================
@@ -112299,7 +114932,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         remeasure_finished = (
             _run_has_nothing_left(st.data)
             and not st.data.get("no_work_required")
-            and _acceptance_unfinished(st.data.get("acceptance")))
+            and _any_acceptance_unfinished(st.data))
         if (_run_has_nothing_left(st.data)
                 and not st.data.get("no_work_required")
                 and not remeasure_finished):
@@ -112449,9 +115082,12 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # from the repository — and the memory ceiling resolved against
         # the Node heap those commands declare.
         _resume_provision_env(st, os.environ)
-        if isinstance((st.data.get("provision") or {}).get("blt"), dict):
+        if any(isinstance(_recorded_provision(st, a).get("blt"), dict)
+               for a in _repo_aliases()):
+            roots = _workspace_roots(st.config_root)
             _resolve_memory_caps(
-                caps, *map(Path, _workspace_roots(st.config_root).values()))
+                caps, *map(Path, roots.values()),
+                **({"by_alias": roots} if _multi_repo() else {}))
         supplied = (json.loads(Path(args.answers).read_text())
                     if args.answers else None)
     else:
@@ -112600,15 +115236,6 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     for alias in _repo_aliases():
         with _bound_repo(alias):
             await _ensure_run_repo_or_die(st)
-    # Per-repository measurement and what it needs (provisioning, the setup
-    # hook, toolchains, installs, the held-out sets) is not delivered for a
-    # run of several repositories: decided here once for planning.
-    delivers = _workspace_delivers(st)
-    if not delivers:
-        _record_unavailable(
-            st, "provision", "setup_hook", "toolchain_install",
-            "dependency_install", "repository_image_inputs",
-            "held_out_acceptance", "satisfied_subtask_sweep")
     # DESIGN §12 *Judgment-worker isolation* (L2): the judgment worktree is a
     # filesystem fact an abnormal exit removes, not run state, and judgment
     # workers run in every phase — contract-literal extraction, the re-plan
@@ -112620,8 +115247,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # The toolchains are the host's, not run state: every entry makes sure
     # they are installed (idempotent), outside the `waves` and recipe
     # guards, before any phase that measures.
-    if delivers:
-        await _ensure_toolchain_installed(st)
+    await _ensure_toolchain_installed(st)
     # A held-out record is finished by its content: the sets it left
     # unmeasured are measured on every resume, whatever later checkpoint
     # exists — before planning, past it, past scheduling — and a gate that
@@ -112636,8 +115262,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             caps=caps, models=models, efforts=efforts,
             pr_template_override=getattr(args, "pr_template", None))
         return
-    if args.resume and _acceptance_unfinished(st.data.get("acceptance")):
-        await _acceptance_measure_unmeasured(task, st, caps, models, efforts)
+    if args.resume and _any_acceptance_unfinished(st.data):
+        await _acceptance_measure_every_repo(task, st, caps, models, efforts)
     if "waves" not in st.data:
         # Baseline for the sentinel. Guarded on absence, so it is captured
         # once and kept across resumes: a later pass must compare against the
@@ -112657,10 +115283,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # sentinel is absent. Covers the SIGKILL / crash case where the
             # cancel-arm capture couldn't run. Non-fatal: any error is
             # logged and ignored.
-            if delivers:
-                await _backstop_capture_prior_runs(
-                    leerie_dir, Path(st.repo_root), caps, models, efforts,
-                    st.run_dir)
+            for alias in _repo_aliases():
+                with _bound_repo(alias):
+                    await _backstop_capture_prior_runs(
+                        leerie_dir, Path(st.repo_root), caps, models,
+                        efforts, st.run_dir)
             if not args.resume:
                 # Initialize run.json with the immutable run-identity
                 # fields (run_id, branch, working_branch, pr_base_branch,
@@ -112793,18 +115420,24 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # plans_after_classify's `[]` marker above), and truthiness
         # would re-run phase_provision (including mise install) on
         # every resume for that repo.
-        if delivers and "recipe" not in (st.data.get("provision") or {}):
-            await phase_provision(
-                Path(st.repo_root), st, caps, models, efforts)
+        # Once per repository: its own setup hook, recipe, tools file and
+        # build/lint/test commands, bound by its alias (DESIGN §6½).
+        for alias, root in _provision_roots(st).items():
+            with _bound_repo(alias):
+                if "recipe" not in _recorded_provision(st):
+                    await phase_provision(
+                        Path(root), st, caps, models, efforts)
         # Independent adversarial verification of the detected install
         # recipe (DESIGN §8) — gates before plan spend; a failing step a
         # worker chose goes back to it, a table step's failure dies.
         # Cheap-skips when no recipe was detected (kind:none),
         # and once it has a result (`provision.gate`), so a resume does not
         # pay for it twice.
-        if delivers and "gate" not in (st.data.get("provision") or {}):
-            await phase_provision_gate(
-                Path(st.repo_root), st, caps, models, efforts)
+        for alias, root in _provision_roots(st).items():
+            with _bound_repo(alias):
+                if "gate" not in _recorded_provision(st):
+                    await phase_provision_gate(
+                        Path(root), st, caps, models, efforts)
         # Make the judgment worktree runnable, but only when the operator
         # asked for tooling. With the escape hatch off, INSPECT_TOOLS
         # contains no build verb at all — no pnpm, no tsc, no pytest — so
@@ -112815,12 +115448,16 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # around. Placed here because the recipe does not exist until
         # phase_provision has run. Reuses the same helper the conformance
         # baseline uses: once per tree per process, and never raises.
-        if delivers and st.data.get("dangerously_skip_permissions", False):
-            await _ensure_worktree_deps(
-                _judgment_cwd(st), st, caps,
-                log_path=st.run_dir / "logs" / "planning-install.log",
-                verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
-                label_prefix="planning", log_prefix="planning-install")
+        if st.data.get("dangerously_skip_permissions", False):
+            # Each repository's planning tree, from its own recipe.
+            for alias, tree in _planning_trees(st).items():
+                with _bound_repo(alias):
+                    await _ensure_worktree_deps(
+                        tree, st, caps,
+                        log_path=_logs_dir(st.run_dir) / "planning-install.log",
+                        verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                        label_prefix="planning",
+                        log_prefix="planning-install")
         # Shared artifact vocabulary (DESIGN §5 *Artifact-registry worker*).
         # Runs after classify (so it has the task) and before phase_plan (so
         # every planner sees it). Its own checkpoint key mirrors the
@@ -112858,16 +115495,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # written from the report alone, before the plan exists. Presence-
         # keyed checkpoint like defect_scope; advisory (a failure records a
         # skip and the gate never runs) except budget exhaustion, which
-        # stops the run.
-        if (delivers and "acceptance" not in st.data
-                and "plans_after_plan" not in st.data):
-            st.data["acceptance"] = await _acceptance_write_or_skip(
-                task, st, caps, models, efforts)
-            # The per-set records end in the save that records the whole
-            # (DESIGN §8 *A held-out set that is written is kept, whatever
-            # stops the phase*).
-            st.data.pop("acceptance_written", None)
-            st.save()
+        # stops the run. Each repository's, bound, in its own record.
+        if "plans_after_plan" not in st.data:
+            await _acceptance_write_every_repo(task, st, caps, models,
+                                               efforts)
         # A done task stays done unless its bar regresses, whatever the
         # classifier, the judge or the fresh sets say (DESIGN §8 *Done is a
         # fixed bar per task*).
@@ -113049,39 +115680,38 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # per-subtask satisfied_probe_cache (DESIGN §6, keyed by base
             # commit sha) already makes a resumed sweep skip every
             # subtask decided before the pause.
-            if delivers:
-                # Reset the judgment worktree before the sweep. Load-bearing,
-                # not hygiene: the probe is handed no diff and no file contents —
-                # its prompt tells it to judge "the CURRENT working tree / HEAD",
-                # so its cwd is the ONLY thing determining which tree it sees. An
-                # earlier judgment worker that wrote into that tree would make the
-                # probe answer "already satisfied" and silently drop real work,
-                # which is the exact false-positive class its narrowed tool scope
-                # was calibrated against (12/12, see TREE_READER_TOOLS).
-                await _ensure_planning_worktree(st)
-                # NOTE the repo_root argument stays the REAL checkout. It feeds
-                # `base_sha`, the cache key that invalidates verdicts when the
-                # working branch (else HEAD) moves across a pause — resolved by
-                # `_base_tree_sha` to the same ref `planning-worktree.sh`
-                # mirrors, so the key names the tree the probe judges. (A move
-                # of that ref between the reset above and the probe is a narrow
-                # window this ordering has always had.)
-                fix_ids_before = {s_["id"] for p_ in plans
-                                  for s_ in (p_.get("subtasks") or [])
-                                  if s_.get("fixes_reported_symptom")}
-                protect = await _fix_ids_held_out_sets_protect(
-                    st, caps, fix_ids_before)
-                satisfied_no_work = await _filter_satisfied_subtasks(
-                    plans, st.config_root if _multi_repo() else Path(st.repo_root),
-                    st, caps, models, efforts,
-                    protect=protect)
-                if satisfied_no_work is not None:
-                    _mark_dispute_unacted(st)
-                    _finish_no_work_run(st, satisfied_no_work)
-                    return
-                if await _finish_if_every_fix_already_on_head(
-                        st, caps, fix_ids_before, plans):
-                    return
+            # Reset the judgment worktree before the sweep. Load-bearing,
+            # not hygiene: the probe is handed no diff and no file contents —
+            # its prompt tells it to judge "the CURRENT working tree / HEAD",
+            # so its cwd is the ONLY thing determining which tree it sees. An
+            # earlier judgment worker that wrote into that tree would make the
+            # probe answer "already satisfied" and silently drop real work,
+            # which is the exact false-positive class its narrowed tool scope
+            # was calibrated against (12/12, see TREE_READER_TOOLS).
+            await _ensure_planning_worktree(st)
+            # NOTE the repo_root argument stays the REAL checkout. It feeds
+            # `base_sha`, the cache key that invalidates verdicts when the
+            # working branch (else HEAD) moves across a pause — resolved by
+            # `_base_tree_sha` to the same ref `planning-worktree.sh`
+            # mirrors, so the key names the tree the probe judges. (A move
+            # of that ref between the reset above and the probe is a narrow
+            # window this ordering has always had.)
+            fix_ids_before = {s_["id"] for p_ in plans
+                              for s_ in (p_.get("subtasks") or [])
+                              if s_.get("fixes_reported_symptom")}
+            protect = await _fix_ids_held_out_sets_protect(
+                st, caps, fix_ids_before)
+            satisfied_no_work = await _filter_satisfied_subtasks(
+                plans, st.config_root if _multi_repo() else Path(st.repo_root),
+                st, caps, models, efforts,
+                protect=protect)
+            if satisfied_no_work is not None:
+                _mark_dispute_unacted(st)
+                _finish_no_work_run(st, satisfied_no_work)
+                return
+            if await _finish_if_every_fix_already_on_head(
+                    st, caps, fix_ids_before, plans):
+                return
             # Resumable-planning checkpoint: the filtered `plans`
             # immediately before _schedule() — the last plans_after_*
             # checkpoint before plan_snapshot/waves take over as the
@@ -113276,7 +115906,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         preds = _build_predecessor_graph(subtasks, quiet=True)[0]
         st.data["repo_merge_order"] = _resolve_repo_merge_order(
             plans, subtasks, preds, _repo_aliases())
-        if not delivers:
+        if _multi_repo():
             _record_unverified_couplings(st, subtasks, preds)
         _write_plan(leerie_dir, task, st, subtasks, waves)
 
@@ -113288,34 +115918,29 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # any way but their end has no reader (DESIGN §9 *The base's merge
         # checks run beside the waves*).
         await _cancel_ci_parity_baseline(st)
-    if not delivers:
-        # The steps after the waves that judge or commit across the whole
-        # change need a workspace epoch (stage 3): skipped as one block, with
-        # no `delivery` span opened. Open intent questions are still asked.
-        _record_unavailable(st, "post_wave_gates")
-        _settle_all(st)
-        st.save()
-        _stop_for_intent_questions(st)
-        _log_unacted_intent_answers(st)
-        await phase_finalize(leerie_dir, st,
-                             no_push=True,
-                             no_verify=getattr(args, "no_verify", False))
-        return
     # The delivery stage is one span (DESIGN §6 *Only a settled tip is
     # brought back*): its later steps take back commits its earlier steps
     # kept (a conformer flip, an item flip, a re-drive flip), so nothing it
     # commits is brought back before the stage is over. Opened at the
     # integrated tip, kept across a resume; the waves' spans end here.
     _settle_wave_entries(st)
-    _unsettle(st, "delivery", _run_repo_rev(
-        st, f"refs/heads/{_compute_run_branch(st.run_id)}^{{commit}}"),
-        keep=True)
+    # Per repository, bound (IMPLEMENTATION Stage 3 *The post-wave steps at
+    # N>1*): each repository's span opens at its own run branch's tip, in
+    # its own record.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            _unsettle(st, "delivery", _run_repo_rev(
+                st, f"refs/heads/{_compute_run_branch(st.run_id)}^{{commit}}"),
+                keep=True)
     st.save()
-    try:
-        _warn_site_token_leaks(st, leerie_dir)
-    except Exception as e:
-        # Advisory output must never abort a run.
-        log(f"site-token check errored ({type(e).__name__}: {e}); continuing")
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                _warn_site_token_leaks(st, leerie_dir)
+            except Exception as e:
+                # Advisory output must never abort a run.
+                log(f"site-token check errored ({type(e).__name__}: {e}); "
+                    "continuing")
     # Worker-flagged contracts typed once, for the delivery judge's
     # contract-literal evidence (DESIGN §8). Advisory.
     try:
@@ -113333,10 +115958,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # record, or undone) before ANY phase-5
     # judge reads the tree (prejudge, recheck, acceptance, detection).
     try:
-        staging_wt0 = (_staging_path(leerie_dir)).resolve()
-        if staging_wt0.is_dir():
+        if _stagings_present(leerie_dir):
             await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
-                                             efforts, staging_wt0)
+                                             efforts)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, continuing")
@@ -113356,22 +115980,28 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # Final-tree conformance pass on the integrated staging worktree
     # (DESIGN §6 *Worktree and integration model*, final-tree pass).
     # Advisory — never raises; failure modes surface in
-    # st.data["conformance"]["_final"].
-    try:
-        await _run_final_conformance(leerie_dir, st, caps, models, efforts,
-                                     unmet_required_items=unmet_delivery)
-    except Exception as e:
-        # Defense-in-depth: _run_final_conformance is documented to
-        # never raise, but a bug in its glue (e.g. a future state
-        # mutation that throws) must not block phase_finalize. Record
-        # and move on.
-        log(f"final conformance phase raised {type(e).__name__}: {e} — "
-            "surfaced as advisory, finalize proceeds")
-        st.data.setdefault("conformance", {}).setdefault(
-            "_final", {"result": None, "warnings": []}
-        )["warnings"].append(
-            f"orchestrator-side exception: {type(e).__name__}: {e}")
-        st.save()
+    # the repository's `conformance._final` (`_repo_record`).
+    # Each repository's pass is handed the unmet items its own subtasks
+    # claim, and every item no subtask claims.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _run_final_conformance(
+                    leerie_dir, st, caps, models, efforts,
+                    unmet_required_items=_unmet_items_of_repo(
+                        leerie_dir, unmet_delivery, alias))
+            except Exception as e:
+                # Defense-in-depth: _run_final_conformance is documented to
+                # never raise, but a bug in its glue (e.g. a future state
+                # mutation that throws) must not block phase_finalize.
+                # Record and move on.
+                log(f"final conformance phase raised {type(e).__name__}: "
+                    f"{e} — surfaced as advisory, finalize proceeds")
+                _repo_record(st.data).setdefault("conformance", {}).setdefault(
+                    "_final", {"result": None, "warnings": []}
+                )["warnings"].append(
+                    f"orchestrator-side exception: {type(e).__name__}: {e}")
+                st.save()
     # A set-aside the resolver could not settle is asked now, before the
     # steps that drive what the final pass left (DESIGN §11); a `yes` is
     # then handed to the delivery re-drive.
@@ -113403,23 +116033,26 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # record, or undone) before anything judges
     # the tree, so detection's verdict is of the head that is kept.
     try:
-        staging_wt = (_staging_path(leerie_dir)).resolve()
-        if staging_wt.is_dir() and not (st.data.get("delivery_redrive")
-                                        or {}).get("done"):
+        if _stagings_present(leerie_dir) and not all(
+                (h.get("delivery_redrive") or {}).get("done")
+                for _a, h in _repo_holders(st.data)):
             await _resolve_in_flight_redrive(leerie_dir, st, caps, models,
-                                             efforts, staging_wt)
+                                             efforts)
     except Exception as e:
         log(f"in-flight re-drive resolution raised {type(e).__name__}: {e}"
             " — surfaced as advisory, finalize proceeds")
     # Its repair rounds commit to staging: detection and the re-drive judge
     # the tree the diff describes (DESIGN §8 *The final diff describes the
     # tree that ships*).
-    try:
-        await _refresh_shipping_test_id_diff(leerie_dir, st, caps,
-                                             label="test-id-diff-acceptance")
-    except Exception as e:
-        log(f"failing-test-ID diff refresh raised {type(e).__name__}: {e} — "
-            "surfaced as advisory, finalize proceeds")
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _refresh_shipping_test_id_diff(
+                    leerie_dir, st, caps, label="test-id-diff-acceptance")
+            except Exception as e:
+                log(f"failing-test-ID diff refresh raised "
+                    f"{type(e).__name__}: {e} — surfaced as advisory, "
+                    "finalize proceeds")
     # Final delivery detection (DESIGN §8 *Delivery detection*): the cited
     # judge OR a code-confirmed falsifier, on the tree that ships — after the
     # acceptance gate, whose results the falsifier gets as leads.
@@ -113443,17 +116076,22 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # so on an unmoved tree this reads that record (DESIGN §9 *A merge
     # check's verdict reaches the final conformer*). A red check makes
     # delivery unmet (`_decide_outcome`); its re-drive reads
-    # `_ci_parity_unmet`.
-    try:
-        await _run_ci_parity_final(leerie_dir, st, caps)
-    except Exception as e:
-        log(f"CI parity (final) raised {type(e).__name__}: {e} — surfaced as "
-            "advisory, finalize proceeds")
+    # `_ci_parity_unmet`. Each repository's, bound.
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _run_ci_parity_final(leerie_dir, st, caps)
+            except Exception as e:
+                log(f"CI parity (final) raised {type(e).__name__}: {e} — "
+                    "surfaced as advisory, finalize proceeds")
     # The existing tests the run changed, in their base form, on the tree
     # the re-drive starts from: each file failing there is a note it drives
     # once (DESIGN §8 *A fix that keeps both, else a conflict the task
     # decides*).
-    await _check_existing_behaviour(leerie_dir, st, caps, models, efforts)
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _check_existing_behaviour(leerie_dir, st, caps, models,
+                                            efforts)
     # Hand confirmed-unmet work back to the subtasks that own it (DESIGN §8
     # *Delivery re-drive*): failing sets, unmet items, red merge checks,
     # existing tests failing in their base form.
@@ -113461,8 +116099,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # Its groups are charged the worker time of this scope's workers
         # (DESIGN §13 *The re-drive budget is worker time, not wall time*).
         with _worker_clock():
-            await _run_delivery_redrive(leerie_dir, st, caps, models,
-                                        efforts)
+            await _redrive_every_repository(leerie_dir, st, caps, models,
+                                            efforts)
     except Exception as e:
         log(f"delivery re-drive raised {type(e).__name__}: {e} — surfaced as "
             "advisory, finalize proceeds")
@@ -113473,16 +116111,22 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # moved HEAD since it was measured (DESIGN §8 *The final diff describes
     # the tree that ships*). Nothing moves HEAD between here and the
     # decision in phase_finalize.
-    try:
-        await _refresh_shipping_test_id_diff(leerie_dir, st, caps,
-                                             label="test-id-diff-final")
-    except Exception as e:
-        log(f"failing-test-ID diff refresh raised {type(e).__name__}: {e} — "
-            "surfaced as advisory, finalize proceeds")
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            try:
+                await _refresh_shipping_test_id_diff(
+                    leerie_dir, st, caps, label="test-id-diff-final")
+            except Exception as e:
+                log(f"failing-test-ID diff refresh raised "
+                    f"{type(e).__name__}: {e} — surfaced as advisory, "
+                    "finalize proceeds")
     # What an existing test pinned on the base holds on the tree that ships
     # (DESIGN §8): its base form is run there. The decider reads the record;
     # one that could not be taken is unmeasured, never a pass.
-    await _check_existing_behaviour(leerie_dir, st, caps, models, efforts)
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            await _check_existing_behaviour(leerie_dir, st, caps, models,
+                                            efforts)
     # No intent question is left open when the PR is written (DESIGN §11).
     _stop_for_intent_questions(st)
     _apply_shipped_set_aside_answers(st)
@@ -113490,12 +116134,12 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # (DESIGN §9): the re-drive judged them on the tree it left, and drove
     # what that found (`judge_defects`); this reuses that record unless a
     # step since moved the run branch. Nothing after this commits.
-    try:
-        await _redecide_final_defects(leerie_dir, st, caps, models, efforts)
-    except Exception as e:
+    def _redecision_raised(e: Exception) -> None:
         log(f"final conformance on the shipping tree raised "
-            f"{type(e).__name__}: {e} — the outcome reads the pass's own "
-            "verdict, of its own tree")
+            f"{type(e).__name__}: {e} — the outcome reads the "
+            "pass's own verdict, of its own tree")
+    await _redecide_every_repository(leerie_dir, st, caps, models, efforts,
+                                     on_error=_redecision_raised)
     # A set-aside that re-decision's resolver left open is asked now, and
     # the answer applied to its record (DESIGN §11 step 4, #638).
     _stop_for_intent_questions(st)
@@ -114253,7 +116897,8 @@ def main() -> int | None:
     # launcher which one, for the bring-back after the container exits
     # (DESIGN §6 *Which run the container ran*).
     _record_run_id_for_launcher(st.run_id)
-    for sub in ("", "subtasks", NOTES_DIRNAME, "logs"):
+    for sub in ("", "subtasks", NOTES_DIRNAME, LOGS_DIRNAME, *(
+            f"{LOGS_DIRNAME}.{a}" for a in _repo_aliases() if _multi_repo())):
         (st.run_dir / sub).mkdir(parents=True, exist_ok=True)
     # Before any install: every command leerie runs in a tree no worker
     # writes installs into the run's own stores, which no other run reads (DESIGN §6 *The stores a view

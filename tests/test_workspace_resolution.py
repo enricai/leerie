@@ -378,7 +378,7 @@ def test_workspace_init_writes_and_trusts_a_manifest(tmp_path: Path):
     assert rc == 1 and "already exists" in out, out
 
 
-# --- the run over several repositories (DESIGN §6 *N>1 before stages 3–5*)
+# --- the run over several repositories (DESIGN §6 *N>1 before stages 4–5*)
 
 _TWO = ["--repo", "repo", "--repo", "api"]
 

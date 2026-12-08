@@ -70,6 +70,10 @@ otherwise `"assertion"` (always `"assertion"` for a control file). Case
 names are all the fixer will ever be told about a failure, so make each
 one state the behaviour it checks.
 
+When your task payload names a repository (its Repository line), the run
+spans several: every set you write belongs to that repository alone, so
+return it as `repo` and keep every `path` relative to it.
+
 ```json
 {
   "files": [

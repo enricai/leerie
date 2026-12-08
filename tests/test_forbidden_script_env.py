@@ -39,8 +39,8 @@ def _test_command_read(leerie, monkeypatch):
     lint and test commands are read from it*); the entries below are the
     final ones (DESIGN §9 *A script's environment is part of what it
     runs*)."""
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT",
-                        {"build": "", "lint": "", "test": "pnpm run test"})
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS",
+                        {leerie._repo_alias(): {"build": "", "lint": "", "test": "pnpm run test"}})
 
 
 def _pc(leerie, tmp_path: Path, scripts: dict, forbid: str, scope: str):
@@ -487,7 +487,7 @@ def test_phase_1_entries_are_provisional_and_phase_1_5_replaces_them(
     (review M2)."""
     import asyncio
     import contextlib
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT", None)
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "package.json").write_text(json.dumps(

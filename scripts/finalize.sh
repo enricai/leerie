@@ -18,7 +18,7 @@
 #
 # One invocation serves one repository, `LEERIE_REPO_ALIAS`. A run of several
 # repositories calls this once per repository that has commits, and pushes
-# none of them (DESIGN §6 *The workspace*, *N>1 before stages 3–5*).
+# none of them (DESIGN §6 *The workspace*, *N>1 before stages 4–5*).
 set -euo pipefail
 
 # shellcheck source=scripts/worktree-lib.sh

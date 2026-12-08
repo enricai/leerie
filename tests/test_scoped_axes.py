@@ -86,8 +86,8 @@ def test_a_python_repo_infers_pytest_over_test_files(leerie, tmp_path,
     `{files}` would render `pytest orchestrator/leerie.py`, which collects
     nothing; `{test_files}` renders nothing for that diff and the axis
     defers to the whole-tree pass, and runs the touched tests otherwise."""
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT",
-                        {"build": "", "lint": "", "test": "pytest"})
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS",
+                        {leerie._repo_alias(): {"build": "", "lint": "", "test": "pytest"}})
     scoped = leerie.resolve_blt_scoped(tmp_path)
     assert scoped == {"test": "pytest {test_files}"}
     assert leerie._render_scoped(scoped["test"], ["orchestrator/leerie.py"],

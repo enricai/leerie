@@ -9862,22 +9862,29 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   and settings; scratch release, the repository-change sentinel, user
   checkout write denials and unsettled entries cover each repository; one
   repository keeps the flat keys and names.
-- `tests/test_peer_views.py` (4 tests; IMPLEMENTATION §0.5 *Peer views*): a
+- `tests/test_peer_views.py` (7 tests; IMPLEMENTATION §0.5 *Peer views*): a
   subtask with cross-repository predecessors reads the provider at its
   run-branch tip, read-only for worker and measurement; no such predecessor,
-  no view; settling releases it.
+  no view; settling releases it; a link's provider view is fixed for the tip
+  it was cut at (`_link_provider_view_path`), a new tip a new view; a worker
+  started in a linked tree is granted to read the link views that tree
+  holds, and to write none of them; a running worker holds the link views
+  its grant names, so no re-link reaps one from under it.
 - `tests/test_wave_integration_across_repos.py` (2 tests; IMPLEMENTATION
   §0.5 *Stage 2: execution across repositories*), real git and
   `phase_execute` with scripted workers: a wave is grouped by repository in
   workspace order; after a crash between repositories a resume merges only
   what is missing, and the integrator, judge and repair are told only their
   repository.
-- `tests/test_stage2_boundary.py` (10 tests: 7 functions; IMPLEMENTATION §0.5 *Stage 2:
+- `tests/test_stage2_boundary.py` (14 tests: 8 functions; IMPLEMENTATION §0.5 *Stage 2:
   the boundary at N>1*): the outcome is never `done`; unverified couplings
-  are recorded; integration tests are unmeasured; an all-fixes-absent run
-  does not end early; only an unacted yes intent answer is listed; preflight
+  are recorded, the schedule's added to those already recorded, never
+  replacing them; integration tests are measured with the bound repository's
+  own test command; an all-fixes-absent run
+  does not end early; preflight
   names the dirty repository; finalize runs `finalize.sh` only for changed
-  repositories and delivers nothing.
+  repositories and delivers nothing; `_record_unavailable` takes the stage
+  from its caller, with no default.
 - `tests/test_workspace_bring_back.py` (8 tests: 7 functions; IMPLEMENTATION *Host side
   (`scripts/host-finalize.sh`)*), real git and `jq` (skipped without it):
   every run branch is brought back to its own checkout, a missing or refusing
@@ -12911,6 +12918,14 @@ evidence verifies nothing, a fabricated quote there stays `absent`, and the
 declared parts, the other file's hunk and an `unlisted` set's entries keep
 `test_outside_case` / `test_passes_on_base`. All three fail on origin/main
 and with `_delivery_entry_place`'s member branch returning None.
+`test_a_member_is_answered_only_in_its_own_repository` pins the place's
+repository at several repositories (IMPLEMENTATION *Stage 3* *The `repo`
+field*): two repositories of a workspace hold the same run-written test file,
+and a citation of the member's own import line is `ok` only when its `repo`
+is the member entry's; the same lines cited in the other repository are
+outside the place and keep `test_outside_case`. With the `repo` comparison
+removed from `_delivery_entry_cite_status` the other repository's citation
+answers the member `ok` and the test fails.
 
 ## A decision from surface text breaks only on a witness
 
@@ -14126,3 +14141,254 @@ rejected). The set auditor's four quotes are pinned by value:
 `origin/main`'s prompt (the set-auditor test); changing `test_quote`'s stated
 form to `""` reddens both rule tests (mutation). A statement naming no field
 is not checked.
+
+## Stage 3 of a multi-repository run: link step, workspace epoch, per-repo measurement
+
+IMPLEMENTATION §0.5 stage 3 is covered by the test files below. Counts
+are test functions; a parametrized one collects more than once.
+
+- `tests/test_link_step.py` (34) loads `orchestrator/link_step.py`
+  directly, reading through a plain reader. Link validation (list or JSON string, duplicates dropped, bad
+  JSON, unknown provider alias rejected, a package that is not a package name
+  rejected, unsupported ecosystems still valid);
+  the manifest table detector (npm, pip with name normalisation, Go,
+  unsupported); what a repository publishes (its root manifest's name, per
+  ecosystem); the consumer directories (the root, else its children), each
+  one ecosystem's by the lockfile beside it, checked first, or at the root
+  (`manager`: pnpm, yarn, npm's `package-lock.json`; uv, pip), presence read
+  through a caller's `exists`; a reader that refuses leaves nothing read;
+  one renderer per ecosystem (Go with one shared `go.work`
+  per consumer, whose `go` line is the highest directive among its
+  modules; Cargo's patch triple, keyed by the source the consumer's
+  `Cargo.lock` resolved the crate from, else its `Cargo.toml`, else
+  `crates-io`, and a workspace member's
+  source the workspace root's lock; the Cargo config grouped by source; `cargo_linked` reading
+  `cargo metadata` for the path package under the provider; npm as a
+  `--install-links` directory install; pnpm/yarn replacing `node_modules`;
+  uv; pip — each of these five installing from the writable copy the caller
+  names, Go and Cargo reading the view; `render_links` handing each
+  provider its copy); `consumer_dir` joined; an unsupported
+  ecosystem, or a missing provider view, is *unverified*, never resolved
+  from the registry.
+- `tests/test_per_repo_measurement.py` (37): one tools file per repository
+  (the plain name at one repository), a provision record bound to its
+  repository, `_install_key` moving with the provider SHA, stage-four
+  delivery still not delivered; `_apply_links` on a real consumer tree — a
+  failed link command and a provider with no view are each an unverified
+  coupling, and a Go link's `GOWORK` (a file outside the tree) reaches
+  every command in the tree through `_tree_store_env`; a tree reads its own
+  repository's recipe (`_tree_recipe`, `_binary_install_source`) and sees
+  the keyed store of its inputs with the providers' current tips
+  (`_visible_keyed_stores`), whichever repository is bound; and a prior
+  run's residual reads every repository's merge checks and unrouted items
+  (`_prior_delivery_residual`); `_discover_links` finds a consumer's link
+  from the manifest table once, and publishes nothing from a provider
+  manifest reached through a link (`_reader_beneath`); links are applied
+  before a tree's first build entry whichever install path ran; a lockfile
+  is found whatever its size and never through a link; a provider repacked
+  at a new tip is the one extracted (the pack directory starts empty).
+  A moved provider tip re-keys the consumer: `_ensure_worktree_deps`
+  installs and links again (`_DEPS_PROVIDER_TIPS`) and `_committed_view`
+  stops keeping the view, the tips read off the event loop (with an AST
+  guard that no coroutine reads them on it); concurrent consumers make one
+  link view per tip (`_link_view_lock`); a link step that raises, at each of
+  its three call sites, is an unverified coupling and never a failed install
+  (`_apply_links_or_report`); the Cargo config names only the current links
+  and each patch is verified in its own link's consumer directory; a removed
+  tree lets its link views go (`_release_link_views`); a pip/uv/npm/pnpm/yarn
+  link installs from a private copy of the provider view in the measurement
+  directory, never the read-only view (`_fresh_link_copy`), copied once per
+  install however many install entries apply the links. A provider whose
+  run branch is not cut yet has no unmerged change: it is not linked and
+  nothing is recorded (`_run_branch_tips` tells `""`, not cut, from `-`,
+  unreadable), and is linked once its branch is cut, at the tip the install
+  recorded; the link view is of that tip; a link that could not be applied
+  is recorded against the consumer tree it failed in (`unverified_links`,
+  by committed tree and then by the tree's own path, so trees at one commit
+  keep their own records), replaced by that tree's next application, and a
+  tree with no stores records its links unapplied and holds no link view; a
+  link step that raises leaves the tree holding only what it got; the
+  outcome names the links unapplied in any tree at each repository's tree
+  that ships, and in a tree whose commit could not be read (every tree's
+  when the tree that ships cannot be read; none for a repository whose run
+  branch is not cut, which ships nothing); a transient failure reading a view's HEAD never removes a view
+  another tree holds; each provider tip is read once per keyed-store lookup.
+- `tests/test_workspace_epoch.py` (6) uses two real git repositories as
+  staging worktrees `<run>/worktrees.<alias>/staging`: the epoch names every
+  repository; equality (a missing alias or one moved tip is unequal, and two
+  epochs leaving out the same repository are unequal); an `{alias: tree}`
+  missing a repository is no shipping tree (`_of_shipping`); the
+  N=1 stored form stays a bare SHA; a recorded epoch no longer equals the
+  workspace once any one repository moved (the verdict that is then dropped
+  is `tests/test_post_wave_epoch.py`'s). No whole-change step commits, so
+  none rolls the workspace back: a rollback is a re-drive group's, in its
+  own repository.
+- `tests/test_post_wave_epoch.py` (6): the post-wave block records the
+  workspace epoch; a verdict is kept while no repository moved and dropped
+  when one did; the re-drive runs bound in each repository's staging; an
+  interrupted group is undone in its own repository; one repository keeps
+  the bare SHA.
+- `tests/test_post_wave_per_repo.py` (11): every per-repository post-wave
+  step (delivery span, site tokens, final conformance, the test-ID diff,
+  the test outcome, existing behaviour, CI parity, set-aside answers, the
+  results digest) runs bound and records in its own repository; one
+  repository keeps every record flat.
+- `tests/test_acceptance_per_repo.py` (12): each repository writes its own
+  held-out record once; a set naming another repository, once its
+  writer was asked again (`tests/test_acceptance_writer_repo_resend.py`), is
+  discarded; a
+  repository with no scoped runner skips alone; unbound access raises; the
+  N=1 shape is unchanged; no measured tree holds any repository's sets; the
+  no-work read across repositories; the outcome and PR read every one.
+- `tests/test_workspace_checkout.py` (11): the judges' workspace checkout —
+  each child is its own repository's commit at the epoch; cites, enumerated
+  members, run additions and review findings are each read in the
+  repository they name; final conformance gets only its own repository's
+  findings; the children are granted as views; one repository is the one
+  judge checkout, `install_caps` passed through; every child is installed
+  with the reviewer's caps under its own repository's binding, its install
+  logged in that repository's `logs.<alias>/` (one shared `logs/` had both
+  write `workspace-pr-review-install.log`; mutation: the run-level `logs/`
+  fails 1), and its
+  stores, in that repository's stores home, are removed on exit after the
+  binding ended (#817 at N>1: unbound, the removal raised `RepoUnbound`);
+  an `ABSENT_ADDED` citation (#833) reads the run's own start of the
+  repository it names (the record's per-alias mapping crashed its memo).
+- `tests/test_each_repository_its_own_record.py` (17): what merged beside
+  stage 3, read per repository — the waves' end awaits, and leaving them
+  cancels, every repository's base merge-check baseline (#830; one key per
+  run left all but the last unawaited); a path-unchanged settlement (#827)
+  records every repository's base, the workspace epoch and `<alias>:<path>`
+  paths; a test run is held to its own repository's touched test files
+  under the task's limit (#826; at N>1 `staging` is None); one
+  repository's final CI pass never clears another's "gave no measurement"
+  entry (#815); a commit's kept merge-check results (#828) are the bound
+  repository's, read and merged there and never in another's; a
+  rolled-back keep-both round is evidence about its case (#839) in its own
+  repository's re-drive record; a finished read of an item (#823) is
+  kept for, and reused on, the workspace epoch it read; a finished
+  whole-PR review (#856) is kept with, and put back on, every repository's
+  tree it reviewed; which step moved a repository's branch before its
+  re-decision (#882) is read from its own entry of the re-drive's epochs;
+  the merge check an axis is (#870) is one of the bound repository's; a
+  prerequisite that is a recorded check's step (#893) runs in the
+  environment of the step the bound repository recorded, and in the
+  dependent's own in a repository that recorded none; a merge check's
+  strict form respelled by the worker (#931) is held to the bound
+  repository, one naming another asked again; each repository's settled
+  held-out sets (#916) are its own `acceptance_written`, never skipped
+  because another repository wrote the same indices; no step's log
+  (`log_path=`) is built from the run-level `logs/` literal, the
+  re-drive's kept-case log (#912) and the judge checkout's install log
+  (#817) both `_logs_dir`'s; leerie's own account pause (#884) marks the
+  group each repository's re-drive has in flight, and continues the
+  ledger round of the one whose drive is on record; no record leerie keeps
+  per repository — every literal key the code reaches through
+  `_repo_record(...)` — is read or written as `st.data[<key>]` (main's
+  resume of a paused group wrote `delivery_redrive` there, a baseline cut
+  short `ci_parity`, the re-drive's defect claims and base-form files read
+  `delivery_redrive` and `existing_behaviour`).
+  Mutations:
+  one baseline key per run fails 2, unlabelled settlement paths 1, records
+  not attributed to their repository 1, the run-wide `_replace_gaps` for
+  the CI entry 1, `_ci_remember` or `_ci_recorded_results` reading the
+  run-wide record 1 each, `_task_contradiction_evidence` reading the
+  run-wide re-drive record 1, the item-read store keyed by the stored
+  epoch itself (not `_epoch_key`) 1, the kept judgments keyed by the
+  trees themselves 1, the re-drive's stamps compared whole with the
+  repository's commit 1, `_axis_ci_check` reading the run-wide record 1,
+  `_ci_prepare` reading the run-wide record 1, `_ci_respell_strict`
+  taking its first answer without `_resend_repo_mismatches` 1,
+  `_acceptance_write_indices` reading and writing the run-wide
+  `acceptance_written` 1, the re-drive's kept-case log back under
+  `<run>/logs/` 1, `_mark_round_charges_paused` reading only the
+  run-wide record 1, a baseline's `ci_parity` or `_base_form_recorded_files`'
+  `existing_behaviour` back on `st.data` 1 each.
+- `tests/test_outcome_per_repo.py` (4): `_decide_outcome` names the
+  repository of each reason, each keyed to that repository's own tree that
+  ships, and says of a failure measured on another tree which tree it was;
+  a red merge check the re-drive settled as red only in tests the run
+  added (#958) is said only of the repository whose own re-drive record
+  settled it (mutation: the run-wide record fails 1); an item final
+  detection measured met on the whole change (`final_tree`
+  `{alias: tree}`) is met on the trees that ship — the verdict's stamp read
+  back whole, not as its string — so a standing defect anchored to it
+  leaves before the re-decision in either repository's pass, and the
+  outcome never says the items were not read on the tree that ships
+  (mutations: `_delivery_latest_verdict` stringifying the stamp 1,
+  `_standing_defect_overturned` reading the bound repository's tree alone
+  1).
+- `tests/test_accept_heldout_multi_repo.py` (4): `leerie accept-heldout`
+  takes `<repo>/<set>[/<case>]`, accepts in that repository only, names a
+  case under its repository, and refuses a set without one, changing
+  nothing; every refusal names `of <alias>`, and the not-bounded hint gives
+  `<alias>/<set>`, which the verb then accepts.
+- `tests/test_tools_file_per_tree.py` (6): a command, a worker and a
+  confined capture in each repository's tree read that repository's own
+  mise tools file (`_tree_tools_file_env`); a repository with none reads no
+  other's; neither discovery nor resume lays any repository's file on the
+  process.
+- `tests/test_redrive_items_per_repo.py` (3): each repository's re-drive
+  pass drives only its own subtasks; an item only another repository's
+  subtasks claim is not handed to it; the re-drive and final conformance
+  hand items by one rule (`_unmet_items_of_repo`).
+- `tests/test_provision_worker_sees_its_repo.py` (1): a provisioning worker
+  reads its own repository's planning tree only — no other repository's
+  directory in its dirs, grants or prompt.
+- `tests/test_acceptance_gate_per_repo.py` (1): each repository's held-out
+  sets are gated and repaired in that repository's tree.
+- `tests/test_setup_hook_discovery.py`'s
+  `test_a_second_repositorys_hook_writing_the_layer_stops_the_run`: a setup
+  hook of a second repository that writes the shared layer stops the run,
+  naming the repository.
+- `tests/test_scoped_base_per_repo.py` (2): two repositories keep both
+  scoped-test bases; one repository keeps the flat record.
+- `tests/test_acceptance_writer_repo_resend.py` (3): a held-out set naming
+  another repository is asked again (`RESULT_REPO_MISMATCH`) and kept with
+  the right one; a writer that keeps naming another is discarded with the
+  reason; one repository takes the first answer.
+- `tests/test_launcher_union_image.py` (11) runs the launcher's image block
+  with two repositories: `setup_packages` unioned, sorted and deduplicated;
+  two own `.leerie/Dockerfile`s refused naming both before any build; one
+  own Dockerfile built from its repository's committed tree with the other
+  repositories' packages installed on top and in the image's inputs, its own
+  `setup_packages` not read (a note, and a bad package name there never
+  checked), as at N=1; no packages keeps N=1's inputs; the union alone is
+  generated, logged as the union of the workspace's repositories', with
+  N=1's inputs shape over the generated bytes; whether a Dockerfile is a
+  repository's own is N=1's whole-sentinel-line rule per repository (a
+  committed marked copy stops the launch naming it, an untracked one is
+  warned about and its packages join the union, a first line only starting
+  like the mark is an own Dockerfile); a bad package name names its
+  repository; no "base image" log.
+- `tests/test_prune_activity_per_repo_logs.py` (2): a run whose only recent
+  write is under `logs.<alias>/` (or its `transcripts/`) keeps its
+  `worktrees.<alias>/`; an idle control's are reaped.
+
+### Manual end-to-end procedure
+
+These need real tooling, a model and a live run, so they are manual. The
+runbook, with its fixtures, is `tests/manual/README.md` (an npm pair, a Go
+pair, and a single repository behaving as before).
+
+### Static checks
+
+Run from the repository root; all exit 0 on this tree:
+
+- `python3 -I -c "import ast; ast.parse(open('orchestrator/leerie.py').read())"`
+- `bash -n leerie scripts/host-finalize.sh scripts/worktree-lib.sh`
+- `shellcheck leerie scripts/host-finalize.sh scripts/worktree-lib.sh`
+  (mise's shim needs a version set; the binary under the shellcheck install
+  works directly. It takes minutes on `leerie`, and reports only
+  info-level notes (SC1003, SC1091, SC2015, SC2016, SC2153, SC2329), no
+  warnings or errors.)
+- No state-root derivation from a fixed depth survives: the remaining
+  `parent.parent` uses are of a tree or staging path under
+  `<run>/worktrees.<alias>/…`, which is the run directory at any N, not of
+  the repository root.
+- Retired strings: the flat `run.json` fields (`pr_url`, `pushed_at`, `branch`) are
+  retired by stage 4, not stage 3, so `grep` still finds them in
+  `orchestrator/leerie.py` and `leerie`; that is expected until stage 4 lands.
+  `RUN_REPO_NAME` is only used with an alias suffix.
+
+The manual end-to-end scenarios were not run by the implementer of this note.

@@ -418,7 +418,9 @@ def test_phase_execute_takes_a_pending_subtask_reset_before_any_wave(
     monkeypatch.setattr(leerie, "_ensure_run_repo_or_die", nothing)
     monkeypatch.setattr(leerie, "_refresh_run_repo_base_or_die", nothing)
     monkeypatch.setattr(leerie, "_run_script", setup_run)
-    monkeypatch.setattr(leerie, "_workspace_delivers", stop_at_next_step)
+    # The first step after the take, ahead of every repository's baselines.
+    monkeypatch.setattr(leerie, "_warn_scoped_degraded_once",
+                        stop_at_next_step)
     with pytest.raises(_Stop):
         asyncio.run(leerie.phase_execute(st.run_dir, st, {}, {}, {}))
     assert seen == [pre]

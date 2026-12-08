@@ -203,8 +203,10 @@ def test_the_ratchet_judge_sees_prior_evidence_and_the_round_diff(
     # *Every post-execution verdict is of the committed tree*;
     # tests/test_judges_read_the_committed_tree.py).
     assert j["schema_key"] == "delivery_ratchet"
-    assert j["cwd"] == str(leerie._helper_worktree_path(st,
-                                                        "delivery-ratchet"))
+    # Each judge checkout is numbered (`_judge_checkout`: "<name>-<n>").
+    base = str(leerie._helper_worktree_path(st, "delivery-ratchet"))
+    assert j["cwd"].startswith(base + "-")
+    assert j["cwd"][len(base) + 1:].isdigit()
     assert j["allowed_tools"] == leerie.TREE_READER_TOOLS
 
 

@@ -42,7 +42,7 @@ def _ans(build="", lint="", test=""):
 
 @pytest.fixture()
 def blt_reset(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT", None)
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
 
 
 def test_there_is_no_table_of_files_to_commands(leerie, tmp_path, blt_reset):
@@ -56,9 +56,9 @@ def test_there_is_no_table_of_files_to_commands(leerie, tmp_path, blt_reset):
 
 def test_resolve_blt_reads_the_discovered_commands_under_declared_ones(
         leerie, tmp_path, monkeypatch, blt_reset):
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLT",
-                        {"build": "", "lint": "ruff check .",
-                         "test": "uv run pytest"})
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS",
+                        {leerie._repo_alias(): {"build": "", "lint": "ruff check .",
+                         "test": "uv run pytest"}})
     (tmp_path / ".leerie").mkdir()
     (tmp_path / ".leerie" / "config.toml").write_text('lint = ""\n')
     assert leerie.resolve_blt(tmp_path) == {

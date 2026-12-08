@@ -3559,7 +3559,7 @@ def test_fixers_cannot_read_the_sets(leerie, tmp_path, fixer):
 def test_wiring_order_in_run_phases(leerie):
     src = inspect.getsource(leerie._run_phases)
     i_audit = src.index("await phase_defect_scope_audit(")
-    i_write = src.index("await _acceptance_write_or_skip(")
+    i_write = src.index("await _acceptance_write_every_repo(")
     i_plan = src.index("plans = await phase_plan(")
     assert i_audit < i_write < i_plan
     i_recheck = src.index("await _run_delivery_recheck(")

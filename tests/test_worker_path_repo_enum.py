@@ -38,26 +38,44 @@ def _path_properties(schema):
     return found
 
 
-def test_every_path_property_is_scoped_exempt_or_deferred(leerie):
+def _row_name(row):
+    """A `REPO_SCOPED_FIELDS` path as `_path_properties` names it: the
+    property names, `items` steps dropped — but a property itself named
+    `items` (the observability judge's) kept."""
+    out, i = [], 0
+    while i < len(row):
+        if row[i] == "properties":
+            out.append(row[i + 1])
+            i += 2
+            continue
+        if row[i] != "items":
+            out.append(row[i])
+        i += 1
+    return ".".join(out)
+
+
+def test_every_path_property_is_scoped_or_exempt(leerie):
+    # No worker is deferred any more (stage 3): every path a worker returns
+    # names its repository, or is exempt with a reason.
+    assert not hasattr(leerie, "REPO_DEFERRED_SCHEMAS")
     for key, schema in leerie.SCHEMAS.items():
         paths = _path_properties(schema)
         if not paths:
             continue
-        if key in leerie.REPO_DEFERRED_SCHEMAS:
-            assert key not in leerie.REPO_SCOPED_FIELDS
-            continue
         scoped = []
         for row, _ in leerie.REPO_SCOPED_FIELDS.get(key, ()):
-            scoped.append(".".join(p for p in row
-                                   if p not in ("properties", "items")))
+            scoped.append(_row_name(row))
         exempt = [f for k, f in leerie.REPO_EXEMPT_FIELDS if k == key]
         for path in paths:
             name = ".".join(path)
             holders = (name, ".".join(path[:-1]))
             is_exempt = any(name == f or name.startswith(f + ".")
                             for f in exempt)
-            # A row covers its own node and the fields of its object.
-            is_scoped = (any(h in scoped for h in holders)
+            # A row covers its own node and the fields of its object; the
+            # result's own row (`()`) names the one repository every path
+            # of a worker bound to it is in.
+            is_scoped = ("" in scoped
+                         or any(h in scoped for h in holders)
                          or (path[-2:-1] == ("sweep",)
                              and ".".join(path[:-2]) in scoped)
                          or name in scoped
@@ -68,7 +86,10 @@ def test_every_path_property_is_scoped_exempt_or_deferred(leerie):
 @pytest.mark.parametrize("key", [
     "classifier", "artifact_registry", "plan_overlap_judge",
     "defect_scope_auditor", "plan_item_checker", "intent_resolver",
-    "implementer", "integrator", "integration_judge", "conformer"])
+    "implementer", "integrator", "integration_judge", "conformer",
+    "provision", "blt_discovery", "ci_checks", "set_auditor",
+    "surrogate_fixer", "falsifier", "delivery_enumerator", "delivery_judge",
+    "delivery_ratchet", "observability_judge", "pr_reviewer"])
 def test_rewrite_is_a_copy_and_n1_is_the_original(leerie, key):
     before = copy.deepcopy(leerie.SCHEMAS[key])
     schema = leerie._workspace_schema(key, _ALIASES)
@@ -195,12 +216,76 @@ def test_overlap_artifacts_are_keyed_by_repo(leerie, two_repos, tmp_path):
         "ARTIFACT_REPO_MISMATCH", "PHANTOM_ARTIFACT"}
 
 
-def test_deferred_schema_is_not_spawned(leerie, two_repos):
-    with pytest.raises(ValueError, match="not run over several"):
+@pytest.mark.parametrize("key,where", [
+    ("provision", ("required",)),
+    ("blt_discovery", ("required",)),
+    ("ci_checks", ("required",)),
+    ("set_auditor", ("required",)),
+    ("surrogate_fixer", ("required",)),
+    ("falsifier", ("required",)),
+    ("delivery_enumerator", ("properties", "sets", "items", "properties",
+                             "members", "items", "required")),
+    ("delivery_enumerator", ("properties", "sets", "items", "properties",
+                             "searches", "items", "required")),
+    ("delivery_judge", ("$defs", "cite", "required")),
+    ("delivery_ratchet", ("$defs", "cite", "required")),
+    ("observability_judge", ("properties", "items", "items", "properties",
+                             "parts", "items", "properties", "cites",
+                             "items", "required")),
+    ("pr_reviewer", ("properties", "findings", "items", "required")),
+])
+def test_every_formerly_deferred_worker_names_its_repo(leerie, key, where):
+    # Stage 3 runs these at N>1: each requires `repo` where its paths are.
+    node = leerie._workspace_schema(key, _ALIASES)
+    for k in where:
+        node = node[k]
+    assert "repo" in node
+
+
+def test_ratchet_evidence_files_name_their_repo(leerie):
+    schema = leerie._workspace_schema("delivery_ratchet", _ALIASES)
+    ev = schema["properties"]["verdicts"]["items"]["properties"][
+        "evidence_files"]["items"]
+    assert ev["required"] == ["repo", "path"]
+    # The enum is spelled once, in `$defs`, for the grammar budget.
+    assert ev["properties"]["repo"] == {"$ref": "#/$defs/repo"}
+    assert schema["$defs"]["repo"]["enum"] == list(_ALIASES)
+
+
+def test_formerly_deferred_worker_spawns_at_n_gt_1(leerie, two_repos,
+                                                   monkeypatch):
+    # `claude_p` no longer refuses a provision worker at N>1: it reaches
+    # the spawn, which this test stops before anything runs.
+    class Reached(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Reached
+
+    monkeypatch.setattr(leerie, "_workspace_schema", stop)
+    with pytest.raises(Reached):
         asyncio.run(leerie.claude_p(
             "u", "s", schema_key="provision", cwd=".", allowed_tools="",
             max_turns=1, autonomous=False, caps={}, st=None, model="m",
             effort=None, sid="provision"))
+
+
+def test_bound_worker_result_naming_another_repo_is_resent(leerie,
+                                                           two_repos):
+    # A per-repository worker's result is held to the bound repository:
+    # another is a RESULT_REPO_MISMATCH the worker is asked again about.
+    got = leerie._ingest_subtask_result(
+        "provision", {"repo": "svc-b", "recipe": []}, "svc-a")
+    assert any(m.startswith("RESULT_REPO_MISMATCH")
+               for m in got["repo_mismatches"])
+    assert "repo_mismatches" not in leerie._ingest_subtask_result(
+        "provision", {"repo": "svc-a", "recipe": []}, "svc-a")
+    reasons = leerie._falsifier_reask_reasons(
+        leerie._ingest_subtask_result(
+            "falsifier", {"repo": "svc-b", "verdict": "could_not_demonstrate",
+                          "probe_path": "", "untested_scope": []}, "svc-a"),
+        {}, [])
+    assert "repo" in reasons
 
 
 def test_resend_keeps_a_second_defect_at_a_restated_location(leerie):
