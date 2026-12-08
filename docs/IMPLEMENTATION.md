@@ -4060,7 +4060,7 @@ which are specified in their own sections.)
 | `contradiction_judge` | `prompts/contradiction_judge.md` | opus (effort high) | 0, or per pinned case a delivery re-drive group's commit broke while making shown probes pass (`_redrive_pinned_breaks`, at most `_REDRIVE_CONTEST_TESTS_MAX` cases — `_redrive_break_judged`; a group that broke more calls none and contests nothing), one per passing item until one is `exclusive`, stopping at the first case none settles unless every case judged so far has a `both_can_hold` verdict (then the next case is judged too, so `_redrive_keep_both_schedule` sees every broken case); a case of a test the run wrote is read at the group's start (`form: run`) and judged, after its probes, against each shown held-out set case the commit made pass too (`_redrive_set_sides`, none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`; DESIGN §8 *A held-out set case the run's test contradicts is judged the same way*), the set file in the payload's `independent/`; a verdict is reused for the same case, form and probe — for a set side, the same set case (`delivery_redrive.contradiction_verdicts`, `key`), and a case whose facts cannot be read makes no call (phase 5, `_run_delivery_redrive` → `_redrive_task_required` → `_contradiction_verdict`) | `{same_entry_point, same_input_by_meaning, same_observable, mutually_exclusive, needs_new_distinction, evidence[{test: pinned\|independent\|code, quote}], explanation}` — read-only (`CONTRADICTION_JUDGE_TOOLS` = `Read,Grep,Glob`, `CONTRADICTION_JUDGE_MAX_TURNS` = 60, not autonomous) in its payload directory `<run_dir>/contradiction/<key>/`: the pinned file at the run's base, the probe, the production modules either reaches; user prompt `_contradiction_user_prompt` |
 | `task_contradiction_judge` | `prompts/task_contradiction_judge.md` (+ `prompts/_task_contradiction_evidence.md` when the case has evidence of rolled-back keep-both rounds) | opus (effort high) | 0, or once per broken pinned case per run, and once more per rolled-back keep-both round that adds evidence about it: each `changed` row of a base-form record without a cause, in phase 5's `_check_existing_behaviour` (both calls) and in `_ratchet_exec(base_form=True)` when `models` is given, whose failure names a line of its base form; a verdict is reused for the same case, failing line, base, task and evidence (`task_contradiction_verdicts`, `key`) and a failed call is asked again (`_task_required_broken_cases` → `_task_contradiction_verdict`) | `{same_behaviour, mutually_exclusive, task_quote, term, explanation, item_index?}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `TASK_CONTRADICTION_MAX_TURNS` = 6, not autonomous); user prompt `_task_contradiction_prompt` |
 | `probe_tradeoff_judge` | `prompts/probe_tradeoff_judge.md` | sonnet (effort medium) | 0, or one per falsifier sample the gates confirmed with a saved probe, before its reading check and whatever its reading (#819), while the ratchet's watched set is not empty, on detection's and the re-drive re-check's `_falsify_items` (never `base_claim`); a verdict is reused for the same task and probes (`probe_tradeoffs`, `key`) and a failed call is asked again (`_falsify_items` → `_probe_tradeoff_verdict`) | `{pairs[{kept, same_entry_point, opposite_outcomes, separating_property, line_stated, line_exact, task_quote, new_quote, kept_quote}], explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_TRADEOFF_MAX_TURNS` = 6, not autonomous); user prompt `_probe_tradeoff_prompt` |
-| `forbidden_command_extractor` | `prompts/forbidden_command_extractor.md` | sonnet | `forbidden_command_samples` (3) per `phase_classify` call, concurrent with the classifier (`asyncio.gather`); a crashed sample is no vote and is not redrawn, budget exhaustion propagates | `{forbidden_commands[{command, evidence_quote, scope: any\|whole_suite}]}` — read-only (`SATISFIED_PROBE_TOOLS`, `FORBID_EXTRACTOR_MAX_TURNS` = 8) from `_judgment_cwd`; user prompt `_forbidden_extractor_prompt(sources, units, repo_root)`: the task and each referenced report verbatim, plus `resolve_blt(repo_root)["test"]`. In `NOTICE_FREE_WORKERS`. DESIGN §9 *A command the task forbids* || `delivery_ratchet` | `prompts/delivery_judge.md` + `prompts/delivery_ratchet.md` | sonnet | per acceptance-repair round or delivery re-drive group that committed and survived its own rules, with a previously met `in_tree` item: 1 per pack (`_d1_judge_packs`), 3 when sample 1 flags an item or an item's `evidence_files` meet the diff (`_ratchet_judge`) | the delivery judge's verdicts plus `evidence_files[]`; read-only (`SATISFIED_PROBE_TOOLS`, `min(30 + 6×pack, 90)` turns) in staging |
+| `forbidden_command_extractor` | `prompts/forbidden_command_extractor.md` | sonnet | `forbidden_command_samples` (3) per `phase_classify` call, concurrent with the classifier (`asyncio.gather`); a crashed sample is no vote and is not redrawn, budget exhaustion propagates | `{forbidden_commands[{command, evidence_quote, scope: any\|whole_suite}]}` — read-only (`SATISFIED_PROBE_TOOLS`, `FORBID_EXTRACTOR_MAX_TURNS` = 8) from `_judgment_cwd`; user prompt `_forbidden_extractor_prompt(sources, units, repo_root)`: the task and each referenced report verbatim, plus `resolve_blt(repo_root)["test"]`. In `NOTICE_FREE_WORKERS`. DESIGN §9 *A command the task forbids* || `delivery_ratchet` | `prompts/delivery_judge.md` + `prompts/delivery_ratchet.md` | sonnet | per acceptance-repair round or delivery re-drive group that committed and survived its own rules, with a previously met `in_tree` item: 1 per pack (`_d1_judge_packs`), 3 when sample 1 flags an item or an item's `evidence_files` meet the diff (`_ratchet_judge`); ahead of the round's tests when its recorded cost is lower (`_ratchet_read`, DESIGN §8 *The ratchet's read of the met items is one of these checks*), that read being the ratchet's — the same commit is read again only when the tests typed an intermittent regression or the items to judge differ | the delivery judge's verdicts plus `evidence_files[]`; read-only (`SATISFIED_PROBE_TOOLS`, `min(30 + 6×pack, 90)` turns) in staging |
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | sonnet | 0 or 1 per acceptance gate (only when a set still fails after the repair rounds and neither M1/M2 nor the set audit fired) | `{summary, files_changed[]}` — acting (`ACT_TOOLS`, 150 turns, autonomous) in a ref-less clone of the own start; never sees a set (its grant names none, `_worker_grants`) |
 | `ci_checks` | `prompts/ci_checks.md` | sonnet | 0 or 1 per run (phase 4, `_discover_ci_checks`, before the base-health baseline; only when a file matching `CI_CONFIG_GLOBS` exists on the base, and not under `skip_base_baseline`) | `{checks[{id, kind, argv, cwd, env[{name, value}], prerequisites[{argv, cwd, root: none \| part \| all, rootless_argv[]}], trigger[], path_filters[], requires[], strict_argv[], source{file, job, step}, coverage{summary_path, config_file, thresholds[{glob, metric, min}]}, notes}], excluded[{file, job, reason}]}` — read-only (`INSPECT_TOOLS`, 40 turns) in its own detached checkout of the staging base (`_judge_checkout(st, staging, "ci-checks")`, no install), never staging itself; code checks provenance and selects (see *CI parity* below) |
 | `integrator` | `prompts/integrator.md` | sonnet | on conflict during wave integration | resolved merge commit on `leerie/runs/<run-id>` |
@@ -8430,7 +8430,7 @@ caller of the guard.
 | `_axis_report_request(st, tree, cmd, label) -> dict \| None`, `_read_axis_report(st, tree, res, request) -> list[dict] \| None`, `_acceptance_report_spec(cmd, path, files=(), *, beside_output=False)`, `_RUNNER_REPORTS_BESIDE_OUTPUT` | DESIGN §9 *Which failures are new*. An axis in `failing_ids_axes` runs `request["run_cmd"]`, its verdict and report one run: `{run_cmd, env, source, kind, report, own}` from `_runner_command` and the `beside_output` spec (vitest `--reporter=default --reporter=json --outputFile.json=<path>`; None for a `stdout:` runner). None too with no runner, a compound script call, or a `pre<name>`/`post<name>` script, and the axis then runs as written with `_attach_failing_ids` on failure. `_measure_blt(..., report=request)` runs it (`_blt_shell_argv(run_cmd, forbidden, source=source)` after the check of `cmd`), its result naming `cmd`. `_read_axis_report` reads and removes the file beneath the measurement directory and sets `failing_ids`, `failing_id_files`, `failing_messages` (each message's first 400 characters), `failing_load_errors` (the IDs the report records `load_error`; `_attach_failing_ids` sets it too, from its capture's `load_error`) and the file durations, returning the report's cases; None with `res` untouched when the run reached no verdict, or passed with no readable report. DESIGN §9 *A test run whose report records no test is no verdict*: a red run (`passed: False`) whose report gives `_runner_report_failing_ids(...) is None` (never written, empty, unreadable, or recording no executed case and no load failure) is made unmeasured in place — `measured: False`, `passed: None`, `unmeasured_reason: "no_test_ran"`, `ran`, `command`, `summary` and `peak` kept — and None is returned, so `_attach_failing_ids` takes no report run and `_measure_axes` memoises and ledgers nothing. |
 | `_argv_string_max() -> int`, `_ARGV_STRING_MAX`, `_LONG_COMMAND_LOADER` | DESIGN §8 *A scoped command's operands are never bounded by the kernel's argument limit, and a command is never split into several runs*. `_argv_string_max`: the kernel's bound on one argv string, `MAX_ARG_STRLEN` (32 × `SC_PAGE_SIZE`), never more than `SC_ARG_MAX` (4096-byte pages and that product when `sysconf` cannot say); `_ARGV_STRING_MAX` its value at import. `_blt_shell_argv` returns `["bash", "-c", cmd]` when `len(os.fsencode(cmd)) + 1 <= _ARGV_STRING_MAX`; otherwise `["bash", "-c", _LONG_COMMAND_LOADER, "bash", *pieces]`, `pieces` the consecutive slices of `cmd` of `(_ARGV_STRING_MAX - 1) // 4` characters (each under the bound in UTF-8), whose concatenation is `cmd`. `_LONG_COMMAND_LOADER`: `__leerie_cmd=; for __leerie_p; do __leerie_cmd+=$__leerie_p; done; unset __leerie_p; set --; eval "unset __leerie_cmd; $__leerie_cmd"` — the text joined, the positional parameters cleared and the loader's variables unset before the command runs, `$0` `bash`, so it runs as one shell, one invocation of the runner, as `bash -c cmd` would. The forbidden check reads `cmd` (and `source`) before either form. A command past the whole argument area fails `execve` with `E2BIG`: `_measure_blt` records it `unmeasured_reason: launch_failed`, `_capture_failing_test_ids` returns None. No runner run is ever split over its files. |
 | `_axis_attempted(ax) -> bool`, `unmeasured_reason: launch_failed`, `_axis_no_test_ran(ax) -> bool`, `_axis_no_test_result(ax) -> bool` | DESIGN §9 *A command that could not be started is no verdict*, *A test run whose report records no test is no verdict*. `_axis_no_test_ran`: `ran`, not `deps_failed` (a result measured after a failed install keeps the reason beside `deps_failed` and is no measurement, never a regression), and `unmeasured_reason == "no_test_ran"` (set by `_read_axis_report`). `_axis_no_test_result`: `_axis_launch_failed` or `_axis_no_test_ran` — leerie tried the command and it gave no test result. A no-test-ran axis is `ran`, so `_axis_attempted`, `_conformance_clean` (not clean), `_summarize_residuals` and `_format_baseline_section` read it as any attempted, unmeasured axis; `_unmeasured_reason_text` reads it as `"the test run ran no test: its report records none (<summary, 160 characters>)"`, `_format_blt_results_section` gives it that reason in its `COULD NOT MEASURE` line, `_refresh_test_id_diff`'s `why` is `"the test command did not produce a measurement: <_unmeasured_reason_text>"` for it as for a launch failure, and `_round_axis_regressions` reports an axis measured before the round and no-test-ran after it as `"<axis>: measured before your changes this round and ran no test after them — `<command>`: <summary>"`. The acceptance repair's rollback check confirms a post-repair `tests` result that is a measured red or `_axis_no_test_result`. Launch failure: `_measure_blt`'s catch-all (any exception but `ForbiddenByTask` and a timeout) records `{ran: False, measured: False, passed: None, command, unmeasured_reason: "launch_failed", summary: "<ExcType>: <message>"}`. `_axis_attempted`: `ran`, or `unmeasured_reason == "launch_failed"`. Read in place of `ran` by `_conformance_clean` (such an axis is not clean, whatever the baseline), `_summarize_residuals` and `_format_blt_results_section` ("could not be started"), and `_format_baseline_section`. `_round_axis_regressions` reports an axis measured before the round (either verdict) and launch-failed after it, whatever the two commands: `"<axis>: measured before your changes this round and could not be started after them — `<command>`: <summary>"`. `_unmeasured_reason_text` reads it as `"the command could not be started (<summary, 160 characters>)"`, and `_refresh_test_id_diff`'s `why` for a launch-failed tests axis is `"the test command did not produce a measurement: <_unmeasured_reason_text>"`. |
-| `_measure_axes(..., carry=False, near_of=None, near_named=(), ahead=None)` | `ahead` (DESIGN §8 *A round's checks run cheapest first*), on `tests`, after the selection, the all-carried result and the timeout memo, before the run: `await ahead(_planned_test_sec(st, selection["files"] if a selection else replacement["files"] or None))`; True makes the axis `{ran: False, measured: False, passed: None, command: <run command>, skip_kind: "rejected_first", summary}`, logged `tests not run — a merge check that costs less rejected the round first`, in no memo, timeout memo or ledger. `near_of`, with `carry`, on `tests`, on a memo miss after the install: `_near_selection` first, and when it gives one, the run is its `command` and the result has `near_stage: {files, of}`, `whole_command` and `carried`, is entered in the ledger (`_ledger_record`, on `tree_sha`) and in no memo. With no selection under a `scoped_replacement`, it logs `tests measured whole — running all <n> test file(s) of the scoped replacement`. `carry` on `tests` with a clean tree and a good install: `_carried_selection` after the memo miss and the install, the run `selection["command"]`, the result gaining `whole_command` and `carried`, and stored under `_blt_memo_key(axis, whole_command, tree_sha)`; an empty selection runs nothing (`_all_carried_result`). Passed by `_measure_final`, `_refresh_test_id_diff`, `_ratchet_test_ids` and the acceptance gate's `acceptance-pre`/`acceptance-post` (each also with `failing_ids_axes={"tests"}`); `acceptance-post-again` (`memo=False`, no report) and every per-subtask and baseline call do not. `_orchestrator_results_digest` adds `carried: <n> test file(s) …` beneath a carried axis, and `near stage only: <n> of <m> test file(s) …` beneath a near stage. `_measure_final` passes `near_of` for a round's post measurement: a result with `near_stage` goes to `_confirm_final_test_failures`, and a confirmed new ID makes it the next round's `pre` (no `pre` measurement) and the round's `post`; otherwise `post` is measured again, which runs the closure. |
+| `_measure_axes(..., carry=False, near_of=None, near_named=(), ahead=None)` | `ahead` (DESIGN §8 *A round's checks run cheapest first*), on `tests`, after the selection, the all-carried result and the timeout memo, before the run: `await ahead(_planned_test_sec(st, selection["files"] if a selection else replacement["files"] or None))`; True makes the axis `{ran: False, measured: False, passed: None, command: <run command>, skip_kind: "rejected_first", summary}`, summary `not run: a check that costs less rejected the round first`, logged `tests not run — a check that costs less rejected the round first`, in no memo, timeout memo or ledger. `near_of`, with `carry`, on `tests`, on a memo miss after the install: `_near_selection` first, and when it gives one, the run is its `command` and the result has `near_stage: {files, of}`, `whole_command` and `carried`, is entered in the ledger (`_ledger_record`, on `tree_sha`) and in no memo. With no selection under a `scoped_replacement`, it logs `tests measured whole — running all <n> test file(s) of the scoped replacement`. `carry` on `tests` with a clean tree and a good install: `_carried_selection` after the memo miss and the install, the run `selection["command"]`, the result gaining `whole_command` and `carried`, and stored under `_blt_memo_key(axis, whole_command, tree_sha)`; an empty selection runs nothing (`_all_carried_result`). Passed by `_measure_final`, `_refresh_test_id_diff`, `_ratchet_test_ids` and the acceptance gate's `acceptance-pre`/`acceptance-post` (each also with `failing_ids_axes={"tests"}`); `acceptance-post-again` (`memo=False`, no report) and every per-subtask and baseline call do not. `_orchestrator_results_digest` adds `carried: <n> test file(s) …` beneath a carried axis, and `near stage only: <n> of <m> test file(s) …` beneath a near stage. `_measure_final` passes `near_of` for a round's post measurement: a result with `near_stage` goes to `_confirm_final_test_failures`, and a confirmed new ID makes it the next round's `pre` (no `pre` measurement) and the round's `post`; otherwise `post` is measured again, which runs the closure. |
 | `_py_source_graph(repo, rev)` | The Python import graph at `rev` (`files`, `imp`, `importers`, and `all`: every path in the tree at `rev`, read by `_non_graph_paths`), cached in `_SOURCE_GRAPHS` under `(repo, "py:" + rev)`. Sources come from `_git_tree_sources(repo, rev, (".py",))`. `_py_module_index` maps every dotted suffix of a path's package parts to it. `_py_imports` reads `import` / `from … import` with `ast`: `from a import b` names `a.b` when that is a module, else `a`, and relative imports resolve against the importer's package. |
 | `_git_tree_sources(repo, rev, exts=_JS_SRC_EXT)` | `exts` selects the source suffixes read; `("",)` reads every file (outside `node_modules/`), as `_quote_in_tree` does. |
 | `_jsonc_strip_comments(text)` | `tsconfig.json` text without `//` and `/* */` comments, scanned outside JSON strings only. `_ts_path_aliases` uses it, then drops trailing commas. Before, a regex strip took the `/**/` inside an `include` glob such as `"src/**/*.ts"` for a comment, the JSON stopped parsing, and every alias was lost. Measured on barnacle: no `@/` import edge was resolved, so 0 test files were coupled to `src/lib/random.ts` instead of 4 direct importers. |
@@ -13951,7 +13951,7 @@ and by `_delivery_ratchet` (below) for every round it gates, first, unless
 `exec_result` already carries `new` or `base_form_changed`, or already
 carries this commit's result (`exec_result.merge_checks.post_sha ==
 post_sha`), which it reads instead: the checks ran before the round's tests
-(`_merge_checks_ahead`, below, or the gate's measurement seeded there), or
+(`_round_checks_ahead`, below, or the gate's measurement seeded there), or
 its `steps` already hold `merge_checks`.
 `{}` when `_ci_gating_recs(st)` is empty, either sha is missing, or
 `pre_sha == post_sha`. Otherwise, in `worktrees/ci-round` at
@@ -13998,31 +13998,41 @@ holding a result for every one of them with every `wall_sec` and its
 `ci_parity.prepare_sec`; else None (also with no gating check).
 `_planned_test_sec(st, files) -> float`: the sum of `test_file_durations`
 over `files` (every recorded file when None), a file with none counting 0.
-`_merge_checks_ahead(st, caps, staging, pre_sha, post_sha, *, label, held)
--> async (planned_sec) -> bool`: once `held` holds `merge_checks`, returns
-`_rejected_first(held)` and runs nothing; otherwise, when
-`_ci_recorded_sec(st)` is a number below `planned_sec`, logs `<label>: merge
-checks first — <cost>s recorded, against <planned>s of tests`, runs
-`_ci_round_regressions(st, caps, staging, pre_sha, post_sha, label=label)`
-(one that raises is `{error, post_sha}`, logged, no rejection), keeps it as
-`held["merge_checks"]` and returns whether it `broke`; else False, nothing
-run. `_rejected_first(held) -> bool`: `held["merge_checks"].broke` is
-non-empty. `_merge_checks_rejection(mc) -> dict`: `{new: [],
-pre_existing: [], no_verdict: [], resource_affected: [], unmeasured: True,
-intermittent_regression: [], merge_checks: mc, tests_not_run: "a merge
-check rejected the round first"}`. A `held` its caller seeded with the
+`_round_checks_ahead(st, caps, models, efforts, staging, pre_sha,
+post_sha, *, label, held) -> async (planned_sec) -> bool`: returns True at
+once when `_rejected_first(held)`; otherwise takes each check not yet a key
+of `held` whose recorded cost is a number below `planned_sec` —
+`merge_checks` (`_ci_recorded_sec(st)`, run as `_ci_round_regressions(st,
+caps, staging, pre_sha, post_sha, label=label)`) and `ratchet_read`
+(`_ratchet_read_recorded_sec(st)`, run as `_ratchet_read(st, caps, models,
+efforts, staging, pre_sha, post_sha, label=label)`) — in ascending cost,
+logs `<label>: <merge checks | the met items' read> first — <cost>s
+recorded, against <planned>s of tests`, runs it (one that raises is
+`{error, post_sha}`, logged, no rejection), keeps it as `held[<key>]`, and
+returns True as soon as `_rejected_first(held)`; else False. DESIGN §8 *The
+ratchet's read of the met items is one of these checks*.
+`_rejected_first(held) -> bool`: `held["merge_checks"].broke` or
+`held["ratchet_read"].regressed` is non-empty. `_first_rejection(held) ->
+dict`: `{new: [], pre_existing: [], no_verdict: [], resource_affected: [],
+unmeasured: True, intermittent_regression: [], merge_checks?, ratchet_read?
+(each when in held), tests_not_run}`, `tests_not_run` `"a merge check
+rejected the round first"` when a merge check broke, else `"the read of the
+met items rejected the round first"`. `_with_first_checks(ex, held) -> dict
+| None`: `ex` with `held`'s `merge_checks` and `ratchet_read` added, `ex`
+unchanged when it holds neither. A `held` its caller seeded with the
 round gate's measurement of the same commits (`_merge_check_gate`) therefore
 decides at the first stage whatever the costs. Callers: the acceptance gate's
 `_round_ratchet` (above) and the re-drive's group, which makes one per
-measurement of its commit only when `_ci_recorded_sec(st)` is a number and `_comment_only_files(_run_repo(st),
+measurement of its commit only when `_ci_recorded_sec(st)` or `_ratchet_read_recorded_sec(st)` is a number and `_comment_only_files(_run_repo(st),
 pre_sha, post_sha, resolve_test_file_globs(...))` is empty (else `ahead` is
 None) with `held` = `vrec.steps["merge_checks_first@<post_sha>"]` (on
 record, DESIGN §6 *A delivery re-drive group whose commit is on record is
 finished, never redone*), passes it to `_near_rejection` and
 `_redrive_test_ids`, skips
 `_ratchet_exec` when `_rejected_first`, records `tests_not_run` on the group
-(`ge`), and calls `_delivery_ratchet` also when `newv.merge_checks.broke` is
-non-empty though the verdict is `worse` or the group is void.
+(`ge`), and calls `_delivery_ratchet` also when `_rejected_first(newv)`
+(a merge check broke, or the met items' read found a regression) though the
+verdict is `worse` or the group is void.
 
 ### A round's worker fixes the merge checks its commit broke — `_merge_check_gate`
 
@@ -14156,9 +14166,9 @@ or None, `merge_check_reasks` the gate's re-asks when there were any, and
 `(round_pre.sha, worker.sha)`; `results`/`results_sha`
 (and `retried`) once `_measure("gate-r<n>")` (and its one retry) measured
 it, on either path; `exec` once `_round_ratchet`'s `_near_rejection` /
-`_ratchet_exec` returned, or a merge check rejected the round first
-(`_merge_checks_rejection`), the exec record carrying `merge_checks` when
-they ran first; `merge_checks` once `_delivery_ratchet(…,
+`_ratchet_exec` returned, or a cheaper check rejected the round first
+(`_first_rejection`), the exec record carrying `merge_checks` and
+`ratchet_read` when they ran first (`_with_first_checks`); `merge_checks` once `_delivery_ratchet(…,
 steps=round_pre)` measured them, unless the gate already saved them. At the round's top, a `round_pre` for this
 round with a `worker` whose `sha` is staging's HEAD and
 `_tree_dirt(staging, branch=<run branch>, base=round_pre.sha) == []` is
@@ -14171,17 +14181,16 @@ entry, as before.
 
 A moved round that fixed a case and has a readable `sha` then goes through
 the delivery ratchet (below) before it is recorded: `_round_ratchet(entry)`
-makes the round's `_merge_checks_ahead(st, caps, staging, pre_sha, sha,
-label="acceptance-r<n>", held=held)` (DESIGN §8 *A round's checks run
-cheapest first*), `held` seeded with `round_pre.merge_checks` when
+makes the round's `_round_checks_ahead(st, caps, models, efforts, staging,
+pre_sha, sha, label="acceptance-r<n>", held=held)` (DESIGN §8 *A round's
+checks run cheapest first*), `held` seeded with `round_pre.merge_checks` when
 `_merge_checks_of(…, pre_sha, sha)` keeps it (the gate's measurement, DESIGN
 §8 *A round's worker sees the merge checks its commit broke*), and passes it to `_near_rejection(ahead=)` and to
 `_ids_at(sha, label, ahead=, held=)` (which keeps no `gate.test_ids` entry
-for a run a merge check rejected first), runs `_ratchet_exec` with the
+for a run a cheaper check rejected first), runs `_ratchet_exec` with the
 test IDs at `pre_sha` and at `sha` unless `_rejected_first(held)`, then
-`_delivery_ratchet` with `exec_result` `_merge_checks_rejection(
-held["merge_checks"])` when rejected first, else the exec record with
-`merge_checks: held["merge_checks"]` added when the checks ran first, and
+`_delivery_ratchet` with `exec_result` `_first_rejection(held)` when
+rejected first, else `_with_first_checks(<exec record>, held)`, and
 stores the result as `entry.ratchet`. A
 `_ratchet_rollback_reason` (`"turned the repository's merge check(s) red:
 <_ci_broke_text>"`, else `"regressed a previously met required item"`,
@@ -14356,7 +14365,31 @@ nor void.
   whose judge raises confirms nothing (`errors[]`) and its items go to
   `unverified[]`. Returns `{judged, diff_files, diff_bytes, sample1_flags,
   touched, candidates, per_sample_regressed, confirmed, samples, unmet,
-  met_evidence, errors, unverified?}`.
+  met_evidence, errors, unverified?}`. Each call keeps its wall (the judge
+  checkout and every pack) as `delivery_ratchet.read_sec` and saves:
+  `_ratchet_read_recorded_sec(st) -> float | None` returns it (None before
+  any read). DESIGN §8 *The ratchet's read of the met items is
+  one of these checks*.
+- **The read ahead of the tests** (`_ratchet_read(st, caps, models,
+  efforts, staging, pre_sha, post_sha, *, label) -> dict`): over
+  `_ratchet_judge_candidates(normalized, prior)` — the `_ratchet_prior_met`
+  items, sorted, with no non-empty `untouched_paths`, no
+  `_item_passing_command` and not `_test_id_diff_item` — calls
+  `_ratchet_verifiability` (None → `skipped: "verifiability classifier
+  failed"`), and `_ratchet_judge` on the non-`execution` ones with
+  `typed_evidence=[]`. Returns `{post_sha, judged, regressed, judge?,
+  skipped?}`, `regressed` the judge's `confirmed`, sorted (logged `<label>:
+  the met items' read found <n> previously met item(s) regressed [...] —
+  round rejected before its tests`). Run only by `_round_checks_ahead`.
+  `_delivery_ratchet` reads `exec_result.ratchet_read` when its `post_sha`
+  is the ratchet's and it has no `error`: with `regressed` non-empty it
+  returns at once — `prior_met`, `judge` the read's (its `unmet`
+  included, which `_redrive_regression_note` reads), `regressed`,
+  `read_first: True`, `merge_checks` when `exec_result` carries one — with
+  no merge checks, watch, command or judge run; otherwise, at the judge
+  step, when the read's `judged` equals the ratchet's judged items and
+  `exec_result` typed no intermittent regression, the read's `judge` is
+  the ratchet's `judge` and `_ratchet_judge` is not called.
 - **Execution** (`_ratchet_exec(st, caps, staging, pre_sha, before, after,
   *, label, log_path, base_form=False, models=None, efforts=None,
   may_keep=False)`): a
@@ -14610,7 +14643,8 @@ measures, judges or commits is memoised in `vrec.steps["<name>@<sha>"]`
 and saved as it finishes:
 
 - `shown`, `probes`, `held`, `base_form`, `near`, `ids`, `exec`,
-  `merge_checks_first` (the `held` dict `_merge_checks_ahead` fills, kept
+  `merge_checks_first` (the `held` dict `_round_checks_ahead` fills — its
+  `merge_checks` and `ratchet_read` — kept
   in place in `vrec.steps` and saved with the `near` or `ids` step whose
   `ahead` ran it; `{}` when no check ran first; seeded, before any stage,
   with the gate measurement `_merge_checks_of` keeps — `vrec.merge_checks`
@@ -19954,6 +19988,7 @@ find what is already covered:
 | Test file | What it covers |
 |---|---|
 | `test_test_files_proxy.py` | `_is_test_file` / `_render_scoped`'s `{test_files}` tier / `_select_subtask_axes`' deferral (DESIGN §9). The load-bearing case is the empty-AFTER-filter one: `files` is NON-empty so the pre-existing empty-list guard does not fire, yet every member is a non-test path — rendering there yields a bare `pytest`, which runs EVERYTHING, the same inversion the `{files}` rule forbids reached by a different route. Also pins that the shipped vitest/jest `{files}` templates take SOURCE files on purpose, the `lstrip("./")`-vs-`removeprefix` case, and declared `test_file_globs` REPLACING rather than extending the built-ins. |
+| `test_ratchet_read_runs_first.py` | DESIGN §8 *The ratchet's read of the met items is one of these checks* (#840), over the real re-drive and acceptance gate and a real slow pytest closure, only `claude_p` stubbed: a read recorded cheaper than the tests that finds a met item regressed rolls the round back with its tests unrun and the judge read once; a dearer read keeps its place; an early read that finds nothing is the ratchet's, never read again on that commit; `_ratchet_read_recorded_sec` values. |
 | `test_merge_checks_run_first.py` | DESIGN §8 *A round's checks run cheapest first*, over the real acceptance gate and re-drive, a real pytest closure and real merge-check scripts: a cheap red check rejects the round before its tests, measured once; a dearer check keeps its place; a re-drive group whose test comments go back takes no check first; a resume after a group a check rejected first reads that result from `vrec.steps` and runs neither the checks nor the tests again; `_ci_recorded_sec` and `_planned_test_sec` values. |
 | `test_near_tests_first.py` | DESIGN §8 *A round's near tests are measured first*, §9 *Discovery on a tree that may not ship*, over real repositories and a real pytest: the stage's files, memo and ledger; rejection and flake; no stage for an unknown reach or a forbidden scoped command; a keeper pays no file twice; the final conformer's loop, the acceptance gate and the re-drive driven whole; phase 5 running the closure and the deferred discovery; the log lines. |
 | `test_one_measurement_per_change.py` | DESIGN §8 *What ships is what was measured, once per change that can affect it*, over real git and a real confined pytest: a red run's verdict and IDs from one run, an identical tree and the ratchet's read of one not run, a leaf change running only its coupled tests with each carried file's own tree, a hub running what it reaches, a lockfile, config, fixture, document, deleted file, unknown language or test-less source running the whole command, a carried failure re-run, staleness by tree diff through a revert and a rollback, a forbidden command replaced then narrowed and never run, the round loop's regression compare across a narrowed result, and the real `_run_final_conformance` plus phase 5. |
