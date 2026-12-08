@@ -5035,6 +5035,19 @@ long,"* costing three misdiagnoses on 2026-08-06). Extracting the handler
 arm must split on `"\n    except "`, not a bare `"except "`, which
 truncates at the inner `except Exception:`.
 
+## `scripts/verify-strict-schemas.py` exit codes
+
+`tests/test_verify_strict_schemas_exit_codes.py` drives the maintainer
+script's `main()` offline — `token`, `send` and `time.sleep` stubbed, so no
+credentials, network or billable call — and pins how a response's status maps
+to an exit code. A 5xx (503) or an overloaded 529 on the **control** exits 3
+(inconclusive), not 2 (broken probe); the same statuses on a **schema** after
+a good control exit 3 and name the schema as unchecked, never 1 (rejected).
+The contrasts stay pinned: a control accepted (200) or refused with a non-400
+4xx (a retired model's 404) exits 2, and a schema's 400 exits 1. Before
+`gave_no_verdict` both sites hard-coded `(0, 429)`, so a busy server read as a
+broken probe on the control and as a rejected schema in the sweep.
+
 ## Task-reference globbing (`_glob_task_references`)
 
 `tests/test_task_file_globbing.py` covers a defect the same incident

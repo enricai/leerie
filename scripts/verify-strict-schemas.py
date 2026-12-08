@@ -45,9 +45,11 @@ Exit codes: 0 every schema compiles, 1 at least one was rejected, 2 the control
 failed — it was accepted (the probe cannot detect a rejection, so a pass would
 mean nothing) or refused with something other than a schema rejection's 400
 (a retired `MODEL` answers 404, so every schema would read as rejected),
-3 inconclusive — at least one schema never got a verdict, because it was
-throttled or the request timed out. 3 is not a pass: a schema with no verdict
-is unchecked, and the summary names which ones so a re-run can settle them.
+3 inconclusive — the control or at least one schema never got a verdict,
+because the request was throttled (429), the server failed or was overloaded
+(5xx, including 529), or the request timed out. 3 is not a pass: a schema
+with no verdict is unchecked, and the summary names which ones so a re-run
+can settle them.
 """
 from __future__ import annotations
 
@@ -137,6 +139,18 @@ def send(tool: dict, tok: str) -> tuple[int, str, float]:
             time.monotonic() - started
 
 
+def gave_no_verdict(status: int) -> bool:
+    """Whether a response says nothing about the schema it carried.
+
+    A schema rejection is a 400. Throttling (429), a server failure or overload
+    (5xx, 529 included) and a transport failure (0) are the API not answering,
+    which is no information either way: the request would have to be re-sent to
+    learn anything. Both the control and the sweep classify through this one
+    predicate so neither can read a busy server as a verdict.
+    """
+    return status in (0, 429) or status >= 500
+
+
 def message_of(resp: str) -> str:
     try:
         return json.loads(resp)["error"]["message"]
@@ -153,17 +167,17 @@ def main() -> int:
     # and every "ok" below is worthless.
     status, resp, _ = send(tool_for(names[0], harden=False), tok)
     print(f"control (strict, un-hardened): {status}  {message_of(resp)[:140]}")
-    if status == 429 or status == 0:
+    if gave_no_verdict(status):
         print("no verdict on the control — re-run later.")
         return 3
     if status == 200:
         print("\nCONTROL PASSED — the probe cannot detect a rejection. "
               "Something changed upstream; fix this before trusting a sweep.")
         return 2
-    # A schema rejection is a 400. Any other refusal — a retired MODEL's 404,
-    # an expired credential's 401 — refuses every request whatever its schema,
-    # so it says nothing about the control and would report every schema
-    # below as rejected.
+    # A schema rejection is a 400. Any other 4xx refusal — a retired MODEL's
+    # 404, an expired credential's 401 — refuses every request whatever its
+    # schema, so it says nothing about the control and would report every
+    # schema below as rejected. (A 5xx is no verdict, settled above.)
     if status != 400:
         print(f"\nCONTROL REFUSED WITH {status}, NOT A SCHEMA REJECTION — every "
               "request will be refused the same way; fix this before trusting "
@@ -178,11 +192,11 @@ def main() -> int:
         status, resp, secs = send(tool_for(name, harden=True), tok)
         if status == 200:
             print(f"  ok   {name:24} {secs:6.1f}s")
-        elif status in (0, 429):
-            # Throttled or a transport failure: no information about this
-            # schema either way. Keep going — the remaining schemas are still
-            # worth checking, and abandoning the run would discard every
-            # verdict already earned.
+        elif gave_no_verdict(status):
+            # Throttled, overloaded or a transport failure: no information
+            # about this schema either way. Keep going — the remaining schemas
+            # are still worth checking, and abandoning the run would discard
+            # every verdict already earned.
             no_verdict[name] = message_of(resp)
             print(f"  ??   {name:24} {secs:6.1f}s  {no_verdict[name][:120]}")
         else:

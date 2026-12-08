@@ -4222,10 +4222,14 @@ the **live API** (kept outside `pytest.ini`'s `testpaths` so the suite stays
 LLM-free) and exits 0 (all compile) / 1 (rejection) / 2 (control not
 rejected with the 400 a schema rejection returns — accepted, or refused for
 another reason such as a retired model's 404 — so the probe is
-untrustworthy) / 3 (inconclusive — throttled or
-timed out; not a pass). Re-run after editing `SCHEMAS` or `_strictify_schema`.
+untrustworthy) / 3 (inconclusive — the control or a schema got no verdict:
+throttled (429), a server failure or overload (5xx, 529 included) or timed
+out; not a pass). One predicate, `gave_no_verdict`, classifies both the
+control and the sweep, so a busy server never reads as a broken probe (2) or a
+rejected schema (1). Re-run after editing `SCHEMAS` or `_strictify_schema`.
 Pinned by `test_every_object_shape_is_hardened` and
-`test_no_schema_has_an_unhardened_object_shape`.
+`test_no_schema_has_an_unhardened_object_shape`; the exit codes, offline, by
+`tests/test_verify_strict_schemas_exit_codes.py`.
 
 **All schemas in `SCHEMAS` compile**, but two needed restructuring beyond
 mechanical hardening: `planner` refused as "too complex" from many optional
