@@ -19421,10 +19421,11 @@ detection's shape, for every item its judge read. This adds evidence and
 decides nothing: no verdict, `by`, evidence text or outcome reads it.
 
 **Reads that split on unchanged lines are a reading of the task, asked
-once.** Every delivery-judge read — the pre-pass and its recheck, final
-detection, a re-drive's re-check, the re-stamp on the tree that ships —
-returned its own 2-of-3 majority and replaced the verdict before it. That
-is right when the item's code changed. When the lines that decide it did
+once.** Every judge read of a required item — the pre-pass and its
+recheck, final detection, a re-drive's re-check, the re-stamp on the tree
+that ships, and the delivery ratchet's in-tree judge, whose verdict decides
+whether a round is kept — returned its own majority and replaced the
+verdict before it. That is right when the item's code changed. When the lines that decide it did
 not, two reads that disagree are two readings of what the task asks, and
 the verdict is whichever draw came last. Measured on one target
 repository's run (#809): a whole-change constraint item ("the fix names no
@@ -19476,6 +19477,29 @@ verdict) and the verdict applied. The verdict ledger carries it as the
 item's evidence, with the intent resolver among its checks (§14 *The
 verdict ledger*). No cap and no retry: the rule keys on what the lines are,
 not on how often they are read.
+
+*The ratchet's judge reads are reads of the item too* (#876). The ratchet
+samples the delivery judge's prompt and schema, and its verdict is the one
+a round's fate rests on, but its reads were never kept. Measured on one
+target repository's run: a round added a two-line path rule, and the
+ratchet's judge read the whole-change constraint item met on exactly those
+lines, 3 of 3, so the round was kept and the next one built on it. Only the
+re-read of met items after the re-drive budget was spent read it unmet,
+quoting the same lines byte for byte. With no earlier read kept, nothing
+split: the later draw replaced the earlier one and the run ended
+`unconverged`, no worker and no resolver having acted on the reading. So
+each ratchet read is kept and compared like any other, on the commit it
+read, whichever reader came first. A settled answer applies to it by the
+same rule, with what a ratchet verdict means: `no` keeps the item met on
+that commit, so an unmet draw on the settled lines is no regression; `yes`
+makes it unmet, and it is the round's regression — rolled back, the settled
+unmet parts its target — only when the round brought a settled line in (a
+settled line absent from the round's start commit). When every settled
+line stood at the start too, the item was unmet there under the same
+ruling: rolling the round back removes nothing, and every later round would
+be rolled back for it, so the round is kept, the item's met evidence is not
+carried forward, and the next delivery-judge read of the item applies the
+ruling.
 
 **Every item the tree that ships reports met passed detection's bar on
 it.** The re-check reaches only the items the re-drive routed. Every other
