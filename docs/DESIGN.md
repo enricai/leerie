@@ -15846,7 +15846,20 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   words — a mechanical string check; otherwise the field is ignored and
   the item is judged. One run per commit and command
   (`passing_command_runs`): every pass that reads the item on that commit
-  reads the same exit code.
+  reads the same exit code. **A settlement in code is a check, and it is
+  recorded where the verdict is.** Whichever way code settles an item —
+  a command's exit code, a path-unchanged diff — the settlement writes
+  what settled it (its kind, met or not, the commit it was read on, and
+  its evidence: the command, its exit code and where that came from, or
+  the paths, the base they were compared from and the files that
+  changed) onto the record of the pass that read it, the item's row and
+  a re-drive's re-read of it, exactly as a judge's samples or a
+  falsifier's probes are. Measured (0.113.139): three items "`<command>`
+  passes" settled met by exit code on the shipped commit carried no
+  check and no evidence, so the run's report read each as a `met` no
+  check read on the shipped tree — the false-done signature (#702) — on
+  a correct verdict. A `met` whose record names no check then means
+  only that nothing read it.
 - **A test outcome is the failing-test-ID diff's to settle, never prose —
   but the diff settles only "existing tests do not newly fail".** A "no
   regressions" item says more than that: behaviour the base had that no
@@ -31331,12 +31344,16 @@ nothing to call: persisting it is recording it.
 **Each event carries what produced the verdict, read from the verdict's own
 record:** the previous and new verdict; `by`, the checks that decided an unmet;
 `checks`, the checks recorded on it (a re-drive re-read supersedes the
-detection judge; the falsifier; the failing-test-ID diff; the ratchet, for a
+detection judge; the falsifier; the failing-test-ID diff; a settlement in
+code, named by its kind — a command's exit code (`passing_command`), a
+path-unchanged diff (`untouched_paths`); the ratchet, for a
 `met` it took back unread — never the detection judge whose record the row
 still carries; the operator only when one acted); the commit it was read on and
 its tree, where the reading recorded one (a re-check records the tree of the
 commit it read); the evidence ids
-(falsifier probe files, new failing test ids, judged locations, a satisfied
+(falsifier probe files, new failing test ids, judged locations, a code
+settlement's command, exit code and command-record label or its paths and
+changed files, a satisfied
 subtask's evidence, an operator's acceptance record); the re-drive round and
 group; and the reason of a verdict no check produced (a promotion, a
 settlement, an operator acceptance, a drop). Its `calls` are the `call_id`s of
