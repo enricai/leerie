@@ -174,7 +174,9 @@ def test_a_round_that_turns_the_merge_checks_red_is_rolled_back_named(
     # The final pass reads round 2's measurement: green, not run again.
     fin = w.st.data["ci_parity"]["final"]
     assert fin["sha"] == final and fin["unmet"] == []
-    assert fin["reused"] == "repair redrive-r2g0"
+    # Every check, from round 2's measurement: none run again.
+    assert fin["read"] == {i: "repair redrive-r2g0" for i in fin["results"]}
+    assert len(fin["read"]) == 4
 
 
 def test_a_check_already_red_at_the_rounds_start_is_not_the_rounds(
@@ -292,5 +294,5 @@ def test_measured_commits_are_bounded(leerie, tmp_path, keep, monkeypatch):
                                                   "log": "/l"}}, f"m{i}")
     memo = st.data["ci_parity"]["measured"]
     assert list(memo) == [f"sha{i}" for i in range(6 - keep, 6)]
-    assert memo["sha5"]["results"] == {"c": {"passed": True}}
+    assert memo["sha5"]["results"] == {"c": {"passed": True, "by": "m5"}}
     json.dumps(memo)

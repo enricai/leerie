@@ -15850,7 +15850,12 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   words — a mechanical string check; otherwise the field is ignored and
   the item is judged. One run per commit and command
   (`passing_command_runs`): every pass that reads the item on that commit
-  reads the same exit code. **A settlement in code is a check, and it is
+  reads the same exit code. A run of a CI check's argv is that check's
+  measurement on that commit, and is kept where every CI pass reads one
+  (`ci_parity.measured`, *One record per check and commit*, §8 *A kept
+  repair keeps the repository's merge checks green*): the check's own job
+  runs it the same way, from a fresh checkout with its own prerequisites.
+  **A settlement in code is a check, and it is
   recorded where the verdict is.** Whichever way code settles an item —
   a command's exit code, a path-unchanged diff — the settlement writes
   what settled it (its kind, met or not, the commit it was read on, and
@@ -24311,6 +24316,45 @@ last kept round's measurement, 1,680 s are added, in 3 runs: 87580f62
 41 s, navegando a70fb4a6 1,292 s, web 6f147a0c 348 s. The rest pay nothing
 extra. B\* runs only on a red gate, which is when the round is rolled
 back.
+
+**One record per check and commit.** *Built 2026-12-08 (#828; found by a
+finished run's telemetry audit).* **Invariant:** a gating check's
+measurement on a commit is kept in the commit's one record
+(`ci_parity.measured[sha].results[id]`), whichever path measured it, and
+each result names that path (`by`); every reader — the final pass, a
+round's start, the delivery re-drive, a required item whose command is the
+check's argv — takes it from there. A check kept green on a commit is never
+run again there for its own verdict: only as set-up before a later check
+that must run, or, red, for B\*.
+
+*Root cause.* The record was shared in one direction only. A required item
+"`<build>` passes" read the record before running, but its own run of the
+check was kept only in the item's memo (`passing_command_runs`); and the
+final pass read a commit's record only when it held every gating check
+green, else measured them all. Measured (0.113.139, a TypeScript
+repository): the delivery gate ran the item commands `typecheck` and
+`build` on the shipped commit at 22:19 and 22:22; the final pass, three
+and a half hours later on the same commit and tree, made a fresh checkout,
+installed it (65 s) and ran both again (59 s and 528 s): about 10.5 min
+of measurement and 1 min of install on the run's critical path.
+
+*The rule.* Writing merges: a measurement replaces only the checks it
+measured on that commit and keeps the rest. A result stands for a check
+only when it carries every part the check measures — a gate's
+pass/fail, a diagnostic ratchet's diagnostics (or its strict run's record
+that it gave no measurement, §9 *A merge check's run that gives no measurement
+is no verdict*), a coverage ratchet's percentages — so an item's run of a gate's argv never stands in for the
+same check's ratchet half. The final pass reads every check whose result
+on the commit stands for it and, for a gate, passed. The rest run; and
+since a check may read what an earlier one built and nothing but the
+recorded order says which (*A merge check's rerun sees what its
+measurement saw*), it measures, in one tree, every check in recorded order
+up to the last one that must run, and reads the checks after it. With
+nothing to run it makes no checkout at all. A red gate is always measured
+in that tree, since its B\* reruns need the tree that found it red. An
+item's run is the check's measurement because it runs as the check's own
+CI job does: a fresh checkout of the commit, installed, the check's own
+prerequisites first (§8 *Code settles what code can*).
 
 Running only the checks a round's diff can reach was not adopted, because
 it cannot be decided soundly. A typecheck's or a build's reach is the

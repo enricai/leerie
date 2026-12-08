@@ -12553,3 +12553,38 @@ all 15 fail, and there `_unmeasured_on_shipping_tree` returns nothing, so
 the deleted-script run decides `done`. With each part undone alone: the
 baseline's drop, 1 fails; `_ci_measure`'s, 3; the final pass's, 2; the
 shipping-tree reason, 1; the round's, 1.
+
+## One record per merge check and commit (#828)
+
+A required item whose command is a gating merge check's argv ran that check
+on the shipped commit, and the final CI pass then ran it again on the same
+commit in a fresh checkout: the item's run was kept only in the item's memo,
+and the final pass read a commit's record only when it held every gating
+check green. `tests/test_ci_one_record_per_check_and_commit.py` drives the
+real `_passing_command_verdict` → `_passing_command_run` → `_ci_run` →
+`_ci_remember` and the real `_run_ci_parity_final` → `_ci_measure`; only
+`_run_contained` (recording each argv, returning its exit code), the kept
+checkouts, the install, the head and diff reads and the B\* confirm are
+stubbed. Pinned: an item's run of a check's argv is kept in
+`ci_parity.measured` as that check's result, `by: "item-commands"`
+(`test_an_items_run_of_a_checks_argv_is_that_checks_record`); every check
+recorded green makes no checkout and runs nothing, the final results read
+from the record
+(`test_every_check_recorded_green_makes_no_checkout_and_runs_nothing`); a
+missing first check runs alone and the rest are read
+(`test_a_missing_first_check_runs_alone_and_the_rest_are_read`); a missing
+last check runs after every check recorded before it
+(`test_a_missing_last_check_runs_after_every_check_recorded_before_it`); a
+recorded red gate is measured in the tree B\* reruns
+(`test_a_recorded_red_gate_is_measured_in_the_tree_b_star_reruns`); a
+gate-only result never stands for the same check's diagnostic ratchet
+(`test_a_gate_only_result_never_stands_for_a_checks_ratchet_half`); and a
+later measurement keeps the commit's other results
+(`test_a_later_measurement_keeps_the_commits_other_results`); and a
+ratchet's recorded `strict_unmeasured` is read as no verdict, never run
+again (`test_a_ratchets_recorded_no_measurement_is_read_never_run_again`).
+All eight fail on origin/main. Each code change undone alone fails some:
+the item run not recorded 3, the record replaced instead of merged 3, a
+result held whatever parts it carries 1, every check run when one must 2, a
+recorded red gate read 1, only the last missing check run 2, a recorded
+`strict_unmeasured` not holding its ratchet 1.
