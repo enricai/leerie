@@ -2778,6 +2778,45 @@ tests/test_defect_standing_from_shipped_tree.py.
 tests/test_resolve_models.py and tests/test_resolve_efforts.py list
 `restatement_judge` (sonnet, effort medium).
 
+
+### Two new rows of one defect are one row (#886)
+
+`tests/test_new_rows_of_one_defect_one_row.py` pins DESIGN §9 *Two new rows
+of one defect are one row*, on the same harness (real `_run_pr_review`,
+`_run_final_conformance`, `_run_delivery_redrive`, `_redecide_final_defects`,
+`_restatement_links`, `_adjudicate_set_asides` and
+`_apply_shipped_set_aside_answers`; only `claude_p` stubbed). The shipped
+review reports one defect twice (`prs-0`, `prs-1`, on required item 0 at
+the same code), and the round sets both aside. Paths covered:
+- the judge names `prs-1` the same defect as `prs-0`, decided `yes`: one
+  refused row, of `prs-0`, beside the standing defect; one resolver call;
+  `same_defects` is `{"prs-1": "prs-0"}`;
+- nothing standing: the judge is still asked (two candidates), giving one
+  refused row and one resolver call;
+- the control, the judge linking neither: two refused rows and two resolver
+  calls, so words and lines are never compared in code;
+- the group's question left open: one open entry (the owner `prs-0`'s) and
+  one unsettled row; the operator's `yes` leaves one refused row;
+- a reported row in the group: it is the one row, and the set-asides' `yes`
+  adds none;
+- that group left open: its open entry's `same_as` is the reported row's
+  key, so the operator's `yes` adds no refused row beside it;
+- a group reaching `defect-1` through `prs-1`: the link is every member's;
+  one question; `no` takes the standing defect out, and `yes` keeps exactly
+  that row;
+- `_restatement_groups`, `_restatement_owner` and `_restatement_issues` on
+  values: a chain to a standing defect, a cycle, a self-link and an unknown
+  id.
+
+On origin/main 8843ee997 (with this file copied in), all 9 tests fail. Main
+rejects an answer naming a candidate as no answer, and with nothing
+standing it never asks the judge. Each code change undone fails at least
+one test:
+- the owner skip in `_adjudicate_set_asides`: seven fail;
+- the judge asked only with standing defects: five fail;
+- the reported row's key left out of the open entry's `same_as`
+  (`_grouped_reported_keys`): one fails.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery

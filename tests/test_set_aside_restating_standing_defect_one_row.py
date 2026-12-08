@@ -312,7 +312,7 @@ def test_an_answer_is_checked_for_completeness(leerie):
                                {"id": "pr-9", "same_as": ""}]},
                   cands, 2) == [
         "`reported-0`: `same_as` `defect-2` is no standing defect's "
-        "`defect_id`",
+        "`defect_id` and no other candidate row's `id`",
         "`prs-0` is answered more than once",
         "`pr-9` is not a candidate row's id"]
     assert issues({"answers": []}, cands, 2) == [
