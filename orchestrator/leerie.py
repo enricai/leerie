@@ -14612,6 +14612,29 @@ def _command_facts_sync(cwd: str | None,
                          _command_facts(cwd, sandbox)).result()
 
 
+# What stands, in a command's identity, for a location leerie put into its
+# argv for its own bookkeeping (`_command_identity`).
+COMMAND_OWN_PLACEHOLDER = "<leerie>"
+
+
+def _command_identity(argv: list[str], run_dir: Path) -> list[str]:
+    """`argv` as "the same command" is compared (DESIGN §14 *Every
+    repository command leaves one record*): every path under the run's
+    measurement directories — a report or coverage location leerie named
+    per label or at random — and the name of the database leerie's wrapper
+    starts for this one command (`_test_db_argv`) replaced by
+    `COMMAND_OWN_PLACEHOLDER`, so two runs of one command on one tree are
+    one command whatever leerie collected their output into."""
+    root = re.escape(str(Path(run_dir).resolve() / MEASURE_DIRNAME) + "/")
+    own = re.compile(root + r"[^\s'\"]*")
+    out = [own.sub(COMMAND_OWN_PLACEHOLDER, a) for a in argv]
+    if (len(out) >= 5 and out[0] == "bash"
+            and out[1] == str(SANDBOX_DB_SCRIPT) and out[4] == "--"):
+        name = out[3]
+        out = [a.replace(name, COMMAND_OWN_PLACEHOLDER) for a in out]
+    return out
+
+
 def _record_command(argv: list[str], *, label: str | None, facts: dict,
                     start: str, t0: float, outcome: str,
                     rc: int | None) -> None:
@@ -14626,7 +14649,8 @@ def _record_command(argv: list[str], *, label: str | None, facts: dict,
     _append_ndjson(run_dir / COMMANDS_RECORD_NAME, {
         "ts": now(), "run_id": run_dir.name, "purpose": why.purpose,
         "rerun_reasons": list(why.reasons), "label": label,
-        "argv": list(argv), **facts, "start": start, "end": now(),
+        "argv": list(argv), "identity": _command_identity(argv, run_dir),
+        **facts, "start": start, "end": now(),
         "duration_sec": round(time.monotonic() - t0, 3),
         "outcome": outcome, "rc": rc})
 
@@ -34395,13 +34419,21 @@ def _report_rounds(rounds: list[dict] | None,
                          if a["outcome"] != "kept"]}
 
 
+def _record_identity(r: dict) -> object:
+    """A command record's identity, or its argv when it was written before
+    records carried one."""
+    return r["identity"] if "identity" in r else r.get("argv")
+
+
 def _report_commands(records: list[dict]) -> dict:
     """The repository commands' time by purpose and how they ended, and the
     redundant time: every run of a command after the first (by start) with
-    the same argv on the same clean tree — and, for a held-out file, the same
-    placed and replaced content — split by whether the run asked for it (a
-    recorded `rerun_reasons`) or not. The working directory is no part of
-    "the same": two views of one tree are one tree."""
+    the same identity (`_command_identity`: its argv without leerie's own
+    output locations; the argv of a record written before identities were)
+    on the same clean tree — and, for a held-out file, the same placed and
+    replaced content — split by whether the run asked for it (a recorded
+    `rerun_reasons`) or not. The working directory is no part of "the
+    same": two views of one tree are one tree."""
     def secs(r: dict) -> float:
         return float(r.get("duration_sec") or 0.0)
 
@@ -34414,7 +34446,7 @@ def _report_commands(records: list[dict]) -> dict:
         row["seconds"] += secs(r)
         if r.get("tree") and r.get("dirty") is False:
             groups.setdefault(json.dumps(
-                [r.get("argv"), r.get("tree"), r.get("placed"),
+                [_record_identity(r), r.get("tree"), r.get("placed"),
                  r.get("replaced")], sort_keys=True), []).append(r)
     redundant = {"count": 0, "seconds": 0.0,
                  "asked": {"count": 0, "seconds": 0.0},
@@ -34431,7 +34463,7 @@ def _report_commands(records: list[dict]) -> dict:
         redundant["count"] += len(again)
         redundant["seconds"] += sum(secs(r) for r in again)
         redundant["commands"].append({
-            "argv": runs[0].get("argv"), "tree": runs[0].get("tree"),
+            "argv": _record_identity(runs[0]), "tree": runs[0].get("tree"),
             "purposes": sorted({str(r.get("purpose")) for r in runs}),
             "runs": len(runs),
             "redundant_seconds": round(sum(secs(r) for r in again), 3)})
@@ -56489,6 +56521,10 @@ _DEPS_INSTALLED: set[str] = set()
 # measurement*). A successful install drops the entry. Stale entries are
 # harmless — a tree not in `_DEPS_INSTALLED` installs afresh.
 _DEPS_FAILED: dict[str, int] = {}
+# Every path this process has run the install recipe at, never dropped:
+# unlike `_DEPS_INSTALLED`, it outlives the tree at the path, so a tree made
+# again there is told from a path never installed at (`new_path`).
+_INSTALL_PATHS: set[str] = set()
 # Why the last install in a tree failed (timeout / non-zero exit / error),
 # beside `_DEPS_FAILED`; read by `_acceptance_tree` so the reason travels
 # in `AcceptanceTreeError` instead of being dropped.
@@ -56542,7 +56578,14 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     else:
         # A fresh checkout at a path used before starts its own count.
         _DEPS_FAILED.pop(key, None)
+        if key not in _INSTALL_PATHS:
+            # Each path installs on its own (DESIGN §8 *A view moves to the
+            # next tip when the install's inputs are unchanged*), even where
+            # another path holds the same tree. A tree made again at a path already installed is
+            # no new path: installing it again is a re-run no rule asked for.
+            rerun = "new_path"
     _DEPS_INSTALLED.add(key)
+    _INSTALL_PATHS.add(key)
     ok = True
     recipe = (st.data.get("provision") or {}).get("recipe") or []
     # The repository's own install, as the repository runs it — its
@@ -73739,10 +73782,11 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                     out["budget_exhausted"] = True
                     break
                 obs: dict = {}
-                v = await _run_acceptance_file(
-                    st, _budget_caps(caps, left), str(wt), rel, log_path,
-                    f"acceptance-{label}-discover{i + 1}", cases_out=obs,
-                    place=tuple(place or ()), suite=suite)
+                with _command_purpose(reason="discovery_repeat"):
+                    v = await _run_acceptance_file(
+                        st, _budget_caps(caps, left), str(wt), rel, log_path,
+                        f"acceptance-{label}-discover{i + 1}", cases_out=obs,
+                        place=tuple(place or ()), suite=suite)
                 if obs.get("resource") and budget - (clock() - t0) <= 0:
                     # The budget, not the run, ended it: no evidence, and
                     # the round is not one run.

@@ -219,7 +219,8 @@ def test_an_install_run_again_over_a_kept_install_records_it(
     records (#804): every recipe entry — the one in a sub-directory too —
     names the kept install's key, the one the measurement after it names,
     with `install_reused` true and the reason `kept_outputs`. A fresh
-    install's records name no key and no reason, and are not kept."""
+    install's records name no key, are not kept, and give the one reason a
+    first install at a path has: `new_path` (#816)."""
     st, staging, caps, count = env
     # A second install entry in its own directory, which a lookup by the
     # command's directory could never match to the view.
@@ -249,7 +250,7 @@ def test_an_install_run_again_over_a_kept_install_records_it(
 
     assert [r["purpose"] for r in first] == ["install"] * 3
     assert [(r["install_key"], r["install_reused"], r["rerun_reasons"])
-            for r in first] == [(None, False, [])] * 3
+            for r in first] == [(None, False, ["new_path"])] * 3
     assert [r["cwd"] for r in again] == [str(v2), str(v2 / "pkg"), str(v2)]
     assert measured["install_key"] == \
         leerie._VIEW_INSTALLS[os.path.realpath(v2)][0]
@@ -262,7 +263,8 @@ def test_an_install_run_again_over_a_kept_install_records_it(
 def test_a_retried_install_says_why(leerie, env, monkeypatch):
     """A failed install run again on the same tree (`deps_install_retries`)
     is a re-run the run asked for: its records carry `install_retry`, the
-    first run's none (#804)."""
+    first run's only `new_path`, the reason of a first install at a path
+    (#804, #816)."""
     st, staging, caps, _count = env
     monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", st.run_dir)
     monkeypatch.setenv("FAIL_INSTALL", "1")
@@ -280,7 +282,7 @@ def test_a_retried_install_says_why(leerie, env, monkeypatch):
         leerie._forget_installs(staging)
         leerie._DEPS_FAIL_REASON.pop(os.path.realpath(staging), None)
     recs = _records(st)
-    assert [r["rerun_reasons"] for r in recs[:n]] == [[]] * n
+    assert [r["rerun_reasons"] for r in recs[:n]] == [["new_path"]] * n
     assert [r["rerun_reasons"] for r in recs[n:]] == [["install_retry"]] * n
     assert n == 2
 

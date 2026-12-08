@@ -31344,6 +31344,19 @@ forget. A line is appended when the command ends — exit, timeout or error —
 fsynced like every telemetry line, and carries:
 
 - its purpose (what the run started it for) and its argv;
+- its identity: the argv as "the same command" is compared, with every
+  location leerie put into it for its own bookkeeping replaced by one
+  placeholder — any path under the run's measurement directories (a
+  report, a coverage directory: *Leerie's runs of the repository's commands
+  are confined too*, the one place a measured command's output is written
+  outside its tree) and the name of the per-command database leerie's
+  wrapper starts (*No database server leerie starts is ever unconfined*).
+  Those are named per label or at random, so without it no two runs of
+  one held-out file, or of one failing-ID capture, ever share an argv, even
+  on the same tree with the same content: what a command is the same
+  command as is what it runs and measures, never where leerie collects its
+  output. It is read from the argv tokens leerie wrote, the same for every
+  language;
 - start and end time and how it ended (`exited` with its status, `timeout`,
   or `error`);
 - the tree it ran on as a measurement's memo names it — `HEAD^{tree}` of
@@ -31374,11 +31387,17 @@ fsynced like every telemetry line, and carries:
   a move that refused it;
 - for a held-out file, the SHA-256 of every file placed or replaced in its
   sandbox, so a held-out rerun is told from a new evaluation by content;
-- for a deliberate re-run, every reason it is one, outermost first (a B*
-  confirm, a discovery repeat or calibration, an unloaded file measured
-  again, a ratchet watch, an install's recipe run again over a moved view's
-  kept install or retried after the install failed). A re-run with none is
-  one nothing asked for.
+- for a deliberate re-run, every reason it is one, outermost first (a B\*
+  confirm, a discovery repeat — B\*'s and the held-out sets' alike — or
+  calibration, an unloaded file measured again, a ratchet watch, an
+  install's recipe run again over a moved view's kept install or retried
+  after the install failed, and an install at a path the run's process has
+  not installed at before, which §8 *A view moves to the next tip when the
+  install's inputs are unchanged* requires — a tree at another path
+  installs on its own — even when another path holds the same tree). A
+  re-run with none is one nothing asked for: a tree made again at a path
+  already installed, on the same commit, installs again with no reason,
+  and is counted.
 
 What leerie reads for a record is leerie's, never the command's: it is read
 before an install's opens are watched (*A view moves to the next tip when
@@ -31446,9 +31465,10 @@ It carries:
   `rollback` per rollback); with no round ledger, the rounds each item's
   verdicts were read in;
 - the repository commands' time by purpose and by how they ended, and the
-  redundant time: each run of a command after the first with the same argv on
-  the same clean tree (and, for a held-out file, the same placed content),
-  split by whether the run asked for it (a recorded re-run reason) or not;
+  redundant time: each run of a command after the first with the same
+  identity (its argv without leerie's own output locations, above) on the
+  same clean tree (and, for a held-out file, the same placed content), split
+  by whether the run asked for it (a recorded re-run reason) or not;
 - the worker calls by type;
 - every no-work decision — the satisfied probes, each subtask dropped before
   it ran (as already satisfied, settled by execution, or covered by an
