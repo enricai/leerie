@@ -12680,11 +12680,17 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_delivery_entry_cite_status(cite, entry, tree, record, cache=None) ->
   str` is a part's citation's status for the checklist entry it answers
   (DESIGN §8 *A part's citation of the hunk its own entry lists locates
-  code too*; #612): `ok` when `entry` is an `addition` entry, the cite's
-  span (`_delivery_cite_span`) is on the entry's `path` and shares a line
-  with its `line`–`end`, and `_delivery_cite_located` gives `ok`; else
-  `_verify_delivery_cite`'s status. `_delivery_part_entry(p, entries) ->
-  dict | None` is the entry of the checklist list `entries` whose
+  code too*, *So does a part's citation of the file its own member entry
+  lists*; #612, #891): `ok` when the cite's span (`_delivery_cite_span`)
+  falls in the entry's place (`_delivery_entry_place`) and
+  `_delivery_cite_located` gives `ok`; else `_verify_delivery_cite`'s
+  status. `_delivery_entry_place(entry) -> tuple[str, int, int] | None`
+  is `(path, lo, hi)`, the lines a checklist entry lists: an `addition`
+  entry's `line`–`end`, a set member's whole file (`1`–`sys.maxsize`:
+  a member is a place in it); None for an entry with no place (a declared
+  part, an `unlisted` set's entry, an empty `path`). A span shares a line
+  with the place when it is on its path and overlaps `lo`–`hi`.
+  `_delivery_part_entry(p, entries) -> dict | None` is the entry of the checklist list `entries` whose
   `checklist_index` is part `p`'s (typed integers only), None otherwise.
   Every reader of an item part's citations goes through it:
   `_delivery_verdict_check` (per part, when `entries` is the list),
