@@ -8649,7 +8649,7 @@ def _forget_installs(tree: Path) -> None:
     real = os.path.realpath(tree)
     for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
                  _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED,
-                 _KEPT_REBUILT):
+                 _KEPT_REBUILT, _KEPT_PREREQS):
         memo.pop(real, None)
     _DEPS_INSTALLED.discard(real)
     _DEPS_REUSED.discard(real)
@@ -56877,6 +56877,10 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         rerun = "kept_outputs"
     if not reused:
         files = set() if is_view else None
+        # The install runs again over what its prerequisites left: they run
+        # again after it (DESIGN §9 *What leerie's own setup wrote is the
+        # tree's setup state*).
+        _KEPT_PREREQS.pop(key, None)
         _INSTALL_OUTPUTS.pop(key, None)
         _VIEW_INSTALLS.pop(key, None)
         # A kept helper tree's memo is dropped at the start of a run of the
@@ -58568,8 +58572,18 @@ _INSTALL_REUSED: dict[str, bool] = {}
 _PREP_READS: dict[str, tuple[str, frozenset[str]] | None] = {}
 # tree realpath -> the snapshot of what its `install` entries made, the last
 # time leerie ran them there and they succeeded (a build's outputs are not
-# among them).
+# among them), in the state leerie's own setup last left them: a kept tree's
+# check prerequisites retake it (`_retake_setup_snapshots`).
 _INSTALL_OUTPUTS: dict[str, InstallSnapshot] = {}
+# kept tree realpath -> (the commit its prerequisites ran at, the
+# prerequisites run there that passed, or that are never run in any form
+# (`_ci_prepare`'s keys), the snapshot of the setup
+# they left — the install's outputs and the ignored paths they made, with
+# what they added — or None when it could not be told): what a move back to
+# that commit keeps, so they are not run again there (DESIGN §9 *What
+# leerie's own setup wrote is the tree's setup state*).
+_KEPT_PREREQS: dict[str, tuple[str, frozenset[str],
+                               InstallSnapshot | None]] = {}
 # What an install read in a view (DESIGN §8 *A view moves to the next tip
 # when the install's inputs are unchanged*): the tracked files and the
 # tracked directories its `install` entries opened there.
@@ -58798,19 +58812,40 @@ def _install_snapshot(tree: str | Path, outputs: Iterable[str]
     entries = _output_entries(tree, outs)
     if entries is None:
         return None
+    return _snapshot_of_entries(outs, entries)
+
+
+def _snapshot_of_entries(outputs: Iterable[str],
+                         entries: list[tuple[str, str]]) -> InstallSnapshot:
+    """The `InstallSnapshot` of `outputs` whose entries are `entries`
+    (`_output_entries`' sorted pairs)."""
     listing = zlib.compress(b"\0".join(os.fsencode(r) for r, _ in entries))
-    return outs, listing, _entries_digest(entries)
+    return tuple(sorted(outputs)), listing, _entries_digest(entries)
+
+
+def _snapshot_known(snap: InstallSnapshot) -> set[str]:
+    """The entries `snap` lists."""
+    return {os.fsdecode(r) for r in zlib.decompress(snap[1]).split(b"\0")
+            if r}
 
 
 def _install_intact(tree: str | Path, snap: InstallSnapshot) -> bool:
     """Remove every entry under the install's outputs it did not make (a
     tool's cache, a report), then True when every entry it made is there in
     the state it left it in."""
-    outs, listing, digest = snap
-    known = {os.fsdecode(r) for r in zlib.decompress(listing).split(b"\0")
-             if r}
-    entries = _output_entries(tree, outs, known)
-    return entries is not None and _entries_digest(entries) == digest
+    entries = _output_entries(tree, snap[0], _snapshot_known(snap))
+    return entries is not None and _entries_digest(entries) == snap[2]
+
+
+def _entries_as_recorded(entries: list[tuple[str, str]] | None,
+                         snap: InstallSnapshot) -> bool:
+    """True when `entries` (`_output_entries` of `snap`'s outputs, nothing
+    removed) hold every entry `snap` lists in the state it records — what
+    `_install_intact` would find, read without removing anything."""
+    if entries is None:
+        return False
+    known = _snapshot_known(snap)
+    return _entries_digest([e for e in entries if e[0] in known]) == snap[2]
 
 
 def _move_view(repo: Path, wt: Path, tip: str,
@@ -63776,8 +63811,12 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                       side: str, done: set[str] | None = None) -> float:
     """Install deps (the provision recipe) and run every selected check's
     prerequisites, each once, in order — once across calls that share
-    `done` (a tree kept for several sized passes). Failures are recorded by
-    the checks that then go red, not here. Returns its wall seconds: part
+    `done` (a tree kept for several sized passes), and in a kept tree once
+    per commit across its uses (`_KEPT_PREREQS`; one that failed runs again
+    at the next use), after which what they left is the tree's setup state
+    (`_retake_setup_snapshots`; DESIGN §9 *What leerie's own setup wrote is
+    the tree's setup state*). Failures are recorded by the checks that then
+    go red, not here. Returns its wall seconds: part
     of what the checks cost to reach a verdict (DESIGN §8 *A round's checks
     run cheapest first*)."""
     t0 = time.monotonic()
@@ -63785,34 +63824,120 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         str(tree), st, caps, log_path=st.run_dir / "logs" / "ci-parity.log",
         verbosity="quiet", label_prefix=f"ci-{side}", log_prefix="ci parity")
     done = set() if done is None else done
+    # In a kept tree, the prerequisites already run at its commit, across
+    # uses (DESIGN §9 *What leerie's own setup wrote is the tree's setup
+    # state*).
+    tkey = os.path.realpath(tree)
+    at = _KEPT_TREES.get(tkey)
+    held = _KEPT_PREREQS.get(tkey)
+    if at is None or held is None or held[0] != at[1]:
+        held = None
+    ran = set(held[1]) if held is not None else set()
+    todo: list[tuple[dict, int, dict, str, list[str] | None]] = []
     for rec in recs:
         for j, pre in enumerate(rec.get("prerequisites") or []):
-            argv = _ci_prereq_argv(pre)
             key = json.dumps([pre.get("cwd") or ".", pre.get("argv") or [],
                               _ci_requires_db(rec)])
-            if key in done or not pre.get("argv"):
+            if key in done or key in ran or not pre.get("argv"):
                 continue
             done.add(key)
-            if argv is None:
-                # Only what a CI runner's root can do (DESIGN §9 *A
-                # prerequisite runs in the form that needs no root*).
-                log(f"  ci parity: {rec['id']} prerequisite "
-                    f"{shlex.join(pre['argv'])[:200]} not "
-                    "run — it needs root, which no command here has; what it "
-                    "installs belongs in the image (.leerie/config.toml "
-                    "setup_packages)")
-                continue
-            # A prerequisite sets the tree up — a code generator, a browser
-            # or a sub-directory install — and reaches its inputs as an
-            # install does (DESIGN §6 *An install reaches its inputs*).
-            await _ci_run(argv, tree=tree,
-                          rec={"cwd": pre.get("cwd") or ".",
-                               "env": rec.get("env"),
-                               "requires": rec.get("requires")},
-                          st=st, caps=caps,
-                          label=f"{side}-{rec['id']}-pre{j}",
-                          kind=INSTALL_KIND)
+            ran.add(key)
+            todo.append((rec, j, pre, key, _ci_prereq_argv(pre)))
+    if not todo:
+        return round(time.monotonic() - t0, 3)
+    before = (await asyncio.to_thread(_setup_state_before, tkey, held)
+              if at is not None else None)
+    for rec, j, pre, key, argv in todo:
+        if argv is None:
+            # Only what a CI runner's root can do (DESIGN §9 *A
+            # prerequisite runs in the form that needs no root*).
+            log(f"  ci parity: {rec['id']} prerequisite "
+                f"{shlex.join(pre['argv'])[:200]} not "
+                "run — it needs root, which no command here has; what it "
+                "installs belongs in the image (.leerie/config.toml "
+                "setup_packages)")
+            continue
+        # A prerequisite sets the tree up — a code generator, a browser
+        # or a sub-directory install — and reaches its inputs as an
+        # install does (DESIGN §6 *An install reaches its inputs*).
+        run = await _ci_run(argv, tree=tree,
+                            rec={"cwd": pre.get("cwd") or ".",
+                                 "env": rec.get("env"),
+                                 "requires": rec.get("requires")},
+                            st=st, caps=caps,
+                            label=f"{side}-{rec['id']}-pre{j}",
+                            kind=INSTALL_KIND)
+        if not run["passed"] and not run.get("skipped"):
+            # Set nothing up: the tree's next use runs it again.
+            ran.discard(key)
+    if at is not None:
+        snap, setup = await asyncio.to_thread(
+            _retake_setup_snapshots, tkey, held, before)
+        made = _KEPT_INSTALLS.get(tkey)
+        if snap is not None and made is not None:
+            _KEPT_INSTALLS[tkey] = (made[0], snap, *made[2:])
+            _INSTALL_OUTPUTS[tkey] = snap
+            await asyncio.to_thread(_persist_kept_install, st, tkey)
+        _KEPT_PREREQS[tkey] = (at[1], frozenset(ran), setup)
     return round(time.monotonic() - t0, 3)
+
+
+def _setup_state_before(key: str, held: tuple | None
+                        ) -> tuple[list[tuple[str, str]], set[str]] | None:
+    """The kept tree `key`'s setup state just before a batch of its check
+    prerequisites: every entry under the outputs its setup snapshot covers
+    (`held`'s, else the install's), nothing removed, and its ignored paths.
+    None when it is not as leerie's setup last left it (`_entries_as_recorded`)
+    or cannot be read: the batch's result is then adopted by nothing."""
+    made = _KEPT_INSTALLS.get(key)
+    if made is None:
+        return None
+    ref = held[2] if held is not None and held[2] is not None else made[1]
+    entries = _output_entries(key, ref[0])
+    ignored = _ignored_paths(key)
+    if ignored is None or not _entries_as_recorded(entries, ref):
+        return None
+    return entries, ignored
+
+
+def _retake_setup_snapshots(key: str, held: tuple | None,
+                            before: tuple[list[tuple[str, str]], set[str]]
+                            | None
+                            ) -> tuple[InstallSnapshot | None,
+                                       InstallSnapshot | None]:
+    """After a batch of check prerequisites in the kept tree `key`, what
+    leerie's own setup left there (DESIGN §9 *What leerie's own setup wrote
+    is the tree's setup state*): the install's snapshot taken again over the
+    entries the install made, in the state the batch left them, and the
+    setup snapshot — the outputs before, with the ignored paths the batch
+    made beside the install's outputs, listing what was listed before and
+    every entry the batch added. `_ci_prepare` records them
+    (`_KEPT_INSTALLS`, `_INSTALL_OUTPUTS`, `_KEPT_PREREQS`). (None, None)
+    when `before` is None (the tree was not as leerie's setup left it, or
+    could not be read) or the tree cannot be read now: nothing is adopted,
+    the install's record stands, and a move keeps the install alone and
+    the prerequisites run again."""
+    made = _KEPT_INSTALLS.get(key)
+    after = _ignored_paths(key) if before is not None else None
+    if made is None or before is None or after is None:
+        return None, None
+    entries0, ignored0 = before
+    ref = held[2] if held is not None and held[2] is not None else made[1]
+    outs = {o.rstrip("/") for o in made[1][0]}
+    beside = {p.rstrip("/") for p in after - ignored0
+              if not any(p.rstrip("/") == o or p.startswith(o + "/")
+                         for o in outs)}
+    setup_outs = {o.rstrip("/") for o in ref[0]} | beside
+    entries = _output_entries(key, setup_outs)
+    if entries is None:
+        return None, None
+    seen = {r for r, _ in entries0}
+    listed = _snapshot_known(ref) | {r for r, _ in entries if r not in seen}
+    installs = _snapshot_known(made[1])
+    return (_snapshot_of_entries(
+                made[1][0], [e for e in entries if e[0] in installs]),
+            _snapshot_of_entries(
+                setup_outs, [e for e in entries if e[0] in listed]))
 
 
 async def _ci_discover(staging: Path, st: "State", caps: dict,
@@ -73658,6 +73783,10 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     removed as one (`_remove_acceptance_checkout`) and made again
     (`_acceptance_writer_checkout`), returned as a `CompletedProcess` whose
     `returncode` is 1 for a failed kind and whose `stderr` is the kind.
+    A move back to the commit its check prerequisites ran at keeps what
+    they left when it is as they left it (`_KEPT_PREREQS`, its setup
+    snapshot in place of the install's; DESIGN §9 *What leerie's own setup
+    wrote is the tree's setup state*).
     A rebuild records why the tree was not moved (`_KEPT_REBUILT`), which
     its install's command records carry as `kept_rebuilt` (DESIGN §8 *A kept
     tree's install survives a resume*). Either way the tree is opted into the view snapshot/key recording (`_KEPT_TREES`, read by
@@ -73698,9 +73827,23 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         recipe = (st.data.get("provision") or {}).get("recipe") or []
         now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
                                       made[2])
+        # Back at the commit its check prerequisites ran at, the tree keeps
+        # what they left when it is as they left it; anywhere else, or
+        # otherwise, the install alone, and they run again (DESIGN §9 *What
+        # leerie's own setup wrote is the tree's setup state*).
+        held = _KEPT_PREREQS.pop(key, None)
+        setup = (held[2] if held is not None and held[0] == tip
+                 and held[2] is not None
+                 and await asyncio.to_thread(
+                     lambda: _entries_as_recorded(
+                         _output_entries(wt, held[2][0]), held[2]))
+                 else None)
         if now is None or now[0] != made[0]:
             rebuilt = "inputs_changed"
-        elif await asyncio.to_thread(_move_view, repo, wt, tip, made[1]):
+        elif await asyncio.to_thread(_move_view, repo, wt, tip,
+                                     setup or made[1]):
+            if setup is not None:
+                _KEPT_PREREQS[key] = held
             _kept_install_moved(key, made, now)
             _KEPT_TREES[key] = (repo, tip)
             _KEPT_REBUILT.pop(key, None)
