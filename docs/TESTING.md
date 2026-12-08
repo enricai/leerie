@@ -8717,6 +8717,22 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   third; the queue ordered by item before ordinal fails the fourth; the
   pool sized by `len(todo) * k` with no empty-queue return fails the two
   resume tests.
+- `tests/test_falsifier_lanes_prepared_at_once.py` (5 test functions;
+  DESIGN §8 *A pool's checkouts are prepared at once, and each serves as
+  soon as it is ready*; #822): the real `_falsify_items`, with the kept
+  checkout, its install (a stand-in that sleeps for a set time per
+  checkout and records when it starts and ends) and the worker as
+  stand-ins. Every checkout's install starts before any one ends, and the
+  preparation takes less than the serial sum; with one slow lane every
+  sample runs on the ready lanes before it is done; a lane whose install
+  fails leaves the others serving; no lane ready is the
+  `"no falsifier checkout could be prepared"` skip, not a hang (a 30 s
+  `wait_for`); and a failed confirm checkout is the
+  `"dependency install failed"` skip only after every lane's install has
+  ended. Against the serial preparation (origin/main b4b83aded, before
+  #831) the first two and the last fail (installs strictly serial; no lane
+  prepared after the confirm skip) and the partial-failure and no-lane
+  cases pass, as guards on the new schedule.
 - `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
   4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
   `_falsifier_save_probe`, `_redrive_keep_both_schedule`,

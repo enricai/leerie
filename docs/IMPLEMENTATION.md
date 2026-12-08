@@ -13014,8 +13014,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   still to draw (`k` less the replayed ones, numbered after them) is one
   queue ordered by its ordinal `j` within its item, then the item's place
   in `indices` (DESIGN §8 *A free lane takes any item's next sample*).
-  An item with nothing left to draw is recorded then, and an empty queue
-  ends the call (`lanes: 0`) with no lane prepared. Otherwise
+  An item with nothing left to draw is recorded once the confirm checkout
+  is ready, and an empty queue then ends the call (`lanes: 0`) with no
+  lane prepared. Otherwise
   `min(max_parallel, len(queue))` lane checkouts `falsifier-lane<n>`
   (kept the same way), each installed once per call, are one pool, and
   each lane takes the queue's head whenever it is free. A
@@ -13023,6 +13024,23 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   starts; one of its samples still running finishes and is recorded. An
   item is recorded (and `persist` runs) when it has no sample queued or
   running, its `samples` in sample order.
+  The checkouts are prepared concurrently (DESIGN §8 *A pool's checkouts
+  are prepared at once, and each serves as soon as it is ready*): the
+  confirm checkout's preparation (checkout, install, `_ts_resolvable`,
+  the browser suite's `_ci_prepare`) starts before the replay and runs
+  beside it, and every lane's task starts as soon as the queue sizes the
+  pool. A lane's task makes its checkout, runs `_ensure_worktree_deps`
+  and, with a browser suite, its `_ci_prepare`, then serves the queue
+  once samples may start; one whose checkout or install fails serves
+  nothing. The confirm checkout's skips are decided first (each lane task
+  still being prepared is awaited, then serves nothing); an item with
+  nothing left to draw is recorded only after the confirm checkout is
+  ready. Samples start once one lane is ready, a lane still preparing
+  serving when it is done; the call is skipped (`"no falsifier checkout
+  could be prepared"`) only when every lane's task ended without a lane.
+  Every lane task is awaited before the call returns (`_gather_or_cancel`
+  over them, once samples start) and cancelled only when an exception
+  aborts the call.
   In a Prisma/PostgreSQL repo each sample's falsifier worker and each
   confirm-checkout command (`_capture_failing_test_ids`) is wrapped by
   `scripts/sandbox-db.sh` (§ *Isolation and the held-out sandbox (I3)*,
