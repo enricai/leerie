@@ -10233,6 +10233,38 @@ that set alone measured and added. Falsified by putting back the end's
 direct `_acceptance_remeasure_final` over every set: the first and third go
 red, the second (which measures everything either way) is the control.
 
+`tests/test_item_read_once_per_commit.py` (#823; DESIGN §8 *A finished read
+of an item is reused on the commit it was made on*) pins that an item's
+finished read of a commit is never drawn again there. It drives the real
+`_run_delivery_redrive` (only `claude_p` stubbed) as a pass that drives
+nothing — its budget spent — over detection of HEAD, with an earlier pass's
+record started on the base: no `delivery_judge` or `falsifier` call, item 0
+keeps detection's met, `start_sha` is this pass's. It drives the real
+`_restamp_verdict_on_head` (the read boundary `_redrive_recheck_items`
+recorded) back on a commit whose reads were kept while the gate describes
+another: nothing is read, the kept verdicts are put back; once an item's
+reads are dropped (a withdrawn probe), that item alone is read. It drives
+the real `_run_delivery_detection` (`claude_p` stubbed) over a verdict of
+another commit: no worker when every item has a kept read of HEAD, the
+judge and falsifier on the unread item only otherwise. Three cases read the
+rule's edges through the real helpers: a met row detection wrote is a read
+of the gate's commit; a row put back from another commit's read is not a
+read of the gate's commit; a re-check in which no sample inspected the item
+(`not_inspected`) is not kept, so the item is read again. On origin/main all
+8 are red: 5 on their assertions (three `delivery_judge` draws on the pass
+that drove nothing; `[0, 1]` read again on the returned-to commit; `[0, 1]`
+met-unread where detection read item 0; a judge and falsifier call, and
+`[0, 3]` judged, on the resumed detection) and 3 on a helper main lacks.
+Falsified one change at a time, each turning red the test named: the pass's
+start kept from the first pass (M1, the pass that drives nothing); no
+detection read counted (M2, the met row detection wrote); a row's commit
+inferred whatever reads are kept (M2b, the row put back); detection keeping
+no read (M2c, the partial resumed detection); no read put back (M3, the
+returned-to commit, the withdrawn probe and the row put back); detection
+reading every item (M4, both resumed detections); no read dropped on
+withdrawal (M5, the withdrawn probe); an uninspected re-check kept (the
+`not_inspected` case).
+
 ## An existing test's base form runs in place
 
 `tests/test_base_form_in_place.py` (DESIGN §8 *What an existing test pins on

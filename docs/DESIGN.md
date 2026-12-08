@@ -19177,9 +19177,11 @@ Every row's test-outcome part is then re-read from the diff of the tree
 that ships. That verdict is what `_decide_outcome` reads.
 
 **Every item verdict keyed to the tree that ships was read on it.** Which
-items still need a read on that tree is decided per item, from the commit
-that item was last read on (`redrive_recheck.sha`, or detection's
-`final_sha` for an item no re-check read), never from the commit the last
+items still need a read on that tree is decided per item, from the commits
+that item has a finished read on (`delivery_item_reads`, detection's and
+the re-checks' alike, *A finished read of an item is reused on the commit
+it was made on*; else its row's own `redrive_recheck.sha`, or for an item
+no read was kept of, detection's `final_sha`), never from the commit the last
 re-check ran on: the re-check after a round reads only the items that
 round's groups drove, so its commit says nothing of the others. Before
 this the end of the re-drive skipped its read of the items open at its
@@ -19194,6 +19196,43 @@ navegando 399f7c8b (0.65.0) items 82, 85, 86, 91 and 93 (`budget`), read
 on 775233fa while 52b66f72 shipped. The outcome and the PR said each was
 unmet on the tree that ships, and `_decide_outcome`'s "not read on the
 tree that ships" reason could not fire for them.
+
+**A finished read of an item is reused on the commit it was made on.** A
+read of a required item — detection's cited judge and falsifier, or a
+re-drive re-check at detection's bar — that finished is kept keyed to the
+commit it read (`delivery_item_reads`), one per commit, not only the
+item's last. Any later need to read that item on that commit — the end of a
+re-drive pass, a rollback back to it, the re-stamp of the tree that ships,
+detection on a resume — takes that read instead of drawing another. A new
+read happens only on another commit, or when no finished read exists there:
+the read crashed, was cut off, no sample inspected the item, or
+(detection) left the item unknown. One
+event changes an item's evidence without changing its commit: a probe
+withdrawn as not required by the task (*A probe the task does not ask for
+is withdrawn*) drops the item's kept reads, and it is read again without
+the probe. A read that raises an open intent question never finishes (the
+run stops inside it), so no kept read predates a reading's ruling.
+
+Each such repeat is a fresh draw of judge and falsifier samples on an
+unchanged tree. A verdict that can change only by resampling is variance,
+not evidence, and with repeats the run's outcome became whichever draw came
+last. Measured (#823, an unconverged TypeScript run, leerie 0.113.143 →
+0.113.146): the commit that shipped was read at detection's full bar four
+times with nothing changed between. Detection after a resume read items 0, 1
+and 2 met. A re-drive pass that drove nothing (its round ceiling reached)
+then read all three again, "since a kept group moved it" — no kept group
+had: the pass compared its end with the start of the first pass, a day
+earlier, and counted only re-check reads, so detection's read of that very
+commit was "not read". That draw flipped item 1 to unmet; a round, its
+flip-search across 21 kept groups and a rollback to the same commit
+followed, and the rollback read the commit a fourth time, the row having
+kept only the rolled-back round's read. About 61 minutes of repeated reads
+and 2 hours of induced work; item 1 shipped unmet on a commit detection had
+read met. And each of the run's eight resumes ran detection whole on a HEAD
+whose routed items carried re-check reads of that HEAD (about 2.9 hours).
+So: a re-drive pass compares its end with the commit it started on; both
+kinds of read count; returning to a commit restores its reads; and
+detection on a resume reads only the items with no finished read on HEAD.
 
 **A re-judge that crashed read nothing.** When the item re-judge raises,
 the re-check keeps each of its items unmet with the evidence it had, and
@@ -19338,8 +19377,9 @@ tell which items those are from what it holds. The ratchet judge's
 reach, chosen by the judge whose verdict is in question, and a sweep item
 reaches every file that renders a string. A diff names the files that
 moved, not the items that read them. So the rule takes them all. When the
-re-drive ends on a commit other than the one it started on, it collects
-every item that meets three conditions (`_redrive_met_unread`):
+re-drive pass ends on a commit other than the one this pass started on, or
+the verdict it holds is not of that commit, it collects every item that
+meets three conditions (`_redrive_met_unread`):
 
 - its row reads met, or every part of it other than its test outcome does;
 - the falsifier is asked about it (`_falsifier_item`: never `external`,
@@ -19347,7 +19387,9 @@ every item that meets three conditions (`_redrive_met_unread`):
   commit; an item typed
   `test_id_diff` is asked, the diff settling only its existing-tests part,
   *A test outcome is the failing-test-ID diff's to settle*);
-- no re-check read it on that commit.
+- no finished read of it — detection's or a re-check's — was made on that
+  commit (*A finished read of an item is reused on the commit it was made
+  on*).
 
 Each one is re-checked there as a routed item is: re-judged by the cited
 judge, then falsified afresh. A confirmed sample makes it unmet, with the
@@ -21148,8 +21190,10 @@ while staging's HEAD is still that commit: final delivery detection
 (`delivery_gate.unmet_final`, keyed `final_sha`), the held-out acceptance
 gate's final verdict (`acceptance.gate.final`, keyed `final_sha`) and the
 repository's merge checks (`ci_parity.final.sha`). On any other HEAD the
-verdict is measured again there: detection runs whole (judge and
-falsifier), after dropping the old verdict so that a detection that fails
+verdict is measured again there: detection reads every item with no
+finished read on HEAD (judge and falsifier) and takes the others' reads of
+HEAD (*A finished read of an item is reused on the commit it was made on*),
+after dropping the old verdict so that a detection that fails
 leaves none rather than one of another tree; the acceptance gate measures
 every set on HEAD with no repair round, its repair budget having been
 spent on the tree it repaired (a HEAD where nothing can be measured keeps
