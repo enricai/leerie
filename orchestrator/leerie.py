@@ -78272,7 +78272,8 @@ def _record_round_rollback(st: "State", worker: str, label: str, reason: str,
 ROLLBACK_CAUSES = frozenset({
     "interrupted", "unclean_tree", "protected_path", "clobbered_work",
     "worker_failed", "no_progress", "unfinished", "broke_heldout_case",
-    "broke_existing_test", "regressed_met_item", "red_merge_check",
+    "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
+    "red_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
     "heldout_unmeasurable"})
 
@@ -94125,6 +94126,18 @@ def _item_read_on(st: "State", row: object, sha: str,
     return not kept_anywhere and det_sha == sha
 
 
+def _redrive_met_items(st: "State") -> set[int]:
+    """The items `delivery_gate.items` reports met — the row, or its parts
+    other than the test outcome (`other_parts`). Taken before a re-drive
+    read is applied, it says which of the items that read holds unmet with
+    a confirmed probe were met before it (`flip_regressed[].was_met`; DESIGN
+    §8 *An item already unmet is tried too*)."""
+    return {r["item_index"]
+            for r in (st.data.get("delivery_gate") or {}).get("items") or []
+            if isinstance(r, dict) and isinstance(r.get("item_index"), int)
+            and (r.get("verdict") == "met" or r.get("other_parts") == "met")}
+
+
 def _redrive_met_unread(st: "State", sha: str) -> list[int]:
     """The items `delivery_gate.items` reports met — the row, or its parts
     other than the test outcome (`other_parts`) — that the falsifier is
@@ -94574,21 +94587,53 @@ def _ratchet_watch_accepted(rat: object) -> set[tuple[int, str]]:
             and isinstance(w.get("item_index"), int)}
 
 
+def _redrive_read_by_detection_bar(st: "State", indices: Iterable[int]
+                                   ) -> None:
+    """Have the next re-check read `indices` by detection's bar — the cited
+    judge, then the falsifier afresh on what it reads met
+    (`_redrive_recheck_items` re-reads an item by the sources of its
+    `delivery_gate.unmet_final` entry). Called for the items a landed flip
+    rollback flipped: the confirmed probe that made each unmet was read on
+    a commit no longer in staging's history, so it says nothing of the
+    restored tree, and re-running only that probe there (it passes on the
+    culprit's start by construction) would read met an item the tree still
+    fails (DESIGN §8 *A kept group that turns a met item's confirmed probe
+    from passing to failing is rolled back*: the flipped items are read
+    again on the restored commit by detection's bar). The entry stays, so a
+    judge that crashes keeps the item unmet."""
+    want = set(indices)
+    gate = st.data.get("delivery_gate")
+    if not isinstance(gate, dict):
+        return
+    gate["unmet_final"] = [
+        {k: v for k, v in u.items() if k != "evidence_by"} | {"by": ["judge"]}
+        if isinstance(u, dict) and u.get("item_index") in want else u
+        for u in gate.get("unmet_final") or []]
+    st.save()
+
+
 def _redrive_flip_note(i: int, item: str, smp: dict, *,
                        who: str = "re-drive attempt",
-                       short: str = "attempt") -> dict:
+                       short: str = "attempt", was_met: bool = True) -> dict:
     """The pending `control_regression` note a flip leaves for the next
     groups (DESIGN §8 *A kept group that turns a met item's confirmed probe
     from passing to failing is rolled back*): the ratchet's `met-item-<i>`
     note, its detail naming the probe's case and failure. `who` names the
     work that flipped it (an acceptance repair round's flip passes its own:
     *A held-out repair round that turns a confirmed probe from passing to
-    failing is rolled back*)."""
-    detail = (f"an earlier {who} made this required item, met "
-              "before it, unmet: the falsifier's probe case "
-              f"`{smp.get('case_id')}` passed on the tree before the "
-              f"{short} and failed on its commit (confirmed under B*), so "
-              f"the {short} was reverted. Keep it met: " + item[:400])
+    failing is rolled back*). An item unmet before the read that confirmed
+    the probe (`was_met` False) was not made unmet by the work: it broke
+    behaviour of the item the probe reads, which held before it (*An item
+    already unmet is tried too*)."""
+    flipped = (f"the falsifier's probe case `{smp.get('case_id')}` passed "
+               f"on the tree before the {short} and failed on its commit "
+               f"(confirmed under B*), so the {short} was reverted.")
+    detail = (f"an earlier {who} made this required item, met before it, "
+              f"unmet: {flipped} Keep it met: " + item[:400]
+              if was_met else
+              f"an earlier {who} broke behaviour of this required item, "
+              f"unmet before it, that held before the {short}: {flipped} "
+              "Fix the item without breaking that behaviour: " + item[:400])
     if smp.get("assertion_quote"):
         detail += ("\nThe probe's assertion: "
                    + str(smp["assertion_quote"])[:300])
@@ -96915,6 +96960,23 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             _redrive_base_form_unkept(rec, r_, g_, ge_["rollback_reason"])
         _redrive_defects_unkept(rec)
 
+    async def flip_culprits(ver: dict[int, dict],
+                            met_before: set[int]) -> list[tuple[dict, dict]]:
+        # Every item a read of a tree kept groups moved holds unmet with a
+        # confirmed probe is tried against those groups, whether it was met
+        # before the read or already unmet (DESIGN §8 *A kept group that
+        # turns a met item's confirmed probe from passing to failing is
+        # rolled back*, *An item already unmet is tried too*; #851).
+        out: list[tuple[dict, dict]] = []
+        for i, v in sorted(ver.items()):
+            smp = (_redrive_flip_probe({"falsifier": v.get("falsifier")})
+                   if v.get("unmet") and not v.get("crashed") else None)
+            c = (await _redrive_flip_culprit(st, caps, rec, i, smp)
+                 if smp is not None else None)
+            if c is not None:
+                out.append(({**c, "was_met": i in met_before}, smp))
+        return out
+
     async def roll_back_flips(culprits: list[tuple[dict, dict]]) -> None:
         # The earliest culprit goes, and every kept group after it.
         kept = _redrive_kept_groups(rec)
@@ -96926,10 +96988,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if (c["round"], c["group"]) == (first["round"],
                                                 first["group"])]
         reason = (
-            "its commit turned the confirmed falsifier probe of met item(s) "
-            "from passing on its start to failing on its commit (B*): "
-            + "; ".join(f"item {c['item_index']} ({c['case_id']})"
-                        for c in mine))
+            "its commit turned the confirmed falsifier probe of required "
+            "item(s) from passing on its start to failing on its commit "
+            "(B*): " + "; ".join(f"item {c['item_index']} ({c['case_id']})"
+                                 for c in mine))
+        causes = tuple(
+            cause for cause, met in (("regressed_met_item", True),
+                                     ("regressed_unmet_item", False))
+            if any(c["was_met"] is met for c, _s in culprits))
         label = f"r{first['round']}g{first['group']}"
         by_group: dict[tuple[int, int], list[dict]] = {}
         for c, _s in culprits:
@@ -96937,16 +97003,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         for r_, g_, ge_ in kept[at:]:
             if by_group.get((r_, g_)):
                 ge_["flip_regressed"] = by_group[(r_, g_)]
-        await roll_back_kept_from(kept, at, reason, ("regressed_met_item",))
+        await roll_back_kept_from(kept, at, reason, causes)
         rec.setdefault("flip_rollbacks", []).append({
             "group": label, "pre_sha": first["pre_sha"],
             "items": [c["item_index"] for c, _s in culprits]})
+        _redrive_read_by_detection_bar(st, [c["item_index"]
+                                            for c, _s in culprits])
         have = {n["key"] for n in rec["pending_controls"]}
         for c, smp in culprits:
             i = c["item_index"]
             if f"met-item-{i}" not in have and 0 <= i < len(normalized):
                 rec["pending_controls"].append(_redrive_flip_note(
-                    i, normalized[i]["item"], smp))
+                    i, normalized[i]["item"], smp, was_met=c["was_met"]))
         log(f"  delivery re-drive: {label} rolled back — {reason}")
         _save()
 
@@ -96972,15 +97040,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         _save()
         return True
 
-    async def reread_after_unfixed(label: str) -> tuple[dict, list, str]:
-        # The tree staging is back on after `roll_back_unfixed_defects`: what
-        # the rolled-back groups had fixed is open again, so the items open
-        # at the start and those driven are re-checked there, and the shown
-        # sets and the test-ID baseline measured again, as after a flip's
-        # rollback. Returns (F, ids_before, the re-checked commit).
+    async def reread_after_unfixed(label: str, also: Iterable[int] = ()
+                                   ) -> tuple[dict, list, str]:
+        # The tree staging is back on after `roll_back_unfixed_defects`, or
+        # after a flip's rollback found after a round: what the rolled-back
+        # groups had fixed is open again, so the items open at the start,
+        # those driven and `also` (the flipped items) are re-checked there,
+        # and the shown sets and the test-ID baseline measured again.
+        # Returns (F, ids_before, the re-checked commit).
         now = await _branch_head_sha(str(staging)) or ""
         redo = _reuse_item_reads(st, now, sorted(
-            set(start_items) | set(rec.get("items_driven") or [])))
+            set(start_items) | set(rec.get("items_driven") or [])
+            | set(also)))
         ver = await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging, redo)
         _redrive_apply_read(st, ver, now,
@@ -97505,6 +97576,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             now = await _branch_head_sha(str(staging))
             if routed_items and now and now != rechecked_sha:
+                met_before = _redrive_met_items(st)
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging,
                     _reuse_item_reads(st, now, sorted(routed_items)))
@@ -97512,6 +97584,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                     await _committed_tree_sha(str(staging)))
                 rechecked_sha = rec["items_rechecked_sha"] = now
                 _save()
+                # A probe this re-check confirmed that a kept group turned
+                # from passing to failing is that group's regression, met
+                # item or not: it goes now, and the next round is handed
+                # the note, never the regression as fresh evidence (DESIGN
+                # §8 *An item already unmet is tried too*; #851).
+                culprits = await flip_culprits(ver, met_before)
+                if culprits:
+                    await roll_back_flips(culprits)
+                    F, ids_before, rechecked_sha = await reread_after_unfixed(
+                        f"flip-r{rnd}", also=[c["item_index"]
+                                              for c, _s in culprits])
+                    H_known = None
+                    reread = True
             if routed_checks and now:
                 await _run_ci_parity_final(leerie_dir, st, caps)
             if held_mode:
@@ -97544,10 +97629,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                      *(u.get("item_index") for u in (st.data.get(
                          "delivery_gate") or {}).get("unmet_final") or []
                        if isinstance(u, dict))], final, det_sha)
+            # Every read below is of a tree kept groups moved: what each one
+            # confirms is tried against them, met item or not (DESIGN §8 *An
+            # item already unmet is tried too*; #851).
+            met_before = _redrive_met_items(st)
+            read_final: dict[int, dict] = {}
             if unread:
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, unread)
                 _redrive_apply_read(st, ver, final, final_tree)
+                read_final.update(ver)
             # A kept group whose ratchet failed left items unverified: they are
             # read once more on `final`; a read that crashes again leaves them
             # unknown and listed (review round 13 claims M1).
@@ -97558,6 +97649,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     leerie_dir, st, caps, models, efforts, staging, unv)
                 done_ = {i: v for i, v in ver.items() if not v.get("crashed")}
                 _redrive_apply_item_verdicts(st, done_, final, final_tree)
+                read_final.update(done_)
                 rr = _ratchet_record(st)
                 left = {k: v for k, v in (rr.get("unverified") or {}).items()
                         if not (str(k).isdigit() and int(k) in done_)}
@@ -97583,41 +97675,35 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # A judge that crashed read nothing: unknown and listed, never
                 # met, and the verdict is not re-keyed to `final` (below).
                 _redrive_apply_read(st, ver, final, final_tree)
-                # A met item whose confirmed probe passed on a kept group's
-                # start and fails on its commit, under B*, was regressed by
-                # that group: it is rolled back, not shipped (DESIGN §8 *A
-                # kept group that turns a met item's confirmed probe from
-                # passing to failing is rolled back*).
-                culprits: list[tuple[dict, dict]] = []
-                for i, v in sorted(ver.items()):
-                    smp = (_redrive_flip_probe({"falsifier": v.get("falsifier")})
-                           if v.get("unmet") and not v.get("crashed") else None)
-                    c = (await _redrive_flip_culprit(st, caps, rec, i, smp)
-                         if smp is not None else None)
-                    if c is not None:
-                        culprits.append((c, smp))
-                if culprits:
-                    await roll_back_flips(culprits)
-                    now = await _branch_head_sha(str(staging))
-                    now_tree = await _committed_tree_sha(str(staging))
-                    # What the rolled-back groups had fixed is open again,
-                    # and each flipped item reads met again only by
-                    # detection's bar, on the tree staging is back on.
-                    redo = _reuse_item_reads(st, now, sorted(
-                        set(start_items)
-                        | set(rec.get("items_driven") or [])
-                        | {c["item_index"] for c, _s in culprits}))
-                    ver2 = await _redrive_recheck_items(
-                        leerie_dir, st, caps, models, efforts, staging, redo)
-                    _redrive_apply_read(st, ver2, now, now_tree)
-                    rechecked_sha = rec["items_rechecked_sha"] = now
-                    F, _u = await measure(shown, "redrive-flip-rollback")
-                    H_known = None
-                    ids_before = await _redrive_test_ids(
-                        st, caps, staging, "redrive-ids-flip")
-                    reread = True
-                    _save()
-                    continue
+                read_final.update(ver)
+            # An item whose confirmed probe passed on a kept group's start and
+            # fails on its commit, under B*, was regressed by that group: it is
+            # rolled back, not shipped (DESIGN §8 *A kept group that turns a
+            # met item's confirmed probe from passing to failing is rolled
+            # back*).
+            culprits = await flip_culprits(read_final, met_before)
+            if culprits:
+                await roll_back_flips(culprits)
+                now = await _branch_head_sha(str(staging))
+                now_tree = await _committed_tree_sha(str(staging))
+                # What the rolled-back groups had fixed is open again, and
+                # each flipped item reads met again only by detection's bar,
+                # on the tree staging is back on.
+                redo = _reuse_item_reads(st, now, sorted(
+                    set(start_items)
+                    | set(rec.get("items_driven") or [])
+                    | {c["item_index"] for c, _s in culprits}))
+                ver2 = await _redrive_recheck_items(
+                    leerie_dir, st, caps, models, efforts, staging, redo)
+                _redrive_apply_read(st, ver2, now, now_tree)
+                rechecked_sha = rec["items_rechecked_sha"] = now
+                F, _u = await measure(shown, "redrive-flip-rollback")
+                H_known = None
+                ids_before = await _redrive_test_ids(
+                    st, caps, staging, "redrive-ids-flip")
+                reread = True
+                _save()
+                continue
             # The diff may have moved even when no item needed a re-check.
             _resettle_test_outcome_rows(st, final_tree)
             rec["items_rechecked_sha"] = final

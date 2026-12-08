@@ -19458,9 +19458,9 @@ A re-drive that keeps nothing pays nothing.
 
 **A kept group that turns a met item's confirmed probe from passing to
 failing is rolled back.** *Built 2026-11-10 (lane FL, barnacle 22a30525).*
-**Invariant:** no kept re-drive group ships a failure of a met item that a
-confirmed probe shows passing on the group's start and failing on its
-commit under B\*.
+**Invariant:** no kept re-drive group ships a failure of a required item,
+met or already unmet, that a confirmed probe shows passing on the group's
+start and failing on its commit under B\*.
 
 **The rule it revises, and why that rule was right.** The rule above said
 "A falsifier confirm is detection's verdict, not a reason to roll back".
@@ -19497,10 +19497,14 @@ through URL normalisation); 2dcb4cce item 8 across held-out repair round 1
 (a bare `aria-expanded` combobox made a trigger, which broke a layered
 widget of the item's own shape). Each flip names one group.
 
-**The rule.** After the end-of-re-drive read (*Every item the tree that
-ships reports met passed detection's bar on it*), each item it made unmet
-with a confirmed sample is tried against every kept group in the order
-they landed (`_redrive_flip_culprit`), less any whose per-repair watch
+**The rule.** Every read the re-drive makes of a tree its kept groups
+moved tries what it confirms: the re-check after each round of the items
+that round's groups drove, and, at the end of the pass, the reads of the
+open items, of the items a failed ratchet left unverified and of the met
+items (*Every item the tree that ships reports met passed detection's bar
+on it*). Each item one of those reads holds unmet with a confirmed sample,
+met before it or already unmet, is tried against every kept group in the
+order they landed (`_redrive_flip_culprit`), less any whose per-repair watch
 already measured that item (*An item's confirmed probe that a kept repair
 made pass is watched from that repair on*). The sample's saved probe runs as the
 falsifier's gates ran it: in a held-out sandbox over a pristine installed
@@ -19513,16 +19517,50 @@ Only a case failing on the commit and passing on the start goes to B\*,
 with the start as the base side. The first group B\* calls it new for is
 the culprit. Staging goes back to the earliest culprit's start through the
 one restore, which also takes every kept group after it, built on its
-commit. The culprit records the flip (`flip_regressed`) and the reason
-names the item and the probe's case. The item becomes a `control_regression`
-note for the next groups, the ratchet's `met-item-<i>` note naming the case,
-its assertion and its failure, as #355 does for a merge check. Then the
-items that were open at the start, those the rolled-back groups drove and
-the flipped items are read again on the restored commit by detection's
-bar, and the round loop resumes. A member with a round left gets the note
-and tries again; one with none leaves the item it was driving unmet, as it
-was before the re-drive. The end of the pass then runs again, even on the
-start commit, since its verdicts described a tree that no longer ships.
+commit. The culprit records the flip (`flip_regressed`, with whether the
+item read met before the read that confirmed it, `was_met`) and the reason
+names the item and the probe's case; its typed cause is a met item
+regressed, or an unmet item regressed (*A rollback says why*). The item
+becomes a `control_regression` note for the next groups, the ratchet's
+`met-item-<i>` note naming the case, its assertion and its failure, as
+#355 does for a merge check; for an item already unmet the note says the
+behaviour the probe reads held before the attempt and must hold while the
+item is fixed. Then the items that were open at the start, those the
+rolled-back groups drove and the flipped items are read again on the
+restored commit by detection's bar, and the round loop resumes. A flipped
+item is read there by its cited judge and then the falsifier afresh, never
+by re-running the probe that flipped: that probe was confirmed on a commit
+no longer in history and passes on the culprit's start by construction, so
+re-running it alone would read met an item the restored tree still fails
+(an item unmet before the culprit, its judge's evidence included). A member
+with a round left gets the note and tries again; one with none leaves the
+item it was driving unmet, as it was before the re-drive. A flip found at
+the end of the pass runs the end of the pass again, even on the start
+commit, since its verdicts described a tree that no longer ships; one found
+after a round goes straight to the next round.
+
+**An item already unmet is tried too.** *Issue #851.* Measured (a
+TypeScript target repository, leerie 0.113.129 → 0.113.138, 2026-12-08):
+an item "fix the root cause … and no regressions in existing tests" was
+unmet from detection on, and one merged group ran five rounds, every one
+kept. Each re-check after a round held the item unmet on a *new* confirmed
+probe that passed on the run's start and failed on the round's commit; the
+round-3 case is attributable by inspection (the constant both samples cite
+occurs 0 times on round 3's start and 2 times on its commit). The search
+above then ran only on the end-of-pass read of met items, and the ratchet's
+regressed check covers only the items met before the round, so nothing
+asked whether a kept group wrote the regression: each round got the last
+one's regression as fresh evidence, traded it for another, and the
+re-drive ran past the round cap on never-handed keys until its time budget
+stopped it. A group whose commit makes the probe it was handed pass and
+breaks other behaviour of the same item made no net progress on the item.
+The flip is the same measurement whatever the item read before (a probe
+that over-reads its item still fails on the group's start, and nothing is
+rolled back); the held-out acceptance gate's search already tried every
+unmet item (*A held-out repair round that turns a confirmed probe from
+passing to failing is rolled back*). Trying it after each round, not only
+at the end of the pass, is what hands the next round the rollback and the
+note instead of the regression as new evidence.
 
 **What it costs.** Both re-drive flips in the replay rolled back a group
 that had also fixed something real: 22a30525's round 1 fixed item 13's
@@ -19531,7 +19569,8 @@ widened item 10's match. In both runs the members had spent their two
 rounds, so the note reaches no fixer and those fixes do not ship; the
 items return to unmet, as on the base, with no regression the run wrote.
 A run with no flip pays one probe run on each side of each kept group per
-newly confirmed met item, plus B\* when one side passes.
+confirmed sample a read after a kept group records, met item or unmet,
+plus B\* when one side passes.
 
 **The rounds before detection.** Held-out repair rounds are kept before
 detection, so detection's confirms are tried against them after it, by
@@ -20941,7 +20980,8 @@ reason is an argument of the operation that rolls the round back
 so is its typed cause — one or more of a closed set (interrupted, an
 unclean tree, a protected path, the implementer's work clobbered, the
 worker failed, no progress, unfinished, a held-out case broken, an existing
-test broken, a met item regressed, a merge check turned red, a met item left
+test broken, a met item regressed, an already unmet item's confirmed probe
+turned from passing to failing, a merge check turned red, a met item left
 unchecked, held-out evidence leaked into a commit, a test gate voided, the
 held-out sets left unmeasurable). The
 words and the causes come from one builder, so they cannot disagree; the
