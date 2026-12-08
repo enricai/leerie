@@ -29026,12 +29026,14 @@ like any other: the tree is remade and installed afresh, for these and every
 other kept tree.
 
 A merge check is not a test rerun: it builds, writes caches and reports,
-generates code, and its prerequisites run as installs. None of that reaches the
-next use. The move checks the tree out `--detach --force` and `clean`s
+generates code, and its prerequisites run as installs. None of what a check
+leaves reaches the next use. The move checks the tree out `--detach --force` and `clean`s
 everything untracked but the install's outputs; under those, `_install_intact`
 removes every entry the install did not make (a tool's cache under
 `node_modules`, a generated client) and refuses — tearing the tree down and
-installing afresh — a tree where an entry the install made was changed; and the
+installing afresh — a tree where an entry the install made was changed since
+leerie's own setup last left it (*What leerie's own setup wrote is the tree's
+setup state*, below); and the
 move gives the tree a new measurement id, so its measurement directory
 starts empty, while its stores (`_TREE_STORE_VARS`) are carried over: the move
 runs only when the install's inputs are unchanged, so what the install put in
@@ -29039,12 +29041,51 @@ them (bundler's gems) is still its result and no install is repeated; a move
 that fails remakes the tree, whose stores start empty. What every use then runs on is the commit's pristine
 checkout with an install a fresh install would reproduce, and it does what a
 fresh tree did: the recipe runs again (finding its output in place), every
-prerequisite runs again, and `ci-confirm-base`'s set-up checks run again from
+prerequisite not already run at this commit runs, and `ci-confirm-base`'s set-up checks run again from
 its first, since each B\* confirm starts its own record of what the base tree
 has been brought to. Each check's database is its own command's, whatever the
 tree. So a reused tree reaches the verdict a fresh one would. Like the other
 kept trees they run the repository's own checks, never a hidden set, so they
 carry no I3 obligation, and they are reaped with the run's worktrees.
+
+**What leerie's own setup wrote is the tree's setup state.** A check's
+prerequisites set the tree up, as the install does (*An install reaches its
+inputs*): a code generator, a sub-directory install, the runner's browser. They
+run after the install's snapshot is taken, and one that rewrites a file the
+install made (a generator writing its client into the package directory the
+install's `postinstall` made it in) used to read as damage: the kept tree's
+next move, at the same commit or the next, was refused and the whole recipe ran
+again from nothing. Measured on one finished run (a three-package repository
+whose every gating check declared its generator): four full installs of the
+`item-commands` tree where one per install key was needed, and the generator
+re-run before each item's command that declared it. So the rule keys on who wrote an output,
+never on a tool or a language: what leerie itself runs to set a tree up — the
+recipe's installs and every check's prerequisites — is the tree's setup state,
+and only a change made by anything else (a measurement, a worker, a crash) can
+refuse a move.
+
+- *The install's record is the state leerie's setup last left.* After a batch
+  of prerequisites in a kept tree, the install's snapshot is taken again over
+  the entries the install made, in the state the batch left them in — but only
+  when those entries were, just before the batch, as the record says (a check
+  that removes nothing). An entry a measurement added under the outputs is
+  still not the install's, and a change something else made before the batch
+  is never adopted: it refuses the next move as it did.
+- *A prerequisite runs once per commit in a tree.* One already run in a kept
+  tree at a commit, and that passed, is not run again there while the tree
+  stays at that commit, across uses; one that failed set nothing up, and runs
+  again at the next use. What the prerequisites made — what they added under the
+  install's outputs and the ignored paths they made beside them — is kept by a
+  move back to the same commit and verified there the way the install is; when
+  any of it is not as they left it, the move keeps the install alone and the
+  prerequisites run again (no reinstall: their own output is not the install's).
+  A move to another commit, a tree made afresh, or any run of the recipe's
+  install entries forgets them: they run again at the new commit, and what they
+  alone made is cleaned by that move, so no commit's generated output is shown
+  to another commit's commands. A file the install made that a prerequisite
+  rewrote stays rewritten at a commit whose install key is unchanged, as the
+  install's own outputs do; the prerequisite runs there again before any check
+  that declares it.
 
 **An intermittent failure the run introduced is evidence, not a verdict.**
 B\* calls an ID new only when it fails on every final rerun, so a test the

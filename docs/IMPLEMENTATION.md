@@ -10852,7 +10852,9 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     is `_rmtree_owned` and left out; None on an unreadable or unremovable
     entry. `_install_intact(tree, snap) -> bool`: `_output_entries` with
     the snapshot's listing as `known`, its `_entries_digest` equal to the
-    snapshot's. `_move_view(repo,
+    snapshot's. `_snapshot_known(snap) -> set[str]` is that listing;
+    `_entries_as_recorded(entries, snap) -> bool` the same comparison over an
+    `_output_entries` read with nothing removed, restricted to it. `_move_view(repo,
     wt, tip, snap) -> bool`: `wt/.git` replaced by `gitdir:
     <_admin_dir_of(repo, wt)>`, every git command through
     `_tree_git_args`, `<admin>/_MEASURE_ID_FILE` removed (so
@@ -13529,7 +13531,32 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   list[str] | None` — `argv` for `root: none` or a record without `root`,
   `_ci_rootless_form(pre)` for `part`, nothing for `all` (logged: needs root,
   its packages belong in `setup_packages`); DESIGN §9 *A prerequisite runs
-  in the form that needs no root*). Per check: `kind: coverage` → `ratchet: coverage` when the
+  in the form that needs no root*). In a kept tree (a `_KEPT_TREES` entry,
+  `(repo, tip)`), `_ci_prepare` skips every prerequisite whose key
+  (`json.dumps([cwd, argv, _ci_requires_db(rec)])`) is in
+  `_KEPT_PREREQS[<tree>]` (each one run there whose `_ci_run` passed or was
+  `skipped`, and each `_ci_prereq_argv` None) (`dict[str, tuple[str, frozenset[str],
+  InstallSnapshot | None]]`: the tip they ran at, their keys, the setup
+  snapshot) when its tip is the tree's, besides the caller's `done`; around a
+  batch that runs any, `_setup_state_before(key, held)` (before: every entry
+  under the setup snapshot's outputs, else the install's, nothing removed,
+  with `_ignored_paths`; None unless `_entries_as_recorded(entries, snap)`)
+  and `_retake_setup_snapshots(key, held, before) -> (<install snapshot>,
+  <setup snapshot>)` (after, off the event loop: with `before`, the
+  install's snapshot taken again over the entries its listing names,
+  `_snapshot_of_entries(outputs, entries)`, and the setup snapshot, whose
+  outputs are the earlier ones with each ignored path the batch made outside
+  the install's outputs, and whose listing is the earlier listing with every
+  entry not there before the batch; else `(None, None)`), which `_ci_prepare`
+  records on the event loop: the install snapshot into `_KEPT_INSTALLS` and
+  `_INSTALL_OUTPUTS`, then `_persist_kept_install`, and `_KEPT_PREREQS[key] =
+  (tip, ran, <setup snapshot>)`. `_KEPT_PREREQS[<tree>]` is
+  dropped by `_forget_installs`, by `_ensure_worktree_deps` whenever it runs
+  the recipe's `install` entries, and by `_reuse_or_rebuild_kept_tree`, which
+  restores it only after a move to its own tip with its setup snapshot,
+  passed to `_move_view` in place of the install's when
+  `_entries_as_recorded(_output_entries(wt, <its outputs>), <it>)` holds
+  (DESIGN §9 *What leerie's own setup wrote is the tree's setup state*). Per check: `kind: coverage` → `ratchet: coverage` when the
   summary yields a percentage (`_ci_coverage_pcts`, else
   `coverage_unmeasured`); a run that changed tracked files →
   `writes_tracked_files`; otherwise a `strict_argv` green at the baseline →
