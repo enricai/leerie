@@ -7949,6 +7949,27 @@ probes 0 and 1, and the new probe pulls against the second only; with the
 join replacing the item's probe as before #799, it fails (the judge never
 sees kept probe 1).
 
+`tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
+on unchanged lines are a reading of the task, asked once*, §11 source (f),
+#809), through the real `_delivery_judge_unmet` over a real git tree, a new
+commit per read, only `claude_p` and the resolver's checkout
+(`_intent_reading`) stubbed: an unmet 3-of-3 read, then a met read quoting
+the same unchanged line, is one `split` question whose context holds that
+line and both reads, and the resolver's `no` keeps the next 2-of-3 unmet draw
+met (`reading_split` `{qid, decision, reads, drawn, verdict}` on its detail)
+with no second resolver call; `yes` makes a later met draw unmet, the settled
+parts its target; a cited line the next commit changed, and a met read quoting
+only other lines, ask nothing and the draw stands; an unsettled question exits
+`EXIT_NEEDS_ANSWERS` with it in `pending-questions.json`, and the answer
+decides the next read; the ledger carries `reading_split` and the
+`intent_resolver` check for a detection row, a re-check row and a pass entry;
+and the real `_redrive_recheck_items` and `_redrive_apply_item_verdicts` carry
+a re-check's settlement to `redrive_recheck` and the ledger. With the
+`_settle_reading_splits` call disabled 3 of 7 fail (the `no`, `yes` and
+open-question cases); with the met-overlap condition dropped from
+`_reads_split` 1 fails (the met read on other lines); with the re-check's
+copy of `reading_split` removed 1 fails.
+
 `tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
 confirmed probe's reading is the task's to settle*, #699, #760), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload

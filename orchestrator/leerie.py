@@ -801,6 +801,12 @@ STATE_FIELDS = (
     "pr_review_shown",
     # DESIGN §11 *Intent conflicts are settled with evidence, else asked*.
     "plan_item_check", "intent_questions",
+    # item_reads: per required item (str index), the last delivery-judge
+    # read that reached each verdict, `{met?, unmet?}` — each `{sha,
+    # verdict, lines[{path, text}] | null, parts[], evidence, phase, at}`:
+    # what a later read is compared with (DESIGN §8 *Reads that split on
+    # unchanged lines are a reading of the task, asked once*).
+    "item_reads",
     # acceptance: the held-out acceptance record (DESIGN §8 *Held-out
     # acceptance tests*): {validity_base, written, sets[], skipped?, gate?}
     # — each valid set {index, valid, dir, defect_files[], control_files[],
@@ -3488,7 +3494,7 @@ INTENT_ANSWERS = ("yes", "no")
 # typed facts struck it in 0 of 18).
 INTENT_TASK_ASKS = ("all", "part", "none")
 INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form",
-                  "reading")
+                  "reading", "split")
 INTENT_EVIDENCE_SOURCES = ("code", "history", "task", "report", "web")
 # The evidence sources code checks verbatim; `web` is not checked.
 INTENT_CHECKED_SOURCES = ("code", "history", "task", "report")
@@ -33807,6 +33813,8 @@ def _verdict_checks(row: dict) -> list[str]:
         out.append("redrive_recheck")
     elif isinstance(row.get("judge"), dict):
         out.append(str(row["judge"].get("settled_by") or "judge"))
+    if _row_reading_split(row) is not None:
+        out.append("intent_resolver")
     if isinstance(row.get("falsifier"), dict):
         out.append("falsifier")
     if isinstance(row.get("test_outcome_part"), dict):
@@ -33814,8 +33822,22 @@ def _verdict_checks(row: dict) -> list[str]:
     return out
 
 
+def _row_reading_split(row: dict) -> dict | None:
+    """The settlement of a split between reads that decided the row's
+    verdict (`reading_split`, DESIGN §8 *Reads that split on unchanged lines
+    are a reading of the task, asked once*): the re-check's when the row
+    has one, else detection's judge's."""
+    rr = row.get("redrive_recheck")
+    src = rr if isinstance(rr, dict) else row.get("judge")
+    rs = src.get("reading_split") if isinstance(src, dict) else None
+    return rs if isinstance(rs, dict) else None
+
+
 def _verdict_item_evidence(row: dict) -> dict:
     ev: dict = {}
+    split = _row_reading_split(row)
+    if split is not None:
+        ev["reading_split"] = split
     judge = row.get("judge")
     if isinstance(judge, dict):
         ev["judge_samples"] = judge.get("samples")
@@ -33874,12 +33896,17 @@ def _verdict_pass_entries(stage: str, judged: object) -> dict[str, dict]:
             "verdict": "unmet" if u is not None else
             "unknown" if why else "met",
             "by": [str(u.get("settled_by") or "judge")] if u else [],
-            "checks": [str((u or {}).get("settled_by") or "judge")],
+            "checks": [str((u or {}).get("settled_by") or "judge")]
+            + (["intent_resolver"] if isinstance(d.get("reading_split"), dict)
+               else []),
             "commit": judged.get("sha") or None,
             "tree": judged.get("tree") or None,
             "evidence": {"judge_samples": d.get("samples"),
                          "unmet_votes": d.get("unmet_votes"),
-                         **({"locations": locations} if locations else {})},
+                         **({"locations": locations} if locations else {}),
+                         **({"reading_split": d["reading_split"]}
+                            if isinstance(d.get("reading_split"), dict)
+                            else {})},
             "reason": _verdict_text(why or ""),
             "calls": _verdict_calls(d), "round": None}
     return out
@@ -67689,6 +67716,244 @@ def _delivery_repack(packs: list[list[int]],
     return out
 
 
+# --- Reads that split on unchanged lines (DESIGN §8 *Reads that split on
+# unchanged lines are a reading of the task, asked once*, §11 source (f),
+# #809). A judge read of an item is compared with the last read that
+# reached the other verdict; a split on byte-identical lines is one intent
+# question, and its answer decides every later read where those lines stand.
+
+
+def _cite_whole_lines(cite: object, tree: str | Path, record: str,
+                      cache: dict) -> dict | None:
+    """`{path, text}`: the whole lines of `tree`'s HEAD a file citation's
+    quote spans, byte for byte; None for a citation that locates no file
+    line (the executed record, an absence or unchanged claim, a quote not
+    in its file)."""
+    if not isinstance(cite, dict) or not isinstance(cite.get("quote"), str):
+        return None
+    status, lo, hi = _delivery_cite_located(cite, tree, record, cache)
+    if status not in ("ok", "drift"):
+        return None
+    rel = _delivery_cite_rel(str(cite.get("path") or "").strip(), tree)
+    lines = (_delivery_head_text(tree, rel, cache) or "").split("\n")
+    q = _delivery_cite_norm(cite["quote"])
+    start = _quote_line(lines, q, lo, hi)
+    text = "\n".join(lines[start:start + cite["quote"].count("\n") + 1])
+    if q not in _delivery_cite_norm(text):
+        return None
+    return {"path": rel, "text": text}
+
+
+def _read_lines_key(lines: Iterable[dict]) -> set[tuple[str, str]]:
+    """Every non-blank line of `lines`, as `(path, line)`: what two reads'
+    quoted lines are compared by."""
+    return {(str(x["path"]), ln) for x in lines
+            for ln in str(x["text"]).split("\n") if ln.strip()}
+
+
+def _lines_present_at(tree: str | Path, sha: str, lines: Iterable[dict],
+                      memo: dict) -> bool:
+    """Every `{path, text}` of `lines` is in its file at commit `sha`, as
+    whole lines, byte for byte. A file or commit that cannot be read is a
+    change."""
+    for x in lines:
+        key = ("SPLIT_AT", sha, x["path"])
+        if key not in memo:
+            got = subprocess.run(
+                ["git", *_tree_git_args(tree), "show", f"{sha}:{x['path']}"],
+                capture_output=True, check=False)
+            memo[key] = (None if got.returncode != 0
+                         else got.stdout.decode("utf-8", "replace"))
+        text = memo[key]
+        if text is None or f"\n{x['text']}\n" not in f"\n{text}\n":
+            return False
+    return True
+
+
+def _judge_read(votes: list[dict], verdict: str, sha: str,
+                tree: str | Path, record: str, cache: dict,
+                phase_label: str) -> dict:
+    """One delivery-judge read of an item, as `item_reads` keeps it.
+    Unmet: its unmet votes' unmet parts (`_delivery_unmet_parts`, deduped)
+    and their whole lines; `lines` is None unless every part rests on at
+    least one file line. Met: the whole lines its met votes' parts quote,
+    and the last met vote's evidence."""
+    rec: dict = {"sha": sha, "verdict": verdict, "phase": phase_label,
+                 "parts": [], "evidence": "", "at": now()}
+    lines: list[dict] = []
+    if verdict == "unmet":
+        seen: set[str] = set()
+        comparable = True
+        for v in votes:
+            if v.get("met") is not False:
+                continue
+            for part in _delivery_unmet_parts(v, tree, record, cache):
+                key = json.dumps(part, sort_keys=True)
+                if key in seen:
+                    continue
+                seen.add(key)
+                rec["parts"].append(part)
+                got = [x for c in part.get("cites") or []
+                       if (x := _cite_whole_lines(c, tree, record, cache))]
+                comparable = comparable and bool(got)
+                lines += [x for x in got if x not in lines]
+        rec["lines"] = lines if comparable and rec["parts"] else None
+        return rec
+    for v in votes:
+        if v.get("met") is not True:
+            continue
+        rec["evidence"] = str(v.get("evidence") or "")[:1200]
+        for p in v.get("parts") or []:
+            for c in (p.get("cites") or []) if isinstance(p, dict) else []:
+                x = _cite_whole_lines(c, tree, record, cache)
+                if x and x not in lines:
+                    lines.append(x)
+    rec["lines"] = lines
+    return rec
+
+
+def _reads_split(unmet: dict, met: dict, tree: str | Path,
+                 memo: dict) -> bool:
+    """Whether an unmet and a met read of one item split on the same lines:
+    the unmet read's lines are comparable and present, byte-identical, at
+    both reads' commits, and the met read quotes at least one of them."""
+    u, m = unmet.get("lines"), met.get("lines")
+    if not u or not m or not unmet.get("sha") or not met.get("sha"):
+        return False
+    return (bool(_read_lines_key(u) & _read_lines_key(m))
+            and _lines_present_at(tree, unmet["sha"], u, memo)
+            and _lines_present_at(tree, met["sha"], u, memo))
+
+
+def _split_qid(i: int, lines: list[dict]) -> str:
+    """The question of item `i`'s split on `lines`: one per item and set of
+    unmet lines, so the same disagreement is asked once."""
+    key = json.dumps(sorted(_read_lines_key(lines)))
+    return f"intent-split-{i}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+
+def _split_question(i: int, item_text: str, unmet: dict, met: dict) -> str:
+    """The intent question a split asks (DESIGN §11 source (f)), built from
+    the two reads' typed records."""
+    out = [f"Required item {i} (\"{item_text}\") was read twice by the "
+           "delivery judge on the same lines, with opposite verdicts.",
+           f"The read of commit {str(unmet['sha'])[:12]} found it unmet:"]
+    for p in unmet.get("parts") or []:
+        out.append(f"- {p.get('requirement') or ''}")
+        for c in p.get("cites") or []:
+            out.append(f"    {c.get('path')}:{c.get('line_start')}: "
+                       f"\"{c.get('quote') or ''}\"")
+    out.append(f"The read of commit {str(met['sha'])[:12]} found it met: "
+               f"{met.get('evidence') or ''}")
+    out.append("Every unmet line quoted above is unchanged between the two "
+               "commits, and the met read quotes them too.")
+    out.append("Does the task require the run not to do what these lines "
+               "do, so the code must change?")
+    return "\n".join(out)
+
+
+async def _decide_split(st: "State", qid: str, caps: dict,
+                        models: dict[str, str],
+                        efforts: dict[str, str | None]) -> str | None:
+    """The decision of the `split` question `qid`: the resolver's when it
+    settles it, else the person's (`_stop_for_intent_questions` asks every
+    open question on a terminal, or the run exits for its answer)."""
+    await _settle_intent_question(st, qid, caps, models, efforts)
+    if _intent_decision(st, qid) is None:
+        _stop_for_intent_questions(st)
+    return _intent_decision(st, qid)
+
+
+async def _settle_reading_splits(
+        st: "State", staging: Path, normalized: list[dict],
+        item_votes: dict[int, list[dict]], confirmed: list[dict],
+        details: dict | None, record: str, cache: dict, caps: dict,
+        models: dict[str, str], efforts: dict[str, str | None],
+        phase_label: str) -> list[dict]:
+    """DESIGN §8 *Reads that split on unchanged lines are a reading of the
+    task, asked once*, over the judge-voted items of one pass (`item_votes`:
+    each item's votes). A `split` question whose lines all stand on this
+    HEAD decides the read once answered: `yes` unmet, `no` met when the
+    read is met or its unmet lines are among the settled ones. Otherwise a
+    read that splits with the item's last read of the other verdict on the
+    same lines (`_reads_split`) registers the question and is decided by
+    it (`_decide_split`). Each read is kept in `item_reads`; a decided
+    item's detail records `reading_split`. Returns the pass's
+    confirmed-unmet list, by item index."""
+    if not item_votes:
+        return confirmed
+    head = await _branch_head_sha(str(staging))
+    if not head:
+        return confirmed
+    memo: dict = {}
+    reads = st.data.setdefault("item_reads", {})
+    by_idx = {u["item_index"]: u for u in confirmed}
+    for i, votes in sorted(item_votes.items()):
+        drawn = "unmet" if i in by_idx else "met"
+        cur = _judge_read(votes, drawn, head, staging, record, cache,
+                          phase_label)
+        kept = reads.setdefault(str(i), {})
+        other = kept.get("met" if drawn == "unmet" else "unmet")
+        decision: str | None = None
+        qid: str | None = None
+        pair: list = []
+        for q_id, q in sorted((st.data.get("intent_questions") or {}).items()):
+            ctx = q.get("context") if isinstance(q, dict) else None
+            if (not isinstance(ctx, dict) or q.get("source") != "split"
+                    or ctx.get("item_index") != i or not ctx.get("lines")
+                    or not _lines_present_at(staging, head, ctx["lines"],
+                                             memo)):
+                continue
+            d = await _decide_split(st, q_id, caps, models, efforts)
+            covered = drawn == "met" or (
+                cur["lines"] is not None and _read_lines_key(cur["lines"])
+                <= _read_lines_key(ctx["lines"]))
+            if d == "yes" or (d == "no" and covered):
+                decision, qid, pair = d, q_id, list(ctx.get("reads") or [])
+                break
+        if decision is None and isinstance(other, dict):
+            u, m = (cur, other) if drawn == "unmet" else (other, cur)
+            if _reads_split(u, m, staging, memo):
+                qid = _split_qid(i, u["lines"])
+                pair = [{k: r.get(k) for k in ("sha", "verdict", "phase")}
+                        for r in (other, cur)]
+                _register_intent_question(
+                    st, qid, "split",
+                    _split_question(i, str(normalized[i].get("item") or ""),
+                                    u, m),
+                    {"item_index": i, "lines": u["lines"],
+                     "unmet_parts": u["parts"], "reads": pair})
+                decision = await _decide_split(st, qid, caps, models,
+                                               efforts)
+        kept[drawn] = cur
+        if decision is None or qid is None:
+            continue
+        verdict = "unmet" if decision == "yes" else "met"
+        if verdict == "met":
+            by_idx.pop(i, None)
+        elif drawn == "met":
+            ctx = st.data["intent_questions"][qid].get("context") or {}
+            by_idx[i] = {
+                "item_index": i, "item": normalized[i].get("item", ""),
+                "evidence": (
+                    f"intent ruling {qid}: the task requires the run not to "
+                    "do what these lines do — " + "; ".join(
+                        f"{x['path']}: {x['text']}"
+                        for x in ctx.get("lines") or []))[:1200]}
+            if details is not None and isinstance(details.get(i), dict):
+                details[i]["unmet_parts"] = list(ctx.get("unmet_parts")
+                                                 or [])
+        if details is not None and isinstance(details.get(i), dict):
+            details[i]["reading_split"] = {
+                "qid": qid, "decision": decision, "reads": pair,
+                "drawn": drawn, "verdict": verdict}
+        if verdict != drawn:
+            log(f"  delivery_judge ({phase_label}): item {i} drew {drawn}; "
+                f"its lines are settled by {qid} — {verdict}")
+    st.save()
+    return [by_idx[i] for i in sorted(by_idx)]
+
+
 async def _delivery_judge_unmet(
         task: str, items: list[dict], staging: Path, st: "State",
         caps: dict, models: dict[str, str],
@@ -68313,6 +68578,7 @@ async def _delivery_judge_unmet(
                                   for p, pack in enumerate(packs)])
     human: dict[int, dict] = {}
     unread: dict[int, str] = {}
+    item_votes: dict[int, list[dict]] = {}
     n_samples = 0
     for pack, samples in zip(packs, per_pack):
         n_samples += len(samples)
@@ -68327,6 +68593,12 @@ async def _delivery_judge_unmet(
         for i in pack:
             if abstained[i] >= threshold:
                 unread[i] = normalized[i].get("item", "")
+                continue
+            # Each sample's verdict for the item: the read a later read is
+            # compared with (`_settle_reading_splits`).
+            item_votes[i] = [v for smp in samples if (v := next(
+                (x for x in reversed(smp.get("verdicts") or [])
+                 if x.get("item_index") == i), None)) is not None]
         if item_details is not None:
             for i in pack:
                 d = {"item_index": i, "samples": len(samples),
@@ -68382,6 +68654,14 @@ async def _delivery_judge_unmet(
             confirmed.append({"item_index": i,
                               "item": normalized[i].get("item", ""),
                               "evidence": evidence})
+    # A read that splits with an earlier one on unchanged lines is the
+    # task's reading to settle, once (DESIGN §8 *Reads that split on
+    # unchanged lines are a reading of the task, asked once*).
+    confirmed = await _settle_reading_splits(
+        st, staging, normalized,
+        {i: v for i, v in item_votes.items() if v and i not in human},
+        confirmed, item_details, exec_digest, cite_cache, caps, models,
+        efforts, phase_label)
     confirmed.sort(key=lambda u: u["item_index"])
     _set_record_worker_gap(st, judge_idx, human)
     _set_judge_uninspected_gap(st, judge_idx, unread)
@@ -91586,6 +91866,9 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                         details[i].get("unmet_parts") or [])
                     out[i]["call_ids"] = list(
                         details[i].get("call_ids") or [])
+                    if isinstance(details[i].get("reading_split"), dict):
+                        out[i]["reading_split"] = dict(
+                            details[i]["reading_split"])
                 if u is not None:
                     out[i]["locations"] = _delivery_unmet_locations(
                         out[i].get("unmet_parts"))
@@ -92400,6 +92683,8 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                      "call_ids": list(v.get("call_ids") or []),
                      **({"unmet_parts": list(v["unmet_parts"])}
                         if isinstance(v.get("unmet_parts"), list) else {}),
+                     **({"reading_split": dict(v["reading_split"])}
+                        if isinstance(v.get("reading_split"), dict) else {}),
                      # Always written: a stamp without it is of an older
                      # leerie, which could not tell an item no sample read
                      # from a worker-only met.
