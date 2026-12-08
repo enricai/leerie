@@ -92931,6 +92931,41 @@ def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     return out
 
 
+def _redrive_defect_rollback_reprieve(rec: dict, live: Iterable[dict], *,
+                                      rnd: int, gi: int, pre_sha: str,
+                                      commit: str, reason: str) -> list[str]:
+    """A group its own verdict rolled back did not fail at the solution
+    defects it was handed (DESIGN §8 *Delivery re-drive* rule 8 *A rollback
+    is no verdict on a defect*; #882): only a judgment decides a defect, and
+    no rule of the group's verdict reads one. Each defect note in `live`
+    gets `{round, group, pre_sha, commit, reason}` appended to
+    `defect_rollbacks[<key>]`; the first time, its key leaves
+    `defects_handed`, so rule 8's swing and the pass's re-entry offer it
+    again; from the second on it stays handed. A `(round, group)` already
+    recorded for a key (a resume replaying the verdict) adds nothing.
+    Returns the keys reprieved."""
+    log_ = rec.setdefault("defect_rollbacks", {})
+    handed = list(rec.get("defects_handed") or [])
+    out: list[str] = []
+    for n in live:
+        if n.get("kind") != "solution_defect":
+            continue
+        key = n["key"]
+        # A resume replays a group's verdict from its record (DESIGN §6): the
+        # same rollback, recorded already, is not a second one.
+        if any(e.get("round") == rnd and e.get("group") == gi
+               for e in log_.get(key) or ()):
+            continue
+        log_.setdefault(key, []).append({
+            "round": rnd, "group": gi, "pre_sha": pre_sha,
+            "commit": commit, "reason": reason})
+        if len(log_[key]) == 1:
+            handed = [k for k in handed if k != key]
+            out.append(key)
+    rec["defects_handed"] = handed
+    return sorted(out)
+
+
 async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                     caps: dict, models: dict,
                                     efforts: dict) -> None:
@@ -93824,6 +93859,16 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                         if a["pre_sha"] != a["post_sha"]
                         else {"made_no_commit": True})}
                     for a in n["previous_attempts"]]
+            pr_ = n.get("previous_rollback")
+            if isinstance(pr_, dict):
+                e_["previous_rollback"] = {
+                    **({"read_it": f"git diff {pr_['pre_sha']} "
+                                   f"{pr_['commit']}"}
+                       if pr_.get("commit")
+                       and pr_["commit"] != pr_["pre_sha"]
+                       else {"made_no_commit": True}),
+                    "rolled_back_because": str(pr_.get("reason") or "")
+                    [:_REDRIVE_EVIDENCE_MAX]}
             shown.append(e_)
         elif k == "base_form_case":
             shown.append({"kind": k, "test_file": n.get("file"),
@@ -93901,6 +93946,17 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "`read_it` command (`made_no_commit` means it changed nothing). "
             "Find why the concrete case still fails with that change in "
             "place and fix that cause; do not make the same change again.")
+    if any(isinstance(n.get("previous_rollback"), dict) for n in notes
+           if n["kind"] == "solution_defect"):
+        parts.append(
+            "PREVIOUS ROLLBACK: a solution_defect with `previous_rollback` "
+            "was handed to an earlier re-drive attempt that was rolled back "
+            "for the harm named in `rolled_back_because` — undone for that "
+            "harm, never judged on this defect. Read that attempt's whole "
+            "change with its `read_it` command (`made_no_commit` means it "
+            "committed nothing). Keep what addressed the defect and make the "
+            "change without that harm: the harm is listed among your entries "
+            "too when it is a case that must stay fixed.")
     if any(isinstance(n.get("probe"), dict) for n in notes
            if n["kind"] == "unmet_item"):
         parts.append(
@@ -96461,6 +96517,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 where="re-drive rollback",
                 branch=_compute_run_branch(st.run_id))
             ge["rolled_back"] = True
+            # No rule of this verdict read the defects it was handed: the
+            # first time, their keys read unhanded again (rule 8; #882).
+            reprieved = _redrive_defect_rollback_reprieve(
+                rec, live, rnd=rnd, gi=gi, pre_sha=pre_sha,
+                commit=post_sha, reason=ge["rollback_reason"])
+            if reprieved:
+                ge["defect_rollback"] = reprieved
             passed = _redrive_passing_rollback(ge, live)
             if passed:
                 # It fixed these items and was undone for harm
@@ -97144,6 +97207,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             tried = _redrive_defect_attempts(rec, key)
             if tried:
                 n["previous_attempts"] = tried
+            # A group rolled back for harm elsewhere is handed on with it,
+            # its change and why (rule 8 *A rollback is no verdict on a
+            # defect*; #882).
+            undone = (rec.get("defect_rollbacks") or {}).get(key)
+            if undone:
+                last = undone[-1]
+                n["previous_rollback"] = {"pre_sha": last["pre_sha"],
+                                          "commit": last["commit"],
+                                          "reason": last["reason"]}
             out.append(n)
         return out
 
@@ -97828,6 +97900,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "rolled back before any measurement")
                 if early:
                     ge["rollback_reason"] = early[0]
+                    # Neither rule read the defects it was handed: the first
+                    # time, their keys read unhanded again (rule 8; #882).
+                    reprieved = _redrive_defect_rollback_reprieve(
+                        rec, live, rnd=rnd, gi=gi, pre_sha=pre_sha,
+                        commit=await _branch_head_sha(str(staging)),
+                        reason=early[0])
+                    if reprieved:
+                        ge["defect_rollback"] = reprieved
                     await _roll_back_round(
                         st, staging, pre_sha, worker="delivery re-drive",
                         label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
@@ -99157,6 +99237,23 @@ async def _restatement_links(st: "State", standing: list[dict],
             if isinstance(a, dict) and str(a.get("same_as") or "").strip()}
 
 
+def _redecision_moved_by(rd: object, commit: str) -> str:
+    """Which step moved the run branch to `commit`, the commit a
+    re-decision judges after the branch moved (DESIGN §9 *Where it runs,
+    and what it starts from*; #882), read from the delivery re-drive's
+    record `rd`: a step before the re-drive when `commit` is the one its
+    current call started on; the re-drive while it runs or when `commit` is
+    its final one; else a step after it; and a step after the final
+    conformance when no re-drive has a record."""
+    if not isinstance(rd, dict):
+        return "a step after the final conformance"
+    if commit == rd.get("start_sha"):
+        return "a step before the delivery re-drive"
+    if not rd.get("done") or commit == rd.get("final_sha"):
+        return "the delivery re-drive"
+    return "a step after the delivery re-drive"
+
+
 async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                   models: dict[str, str],
                                   efforts: dict[str, str | None]
@@ -99275,7 +99372,16 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         "(DESIGN §9)")
     st.data["current_phase"] = "phase 5: final conformance on the shipping tree"
     st.save()
-    record: dict = {**_stamp(st, commit)}
+    # What this re-decision judged, so a residual defect's cause is
+    # measurable per run (DESIGN §9 *Where it runs, and what it starts
+    # from*; #882).
+    record: dict = {**_stamp(st, commit), "of_tree": latest_tree,
+                    "why": ("moved" if moved else
+                            "handed" if standing and handed
+                            else "new_findings"),
+                    "moved_by": (_redecision_moved_by(rd, commit) if moved
+                                 else None)}
+    standing_keys = {_solution_defect_key(d) for d in standing}
     log_path = leerie_dir / "logs" / "final-conformer-shipped-axes.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
     # The shipped tree's axes, as the pass's rounds get theirs: measured in
@@ -99458,6 +99564,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                    "not answered, and nothing shows it does not hold on "
                    "this tree"))
         record["residual_defects"] = rows
+        record["new_defects"] = [
+            k for k in (_solution_defect_key(d) for d in rows)
+            if k not in standing_keys]
         # The standing defects the round linked to an open set-aside's
         # finding: the operator's `no` at the stop after this is the decision
         # on them too (`_apply_shipped_set_aside_answers`; #785).
@@ -99499,6 +99608,15 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     conf["_shipped"] = record
     if "error" not in record:
         (conf.get("_shipped_earlier") or {}).pop(tree, None)
+    # `_shipped` is overwritten by the next re-decision; the history keeps
+    # each one's account.
+    conf.setdefault("_redecisions", []).append({
+        **{k: record.get(k) for k in ("sha", "tree", "of_tree", "why",
+                                       "moved_by")},
+        **({"error": record["error"]} if "error" in record else {
+            "residual": [_solution_defect_key(d)
+                         for d in record["residual_defects"]],
+            "new_defects": record["new_defects"]})})
     st.save()
     if "error" in record:
         log(f"  final conformance (shipping tree): failed ({record['error']})"

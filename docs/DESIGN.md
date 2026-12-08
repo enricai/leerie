@@ -19227,6 +19227,40 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    leaves is what finds such a defect). A defect once handed grants no
    further swing. A rephrased defect reads as a new key, so it can take
    one more swing, bounded by the same wall clock.
+   A rollback is no verdict on a defect (#882). Only a judgment of the
+   solution defects decides whether a group fixed one (rule 1); no rule of
+   a group's own verdict reads it. So a group that verdict rolls back — a
+   tree left unclean, a test the run added changed, a test newly failing, a
+   pinned case broken, a met item made unmet — did not fail at a defect it
+   was handed, just as a probe-passing rollback did not fail at its item.
+   The first time, the
+   defect's key reads unhanded again (`delivery_redrive.defect_rollbacks`:
+   per key the round, the group, its start, its commit and the reason),
+   and the defect's next note carries that round's whole change, to read
+   with `git diff` from its start to its commit, and why it was undone, so
+   the next fixer keeps what addressed the defect and avoids the harm (the
+   harm is a pending control already). A second such rollback of the same
+   key spends it, so each defect gets at most two drives on this path. A
+   resume that replays a group's verdict (§6 *A delivery re-drive group
+   whose commit is on record is finished, never redone*) records its
+   rollback once, never as a second one.
+   This path is the group's own verdict only. A kept group the judgment
+   after it found did not fix the defect (`defects_refound`) has had its
+   verdict, and so has one rolled back for that finding (rule 4; #784);
+   neither is reprieved. Measured (the scored audit behind #882, 35
+   finished runs, leerie 0.113.113–0.113.168): in two of the runs whose
+   residual defects had state to read, groups handed those defects were
+   rolled back for harm elsewhere — a test the run added changed, cases an
+   existing test pins broken — their keys stayed spent, and the later
+   rounds skipped them for `budget`, with 3,461 and 7,728 of 14,400
+   re-drive seconds spent. Both runs ended `unconverged` on them.
+   The same audit had read the outcome "found by the final conformance
+   decided again there after a later step moved the run branch" as a step
+   after the re-drive introducing them. In every one of its re-drives that
+   finished, the commit the last re-decision judged was the re-drive's own
+   final commit: the re-drive's kept groups had moved the branch, and the
+   re-decision after it reused that judgment. Each re-decision therefore
+   records what it judged (§9 *Where it runs, and what it starts from*).
 
 *One routing table.* Every confirmed finding goes to the owners its kind names, each a worker
 handed evidence it can run or read on its own tree, or it becomes one question to the user, or
@@ -28265,6 +28299,19 @@ failure of the tree that ships*). A clean re-decision on an earlier tree
 therefore vetoes nothing, as a clean pass does. A re-decision that
 crashes leaves the outcome on the latest finished judgment, the pass's own
 record only when there is no other.
+
+Each re-decision that runs records what it judged, so the cause of a
+residual defect is measurable per run (#882): the tree of the judgment it
+started from, why it ran (the branch moved, a handed defect, new review
+findings), which step moved the branch to the commit it judged — a step
+before the delivery re-drive when that commit is the one the re-drive's
+current call started on; the re-drive, while it runs or when that commit
+is its final one; else a step after the re-drive; and a step after the
+final conformance when no re-drive has a record — and which of its
+defects were not standing before it, the ones it introduced. The record
+of the tree that ships carries these, and every re-decision adds them to
+the run's history of re-decisions, which the record itself, overwritten
+by the next, cannot keep.
 
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing
