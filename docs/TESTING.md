@@ -12373,6 +12373,18 @@ parent commit; without the path masking, the database-name masking, the
 discovery reason, the `new_path` reason or the never-dropped `_INSTALL_PATHS`,
 one test each fails.
 
+The run log says the run is working while its commands end (#834): a
+held-out discovery reran quiet commands every ~40 s for 1.1 h and the run log
+got no line. `tests/test_run_log_progress.py` (4 tests) drives the real
+`_run_streaming`, quiet, under a recording run: after five minutes of log
+silence two discovery reruns write exactly one line, naming the count since
+the log's last line (3), the silence (5.0 min) and the latest command's
+label, purpose, `discovery_repeat` reason and exit, and that line resets the
+count; a log with a recent line gets none; any `log()` line resets the clock
+and the count; nothing recording writes nothing. All 4 fail on origin/main
+`e96f674b3`; without the `_note_command_ended` call in `_record_command` 2
+fail, without `log()`'s reset 2.
+
 ## Every round leaves one begin and one end event (#716)
 
 Re-drive, held-out repair and conformance rounds left their outcome in at

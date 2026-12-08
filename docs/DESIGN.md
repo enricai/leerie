@@ -31593,6 +31593,28 @@ entry*), so a resumed run appends to the same file, and it outlives the
 process that wrote it: what a run measured is a query over its records,
 never over memory a resume threw away.
 
+### The run log says the run is working while its commands end
+
+A run's log is how an operator, and any watchdog keyed on its freshness, tells
+a working run from a hung one. A loop that reruns quiet commands — a held-out
+discovery rerunning each passing file for flaky cases, B\*'s discovery, a
+confirm — and logs only when it finishes leaves the log silent for as long as
+it runs: one held-out discovery ran a command every ~40 s for 1.1 h with no
+log line, and its run was flagged as possibly stuck twice. A line per loop is
+one more thing a caller can only forget, as the record was.
+
+So the line is written where the record is: when a repository command ends
+and the log has had no line for `RUN_LOG_PROGRESS_SEC` (two minutes), the
+spawner's record writes one, naming how many repository commands ended since
+the log's last line and the one that just ended — its label (a discovery's
+names its round), purpose, rerun reasons, how it ended and how long it took.
+Any log line resets the clock, so a busy log gets none.
+
+It is driven by commands ending, never by a timer: a timer would keep the log
+fresh through a real hang. A run whose commands stop ending writes nothing, so
+the log's longest gap while it works is the threshold plus its longest single
+command, which that command's own timeout bounds.
+
 ### Every run leaves one report, derived from its records
 
 The ledgers say what happened, event by event; scoring a run against the four
