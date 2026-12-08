@@ -65,8 +65,14 @@ def test_phase_finalize_invokes_cleanup_with_run_id(leerie):
     only: every branch of the run lives in its own repository and goes
     with it (DESIGN §6 *The run's own repository*), so no branch flag."""
     src = inspect.getsource(leerie.phase_finalize)
-    assert '_run_script("cleanup.sh", "--run-id", st.run_id, st=st)' in src
-    assert "--subtask-branches" not in src and "--branches" not in src
+    # Every finalize-time cleanup goes through `_cleanup_run_worktrees`
+    # (DESIGN §6 *Removing a finished run's trees never holds back its
+    # outcome*).
+    assert "_cleanup_run_worktrees(st)" in src
+    helper = inspect.getsource(leerie._cleanup_run_worktrees)
+    assert '_run_script("cleanup.sh", "--run-id", st.run_id,' in helper
+    for s in (src, helper):
+        assert "--subtask-branches" not in s and "--branches" not in s
 
 
 def test_phase_finalize_does_not_use_bare_cleanup(leerie):
@@ -141,9 +147,13 @@ def test_phase_finalize_catches_timeout_around_both_cleanup_calls(leerie):
     a hung cleanup.sh is a best-effort failure, not something that should
     crash a finalize that already confirmed the run branch is real."""
     src = inspect.getsource(leerie.phase_finalize)
-    assert src.count("except subprocess.TimeoutExpired") >= 2, (
-        "phase_finalize must catch subprocess.TimeoutExpired at both "
-        "cleanup.sh call sites (no-work-run path and main finalize path)"
+    assert src.count("_cleanup_run_worktrees(st)") >= 2, (
+        "both phase_finalize paths (no-work-run and main finalize) must "
+        "clean up through _cleanup_run_worktrees"
+    )
+    helper = inspect.getsource(leerie._cleanup_run_worktrees)
+    assert "except subprocess.TimeoutExpired" in helper, (
+        "_cleanup_run_worktrees must catch subprocess.TimeoutExpired"
     )
 
 

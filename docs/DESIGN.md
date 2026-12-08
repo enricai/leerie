@@ -8909,7 +8909,12 @@ disk preflight then refused new runs. `preflight` now deletes the
 `worktrees/` of every other run that is neither live nor touched for
 `WORKTREE_REAP_IDLE_DAYS` (7) days — touched meaning the newest mtime of the
 run directory, its state/log files and the entries of `logs/` and
-`worktrees/`. Only `worktrees/` goes: state, logs and branches stay, and a
+`worktrees/`. A run whose state records `worktrees_left` (§6 *Removing a
+finished run's trees never holds back its outcome*) has no idle bound
+while that state still shows the ending that recorded it: its own
+finalize already decided its trees were no longer needed. A resume that
+ran phases again has moved the run on, and the trees it rebuilt keep the
+idle bound. Only `worktrees/` goes: state, logs and branches stay, and a
 resume rebuilds every worktree from its branches (uncommitted edits are
 lost, exactly as on an abnormal exit). Liveness is the run-directory flock
 (§6 *Single owner per run dir*), and it fails closed: the directory is
@@ -10026,6 +10031,44 @@ per-run state directory (`state.json`, `run.json`, logs, criteria,
 checkpoints) is also kept as an audit trail. A user who wants to
 completely scrub a finished run can do so with
 `scripts/cleanup.sh --run-id <id> --branches`.
+
+**Removing a finished run's trees never holds back its outcome, and never
+silently stops halfway.** A run's trees are worth nothing once its outcome
+is decided, and they are the slowest thing it removes: by the end a run
+holds dozens of trees, many with a full dependency install kept on purpose
+(§8 *A kept tree's install survives a resume*). Removing them one after
+another under one 600 s bound for the whole script cost every run with
+kept installed trees exactly 600 s between `phase 6: finalizing` and its
+outcome (four runs in one telemetry set, two languages, #871). The kill at
+the bound then left about a third of the trees on disk, which nothing
+recorded or reaped. Three rules replace that:
+
+- *The terminal state is recorded first.* Every ending that removes the
+  run's trees — finalize, its empty-branch no-work exit, the exit before a
+  wave when every fix was absent on the base, and the ending of a run of
+  several repositories — records the outcome, the unmet evidence,
+  `finished_at` and `run.json` before it starts removing. Finalize then
+  removes alongside what it still does (dependency capture, run health,
+  the PR writer), none of which reads a run tree, and waits for both
+  before it returns.
+- *Each tree has its own bound, and trees do not wait on each other.*
+  `cleanup.sh` takes each committing tree's branch into the run's own
+  repository one at a time, since those fetches write the same
+  repository's refs. It then removes every tree at once, each tree's whole
+  removal (`git worktree remove`, then the owner-aware fallback) under
+  its own bound. The removal takes as long as the slowest tree, not the
+  sum of all of them. The owner-aware removal restores write and search
+  bits only on a directory that lacks them: one `chmod` per directory
+  cost 31 s per thousand directories on a loaded host, and a tree with an
+  install has tens of thousands.
+- *A tree still there afterwards is recorded and reaped.* Whatever
+  survives — a tree past its bound, a script killed at its own bound, a
+  committing tree whose branch could not be taken — is recorded in state
+  as `worktrees_left`, each entry with its path and the reason. The next
+  preflight reaps a run recording them, while its state still shows the
+  ending that recorded them, without waiting for the idle bound
+  (*Idle runs' worktrees are reaped at preflight*), under the same lock
+  and the same take-the-branch-first rule.
 
 **The run outcome is decided once.** `_decide_outcome` is the single
 writer of state's `outcome` — `done`, `no_work` or `unconverged` — and every

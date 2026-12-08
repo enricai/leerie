@@ -8795,6 +8795,33 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   test; a key without the commit fails the first and new-commit tests; a key
   without the env, and a commit read that ignores untracked files, each
   fail the env/untracked test.
+- `tests/test_finalize_trees_after_outcome.py` (7 test functions, 8 cases;
+  DESIGN §6 *Removing a finished run's trees never holds back its
+  outcome*; #871): the real `phase_finalize` with `_run_script` and
+  `_run_proc` stubbed, where `cleanup.sh` reads `state.json` and `run.json`
+  from disk when it starts — `finished_at` and the outcome are already
+  there, on the pushing path and on the empty-branch no-work exit; the
+  real `_cleanup_run_worktrees` over a run directory a stubbed `cleanup.sh`
+  leaves a tree (and `.stores`) in — `worktrees_left` holds that tree's
+  path with `cleanup.sh timed out after 600 s` or the script's own `could
+  not remove` line for it, and `[]` after a clean removal; the real
+  `_reap_idle_worktrees` over real run repositories — a recent run whose
+  state records `worktrees_left` at `phase 6: finalize` or `done:` is
+  reaped, one whose `current_phase` moved on and one with no record are
+  `skipped_recent`; the real `cleanup.sh` over four trees with a `git`
+  shim whose `worktree remove` waits until all four have started — all
+  four ran at once and every tree is gone; and the real `leerie_rm_owned`
+  with a `chmod` shim — only the one directory missing an owner bit is
+  chmodded. Against origin/main 70d335bec all 8 fail. Mutations: removing
+  serially fails the at-once test; removing before the outcome fails the
+  finalize order test; the reaper's idle bound kept fails the reap test;
+  no `worktrees_left` written fails the three record tests; honouring a
+  record whatever the phase fails the reap test. With it,
+  `tests/test_stage2_boundary.py` (`_finalize_workspace_run`) and
+  `tests/test_symptom_absent_ends_no_work.py`
+  (`_finish_if_every_fix_absent_on_base`) assert `finished_at` and the
+  outcome were set when cleanup ran; cleanup moved back before them fails
+  each.
 - `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
   4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
   `_falsifier_save_probe`, `_redrive_keep_both_schedule`,

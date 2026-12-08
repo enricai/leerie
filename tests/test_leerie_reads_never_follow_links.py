@@ -476,6 +476,11 @@ _LEERIE_OWN = {
     # record (`kept-installs.<alias>/`, no grant names it): the listing the
     # abnormal exit's cleanup and the release share.
     "_kept_tree_names",
+    # The names of the run's trees left after its cleanup, and its own
+    # `state.json`'s `worktrees_left` (DESIGN §6 *Removing a finished run's
+    # trees never holds back its outcome*): the run directory, no content
+    # of a tree is read.
+    "_cleanup_run_worktrees", "_recorded_worktrees_left",
     "_worker_dirs", "_remove_worker_dirs", "_claude_config_template", "_run_last_activity",
     "_invoke", "_restore_settings",
     # Names only, listed beneath the run directory's `task-files/` (leerie's
