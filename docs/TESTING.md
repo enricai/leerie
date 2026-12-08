@@ -10392,6 +10392,23 @@ that set alone measured and added. Falsified by putting back the end's
 direct `_acceptance_remeasure_final` over every set: the first and third go
 red, the second (which measures everything either way) is the control.
 
+`tests/test_heldout_result_reuse.py` (#872; DESIGN §8 *A finished verdict
+is reused only on the commit it was measured on*) drives the real held-out
+evaluation (real git, a real pytest runner; only B\*'s reruns and held-case
+discovery stubbed, as in `tests/test_acceptance_gate.py`) and records which
+sets `_acceptance_run_placed` is handed. A re-drive round's real
+`_redrive_measure` of shown sets {1, 2} on commit X, then
+`_acceptance_final_cover` on X over a gate verdict of another commit, runs
+set 3 alone; `gate.final` holds all three, of X, set 2's recorded failure
+and the residual included. Every set on record runs nothing (the
+evaluation tree is never prepared); a set whose file bytes changed after
+the round, and every set on another commit, are measured again; a result
+with no verdict and an unconfirmed (`confirm=False`) evaluation record
+nothing; a set with the same bytes as another but its own index takes
+only its own record. Falsified by making `_heldout_results_on` return
+nothing: four of the first five go red, the other-commit case (measured
+either way) is the control; on origin/main 38835ef9a the same four fail.
+
 `tests/test_item_read_once_per_commit.py` (#823; DESIGN §8 *A finished read
 of an item is reused on the commit it was made on*) pins that an item's
 finished read of a commit is never drawn again there. It drives the real
