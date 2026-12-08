@@ -75,6 +75,16 @@ Decide the two facts first; your answer follows from them.
     `:line` or `:start-end`; for `history`, the commit hash; for `task`,
     `task.md`; for `report`, the file's name; for `web`, the URL.
 - `status`: `settled` or `unsettled`.
+- `same_reading_as`: when the question lists readings of the item already
+  decided (each under its id, with its probe and its decision), the id of the
+  one that asks the same thing as this question: whether the task requires the
+  same behaviour of the same item, whatever the commit it was asked on or the
+  concrete values its probe used. Otherwise `""`. A reading the task already
+  answered is not answered again by a new draw: the earlier decision decides
+  this one, and an answer of yours that disagrees with it is put to a person
+  with both answers. So name it only when the two really ask the same thing,
+  and when you do, answer as the task's sources decide — if they decide it
+  the other way from the earlier answer, say so with your quotes.
 
 Every `code`, `task` and `report` quote is checked mechanically against the
 file it names: a quote that does not appear there verbatim is discarded, and a

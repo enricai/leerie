@@ -4620,6 +4620,11 @@ SCHEMAS: dict[str, dict] = {
                 },
             },
             "status": {"type": "string", "enum": list(INTENT_STATUSES)},
+            # DESIGN §8 *A reading is settled once per item, not once per
+            # sample or commit* (#883): the id of a decided reading the
+            # question lists that asks the same thing, "" for none. Optional,
+            # with "" its inert value, since strict output forces it present.
+            "same_reading_as": {"type": "string"},
         },
     },
     "restatement_judge": {
@@ -81916,12 +81921,30 @@ def _register_intent_question(st: "State", qid: str, source: str,
 def _intent_decision(st: "State", qid: str) -> str | None:
     """`yes`/`no`: the user's answer when it is one of INTENT_ANSWERS, else
     the resolver's answer when its verdict is settled and trusted; None while
-    the question is open."""
-    a = (st.data.get("answers") or {}).get(qid)
+    the question is open (`_intent_decision_of` over the run's state)."""
+    return _intent_decision_of(st.data, qid)
+
+
+def _intent_decision_of(data: dict, qid: str) -> str | None:
+    """`_intent_decision` over a state dict, for a reader holding the state
+    rather than the `State` (the PR body's `_pr_intent_lines`)."""
+    answers = data.get("answers") if isinstance(data.get("answers"),
+                                                dict) else {}
+    a = answers.get(qid)
     if isinstance(a, str) and a.strip().lower() in INTENT_ANSWERS:
         return a.strip().lower()
-    q = (st.data.get("intent_questions") or {}).get(qid) or {}
+    q = (data.get("intent_questions") or {}).get(qid) or {}
     v = q.get("verdict") if isinstance(q, dict) else None
+    # A reading the resolver matched to a decided one (DESIGN §8 *A reading
+    # is settled once per item, not once per sample or commit*): a settled
+    # answer reversing it is two settled answers in conflict, a person's to
+    # decide; otherwise the earlier decision decides, whatever this draw
+    # answered. The matched question was decided before this one was asked,
+    # so the chain only reaches back.
+    if isinstance(v, dict) and v.get("reverses"):
+        return None
+    if isinstance(v, dict) and v.get("same_reading_as"):
+        return _intent_decision_of(data, str(v["same_reading_as"]))
     if (isinstance(v, dict) and v.get("status") == "settled"
             and v.get("trusted") is True and v.get("answer") in INTENT_ANSWERS):
         return v["answer"]
@@ -81929,10 +81952,17 @@ def _intent_decision(st: "State", qid: str) -> str | None:
 
 
 def _intent_decided_by(st: "State", qid: str) -> str | None:
-    """Who decided `qid`: `user`, `resolver`, or None while it is open."""
+    """Who decided `qid`: `user`, `resolver`, or None while it is open. A
+    reading matched to a decided one was decided by whoever decided that one
+    (`_intent_decision`)."""
     a = (st.data.get("answers") or {}).get(qid)
     if isinstance(a, str) and a.strip().lower() in INTENT_ANSWERS:
         return "user"
+    q = (st.data.get("intent_questions") or {}).get(qid) or {}
+    v = q.get("verdict") if isinstance(q, dict) else None
+    if (isinstance(v, dict) and v.get("same_reading_as")
+            and not v.get("reverses")):
+        return _intent_decided_by(st, str(v["same_reading_as"]))
     return "resolver" if _intent_decision(st, qid) is not None else None
 
 
@@ -82181,12 +82211,15 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
             # not hold, are sent back for a re-ask (DESIGN §8 *A check that
             # decides whether an output is used runs in its loop*); trust
             # decides nothing for an unsettled verdict, so it is not.
+            listed = [str(x) for x in (q.get("context") or {}).get(
+                "settled_readings") or []]
             out, _w = await _run_checked_loop(
                 invoke=_once,
                 check=lambda r: _planning_path_issues(
                     "intent_resolver", r or {}, st) + (
                     _intent_evidence_issues(_evidence(r))
-                    if (r or {}).get("status") == "settled" else []),
+                    if (r or {}).get("status") == "settled" else [])
+                + _same_reading_issues(r, listed),
                 name="intent_resolver",
                 propagate_errors=True,
                 max_rounds=caps.get("judgment_check_rounds",
@@ -82199,6 +82232,14 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                        base_has_it=(out or {}).get("base_has_it"),
                        status=(out or {}).get("status"), evidence=ev,
                        trusted=_intent_verdict_trusted(ev))
+            same = str((out or {}).get("same_reading_as") or "")
+            if same in listed:
+                rec["same_reading_as"] = same
+                earlier = _intent_decision(st, same)
+                if (rec["status"] == "settled" and rec["trusted"]
+                        and rec["answer"] in INTENT_ANSWERS
+                        and rec["answer"] != earlier):
+                    rec["reverses"] = {"qid": same, "decision": earlier}
     except (WorkerError, subprocess.TimeoutExpired) as e:
         rec["error"] = _brief_worker_exc(e)
     rec["at"] = now()
@@ -82210,9 +82251,27 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     else:
         log(f"  intent: {qid} — {rec['status']}, answer {rec['answer']}, "
             f"quotes {'verified' if rec['trusted'] else 'NOT verified'}"
+            + (f"; the same reading as {rec['same_reading_as']}"
+               if rec.get("same_reading_as") else "")
+            + (f", which was decided {rec['reverses']['decision']}: two "
+               "settled answers disagree" if rec.get("reverses") else "")
             + ("" if _intent_decision(st, qid) else "; the question stays "
                "open"))
     return q
+
+
+def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
+    """A non-empty `same_reading_as` naming no reading the question listed,
+    as a finding the resolver is sent back (DESIGN §8 *A reading is settled
+    once per item, not once per sample or commit*)."""
+    same = str((out or {}).get("same_reading_as") or "")
+    if not same or same in listed:
+        return []
+    return [f"UNKNOWN_READING: same_reading_as {json.dumps(same)} — not a "
+            "reading the question lists ("
+            + (", ".join(listed) if listed else "it lists none")
+            + "); name one of those ids, or \"\" when none asks the same "
+            "thing"]
 
 
 async def _plan_intent_check(st: "State", subtasks: dict, caps: dict,
@@ -82393,6 +82452,18 @@ def _intent_open_questions(st: "State") -> list[dict]:
                     + f"): {v['decision']}")
         elif v.get("error"):
             why += f" The resolver could not answer ({v['error']})."
+        rev = v.get("reverses")
+        if isinstance(rev, dict):
+            earlier = ((st.data.get("intent_questions") or {}).get(
+                rev.get("qid")) or {}).get("verdict") or {}
+            why += (f" It reads this the same as {rev.get('qid')}, which was "
+                    f"decided {rev.get('decision')}"
+                    + (f" (the resolver's reading: {earlier['decision']})"
+                       if isinstance(earlier, dict) and earlier.get("decision")
+                       else "")
+                    + f", and answered {v.get('answer')}: two settled "
+                    "answers disagree, so a person decides. Your answer "
+                    "replaces the earlier one for this item.")
         out.append({"id": qid, "question": q.get("question", ""),
                     "choices": list(INTENT_ANSWERS),
                     "why_underivable": why,
@@ -82840,8 +82911,20 @@ def _pr_intent_lines(state: dict) -> list[str]:
             continue
         v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
         a = answers.get(qid)
+        rev = v.get("reverses") if isinstance(v.get("reverses"),
+                                               dict) else None
         if isinstance(a, str) and a.strip().lower() in INTENT_ANSWERS:
             how = f"**{a.strip().lower()}**, answered by the user"
+        elif rev is not None:
+            # Two settled answers to one reading disagree (DESIGN §8 *A
+            # reading is settled once per item, not once per sample or
+            # commit*): neither is the decision until a person answers.
+            how = (f"**open** — the resolver answered {v.get('answer')}, "
+                   f"reversing {_pr_code(rev.get('qid'))} (decided "
+                   f"{rev.get('decision')}); a person decides")
+        elif v.get("same_reading_as"):
+            how = (f"**{_intent_decision_of(state, qid) or 'open'}**, the "
+                   f"same reading as {_pr_code(v['same_reading_as'])}")
         elif (v.get("status") == "settled" and v.get("trusted") is True
               and v.get("answer") in INTENT_ANSWERS):
             how = f"**{v['answer']}**, settled by the intent resolver"
@@ -84436,13 +84519,52 @@ def _falsifier_reading_contested(res: dict, normalized: list[dict],
             "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
 
 
+def _falsifier_settled_readings(st: "State", item_text: str) -> list[dict]:
+    """Every reading already decided for the item whose sentence is
+    `item_text`, on any commit, from any sample or caller, in qid order:
+    `{qid, case_name, assertion_quote, reason, decision, decided_by,
+    resolver_decision, quotes}`. A reading a person's answer reversed is
+    left out: that answer replaced it (DESIGN §8 *A reading is settled once
+    per item, not once per sample or commit*)."""
+    qs = st.data.get("intent_questions") or {}
+    replaced = {str(((q.get("verdict") or {}).get("reverses") or {}).get(
+                    "qid"))
+                for qid, q in qs.items()
+                if isinstance(q, dict) and isinstance(q.get("verdict"), dict)
+                and isinstance(q["verdict"].get("reverses"), dict)
+                and _intent_decided_by(st, qid) == "user"}
+    out: list[dict] = []
+    for qid, q in sorted(qs.items()):
+        ctx = q.get("context") if isinstance(q, dict) else None
+        if (not isinstance(ctx, dict) or q.get("source") != "reading"
+                or ctx.get("item_text") != item_text or qid in replaced):
+            continue
+        d = _intent_decision(st, qid)
+        if d is None:
+            continue
+        smp = ctx.get("sample") if isinstance(ctx.get("sample"), dict) else {}
+        v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
+        out.append({"qid": qid, "case_name": smp.get("case_name") or "",
+                    "assertion_quote": smp.get("assertion_quote") or "",
+                    "reason": smp.get("reason") or "", "decision": d,
+                    "decided_by": _intent_decided_by(st, qid),
+                    "resolver_decision": v.get("decision") or "",
+                    "quotes": [e.get("quote") for e in v.get("evidence") or []
+                               if isinstance(e, dict) and e.get("ok") is True
+                               ][:_INTENT_EVIDENCE_SHOWN]})
+    return out
+
+
 def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
                                 contested: dict, *,
-                                base_claim: bool = False) -> str:
+                                base_claim: bool = False,
+                                settled: Sequence[dict] = ()) -> str:
     """The intent question a contested sample asks (DESIGN §11, source
-    (e)): the item, the probe's case and assertion, what contests it, and
-    every item in its words. With `base_claim` the probe ran on the tree the
-    run starts from, not the finished one."""
+    (e)): the item, the probe's case and assertion, what contests it, every
+    item in its words, and the item's readings already decided (`settled`,
+    `_falsifier_settled_readings`), so the resolver can name the one that
+    asks the same thing. With `base_claim` the probe ran on the tree the run
+    starts from, not the finished one."""
     text, _ = _item_text_parts(normalized[i])
     why: list[str] = []
     if not contested.get("reading_settled"):
@@ -84474,6 +84596,24 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         t, parts = _item_text_parts(it)
         lines.append(f"[item {j}] {t}")
         lines += [f"    part: {p_}" for p_ in parts]
+    if settled:
+        lines.append(f"Readings of item {i} already decided (on this or "
+                     "another commit, by another probe):")
+        for s_ in settled:
+            lines.append(f"[{s_['qid']}] decided {s_['decision']} by "
+                         f"{s_['decided_by']}. Its probe's case: "
+                         f"\"{s_['case_name']}\". Its failing assertion: "
+                         f"{s_['assertion_quote']} Its falsifier's reason: "
+                         f"{s_['reason']}")
+            if s_.get("resolver_decision"):
+                lines.append(f"    the resolver's reading: "
+                             f"{s_['resolver_decision']}")
+            lines += [f"    quote: \"{qt}\"" for qt in s_.get("quotes") or []]
+        lines.append("If one of these readings asks the same thing as this "
+                     "probe — whether the task requires the same behaviour "
+                     "of this item, whatever the commit or the probe's "
+                     "concrete values — return its id in same_reading_as; "
+                     "otherwise return \"\".")
     lines.append("Does the task require the behaviour this probe asserts, so "
                  "the code must change until it passes?")
     return "\n".join(lines)
@@ -84817,6 +84957,10 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
 
     # The flip runner's checkouts have fixed names: one base check at a time.
     base_check = asyncio.Lock()
+    # One item's contested readings are asked one at a time, so a sample
+    # drawn beside another sees its decided reading (DESIGN §8 *A reading
+    # is settled once per item, not once per sample or commit*).
+    reading_locks: dict[str, asyncio.Lock] = {}
 
     def _name(i: int) -> str:
         return (names or {}).get(i) or f"i{i}"
@@ -84982,15 +85126,24 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             # §8 *A confirmed probe's reading is the task's to settle*). The
             # question keeps the sample and its commit, so a resume reads
             # the answered sample rather than running a new one.
+            # The question lists the item's readings already decided, on any
+            # commit, and the resolver names the one asking the same thing:
+            # a reading is the task's, settled once per item (#883).
             qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
             rec["reading"] = {**contested, "qid": qid}
-            _register_intent_question(
-                st, qid, "reading",
-                _falsifier_reading_question(normalized, i, rec, contested,
-                                            base_claim=base_claim),
-                {"name": _name(i), "sha": sha, "item_index": i,
-                 "sample": json.loads(json.dumps(rec))})
-            await _settle_intent_question(st, qid, caps, models, efforts)
+            item_text, _ = _item_text_parts(normalized[i])
+            async with reading_locks.setdefault(item_text, asyncio.Lock()):
+                settled = _falsifier_settled_readings(st, item_text)
+                _register_intent_question(
+                    st, qid, "reading",
+                    _falsifier_reading_question(normalized, i, rec, contested,
+                                                base_claim=base_claim,
+                                                settled=settled),
+                    {"name": _name(i), "sha": sha, "item_index": i,
+                     "item_text": item_text,
+                     "settled_readings": [s_["qid"] for s_ in settled],
+                     "sample": json.loads(json.dumps(rec))})
+                await _settle_intent_question(st, qid, caps, models, efforts)
             d = _intent_decision(st, qid)
             rec["reading"]["decision"] = d
             rec["confirmed"] = d == "yes"

@@ -17935,6 +17935,36 @@ consulted. So:
    commit instead of running a new one. A sample whose reading is settled
    and names no conflict is confirmed as before: the resolver is asked
    only where the falsifier itself says the item's words do not decide.
+
+   *A reading is settled once per item, not once per sample or commit.*
+   Measured on one finished run (leerie 0.113.129 to 0.113.160, #883): the
+   resolver was asked one scope question about an item on two commits
+   whose deciding code was the same, and answered `no` on the first and
+   `yes` on the second; another item's scope question was asked three
+   times, twice on the same commit, and the one `yes` among two `no`s
+   confirmed it unmet on the tree that ships. Each question was keyed on
+   its sample and commit and asked from scratch, so a `no` never held:
+   with any-of-k detection, the chance an item read unmet grew with every
+   sample and re-check, and the run ended `unconverged` on the last draw.
+   What the task asks does not change with the commit or the sample. So:
+   - Every reading already decided for the item — any sample, any commit,
+     any caller of the falsifier; the item is the same item when its words
+     are the same — is part of the question: its id, its probe's case,
+     assertion and reason, its decision and who made it, and the
+     resolver's reasoning and verified quotes. The resolver returns, as a
+     typed field, the id of the one that asks the same thing, or none;
+     an id it was not shown is sent back to it in its checked loop. One
+     item's contested samples are asked one at a time, so a sample drawn
+     beside another on the same commit sees its answer.
+   - A sample whose reading the resolver matched to a decided one is
+     decided by that earlier decision, whatever this draw answers.
+   - A settled, trusted answer that would reverse the decision it matched
+     is a conflict between two settled answers, not evidence: the question
+     stays open and is asked of a person (§11 step 4), with both answers,
+     and the sample is unconfirmed until answered. The person's answer
+     replaces the reading it reversed for every later sample.
+   Code reads the typed id and the decisions only, never the reading's
+   words. Source (e) is then asked once per reading, as source (f) is.
 3. *An item's two probes that cannot both pass are a trade.* A group
    handed one of an item's confirmed probes that makes it pass and turns
    one of the same item's watched confirmed probes from passing to failing
@@ -31067,9 +31097,15 @@ the evidence, and its answer is applied by code:
      decided first: no answer could make a pulling probe evidence),
      asks: does the task require the behaviour this probe asserts? — with
      the probe's case and assertion, the conflicts and every required item
-     in its words. Only `yes` confirms the sample; `no` leaves it
-     unconfirmed; an open question is asked once the item's samples have
-     run, and the answer decides the same sample on a resume.
+     in its words, and every reading already decided for the item. Only
+     `yes` confirms the sample; `no` leaves it unconfirmed; an open
+     question is asked once the item's samples have run, and the answer
+     decides the same sample on a resume. A reading is asked once per
+     item: the resolver names the decided reading that asks the same
+     thing, and that decision decides the sample on any commit; a settled
+     answer reversing it is asked of a person with both answers, never
+     applied as the last draw (§8 *A reading is settled once per item, not
+     once per sample or commit*).
    - **(f) Delivery-judge reads that split on unchanged lines** (§8 *Reads
      that split on unchanged lines are a reading of the task, asked once*).
      One read of a required item is unmet and another met, the unmet votes'
