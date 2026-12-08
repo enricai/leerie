@@ -22979,12 +22979,16 @@ another sentence of the task keeps ("keep never retrying a 4xx", tied to
 "does not retry a 404" by `retry` too) is excused only by a judge that says
 the two cannot both hold. Hence opus at high, the tier B3 measured making no
 false `exclusive`. A pinned case whose failing line and name share no word
-with the sentence quoted is never excused, whatever the judge says.
+with the sentence quoted is never excused, whatever the judge says, unless
+a round rolled back on a required item holds the tie (*A keep-both round the
+required items rolled back is evidence about the case*, below).
 
-One verdict per case: it is kept in `task_contradiction_verdicts`, keyed by
-the case, its failing line, the base and the task, and reused by every later
-check (a call that failed is asked again), so a run pays at most one judge
-call per broken pinned case.
+One verdict per case and evidence: it is kept in
+`task_contradiction_verdicts`, keyed by the case, its failing line, the base,
+the task and the evidence of rolled-back keep-both rounds (none for most
+cases), and reused by every later check (a call that failed is asked again).
+So a run pays one judge call per broken pinned case, and one more per round
+that adds evidence.
 
 Measured (2026-11-29, a bench outside the repository calling the CLI with
 the shipped prompt, schema and user prompt, scored by the shipped checks, opus at effort high, 6 samples per scenario, synthetic repositories
@@ -23010,6 +23014,59 @@ Sonnet at medium scored the same on these 60 (24/24, 0/36); the tier
 follows B3's measured split on the same class of error, not this bench,
 which did not separate them. An opus call cost about $0.02 and took 8 s
 (median).
+
+*A keep-both round the required items rolled back is evidence about the
+case.* *Designed 2026-12-08, issue #839.* `both_can_hold` is a claim that
+some implementation keeps the pinned case and does what the task asks. The
+re-drive tests that claim: a `base_form_case` round builds the implementation
+that keeps the case. When the round's commit holds the case in its base form
+(`base_form_fixed`) and the delivery ratchet rolls the round back because its
+judge confirmed previously met required items unmet (`regressed_met_item`),
+the claim was tried and failed against those items. Until this rule nothing
+kept that result for the case. The attempt read `rolled_back` with nothing
+fixed, and the ratchet's reading of the items went only to the next worker.
+The verdict's key had not changed, so the final check reused the
+`both_can_hold` that two rounds had just failed to deliver. A whole-change constraint can never be the `exclusive` side under the
+term tie: "no band-aid or defensive-coding workaround" shares no word with a
+failing assertion. So the case ended the run `unconverged` on a contradiction
+leerie had measured twice. One TypeScript run (0.113.147) ended so: a sonnet
+round and its opus escalation both rebuilt the keep-both fallbacks the judge
+described (a second lookup path for inputs only the test double supplies, a
+default for a field it omits). In 3 of 3 reads each, the ratchet's judge found
+the no-workaround item unmet, citing those fallbacks. About 1 h 55 min of
+rounds went to cases no round could restore.
+
+The ratchet's judge keeps, for each item it confirms regressed, the parts it
+read unmet with the citations that verify against the judged commit
+(`unmet`, *A repair that regresses met work is rolled back*). A base-form
+attempt that is rolled back after its commit held some of its cases records
+them as `held`, together with the confirmed items whose unmet parts carry a
+verified citation (`unmet`). Those are the only items that count as
+evidence: an item regressed through a watched probe or a passing command
+carries no citation of code. Every later task-contradiction verdict on a held case carries that
+evidence: in its input, as the rounds that kept the case and the unmet parts
+that rolled each back, and in its key, so the verdict is asked again and never
+reused from before the evidence (`_task_contradiction_evidence`). With
+evidence, the judge's other side may be one of those items (`item_index`). The
+item replaces the term tie, because the tie between that item and this case
+is the measured rollback, which code recorded, not a word the judge picked.
+The rest of the rule is unchanged. `task_quote` is still verbatim in the task
+and one sentence long. Both facts must still be true. An `exclusive` case
+moves to `task_required` as above, and its PR entry also names the
+rolled-back rounds and the item that tied it. The input without evidence, and the benched
+prompt, are byte for byte the same as before: the evidence instructions are a
+separate addendum sent only with evidence. The rule reads typed records only
+(the base-form result, the ratchet's confirmed items, the judge's parts and
+citations), so it is language-agnostic. It adds no round, model or cap.
+
+The judge still decides whether the item and the case can both hold. Code
+cannot check that, as it cannot for a sentence's meaning above. No bench
+measured the evidence path: the evidence lets opus say `exclusive` on a
+measured contradiction, and nothing forces it to. A round rolled back for
+anything else (a merge check, a new failure, an unclean tree) is no evidence
+about the case. The case is judged again at the next check that finds it
+broken (the existing-behaviour check of the tree that ships), not in the
+re-drive between rounds, so an escalation round already scheduled still runs.
 
 **What neither catches.** A round that undoes a required item in production
 code while keeping every test green: in T9 bench 4 an opus round on

@@ -10714,6 +10714,32 @@ origin/main 10 of the first 11 tests fail (the converse passes); with
 tests fail; with the pass-start re-judge placed after the pass's early exit,
 the interruption test fails.
 
+## A keep-both round the required items rolled back is evidence about the case
+
+`tests/test_task_contradiction_rollback_evidence.py` (DESIGN §8 *A keep-both
+round the required items rolled back is evidence about the case*, issue
+#839): the real `_check_existing_behaviour` (real git, a real confined pytest,
+B*), `_redrive_base_form_notes`, `_redrive_base_form_attempt`,
+`_redrive_base_form_settled` and `_pr_tracked_test_lines`, with only
+`claude_p` stubbed. A broken case judged
+`both_can_hold`, then a re-drive attempt that held it and was rolled back on
+a required item its ratchet judge confirmed unmet with a cited part: the
+attempt records `held` and `unmet`; the check of the tree that ships asks the
+judge again (two calls, not one), its input carrying the rounds, the unmet
+part and the cite, and its system prompt the benched prompt plus
+`_task_contradiction_evidence.md`; an `exclusive` naming that item moves the
+case to `task_required` with `item_index` 2 and `evidence_rounds` `["r1g0"]`,
+and the PR line names the round and the item. A rollback on a merge check is
+no evidence: the cached verdict is reused, no call, the benched prompt alone.
+An `item_index` the evidence does not name leaves the term check, which a
+constraint sentence fails (`no term ('')`). `_redrive_rollback_unmet` keeps
+only judge-confirmed regressed items whose `unmet` parts carry a citation.
+Three of the four tests fail on origin/main (the no-evidence one is a guard
+that holds there too).
+Mutations: the evidence left out of the verdict's key fails two; the
+`item_index` tie disabled in `_task_contradiction_check` fails the
+end-to-end test.
+
 ## Every broken pinned case is judged against the task before anything restores it
 
 `tests/test_task_contradiction_judge.py` (DESIGN §8 *Every broken pinned case
