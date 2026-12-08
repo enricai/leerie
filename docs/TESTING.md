@@ -8775,6 +8775,26 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   #831) the first two and the last fail (installs strictly serial; no lane
   prepared after the confirm skip) and the partial-failure and no-lane
   cases pass, as guards on the new schedule.
+- `tests/test_prereq_failure_decided_once.py` (7 test functions; DESIGN §9
+  *A prerequisite's failure at a commit is decided once, not once per
+  tree*; #838): the real `_ci_prepare` over real kept falsifier checkouts
+  (`_falsifier_kept_checkout`) of one commit and real confined child
+  processes, `tests/test_ci_parity.py`'s stubs only; a spy on `_ci_run`
+  counts the prerequisite's runs and, where a run's outcome must be chosen
+  (a transient failure, a pass, a timeout), returns it in `_ci_run`'s
+  shape. A seed failing on a missing variable runs in two trees and not in
+  a third nor in a later use of the first (the record holds the commit and
+  a count of 2), and three trees prepared concurrently each run it while a
+  fourth after them does not; a failure then a pass is never decided; a new
+  commit, a timeout, a tree whose install failed, another env and a tree
+  with an untracked file each count for nothing. Against origin/main
+  fafdcb0e8 the two decided-skip tests fail and the other five pass, as
+  guards on what must not be decided. Mutations: no skip fails the two
+  skip tests; counting unmeasured runs fails the timeout test; ignoring the
+  install fails the install test; not recording a pass fails the transient
+  test; a key without the commit fails the first and new-commit tests; a key
+  without the env, and a commit read that ignores untracked files, each
+  fail the env/untracked test.
 - `tests/test_saved_probe_store_is_never_replaced.py` (3 test functions,
   4 cases; DESIGN §8 *A saved probe is never replaced*; #603): the real
   `_falsifier_save_probe`, `_redrive_keep_both_schedule`,

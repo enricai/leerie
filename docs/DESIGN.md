@@ -23391,7 +23391,10 @@ to draw size the pool (*A free lane takes any item's next sample*) — and
 a lane joins the pool the moment its own preparation ends. Samples begin once the confirm checkout and one lane
 are ready; a lane still installing serves the samples left when it is done,
 and one whose preparation fails never joins. Only when every lane fails is
-the call skipped for want of a checkout. How many of those commands run at
+the call skipped for want of a checkout. Every checkout is at the same
+commit, so a browser-suite prerequisite that fails there is decided once,
+not re-run in each (§9 *A prerequisite's failure at a commit is decided
+once, not once per tree*). How many of those commands run at
 once is already governed where every command's is — its slots, the host's
 CPU budget, the execution lock — so preparing one tree after another bought
 nothing but latency: measured on a real run (#822, five lanes), each
@@ -29453,6 +29456,29 @@ refuse a move.
   rewrote stays rewritten at a commit whose install key is unchanged, as the
   install's own outputs do; the prerequisite runs there again before any check
   that declares it.
+- *A prerequisite's failure at a commit is decided once, not once per tree.*
+  What a prerequisite does depends on what is run — the commit, its working
+  directory, its argv, its check's environment and whether it needs a
+  database — and not on which of leerie's checkouts runs it, so a failure is
+  a fact about those, kept per run. One that fails in a second run of it at
+  the same commit, with no pass there, is decided: it runs in no further tree
+  at that commit, logged with the earlier run's log, and sets nothing up, as
+  any failure does. A single failure decides nothing: it can be transient (the
+  runner's browser download hitting the network), and the next tree to need
+  the prerequisite runs it again; one pass at the commit means it can pass,
+  and it is never decided there. Only a measured failure counts — a non-zero
+  exit that `_ci_run_unmeasured` calls a measurement, in a tree whose own
+  install succeeded and that is exactly the commit (no tracked change, no
+  untracked file): a timeout, a kill, a command that could not run, a failed
+  install or a tree with work in it is evidence about that tree alone. No
+  tree ever waits on another's run of a prerequisite — trees prepared at once
+  each run it until the decision lands — so a pool's preparation stays
+  concurrent (§8 *A pool's checkouts are prepared at once*). The record lives
+  as long as the process: a resume decides again, since the operator may have
+  changed the environment (exported the variable a seed required) between
+  them. Measured (#838, the run #822 describes): a seed failing on a missing
+  required variable ran in all six of the falsifier's checkouts at one commit,
+  on every call.
 
 **An intermittent failure the run introduced is evidence, not a verdict.**
 B\* calls an ID new only when it fails on every final rerun, so a test the

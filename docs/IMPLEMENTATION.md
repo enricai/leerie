@@ -13686,7 +13686,20 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   restores it only after a move to its own tip with its setup snapshot,
   passed to `_move_view` in place of the install's when
   `_entries_as_recorded(_output_entries(wt, <its outputs>), <it>)` holds
-  (DESIGN §9 *What leerie's own setup wrote is the tree's setup state*). Per check: `kind: coverage` → `ratchet: coverage` when the
+  (DESIGN §9 *What leerie's own setup wrote is the tree's setup state*).
+  Across trees, `_ci_prepare` keeps `_PREREQ_OUTCOMES` (`dict[tuple[str,
+  str, str], tuple[int, str] | None]`, module-level, never persisted:
+  `(realpath of st.run_dir, commit, json.dumps([<the key above>, env]))` ->
+  the measured failures there and the last one's log, or None once one
+  passed there), read
+  through `_tree_commit(tree) -> str | None` (`rev-parse HEAD` when `status
+  --porcelain` is empty, via `_tree_git_args`; else None, and nothing is
+  read or recorded for that tree). A prerequisite whose count reached
+  `PREREQ_FAILURES_DECIDED = 2` is not run (logged, not added to the kept
+  tree's `ran`); after a run, a pass records None, and a failure with
+  `_ci_run_unmeasured(run)` None in a tree whose `_ensure_worktree_deps`
+  returned True adds one unless None is recorded (DESIGN §9 *A
+  prerequisite's failure at a commit is decided once, not once per tree*). Per check: `kind: coverage` → `ratchet: coverage` when the
   summary yields a percentage (`_ci_coverage_pcts`, else
   `coverage_unmeasured`); a run that changed tracked files →
   `writes_tracked_files`; otherwise a `strict_argv` green at the baseline →

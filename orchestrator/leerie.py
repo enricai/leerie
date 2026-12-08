@@ -58636,6 +58636,16 @@ _INSTALL_OUTPUTS: dict[str, InstallSnapshot] = {}
 # leerie's own setup wrote is the tree's setup state*).
 _KEPT_PREREQS: dict[str, tuple[str, frozenset[str],
                                InstallSnapshot | None]] = {}
+# A prerequisite's outcome at a commit, across every tree of the run (DESIGN
+# §9 *A prerequisite's failure at a commit is decided once, not once per
+# tree*): (run dir, commit, its key with its check's env) -> the measured
+# failures there and the last one's log, or None once it passed there.
+# In-process only: a resume decides again, as the environment may have
+# changed between processes.
+_PREREQ_OUTCOMES: dict[tuple[str, str, str], tuple[int, str] | None] = {}
+# One failure can be transient (a download hitting the network); a second
+# run at the same commit failing too is the confirmation.
+PREREQ_FAILURES_DECIDED = 2
 # What an install read in a view (DESIGN §8 *A view moves to the next tip
 # when the install's inputs are unchanged*): the tracked files and the
 # tracked directories its `install` entries opened there.
@@ -63895,12 +63905,16 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     per commit across its uses (`_KEPT_PREREQS`; one that failed runs again
     at the next use), after which what they left is the tree's setup state
     (`_retake_setup_snapshots`; DESIGN §9 *What leerie's own setup wrote is
-    the tree's setup state*). Failures are recorded by the checks that then
-    go red, not here. Returns its wall seconds: part
+    the tree's setup state*). One that failed measurably at the tree's commit
+    in `PREREQ_FAILURES_DECIDED` runs, in any trees of the run, with no pass
+    there, is not run again at that commit (`_PREREQ_OUTCOMES`; DESIGN §9 *A
+    prerequisite's failure at a commit is decided once, not once per tree*).
+    What a failure means for a check is recorded by the checks that then go
+    red, not here. Returns its wall seconds: part
     of what the checks cost to reach a verdict (DESIGN §8 *A round's checks
     run cheapest first*)."""
     t0 = time.monotonic()
-    await _ensure_worktree_deps(
+    installed = await _ensure_worktree_deps(
         str(tree), st, caps, log_path=st.run_dir / "logs" / "ci-parity.log",
         verbosity="quiet", label_prefix=f"ci-{side}", log_prefix="ci parity")
     done = set() if done is None else done
@@ -63927,7 +63941,20 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         return round(time.monotonic() - t0, 3)
     before = (await asyncio.to_thread(_setup_state_before, tkey, held)
               if at is not None else None)
+    commit = await _tree_commit(tree)
+    run_dir = os.path.realpath(st.run_dir)
     for rec, j, pre, key, argv in todo:
+        okey = (run_dir, commit or "",
+                json.dumps([key, rec.get("env") or []]))
+        failed = _PREREQ_OUTCOMES.get(okey) if commit else None
+        if failed is not None and failed[0] >= PREREQ_FAILURES_DECIDED:
+            # Decided at this commit: it sets nothing up here either.
+            ran.discard(key)
+            log(f"  ci parity: {rec['id']} prerequisite "
+                f"{shlex.join(pre['argv'])[:200]} not run in {tree.name} — "
+                f"it failed in {failed[0]} runs at {commit[:12]} with no "
+                f"pass there (log: {failed[1]})")
+            continue
         if argv is None:
             # Only what a CI runner's root can do (DESIGN §9 *A
             # prerequisite runs in the form that needs no root*).
@@ -63950,6 +63977,13 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         if not run["passed"] and not run.get("skipped"):
             # Set nothing up: the tree's next use runs it again.
             ran.discard(key)
+        if commit and run["passed"]:
+            _PREREQ_OUTCOMES[okey] = None
+        elif commit and installed and _ci_run_unmeasured(run) is None:
+            prior = _PREREQ_OUTCOMES.get(okey, (0, ""))
+            if prior is not None:
+                _PREREQ_OUTCOMES[okey] = (prior[0] + 1,
+                                         str(run.get("log") or ""))
     if at is not None:
         snap, setup = await asyncio.to_thread(
             _retake_setup_snapshots, tkey, held, before)
@@ -63960,6 +63994,22 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
             await asyncio.to_thread(_persist_kept_install, st, tkey)
         _KEPT_PREREQS[tkey] = (at[1], frozenset(ran), setup)
     return round(time.monotonic() - t0, 3)
+
+
+async def _tree_commit(tree: Path) -> str | None:
+    """The commit `tree` is exactly — HEAD with no tracked change and no
+    untracked file — else None, as when git cannot answer: a tree with work
+    in it is no commit's tree (DESIGN §9 *A prerequisite's failure at a
+    commit is decided once, not once per tree*)."""
+    head = await _run_proc(["git", *_tree_git_args(tree), "rev-parse",
+                            "--verify", "HEAD"])
+    if head.returncode != 0 or not head.stdout.strip():
+        return None
+    status = await _run_proc(["git", *_tree_git_args(tree), "status",
+                              "--porcelain"])
+    if status.returncode != 0 or status.stdout.strip():
+        return None
+    return head.stdout.strip()
 
 
 def _setup_state_before(key: str, held: tuple | None
