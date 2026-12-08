@@ -848,6 +848,11 @@ STATE_FIELDS = (
     # items[] (per item: verdict, by[], judge, falsifier), unmet_final[],
     # final_sha, final_judge, falsifier, and final_progress while running.
     "delivery_gate",
+    # delivery_item_reads: {commit sha: {item index: {row, unmet}}} — every
+    # finished read of a required item, kept per commit so a later need to
+    # read the item on that commit reuses it (DESIGN §8 *A finished read of
+    # an item is reused on the commit it was made on*).
+    "delivery_item_reads",
     # declared_unrun_warnings: per-sid record of declared runs_commands an
     # empty_handoff-rescued subtask never executed. The rescue settles
     # complete (blocking would strand the kept commits — see the rescue
@@ -84385,6 +84390,19 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     st.data["current_phase"] = "phase 5: delivery detection"
     st.save()
     normalized = [_delivery_norm_item(it) for it in items]
+    # An item with a finished met or unmet read of this commit — detection's
+    # or a re-check's, before the verdict holding it was dropped — takes
+    # that read; only the others are read (DESIGN §8 *A finished read of an
+    # item is reused on the commit it was made on*).
+    reused = {i: v for i, v in _item_reads_on(st, sha).items()
+              if 0 <= i < len(items)
+              and v["row"].get("verdict") in ("met", "unmet")}
+    to_read = [i for i, it in enumerate(normalized) if i not in reused
+               and it.get("verifiability") != "external"]
+    if reused:
+        log(f"phase 5: delivery detection — {len(reused)} item(s) already "
+            f"read on {sha[:12]}, that read kept {sorted(reused)}; "
+            f"reading {len(to_read)}")
     progress = gate.get("final_progress")
     if not (isinstance(progress, dict) and progress.get("sha") == sha):
         progress = {"sha": sha, "items": {}}
@@ -84422,8 +84440,11 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             if isinstance(rec, dict) and rec.get("sha") == sha:
                 judged = {**rec, "source": key}
                 break
+    if not isinstance(judged, dict) and reused and not to_read:
+        judged = {"sha": sha, "unmet": [], "details": [], "source": "reads"}
     if not isinstance(judged, dict):
-        log(f"phase 5: delivery detection — judging {len(items)} required "
+        log(f"phase 5: delivery detection — judging "
+            f"{len(to_read) if reused else len(items)} required "
             f"item(s) on the final tree {sha[:12]}")
         # The same typed evidence the recheck hands its judge, recomputed
         # on this tree.
@@ -84440,7 +84461,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                     st.data.get("task", ""), items, staging, st, caps,
                     models, efforts, phase_label="final",
                     exec_digest=record, typed_evidence=evidence,
-                    item_details=details, routing=routing)
+                    item_details=details, routing=routing,
+                    only=to_read if reused else None)
                 judged = {**_delivery_judged_record(sha, unmet, details,
                                                     routing=routing),
                           "source": "final", "samples": n}
@@ -84479,7 +84501,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     details_by_idx = {d.get("item_index"): d
                       for d in (judged.get("details") or [])
                       if isinstance(d, dict)}
-    f_idx = [i for i, it in enumerate(normalized) if _falsifier_item(it)]
+    f_idx = [i for i, it in enumerate(normalized)
+             if _falsifier_item(it) and i not in reused]
     try:
         fmeta = await _falsify_items(
             st, caps, models, efforts, sha=sha, normalized=normalized,
@@ -84532,6 +84555,11 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         if it.get("verifiability") == "external":
             row.update(verdict="external", by=[])
             rows.append(row)
+            continue
+        if i in reused:
+            rows.append(copy.deepcopy(reused[i]["row"]))
+            if isinstance(reused[i].get("unmet"), dict):
+                unmet_final.append(copy.deepcopy(reused[i]["unmet"]))
             continue
         if tid is not None and _test_id_diff_item(it):
             # Never in unmet_final on the diff: confirmed new IDs already
@@ -84708,6 +84736,12 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 falsifier=fmeta, test_selection_check=sel_check)
     st.data["delivery_gate"] = gate
     st.save()
+    # Each item read here is a finished read of `sha`; a kept read's rows
+    # take this tree's test outcome, as every row does.
+    _record_item_reads(st, sha, [i for i in range(len(items))
+                                 if i not in reused], ("met", "unmet"))
+    if reused:
+        _resettle_test_outcome_rows(st, stamp["tree"])
     n_f = sum(1 for u in unmet_final if "falsifier" in u["by"])
     if unmet_final:
         log(f"  delivery detection: {len(unmet_final)} required item(s) "
@@ -86369,6 +86403,10 @@ def _redrive_withdraw_probes(st: "State", rec: dict,
     if out:
         st.data["delivery_gate"] = gate
         st.save()
+        # The evidence changed, not the commit: no read made with the probe
+        # is reused (DESIGN §8 *A finished read of an item is reused on the
+        # commit it was made on*).
+        _drop_item_reads(st, out)
     return out
 
 
@@ -93556,14 +93594,144 @@ async def _redrive_falsify_met(st: "State", caps: dict, models: dict,
         cur.setdefault("evidence_by", {})["falsifier"] = mine[:1200]
 
 
+def _record_item_reads(st: "State", sha: str, indices: Iterable[int],
+                       verdicts: tuple[str, ...] = ("met", "unmet",
+                                                    "unknown")) -> None:
+    """Keep each of `indices`' finished read of commit `sha` — its
+    `delivery_gate.items` row, when the row's verdict is in `verdicts`, and
+    its `unmet_final` entry or None, as they stand now — in
+    `delivery_item_reads[sha][str(i)]` as `{row, unmet}`, replacing an
+    earlier read of the item on `sha` (DESIGN §8 *A finished read of an
+    item is reused on the commit it was made on*). Copies: a later edit of
+    the gate's rows never reaches a kept read."""
+    if not sha:
+        return
+    gate = st.data.get("delivery_gate") or {}
+    rows = {r["item_index"]: r for r in gate.get("items") or []
+            if isinstance(r, dict) and isinstance(r.get("item_index"), int)}
+    unmet = {u["item_index"]: u for u in gate.get("unmet_final") or []
+             if isinstance(u, dict) and isinstance(u.get("item_index"), int)}
+    keep = {str(i): {"row": copy.deepcopy(rows[i]),
+                     "unmet": copy.deepcopy(unmet.get(i))}
+            for i in indices if isinstance(rows.get(i), dict)
+            and rows[i].get("verdict") in verdicts}
+    if not keep:
+        return
+    store = st.data.setdefault("delivery_item_reads", {})
+    store[sha] = {**(store.get(sha) or {}), **keep}
+    st.save()
+
+
+def _item_reads_on(st: "State", sha: str) -> dict[int, dict]:
+    """item_index -> the finished read `{row, unmet}` kept for commit `sha`
+    (`_record_item_reads`)."""
+    kept = (st.data.get("delivery_item_reads") or {}).get(sha) or {}
+    return {int(k): v for k, v in kept.items()
+            if str(k).isdigit() and isinstance(v, dict)
+            and isinstance(v.get("row"), dict)}
+
+
+def _drop_item_reads(st: "State", indices: Iterable[int]) -> None:
+    """Forget every kept read of `indices`, on every commit: the item's
+    evidence changed without its commit changing (a withdrawn probe), so no
+    read made before describes it (DESIGN §8 *A finished read of an item is
+    reused on the commit it was made on*)."""
+    drop = {str(i) for i in indices}
+    store = st.data.get("delivery_item_reads") or {}
+    if not drop or not store:
+        return
+    st.data["delivery_item_reads"] = {
+        sha: rest for sha, kept in store.items()
+        if (rest := {k: v for k, v in kept.items() if k not in drop})}
+    st.save()
+
+
+def _reuse_item_reads(st: "State", sha: str,
+                      indices: Iterable[int]) -> list[int]:
+    """Of `indices`, in their order, the items with no finished read kept
+    for commit `sha`. Every other one takes that read: its kept row and
+    `unmet_final` entry replace the gate's, and it leaves
+    `delivery_ratchet.unverified` — its verdict is now a finished read of
+    `sha`, whatever another commit's read left (DESIGN §8 *A finished read
+    of an item is reused on the commit it was made on*)."""
+    want = list(indices)
+    kept = _item_reads_on(st, sha) if sha else {}
+    have = {i for i in want if i in kept}
+    gate = st.data.get("delivery_gate")
+    if not (isinstance(gate, dict) and "unmet_final" in gate):
+        return want
+    rows = {r.get("item_index"): r for r in gate.get("items") or []
+            if isinstance(r, dict)}
+    # Only the rows that describe another read change; an item whose row is
+    # already its read of `sha` is left as it is.
+    swap = {i for i in have if rows.get(i) != kept[i]["row"]}
+    if swap:
+        gate = dict(gate)
+        gate["items"] = [copy.deepcopy(kept[r["item_index"]]["row"])
+                         if isinstance(r, dict)
+                         and r.get("item_index") in swap else r
+                         for r in gate.get("items") or []]
+        gate["unmet_final"] = sorted(
+            [u for u in gate.get("unmet_final") or []
+             if not (isinstance(u, dict) and u.get("item_index") in swap)]
+            + [copy.deepcopy(kept[i]["unmet"]) for i in sorted(swap)
+               if isinstance(kept[i].get("unmet"), dict)],
+            key=lambda u: (u.get("item_index") if isinstance(u, dict)
+                           and isinstance(u.get("item_index"), int)
+                           else -1))
+        st.data["delivery_gate"] = gate
+        st.save()
+        log(f"  delivery verdict: {len(swap)} item(s) already read on "
+            f"{sha[:12]} — that read is kept, not drawn again "
+            f"{sorted(swap)}")
+    rr = _ratchet_record(st)
+    unv = {k: v for k, v in (rr.get("unverified") or {}).items()
+           if not (str(k).isdigit() and int(k) in have)}
+    if unv != (rr.get("unverified") or {}):
+        if unv:
+            rr["unverified"] = unv
+        else:
+            rr.pop("unverified", None)
+        st.data["delivery_ratchet"] = rr
+        st.save()
+        _set_ratchet_unverified_gap(st)
+    return [i for i in want if i not in have]
+
+
+def _item_read_on(st: "State", row: object, sha: str,
+                  det_sha: str) -> bool:
+    """Whether the item of `delivery_gate.items` row `row` has a finished
+    read of commit `sha`: one kept for it (`_item_reads_on`), else the row's
+    own re-check (`redrive_recheck.sha`). A row with no stamp is detection's
+    read of `det_sha` only while the item has no kept read on any commit —
+    a state written before reads were kept; once it has one, a row put back
+    from another commit's read (`_reuse_item_reads`) carries no commit of
+    its own and is read on `sha` only by a read kept there. Detection's read
+    and a re-check's are the same kind of read (DESIGN §8 *A finished read
+    of an item is reused on the commit it was made on*)."""
+    if not sha:
+        return False
+    row = row if isinstance(row, dict) else {}
+    i = row.get("item_index")
+    if isinstance(i, int) and i in _item_reads_on(st, sha):
+        return True
+    rr = row.get("redrive_recheck")
+    if isinstance(rr, dict):
+        return rr.get("sha") == sha
+    kept_anywhere = any(
+        str(i) in (kept or {})
+        for kept in (st.data.get("delivery_item_reads") or {}).values())
+    return not kept_anywhere and det_sha == sha
+
+
 def _redrive_met_unread(st: "State", sha: str) -> list[int]:
     """The items `delivery_gate.items` reports met — the row, or its parts
     other than the test outcome (`other_parts`) — that the falsifier is
-    asked about (`_falsifier_item`) and that no re-check read on `sha`
-    (`redrive_recheck.sha`). Every one of them, not only those a kept
-    group's diff or its ratchet judge's `evidence_files` name: neither says
-    which items a change reaches (DESIGN §8 *Every item the tree that ships
-    reports met passed detection's bar on it*)."""
+    asked about (`_falsifier_item`) and that have no finished read of `sha`,
+    detection's or a re-check's (`_item_read_on`). Every one of them, not
+    only those a kept group's diff or its ratchet judge's `evidence_files`
+    name: neither says which items a change reaches (DESIGN §8 *Every item
+    the tree that ships reports met passed detection's bar on it*)."""
     items = st.data.get("required_items") or []
     out: list[int] = []
     for r in (st.data.get("delivery_gate") or {}).get("items") or []:
@@ -93572,7 +93740,9 @@ def _redrive_met_unread(st: "State", sha: str) -> list[int]:
                 and (r.get("verdict") == "met"
                      or r.get("other_parts") == "met")
                 and _falsifier_item(_delivery_norm_item(items[i]))
-                and (r.get("redrive_recheck") or {}).get("sha") != sha):
+                and not _item_read_on(
+                    st, r, sha, (st.data.get("delivery_gate") or {}).get(
+                        "final_sha") or "")):
             out.append(i)
     return sorted(set(out))
 
@@ -93580,18 +93750,20 @@ def _redrive_met_unread(st: "State", sha: str) -> list[int]:
 def _redrive_items_unread(st: "State", indices: Iterable[int], sha: str,
                           det_sha: str) -> list[int]:
     """Of `indices`, in index order, the items no read was made of on
-    `sha`: the commit each was last read on — its `delivery_gate.items`
-    row's `redrive_recheck.sha`, else `det_sha`, the detection the re-drive
-    routed from — is not `sha`. Decided per item: a round's re-check reads
-    only the items that round's groups drove, so the commit it ran on says
-    nothing of the others (DESIGN §8 *Every item verdict keyed to the tree
-    that ships was read on it*)."""
+    `sha` (`_item_read_on`): no finished read is kept for it there, and its
+    `delivery_gate.items` row's own read — `redrive_recheck.sha`, else
+    `det_sha`, the detection the re-drive routed from, for an item no read
+    was kept of — is of another commit (an index with no row is read where
+    detection read). Decided per item: a round's re-check reads only the
+    items that round's groups drove, so the commit it ran on says nothing
+    of the others (DESIGN §8 *Every item verdict keyed to the tree that
+    ships was read on it*)."""
     rows = {r.get("item_index"): r for r in (st.data.get("delivery_gate")
                                              or {}).get("items") or []
             if isinstance(r, dict)}
     return sorted({i for i in indices if isinstance(i, int)
-                   and ((rows.get(i) or {}).get("redrive_recheck")
-                        or {}).get("sha", det_sha) != sha})
+                   and not _item_read_on(st, rows.get(i) or {"item_index": i},
+                                         sha, det_sha)})
 
 
 def _redrive_rounds_spent(rec: dict) -> int:
@@ -94378,6 +94550,12 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
     st.save()
     if tree_sha is not None:
         _resettle_test_outcome_rows(st, tree_sha)
+    # Each is a finished read of `sha`, kept for any later need to read the
+    # item there (DESIGN §8 *A finished read of an item is reused on the
+    # commit it was made on*) — but an item no sample inspected was not read
+    # on this commit, and is read again.
+    _record_item_reads(st, sha, [i for i, v in verdicts.items()
+                                 if not v.get("not_inspected")])
 
 
 
@@ -95896,6 +96074,10 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
                     and not r.get("unobservable")
                     and isinstance(r.get("item_index"), int)})
     idx = [i for i in idx if 0 <= i < len(items)]
+    if head:
+        # An item already read on HEAD takes that read (DESIGN §8 *A
+        # finished read of an item is reused on the commit it was made on*).
+        idx = _reuse_item_reads(st, head, idx)
     ver: dict[int, dict] | None = None
     why = "staging's HEAD is unreadable"
     if head and not st.data.get("skip_coverage_check") and idx:
@@ -95992,7 +96174,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # The commit the detection verdict this pass routes from was measured
     # on, read before any group moves HEAD.
     det_sha = (st.data.get("delivery_gate") or {}).get("final_sha") or ""
-    rec.setdefault("start_sha", head)
+    # The commit THIS pass starts on, never an earlier pass's: whether the
+    # pass moved the tree is a question about this pass (DESIGN §8 *Every
+    # item the tree that ships reports met passed detection's bar on it*).
+    rec["start_sha"] = head
     rec.setdefault("rounds", [])
     rec.setdefault("pending_controls", [])
     rec.setdefault("trade_pairs", [])
@@ -96391,7 +96576,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # sets and the test-ID baseline measured again, as after a flip's
         # rollback. Returns (F, ids_before, the re-checked commit).
         now = await _branch_head_sha(str(staging)) or ""
-        redo = sorted(set(start_items) | set(rec.get("items_driven") or []))
+        redo = _reuse_item_reads(st, now, sorted(
+            set(start_items) | set(rec.get("items_driven") or [])))
         ver = await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging, redo)
         _redrive_apply_read(st, ver, now,
@@ -96881,7 +97067,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if routed_items and now and now != rechecked_sha:
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging,
-                    sorted(routed_items))
+                    _reuse_item_reads(st, now, sorted(routed_items)))
                 _redrive_apply_read(st, ver, now,
                                     await _committed_tree_sha(str(staging)))
                 rechecked_sha = rec["items_rechecked_sha"] = now
@@ -96895,7 +97081,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         final = await _branch_head_sha(str(staging))
         # After a flip's rollback the verdicts describe a tree that no
         # longer ships, whatever commit staging is back on.
-        if final and (final != rec["start_sha"] or reread):
+        if final and (final != rec["start_sha"] or det_sha != head
+                      or reread):
             # A verdict the gate already recorded for `final` is reused, and
             # only the sets it lacks are measured (DESIGN §8 *A finished
             # verdict is reused only on the commit it was measured on*): a
@@ -96905,6 +97092,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await _run_ci_parity_final(leerie_dir, st, caps)
             await _redrive_refresh_test_id_diff(leerie_dir, st, caps, staging)
             final_tree = await _committed_tree_sha(str(staging))
+            # An item already read on `final` takes that read, whatever
+            # commit its row describes now (DESIGN §8 *A finished read of an
+            # item is reused on the commit it was made on*).
+            _reuse_item_reads(st, final,
+                              range(len(st.data.get("required_items") or [])))
             # Every open item is read on `final`, routed or not; the last
             # round's re-check read only what its groups drove.
             unread = _redrive_items_unread(
@@ -96971,9 +97163,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # What the rolled-back groups had fixed is open again,
                     # and each flipped item reads met again only by
                     # detection's bar, on the tree staging is back on.
-                    redo = sorted(set(start_items)
-                                  | set(rec.get("items_driven") or [])
-                                  | {c["item_index"] for c, _s in culprits})
+                    redo = _reuse_item_reads(st, now, sorted(
+                        set(start_items)
+                        | set(rec.get("items_driven") or [])
+                        | {c["item_index"] for c, _s in culprits}))
                     ver2 = await _redrive_recheck_items(
                         leerie_dir, st, caps, models, efforts, staging, redo)
                     _redrive_apply_read(st, ver2, now, now_tree)
