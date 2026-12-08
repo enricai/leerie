@@ -4114,6 +4114,21 @@ they are confined.
   the base's id, or the launch stops.* Before a repository's first build
   the namespace each BuildKit worker reads holds leerie's base under its
   tag with the id the base has in `leerie` (`ensure_base_in_worker_ns`).
+  The base is written there once, by its own build: BuildKit records the
+  base where its worker writes, and the base build keeps that record under
+  the base's tag (`leerie_export_keep`; *A build's result is an image the
+  moment BuildKit writes it*, below), so a launch that built the base
+  copies nothing. A copy is needed only for a namespace that lacks the base
+  with its id: a second worker namespace, a base an earlier leerie built,
+  a record removed since.
+  *Revised 2026-12-08 (#874).* The base build removed that record with its
+  export name, and the first repository build then copied the base back
+  through a 2.4 GB archive: 7.4 minutes of a new version's first launch on
+  a host at load 80, spent writing content BuildKit already held there.
+  Measured on rootless nerdctl 2.3.5: the export's record, tagged in
+  `default` with its export name removed, is resolved by a later build's
+  `FROM`, and its id is the id the same image has after a `save` and
+  `load` into `leerie`.
   When a copy is needed, it goes through a file: `nerdctl save -o` into the
   launch's own build directory (`<state root>/.image-build/b.<pid>.<random>`,
   mode 0700, removed when the launch ends however it ends, and by the next
@@ -4207,7 +4222,13 @@ they are confined.
   for it (twice over when it is unpacked, since the file and the layout
   share the disk until the file is removed). A repository image's first build is unpacked from that file as the
   OCI layout its second build reads (*One image, two roots*). The second
-  build, and leerie's base, are loaded into `leerie` and tagged there. Then
+  build, and leerie's base, are loaded into `leerie` and tagged there.
+  Leerie's base is also tagged, under its own tag, where BuildKit wrote it
+  (`leerie_export_keep`): that record is the base, with the base's id, in
+  the namespace a repository's build reads it from, so it is kept rather
+  than copied back there (*The base a repository's build reads…*, above).
+  A repository image never is: one left named where BuildKit reads could
+  be read by another repository's build (*The image store*). Then
   the export name is removed. The archive, the load and the unpack all run
   outside BuildKit's lease. Inside it remains only BuildKit's own work of
   writing the layers. If that work alone runs past an hour, containerd

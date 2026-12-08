@@ -171,8 +171,9 @@ def test_a_repository_image_whose_export_outlasts_the_lease_is_built(
 
 def test_leeries_base_whose_export_outlasts_the_lease_is_built(tmp_path):
     """The base build's export runs past BuildKit's hour: the base is still
-    built, tagged `IMAGE_TAG` in leerie's namespace from its export, and the
-    export, its lock and the build directory are gone."""
+    built, tagged `IMAGE_TAG` in leerie's namespace from its export and
+    kept under that tag where BuildKit wrote it (#874), and the export, its
+    lock and the build directory are gone."""
     state = tmp_path / "state"
     state.mkdir()
     block = extract_block(_launcher(), "# --- build image if not present",
@@ -189,7 +190,10 @@ def test_leeries_base_whose_export_outlasts_the_lease_is_built(tmp_path):
     assert len(builds) == 1, calls
     name = EXPORT.search(builds[0]).group(0)
     assert f" -o type=image,unpack=false -t {name} " in builds[0]
-    assert (tmp_path / "tags").read_text().splitlines() == ["leerie leerie:1.2.3"]
+    # Tagged the base in leerie's namespace from its export, and kept under
+    # its tag where BuildKit wrote it (#874: `leerie_export_keep`).
+    assert (tmp_path / "tags").read_text().splitlines() == [
+        "leerie leerie:1.2.3", "default leerie:1.2.3"]
     assert f"--namespace default image rm {name}" in calls
     assert not list((tmp_path / "host" / "image-exports").iterdir())
     assert not list((state / ".image-build").glob("b.*"))

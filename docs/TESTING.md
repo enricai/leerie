@@ -9817,7 +9817,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   stub BuildKit whose streamed exporters fail with #728's error past 3,600
   s while the image exporter records at once: a repository image (both
   builds) and leerie's base whose exports take 3,800 s are built, the
-  result loaded and tagged in `leerie` and every export name removed; the
+  result loaded and tagged in `leerie` (the base also kept under its tag
+  in `default`, where BuildKit wrote it: #874) and every export name
+  removed; the
   sweep removes a dead launch's `leerie-export/…` and keeps one whose lock
   a live holder has, and with no host directory removes none;
   `leerie_export_take` refuses a result larger than the disk, naming both
@@ -9827,6 +9829,18 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   the builds' `-o type=image,unpack=false` made `type=docker` (both lease
   cases fail with #728's error); the sweep's `try` lock ignored (the live
   export is removed).
+- `tests/test_base_kept_where_buildkit_reads.py` (1 function) — leerie's
+  base is written into BuildKit's namespace once, by its own build (DESIGN
+  §6 *The base a repository's build reads is where BuildKit reads it, with
+  the base's id, or the launch stops*; #874: a new version's first launch
+  spent 7.4 minutes copying the 2.4 GB base back into `default` after the
+  base build had removed BuildKit's own record of it). The real base-build
+  block, then the real `ensure_base_in_worker_ns`, against a stub
+  `nerdctl` holding an image store per namespace (`<ns> <name> <id>`): the
+  base ends in `default` and `leerie` with the base's id, no export name
+  left, one `save` (the export's move into `leerie`), one `load` (into
+  `leerie`) and no copy announced. Falsified (2026-12-08), restored: the
+  base block's `leerie_export_keep` call removed (the test fails).
 - `tests/test_command_line_refused_before_images.py` (6 functions, 7
   cases) — a command line is refused before any image step (DESIGN §6 *A
   command line is refused before any image step*; the live `leerie

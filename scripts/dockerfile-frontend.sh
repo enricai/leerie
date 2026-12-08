@@ -694,6 +694,26 @@ leerie_export_take() {
   return 0
 }
 
+# leerie_export_keep <tag> — tags the build's result <tag> where BuildKit
+# wrote it (the worker namespace holding LEERIE_EXPORT_NAME), so it stays
+# there once leerie_export_end removes the export name. Leerie's base only:
+# that record is the base, with the base's id, in the namespace a
+# repository's build reads it from, so ensure_base_in_worker_ns copies
+# nothing there (DESIGN §6 *The base a repository's build reads is where
+# BuildKit reads it…*). Never a repository image, which another
+# repository's build could read there by name (*The image store*). Returns
+# 1, with the reason in LEERIE_EXPORT_ERROR, when no worker namespace holds
+# the export or the tag fails.
+leerie_export_keep() {
+  local _w _err
+  LEERIE_EXPORT_ERROR=""
+  [ -n "$LEERIE_EXPORT_NAME" ] || { LEERIE_EXPORT_ERROR="no build export to keep"; return 1; }
+  _w="$(_leerie_export_ns "$LEERIE_EXPORT_NAME")" \
+    || { LEERIE_EXPORT_ERROR="the build's result ($LEERIE_EXPORT_NAME) is in none of the namespaces BuildKit's workers write ($LEERIE_BUILDKIT_WORKER_NS)"; return 1; }
+  _err="$(nerdctl --namespace "$_w" tag "$LEERIE_EXPORT_NAME" "$1" 2>&1 >/dev/null)" \
+    || { LEERIE_EXPORT_ERROR="could not tag the build's result $1 in $_w, where BuildKit wrote it: $_err"; return 1; }
+}
+
 # leerie_export_end — removes this shell's export name from every worker
 # namespace (`nerdctl image rm`, an absent one passed over), then lets its
 # lock go and removes the lock's file. Idempotent; called after the move and
