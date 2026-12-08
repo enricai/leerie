@@ -64547,35 +64547,68 @@ _CI_MEASURED_KEEP = 4
 
 def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
                  label: str, prepare_sec: float | None = None) -> None:
-    """Keep `raw` (`_ci_measure`'s result on commit `sha`) as that commit's
-    measurement: the next round starts from it and the final pass reuses
-    it (DESIGN §8 *A kept repair keeps the repository's merge checks
-    green*), and its `prepare_sec` (`_ci_prepare`'s wall) with it, read by
+    """Keep `raw` (per check id, a measurement on commit `sha`) in that
+    commit's one record, each result stamped `by: label`: every reader —
+    the next round's start, the final pass, the re-drive, a required
+    item's command — takes a check's verdict there from it, whichever path
+    measured it (DESIGN §8 *One record per check and commit*). It merges:
+    the ids `raw` names are replaced whole, the commit's other results are
+    kept. `prepare_sec` (`_ci_prepare`'s wall) is read by
     `_ci_recorded_sec`. Saved by the caller."""
     ci = st.data.get("ci_parity")
     if not isinstance(ci, dict) or not sha:
         return
     memo = dict(ci.get("measured") or {})
-    memo.pop(sha, None)
-    memo[sha] = {"label": label, "results": {
-        i: {k: v for k, v in r.items() if k != "log"}
-        for i, r in raw.items()}}
+    got = memo.pop(sha, None)
+    entry = dict(got) if isinstance(got, dict) else {}
+    results = dict(entry.get("results") or {})
+    for i, r in raw.items():
+        results[i] = {**{k: v for k, v in r.items() if k != "log"},
+                      "by": label}
+    entry.update({"label": label, "results": results})
     if isinstance(prepare_sec, (int, float)):
-        memo[sha]["prepare_sec"] = prepare_sec
+        entry["prepare_sec"] = prepare_sec
+    memo[sha] = entry
     while len(memo) > _CI_MEASURED_KEEP:
         memo.pop(next(iter(memo)))
     ci["measured"] = memo
 
 
-def _ci_remembered(st: "State", sha: str,
-                   recs: list[dict]) -> dict[str, dict] | None:
-    """The kept raw measurement of commit `sha` over every one of `recs`,
-    else None."""
+def _ci_result_holds(rec: dict, res: object) -> bool:
+    """True when the kept result `res` carries every part check `rec`
+    measures: a gate's pass/fail, a diagnostic ratchet's diagnostics (or
+    its strict run's `strict_unmeasured`: that run's outcome, no verdict,
+    never run again unchanged), a coverage ratchet's percentages. A
+    required item's run of a gate's argv holds only the gate."""
+    if not isinstance(res, dict):
+        return False
+    if rec.get("gate") and not isinstance(res.get("passed"), bool):
+        return False
+    if (rec.get("ratchet") == "diagnostic"
+            and not isinstance(res.get("diagnostics"), dict)
+            and not res.get("strict_unmeasured")):
+        return False
+    return not (rec.get("ratchet") == "coverage"
+                and not isinstance(res.get("coverage"), dict))
+
+
+def _ci_recorded_results(st: "State", sha: str) -> dict[str, dict]:
+    """Commit `sha`'s kept results per check id (`ci_parity.measured`), {}
+    when none."""
     ci = st.data.get("ci_parity")
     memo = ci.get("measured") if isinstance(ci, dict) else None
     got = memo.get(sha) if isinstance(memo, dict) and sha else None
     res = got.get("results") if isinstance(got, dict) else None
-    if not isinstance(res, dict) or any(r["id"] not in res for r in recs):
+    return res if isinstance(res, dict) else {}
+
+
+def _ci_remembered(st: "State", sha: str,
+                   recs: list[dict]) -> dict[str, dict] | None:
+    """The kept raw measurement of commit `sha` when it holds every one of
+    `recs` (`_ci_result_holds`), else None."""
+    res = _ci_recorded_results(st, sha)
+    if not res or not all(_ci_result_holds(r, res.get(r["id"]))
+                          for r in recs):
         return None
     return res
 
@@ -64641,8 +64674,12 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     A gate red here is confirmed under B* against the base (interleaved
     reruns, `_confirm_new_failures`); only a confirmed one, a new
     diagnostic in a file the run changed, or a fired coverage threshold is
-    `unmet`. A commit a kept repair round already measured with every gate
-    green is read from that measurement (`_ci_remembered`), not run again.
+    `unmet`. A check the commit's one record already holds (`_ci_remember`,
+    by a kept round, an earlier pass or a required item's run of its argv),
+    green when a gate, is read, not run again; the checks in recorded order
+    up to the last one that must run are measured in `ci-final`, and with
+    none to run no checkout is made (DESIGN §8 *One record per check and
+    commit*).
     Persists `ci_parity.final` and returns the unmet list. Advisory;
     idempotent per final commit."""
     ci = st.data.get("ci_parity")
@@ -64664,19 +64701,26 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     final: dict = {"sha": sha, "results": {}, "unmet": [],
                    "resource_affected": [], "pre_existing": [],
                    "no_verdict": [], "unmeasured": []}
-    # The same commit, measured whole by a kept round: green on every gate,
-    # nothing there needs B*, so the measurement is the final tree's.
-    raw = _ci_remembered(st, sha, recs)
-    if raw is not None and not all(
-            raw[r["id"]].get("passed") for r in recs if r.get("gate")):
-        raw = None
+    # The commit's one record (DESIGN §8 *One record per check and
+    # commit*): a check it holds, green when a gate, is read, whoever
+    # measured it. The rest run, with every check recorded before the last
+    # of them, in one tree — a check may read what an earlier one built —
+    # and a red gate always runs here, since B* reruns it in the tree that
+    # found it red.
+    kept = _ci_recorded_results(st, sha)
+    must = [i for i, r in enumerate(recs)
+            if not _ci_result_holds(r, kept.get(r["id"]))
+            or (r.get("gate") and not kept[r["id"]]["passed"])]
+    run_recs = recs[:must[-1] + 1] if must else []
+    raw: dict[str, dict] = {r["id"]: kept[r["id"]]
+                            for r in recs[len(run_recs):]}
+    final["read"] = {i: res.get("by") for i, res in raw.items()}
+    if raw:
+        log(f"  ci parity: {len(raw)} check(s) on {sha[:12]} read from "
+            "their kept measurement, not run again: " + ", ".join(
+                f"{i} ({by})" for i, by in final["read"].items()))
     wt: Path | None = None
-    if raw is not None:
-        final["reused"] = (ci.get("measured") or {}).get(sha, {}).get(
-            "label")
-        log(f"  ci parity: {sha[:12]} was measured by {final['reused']}, "
-            "every gate green — reused, not run again")
-    else:
+    if run_recs:
         wt = await _ci_worktree(st, "ci-final", sha, reuse=True)
         if wt is None:
             final["skipped"] = "no final worktree"
@@ -64687,9 +64731,10 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     # `ci-final` is kept for the run and moved by its next use
     # (`_ci_worktree(reuse=True)`), never torn down here.
     if wt is not None:
-        prep = await _ci_prepare(wt, recs, st, caps, "final")
-        raw = await _ci_measure(st, caps, wt, recs, label="final")
-        _ci_remember(st, sha, raw, "the final pass", prep)
+        prep = await _ci_prepare(wt, run_recs, st, caps, "final")
+        ran = await _ci_measure(st, caps, wt, run_recs, label="final")
+        _ci_remember(st, sha, ran, "the final pass", prep)
+        raw.update(ran)
     for r in recs:
         got = (raw or {}).get(r["id"]) or {}
         res: dict = {}
@@ -67992,12 +68037,22 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
     await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
                       "item-commands")
     label = _passing_command_label(sha, command)
+    t0 = time.monotonic()
     run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
                         tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
     rc = run.get("rc")
     why = _ci_run_unmeasured(run)
     if why:
         return {"met": None, "why": str(why)[:300]}
+    if rec is not None:
+        # The check's own measurement on this commit, run as its CI job
+        # runs it: kept where every CI pass reads one (DESIGN §8 *One
+        # record per check and commit*).
+        took = round(time.monotonic() - t0, 3)
+        _ci_remember(st, sha, {rec["id"]: {
+            "rc": rc, "passed": bool(run["passed"]), "dirty": run["dirty"],
+            "timed_out": False, "killed": run.get("killed"),
+            "duration_sec": took, "wall_sec": took}}, "item-commands")
     return {"met": rc == 0, "rc": rc, "source": "run",
             "tail": _ci_log_text(run)[-600:]}
 
