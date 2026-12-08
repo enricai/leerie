@@ -17,8 +17,9 @@ link or anything but a regular file there is taken), INNER (the real
 shim, without `--sandbox`) runs, the report is copied to descriptor N from
 offset 0 and the copy truncated, the view's files the run wrote are listed
 to the `--written-fd` descriptor as the shim lists them (new, or another
-modification time than before the run; regular files, never a placed one),
-and then the placed files, the directories made for them and the report are
+modification time than before the run; regular files, never a placed one;
+not a file the run made and removed, which only the shim's watch of its
+overlay sees — `tests/test_landlock_isolation.py` tests that), and then the placed files, the directories made for them and the report are
 removed — so what leerie reads comes back
 only through the descriptor, as it does from a real sandbox. Product code
 never runs this."""

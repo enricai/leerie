@@ -6783,7 +6783,21 @@ It is constructed, not checked, in two halves.
    modification time differs from the tree's own. The upper layer alone
    is not that list: a `chmod`, a `touch -a` or an open for writing that
    writes nothing copies a file up with its modification time unchanged
-   (measured). The held-out files leerie placed are not on it. Then the
+   (measured). The held-out files leerie placed are not on it. Nor is
+   the upper layer at the end the whole list: a test that removes what
+   the code under test generated, in its own teardown, leaves nothing
+   there, and its read of that file was a read of the run's output all
+   the same (#847). So the shim also watches the upper layer while the
+   run runs: every name created or moved into it, from before the
+   command starts until PID 1 has exited, rebuilt into a path from the
+   kernel's record of each entry's directory (a filesystem watch on the
+   sandbox's private `/tmp`, made in the sandbox's own user namespace).
+   A file the run made there and that is gone by its end is written
+   when the tree has no regular file at its path; a tree file the run
+   removed is not (the copy-up the removal began shows as a creation,
+   and a removal is no write). Where the kernel refuses that watch the
+   list is the upper layer's alone, as before; a list cut short is
+   fewer reads of the run's output, never more. Then the
    kernel frees
    the namespaces and everything in them — IPC objects, sockets, keyrings,
    the tmpfs and the overlay's writes. A database the set needs is started
@@ -17155,7 +17169,27 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   (a2a825c2 item 19, and a later run whose two samples each confirmed 3
   of 3 that the generated file emits as required a field the task makes
   optional). Every gate but `not_coupled` passed, and the item read
-  `met` with `unmet_final` empty. The coupling
+  `met` with `unmet_final` empty.
+  What the run wrote is what happened while it ran, not what is left at
+  its end: a file the code under test generated and the probe's own
+  teardown removed is among it (§6 *A held-out evaluation runs alone*).
+  A read's path literals are those of the probe's own bindings,
+  wherever it declares them — a `const` in the case or in a helper as
+  much as one at the top of the file — each name followed by lexical
+  scope to every value it is given; a name the trace cannot follow gives
+  none, and a read with no path literal still counts. A template
+  substitution inside a segment stands for any text within that segment,
+  so `${}-capture.json` names `7-capture.json` and never `contract.ts`; a
+  segment that is only a substitution, or an empty, `.` or `..` one, still
+  ends what a literal says. Until #847 all three were proxies: a read
+  through a `const` in the case had no literal, a file the teardown
+  removed was not written, and a fixture written to a templated name was
+  taken to be written anywhere. Three samples confirmed 3 of 3 that an
+  item was unmet, every gate but `not_coupled` passed, and the item read
+  `met` at three of its five readings, never handed to the re-drive. A
+  sample whose only failed gate is `not_coupled` is logged with its
+  reasons, so an item read `met` over a confirmed demonstration is
+  visible. The coupling
   check is JS/TS-only, as benched. Its facts are syntax-only — a parse
   of one file, no type checking, no program — so the repository's own
   compiler version does not matter to them, and any TypeScript with the
