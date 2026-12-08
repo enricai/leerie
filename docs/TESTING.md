@@ -12500,3 +12500,32 @@ the wave-end await, fails the first; dropping the await in
 commit inside the task, the real-git base test; dropping `_run_phases`'
 cancel, the stop test; skipping an already-ended task in
 `_cancel_ci_parity_baseline`, the unawaited-error test.
+
+## A merge check's run that gives no measurement is no verdict (#815)
+
+`tests/test_ci_unmeasured_is_no_verdict.py` (DESIGN §9 *A merge check's run
+that gives no measurement is no verdict*) drives the real
+`_capture_ci_parity_baseline`, `_run_ci_parity_final` and
+`_ci_round_regressions` with `tests/test_ci_parity.py`'s fixture: real git,
+real child processes, only the worker (`claude_p`), the broker cgroup and
+the host-pressure gate stubbed. Pinned: a strict form naming a program that
+does not exist (traced in the workflow, so provenance passes) really exits
+127 at the baseline, is dropped alone with `strict_unmeasured`, never a
+ratchet, and the plain check still gates
+(`test_a_strict_form_that_cannot_start_at_the_baseline_drops_alone`); a
+strict `./lint.sh` that ratchets with a real diagnostic on the base, then
+deleted by the run while it adds a new warning in a file it changed, exits
+127 on the final tree and is listed in `final.unmeasured` and the
+`ci_unmeasured` "Not verified by this run" entry, never `new_diagnostics: []`
+(`test_a_ratchet_that_reads_nothing_on_the_final_tree_is_no_verdict`), is a
+reason of `_unmeasured_on_shipping_tree` so the run is `unconverged`
+(`test_done_does_not_rest_on_a_ratchet_that_read_nothing`), and with the
+script kept the same ratchet catches the new warning
+(`test_a_measured_ratchet_still_catches_the_new_diagnostic`); a repair round
+whose commit reads nothing records the ratchet in `ratchets_unmeasured` and
+breaks nothing (`test_a_round_with_an_unmeasured_side_breaks_nothing_and_says_so`);
+and `_ci_run_unmeasured`'s value for each shape (ten cases). On origin/main
+all 15 fail, and there `_unmeasured_on_shipping_tree` returns nothing, so
+the deleted-script run decides `done`. With each part undone alone: the
+baseline's drop, 1 fails; `_ci_measure`'s, 3; the final pass's, 2; the
+shipping-tree reason, 1; the round's, 1.

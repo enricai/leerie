@@ -9561,6 +9561,8 @@ def _needs_human_detail_groups() -> dict[str, str]:
         CONFIRM_BUDGET_GAP_SOURCE:
             "Regression checks the run could not settle",
         FINAL_DIFF_GAP_SOURCE: "Regression checks the run could not settle",
+        CI_UNMEASURED_GAP_SOURCE:
+            "Regression checks the run could not settle",
         BASE_FORM_GAP_SOURCE: "Regression checks the run could not settle",
         ROLLBACK_GAP_SOURCE: "Work the run tried and rolled back",
         TEST_SELECTION_GAP_SOURCE: "Task constraints leerie's own runs broke",
@@ -51435,7 +51437,8 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     the failing-test-ID diff is of that tree (and every failing test it
     names was rerun on the base and settled within the B* budget, the base
     IDs known or not, #532); the merge checks CI parity's final confirm
-    left unsettled within the budget; the held-out sets the final tree left
+    left unsettled within the budget, and its diagnostic ratchets whose
+    strict run gave no measurement there (#815); the held-out sets the final tree left
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
     budget left unsettled; the required items final delivery detection
@@ -51523,6 +51526,17 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
             + _budget_unsettled_why(
                 {**b_star, "sized_out": final.get("sized_out") or [],
                  "budget_sec": final.get("budget_sec")}, checks) + ")")
+    # A diagnostic ratchet that read nothing on the tree that ships: "no new
+    # diagnostic" was never measured there (DESIGN §9 *A merge check's run
+    # that gives no measurement is no verdict*).
+    blind = [u for u in final.get("unmeasured") or [] if isinstance(u, dict)]
+    if blind and _of_shipping(_commit_tree(st, final.get("sha")),
+                              _shipping_tree(st)) is not False:
+        out.append(
+            f"{len(blind)} of the repository's own merge check(s) gave no "
+            "measurement on the tree that ships, so whether the run added a "
+            "diagnostic is unknown: " + ", ".join(
+                f"{u.get('id')} ({u.get('why')})" for u in blind))
     sets = _acceptance_unmeasured_lines(data)
     if sets:
         out.append(f"{len(sets)} held-out acceptance check(s) gave no "
@@ -63719,7 +63733,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     timeout = float(caps.get("worker_timeout_sec")
                     or DEFAULT_CAPS["worker_timeout_sec"])
     out = {"rc": None, "passed": False, "timed_out": False, "dirty": False,
-           "log": str(log_path)}
+           "log": str(log_path), "killed": None}
     text = (argv if isinstance(argv, str)
             else shlex.join(str(a) for a in argv))
     if _ci_runs_db_reset([argv] if isinstance(argv, str) else argv,
@@ -63754,6 +63768,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                     timeout=max(1.0, timeout), log_path=log_path,
                     label=f"ci {label}: {shlex.join(argv)}", env=env)
         out["rc"], out["timed_out"] = run["rc"], run["timed_out"]
+        out["killed"] = run.get("killed")
     except OSError as e:
         out["error"] = f"{type(e).__name__}: {e}"
     out["passed"] = out["rc"] == 0
@@ -63770,6 +63785,28 @@ def _ci_log_text(run: dict) -> str:
         return Path(run.get("log") or "").read_text(errors="replace")
     except OSError:
         return ""
+
+
+def _ci_run_unmeasured(run: dict) -> str | None:
+    """Why `run` — a `_ci_run` result, or a raw `_ci_measure` one — is no
+    measurement of its tree, else None (DESIGN §9 *A merge check's run that
+    gives no measurement is no verdict*): it was not started, could not
+    launch (exit 126 or 127: the command was not found or could not run),
+    gave no exit code, timed out, or was killed by the container's limits.
+    Such a run is no verdict about the tree in any role — never green, never
+    red, never a ratchet's read of "no diagnostics"."""
+    rc = run.get("rc")
+    if run.get("skipped") or run.get("error"):
+        return str(run.get("skipped") or run.get("error"))
+    if run.get("timed_out"):
+        return "timed out"
+    if not isinstance(rc, int):
+        return "no exit code"
+    if rc in (126, 127):
+        return f"exit {rc}: the command could not be found or run"
+    if rc != 0 and _resource_killed(run, _ci_log_text(run)):
+        return f"exit {rc}: killed by the container's limits"
+    return None
 
 
 async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
@@ -64221,9 +64258,19 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
                                          st=st, caps=caps,
                                          label=f"base-{r['id']}-strict")
                     base["strict_rc"] = srun["rc"]
-                    if srun["passed"] and not srun["dirty"]:
+                    unmeasured = _ci_run_unmeasured(srun)
+                    if unmeasured:
+                        # No measurement is neither green nor red: the
+                        # strict form drops alone, never a ratchet with an
+                        # empty side (DESIGN §9 *A merge check's run that
+                        # gives no measurement is no verdict*).
+                        base["strict_unmeasured"] = unmeasured
+                        log(f"  ci parity: {r['id']} runs on its plain argv "
+                            "— its strict form is dropped: it gave no "
+                            f"measurement at the baseline ({unmeasured})")
+                    elif srun["passed"] and not srun["dirty"]:
                         r["gate"] = "strict"
-                    elif not srun["dirty"] and srun["rc"] is not None:
+                    elif not srun["dirty"]:
                         r["ratchet"] = "diagnostic"
                         keys = _ci_diagnostic_keys(_ci_log_text(srun), wt,
                                                    r.get("cwd") or ".")
@@ -64231,7 +64278,9 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
                 if not r.get("gate") and run["passed"]:
                     r["gate"] = "plain"
                 if not r.get("gate") and not r.get("ratchet"):
-                    r["reason"] = "red_at_baseline"
+                    r["reason"] = ("unmeasured_at_baseline"
+                                   if _ci_run_unmeasured(run)
+                                   else "red_at_baseline")
             # Every run of the check here, its strict form's too: what it
             # costs to reach a verdict, before any round recorded one
             # (DESIGN §8 *A round's checks run cheapest first*).
@@ -64320,11 +64369,12 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     one tree, since a check may read what an earlier one built (barnacle's
     `smoke-load-dist` loads the `dist/` its `build` wrote). Per check id the
     raw result, read against nothing: a gate's `{rc, passed, dirty,
-    timed_out, duration_sec, log}` (with `gate_diagnostics`, the
+    timed_out, killed, duration_sec, log}` (with `gate_diagnostics`, the
     diagnostic keys its log prints, when it did not pass: where the check
     says the fault is), a diagnostic ratchet's `strict_rc` and its
-    `diagnostics` keys, a coverage ratchet's `rc` and `coverage`
-    percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
+    `diagnostics` keys — or, when its strict run gave no measurement
+    (`_ci_run_unmeasured`), `strict_unmeasured` and no keys — a coverage
+    ratchet's `rc` and `coverage` percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
     out: dict[str, dict] = {}
     for r in recs:
         res: dict = {}
@@ -64336,6 +64386,7 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
             res.update({"rc": run["rc"], "passed": bool(run["passed"]),
                         "dirty": run["dirty"],
                         "timed_out": bool(run.get("timed_out")),
+                        "killed": run.get("killed"),
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
             if not run["passed"]:
@@ -64345,8 +64396,12 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
             srun = await _ci_run(r["strict_argv"], tree=wt, rec=r, st=st,
                                  caps=caps, label=f"{label}-{r['id']}-strict")
             res["strict_rc"] = srun["rc"]
-            res["diagnostics"] = _ci_diagnostic_keys(
-                _ci_log_text(srun), wt, r.get("cwd") or ".")
+            unmeasured = _ci_run_unmeasured(srun)
+            if unmeasured:
+                res["strict_unmeasured"] = unmeasured
+            else:
+                res["diagnostics"] = _ci_diagnostic_keys(
+                    _ci_log_text(srun), wt, r.get("cwd") or ".")
         if r.get("ratchet") == "coverage":
             run = await _ci_run(r["argv"], tree=wt, rec=r, st=st,
                                 caps=caps, label=f"{label}-{r['id']}")
@@ -64483,7 +64538,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                          DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
     final: dict = {"sha": sha, "results": {}, "unmet": [],
                    "resource_affected": [], "pre_existing": [],
-                   "no_verdict": []}
+                   "no_verdict": [], "unmeasured": []}
     # The same commit, measured whole by a kept round: green on every gate,
     # nothing there needs B*, so the measurement is the final tree's.
     raw = _ci_remembered(st, sha, recs)
@@ -64518,7 +64573,15 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                                                 "duration_sec")})
             if not got.get("passed"):
                 red.append(r["id"])
-        if r.get("ratchet") == "diagnostic":
+        if r.get("ratchet") == "diagnostic" and got.get("strict_unmeasured"):
+            # Read nothing, so compared with nothing: no verdict here, never
+            # "no new diagnostics" (DESIGN §9 *A merge check's run that
+            # gives no measurement is no verdict*).
+            res["strict_rc"] = got.get("strict_rc")
+            res["strict_unmeasured"] = got["strict_unmeasured"]
+            final["unmeasured"].append(
+                {"id": r["id"], "why": got["strict_unmeasured"]})
+        elif r.get("ratchet") == "diagnostic":
             new = _ci_new_diagnostics(
                 r, got.get("diagnostics") or {},
                 (r.get("base") or {}).get("diagnostics") or {}, touched)
@@ -64576,11 +64639,15 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                     ((raw or {}).get(cid) or {}).get("gate_diagnostics")
                     or {})[:_CI_DIAG_LIMIT]})
     ci["final"] = final
+    _set_ci_unmeasured_gap(st, final["unmeasured"])
     st.save()
     _ci_sized = list(final.get("sized_out") or [])
     _set_confirm_budget_gap(
         st, "CI parity", [c for c in final.get("budget_short_unsettled") or []
                           if c not in _ci_sized], sized_out=_ci_sized)
+    for u in final["unmeasured"]:
+        log(f"  ci parity: {u['id']} gave no measurement on the final tree "
+            f"({u['why']}) — no verdict, listed as unmeasured")
     if final["unmet"]:
         log(f"  ci parity: {len(final['unmet'])} merge check(s) red on the "
             "final tree: " + "; ".join(
@@ -64824,7 +64891,14 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                  DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
             for r in ratchets:
                 got, was = raw[r["id"]], ref.get(r["id"]) or {}
-                if r["ratchet"] == "diagnostic":
+                if r["ratchet"] == "diagnostic" and (
+                        got.get("strict_unmeasured")
+                        or was.get("strict_unmeasured")):
+                    # A side that read nothing compares with nothing: no
+                    # break, no verdict (DESIGN §9 *A merge check's run that
+                    # gives no measurement is no verdict*).
+                    out.setdefault("ratchets_unmeasured", []).append(r["id"])
+                elif r["ratchet"] == "diagnostic":
                     new = _ci_new_diagnostics(
                         r, got.get("diagnostics") or {},
                         was.get("diagnostics") or {}, round_touched)
@@ -67764,8 +67838,7 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
                 if isinstance(ci, dict) else None)
     seen = ((measured or {}).get(rec["id"])
             if rec is not None and isinstance(measured, dict) else None)
-    if (isinstance(seen, dict) and isinstance(seen.get("rc"), int)
-            and not seen.get("timed_out")):
+    if isinstance(seen, dict) and _ci_run_unmeasured(seen) is None:
         verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
                    "source": "ci_parity", "tail": ""}
     else:
@@ -67797,11 +67870,7 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
     run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
                         tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
     rc = run.get("rc")
-    why = (run.get("skipped") or run.get("error")
-           or ("timed out" if run.get("timed_out") else None)
-           or ("no exit code" if not isinstance(rc, int) else None)
-           or (f"exit {rc}: the command could not be found or run"
-               if rc in (126, 127) else None))
+    why = _ci_run_unmeasured(run)
     if why:
         return {"met": None, "why": str(why)[:300]}
     return {"met": rc == 0, "rc": rc, "source": "run",
@@ -68059,6 +68128,24 @@ def _set_regression_base_gap(st: "State", rows: list,
 
 DELIVERY_JUDGE_GAP_SOURCE = "delivery_judge_unknown"
 RATCHET_UNVERIFIED_GAP_SOURCE = "ratchet_unverified"
+CI_UNMEASURED_GAP_SOURCE = "ci_unmeasured"
+
+
+def _set_ci_unmeasured_gap(st: "State", unmeasured: list[dict]) -> None:
+    """Keep at most one "Not verified by this run" entry naming the
+    diagnostic ratchets whose strict run gave no measurement on the final
+    tree (`ci_parity.final.unmeasured`, DESIGN §9 *A merge check's run that
+    gives no measurement is no verdict*); cleared when there are none.
+    Saved by the caller."""
+    _replace_gaps(st, CI_UNMEASURED_GAP_SOURCE, [{
+        "source": CI_UNMEASURED_GAP_SOURCE,
+        "detail": ("CI parity: run these merge checks on the PR branch by "
+                   "hand — their strict form gave no measurement on the "
+                   "final tree, so whether the run added a diagnostic is "
+                   "unknown: " + "; ".join(
+                       f"{u.get('id')} ({u.get('why')})"
+                       for u in unmeasured))}] if unmeasured else [],
+        save="none")
 
 
 def _set_delivery_unknown_gap(st: "State", source: str, items: list[str],

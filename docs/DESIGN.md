@@ -10191,7 +10191,11 @@ the PR's "Needs human verification" listing it as before:
   forbids is the task's own constraint, listed by its own gap, and does
   not count.
 - *The merge checks:* a red check CI parity's final confirm left
-  `budget_short_unsettled` on the tree that ships, for the same reason.
+  `budget_short_unsettled` on the tree that ships, for the same reason;
+  and a diagnostic ratchet whose strict run on the tree that ships gave no
+  measurement (§9 *A merge check's run that gives no measurement is no
+  verdict*): it read no diagnostics, so "no new diagnostic" was never
+  measured.
   None of these, nor a base-form case the budget left unsettled (below),
   is a new check whose verdict vetoes `done` (R1, §6 *The run
   outcome is decided once*): no verdict is read from it. It is this
@@ -29297,12 +29301,20 @@ on the final tree:
    strict variant is used **only if it is green at the baseline**; then it
    replaces the plain one — the CI's own lint exits 0 on a warning the
    strict form catches. A check that changes tracked files is not a check
-   and is dropped.
+   and is dropped. A run that gives no measurement (*A merge check's run
+   that gives no measurement is no verdict*, below) is neither green nor
+   red: a plain check whose baseline run gives none is not a gate, typed
+   apart from one red there, and a strict form whose baseline run gives
+   none is dropped by itself, its reason recorded, the plain check judged
+   as usual.
 4. *Ratchets, where a binary gate is blind.*
    - A strict lint red at the baseline ratchets **per diagnostic**: the
      strict output's diagnostics (file plus message, positions dropped —
      fixed tool output, parsed mechanically) are compared base to final, and
      a diagnostic new on the final tree in a file the run changed is red.
+     Only a measured run is compared: a strict run on the final tree (or a
+     repair round's commit or start) that gives no measurement is no
+     verdict there — never "no new diagnostics", never red.
    - A coverage check ratchets **per glob and metric**: a threshold fires
      only when the final percentage is below its minimum, below the base's
      by more than `ci_coverage_epsilon_pct`, and the glob covers a file the
@@ -29577,6 +29589,35 @@ plain command passes provenance is selected and judged at the baseline as
 any other; a strict form that fails provenance is dropped by itself
 (`strict_argv` null, its problems recorded as `strict_problems`), exactly
 as a strict form the task forbids already was.
+
+**A merge check's run that gives no measurement is no verdict.** *Built
+2026-12-08 (#815).* **Root cause.** The baseline made a strict form a
+per-diagnostic ratchet whenever it did not pass, asking only that it left
+the tree clean and returned an exit code. A strict form that could not
+start returns one too. On a run of leerie 0.113.145 `ci_checks` typed a
+lint step's strict form as `biome check src --error-on-warnings`; every
+word is in the manifest's script, so provenance passed, but bare `biome` is
+not on `PATH` outside the package manager's script runner. It exited 127
+in 0.3 s on the base and on the final tree; both logs held "command not
+found", both parsed to no diagnostics, the ratchet compared nothing with
+nothing, and the run ended `done` with the check recorded as held. A
+warning the run's own change added would have passed the same way: the
+linter never ran. **Invariant:** a check's run gives a measurement only
+when it ran to an exit status the tree caused. A run that was not started
+(a database reset, a command the task forbids), could not launch (a launch
+error, exit 126 or 127 — the command was not found or could not run), gave
+no exit code, timed out, or was killed by the container's limits gives
+none, and is no verdict about the tree in any role. At the baseline such a
+strict form is dropped alone (`strict_unmeasured`), as a strict form that
+fails provenance is, and is never a ratchet with an empty side; such a
+plain check is not a gate (`unmeasured_at_baseline`). A ratchet whose
+strict run on the final tree gives none is listed as unmeasured there:
+"Not verified by this run" names it, and `done` does not rest on it (§6
+*`done` rests on measurements that ran*). A repair round with an
+unmeasured side breaks nothing on that ratchet and records it unmeasured.
+One helper (`_ci_run_unmeasured`) decides it for every CI-parity reader,
+the item commands' read included; it reads an exit code and the kill
+counters, so it is the same for every language and tool.
 
 **A check is the command its file runs.** *Built 2026-11-12 (lane HK;
 found by lane BP).* **Root cause.** The worker was asked for "one entry per
