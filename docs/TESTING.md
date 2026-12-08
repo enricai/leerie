@@ -2773,6 +2773,27 @@ run is `unconverged` on it after one hand. On origin/main the first two fail
 removing the re-drive's two `judge_defects()` calls fails all three, and
 making `_redrive_never_handed` ignore defect notes fails the second.
 
+### A rollback is no verdict on a defect (#882)
+
+`tests/test_defect_rollback_is_no_verdict.py` (6 tests) pins DESIGN §8
+*Delivery re-drive* rule 8 *A rollback is no verdict on a defect* and §9
+*Where it runs, and what it starts from* (each re-decision's record). Real
+path, on the `tests/test_redecided_defects_are_redriven.py` harness
+(`_run_pr_review`, `_run_final_conformance`, the real `_run_delivery_redrive`
+with its real clean-tree gate and rollback, then the finalize tail), only
+`claude_p` stubbed, `subtask_redrive_rounds` 1. Paths covered: the one group
+handed a defect leaves its tree unclean and is rolled back; the defect is
+driven again (`extra_swing`), its note carries `previous_rollback` (the
+undone change's `git diff` and why), and no solution defect is left; both
+attempts rolled back spend the key after exactly two drives, `unconverged`;
+`_redrive_defect_rollback_reprieve` reprieves a key once, reads only defect
+notes, and records a replayed `(round, group)` once; a re-decision after a
+step that followed the re-drive records `why`, `moved_by` and
+`new_defects` on `_shipped` and in `conformance._redecisions`;
+`_redecision_moved_by` names each step. On origin/main all fail (the real
+path drives the defect once); with the reprieve's key removal disabled, 3 of
+the first 5 fail.
+
 ### The PR's conformance notes are the judgment the outcome reads (#676)
 
 `tests/test_pr_writer_reads_the_shipped_conformance.py` (5 tests) pins
