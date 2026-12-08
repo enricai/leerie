@@ -15835,6 +15835,20 @@ matching (Language-to-JSON). Two reliability rules shape the consumer:
   before the pass. An unknown item is recorded as unknown and named so;
   only an item the recheck read is reported remedied, and a recheck
   that ran for the contract alone reports nothing remedied.
+- **Verified met is a verdict a pass reached, never an absence, and a
+  summary names only what was established.** The same holds for the
+  pre-pass's summary of the whole tree: an item is counted verified met
+  only when the pass's own verdict for it is met (*Every item is judged
+  before its vote counts*, read by the one rule every reader of a pass
+  applies). An item the pass left unknown, an item typed `verifiability:
+  external` that no judge read, and an item code settled with no met
+  verdict are counted and named as not verified, each with why.
+  Measured on one run: the pre-pass logged two of five items
+  uninspected even when re-asked and, on the next line, "every required
+  item verified met on the integrated tree" — the summary had been
+  chosen from the confirmed-unmet list alone, and an empty list read as
+  all met. Every summary that counts items verified met or remedied is
+  pinned by a test that drives it with an item it could not read.
 
 A residual after the recheck ships anyway — fail-open toward shipping,
 recorded loudly in `state.data["delivery_gate"].unmet_after` — because

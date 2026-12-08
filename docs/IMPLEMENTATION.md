@@ -13597,6 +13597,23 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `not_inspected` → "the delivery judge did not inspect it, even when
   re-asked for it"; else (and for a non-dict) `None`. The recheck reads it
   too (`unknown_after`, see State).
+  `_run_delivery_prejudge`'s summary reads the pass's verdicts through
+  `_delivery_pass_summary(items, judged, routing) -> list[str]` (pure),
+  over the `judged_before` record and `_verdict_pass_entries`, and for a
+  `test_id_diff` item the pass's `routing["test_outcome"]` verdict: "every required item
+  verified met on the integrated tree" only when every item's verdict is
+  `met`; else "N of M required item(s) verified met on the integrated tree"
+  (when N > 0), then "K required item(s) NOT verified on the integrated tree
+  — never counted met: <item> (<why>); …" for every item whose verdict is not
+  `met` and that is not confirmed unmet (the confirmed-unmet line names
+  those). `<why>` is the verdict's `reason` (unknown), else for a
+  `test_id_diff` item "the failing-test-ID diff's verdict is <verdict>"
+  with its `reason` and up to 5 `new` IDs, else "verifiability:
+  external — routed to a human" for an external item, else "no met verdict
+  in this pass". `tests/test_delivery_gate.py::VERIFIED_SUMMARY_PINS` maps
+  every function whose summary text says "item(s) verified met" or
+  "item(s) verified remedied" to the test driving it with an item it could
+  not read.
   The verdict records `final_sha` and `final_tree` as `_stamp(st, sha)` of
   the commit it judged, and `_delivery_judged_record(sha, unmet, details,
   tree, routing)` records the pre-pass's and the recheck's `tree` as
