@@ -79763,12 +79763,15 @@ def _resume_round(st: "State", rid: str) -> bool:
     return True
 
 
-def _end_interrupted_round(st: "State", rid: str) -> None:
+def _end_interrupted_round(st: "State", rid: str, *,
+                           end_sha: str = "") -> None:
     """End the attempt open as `rid`, cut off before its verdict: `end`
     `interrupted` — `paused: <reason>` when leerie's own account pause cut
     it (`_mark_round_charges_paused`), else `process_ended` — with the draws
-    handed back, its work discarded (DESIGN §14 *The round ledger*). Nothing
-    when no attempt is open. The caller's save writes it."""
+    handed back, its work discarded (DESIGN §14 *The round ledger*).
+    `end_sha` is the commit it stopped on, when the caller read it (the
+    load that ends it cannot). Nothing when no attempt is open. The
+    caller's save writes it."""
     reg = st.data.get("open_rounds") or {}
     rec = reg.pop(rid, None)
     if not reg:
@@ -79784,7 +79787,7 @@ def _end_interrupted_round(st: "State", rid: str) -> None:
         label=rec.get("label"), group=rec.get("group"),
         outcome="interrupted", causes=["interrupted"],
         reason=f"paused: {paused}" if paused else "process_ended",
-        start_sha=rec.get("start_sha") or "", end_sha="",
+        start_sha=rec.get("start_sha") or "", end_sha=end_sha or "",
         charge=rec.get("charge") or [], refund=rec.get("refund") or [],
         commands=[{**c, "fate": "discarded"}
                   for c in rec.get("commands") or []],
@@ -96395,7 +96398,8 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
                          models: dict, staging: Path, members: list[str],
                          note: str, *, effort: str | None,
                          label: str, bin_dir: str | None = None,
-                         db: bool = False) -> dict:
+                         db: bool = False, sid: str | None = None,
+                         continue_note: str | None = None) -> dict:
     """One implementer session in staging for the group, as its first
     member, with the note; `bin_dir` (the self-check's, DESIGN §8 *A
     held-out set never enters a tree a worker commits from*) goes first on
@@ -96405,7 +96409,13 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     before the worker, and leerie's measurements of staging install only
     its committed view (DESIGN §6 *No database server leerie starts is ever
     unconfined*, #686). A failure is recorded, never raised: what the
-    worker committed is measured all the same."""
+    worker committed is measured all the same.
+
+    A group leerie's own account pause cut off is continued (DESIGN §6 *A
+    delivery re-drive group leerie's own account pause cut off is
+    continued, never redone*): its session gets the prompt and `note`,
+    then `continue_note`. `sid` names the call (default `label`); its
+    database stays keyed by `label`."""
     if db and not await _ensure_worktree_deps(
             str(staging), st, caps,
             log_path=st.run_dir / "logs" / _REDRIVE_LOG,
@@ -96420,6 +96430,8 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
                  "worktree of this run — make and commit all code changes "
                  "here.")
     up.append(f"NOTE FROM ORCHESTRATOR: {note}")
+    if continue_note:
+        up.append(f"NOTE FROM ORCHESTRATOR: {continue_note}")
     try:
         st.bump_workers(caps)
         res = await claude_p(
@@ -96429,7 +96441,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
             allowed_tools=ACT_TOOLS, max_turns=120, autonomous=True,
             caps=caps, st=st,
             model=models.get("implementer", MODEL_DEFAULT),
-            effort=effort, sid=label,
+            effort=effort, sid=sid or label,
             **_redrive_session(members, label=label, bin_dir=bin_dir, db=db))
         out = {"status": res.get("status"),
                "summary": str(res.get("summary") or "")[:500]}
@@ -99077,6 +99089,310 @@ def _redraw_round_charge(st: "State", cells: list[dict]) -> str | None:
     return ident
 
 
+async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
+                                   models: dict, staging: Path, rec: dict,
+                                   ge: dict, drive: dict, sc: dict | None, *,
+                                   prints: dict[int, frozenset[bytes]],
+                                   sid: str | None = None,
+                                   continue_note: str | None = None
+                                   ) -> tuple[list[str], dict[str, list[str]],
+                                              dict, dict | None]:
+    """A delivery re-drive group's implementer session (`_redrive_drive`)
+    and every gate before its verdict — its probe objections recorded, a
+    withheld probe fix re-asked (`_withheld_probe_gate`), I1
+    (`_clean_tree_gate`), the breaches its own commit decided
+    (`_commit_breach_gate`, `_commit_breaches_of_head`, against the
+    held-out fingerprints `prints`), its near
+    tests when they cost less than the merge checks (`_near_before_gate`),
+    the merge checks its commit broke — from its drive record `drive`
+    (`in_flight.drive`) and its prepared self-check `sc`. The group loop
+    calls it, and `_redrive_continue_paused` calls it for a group leerie's
+    own account pause cut off (`sid`, `continue_note`: `_redrive_drive`'s),
+    so a continuation runs the same gates. Returns
+    `(unclean, breaches, merge_checks, near_first)`."""
+    rnd, gi = int(drive["round"]), int(drive["group"])
+    members, label = list(drive["members"]), drive["label"]
+    gnotes, probe_sets = drive["gnotes"], drive["probe_sets"]
+    staged = drive["staged"]
+    effort, pre_sha = drive["effort"], drive["pre_sha"]
+    model = drive["model"]
+    db = bool(drive.get("db"))
+    bin_dir = sc["bin"] if sc else None
+    ge["implementer"] = await _redrive_drive(
+        leerie_dir, st, caps, {**models, "implementer": model}, staging,
+        members, drive["note"], effort=effort, label=label, bin_dir=bin_dir,
+        db=db, sid=sid, continue_note=continue_note)
+    objs = _redrive_probe_objections(
+        ge["implementer"].pop("probe_objections", None), probe_sets)
+    if objs:
+        # The fixer's words for a person, never an exemption (rule 4).
+        ge["probe_objections"] = objs
+        rec["probe_objections"] += [
+            {**o, "round": rnd, "group": gi} for o in objs]
+        for o in objs:
+            log(f"  delivery re-drive r{rnd} g{gi}: the fixer "
+                f"objected to probe {o['probe_test_file']} "
+                f"({o['kind']}) — recorded unverified; it "
+                "exempts nothing")
+    # I1 (DESIGN §8 *A worker leaves its tree clean*): nothing of leerie's
+    # is in staging (its self-check runs outside it), so this sees exactly
+    # what the implementer left. Still dirty after the re-asks, the group
+    # is rolled back like any other and recorded. Every re-ask is the same
+    # worker with its first call's session — notes, database, the
+    # self-check on its PATH — and the self-check lives until the last of
+    # them (DESIGN §8 *Bounded*, #855).
+    reask = _clean_tree_reasker(
+        st, caps, log_sid=sid or label,
+        cwd=str(staging), schema_key="implementer",
+        system_prompt=_load_prompt("implementer"),
+        model=model, effort=effort, max_turns=120,
+        session_kw=_redrive_session(members, label=label, bin_dir=bin_dir,
+                                    db=db))
+    # A fixer that committed nothing and objected to a probe only as breaking
+    # an existing test withheld the change the probe rule says to commit: the
+    # same session is asked again, so the break reaches the contradiction
+    # judge rather than ending on the fixer's word (DESIGN §8 *Delivery
+    # re-drive* rule 4; #930).
+    w_asked = await _withheld_probe_gate(
+        staging, pre_sha, objs, caps=caps,
+        label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
+    if w_asked:
+        ge["withheld_probe_reasks"] = w_asked
+    branch = _compute_run_branch(st.run_id)
+    unclean = await _clean_tree_gate(
+        staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
+        reask=reask, branch=branch, base=pre_sha)
+    drive_mc: dict = {}
+    near_first: dict | None = None
+    breaches: dict[str, list[str]] = {}
+    if not unclean:
+        # A breach its own commit decided — a rule read from its commits
+        # alone, which no later stage can license — goes back to the same
+        # worker first, being paths and blobs (DESIGN §8 *A breach the
+        # group's own commit made is decided, and given back, at once*), then
+        # I1 again.
+        b_asked = await _commit_breach_gate(
+            st, staging, pre_sha, gnotes, staged, prints, caps=caps,
+            label=f"redrive-r{rnd}g{gi}", reask=reask)
+        if b_asked:
+            ge["commit_breach_reasks"] = b_asked
+            unclean = await _clean_tree_gate(
+                staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
+                reask=reask, branch=branch, base=pre_sha)
+    if not unclean:
+        _h, breaches = await _commit_breaches_of_head(
+            st, staging, pre_sha, gnotes, staged, prints)
+    if not unclean and not breaches and not drive["bf_live"]:
+        # Its near tests first when they cost less than the merge checks:
+        # with no base-form case they alone decide the group (DESIGN §8 *A
+        # round's near tests go before its worker's merge-check gate when
+        # they cost less*).
+        near_first = await _near_before_gate(
+            st, caps, staging, pre_sha, drive["ids_before"],
+            label=f"redrive-r{rnd}g{gi}",
+            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+            named=_redrive_named_controls(rec))
+    if (not unclean and not breaches
+            and (near_first or {}).get("verdict") is None):
+        # The merge checks its commit broke go back to the same worker
+        # before the verdict (DESIGN §8 *A round's worker sees the merge
+        # checks its commit broke*), then I1 again.
+        drive_mc, asked = await _merge_check_gate(
+            st, caps, staging, pre_sha, label=f"redrive-r{rnd}g{gi}",
+            reask=reask)
+        if asked:
+            ge["merge_check_reasks"] = asked
+            unclean = await _clean_tree_gate(
+                staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
+                reask=reask, branch=branch, base=pre_sha)
+            if not unclean:
+                _h, breaches = await _commit_breaches_of_head(
+                    st, staging, pre_sha, gnotes, staged, prints)
+    return unclean, breaches, drive_mc, near_first
+
+
+async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
+                               models: dict, efforts: dict, staging: Path,
+                               rec: dict, ge: dict, drive: dict,
+                               unclean: list[str],
+                               breaches: dict[str, list[str]],
+                               drive_mc: dict, near_first: dict | None,
+                               *, w0: float, basis: dict,
+                               prints: dict | None) -> dict | None:
+    """What follows a delivery re-drive group's drive and its gates
+    (`_redrive_drive_and_gates`), for the group loop and a continuation
+    alike: a tree left unclean, or a breach its own commit decided, is
+    rolled back before anything of its commit is measured, and settled
+    (None); else its items join `items_driven`, its drive's worker time
+    since `w0` is charged, `in_flight.verdict` is written from `drive` (the
+    drive record popped in the same save; its near stage `near_first`, when
+    it ran before the gate on the commit the verdict measures, is the
+    verdict's own) and `_redrive_group_verdict` runs (its result
+    returned)."""
+    rnd, gi = int(drive["round"]), int(drive["group"])
+    live, pre_sha = drive["live"], drive["pre_sha"]
+    early: tuple[str, list[str]] | None = None
+    if unclean:
+        ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
+        _record_unclean_tree(st, "delivery re-drive implementer",
+                             f"r{rnd} g{gi}", unclean)
+        early = (_unclean_reason("its implementer", unclean),
+                 ["unclean_tree"])
+    elif breaches:
+        ge.update(breaches)
+        early = (_redrive_rollback_reason(ge), _redrive_rollback_causes(ge))
+        log(f"  delivery re-drive r{rnd} g{gi}: its commit still holds a "
+            f"decided breach ({', '.join(breaches)}) — rolled back before "
+            "any measurement")
+    if early:
+        ge["rollback_reason"] = early[0]
+        # Neither rule read the defects it was handed: the first time, their
+        # keys read unhanded again (rule 8; #882).
+        reprieved = _redrive_defect_rollback_reprieve(
+            rec, live, rnd=rnd, gi=gi, pre_sha=pre_sha,
+            commit=await _branch_head_sha(str(staging)), reason=early[0])
+        if reprieved:
+            ge["defect_rollback"] = reprieved
+        await _roll_back_round(
+            st, staging, pre_sha, worker="delivery re-drive",
+            label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
+            causes=tuple(early[1]), where="re-drive rollback",
+            branch=_compute_run_branch(st.run_id))
+        ge["rolled_back"] = True
+        _redrive_base_form_settled(rec, drive["bf_live"], ge)
+        _redrive_keep_both_settled(rec, drive["kb_live"], ge)
+        _charge_redrive_time(st, _worker_seconds() - w0)
+        await _settle_redrive_group(
+            st, rec, staging, rnd, gi, _redrive_group_items(
+                live, None, ge.get("probes_after")))
+        _settle(st, "redrive")
+        st.data["delivery_redrive"] = rec
+        st.save()
+        return None
+    rec["items_driven"] = sorted(
+        set(rec.get("items_driven") or [])
+        | {n["item_index"] for n in live
+           if n["kind"] in ("unmet_item", "keep_both_case")})
+    # The group's commit is on record from here: a resume finishes its
+    # verdict from this record rather than undoing it (DESIGN §6 *A
+    # delivery re-drive group whose commit is on record is finished, never
+    # redone*). Its drive's worker time is charged now, the verdict's as it
+    # runs.
+    _charge_redrive_time(st, _worker_seconds() - w0)
+    drive_sha = await _branch_head_sha(str(staging))
+    vrec = {k: v for k, v in drive.items() if k not in ("note", "db")}
+    vrec.update({"drive_sha": drive_sha, "head": drive_sha,
+                 "steps": ({f"near@{drive_sha}": near_first["verdict"]}
+                           if near_first and near_first["post_sha"]
+                           == drive_sha else {}),
+                 "merge_checks": drive_mc})
+    rec["in_flight"].pop("drive", None)
+    rec["in_flight"]["verdict"] = vrec
+    # A resume finishes this group from its record: the same attempt
+    # (DESIGN §14 *The round ledger*).
+    _round_continues(st, f"delivery re-drive r{rnd}g{gi}")
+    st.data["delivery_redrive"] = rec
+    st.save()
+    return await _redrive_group_verdict(
+        leerie_dir, st, caps, models, efforts, staging, rec, vrec, basis,
+        prints=prints)
+
+
+def _redrive_pause_note(reason: str, pre_sha: str) -> str:
+    """The note a continued group's implementer gets after the group's own
+    (DESIGN §6 *A delivery re-drive group leerie's own account pause cut
+    off is continued, never redone*): the session before it was stopped by
+    leerie's pause, and its commits since `pre_sha` are where it stands."""
+    return (f"An earlier session on this task was stopped by leerie's own "
+            f"account pause ({reason}), not by anything it did. Its commits "
+            f"since {pre_sha[:12]} are on the tree as it left them; anything "
+            "it had not committed is gone. Read what they changed (`git log "
+            f"{pre_sha[:12]}..HEAD`, `git diff {pre_sha[:12]}`) and continue "
+            "from them: finish the task, and commit your work.")
+
+
+async def _redrive_continue_paused(leerie_dir: Path, st: "State",
+                                   caps: dict, models: dict, efforts: dict,
+                                   staging: Path, rec: dict,
+                                   flight: dict) -> bool:
+    """Continue a delivery re-drive group leerie's own account pause cut off
+    mid-drive (DESIGN §6 *A delivery re-drive group leerie's own account
+    pause cut off is continued, never redone*): its in-flight marker is
+    `paused`, holds its `drive` record and no `verdict`, and staging's HEAD
+    is the group's start or descends from it. Staging is kept as it stands;
+    the group's count is drawn again (DESIGN §13); an implementer gets the
+    group's prompt and note on the group's commits, with one note more
+    (`_redrive_pause_note`) — the session the pause stopped went with its
+    process (`_remove_worker_dirs`) — then the gates and verdict run as in
+    the loop. False when it is not to be continued; the caller then rolls
+    it back."""
+    drive, paused = flight.get("drive"), flight.get("paused")
+    if (not paused or not isinstance(drive, dict)
+            or isinstance(flight.get("verdict"), dict)):
+        return False
+    pre_sha = str(drive.get("pre_sha") or "")
+    head = await _branch_head_sha(str(staging))
+    if not pre_sha or not head:
+        return False
+    if head != pre_sha and (await _run_proc(
+            ["git", *_tree_git_args(staging), "merge-base", "--is-ancestor",
+             pre_sha, head])).returncode != 0:
+        return False
+    rnd, gi = int(drive["round"]), int(drive["group"])
+    ge = _redrive_group_entry(rec, rnd, gi)
+    flight.pop("paused", None)
+    flight["charge"] = _redraw_round_charge(st, drive.get("charge_cells")
+                                            or [])
+    ge["continued_after_pause"] = [*(ge.get("continued_after_pause") or []),
+                                   paused]
+    st.data["delivery_redrive"] = rec
+    st.save()
+    label = drive["label"]
+    log(f"  delivery re-drive r{rnd}g{gi}: cut off by leerie's own "
+        f"{paused} pause — continued on its commits ({head[:12]}), not "
+        "redone")
+    basis = _redrive_basis(st)
+    basis["graph"] = (_js_source_graph(_run_repo(st), pre_sha)
+                      if basis["sets"] else {})
+    prints = await asyncio.to_thread(_heldout_fingerprints, staging,
+                                     drive["staged"], pre_sha)
+    w0 = _worker_seconds()
+    sc: dict | None = None
+    try:
+        try:
+            suite = _browser_suite(st)
+            if suite is not None and any(p_.get("via_browser_suite")
+                                         for p_ in drive["probe_sets"]):
+                await _ci_prepare(staging, [_browser_suite_rec(suite)], st,
+                                  caps, "redrive", done=set())
+            if basis["shown"] or drive["probe_sets"]:
+                sc = _selfcheck_prepare(st, caps, staging, basis["shown"],
+                                        label, probes=drive["probe_sets"])
+            (unclean, breaches, drive_mc,
+             near_first) = await _redrive_drive_and_gates(
+                leerie_dir, st, caps, models, staging, rec, ge, drive, sc,
+                prints=prints,
+                sid=f"{label}-cont{len(ge['continued_after_pause'])}",
+                continue_note=_redrive_pause_note(str(paused), pre_sha))
+        finally:
+            if sc:
+                calls = _selfcheck_calls(sc)
+                if calls:
+                    ge["selfcheck_calls"] = [
+                        *(ge.get("selfcheck_calls") or []),
+                        *calls][:_SELFCHECK_CALLS_MAX]
+            _selfcheck_cleanup(sc)
+        await _redrive_after_drive(
+            leerie_dir, st, caps, models, efforts, staging, rec, ge, drive,
+            unclean, breaches, drive_mc, near_first, w0=w0, basis=basis,
+            prints=prints)
+    except Exception as e:
+        log(f"  delivery re-drive r{rnd}g{gi}: continuing it raised "
+            f"{type(e).__name__}: {e} — rolled back")
+        return False
+    return True
+
+
 async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
                                     models: dict, efforts: dict,
                                     staging: Path, rec: dict,
@@ -99154,7 +99470,9 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
                                      staging: Path) -> bool:
     """Settle a delivery re-drive group a crash interrupted, before any
     phase-5 judge reads the tree: finished from its record when its commit
-    is on record and staging matches it (`_redrive_finish_in_flight`), else
+    is on record and staging matches it (`_redrive_finish_in_flight`),
+    continued when leerie's own account pause cut off its drive
+    (`_redrive_continue_paused`), else
     undone (rolled back to its `pre_sha`, self-check dirs removed,
     `in_flight` popped). Idempotent: a no-op (False) when nothing is in
     flight."""
@@ -99174,6 +99492,15 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
         return True
     rec = dict(st.data.get("delivery_redrive") or rec)
     flight = rec.get("in_flight") or flight
+    # Cut off mid-drive by leerie's own account pause: continued, never
+    # redone (DESIGN §6).
+    if await _redrive_continue_paused(leerie_dir, st, caps, models, efforts,
+                                      staging, rec, flight):
+        return True
+    rec = dict(st.data.get("delivery_redrive") or rec)
+    flight = rec.get("in_flight") or flight
+    # The commit it stopped on, for its ledger round's `interrupted` end.
+    stopped = await _branch_head_sha(str(staging)) or ""
     # What it left is unknown, or cannot be matched to its record: undone.
     if flight.get("pre_sha"):
         await _roll_back_round(
@@ -99190,7 +99517,8 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     _redrive_refund_handed(rec, flight.get("handed"), flight.get("paused"))
     _refund_round_charge(st, flight.get("charge"))
     _end_interrupted_round(st, _round_id(
-        "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"))
+        "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"),
+        end_sha=stopped)
     # The group's entry records whether its draws were handed back, read
     # from the counters they drew (a draw handed back left its counter below
     # it), so the round ceiling counts what the members' counters count
@@ -100166,216 +100494,59 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         rnd=rnd, rounds=cap, merged=merged,
                         held_names=held_names, defect_shape=shape,
                         selfcheck=sc if sc and sc.get("command") else None)
-                    bin_dir = sc["bin"] if sc else None
-                    db = bool(shown or probe_sets)
-                    ge["implementer"] = await _redrive_drive(
-                        leerie_dir, st, caps, drive_models, staging, members,
-                        note, effort=effort, label=label, bin_dir=bin_dir,
-                        db=db)
-                    objs = _redrive_probe_objections(
-                        ge["implementer"].pop("probe_objections", None),
-                        probe_sets)
-                    if objs:
-                        # The fixer's words for a person, never an exemption
-                        # (rule 4).
-                        ge["probe_objections"] = objs
-                        rec["probe_objections"] += [
-                            {**o, "round": rnd, "group": gi} for o in objs]
-                        for o in objs:
-                            log(f"  delivery re-drive r{rnd} g{gi}: the fixer "
-                                f"objected to probe {o['probe_test_file']} "
-                                f"({o['kind']}) — recorded unverified; it "
-                                "exempts nothing")
-                    # I1 (DESIGN §8 *A worker leaves its tree clean*): nothing
-                    # of leerie's is in staging (its self-check runs outside
-                    # it), so this sees exactly what the implementer left.
-                    # Still dirty after the re-asks, the group is rolled back
-                    # like any other and recorded. Every re-ask is the same
-                    # worker with its first call's session — notes, database,
-                    # the self-check on its PATH — and the self-check lives
-                    # until the last of them (DESIGN §8 *Bounded*, #855).
-                    reask = _clean_tree_reasker(
-                        st, caps, log_sid=label,
-                        cwd=str(staging), schema_key="implementer",
-                        system_prompt=_load_prompt("implementer"),
-                        model=drive_models.get("implementer", MODEL_DEFAULT),
-                        effort=effort, max_turns=120,
-                        session_kw=_redrive_session(members, label=label,
-                                                    bin_dir=bin_dir, db=db))
-                    # A fixer that committed nothing and objected to a probe
-                    # only as breaking an existing test withheld the change
-                    # the probe rule says to commit: the same session is
-                    # asked again, so the break reaches the contradiction
-                    # judge rather than ending on the fixer's word (DESIGN §8
-                    # *Delivery re-drive* rule 4; #930).
-                    w_asked = await _withheld_probe_gate(
-                        staging, pre_sha, objs, caps=caps,
-                        label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
-                    if w_asked:
-                        ge["withheld_probe_reasks"] = w_asked
-                    unclean = await _clean_tree_gate(
-                        staging, caps=caps,
-                        label=f"delivery re-drive r{rnd} g{gi}", reask=reask,
-                        branch=_compute_run_branch(st.run_id), base=pre_sha)
-                    drive_mc: dict = {}
-                    near_first: dict | None = None
-                    breaches: dict[str, list[str]] = {}
-                    if not unclean:
-                        # A breach its own commit decided — a rule read from
-                        # its commits alone, which no later stage can
-                        # license — goes back to the same worker first,
-                        # being paths and blobs (DESIGN §8 *A breach the
-                        # group's own commit made is decided, and given
-                        # back, at once*), then I1 again.
-                        b_asked = await _commit_breach_gate(
-                            st, staging, pre_sha, gnotes, staged, prints,
-                            caps=caps, label=f"redrive-r{rnd}g{gi}",
-                            reask=reask)
-                        if b_asked:
-                            ge["commit_breach_reasks"] = b_asked
-                            unclean = await _clean_tree_gate(
-                                staging, caps=caps,
-                                label=f"delivery re-drive r{rnd} g{gi}",
-                                reask=reask,
-                                branch=_compute_run_branch(st.run_id),
-                                base=pre_sha)
-                    if not unclean:
-                        _h, breaches = await _commit_breaches_of_head(
-                            st, staging, pre_sha, gnotes, staged, prints)
-                    if not unclean and not breaches and not bf_live:
-                        # Its near tests first when they cost less than the
-                        # merge checks: with no base-form case they alone
-                        # decide the group (DESIGN §8 *A round's near tests
-                        # go before its worker's merge-check gate when they
-                        # cost less*).
-                        near_first = await _near_before_gate(
-                            st, caps, staging, pre_sha, ids_before,
-                            label=f"redrive-r{rnd}g{gi}",
-                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                            named=_redrive_named_controls(rec))
-                    if (not unclean and not breaches
-                            and (near_first or {}).get("verdict") is None):
-                        # The merge checks its commit broke go back to the
-                        # same worker before the verdict (DESIGN §8 *A round's
-                        # worker sees the merge checks its commit broke*),
-                        # then I1 again.
-                        drive_mc, asked = await _merge_check_gate(
-                            st, caps, staging, pre_sha,
-                            label=f"redrive-r{rnd}g{gi}", reask=reask)
-                        if asked:
-                            ge["merge_check_reasks"] = asked
-                            unclean = await _clean_tree_gate(
-                                staging, caps=caps,
-                                label=f"delivery re-drive r{rnd} g{gi}",
-                                reask=reask,
-                                branch=_compute_run_branch(st.run_id),
-                                base=pre_sha)
-                            if not unclean:
-                                _h, breaches = await _commit_breaches_of_head(
-                                    st, staging, pre_sha, gnotes, staged,
-                                    prints)
+                    # The group's drive is on record from here: a resume
+                    # after leerie's own account pause continues it rather
+                    # than undoing it (DESIGN §6 *A delivery re-drive group
+                    # leerie's own account pause cut off is continued, never
+                    # redone*).
+                    charge_id = rec["in_flight"].get("charge")
+                    drive = {
+                        "round": rnd, "group": gi, "members": members,
+                        "live": live, "gnotes": gnotes, "bf_live": bf_live,
+                        "kb_live": kb_live, "probe_sets": probe_sets,
+                        "staged": staged, "bf_start": bf_start,
+                        "escalate": escalate, "effort": effort,
+                        "model": drive_models.get("implementer",
+                                                  MODEL_DEFAULT),
+                        "label": label, "pre_sha": pre_sha,
+                        "held_mode": held_mode, "H": H, "F": F,
+                        "H_known": H_known, "ids_before": ids_before,
+                        "charge_cells": [dict(c) for c in ((st.data.get(
+                            "round_charges") or {}).get(charge_id) or {}).get(
+                            "cells") or []] if charge_id else [],
+                        "trade_pairs": [list(p) for p in sorted(trade_pairs)],
+                        "note": note, "db": bool(shown or probe_sets)}
+                    rec["in_flight"]["drive"] = drive
+                    _save()
+                    (unclean, breaches, drive_mc,
+                     near_first) = await _redrive_drive_and_gates(
+                        leerie_dir, st, caps, models, staging, rec, ge, drive,
+                        sc, prints=prints)
                 finally:
                     if sc:
                         calls = _selfcheck_calls(sc)
                         if calls:
                             ge["selfcheck_calls"] = calls
                     _selfcheck_cleanup(sc)
-                # Rolled back here, before anything of its commit is
-                # measured: a tree left unclean, or a breach its own commit
-                # decided.
-                early: tuple[str, list[str]] | None = None
-                if unclean:
-                    ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
-                    _record_unclean_tree(st, "delivery re-drive implementer",
-                                         f"r{rnd} g{gi}", unclean)
-                    early = (_unclean_reason("its implementer", unclean),
-                             ["unclean_tree"])
-                elif breaches:
-                    ge.update(breaches)
-                    early = (_redrive_rollback_reason(ge),
-                             _redrive_rollback_causes(ge))
-                    log(f"  delivery re-drive r{rnd} g{gi}: its commit still "
-                        f"holds a decided breach ({', '.join(breaches)}) — "
-                        "rolled back before any measurement")
-                if early:
-                    ge["rollback_reason"] = early[0]
-                    # Neither rule read the defects it was handed: the first
-                    # time, their keys read unhanded again (rule 8; #882).
-                    reprieved = _redrive_defect_rollback_reprieve(
-                        rec, live, rnd=rnd, gi=gi, pre_sha=pre_sha,
-                        commit=await _branch_head_sha(str(staging)),
-                        reason=early[0])
-                    if reprieved:
-                        ge["defect_rollback"] = reprieved
-                    await _roll_back_round(
-                        st, staging, pre_sha, worker="delivery re-drive",
-                        label=f"r{rnd}g{gi}", reason=ge["rollback_reason"],
-                        causes=tuple(early[1]),
-                        where="re-drive rollback",
-                        branch=_compute_run_branch(st.run_id))
-                    ge["rolled_back"] = True
-                    _redrive_base_form_settled(rec, bf_live, ge)
-                    _redrive_keep_both_settled(rec, kb_live, ge)
-                    drove = True
-                    prior_members += [m for m in members
-                                      if m not in prior_members]
-                    _charge_redrive_time(st, _worker_seconds() - w0)
-                    await _settle_redrive_group(
-                        st, rec, staging, rnd, gi, _redrive_group_items(
-                            live, None, ge.get("probes_after")))
-                    _settle(st, "redrive")
-                    _save()
-                    continue
                 drove = True
                 prior_members += [m for m in members if m not in prior_members]
-                # A keep-both swing drives an item too (its probe): its item is
-                # re-checked after the round like an unmet_item's, so a kept
-                # swing credits the item met at once rather than leaving it to
-                # a wasted next round that could disturb the fix.
-                routed_items |= {n["item_index"] for n in live
-                                 if n["kind"] in ("unmet_item",
-                                                  "keep_both_case")}
-                rec["items_driven"] = sorted(set(rec["items_driven"])
-                                             | routed_items)
-                routed_checks = routed_checks or any(n["kind"] == "ci_check"
-                                                     for n in live)
-                # The group's commit is on record from here: a resume
-                # finishes its verdict from this record rather than undoing
-                # it (DESIGN §6 *A delivery re-drive group whose commit is on
-                # record is finished, never redone*). Its drive's worker time
-                # is charged now, the verdict's as it runs.
-                _charge_redrive_time(st, _worker_seconds() - w0)
-                drive_sha = await _branch_head_sha(str(staging))
-                charge_id = rec["in_flight"].get("charge")
-                vrec = {
-                    "round": rnd, "group": gi, "members": members,
-                    "live": live, "gnotes": gnotes, "bf_live": bf_live,
-                    "kb_live": kb_live, "probe_sets": probe_sets,
-                    "staged": staged, "bf_start": bf_start,
-                    "escalate": escalate, "effort": effort,
-                    "model": drive_models.get("implementer", MODEL_DEFAULT),
-                    "label": label, "pre_sha": pre_sha,
-                    "held_mode": held_mode, "H": H, "F": F,
-                    "H_known": H_known, "ids_before": ids_before,
-                    "charge_cells": [dict(c) for c in ((st.data.get(
-                        "round_charges") or {}).get(charge_id) or {}).get(
-                        "cells") or []] if charge_id else [],
-                    "trade_pairs": [list(p) for p in sorted(trade_pairs)],
-                    "drive_sha": drive_sha, "head": drive_sha,
-                    # Its near stage, when it ran before the gate on the
-                    # commit the verdict measures, is the verdict's own.
-                    "steps": ({f"near@{drive_sha}": near_first["verdict"]}
-                              if near_first and near_first["post_sha"]
-                              == drive_sha else {}),
-                    "merge_checks": drive_mc}
-                rec["in_flight"]["verdict"] = vrec
-                # A resume finishes this group from its record: the same
-                # attempt (DESIGN §14 *The round ledger*).
-                _round_continues(st, f"delivery re-drive r{rnd}g{gi}")
-                _save()
-                got = await _redrive_group_verdict(
-                    leerie_dir, st, caps, models, efforts, staging, rec, vrec,
-                    basis, prints=prints)
+                if not unclean and not breaches:
+                    # A keep-both swing drives an item too (its probe): its
+                    # item is re-checked after the round like an
+                    # unmet_item's, so a kept swing credits the item met at
+                    # once rather than leaving it to a wasted next round
+                    # that could disturb the fix.
+                    routed_items |= {n["item_index"] for n in live
+                                     if n["kind"] in ("unmet_item",
+                                                      "keep_both_case")}
+                    routed_checks = routed_checks or any(
+                        n["kind"] == "ci_check" for n in live)
+                got = await _redrive_after_drive(
+                    leerie_dir, st, caps, models, efforts, staging, rec, ge,
+                    drive, unclean, breaches, drive_mc, near_first, w0=w0,
+                    basis=basis, prints=prints)
+                if got is None:
+                    continue
                 F, H, H_known = got["F"], got["H"], got["H_known"]
                 ids_before = got["ids_before"]
                 trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
@@ -102556,13 +102727,23 @@ def _mark_round_charges_paused(st: "State", reason: str) -> None:
     `round_charges`, and a delivery group's in-flight key charge — reached
     no verdict through nothing it did, so each is marked `paused` and the
     load hands it back uncounted (DESIGN §13 *An account pause is not
-    charged*). The caller's save writes the marks."""
+    charged*). A delivery group whose drive is on record is continued by
+    the resume, so its ledger round is marked so (`_round_continues`). The
+    caller's save writes the marks."""
     for rec in (st.data.get("round_charges") or {}).values():
         if isinstance(rec, dict):
             rec["paused"] = reason
     flight = (st.data.get("delivery_redrive") or {}).get("in_flight")
     if isinstance(flight, dict):
         flight["paused"] = reason
+        if (isinstance(flight.get("drive"), dict)
+                and not isinstance(flight.get("verdict"), dict)):
+            # Its drive is on record: the resume continues the attempt
+            # (DESIGN §6 *A delivery re-drive group leerie's own account
+            # pause cut off is continued, never redone*).
+            _round_continues(st, _round_id(
+                "delivery re-drive",
+                f"r{flight.get('round')}g{flight.get('group')}"))
     # Each open round too: the resume ends it `interrupted`, paused
     # (`_close_interrupted_rounds`, DESIGN §14 *The round ledger*).
     for rec in (st.data.get("open_rounds") or {}).values():
