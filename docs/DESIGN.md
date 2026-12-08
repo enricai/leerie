@@ -18773,13 +18773,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    what the existing test pins as it is, so this test the run wrote must
    change to agree with it — no if it asserts what any required item
    requires. The run's test may carry out an item, so it
-   is never changed on this rule's say alone. Only when every case is `yes`
-   (`_redrive_judged_run_licence`) does the same-round follow-up above run: the
+   is never changed on this rule's say alone. A `yes`
+   (`_redrive_judged_run_licence`) licenses the same-round follow-up above to
+   change the case: the
    group's implementer changes those cases (only those) to agree with the
    base's test, keeps the production change, and the commit is measured from
-   the start like any round, the ratchet re-verifying every met item. A `no`,
-   an open question or an `unsettled` or failed task verdict leaves today's
-   rule exactly: the cases are regressions and the group rolls back. A case
+   the start like any round, the ratchet re-verifying every met item. A `no`
+   is a licence of the other kind (*A run-written case the sides keep is
+   handed back, not a veto*, below). An open question or an `unsettled` or
+   failed task verdict leaves today's rule exactly: the cases are
+   regressions and the group rolls back. A case
    still failing after the follow-up is a new failure, and the next group's
    note names the base case it contradicts and says it must change. The
    follow-up's licence holds against the base-form closure rule too (*A
@@ -18814,11 +18817,49 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    where, concrete case and why it ships a defect) and every required
    item's words: does what those sides require mean this test the run wrote
    must change to agree with it — no if it asserts what any required item
-   requires. Only an all-`yes` answer opens the same-round follow-up; its
-   commit is measured from the start, and the defect is judged again on the
-   tree the re-drive leaves (§9), never taken as fixed on this rule's say.
-   A base test, and a case an existing test pins on the base, keep their
-   protection: the rule changes only what the run wrote.
+   requires. A `yes` licenses the same-round follow-up to change the case;
+   its commit is measured from the start, and the defect is judged again on
+   the tree the re-drive leaves (§9), never taken as fixed on this rule's
+   say. A base test, and a case an existing test pins on the base, keep
+   their protection: the rule changes only what the run wrote.
+
+   *A run-written case the sides keep is handed back, not a veto.* The
+   resolver's `no` says the run's case asserts what the task requires and
+   what the sides require does not change it: the case's behaviour and the
+   sides' fix are both to hold. That is no reason to roll the fix back; it
+   is the one thing a worker must reconcile, and the round's own worker is
+   the one that can. Measured on a target repository's run (leerie
+   0.113.168, issue #901): a group handed a solution defect fixed it at its
+   root by passing one more prop to a shared component; the run's own case
+   asserting, by an exact match on the mocked component's whole props
+   object, that the right form renders with its placement failed on it. The
+   resolver answered `no` — "at most, an exact-props match in the test would
+   need the new flag added, and the asserted behaviour itself would not
+   change" — and leerie, reading only `yes`, rolled the round back with the
+   worker never told; every later round met the same case, and the defect
+   shipped unfixed (`unconverged`). A merge check the same round broke went
+   back to the same worker and was fixed in minutes (*A round's worker sees
+   the merge checks its commit broke*). So once every case has an answer,
+   the same-round follow-up runs for all of them: a `yes` case is changed to
+   agree with the sides, as above; a `no` case keeps the behaviour it
+   asserts — the worker changes the production code, or the run's case in
+   form only (an exact argument, a snapshot or a call count the fix's
+   compatible change no longer matches), keeping the case, its name and
+   what it asserts, never deleting or skipping it. Its commit is measured
+   from the start like every follow-up (the ratchet re-verifying every met
+   item; a test file holding none of the cases changed voids it; no base
+   test or held-out material may be touched), and each `no` case must be
+   reported passed by its runner on the follow-up's commit (its files run
+   there): a case missing from the report, failing, or with no report voids
+   the follow-up, and the round rolls back. A case still failing is a new
+   failure as before, and the next group's note says the run's case asserts
+   what the task requires and the sides keep: keep it asserted, change the
+   code or the case's form only. Whether a changed assertion still asserts
+   the same behaviour is not mechanically decided; as for a `yes` case, the
+   guard is that the case stays and passes and every met item is re-read.
+   A probe or held-out set side has its own reconciliation: the
+   contradiction judge decides whether both can hold, and a
+   `both_can_hold` schedules a keep-both swing told to keep the run's case.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught

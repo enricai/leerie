@@ -10837,9 +10837,11 @@ words the judge read and its joint implementation), the implementer changes
 the run's case in the same-round follow-up, and the group is kept with the
 base case fixed and no opus escalation. On origin/main the same round is
 rolled back "restored 1 regression(s) of existing tests and broke 1 case(s),
-not strictly fewer". `test_a_resolver_no_leaves_the_old_rule` and
-`test_an_unsettled_task_verdict_asks_nothing`: no licence, no follow-up, the
-round rolled back on the counts (no question at all for `unsettled`).
+not strictly fewer". `test_a_resolver_no_hands_the_case_back`: a `no` is a
+licence to keep the run's case (#901), so the follow-up is asked
+(`kept_cases`); here it changes nothing and the round rolls back on the
+counts. `test_an_unsettled_task_verdict_asks_nothing`: no licence, no
+follow-up, no question, the round rolled back on the counts.
 `test_a_follow_up_that_leaves_the_run_case_red_rolls_back`: the round rolls
 back, the pending note names the existing case the run's case contradicts
 (never "Keep it passing"), and the opus attempt, handed that note, changes
@@ -10877,9 +10879,10 @@ defect fixes it and breaks only the run's case; the resolver is asked once
 where, concrete case and why), the implementer changes the run's case in the
 same-round follow-up, and the group is kept with `run_test_change.defects`
 the defect's key and the defect driven. On origin/main the round is rolled
-back "1 test(s) newly fail". `test_a_resolver_no_leaves_the_old_rule_and_names_the_run_s_test`:
-a `no` rolls back as before, and the pending note calls the case the run's
-own test, never "Keep it passing" (on main it called it an existing test).
+back "1 test(s) newly fail". `test_a_resolver_no_hands_the_case_back_and_names_the_run_s_test`:
+a `no` hands the case back to keep (#901); a follow-up that changes nothing
+rolls back, and the pending note calls the case the run's own test, never
+"Keep it passing" (on main it called it an existing test).
 `test_a_follow_up_that_leaves_the_run_case_red_rolls_back` pins the rollback
 note naming the defect's key. `test_the_judged_sides_conditions` and
 `test_the_question_and_note_carry_both_kinds_of_side` pin
@@ -10887,6 +10890,36 @@ note naming the defect's key. `test_the_judged_sides_conditions` and
 other conditions unchanged) and the wording with both kinds of side.
 Mutation: with the group's defect sides emptied, the three re-drive tests
 fail.
+
+## A run-written case the sides keep is handed back, not a veto
+
+`tests/test_redrive_run_case_the_sides_keep.py` (DESIGN §8 *A run-written
+case the sides keep is handed back, not a veto*, issue #901). Its re-drive
+tests drive the real `_run_delivery_redrive` on the #753 and #750 Worlds
+above with the resolver answering `no`; besides those Worlds' stubs, the
+kept-case measurement (`_redrive_kept_run_cases`) is stubbed there, since
+their TypeScript trees have no runner.
+`test_a_no_hands_the_case_back_and_the_defect_fix_is_kept`: the defect's fix
+breaks the run's case, the follow-up note tells the same worker to keep what
+it asserts (code or form only, never delete, skip or loosen), its form change
+is measured, and the group is kept with the fix (`kept_cases`, the defect
+driven); on main the round rolled back "1 test(s) newly fail".
+`test_a_follow_up_that_drops_the_kept_case_is_void`: the ratchet sees no
+failure once the case is gone, the kept-case measurement does, and the round
+rolls back on the void. `test_a_follow_up_that_leaves_the_kept_case_red_rolls_back`
+pins the keep wording of the next note.
+`test_a_no_against_a_restored_base_case_is_handed_back_too` is #750's side.
+`test_an_open_answer_licenses_nothing` pins that a question still open
+licenses neither kind. `test_the_note_splits_cases_to_change_from_cases_to_keep`
+pins a mixed licence's note. `test_kept_cases_are_those_reported_passed`
+runs the real `_redrive_kept_run_cases` on a real confined pytest run (a
+passing case kept; a failing one and one the file no longer has not), and
+`test_an_unmeasured_kept_case_records_why` its typed no-verdict reason.
+Mutation: with `if d != "yes": return {}` restored in
+`_redrive_judged_run_licence`, six fail (the five re-drive tests and
+`test_an_open_answer_licenses_nothing`); with the kept-case check disabled,
+four fail; with the open-answer guard dropped,
+`test_an_open_answer_licenses_nothing` fails.
 
 ## A trade against the run's own test is judged, and a conflict stops only its pair
 

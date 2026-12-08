@@ -141,21 +141,25 @@ def test_the_run_test_changes_and_the_defect_fix_is_kept(
     assert w.st.data["delivery_redrive"]["defects_driven"] == [w.key]
 
 
-def test_a_resolver_no_leaves_the_old_rule_and_names_the_run_s_test(
+def test_a_resolver_no_hands_the_case_back_and_names_the_run_s_test(
         leerie, tmp_path, monkeypatch):
-    """The run's case asserts what the task requires: no licence, no
-    follow-up, the round rolls back as before. The case is still read as
-    the run's own: the next group is never told to keep it passing as an
-    existing test (on main it was)."""
+    """The run's case asserts what the task requires: the licence is to
+    keep it (DESIGN §8 *A run-written case the sides keep is handed back,
+    not a veto*, #901), so the same worker is handed it in the round. Its
+    follow-up changes nothing here: the round rolls back, and the case is
+    still read as the run's own — the next group is never told to keep it
+    passing as an existing test (on main it was)."""
     w = _defect_world(leerie, tmp_path, monkeypatch, answer="no")
     start = _git(w.staging, "rev-parse", "HEAD")
-    w.edits = [_fix] * 4
+    w.edits = [_fix, None, _fix, None, _fix, None]
     w.run()
     g = _group(w)
     assert len(w.resolved) == 1
-    assert g["rolled_back"] and "run_test_change" not in g
+    assert g["rolled_back"]
+    assert g["run_test_change"]["kept_cases"] == [RUN_CASE]
+    assert g["run_test_change"].get("no_change")
     assert g["rollback_reason"] == f"1 test(s) newly fail: {RUN_CASE}"
-    assert all("SAME-ROUND FOLLOW-UP" not in c["prompt"] for c in w.calls)
+    assert "SAME-ROUND FOLLOW-UP" in w.calls[1]["prompt"]
     [n] = [n for n in w.st.data["delivery_redrive"]["pending_controls"]
            if n["key"] == RUN_CASE]
     assert "this run itself wrote earlier" in n["detail"]
