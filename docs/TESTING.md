@@ -5005,18 +5005,20 @@ setting `USER_REPO`, known present in both).
 refusal*) — covered by three files. The flag owns `ANTHROPIC_BASE_URL`, and
 the CLI treats any custom base URL as an **LLM gateway**, behind which it
 can no longer confirm the answering model and falls back to a conservative
-client-side context ceiling instead of Sonnet 5's native 1M, refusing
+client-side context ceiling instead of Sonnet 5.5's native 1M, refusing
 prompts *itself* at ~224K with a synthetic assistant message
 (`model=<synthetic>`, usage all zeros, no API call).
 
 `tests/test_strict_proxy_context_window.py` pins `_model_arg`: `sonnet`/
 `opus` gain the `[1m]` suffix only while `_STRICT_PROXY` is active, `haiku`
-never does (no 1M variant), a full model id passes through untouched, the
-suffix is not doubled, `_ONE_M_CONTEXT_MODELS` is a subset of `MODEL_VALUES`
-(a typo would silently disable the fix), and `claude_p`'s source builds
+never does (the alias can still resolve to Haiku 4.5, which rejects it), a
+full model id passes through untouched, the suffix is not doubled,
+`_ONE_M_CONTEXT_MODELS` is a subset of `MODEL_VALUES` (a typo would silently
+disable the fix), and `claude_p`'s source builds
 `--model` via `_model_arg(model)` with no bare `"--model", model,` left. The
 suffix is deliberately **not** admitted to `MODEL_VALUES`: inert with the
-proxy off, so setting it by hand only breaks `haiku`.
+proxy off, so setting it by hand could only break `haiku` where the alias
+resolves to Haiku 4.5.
 
 `tests/test_context_overflow_classifier.py` pins `_is_context_overflow` and
 `ContextOverflow` against verbatim `result` envelopes. Both
@@ -5032,6 +5034,19 @@ surfaced as *"worker failed schema-valid output twice: Prompt is too
 long,"* costing three misdiagnoses on 2026-08-06). Extracting the handler
 arm must split on `"\n    except "`, not a bare `"except "`, which
 truncates at the inner `except Exception:`.
+
+## `scripts/verify-strict-schemas.py` exit codes
+
+`tests/test_verify_strict_schemas_exit_codes.py` drives the maintainer
+script's `main()` offline — `token`, `send` and `time.sleep` stubbed, so no
+credentials, network or billable call — and pins how a response's status maps
+to an exit code. A 5xx (503) or an overloaded 529 on the **control** exits 3
+(inconclusive), not 2 (broken probe); the same statuses on a **schema** after
+a good control exit 3 and name the schema as unchecked, never 1 (rejected).
+The contrasts stay pinned: a control accepted (200) or refused with a non-400
+4xx (a retired model's 404) exits 2, and a schema's 400 exits 1. Before
+`gave_no_verdict` both sites hard-coded `(0, 429)`, so a busy server read as a
+broken probe on the control and as a rejected schema in the sweep.
 
 ## Task-reference globbing (`_glob_task_references`)
 

@@ -265,14 +265,14 @@ def test_anthropic_default_opus_and_haiku_model_forwarded_bearer_mode(tmp_path: 
         {
             "AWS_BEARER_TOKEN_BEDROCK": "bedrock-tok-123",
             "ANTHROPIC_DEFAULT_OPUS_MODEL": "us.anthropic.claude-opus-5",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "us.anthropic.claude-haiku-4-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "us.anthropic.claude-haiku-5-5",
         },
         tmp_path=tmp_path,
     )
     assert rc == 0, tokens
     pairs = _env_pairs(tokens)
     assert pairs["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "us.anthropic.claude-opus-5"
-    assert pairs["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "us.anthropic.claude-haiku-4-5"
+    assert pairs["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "us.anthropic.claude-haiku-5-5"
 
 
 def test_anthropic_default_model_vars_not_forwarded_when_unset_bearer_mode(tmp_path: Path) -> None:

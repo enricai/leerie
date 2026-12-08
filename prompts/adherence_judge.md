@@ -51,7 +51,7 @@ specifically on opus — an earlier Sonnet generation, run against the
 identical prompt, produced false positives on legitimate plans in testing,
 so this worker was pinned to opus. That gap has since closed for Sonnet 5,
 externally verified to match Opus 4.8 (the prior validated baseline) on
-this same class of decision, and this worker now runs on Sonnet 5 by
+this same class of decision, and this worker now runs on Sonnet 5.5 by
 default like every other worker (`orchestrator/leerie.py`'s
 `MODEL_DEFAULT`). Do not soften or "improve" this calibration without
 re-validating both the incident case and the false-positive control on

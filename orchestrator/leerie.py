@@ -3,7 +3,7 @@
 Leerie — graph-engineered task driver for Claude Code.
 
 Runs entirely on the Claude Code CLI / subscription, every worker defaulting
-to Sonnet 5 to keep subscription token usage down, except the advisory
+to Sonnet 5.5 to keep subscription token usage down, except the advisory
 `pr_reviewer`, which defaults to Opus (DESIGN §12). Every unit
 of LLM work is a `claude -p` headless invocation. This script owns ALL control
 flow — phase sequencing, wave scheduling, caps, retries, integration — in real
@@ -27170,8 +27170,12 @@ _STRICT_PROXY_TIMEOUT_SEC = DEFAULT_CAPS["worker_timeout_sec"]
 # surface than the feature warrants. One per run, owned by `_orchestrate`.
 _STRICT_PROXY: "_StrictOutputProxy | None" = None
 
-# Model aliases with a 1M-token context window. Haiku is absent: it has no 1M
-# variant, so the suffix would be rejected rather than ignored.
+# Model aliases whose model carries a 1M-token window on the first-party API —
+# the only API `[1m]` reaches: `_model_arg` adds it only behind the strict
+# proxy, which forwards only to api.anthropic.com and is refused under Bedrock.
+# Haiku is absent: Haiku 5.5 has a 1M window, but a CLI build that predates it
+# resolves the alias to Haiku 4.5 (200K), which rejects the suffix rather than
+# ignoring it, and the alias's resolution to 5.5 has not been verified.
 _ONE_M_CONTEXT_MODELS = frozenset({"sonnet", "opus"})
 
 
@@ -27185,7 +27189,7 @@ def _model_arg(model: str) -> str:
     `Prompt is too long` assistant message (`model=<synthetic>`, usage all zeros)
     with no API call at all. `[1m]` is the documented way to select the 1M window
     behind a gateway; on the direct path it is a no-op, since `sonnet` already
-    resolves to Sonnet 5's native 1M.
+    resolves to Sonnet 5.5's native 1M.
 
     Measured on one 225 KB worker payload, same model/tools/cwd, varying only
     `ANTHROPIC_BASE_URL` (5 arms): direct sustained 235,805 tokens over 20
@@ -27200,7 +27204,8 @@ def _model_arg(model: str) -> str:
 
     Applied automatically rather than admitted to `MODEL_VALUES`: the suffix is
     inert whenever the proxy is off, so an operator gains nothing by setting it
-    by hand — and could set it on `haiku`, where the CLI rejects it.
+    by hand — and could set it on `haiku`, which the CLI rejects wherever the
+    alias resolves to Haiku 4.5.
     """
     if _STRICT_PROXY is None or model not in _ONE_M_CONTEXT_MODELS:
         return model
@@ -29289,7 +29294,7 @@ def _probe_token_usage_b(token: str) -> dict | None:
     know which probe produced a result. No opus/sonnet sublimit
     information is available from this probe."""
     payload = json.dumps({
-        "model": "claude-haiku-4-5-20251001",
+        "model": "claude-haiku-5-5",
         "max_tokens": 1,
         "messages": [{"role": "user", "content": "."}],
     }).encode()

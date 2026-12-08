@@ -23,7 +23,7 @@ Given one task description, Leerie drives it to a validated, integrated
 result without further human input except where input is genuinely
 impossible to derive. Every loop is bounded, every decision is made from the
 codebase or research, and state is kept on disk so a run is observable and
-resumable. Every worker — judgment and workhorse alike — runs on Sonnet 5 (§12
+resumable. Every worker — judgment and workhorse alike — runs on Sonnet 5.5 (§12
 *Opus-judgment, sonnet-workhorse (historical) — now sonnet for both*), with
 exceptions on Opus (§12), among them `pr_reviewer`, the advisory whole-PR
 review that never gates, and `contradiction_judge` and
@@ -14952,7 +14952,7 @@ constrained decoding should know exactly which calls got it.
 leerie has to buy it back.** The Claude Code CLI treats any custom
 `ANTHROPIC_BASE_URL` as an LLM gateway, and behind a gateway it can no longer
 confirm which model actually answers, so it falls back to a conservative
-client-side context ceiling instead of the model's real window. Sonnet 5
+client-side context ceiling instead of the model's real window. Sonnet 5.5
 natively carries 1M on the first-party API; behind the proxy the CLI refuses
 prompts at roughly 224K, client-side and silently — no API call, no server
 error (see §6 *A client-side context refusal*) — so nothing in the run
@@ -14961,7 +14961,12 @@ explains why an otherwise-fine prompt was rejected.
 The remedy is the documented gateway-side selector: leerie appends `[1m]` to
 the model alias whenever the proxy is active (`_model_arg`), a no-op on the
 direct path where the native window already applies. It's scoped to aliases
-that *have* a 1M variant — `haiku` has none and rejects the suffix — and
+whose model carries a 1M window on the first-party API — the only API the
+suffix can reach, since the proxy forwards only to `api.anthropic.com` and
+leerie refuses the flag under Bedrock, so no provider's alias table ever meets
+it. `haiku` is left out: Haiku 5.5 has a 1M window, but a CLI build that
+predates it resolves the alias to Haiku 4.5 (200K, which rejects the suffix),
+and the alias's resolution to 5.5 has not been verified. The suffix is
 applied automatically rather than exposed as a flag, since an operator gains
 nothing setting by hand a value that's inert whenever the proxy is off.
 
@@ -30429,7 +30434,7 @@ same kind of check as verifying a judge's quoted line against the file.
 
 Judgment workers (classify, plan, reconcile, judge, verify, gate) and
 workhorse workers (implement, conform, write a PR) both default to
-Sonnet 5. This was not always true: an earlier model generation showed the
+Sonnet 5.5. This was not always true: an earlier model generation showed the
 same adherence-judge prompt produce opposite verdicts on the judgment vs.
 workhorse tier for the same input, which required pinning judgment workers
 to the stronger tier. Sonnet 5's judgment quality on these decision-shaped
