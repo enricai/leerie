@@ -26,6 +26,7 @@ import pytest
 from tests.test_delivery_detection import (EFFORTS, ITEMS, MODELS, _claim,
                                            _demonstrate, _detection_env,
                                            _falsifier_stub)
+from tests.test_falsifier_reading_settled import _answer
 
 NEW_QUOTE = "assert add(2, 3) == 5"
 KEPT_CASE = "test_add_keeps_negatives"
@@ -274,3 +275,89 @@ def test_a_new_probe_is_compared_with_every_kept_probe_of_an_item(
     assert smp["tradeoff"]["status"] == "pulls"
     assert smp["tradeoff"]["pulls_against"] == [3]
     assert smp["confirmed"] is False
+
+
+def _stub_contested(leerie, monkeypatch, st, judge, resolver):
+    """As `_stub`, but item 0's sample says the item's words do not settle
+    what its probe asserts (`reading_settled` false): a contested reading,
+    the intent resolver's question. The resolver answers `resolver`."""
+    def behave(kw, n):
+        if "falsifier-i0-" in kw["sid"]:
+            return {**_demonstrate(kw, n), "reading_settled": False,
+                    "conflicts_with": [], "stated_by": []}
+        return _claim(verdict="could_not_demonstrate", probe_path="",
+                      reading_settled=True, conflicts_with=[], stated_by=[])
+    calls = _falsifier_stub(leerie, monkeypatch, st, behave)
+    inner = leerie.claude_p
+
+    async def with_judges(**kw):
+        if kw["schema_key"] in ("probe_tradeoff_judge", "intent_resolver"):
+            calls.append(kw)
+            return judge if kw["schema_key"] == "probe_tradeoff_judge" \
+                else resolver
+        return await inner(**kw)
+    monkeypatch.setattr(leerie, "claude_p", with_judges)
+    return calls
+
+
+def _resolver_calls(calls):
+    return [c for c in calls if c["schema_key"] == "intent_resolver"]
+
+
+def _reading_questions(st) -> list[str]:
+    return [qid for qid, q in (st.data.get("intent_questions") or {}).items()
+            if q.get("source") == "reading"]
+
+
+class TestAReadingSettledYesDoesNotExemptTheProbe:
+    """#819 (leerie 0.113.146): two samples of item 1 were recognised as
+    pulling against item 2's kept probe, but a third — the same item, the
+    same pull — had its reading contested, the resolver settled it `yes`,
+    and it was counted unmet with no trade-off check: the check ran only
+    for samples with no `reading`. The re-drive drove it and its commit
+    broke item 2's kept probe; the group was rolled back, the fifth in a
+    row. The trade-off is now decided first, whatever the reading."""
+
+    def test_a_contested_probe_that_pulls_is_not_unmet_and_asks_nothing(
+            self, leerie, tmp_path, monkeypatch):
+        st, caps, _h = _watched_run(leerie, tmp_path, monkeypatch)
+        calls = _stub_contested(
+            leerie, monkeypatch, st,
+            {"pairs": [_pair()], "explanation": "they pull"},
+            _answer("yes", task_asks="all"))
+        gate, row0, smp = _detect(leerie, st, caps)
+        assert smp["gates"]["fails_under_bstar"] is True
+        assert smp["confirmed"] is False
+        (v,) = st.data["probe_tradeoffs"]
+        assert smp["tradeoff"] == {"key": v["key"], "status": "pulls",
+                                   "pulls_against": [3]}
+        assert len(_judge_calls(calls)) == 1
+        # No answer could make a pulling probe evidence: never asked.
+        assert "reading" not in smp
+        assert _resolver_calls(calls) == []
+        assert _reading_questions(st) == []
+        assert row0["falsifier"]["confirmed"] is False
+        assert 0 not in [u["item_index"] for u in gate["unmet_final"]]
+
+    def test_a_contested_probe_that_holds_is_then_the_readings_to_settle(
+            self, leerie, tmp_path, monkeypatch):
+        st, caps, head = _watched_run(leerie, tmp_path, monkeypatch)
+        calls = _stub_contested(
+            leerie, monkeypatch, st,
+            {"pairs": [_pair(opposite_outcomes=False)],
+             "explanation": "same direction"},
+            _answer("yes", task_asks="all"))
+        gate, _row0, smp = _detect(leerie, st, caps)
+        assert smp["tradeoff"]["status"] == "holds"
+        assert smp["tradeoff"]["pulls_against"] == []
+        assert smp["reading"]["decision"] == "yes"
+        assert smp["confirmed"] is True
+        assert len(_judge_calls(calls)) == 1
+        assert len(_resolver_calls(calls)) == 1
+        # The question keeps the sample with its trade-off verdict, so a
+        # resume that replays it reads the same one.
+        (qid,) = _reading_questions(st)
+        assert qid == f"intent-reading-i0-s0-{head[:12]}"
+        assert st.data["intent_questions"][qid]["context"]["sample"][
+            "tradeoff"]["status"] == "holds"
+        assert [u["item_index"] for u in gate["unmet_final"]] == [0]

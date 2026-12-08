@@ -17737,7 +17737,8 @@ consulted. So:
    probed item itself.
 2. *A contested reading is the intent resolver's question.* A sample the
    gates confirmed (and, for a "no regressions" item, whose probe passed
-   on the run's start) whose `reading_settled` is false or that names a
+   on the run's start), that does not pull against a kept probe (rule 4),
+   and whose `reading_settled` is false or that names a
    verified conflict is not confirmed by that: its probe is saved, and it
    becomes an intent question (§11, source (e)) naming the item, the
    probe's case and assertion, the verified `stated_by` items with their
@@ -17777,9 +17778,9 @@ consulted. So:
    and was kept, every earlier probe stayed green, and after 7 passes and
    8 rounds the run had neither regressed nor converged. Nothing related a
    new probe to the probes the run had already kept: each was fresh
-   evidence on its own terms. So a sample the gates confirmed, whose
-   reading was not put to the intent resolver (rule 2), is compared,
-   before it counts, with every probe the run kept and still measures
+   evidence on its own terms. So every sample the gates confirmed is
+   compared, before it counts and before its reading is put to the intent
+   resolver (rule 2), with every probe the run kept and still measures
    passing — the ratchet's watched set, every item's (*An item's
    confirmed probe that a kept repair made pass is watched from that
    repair on*) — by a `probe_tradeoff_judge` (sonnet, effort medium),
@@ -17807,6 +17808,19 @@ consulted. So:
    samples each (24/24: the #793 shape both ways and an error-grouping
    similarity line pulled; three stated exact lines, another entry point
    and a same-direction pair did not); a small corpus, not a frozen bench.
+   The two are independent judgments: the reading question asks whether
+   the task requires what the probe asserts, the trade-off whether it
+   pulls against what the run already kept, and a `yes` to the first says
+   nothing of the second. So the trade-off is decided first, whatever the
+   reading, and a sample that pulls is never put to the resolver, since
+   no answer could make it evidence. Measured on a live run (leerie
+   0.113.146, #819) that checked only samples whose reading was not
+   contested: two samples of one item were recognised as pulling against
+   another item's kept probe, while a third — the same item, the same
+   pull — had its reading contested, settled `yes` and counted as unmet;
+   the re-drive drove it, its commit turned the other item's kept probe
+   from passing to failing, and the group was rolled back, the run's
+   fifth in a row.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.
@@ -29904,6 +29918,9 @@ the evidence, and its answer is applied by code:
      reading is the task's to settle*). A confirmed sample whose falsifier
      typed its reading unsettled by the item's words, or named another
      required item its probe cannot hold together with (quote verified),
+     and that does not pull against a probe the run kept (§8 *A new probe
+     that pulls against a kept probe is a trade-off, not unmet evidence*,
+     decided first: no answer could make a pulling probe evidence),
      asks: does the task require the behaviour this probe asserts? — with
      the probe's case and assertion, the conflicts and every required item
      in its words. Only `yes` confirms the sample; `no` leaves it

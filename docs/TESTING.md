@@ -7961,7 +7961,7 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
-`tests/test_probe_tradeoff.py` (13 tests; DESIGN §8 *A new probe that pulls
+`tests/test_probe_tradeoff.py` (15 tests; DESIGN §8 *A new probe that pulls
 against a kept probe is a trade-off, not unmet evidence*, #793), through the
 real `_run_delivery_detection` / `_falsify_items` and the re-drive's
 `_redrive_falsify_met`, only `claude_p` stubbed, with item 3's probe seeded in
@@ -7991,6 +7991,16 @@ through the real `_ratchet_watch_join`, the judge is shown both as kept
 probes 0 and 1, and the new probe pulls against the second only; with the
 join replacing the item's probe as before #799, it fails (the judge never
 sees kept probe 1).
+The 14th and 15th (#819, `TestAReadingSettledYesDoesNotExemptTheProbe`):
+item 0's sample says the item's words do not settle what its probe asserts
+(`reading_settled` false), and the resolver would settle it `yes`. One that
+pulls against item 3's kept probe is unconfirmed with `tradeoff` `pulls`
+against `[3]`, gets no `reading`, asks the resolver nothing, registers no
+question, and item 0 is out of `unmet_final`; one that holds is judged once,
+then asked, settled `yes` and confirmed, its question's `context.sample`
+carrying `tradeoff` `holds`, and item 0 unmet. Both fail on origin/main
+(`assert True is False`: settled `yes`, the trade-off never checked;
+`KeyError: 'tradeoff'`: no judge called).
 
 `tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, §11 source (f),
