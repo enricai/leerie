@@ -17,6 +17,9 @@ same construction every orchestrator-spawned worker gets
 `orchestrator/` directory by the loader `forbidden-command-hook.py` uses), so
 it is not the one worker without them (DESIGN §9 *A worker never kills a process by
 name*). Output: shell assignments for `eval` —
+  guard_tools       the worker's whole tool set for `--tools`
+                    (`_worker_tool_surface`, DESIGN §12 *A worker's tool
+                    surface is its grant*)
   guard_disallowed  DISALLOWED_TOOLS plus the guard's deny rules
   guard_notice      each notice as a "\\nNOTE FROM ORCHESTRATOR: ..." line,
                     the last one where its grant lets it write
@@ -149,6 +152,7 @@ def main(argv: list[str]) -> int:
     env_words = " ".join(shlex.quote(f"{k}={v}")
                          for k, v in sorted(env.items()))
     sys.stdout.write(
+        f"guard_tools={shlex.quote(leerie._worker_tool_surface(allowed_tools))}\n"
         f"guard_disallowed={shlex.quote(disallowed)}\n"
         f"guard_notice={shlex.quote(notice)}\n"
         f"guard_settings={shlex.quote(settings)}\n"

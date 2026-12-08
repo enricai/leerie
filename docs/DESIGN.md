@@ -67,7 +67,10 @@ drift is impossible because the orchestrator is real loops and
 conditionals, not a model interpreting instructions.
 
 The workers themselves are headless CLI sessions whose tool surface code
-fixes: `--disallowedTools` removes every tool that would start work the
+fixes, by construction: a worker's tools are exactly its grant, handed to the
+CLI as its whole tool set (§12 *A worker's tool surface is its grant*), so a
+tool the CLI or the operator's login adds is not in its context at all. Under
+that, `--disallowedTools` removes every tool that would start work the
 orchestrator cannot see (subagents under both the live `Task` and the
 retired `Agent` name, messages, timers, workflows, task lists, output
 readers and MCP task-status checks). One task tool stays: `TaskStop`. It
@@ -31099,6 +31102,44 @@ orchestrator cannot track (`Agent`, `SendMessage`, `ScheduleWakeup`,
 corpus-measured additions like `Workflow`, `Skill`, `Monitor`, the `Task*`
 family, `Task` itself, the three MCP-resource tools, and `McpTaskCheck`).
 
+#### A worker's tool surface is its grant
+
+A deny list cannot be complete against tools leerie has never seen. The tools
+in a worker's context used to be whatever the CLI and the operator's login
+offered, minus what `DISALLOWED_TOOLS` remembered to name, and each time a new
+name shipped the list was behind until someone noticed it in a log: the CLI's
+`Task` rename, `McpTaskCheck` (#572), and then `PublishPlugin` and
+`ShareOnboardingGuide`, which came with an account rather than with leerie
+and are both outward-facing (one publishes a plugin, one uploads a local file
+to a shareable link). With `--dangerously-skip-permissions` an acting worker's
+`--allowedTools` binds nothing, so either was callable by every acting worker,
+with the repository in hand (#880).
+
+So the surface is constructed, not subtracted. Every worker's CLI is given its
+grant as its whole tool set (`--tools`): the bare tool names of its
+`--allowedTools` list (a `Bash(<verb>:*)` rule grants the `Bash` tool, its
+verbs still gated by the permission tier), plus `Read`, which the CLI runs
+ungated inside the working directories and on which every judgment list,
+which names no `Read`, relies. The CLI adds the `StructuredOutput` tool
+`--json-schema` injects. Measured on CLI 2.1.333: with `--tools` a session's
+tools are exactly that set, under `--dangerously-skip-permissions` too, and
+the two account tools are gone; a name the CLI does not know is silently
+dropped, and a `Bash(...)` rule in place of a bare name drops `Bash`, which is
+why only bare names are passed. Leerie's CLI floor is the first version
+that honours every tool a grant names in `--tools` (2.1.162: before it a
+native build silently dropped `Grep` and `Glob` there). A judgment worker no
+longer sees `Write` or `Edit` in its context, where before they sat present
+but ungranted — tighter, and nothing it could call before.
+
+The `system/init` event then becomes an assertion, not an advisory: its
+`tools` must lie within the set the argv handed the CLI, plus
+`StructuredOutput`. A name outside it means the boundary itself failed — a
+CLI that ignored the flag, or a tool it adds regardless — and the worker
+stops (`WorkerError`, its process tree ended) rather than continue with a
+capability leerie never granted. `DISALLOWED_TOOLS` and the path-scoped
+denies below stay: they remove what the grant would otherwise include, and
+the bare-name list is a second layer under the first.
+
 #### Acting-worker isolation — the same deny, scoped to a path
 
 L1–L4 above are scoped to `PLANNING_WORKER_TYPES`. Acting workers
@@ -31174,8 +31215,10 @@ every acting worker in every repo.
 **Containment comes from one builder, not from each call site
 remembering it.** Every session-starting `claude -p` argv goes through
 `_contained_claude_argv` (the capability probe is the one exemption), so
-a new call site inherits the deny list and `--strict-mcp-config` by
-construction. This replaces a per-site discipline that had already
+a new call site inherits its tool set (`--tools`, the grant), the deny list
+and `--strict-mcp-config` by construction; the Fly integrator, outside the
+builder, takes its tool set from the same orchestrator code through
+`scripts/worker-guard.py`. This replaces a per-site discipline that had already
 failed once: `--strict-mcp-config` was audited by hand, fixed the shell
 integrator, and missed `preflight`'s smoke test, which then ran with the
 CLI's full default surface (measured: 78 tools, 4 MCP servers, 46

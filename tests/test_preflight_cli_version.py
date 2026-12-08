@@ -1,7 +1,9 @@
 """Preflight CLI version-check coupling tests.
 
 Leerie's worker invocation requires `--json-schema`, which is only
-present in the `claude` CLI from v2.1.22 onward. A too-old CLI used to
+present in the `claude` CLI from v2.1.22 onward, and `--tools`, which honours
+`Grep`/`Glob` on a native build only from v2.1.162 (DESIGN §12 *A worker's
+tool surface is its grant*), so the floor is v2.1.162. A too-old CLI used to
 surface as a cryptic "unknown option '--json-schema'" inside the smoke-
 test error path. `_check_claude_cli_version()` replaces that with a
 specific actionable error.
@@ -35,7 +37,7 @@ def test_parse_version_typical_native_output(leerie):
 
 
 def test_parse_version_at_minimum(leerie):
-    assert leerie._parse_claude_version("2.1.22 (Claude Code)") == (2, 1, 22)
+    assert leerie._parse_claude_version("2.1.162 (Claude Code)") == (2, 1, 162)
 
 
 def test_parse_version_old_v1(leerie):
@@ -63,10 +65,10 @@ def test_parse_version_extra_whitespace(leerie):
 # --- ordering comparison sanity (the actual gate logic) -------------------
 
 def test_min_claude_cli_constant_value(leerie):
-    """The floor is documented at v2.1.22 in DESIGN/IMPLEMENTATION and in
+    """The floor is documented at v2.1.162 in DESIGN/IMPLEMENTATION and in
     the source comment. Bumping it is intentional, not incidental — this
     test catches accidental edits."""
-    assert leerie.MIN_CLAUDE_CLI == (2, 1, 22)
+    assert leerie.MIN_CLAUDE_CLI == (2, 1, 162)
 
 
 def test_old_version_below_floor(leerie):
@@ -74,11 +76,11 @@ def test_old_version_below_floor(leerie):
 
 
 def test_boundary_version_at_floor(leerie):
-    assert leerie._parse_claude_version("2.1.22") == leerie.MIN_CLAUDE_CLI
+    assert leerie._parse_claude_version("2.1.162") == leerie.MIN_CLAUDE_CLI
 
 
 def test_new_version_above_floor(leerie):
-    assert leerie._parse_claude_version("2.1.150") > leerie.MIN_CLAUDE_CLI
+    assert leerie._parse_claude_version("2.1.333") > leerie.MIN_CLAUDE_CLI
 
 
 # --- source-text pins on placement ----------------------------------------
@@ -151,18 +153,19 @@ def test_check_cli_version_too_old_message_names_the_floor(
         leerie._check_claude_cli_version()
     err = capsys.readouterr().err
     assert "1.0.72" in err
-    assert "2.1.22" in err
+    assert "2.1.162" in err
     assert "--json-schema" in err
+    assert "--tools" in err
 
 
 def test_check_cli_version_passes_on_new_enough_cli(leerie, tmp_path, monkeypatch):
-    _stub_claude(tmp_path, monkeypatch, version_line="2.1.150 (Claude Code)")
+    _stub_claude(tmp_path, monkeypatch, version_line="2.1.333 (Claude Code)")
     # Must not raise.
     leerie._check_claude_cli_version()
 
 
 def test_check_cli_version_passes_at_exact_floor(leerie, tmp_path, monkeypatch):
-    _stub_claude(tmp_path, monkeypatch, version_line="2.1.22 (Claude Code)")
+    _stub_claude(tmp_path, monkeypatch, version_line="2.1.162 (Claude Code)")
     leerie._check_claude_cli_version()
 
 
@@ -186,6 +189,6 @@ def test_min_claude_cli_defined_in_source():
     """Constant must be a module-level binding, not buried in a function —
     test code reads it via the `leerie` fixture."""
     src = LEERIE_PY.read_text()
-    assert "\nMIN_CLAUDE_CLI = (2, 1, 22)" in src, (
-        "MIN_CLAUDE_CLI must be defined at module scope with value (2, 1, 22)"
+    assert "\nMIN_CLAUDE_CLI = (2, 1, 162)" in src, (
+        "MIN_CLAUDE_CLI must be defined at module scope with value (2, 1, 162)"
     )

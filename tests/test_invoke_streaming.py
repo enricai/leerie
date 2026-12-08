@@ -1037,97 +1037,111 @@ def test_invoke_no_oom_when_oom_kill_zero(leerie, leerie_dir, monkeypatch):
     assert "OOM-killed" not in str(ei.value)
 
 
-# ----- tool-surface self-reporting latch (system/init `tools`) -------------
+# ----- the tool surface is the grant (system/init `tools`, #880) ------------
 
-def test_unexpected_tool_name_in_init_event_warns(leerie, leerie_dir,
-                                                    monkeypatch, capsys):
-    """A system/init event whose `tools` array carries a name outside
-    KNOWN_TOOLS must produce a warning log line naming it — even at
-    quiet verbosity, since the latch lives in _read_stream itself,
-    not in _summarize_stream_event (which returns early at quiet)."""
-    events = [
+# The surface a worker on ACT_TOOLS reported on CLI 2.1.333 with no `--tools`
+# after the host's login changed: the acting grant plus every tool the CLI
+# and the account add. `PublishPlugin` and `ShareOnboardingGuide` came with
+# the account, not with leerie, and `DISALLOWED_TOOLS` names neither.
+_LOGIN_SURFACE = [
+    "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "PublishPlugin", "Read",
+    "ShareOnboardingGuide", "StructuredOutput", "TaskStop", "WebFetch",
+    "WebSearch", "Write",
+]
+
+
+def _surface_events(tools: list[str]) -> list[str]:
+    return [
         json.dumps({"type": "system", "subtype": "init", "model": "m",
-                    "tools": ["Read", "SomeFutureTool"]}),
+                    "tools": tools}),
         json.dumps({"type": "result", "subtype": "success",
                     "num_turns": 1, "is_error": False}),
     ]
+
+
+def _worker_argv(leerie, allowed_tools: str) -> list[str]:
+    """The argv a real worker carries: from the shared builder."""
+    return leerie._contained_claude_argv(
+        schema='{"type":"object"}', allowed_tools=allowed_tools,
+        max_turns=5, model="sonnet")
+
+
+def _run_with_surface(leerie, leerie_dir, monkeypatch, cmd, tools, sid):
     monkeypatch.setattr("asyncio.create_subprocess_exec",
-                        _make_subprocess_exec_mock(events))
-    asyncio.run(leerie._invoke(
-        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=60, sid="tools-1", leerie_dir=leerie_dir,
+                        _make_subprocess_exec_mock(_surface_events(tools)))
+    return asyncio.run(leerie._invoke(
+        cmd, cwd=str(leerie_dir.parent),
+        timeout=60, sid=sid, leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
+
+
+def test_a_login_tool_outside_the_grant_stops_the_worker(
+        leerie, leerie_dir, monkeypatch, capsys):
+    """An acting worker whose surface names a tool its grant does not — the
+    two account tools of #880 — stops with WorkerError naming exactly them,
+    even at quiet verbosity, instead of running with them."""
+    cmd = _worker_argv(leerie, leerie.ACT_TOOLS)
+    with pytest.raises(leerie.WorkerError) as ei:
+        _run_with_surface(leerie, leerie_dir, monkeypatch, cmd,
+                          _LOGIN_SURFACE, "tools-1")
+    assert "PublishPlugin, ShareOnboardingGuide" in str(ei.value)
     out = capsys.readouterr().out
-    assert "unexpected tool" in out
-    assert "SomeFutureTool" in out
+    assert ("outside the worker's grant in its tool surface: "
+            "PublishPlugin, ShareOnboardingGuide") in out
 
 
-def test_mcp_tool_name_in_init_event_warns(leerie, leerie_dir,
-                                            monkeypatch, capsys):
-    """A `mcp__*` tool name leaking past --strict-mcp-config must also
-    warn, at quiet verbosity."""
-    events = [
-        json.dumps({"type": "system", "subtype": "init", "model": "m",
-                    "tools": ["Read",
-                              "mcp__claude_ai_Gmail__search_threads"]}),
-        json.dumps({"type": "result", "subtype": "success",
-                    "num_turns": 1, "is_error": False}),
-    ]
-    monkeypatch.setattr("asyncio.create_subprocess_exec",
-                        _make_subprocess_exec_mock(events))
-    asyncio.run(leerie._invoke(
-        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=60, sid="tools-2", leerie_dir=leerie_dir,
-        verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
-    out = capsys.readouterr().out
-    assert "unexpected tool" in out
-    assert "mcp__claude_ai_Gmail__search_threads" in out
+def test_an_mcp_tool_outside_the_grant_stops_the_worker(
+        leerie, leerie_dir, monkeypatch):
+    """An `mcp__*` tool past --strict-mcp-config is outside every grant."""
+    cmd = _worker_argv(leerie, leerie.ACT_TOOLS)
+    with pytest.raises(leerie.WorkerError) as ei:
+        _run_with_surface(leerie, leerie_dir, monkeypatch, cmd,
+                          ["Read", "mcp__claude_ai_Gmail__search_threads"],
+                          "tools-2")
+    assert "mcp__claude_ai_Gmail__search_threads" in str(ei.value)
 
 
-def test_known_tools_only_init_event_stays_silent(leerie, leerie_dir,
-                                                    monkeypatch, capsys):
-    """A system/init event whose `tools` is exactly the known
-    allowlisted set plus StructuredOutput must produce no warning."""
-    events = [
-        json.dumps({"type": "system", "subtype": "init", "model": "m",
-                    "tools": sorted(leerie.KNOWN_TOOLS)}),
-        json.dumps({"type": "result", "subtype": "success",
-                    "num_turns": 1, "is_error": False}),
-    ]
-    monkeypatch.setattr("asyncio.create_subprocess_exec",
-                        _make_subprocess_exec_mock(events))
-    asyncio.run(leerie._invoke(
-        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=60, sid="tools-3", leerie_dir=leerie_dir,
-        verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
-    out = capsys.readouterr().out
-    assert "unexpected tool" not in out
+def test_a_judgment_worker_may_not_hold_a_writer(leerie, leerie_dir,
+                                                  monkeypatch):
+    """The set is the worker's own grant, not every tool leerie knows:
+    `Write` is a tool leerie grants acting workers, outside INSPECT_TOOLS."""
+    cmd = _worker_argv(leerie, leerie.INSPECT_TOOLS)
+    with pytest.raises(leerie.WorkerError) as ei:
+        _run_with_surface(leerie, leerie_dir, monkeypatch, cmd,
+                          ["Bash", "Read", "StructuredOutput", "WebFetch",
+                           "WebSearch", "Write"], "tools-3")
+    assert "names Write," in str(ei.value)
 
 
-def test_observed_cli_surface_init_event_stays_silent(leerie, leerie_dir,
-                                                       monkeypatch, capsys):
-    """Every bare tool name the CLI has been observed to report
-    (`tests/fixtures/observed_tools.json`, which carries CLI 2.1.333's
-    `McpTaskCheck`) passes the real `_read_stream` latch without a warning.
-    A name the CLI ships that leerie never classified logs "unexpected tool"
-    on every worker start, burying a real `mcp__*` leak in noise (#572)."""
-    observed = json.loads((Path(__file__).resolve().parent / "fixtures"
-                           / "observed_tools.json").read_text())
-    assert "McpTaskCheck" in observed
-    events = [
-        json.dumps({"type": "system", "subtype": "init", "model": "m",
-                    "tools": observed}),
-        json.dumps({"type": "result", "subtype": "success",
-                    "num_turns": 1, "is_error": False}),
-    ]
-    monkeypatch.setattr("asyncio.create_subprocess_exec",
-                        _make_subprocess_exec_mock(events))
-    asyncio.run(leerie._invoke(
-        ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=60, sid="tools-4", leerie_dir=leerie_dir,
-        verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
-    out = capsys.readouterr().out
-    assert "unexpected tool" not in out, out
+@pytest.mark.parametrize("tools_name", ["ACT_TOOLS", "INSPECT_TOOLS",
+                                        "TREE_READER_TOOLS",
+                                        "PAYLOAD_ONLY_TOOLS"])
+def test_a_surface_within_the_grant_runs(leerie, leerie_dir, monkeypatch,
+                                          capsys, tools_name):
+    """A surface of exactly the `--tools` set plus the injected
+    `StructuredOutput` — what CLI 2.1.333 reports under `--tools` — runs to
+    its envelope with nothing logged."""
+    allowed = getattr(leerie, tools_name)
+    cmd = _worker_argv(leerie, allowed)
+    surface = sorted(leerie._worker_tool_surface(allowed).split(",")
+                     + ["StructuredOutput"])
+    env = _run_with_surface(leerie, leerie_dir, monkeypatch, cmd, surface,
+                            f"tools-4-{tools_name}")
+    assert env["subtype"] == "success"
+    assert "outside the worker's grant" not in capsys.readouterr().out
+
+
+def test_an_argv_without_tools_grants_nothing(leerie, leerie_dir,
+                                              monkeypatch):
+    """No `--tools` on the argv is no grant: any tool but the injected one
+    stops the worker, so the assertion cannot pass vacuously."""
+    with pytest.raises(leerie.WorkerError):
+        _run_with_surface(leerie, leerie_dir, monkeypatch,
+                          ["claude", "-p", "x"], ["Read"], "tools-5")
+    env = _run_with_surface(leerie, leerie_dir, monkeypatch,
+                            ["claude", "-p", "x"], ["StructuredOutput"],
+                            "tools-6")
+    assert env["subtype"] == "success"
 
 
 # ----- #667: a rejected window served from overage is not a limit hit ------
