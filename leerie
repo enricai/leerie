@@ -7677,6 +7677,11 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
     || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
   leerie_export_take "$_base_build_dir" load "$IMAGE_TAG" \
     || { remote_log "error: $(_terminal_safe "$LEERIE_EXPORT_ERROR")"; exit 1; }
+  # Kept where BuildKit wrote it, so the first repository build copies no
+  # base there (DESIGN §6 *The base a repository's build reads is where
+  # BuildKit reads it…*).
+  leerie_export_keep "$IMAGE_TAG" \
+    || { remote_log "error: $(_terminal_safe "$LEERIE_EXPORT_ERROR")"; exit 1; }
   _base_build_done
   unset _base_ns
 fi
