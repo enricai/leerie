@@ -1176,8 +1176,14 @@ STATE_FIELDS = (
     # Every test ID a final-side measurement of a run tree failed that its
     # base did not and no B* verdict settled, {id: file} (DESIGN §9
     # *Discovery reruns what the run saw fail*): what makes a coupled file
-    # worth a discovery rerun. Absent until a measurement fails such an ID.
+    # worth a discovery rerun, less what a complete discovery answered.
+    # Absent until a measurement fails such an ID.
     "observed_failures",
+    # Every suspect a complete discovery answered — its file rerun every
+    # required repeat, the ID failing in none — {id: {file, commit, label,
+    # repeats_run}} (DESIGN §9 *Discovery reruns what the run saw fail*,
+    # #926). Absent until a discovery answers one.
+    "answered_suspects",
     # Why the tree that ships has no failing-test-ID diff (DESIGN §6 *The
     # run outcome is decided once*, "`done` rests on measurements that
     # ran"); None once it has one.
@@ -62811,9 +62817,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         log(f"  B* {label}: {len(verdict['intermittent_regression'])} "
             "intermittent regression(s) typed — evidence for the delivery "
             "judge and the PR, not counted")
+    # A suspect this discovery answered is not one again for having been
+    # this measurement's (DESIGN §9 *Discovery reruns what the run saw
+    # fail*).
+    answered = set(disc.get("answered") or [])
     _record_observed_failures(st, {
         c: id_files.get(c) for c in all_cand
-        if c not in _settled_ids(verdict)})
+        if c not in _settled_ids(verdict) and c not in answered})
     verdict["discovery_evidence"] = _discovery_evidence(st, verdict)
     st.data["test_id_diff"] = verdict
     st.save()
@@ -62948,9 +62958,44 @@ def _discovery_evidence(st: "State", verdict: dict | None) -> list[str]:
 def _discovery_evidence_changed(st: "State", verdict: dict) -> bool:
     """True when a suspect has been recorded since `verdict` was stored
     (DESIGN §9 *Discovery reruns what the run saw fail*): its tree's
-    discovery is to run again for it."""
-    return (list(verdict.get("discovery_evidence") or [])
-            != _discovery_evidence(st, verdict))
+    discovery is to run again for it. A suspect answered since takes
+    nothing from what was measured, so it re-opens nothing."""
+    return bool(set(_discovery_evidence(st, verdict))
+                - set(verdict.get("discovery_evidence") or []))
+
+
+def _answer_suspects(st: "State", suspects: dict[str, str], out: dict, *,
+                     commit: str, label: str) -> list[str]:
+    """The suspects a complete discovery `out` answered (DESIGN §9
+    *Discovery reruns what the run saw fail*, #926): those whose file it
+    reran every required repeat, none cut by the budget, and that failed in
+    none of them. Each leaves `observed_failures` and is recorded in
+    `answered_suspects` with what answered it; returns them, sorted."""
+    reps = int(out.get("repeats_run") or 0)
+    if (not out.get("files") or out.get("deferred")
+            or out.get("budget_exhausted") or reps <= 0
+            or reps != int(out.get("repeats_required") or 0)):
+        return []
+    ran = set(out["files"])
+    failed = set(out.get("failed_ids") or [])
+    answered = sorted(c for c, f in suspects.items()
+                      if f in ran and c not in failed)
+    if not answered:
+        return []
+    rec = st.data.get("observed_failures")
+    if isinstance(rec, dict):
+        st.data["observed_failures"] = {c: f for c, f in rec.items()
+                                        if c not in answered}
+    book = st.data.get("answered_suspects")
+    book = dict(book) if isinstance(book, dict) else {}
+    for c in answered:
+        book[c] = {"file": suspects[c], "commit": commit, "label": label,
+                   "repeats_run": reps}
+    st.data["answered_suspects"] = book
+    st.save()
+    log(f"  B* {label}: discovery answered {len(answered)} suspect(s) — "
+        f"rerun {reps}/{reps} time(s) with no failure")
+    return answered
 
 
 def _record_discovery(st: "State", key: str, out: dict) -> None:
@@ -62997,7 +63042,8 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
     `deferred` (DESIGN §9 *Discovery on a tree that may not ship*): `coupled`
     is still returned, for the typing. Returns `{coupled, files,
     repeats_required, repeats_run, budget_exhausted, failed_ids, fail_counts,
-    id_files, selection?, skipped_files?, skipped?, deferred?, _runs}` (`_runs`
+    id_files, selection?, skipped_files?, skipped?, deferred?, answered?,
+    _runs}` (`answered`: the suspects it answered, `_answer_suspects`; `_runs`
     carries each repeat's messages for the caller and is popped before the
     verdict is stored). A result with the same inputs already kept
     (`_record_discovery`) is reused, not rerun (DESIGN §9 *A tree already
@@ -63051,8 +63097,11 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                     f"{kept.get('repeats_required')} time(s) with no failure")
                 # The coupling is this caller's, from its own base: what it
                 # types its failures by, not what the repeats measured.
-                return {**copy.deepcopy(kept), "coupled": out["coupled"],
-                        "reused": True, "_runs": []}
+                got = {**copy.deepcopy(kept), "coupled": out["coupled"],
+                       "reused": True, "_runs": []}
+                got["answered"] = _answer_suspects(
+                    st, suspects, got, commit=head, label=label)
+                return got
 
         def _defer(covers: int) -> dict:
             out.update(deferred=True, repeats_required=0, skipped=(
@@ -63188,6 +63237,8 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
             + ("; budget exhausted" if out["budget_exhausted"] else ""))
         if memo_key:
             _record_discovery(st, memo_key, out)
+        out["answered"] = _answer_suspects(st, suspects, out, commit=head,
+                                           label=label)
     except Exception as e:
         out["skipped"] = f"discovery errored ({type(e).__name__}: {e})"
         log(f"  B* {label}: {out['skipped']}")
@@ -90475,13 +90526,14 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
         messages=messages) if isinstance(verdict, dict) else [])
     newv["discovery"] = {k: disc.get(k) for k in (
         "files", "repeats_required", "repeats_run", "budget_exhausted",
-        "fail_counts", "skipped", "deferred") if k in disc}
+        "fail_counts", "skipped", "deferred", "answered") if k in disc}
     newv["load_error"] = sorted(set(newv.get("new") or []) & load_error)
     if not after.get("near_stage"):
         _record_observed_failures(st, {
             c: files.get(c)
             for c in (set(after.get("ids") or []) | found)
-            - set(before.get("ids") or []) - _settled_ids(newv)})
+            - set(before.get("ids") or []) - _settled_ids(newv)
+            - set(disc.get("answered") or [])})
     return newv
 
 

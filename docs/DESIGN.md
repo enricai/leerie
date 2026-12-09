@@ -30394,11 +30394,27 @@ adds two steps:
    coupled file, so the sweep that finds an intermittent failure is those
    measurements: a test that fails one run in ten is seen with
    probability 1 − 0.9^N over N of them. Discovery is the targeted
-   repeat that turns a seen failure into a rate. A tree's verdict
+   repeat that turns a seen failure into a rate. So one complete
+   discovery answers a suspect: when a discovery reran the suspect's file
+   every repeat it required (no repeat cut by the budget, not deferred) —
+   or reused such a result kept for its tree — and the ID failed in none
+   of them, the suspect leaves the run's record, and what answered it
+   (the commit, the caller, the repeats) is recorded against it in the
+   run's state, for the audit. It is a suspect again only when a later
+   measurement sees it fail again. A suspect is a question about a
+   failure, not about a tree: no caller reruns a file for a suspect
+   another caller's complete discovery already answered. Measured
+   (#926): two IDs a final measurement failed once under load, typed
+   `resource_affected` by B\*, were rerun 20 times with no failure on
+   that tree and stayed suspects, so their file was rerun 20 more times
+   on each of three later trees — a re-drive round, a rollback, the tree
+   that shipped — 3890 s of serial reruns that failed nothing and
+   decided nothing. A tree's verdict
    settles its discovery only for the evidence it was discovered with: a
    suspect recorded since (a re-drive round on another tree, then a
    rollback to this one) is discovered on the tree again, its confirm
-   kept.
+   kept. A suspect answered since takes nothing from what the tree's
+   discovery measured, so it re-opens nothing.
    Measured (#606): five barnacle runs on 0.113.39–0.113.45 ran 16
    discovery passes, each about 20–30 min, 0.9–2.4 hours a run, and they
    failed no ID. Those on the tree that ships reran 11 to 43 of 470 to

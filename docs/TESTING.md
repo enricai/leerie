@@ -7412,7 +7412,21 @@ discover that tree again, once. All 8 fail on origin/main; with the suspect
 filter removed from `_intermittent_discovery`, 7 of 8 fail (the pure-helper
 test passes); with `_discovery_evidence_changed` dropped from either
 `_refresh_test_id_diff` or `_confirm_final_test_failures`, the rollback test
-fails.
+fails. Since #926 a complete discovery answers a suspect, so the ratchet
+test pins that a round's clean 20/20 rerun records the ID in
+`answered_suspects` (commit, label, repeats), not in `observed_failures`,
+and the rollback test that its verdict leaves no evidence open. Five more
+pin the rule: a suspect a final measurement failed and its own discovery
+reran 20 times clean is rerun by no later caller (a ratchet round, two more
+trees); one that fails again is a suspect again and is rerun; a discovery
+that saw the ID fail once, ran short of its repeats or was deferred answers
+nothing; a tree's kept clean discovery answers a suspect recorded since,
+with no repeat; and an answered suspect re-opens no stored verdict
+(`_discovery_evidence_changed` reopens only for a file the stored list
+lacks). 7 of the file's 13 fail on origin/main. Mutations:
+`_answer_suspects` answering nothing fails 5; the final diff recording an
+answered candidate again fails 2; the ratchet doing so fails 1; the
+equality form of `_discovery_evidence_changed` fails 1.
 `tests/test_bstar_one_off_flake_budget.py` is the reviewer's end-to-end
 driver turned regression test: a one-off flake in a file too slow for one
 pair ends `done` with a "could not confirm within the budget" entry in the

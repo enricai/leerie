@@ -11417,9 +11417,11 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   included) that verdict left unsettled, then stores
   `discovery_evidence = _discovery_evidence(st, verdict)` — the sorted
   files of `_discovery_suspects(st, {}, (), _settled_ids(verdict))` — on
-  every verdict it stores. A same-tree prior with the same candidates is
+  every verdict it stores; the IDs its discovery `answered` are not
+  recorded. A same-tree prior with the same candidates is
   returned only when `_discovery_evidence_changed(st, prior)` is false
-  (the stored list differs from the current one), unless it is a
+  (the current list holds a file the stored one lacks — a suspect
+  answered since shrinks it and re-opens nothing), unless it is a
   `near_stage` or rejected off the tree that ships; otherwise its confirm
   is kept and discovery runs again. Every ID
   that discovery failed and that is neither a baseline nor a final
@@ -11445,6 +11447,16 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   base_ids, settled) -> dict[str, str]` is `observed_failures ∪ own`, minus `base_ids` and
   `settled`, keeping only IDs with a file (DESIGN §9 *Discovery reruns
   what the run saw fail*). Pure but for the read.
+  `_answer_suspects(st, suspects, out, *, commit, label) -> list[str]`
+  (#926): when `out` is a complete discovery — `files` chosen,
+  `repeats_run == repeats_required > 0`, no `budget_exhausted`, not
+  `deferred` — every suspect whose file is in `out["files"]` and that is
+  not in `out["failed_ids"]` is answered: removed from
+  `observed_failures` and written to `state.data["answered_suspects"]`
+  as `{id: {file, commit, label, repeats_run}}` (a later answer replaces
+  an earlier one); returns the sorted answered IDs. A suspect is one
+  again only when `_record_observed_failures` records it from a later
+  failure.
 - `async _intermittent_discovery(st, caps, staging, cmd, base_sha, *,
   suspects, log_path, label, clock=None, partial_ok=True) -> dict`.
   `suspects` (`{id: file}`, required) limits it to the coupled files
@@ -11500,7 +11512,10 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   file`, `no failure needs a verdict`, `no scoped test runner for the coupled files` (without one, a
   repeat would run the whole suite), `over budget`, `overhead not
   measured`, or `discovery errored
-  (…)`. A transient `_runs` key carries the messages and is popped before
+  (…)`. `answered` is `_answer_suspects(st, suspects, out, commit=<staging
+  HEAD>, label=label)` for a run that completed and for a reused kept
+  result; callers leave those IDs out of what they record through
+  `_record_observed_failures`. A transient `_runs` key carries the messages and is popped before
   the verdict is stored. `clock` (default `time.monotonic`) is injectable.
   Never raises. `_ratchet_exec` (N5) calls the same function, so each of
   its calls is bounded the same way.
@@ -11515,7 +11530,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   it has no `skipped_files`, logging `B* <label>: discovery reused — this
   tree's <n> import-coupled test file(s) already reran <r>/<r> time(s) with
   no failure` and returning a copy with `reused: true`, `_runs: []` and
-  this call's own `coupled` (computed from its `base_sha`), not the kept one.
+  this call's own `coupled` (computed from its `base_sha`), not the kept one,
+  and its own `answered`.
   `_record_discovery(st, key, out)` keeps a result (without `_runs` and
   `gate`) only when it chose files, ran `repeats_run ==
   repeats_required`, has no `budget_exhausted`, no `failed_ids` and no
@@ -14719,7 +14735,8 @@ nor void.
   `confirm_intermittent_repeats` times if all fit; `suspects` is
   `_discovery_suspects(st, own=after's IDs, before's IDs,
   settled=_settled_ids(the confirm))`; after the final confirm, `(after ∪
-  discovery finds) − before` minus what it settled is recorded through
+  discovery finds) − before` minus what it settled and what its discovery
+  `answered` is recorded through
   `_record_observed_failures`, unless `after` is a `near_stage`); IDs it fails that neither
   `before` nor `after` holds join `after`'s, and all are confirmed again.
   `_type_intermittent_regressions` types the evidence rows.
@@ -19628,7 +19645,8 @@ command line overrides it.
 | `test_id_diff` | dict | the latest B\* verdict on the final-vs-base failing-ID diff (`_confirm_new_failures`'s return value) plus `final_candidates`, `final_ids` (the final side's failing IDs it was taken on), `tree_sha`, `new_files {id: file}` (each `new` ID's file, as the runner's report named it; what `_check_existing_behaviour` also runs), `discovery` and `intermittent_regression` rows (evidence only), `discovery_evidence` (the sorted suspect files the verdict left, `_discovery_evidence`), and `ids_unknown: true` when one side's failing IDs were unknown (the final side: no diff, only discovery's IDs were confirmed; the base side: no `ids_unknown` but `base_ids_unknown: true`, every final ID a candidate), `budget_sec` (the `confirm_budget_sec` it ran with) when `base_ids_unknown` or a candidate is `budget_short_unsettled`, and `base_unavailable: true` when the base worktree for the confirm could not be created (every freshly-measured candidate `no_verdict`; a candidate already settled `pre_existing` in the run's base-verdict memo keeps that verdict, DESIGN §9 *A settled base verdict is reused, never recomputed*), `stale_for_tree` (the shipping tree's sha) when staging's tree is not the diff's and the diff could not be measured on it (`_refresh_test_id_diff`: the re-drive's tail and phase 5's own refreshes), `sized_out` / `sized_out_files` / `budget_short_unsettled_files` when the confirm budget left candidates unsettled (`passes` when the sized confirm ran more than one) (DESIGN §9 step 4; never counted as new, they read as the test outcome's `unknown`, and on a diff of the tree that ships they are a reason of `_unmeasured_on_shipping_tree`, #532); `new` non-empty makes the outcome `unconverged`, and the reason says how many of them are `budget_short`. |
 | `discovery_memo` | dict[str, dict] | run-level memo of completed intermittent discoveries that failed nothing (DESIGN §9 *A tree already discovered is not discovered again*): `{_discovery_memo_key(tree, cmd, files, reps, budget): <discovery result without _runs/gate>}`. Written by `_record_discovery`, read by `_intermittent_discovery`. Absent on a run saved before the memo existed, or with no such discovery — then every discovery runs as before. |
 | `acceptance_discovery_kept` | dict[str, int] \| absent | the clean held-out discovery reruns kept by their inputs (DESIGN §8 *A rerun already paid for on a tree is not paid for again*): `{_acceptance_discovery_key(...): count}`. Written and read by `_acceptance_discover`. Absent until a keyed rerun finishes clean. |
-| `observed_failures` | dict[str, str \| None] \| absent | every test ID a final-side measurement of a run tree failed that its base did not and no B\* verdict settled (`{id: file}`): a failing-test-ID diff's or a ratchet round's candidates and discovery finds the confirm left neither `new` nor `pre_existing` (`_record_observed_failures`). `_discovery_suspects` reads it: discovery reruns only the coupled files holding one with no verdict (DESIGN §9 *Discovery reruns what the run saw fail*). Absent until a measurement fails such an ID. |
+| `answered_suspects` | dict[str, dict] \| absent | every suspect a complete discovery answered (DESIGN §9 *Discovery reruns what the run saw fail*, #926): `{id: {file, commit, label, repeats_run}}` — its file rerun every required repeat with the ID failing in none. Written by `_answer_suspects`; the latest answer per ID. Absent until a discovery answers one. |
+| `observed_failures` | dict[str, str \| None] \| absent | every test ID a final-side measurement of a run tree failed that its base did not and no B\* verdict settled (`{id: file}`): a failing-test-ID diff's or a ratchet round's candidates and discovery finds the confirm left neither `new` nor `pre_existing` (`_record_observed_failures`), less every ID a complete discovery has answered since (`_answer_suspects`). `_discovery_suspects` reads it: discovery reruns only the coupled files holding one with no verdict (DESIGN §9 *Discovery reruns what the run saw fail*). Absent until a measurement fails such an ID. |
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
 | `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
 | `passing_command_runs` | dict[str, dict[str, dict]] | per commit, the exit code of each required item's `passing_command` on it (DESIGN §8 *Code settles what code can*): `{sha: {command: {met, rc, source: ci_parity \| run, tail} \| {met: null, why}}}`, the last four commits kept. Written and read by `_passing_command_verdict`, so every pass that reads the item on one commit — the pre-pass, the recheck, final detection, its crash path, the delivery ratchet and the re-drive's re-check — reads one exit code, and a run with no verdict (a timeout, a refusal) is never repeated unchanged there. Absent until such an item is settled. |
