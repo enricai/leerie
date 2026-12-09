@@ -93501,7 +93501,7 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     out: dict = {"base": base, "before": before, "after": after or "",
                  "files": [], "unsupported": [], "changed": [],
                  "unmeasured": [], "unsettled": [], "verdict": None,
-                 "passed": [], "load_error": []}
+                 "passed": [], "load_error": [], "pre_existing": []}
     if not base or not after or not before:
         out["unmeasured_reason"] = "the base, the commit or its start is unreadable"
         return out
@@ -93602,6 +93602,9 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
                 "message": str(messages.get(cid) or "")[:400],
                 "line": _evidence_line(messages.get(cid), rel)}
     out["changed"] = [_row(c) for c in verdict.get("new") or []]
+    # Failing on `before` too: not this commit's change, but a round's re-drive
+    # measures it against the run's base (`_redrive_base_form_pre_existing`).
+    out["pre_existing"] = [_row(c) for c in verdict.get("pre_existing") or []]
     out["unmeasured"] = sorted(set(out["unmeasured"]) | {
         _row(c)["file"] for c in verdict.get("no_verdict") or []})
     out["unsettled"] = [_row(c)["id"] for c in
@@ -93687,11 +93690,11 @@ async def _redrive_base_form_measure(st: "State", caps: dict, staging: Path,
     passed, unknown}` — `files` the test files it measured (less
     `unmeasured`), `failing` the cases B* confirmed changed (`changed`),
     `passed` the cases its report records passing, `unknown` the cases B*
-    left unsettled. A raise, or a run that measured nothing, measured no
-    file."""
+    left unsettled, `changed` the rows of `failing` (`{id, file, message,
+    line}`). A raise, or a run that measured nothing, measured no file."""
     sha = await _branch_head_sha(str(staging)) or ""
     empty = {"sha": sha, "files": [], "failing": [], "passed": [],
-             "unknown": []}
+             "unknown": [], "changed": []}
     base = _diff_base(st) or ""
     if not base:
         return empty
@@ -93712,7 +93715,9 @@ async def _redrive_base_form_measure(st: "State", caps: dict, staging: Path,
                                for r in out.get("changed") or []
                                if isinstance(r, dict)}),
             "passed": sorted({str(c) for c in out.get("passed") or []}),
-            "unknown": sorted({str(c) for c in out.get("unsettled") or []})}
+            "unknown": sorted({str(c) for c in out.get("unsettled") or []}),
+            "changed": [r for r in out.get("changed") or []
+                        if isinstance(r, dict)]}
 
 
 _REDRIVE_BASE_FORM_MEASURED_MAX = 4
@@ -95729,17 +95734,45 @@ def _git_blob_text(repo: str | Path, rev: str, rel: str) -> str | None:
     return None if got is None else got.decode("utf-8", "replace")
 
 
+def _redrive_base_form_merge(rec: dict, notes: list[dict]) -> list[str]:
+    """Merge `notes` (`_redrive_base_form_note`) into `rec["base_form_open"]`:
+    each case not already in its key's note joins it, with its message; a
+    note whose key has none is appended whole. A case an earlier attempt
+    fixed that a measurement shows failing again is no longer fixed: it
+    joins its file's `reopened`. The cases that joined (DESIGN §8 *Base-form
+    work is what the run's latest measurement shows*)."""
+    have = rec.setdefault("base_form_open", [])
+    joined: list[str] = []
+    for new in notes:
+        d = (rec.get("base_form_driven") or {}).get(new["key"])
+        if isinstance(d, dict):
+            again = set(new["cases"]) & set(d.get("fixed") or [])
+            if again:
+                d["reopened"] = sorted(set(d.get("reopened") or []) | again)
+        old = next((n for n in have if n.get("key") == new["key"]), None)
+        if old is None:
+            have.append(new)
+            joined += list(new["cases"])
+            continue
+        for c, m in zip(new["cases"], new["messages"]):
+            if c not in old["cases"]:
+                old["cases"].append(c)
+                old.setdefault("messages", []).append(m)
+                joined.append(c)
+    return joined
+
+
 def _redrive_reopen_base_forms(rec: dict, newv: dict, base: str) -> None:
     """A kept group's base-form changes (`newv["base_form"]["changed"]`,
     those still in `newv["base_form_changed"]`) become base-form work
-    again: each file's cases join its `base_form_open` note, or a new note,
-    so `_redrive_base_form_open` offers it with the base to read from (a
-    plain control ID would name a case the run may have edited, which the
-    fixer cannot reproduce). A case an earlier attempt fixed is no longer
-    fixed: it joins its file's `reopened`. Within the file's own attempt
-    budget; past it, the case stays a change of the tree, which the
-    existing-behaviour check of the tree that ships records (DESIGN §8
-    *Delivery re-drive* rule 4)."""
+    again: each file's cases join its `base_form_open` note, or a new note
+    (`_redrive_base_form_merge`), so `_redrive_base_form_open` offers it
+    with the base to read from (a plain control ID would name a case the
+    run may have edited, which the fixer cannot reproduce); a case an
+    earlier attempt fixed joins its file's `reopened`. Within the case's own
+    attempt budget; past it, the case rides along and stays a change of the
+    tree, which the existing-behaviour check of the tree that ships records
+    (DESIGN §8 *Delivery re-drive* rule 4)."""
     keep = set(newv.get("base_form_changed") or [])
     rows = [r for r in (newv.get("base_form") or {}).get("changed") or []
             if isinstance(r, dict) and str(r.get("id")) in keep
@@ -95749,79 +95782,115 @@ def _redrive_reopen_base_forms(rec: dict, newv: dict, base: str) -> None:
     by_file: dict[str, list[dict]] = {}
     for r in rows:
         by_file.setdefault(str(r["file"]), []).append(r)
-    notes = rec.setdefault("base_form_open", [])
-    for f, rs in sorted(by_file.items()):
-        new = _redrive_base_form_note(f, rs, base)
-        d = (rec.get("base_form_driven") or {}).get(new["key"])
-        if isinstance(d, dict):
-            again = set(new["cases"]) & set(d.get("fixed") or [])
-            if again:
-                d["reopened"] = sorted(set(d.get("reopened") or []) | again)
-        old = next((n for n in notes if n.get("key") == new["key"]), None)
-        if old is None:
-            notes.append(new)
-            continue
-        for c, m in zip(new["cases"], new["messages"]):
-            if c not in old["cases"]:
-                old["cases"].append(c)
-                old.setdefault("messages", []).append(m)
+    _redrive_base_form_merge(rec, [_redrive_base_form_note(f, rs, base)
+                                   for f, rs in sorted(by_file.items())])
+
+
+async def _redrive_base_form_pre_existing(st: "State", caps: dict,
+                                          staging: Path, rec: dict,
+                                          bf: dict | None, *, label: str,
+                                          log_path: Path) -> list[str]:
+    """A round's base-form check (`bf`, `newv["base_form"]`) whose group's
+    start already failed a pinned case in its base form (`pre_existing`
+    there: not the group's change) leaves that case base-form work when it
+    is the run's break (DESIGN §8 *Base-form work is what the run's latest
+    measurement shows*): the cases no open note holds, not task-required
+    and whose cause is not held, are measured against the run's base on
+    staging's commit (`_redrive_base_form_measure`, remembered); those
+    failing there — and so passing on the base — join the open work
+    (`_redrive_base_form_merge`). Against the group's start alone, a case the
+    base itself fails would look the same. The cases that joined."""
+    base = _diff_base(st) or ""
+    if not isinstance(bf, dict) or bf.get("error") or not base:
+        return []
+    have = {c for n in rec.get("base_form_open") or [] for c in n["cases"]}
+    eb = st.data.get("existing_behaviour")
+    eb = eb if isinstance(eb, dict) else {}
+    held = (set(_redrive_task_required_cases(rec))
+            | set(eb.get("cause_open") or {})
+            | set(eb.get("cause_unkept") or {}))
+    rows = [r for r in bf.get("pre_existing") or []
+            if isinstance(r, dict) and str(r.get("file") or "")
+            and str(r.get("id")) not in have | held]
+    if not rows:
+        return []
+    want = {str(r["id"]) for r in rows}
+    measured = await _redrive_base_form_measure(
+        st, caps, staging, sorted({str(r["file"]) for r in rows}),
+        label=label, log_path=log_path)
+    _redrive_base_form_remember(rec, measured)
+    by_file: dict[str, list[dict]] = {}
+    for r in measured.get("changed") or []:
+        if str(r.get("id")) in want and str(r.get("file") or ""):
+            by_file.setdefault(str(r["file"]), []).append(r)
+    joined = _redrive_base_form_merge(
+        rec, [_redrive_base_form_note(f, rs, base)
+              for f, rs in sorted(by_file.items())])
+    if joined:
+        log(f"  {label}: {len(joined)} pinned case(s) failing in their base "
+            "form on the group's start fail against the run's base — "
+            "base-form work: " + "; ".join(joined[:_BASE_FORM_SHOWN]))
+    return joined
+
+
+def _redrive_base_form_tries(rec: dict, key: str, case: str) -> int:
+    """The finished attempts (not `interrupted`) at note `key` that carried
+    `case`: its attempt budget is counted from its first appearance (DESIGN
+    §8 *Base-form work is what the run's latest measurement shows*)."""
+    d = (rec.get("base_form_driven") or {}).get(key) or {}
+    return sum(1 for a in d.get("attempts") or []
+               if a.get("outcome") != "interrupted"
+               and case in (a.get("cases") or []))
 
 
 def _redrive_base_form_open(rec: dict) -> list[dict]:
-    """The base-form notes still to drive: a file no attempt finished on,
-    as found; a file whose one finished attempt left cases failing, once
-    more for those cases only, typed `escalation` (`MODEL_BASE_FORM_
-    ESCALATION` at `EFFORT_BASE_FORM_ESCALATION`). A file two attempts
-    finished on is not offered again: what still fails stays a change. A
-    case a required item's probe contradicts (`_redrive_task_required_cases`)
-    is task-required: no round puts it back."""
+    """The base-form notes still to drive, per case: the cases no finished
+    attempt carried, as found; else those one finished attempt carried and
+    left failing, once more, typed `escalation` (`MODEL_BASE_FORM_
+    ESCALATION` at `EFFORT_BASE_FORM_ESCALATION`). A case two finished
+    attempts carried is not offered again: it rides along
+    (`_redrive_base_form_riding`). A case an attempt fixed is not offered
+    unless a later kept group broke it again (`reopened`). A case a required
+    item's probe contradicts (`_redrive_task_required_cases`) is
+    task-required: no round puts it back."""
     out: list[dict] = []
     settled = _redrive_task_required_cases(rec)
     for n in rec.get("base_form_open") or []:
-        if any(c in settled for c in n["cases"]):
-            msgs = list(n.get("messages") or [])
-            keep = [i for i, c in enumerate(n["cases"]) if c not in settled]
-            if not keep:
-                continue
-            n = {**n, "cases": [n["cases"][i] for i in keep],
-                 "messages": [msgs[i] for i in keep if i < len(msgs)]}
         d = (rec.get("base_form_driven") or {}).get(n["key"]) or {}
-        done = [a for a in d.get("attempts") or []
-                if a.get("outcome") != "interrupted"]
-        if not done:
-            out.append(n)
-        elif len(done) == 1:
-            # A case a later kept group broke again is not fixed.
-            fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
-            keep = [i for i, c in enumerate(n["cases"]) if c not in fixed]
-            if keep:
-                msgs = list(n.get("messages") or [])
-                out.append({**n, "escalation": True,
-                            "cases": [n["cases"][i] for i in keep],
-                            "messages": [msgs[i] for i in keep
-                                         if i < len(msgs)]})
+        fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
+        msgs = list(n.get("messages") or [])
+        live = [(i, _redrive_base_form_tries(rec, n["key"], c))
+                for i, c in enumerate(n["cases"])
+                if c not in settled and c not in fixed]
+        fresh = [i for i, t in live if t == 0]
+        again = [i for i, t in live if t == 1]
+        pick = fresh or again
+        if not pick:
+            continue
+        m = {**n, "cases": [n["cases"][i] for i in pick],
+             "messages": [msgs[i] for i in pick if i < len(msgs)]}
+        if not fresh:
+            m["escalation"] = True
+        out.append(m)
     return out
 
 
 def _redrive_base_form_riding(rec: dict) -> list[dict]:
-    """The base-form notes that ride along with every later group: a file
-    two attempts finished on, its cases a kept attempt did not fix (or a
-    later kept group broke again) and no required item's probe contradicts.
-    The two attempts bound the rounds the file is driven on, never what a
+    """The base-form notes that ride along with every later group: the cases
+    two finished attempts carried that a kept attempt did not fix (or a later
+    kept group broke again) and no required item's probe contradicts.
+    The two attempts bound the rounds a case is driven on, never what a
     later fixer is told: those rounds rewrite the code its cases pin (DESIGN
     §8 *A fix that keeps both, on opus when sonnet could not*; #824)."""
     out: list[dict] = []
     settled = _redrive_task_required_cases(rec)
     for n in rec.get("base_form_open") or []:
         d = (rec.get("base_form_driven") or {}).get(n["key"]) or {}
-        done = [a for a in d.get("attempts") or []
-                if a.get("outcome") != "interrupted"]
-        if len(done) < 2:
-            continue
         fixed = set(d.get("fixed") or []) - set(d.get("reopened") or [])
         msgs = list(n.get("messages") or [])
         keep = [i for i, c in enumerate(n["cases"])
-                if c not in fixed and c not in settled]
+                if c not in fixed and c not in settled
+                and _redrive_base_form_tries(rec, n["key"], c) >= 2]
         if keep:
             out.append({**n, "cases": [n["cases"][i] for i in keep],
                         "messages": [msgs[i] for i in keep
@@ -99696,6 +99765,20 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         ge["resource_affected"] = list(
             newv.get("resource_affected") or [])
         ge["pre_existing"] = list(newv.get("pre_existing") or [])
+        # A pinned case already failing in its base form on the group's
+        # start is not the group's change, but it is the run's when the base
+        # passes it: base-form work, whatever the group's verdict (DESIGN §8
+        # *Base-form work is what the run's latest measurement shows*;
+        # #1009). Measured on this commit, on record with its other steps.
+        if (newv.get("base_form") or {}).get("pre_existing"):
+            joined = await _redrive_step(
+                st, rec, vrec, "base_form_pre", post_sha,
+                lambda: _redrive_base_form_pre_existing(
+                    st, caps, staging, rec, newv.get("base_form"),
+                    label=f"redrive-r{rnd}g{gi}-base-form-pre",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG))
+            if joined:
+                ge["base_form_joined"] = list(joined)
         ge["unmeasured"] = (
             [f"set {i}" for i in unm]
             + list(newv.get("no_verdict") or [])
@@ -101115,26 +101198,34 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
 
     # The existing tests whose base form fails on the tree this pass starts
     # from (DESIGN §8 *A fix that keeps both, on opus when sonnet could
-    # not*): one note per file, driven once, and once more escalated for the
-    # cases still failing.
+    # not*): one note per file, each case driven once, and once more
+    # escalated while it still fails. Merged on every pass, never only the
+    # first: base-form work is what the run's latest measurement shows
+    # (*Base-form work is what the run's latest measurement shows*; #1009).
     rec.setdefault("base_form_driven", {})
-    if "base_form_open" not in rec:
-        rec["base_form_open"] = await _redrive_base_form_notes(st, staging)
-        if rec["base_form_open"]:
-            # What the notes were measured on: the tree this pass starts
-            # from, the first group's start (DESIGN §8 rule 4: a case is
-            # restored only when it failed on the group's start).
-            eb = st.data.get("existing_behaviour") or {}
-            _redrive_base_form_remember(rec, {
-                "sha": await _branch_head_sha(str(staging)) or "",
-                "files": sorted(set(eb.get("files") or [])
-                                - set(eb.get("unmeasured") or [])),
-                "failing": sorted({str(r.get("id"))
-                                   for r in eb.get("changed") or []
-                                   if isinstance(r, dict)}),
-                "passed": [],
-                "unknown": sorted(str(c) for c in eb.get("unsettled")
-                                  or [])})
+    rec.setdefault("base_form_open", [])
+    eb_notes = await _redrive_base_form_notes(st, staging)
+    if eb_notes:
+        joined = _redrive_base_form_merge(rec, eb_notes)
+        if joined:
+            log(f"delivery re-drive: {len(joined)} pinned case(s) the "
+                "existing-behaviour check of this pass's start finds failing "
+                "in their base form join the base-form work: "
+                + "; ".join(joined[:_BASE_FORM_SHOWN]))
+        # What the notes were measured on: the tree this pass starts
+        # from, the first group's start (DESIGN §8 rule 4: a case is
+        # restored only when it failed on the group's start).
+        eb = st.data.get("existing_behaviour") or {}
+        _redrive_base_form_remember(rec, {
+            "sha": await _branch_head_sha(str(staging)) or "",
+            "files": sorted(set(eb.get("files") or [])
+                            - set(eb.get("unmeasured") or [])),
+            "failing": sorted({str(r.get("id"))
+                               for r in eb.get("changed") or []
+                               if isinstance(r, dict)}),
+            "passed": [],
+            "unknown": sorted(str(c) for c in eb.get("unsettled")
+                              or [])})
         _save()
 
     def open_base_forms() -> list[dict]:
@@ -101626,12 +101717,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                            if n["kind"] == "unmet_item"})
                     _save()
                     continue
-                # A base-form file past its two attempts rides along as
+                # A base-form case past its two attempts rides along as
                 # what it is, never driven on its own (DESIGN §8 *A fix that
-                # keeps both, on opus when sonnet could not*).
-                pend = [n for n in [*rec["pending_controls"],
-                                    *_redrive_base_form_riding(rec)]
-                        if n["key"] not in {x["key"] for x in live}]
+                # keeps both, on opus when sonnet could not*) — also beside
+                # a live note of its own file: a riding case is never a live
+                # one (two attempts against at most one; #1009).
+                pend = [*[n for n in rec["pending_controls"]
+                          if n["key"] not in {x["key"] for x in live}],
+                        *_redrive_base_form_riding(rec)]
                 gnotes = live + pend
                 set_idx = {n["set_index"] for n in live if "set_index" in n}
                 escalate = _redrive_escalate(st, caps, members, set_idx,
