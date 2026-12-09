@@ -15524,11 +15524,14 @@ and saved as it finishes:
 
   A kind not in it is never routed and never open.
   `_redrive_open_at_start(n, *, failing, held, cleared, closed,
-  base_forms_open, round_bf, keep_both_open=(), round_kb=()) -> bool` (pure)
+  base_forms_open, round_bf, keep_both_open=(), round_kb=(), passing=())
+  -> bool` (pure)
   reads `open`: `failing`, the
   key in `failing` (F's keys); `failing_file`, the note has a `file` and its
   key is in `failing`; `held`, the key in `held` (H's keys); `unswung`,
-  the item's `_keep_both_key(item_index)` neither in `keep_both_open` (its
+  the key not in `passing` (its confirmed probe read passing on the
+  group's start, `_redrive_items_passing_at`) and the item's
+  `_keep_both_key(item_index)` neither in `keep_both_open` (its
   swing scheduled and not finished) nor in `round_kb` (its swing was this
   round's drive) — the item is handed to no group until its one swing has
   run, and is re-checked after that round (DESIGN §8 *A keep-both swing
@@ -15584,7 +15587,17 @@ and saved as it finishes:
   and logged; a `solution_defect` note only while its key is not in
   `defects_driven`, which an earlier kept group of the same round may have
   added — the keys dropped recorded as the group's `defects_closed` and
-  logged; items always), and a group with none is
+  logged; an `unmet_item` note unless
+  `_redrive_items_passing_at(st, notes, sha) -> set[str]` names its key —
+  `sha` the group's start; the keys of the `unmet_item` notes whose `by`
+  is `["falsifier"]` alone and that carry a `probe`, whose confirmed sample
+  (`_redrive_handed_sample` of the note's `_redrive_probe_sets` entry, from
+  its `delivery_gate.items` row) has a `pass` reading on `sha` in
+  `probe_results` (`_probe_result_key` of the saved probe's bytes, the
+  sample's `case_id`, channel `browser_suite` when the sample is
+  `via_browser_suite` and the run has the suite, else `tests`); no
+  reading, or evidence beside the probe, closes nothing, and nothing is
+  run; recorded as the group's `items_closed` and logged), and a group with none is
   skipped (`skipped: nothing_left`, no counter consumed); members whose `_redrive_allowed` is
   false are dropped (`skipped: budget` when none is left, its unmet items
   added to `items_budget_skipped`); a group that drives adds its items to
