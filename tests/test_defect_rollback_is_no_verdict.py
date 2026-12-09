@@ -183,7 +183,7 @@ def test_each_redecision_records_what_it_judged_and_who_moved_the_branch(
                    "why": "moved", "moved_by": after,
                    "residual": [key], "new_defects": [key],
                    # Its round changed nothing in its checkout (#964).
-                   "change": None}
+                   "change": None, "introduced_by": {}}
     assert row["of_tree"] == w.st.data["conformance"]["_final"]["tree_sha"]
     assert row["of_tree"] != row["tree"]
 

@@ -2920,7 +2920,29 @@ step that followed the re-drive records `why`, `moved_by` and
 `new_defects` on `_shipped` and in `conformance._redecisions`;
 `_redecision_moved_by` names each step. On origin/main all fail (the real
 path drives the defect once); with the reprieve's key removal disabled, 3 of
-the first 5 fail.
+the first 5 fail. Since #980 that `_redecisions` row also carries
+`introduced_by` (`{}` there: a step after the re-drive wrote the defect).
+
+### A defect a kept fix wrote is handed with that fix (#980)
+
+`tests/test_introduced_defect_carries_its_fix.py` (3 tests) pins DESIGN §8
+*Delivery re-drive* rule 1 *A defect a kept fix wrote is handed with that
+fix*. Real path, on the `tests/test_redecided_defects_are_redriven.py`
+harness, only `claude_p` stubbed. Paths covered: round 1's kept commit fixes
+LATE and writes NEW; the judgment after it clears LATE
+(`delivery_redrive.defects_cleared`), records round 1 as NEW's author
+(`defects_introduced`, and `introduced_by` in `conformance._redecisions`),
+and round 2's NEW entry carries round 1's real `git diff` range with LATE's
+case in `keep_fixed`, plus the `INTRODUCED BY:` paragraph; a new defect in
+a line the pass wrote, which no kept group wrote, carries none (every
+`introduced_by` is `{}`); `_redrive_defect_introducers` drops a group rolled
+back since. On origin/main all 3 fail (the missing `defects_cleared`, an
+absent `introduced_by`, the missing helper). With the blame in
+`_redrive_defect_introduced_by` disabled, 1 of the 3 fails, and so does
+`tests/test_refound_defect_carries_its_attempts.py`'s first test (its NEW,
+written by round 1's kept commit, now carries that author with an empty
+`keep_fixed`); with `open_defects()`'s attachment disabled, 1 of the 3
+fails.
 
 ### A re-decision's own change is handed on (#964)
 

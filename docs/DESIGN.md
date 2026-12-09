@@ -18661,6 +18661,32 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    at the end, which was `unconverged` on 5 solution defects. Each note
    was the same text as the one before, and no worker was told an earlier
    kept commit had tried it.
+   *A defect a kept fix wrote is handed with that fix.* The attempts above
+   are found by the defect's key, so they reach only a defect that was
+   standing before. A defect the judgment reports for the first time has a
+   new key, even when its lines are the very lines a kept group's commit
+   wrote to fix another defect. Who wrote a line is mechanical: for each
+   defect the judgment adds, git blame of its typed lines (§9 *A defect's
+   location is typed*) on the commit it judged names the commits that
+   wrote them, and a kept group whose commit range holds one of them
+   introduced it. The judgment records that (`introduced_by`, per new
+   defect, the round and group). It also keeps the row of every standing
+   defect it clears, since once cleared that defect's case is in no other
+   record. The new defect's note then carries each group that introduced
+   it, as a range of commits to read, and the concrete cases of the
+   defects that group was handed and a judgment cleared, as cases that
+   must keep holding (`keep_fixed`). The fixer is told that change fixed
+   those cases, that its lines now carry this defect, and that a fix must
+   satisfy both. A group rolled back since is not shown: its lines are
+   gone. Measured (#980, leerie 0.113.215, a TypeScript repository): a
+   kept round fixed a rule that was too loose by adding a guard. The next
+   judgment cleared that defect and reported a new one quoting exactly
+   the guard's lines, now too strict. The next round's note held the new
+   defect alone, with no attempt and no cleared case. Its fixer edited
+   the guard, a held-out case an earlier round had turned to pass failed
+   again, and the run's residual defects went 2, 2, 3. The rate at which a kept
+   fix introduces the next defect is read from each re-decision's
+   `introduced_by`.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once

@@ -155,8 +155,12 @@ def test_a_defect_the_last_pass_left_behind_is_driven_in_another_pass(
                          first_review=[dict(LATE)])
 
     def fix_late_break_n() -> None:
-        _commit(w, "src/b.ts", "\n".join([GOOD_B, FILLER, NEW["quote"]])
-                + "\n", "s2: keep late results")
+        # Round 2's note names LATE's case too, as a case NEW's author fixed
+        # and that must keep holding (#980): the stub fixes only what the
+        # checkout still holds.
+        if LATE["quote"] in (w.staging / "src/b.ts").read_text():
+            _commit(w, "src/b.ts", "\n".join([GOOD_B, FILLER, NEW["quote"]])
+                    + "\n", "s2: keep late results")
     wk.fixes[LATE["explanation"]] = fix_late_break_n
     wk.fixes[NEW["explanation"]] = _edit_line(w, 2, GOOD_N, "s2: n in range")
     wk.reviews += [[dict(NEW)], []]
