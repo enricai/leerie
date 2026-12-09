@@ -10551,6 +10551,31 @@ join/replace/unknown rule. On origin/main 10 of its 14 fail (the four that pass
 are the whole-run cases); with the `unread` skip in `_change_reach` undone, 3;
 with an unreadable graph left to honour `unread`, 1.
 
+`tests/test_comment_only_source_reach.py` (DESIGN §8 *A change to a source
+file's comments alone, with nothing moved, reaches none of its importers when
+the file's own tests agree*, #948) extends the same `Run` with `test_far`, which
+imports `hub.py` only through `mid.py`. A round rewrites a comment of `hub.py`
+on the lines it had. The round's near stage runs the hub's two direct tests,
+then the closure runs nothing: `carried` names the tree measured whole for
+`test_far` and the round's own tree for the two direct tests. Each of these
+re-runs `test_far`: a comment that grows a line, a code change, a measurement
+with no near stage, and a direct test that failed on the measured tree (made
+to fail by a marker file outside the tree, so agreement is a pass on both
+trees). Over the real graph, `_change_reach` keeps the full walk when only
+one direct test agreed or when the change is not comment-only, and still
+reaches a test that reads `hub.py` as text. `_comment_only_in_place` and
+`_gap_place` are pinned over TypeScript and Python blobs (a rewritten doc
+comment, an end-of-line comment, text after the last token, a grown line, a
+widened inline comment, a docstring, a code change, the first two lines, no
+grammar, and `\r\n` turned to `\n\r`, the same bytes in another order).
+On origin/main 15 of its 19 fail: the real-path test by assertion, the
+closure re-running `test_far`; the other 14 because the new names do not
+exist there. The four controls pass. With the readers-only walk in
+`_change_reach` undone, 4 fail; with `_carried_selection` passing no
+`comment_only`, 1 fails (the real-path test); with agreement read from this
+tree alone, 1 (the failed-on-the-measured-tree test); with `_gap_place`
+counting breaks instead of reading them in order, 2.
+
 `tests/test_near_tests_first.py` extends its `Run` (DESIGN §8 *A round's near
 tests are measured first*, §9 *Discovery on a tree that may not ship*). A broken
 test is really broken on disk, so B\*'s verdict comes from real reruns against a
