@@ -28762,6 +28762,31 @@ it. A judge's link that fails that check takes nothing out: the standing
 defect stays, answered by it. The round's own link that fails it is no link
 at all, as before.
 
+*Two new rows of one defect are one row* (#886). Asking each candidate only
+whether it is a standing defect leaves a second gap: two candidates that
+are one defect and no standing one. The first whole-PR review and the
+review of the tree that ships often report the same defect, each in its
+own words. The round set both aside, the resolver was asked twice and
+refused both, and two rows with two re-drive keys entered the set. In one
+unattended run that was two of the three rows by which the set grew from
+6 to 9. So the same judge, in the same answer, may also name another
+candidate as the one this one is the same defect as. It is asked whenever
+there are standing defects, or two candidates or more, even with no
+standing defect. Each candidate names at most one thing, so the links join
+candidates into groups, and each group reaches at most one standing
+defect. A link to that defect is the group's link, for every candidate in
+it. Each group is one defect, with one row, one question and one re-drive
+key. Its row is its first member: a reported row when it has one, else the
+row its first set-aside's question gives. A group linked to a standing
+defect adds no row: that defect is its row. Its one question is its first
+set-aside's. That decision is the decision on every finding in the group,
+including the `no` that takes a standing defect out, by any member at the
+defect's typed location. The other set-asides are neither asked nor rowed.
+A reported row is kept when the decision is `no`. The round reported it
+unfixed itself, and keeping a row loses nothing (above). Code compares
+only ids. Whether two findings are one defect is the judge's question, and
+their words and lines are never compared.
+
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and
 text, never its id `pr-<k>`, which each review numbers afresh) and by the

@@ -4625,8 +4625,10 @@ SCHEMAS: dict[str, dict] = {
     "restatement_judge": {
         # DESIGN §9 *Every row a re-decision adds is asked first* (#789):
         # each candidate row of a re-decision, answered with the id of the
-        # standing defect it is the same defect as, or "" for none. Code
-        # checks the answer is complete (`_restatement_links`).
+        # standing defect it is the same defect as, else of another candidate
+        # it is one defect with (*Two new rows of one defect are one row*;
+        # #886), or "" for none. Code checks the answer is complete
+        # (`_restatement_links`).
         "type": "object",
         "required": ["answers"],
         "properties": {
@@ -82464,7 +82466,9 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  efforts: dict[str, str | None],
                                  shipping_tree: bool = False,
                                  vetoed_items: set[int] | None = None,
-                                 restated_findings: set[str] | None = None
+                                 restated_findings: set[str] | None = None,
+                                 same_defect: dict[str, tuple[str, ...]]
+                                 | None = None
                                  ) -> list[dict]:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
@@ -82493,7 +82497,12 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     in `restated_findings` (one a standing defect is linked to, by the round
     or by the `restatement_judge`) is decided on that standing defect, which
     stays its one row: its set-aside adds none, refused or open (DESIGN §9
-    *One finding, one decision*; #789). DESIGN §9, §11."""
+    *One finding, one decision*; #789). A finding in a group of candidates
+    the `restatement_judge` found one defect (`same_defect`,
+    `_restatement_links`) that is not the group's first set-aside finding
+    (`_restatement_owner`) is decided by that one's question: it is neither
+    asked nor rowed, nor returned (DESIGN §9 *Two new rows of one defect
+    are one row*; #886). DESIGN §9, §11."""
     still_open: list[dict] = []
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
@@ -82503,6 +82512,11 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         if finding is None or finding["item"] is None:
             continue
         if shipping_tree:
+            owner = _restatement_owner(fid, same_defect, findings)
+            if owner != fid:
+                log(f"  intent: set-aside of {fid} is the same defect as "
+                    f"{owner} — decided by its question, no row of its own")
+                continue
             qid = _settled_set_aside_question(st, finding, entry)
             if qid is None:
                 qid = _shipped_set_aside_qid(finding, entry)
@@ -82695,7 +82709,8 @@ def _apply_shipped_set_aside_answers(st: "State") -> None:
     finding, one decision, DESIGN §9; #785), and a `yes` puts the refused
     set-aside in its place — unless standing defects are linked to that
     finding (`restated`, or `same_as`: by the round or the
-    `restatement_judge`), which stay its one row (#789). Idempotent."""
+    `restatement_judge`), which stay its one row (#789), or the reported row
+    of its group (`same_as`, #886) is. Idempotent."""
     rec = (st.data.get("conformance") or {}).get("_shipped")
     if not isinstance(rec, dict) or "error" in rec:
         return
@@ -99578,7 +99593,8 @@ def _standing_defect_answers(res: dict, j: int) -> list[dict]:
 
 def _standing_defect_restates(res: dict, j: int, d: dict,
                               findings: dict[str, dict],
-                              judged: dict[str, int] | None = None
+                              judged: dict[str, int] | None = None,
+                              groups: dict[str, tuple[str, ...]] | None = None
                               ) -> list[tuple[dict, dict]]:
     """The shown findings standing defect `j` (`d`) is the same finding as,
     by a typed link — the round's, a `STANDING_DEFECT_RESTATED` answer by its
@@ -99589,9 +99605,15 @@ def _standing_defect_restates(res: dict, j: int, d: dict,
     with none, the same `item`. Each as `(finding, its set-aside entry)`,
     once. These are the links a `no` on that finding's question takes the
     defect out by (DESIGN §9 *One finding, one decision*; #785; *Every row a
-    re-decision adds is asked first*; #789)."""
+    re-decision adds is asked first*; #789). A linked finding in a group of
+    candidates the judge found one defect (`groups`, `_restatement_links`)
+    is decided by its group's one question, so it is returned as the
+    group's first set-aside finding and that one's entry
+    (`_restatement_owner`; *Two new rows of one defect are one row*;
+    #886)."""
     path = _defect_location(d)[0]
     out: list[tuple[dict, dict]] = []
+    seen: set[str] = set()
     fids = [str(e.get("quote") or "").strip()
             for e in _standing_defect_answers(res, j)
             if e.get("reason_kind") == STANDING_DEFECT_RESTATED]
@@ -99603,19 +99625,23 @@ def _standing_defect_restates(res: dict, j: int, d: dict,
         if (f.get("file") != path if path
                 else f["item"] != d.get("item")):
             continue
+        owner = _restatement_owner(fid, groups, findings)
         aside = next((a for a in res.get("set_aside") or []
                       if isinstance(a, dict)
-                      and str(a.get("finding_id") or "").strip() == fid
+                      and str(a.get("finding_id") or "").strip() == owner
                       and a.get("reason_kind") in SET_ASIDE_REASON_KINDS),
                      None)
-        if aside is not None:
-            out.append((f, aside))
+        if aside is not None and owner not in seen:
+            seen.add(owner)
+            out.append((findings[owner], aside))
     return out
 
 
 def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
                                     findings: dict[str, dict], commit: str,
-                                    judged: dict[str, int] | None = None
+                                    judged: dict[str, int] | None = None,
+                                    groups: dict[str, tuple[str, ...]]
+                                    | None = None
                                     ) -> tuple[dict, str] | None:
     """The re-decision round's verified `incorrect` answer to standing defect
     `j` (`d`), with the code it is about, or None. Verified: its quote,
@@ -99630,7 +99656,7 @@ def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
     this defect", which only the independent adjudication decides
     (`_adjudicate_standing_incorrect`; DESIGN §9 *One claim, one decision*;
     #885)."""
-    if (_standing_defect_restates(res, j, d, findings, judged)
+    if (_standing_defect_restates(res, j, d, findings, judged, groups)
             or j in (judged or {}).values()):
         return None
     answers = _standing_defect_answers(res, j)
@@ -99709,7 +99735,8 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
                              findings: dict[str, dict], pass_tree: str,
                              commit: str,
                              claim: tuple[dict, str] | None,
-                             judged: dict[str, int] | None = None
+                             judged: dict[str, int] | None = None,
+                             groups: dict[str, tuple[str, ...]] | None = None
                              ) -> str | None:
     """Why standing defect `j` (`d`, of `_final.residual_defects`), whose
     record the re-decision round's reported rows do not hold, leaves the
@@ -99744,8 +99771,10 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     (`judged`, `_restatement_links`). A candidate row the judge names this
     defect for, wherever it is, also keeps it: the re-decision answered it
     by that row, so the code exits do not apply (DESIGN §9 *Every row a
-    re-decision adds is asked first*; #789)."""
-    links = _standing_defect_restates(res, j, d, findings, judged)
+    re-decision adds is asked first*; #789). A linked finding in a group the
+    judge found one defect is decided by that group's one question
+    (`groups`; *Two new rows of one defect are one row*; #886)."""
+    links = _standing_defect_restates(res, j, d, findings, judged, groups)
     for f, aside in links:
         qid = _shipped_set_aside_question_id(st, f, aside)
         if _intent_decision(st, qid) == "no":
@@ -99816,10 +99845,9 @@ def _restatement_candidates(res: dict, standing: list[dict],
     record, not a row beside it); and the `finding_id` of each shown finding
     (`findings`) on a required item that a `set_aside` entry names — the
     ones `_adjudicate_set_asides` may make a refused or unsettled row of.
-    Each as the content the judge is shown. Empty without standing
-    defects."""
-    if not standing:
-        return {}
+    Each as the content the judge is shown. Asked of one another as well as
+    of the standing defects, so they are collected with none standing too
+    (*Two new rows of one defect are one row*; #886)."""
     keys = {_solution_defect_key(d) for d in standing}
     out: dict[str, dict] = {}
     for i, d in enumerate(res.get("solution_defects") or []):
@@ -99843,7 +99871,8 @@ def _restatement_candidates(res: dict, standing: list[dict],
 def _restatement_prompt(standing: list[dict],
                         candidates: dict[str, dict]) -> str:
     """The `restatement_judge`'s user prompt: the standing defects by their
-    ids (`defect-<j>`) and the candidate rows by theirs."""
+    ids (`defect-<j>`) and the candidate rows by theirs; a candidate is
+    answered with a standing defect's id, another candidate's id, or ""."""
     return ("STANDING DEFECTS:\n"
             + json.dumps([{"defect_id": f"defect-{j}",
                            **_residual_defect_row(d)}
@@ -99853,14 +99882,16 @@ def _restatement_prompt(standing: list[dict],
                          indent=1)
             + "\n\nAnswer every candidate row exactly once, by its `id`: "
             "`same_as` is the `defect_id` of the standing defect it is the "
-            "same defect as, or \"\" when it is none of them.\n")
+            "same defect as; else the `id` of another candidate row it is "
+            "the same defect as; or \"\" when it is none of them.\n")
 
 
 def _restatement_issues(r: dict, candidates: dict[str, dict],
                         n_standing: int) -> list[str]:
     """Why a `restatement_judge` answer is no answer: a candidate it leaves
     unanswered or answers twice, an id that is no candidate, or a `same_as`
-    that is neither "" nor a standing defect's id. Empty when complete."""
+    that is neither "", a standing defect's id, nor another candidate's id.
+    Empty when complete."""
     ids = {f"defect-{j}" for j in range(n_standing)}
     seen: list[str] = []
     issues: list[str] = []
@@ -99873,30 +99904,98 @@ def _restatement_issues(r: dict, candidates: dict[str, dict],
             issues.append(f"`{cid}` is not a candidate row's id")
         elif cid in seen:
             issues.append(f"`{cid}` is answered more than once")
-        if same and same not in ids:
+        if same and same == cid:
+            issues.append(f"`{cid}`: `same_as` names the row itself")
+        elif same and same not in ids and same not in candidates:
             issues.append(f"`{cid}`: `same_as` `{same}` is no standing "
-                          "defect's `defect_id`")
+                          "defect's `defect_id` and no other candidate "
+                          "row's `id`")
         seen.append(cid)
     issues += [f"`{c}` is not answered" for c in candidates if c not in seen]
     return issues
+
+
+def _restatement_groups(answers: list, candidates: dict[str, dict]
+                        ) -> tuple[dict[str, int], dict[str, tuple[str, ...]]]:
+    """A complete `restatement_judge` answer (`_restatement_issues` empty)
+    as `(judged, groups)` (DESIGN §9 *Two new rows of one defect are one
+    row*; #886). The links between candidates join them into groups; each
+    candidate names at most one thing, so a group reaches at most one
+    standing defect. `judged`: every candidate of a group that reaches
+    standing defect `j` (a member answered `defect-<j>`) to `j`. `groups`:
+    each candidate of a group of two or more to its group's members, in
+    candidate order — the first is the group's one row, its first set-aside
+    finding the group's one question. Ids only, never words."""
+    same = {str(a.get("id") or "").strip(): str(a.get("same_as") or "").strip()
+            for a in answers if isinstance(a, dict)}
+    parent = {c: c for c in candidates}
+
+    def root(c: str) -> str:
+        while parent[c] != c:
+            c = parent[c]
+        return c
+
+    for c, t in same.items():
+        if t in candidates and c in candidates:
+            parent[root(c)] = root(t)
+    members: dict[str, list[str]] = {}
+    for c in candidates:
+        members.setdefault(root(c), []).append(c)
+    judged: dict[str, int] = {}
+    groups: dict[str, tuple[str, ...]] = {}
+    for ms in members.values():
+        js = [int(same[c][7:]) for c in ms
+              if same.get(c) and same[c] not in candidates]
+        for c in ms:
+            if js:
+                judged[c] = js[0]
+            if len(ms) > 1:
+                groups[c] = tuple(ms)
+    return judged, groups
+
+
+def _grouped_reported_keys(res: dict, groups: dict[str, tuple[str, ...]],
+                           fid: str) -> list[str]:
+    """The `_solution_defect_key` of the reported row (`reported-<i>`, of
+    `res.solution_defects`) that is the one row of `fid`'s group, when its
+    group's first member is one; else none (DESIGN §9 *Two new rows of one
+    defect are one row*; #886)."""
+    first = (groups.get(fid) or ("",))[0]
+    if not first.startswith("reported-"):
+        return []
+    return [_solution_defect_key(
+        (res.get("solution_defects") or [])[int(first[9:])])]
+
+
+def _restatement_owner(fid: str, groups: dict[str, tuple[str, ...]] | None,
+                       findings: dict[str, dict]) -> str:
+    """The shown finding whose question decides `fid`'s set-aside: its
+    group's first member that is a shown finding (`groups`,
+    `_restatement_groups`), else `fid` itself (DESIGN §9 *Two new rows of
+    one defect are one row*; #886)."""
+    return next((m for m in (groups or {}).get(fid, ()) if m in findings),
+                fid)
 
 
 async def _restatement_links(st: "State", standing: list[dict],
                              candidates: dict[str, dict], caps: dict,
                              models: dict[str, str],
                              efforts: dict[str, str | None]
-                             ) -> dict[str, int]:
-    """Candidate id to the index `j` of the standing defect it is the same
-    defect as, by the `restatement_judge` (DESIGN §9 *Every row a
-    re-decision adds is asked first*; #789). Asked whenever there are both
-    standing defects and candidates (`_restatement_candidates`), whether or
-    not the round linked them itself. An answer `_restatement_issues`
-    rejects is sent back (`_run_checked_loop`); one still incomplete after
-    the rounds is no answer, raised as a `WorkerError`, so the re-decision
-    has no verdict rather than a row it could not ask about. {} when there
-    is nothing to ask."""
-    if not standing or not candidates:
-        return {}
+                             ) -> tuple[dict[str, int],
+                                        dict[str, tuple[str, ...]]]:
+    """Each candidate's standing defect and the candidates it is one defect
+    with, by the `restatement_judge`, as `_restatement_groups`'s
+    `(judged, groups)` (DESIGN §9 *Every row a re-decision adds is asked
+    first*; #789; *Two new rows of one defect are one row*; #886). Asked
+    whenever there are candidates (`_restatement_candidates`) and either
+    standing defects or two candidates or more, whether or not the round
+    linked them itself. An answer `_restatement_issues` rejects is sent back
+    (`_run_checked_loop`); one still incomplete after the rounds is no
+    answer, raised as a `WorkerError`, so the re-decision has no verdict
+    rather than a row it could not ask about. ({}, {}) when there is nothing
+    to ask."""
+    if not candidates or not (standing or len(candidates) > 1):
+        return {}, {}
     model = models.get("restatement_judge", MODEL_DEFAULT_PER_WORKER.get(
         "restatement_judge", MODEL_DEFAULT))
     effort = efforts.get("restatement_judge",
@@ -99932,9 +100031,7 @@ async def _restatement_links(st: "State", standing: list[dict],
     if issues:
         raise WorkerError("restatement_judge: no complete answer ("
                           + "; ".join(issues[:3]) + ")")
-    return {str(a["id"]).strip(): int(str(a["same_as"]).strip()[7:])
-            for a in (out or {}).get("answers") or []
-            if isinstance(a, dict) and str(a.get("same_as") or "").strip()}
+    return _restatement_groups((out or {}).get("answers") or [], candidates)
 
 
 def _redecision_moved_by(rd: object, commit: str) -> str:
@@ -100201,33 +100298,43 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # linked it (DESIGN §9 *Every row a re-decision adds is asked
         # first*; #789): the round's own answers are asked for by a note,
         # and a note is advisory.
-        judged = await _restatement_links(
+        judged, groups = await _restatement_links(
             st, standing, _restatement_candidates(res, standing,
                                                   shown_findings),
             caps, models, efforts)
         # A finding a standing defect is linked to is decided on that
-        # defect, its one row (DESIGN §9 *One finding, one decision*; #789).
+        # defect, its one row (DESIGN §9 *One finding, one decision*; #789);
+        # one in a group whose first member is a reported row is decided
+        # with that row as its group's one row (#886).
         restated = {f["finding_id"] for j, d in enumerate(standing)
                     for f, _ in _standing_defect_restates(
-                        res, j, d, shown_findings, judged)}
+                        res, j, d, shown_findings, judged, groups)}
         restated |= {c for c in judged if c in shown_findings}
+        restated |= {c for c, g in groups.items()
+                     if c in shown_findings and g[0] not in shown_findings}
         opened = await _adjudicate_set_asides(
             st, res, shown_findings, caps, models, efforts,
             shipping_tree=True, vetoed_items=still_unmet or set(),
-            restated_findings=restated)
+            restated_findings=restated, same_defect=groups)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
         record["result"] = res
         record["restatements"] = {c: f"defect-{j}"
                                   for c, j in judged.items()}
+        # Each candidate of a group the judge found one defect, but its
+        # first member, to that member: the group's one row (#886).
+        record["same_defects"] = {c: g[0] for c, g in groups.items()
+                                  if g[0] != c}
         # A reported row the judge names a standing defect for is that
-        # defect, which stays as its own row below (#789).
+        # defect, which stays as its own row below (#789); one that is not
+        # its group's first member is that member's row (#886).
         rows = [_residual_defect_row(d)
                 for i, d in enumerate(res.get("solution_defects") or [])
                 if isinstance(d, dict) and str(d.get("where") or "").strip()
                 and str(d.get("concrete_case") or "").strip()
-                and f"reported-{i}" not in judged]
+                and f"reported-{i}" not in judged
+                and f"reported-{i}" not in record["same_defects"]]
         # A standing defect is answered by its id (`set_aside`), never
         # matched to a reported row by its words (#778): one that stays is
         # its own row, with its own words and so its own re-drive key. A
@@ -100243,13 +100350,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             if _solution_defect_key(d) in held:
                 continue
             claim = _standing_defect_incorrect_claim(
-                st, j, d, res, shown_findings, commit, judged)
+                st, j, d, res, shown_findings, commit, judged, groups)
             qid = (None if claim is None else
                    await _adjudicate_standing_incorrect(
                        st, j, d, *claim, caps, models, efforts))
             gone = _standing_defect_cleared(st, j, d, res, shown_findings,
                                             latest_tree, commit, claim,
-                                            judged)
+                                            judged, groups)
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
                     f"[{d.get('kind')}] {d.get('where')} left — {gone}")
@@ -100275,7 +100382,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 "this tree")
             same = list(dict.fromkeys(
                 [f["finding_id"] for f, _ in _standing_defect_restates(
-                    res, j, d, shown_findings, judged)]
+                    res, j, d, shown_findings, judged, groups)]
                 + [c for c, k in judged.items() if k == j]))
             log(f"  final conformance (shipping tree): defect-{j} "
                 f"[{d.get('kind')}] {d.get('where')} stays — "
@@ -100306,13 +100413,17 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                  _solution_defect_key(d) for j, d in enumerate(standing)
                  if any(f["finding_id"] == o["finding"]["finding_id"]
                         for f, _ in _standing_defect_restates(
-                            res, j, d, shown_findings, judged))],
+                            res, j, d, shown_findings, judged, groups))],
              "same_as": [
                  _solution_defect_key(d) for j, d in enumerate(standing)
                  if judged.get(o["finding"]["finding_id"]) == j
                  or any(f["finding_id"] == o["finding"]["finding_id"]
                         for f, _ in _standing_defect_restates(
-                            res, j, d, shown_findings, judged))]}
+                            res, j, d, shown_findings, judged, groups))]
+             # A group whose one row is a reported row: its `yes` adds no
+             # row beside that one (#886).
+             + _grouped_reported_keys(res, groups,
+                                      o["finding"]["finding_id"])}
             for o in opened] + standing_open
         # `defects_driven` is what a kept group was handed since the latest
         # judgment: one this judgment reports again is open again (DESIGN §8
