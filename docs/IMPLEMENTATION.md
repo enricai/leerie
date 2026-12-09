@@ -8866,7 +8866,7 @@ came first.
 
 | Function | Contract |
 |---|---|
-| `_cite_whole_lines(cite, tree, record, cache) -> dict \| None` | `{path, text}`: the whole lines of `tree`'s HEAD the citation's quote spans (`_delivery_cite_located` `ok`/`drift`, start `_quote_line`, as many lines as the quote has), byte for byte; None for a citation that locates no file line (`RECORD`, `ABSENT…`, `UNCHANGED:…`, absent quote) or whose quote is not in the lines found. |
+| `_cite_whole_lines(cite, tree, record, cache) -> dict \| None` | `{path, text}`: the whole lines of `tree`'s HEAD the citation's quote spans (`_delivery_cite_located` `ok`/`drift`, then `_quote_span` in the span it matched: from the line the quote starts on to the line it ends on), byte for byte; None for a citation that locates no file line (`RECORD`, `ABSENT…`, `UNCHANGED:…`, absent quote) or whose quote `_quote_span` finds on no lines. |
 | `_read_lines_key(lines) -> set` | `{(path, line)}` over every non-blank line of `lines`: what reads are compared by. |
 | `_lines_present_at(tree, sha, lines, memo) -> bool` | Every `{path, text}` is in `git show <sha>:<path>` as whole lines, byte for byte (`"\n"+text+"\n"` inside `"\n"+file+"\n"`). A file or commit git cannot show is False. Memoised per `(sha, path)`. |
 | `_judge_read(votes, verdict, sha, tree, record, cache, phase_label) -> dict` | One `item_reads` entry. `unmet`: the unmet votes' `_delivery_unmet_parts`, deduped, and their `_cite_whole_lines`; `lines` is None unless every part has at least one. `met`: the `_cite_whole_lines` of every cite of the met votes' parts, `evidence` the last met vote's (≤1200). |
@@ -12849,9 +12849,16 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   evidence (`_case_evidence_view(entry)`, a token in `_CASE_EVIDENCE`,
   which an entry with `cases`, `unchanged` or `head_load_error` is read
   for); a file with `head_load_error` and no case gives `test_not_run_on_base` for
-  every quote in it: the quote's line (`_quote_line`: its first line's
-  start, each line normalised as the quote is — `_delivery_cite_norm` —
-  in the span `_delivery_cite_located` matched first, then the whole file), the case
+  every quote in it: the quote's line (the start of `_quote_span(lines,
+  q, lo, hi) -> (start, end) | None`, DESIGN §8 *A citation stands on the
+  lines its quote starts on*: the first run of whole lines
+  `lines[start:end]` whose text, normalised as the quote is —
+  `_delivery_cite_norm` — holds `q`, in `lines[lo:hi]` — the span
+  `_delivery_cite_located` matched — first, then the whole file; `end` is
+  the smallest such end and `start` the largest start for it, found by
+  bisection since a longer run holds whatever a shorter one does; None,
+  never the span's start, when no run holds it — a quote on no line is in
+  no case, `test_outside_case`), the case
   declarations of the file (`_case_declarations(cases, lines) -> {line:
   [token]}` over the evidence view, memoised as `("CASES", path)`: each
   case on every line holding the longest of its `_case_name_tails` — the
