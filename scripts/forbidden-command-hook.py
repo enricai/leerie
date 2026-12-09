@@ -11,7 +11,10 @@ every spelling* and *A worker never kills a process by name*). argv[1] is the
 payload, base64-encoded JSON: {"forbidden": [...], "kills": bool}, plus
 "reader": {"allow": [...], "revisions": [...] | null} for a reader, and
 "probe_shell" for a falsifier, whose shell runs its probe and reads: a call
-its grant does not hold is denied. `revisions` is a list for a base-tree
+its grant does not hold is denied, and "test_runs" for a judgment worker
+granted the test runner, whose runner runs only the test files it names
+(DESIGN §9 *An advisory whole-PR review feeds the final conformer*).
+`revisions` is a list for a base-tree
 reader, whose git the hook holds to HEAD and those commits
 (`_base_tree_git_denial`). A bare list is the forbidden-commands-only
 shape. The matcher is leerie's own, imported
@@ -144,7 +147,8 @@ def _needs_matcher(payload: object, command: object) -> bool:
     if not isinstance(payload, dict):
         return False
     if (payload.get("forbidden") or isinstance(payload.get("reader"), dict)
-            or isinstance(payload.get("probe_shell"), dict)):
+            or isinstance(payload.get("probe_shell"), dict)
+            or isinstance(payload.get("test_runs"), dict)):
         return True
     return payload.get("kills") is True and any(
         s in command for s in _KILL_SUBSTRINGS)
