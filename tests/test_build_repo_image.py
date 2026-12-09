@@ -73,9 +73,13 @@ nerdctl() {{
   case "$cmd" in
     image)
       # In the worker's namespace: NERDCTL_WORKER_INSPECT_RC (if set) answers
-      # every query (the base absent there), STUB_WORKER_BASE_ID (if set) is
-      # the id of the base copy there.
-      if [ "$ns" = "${{STUB_WORKER_NS:-default}}" ]; then
+      # every id query about the base (the base absent there),
+      # STUB_WORKER_BASE_ID (if set) is the id of the base copy there. The
+      # worker-root base, and the layers and configuration a layout check
+      # reads, are _stub_image_inspect's.
+      if [ "$ns" = "${{STUB_WORKER_NS:-default}}" ] \
+         && [ "${{1:-}}" = inspect ] && [[ "$*" == *.Id* ]] \
+         && [[ "$*" != *leerie-worker-root* ]]; then
         # A base `load` put there: the id it loaded.
         if [ -f "$NERDCTL_LOG.worker-base" ]; then
           echo "$(< "$NERDCTL_LOG.worker-base")"; return 0
@@ -344,6 +348,63 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     assert not list((state_dir / ".image-build").glob("b.*"))
 
 
+def test_the_worker_root_base_is_built_once_and_kept_where_buildkit_reads(
+        tmp_path):
+    """A host with no worker-root base builds it once, between the
+    repository's build and leerie's, from leerie's own file, under every
+    rule a build of leerie's follows (the daemon vetted, --no-cache, the
+    pinned frontend, a cache-mount namespace of its own, the build's own
+    Docker config), and keeps it, tagged for this version, in the namespace
+    BuildKit wrote it to, where leerie's final stage reads it (DESIGN §6 *A
+    repository image costs its own additions, not another copy of leerie's
+    base*). It is never loaded into leerie's namespace; only the repository
+    image is."""
+    import re
+    user_repo = tmp_path / "repo"
+    (user_repo / ".leerie").mkdir(parents=True)
+    (user_repo / ".leerie" / "Dockerfile").write_text(
+        "ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    result = _run_harness(tmp_path, 'echo "done"', env={
+        "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(state_dir),
+        "NERDCTL_INSPECT_RC": "1",
+        "NERDCTL_BUILD_RC": "0",
+        "FAKE_GIT_REMOTE": "https://github.com/owner/myrepo.git",
+        "LEERIE_VERSION": "1.2.3",
+        "IMAGE_TAG": "leerie:1.2.3",
+        "STUB_NO_WORKER_ROOT_BASE": "1",
+    })
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "nerdctl.log").read_text().splitlines()
+    builds = [c for c in calls if c.startswith("--namespace leerie build ")]
+    assert len(builds) == 3, builds
+    repo, rootbase, wrap = builds
+    m = re.search(r"-f (\S+/\.image-build/b\.\d+\.\w+)/repo/Dockerfile ", repo)
+    assert m, repo
+    d = m.group(1)
+    assert rootbase.endswith(f"-f {d}/rootbase/Dockerfile {d}/rootbase"), rootbase
+    assert wrap.endswith(f"-f {d}/wrap/Dockerfile {d}/wrap"), wrap
+    assert rootbase.startswith("--namespace leerie build --buildkit-host unix://")
+    assert " --no-cache " in rootbase
+    assert re.search(r" --build-arg BUILDKIT_SYNTAX=docker/dockerfile:1@sha256:"
+                     r"[0-9a-f]{64} ", rootbase), rootbase
+    ns = [re.search(r"BUILDKIT_CACHE_MOUNT_NS=(\S+)", b).group(1)
+          for b in builds]
+    assert len(set(ns)) == 3, ns
+    export = re.search(r" -t (docker\.io/leerie-export/[0-9a-f]{32}:build) ",
+                       rootbase).group(1)
+    assert f"--namespace default tag {export} leerie-worker-root:1.2.3" in calls
+    assert f"--namespace default image rm {export}" in calls
+    assert not any(c.startswith(f"--namespace default save -o {d}/export.tar "
+                                f"{export}") for c in calls), calls
+    envs = (tmp_path / "nerdctl.log.env").read_text().splitlines()
+    assert envs == [f"DOCKER_CONFIG={d}/registry-auth mode=700 "
+                    'files=config.json, config.json={"auths":'
+                    '{"leerie.invalid":{}}} DOCKER_AUTH_CONFIG='] * 3, envs
+
+
 # ---------------------------------------------------------------------------
 # (a) the base copied into the worker's namespace before the derived build (Bug B)
 # ---------------------------------------------------------------------------
@@ -549,7 +610,7 @@ def test_hash_file_written_on_success(tmp_path):
     # <version>:<layout>:<base image id>:<sha256>:<context sha256> (the
     # stub's base id; this Dockerfile reads nothing from the tree), then
     # the digest of the image built.
-    expected = (f"1.2.3:worker-root-2:sha256:base-id:{expected_sha}:"
+    expected = (f"1.2.3:worker-root-3:sha256:base-id:{expected_sha}:"
                 f"{EMPTY_CONTEXT_SHA} "
                 f"{REPO_DIGEST}")
     assert stored == expected, f"stored={stored!r}, expected={expected!r}"

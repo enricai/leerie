@@ -53,22 +53,28 @@ _STUB_BUILT="${TMPDIR:-/tmp}/.leerie-stub-image-built.$$"
 # per line (DESIGN §6 *A build's result is an image the moment BuildKit
 # writes it, so its export outlives BuildKit's hour*).
 _STUB_EXPORTS="$_STUB_BUILT.exports"
-/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_EXPORTS"
-trap '/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_EXPORTS"' EXIT
+/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS"
+trap '/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS"' EXIT
 # Called with the build's arguments: a build given
 # `-o type=image,… -t docker.io/leerie-export/<hex>:build` leaves that name
 # as an image in the namespace BuildKit's worker writes (`$STUB_WORKER_NS`,
 # default `default`), as the image exporter does.
 _stub_build_done() {
-  : > "$_STUB_BUILT"
-  local _o="" _t=""
+  local _o="" _t="" _f=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -o) _o="${2:-}"; shift 2 || shift ;;
       -t) _t="${2:-}"; shift 2 || shift ;;
+      -f) _f="${2:-}"; shift 2 || shift ;;
       *) shift ;;
     esac
   done
+  # leerie's worker-root base is no repository image: building it leaves
+  # the base's copy, not the image the repository's tag names.
+  case "$_f" in
+    */rootbase/Dockerfile) : > "$_STUB_BUILT.rootbase" ;;
+    *) : > "$_STUB_BUILT" ;;
+  esac
   case "$_o:$_t" in
     type=image*:docker.io/leerie-export/*)
       echo "${STUB_WORKER_NS:-default} $_t" >> "$_STUB_EXPORTS" ;;
@@ -135,6 +141,24 @@ _stub_export() {
   esac
   return 1
 }
+# _stub_worker_root_base <tag> — 0 when <tag> is the worker-root base
+# (`leerie-worker-root:<v>`, DESIGN §6 *A repository image costs its own
+# additions*). It is there from the start, as on a host that built it for an
+# earlier repository image, unless `$STUB_NO_WORKER_ROOT_BASE` is 1: then
+# only once a build of leerie's rootbase/Dockerfile ran (`_stub_build_done`);
+# before, an inspect of it fails, as for an absent image.
+_stub_worker_root_base() {
+  case "$1" in
+    leerie-worker-root:*|docker.io/library/leerie-worker-root:*) ;;
+    *) return 1 ;;
+  esac
+  if [ "${STUB_NO_WORKER_ROOT_BASE:-0}" = 1 ] && [ ! -e "$_STUB_BUILT.rootbase" ]; then
+    _STUB_WRB_ABSENT=1
+  else
+    _STUB_WRB_ABSENT=0
+  fi
+  return 0
+}
 _stub_image_inspect() {
   local _fmt="" _tag=""
   while [ $# -gt 0 ]; do
@@ -144,6 +168,9 @@ _stub_image_inspect() {
       *) _tag="$1"; shift ;;
     esac
   done
+  if _stub_worker_root_base "$_tag" && [ "$_STUB_WRB_ABSENT" = 1 ]; then
+    return 2
+  fi
   case "$_fmt" in
     *RepoDigests*)
       if [ "${NERDCTL_INSPECT_RC:-0}" = 0 ] || [ -e "$_STUB_BUILT" ]; then
@@ -156,9 +183,12 @@ _stub_image_inspect() {
     *Manifest.Layers*) echo "${STUB_BASE_BLOB_SIZES:-1000 2000 300}" ;;
     *RootFS.Layers*)
       if [ "$_tag" = "${IMAGE_TAG:-}" ]; then echo '["sha256:b"]'
-      else echo '["sha256:b","sha256:w"]'; fi ;;
+      elif _stub_worker_root_base "$_tag"; then echo '["sha256:b","sha256:r"]'
+      else echo '["sha256:b","sha256:r","sha256:w"]'; fi ;;
     *Config*) echo '{"Entrypoint":["/e"],"Image":"'"$_tag"'"}' ;;
-    *.Id*) echo "${STUB_BASE_ID:-sha256:base-id}" ;;
+    *.Id*)
+      if _stub_worker_root_base "$_tag"; then echo sha256:worker-root-base-id
+      else echo "${STUB_BASE_ID:-sha256:base-id}"; fi ;;
     *) return 1 ;;
   esac
 }

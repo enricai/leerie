@@ -388,7 +388,8 @@ def test_every_build_site_is_given_the_pinned_frontend():
     pin = '--build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND"'
     launcher = [c for c in _commands(_text())
                 if re.search(_LAUNCHER_BUILD, c)]
-    assert len(launcher) == 3, launcher
+    # The base, the worker-root base and the repository image's two.
+    assert len(launcher) == 4, launcher
     for c in launcher:
         assert pin in c, c
     bp = _commands(BUILD_PUSH.read_text())
@@ -434,7 +435,8 @@ def test_every_build_site_is_given_a_cache_mount_namespace_of_its_own():
     text = _text()
     cmds = _commands(text)
     launcher = [c for c in cmds if re.search(_LAUNCHER_BUILD, c)]
-    assert len(launcher) == 3, launcher
+    # The base, the worker-root base and the repository image's two.
+    assert len(launcher) == 4, launcher
     for c in launcher:
         m = re.search(r'--build-arg BUILDKIT_CACHE_MOUNT_NS="\$(\w+)"', c)
         assert m, c
@@ -1318,8 +1320,15 @@ _OTHER_NS = {
     '"$_kill_cns"': "kill, from _container_ns",
     '"$_ns"': ("leerie_reap_old_images: $LEERIE_IMAGE_NS, or, with `worker`, "
                "a namespace BuildKit's worker reads other than it; "
-               "leerie_image_archive_bytes: the namespace its caller names"),
+               "leerie_image_archive_bytes: the namespace its caller names; "
+               "_image_is_on: the namespace of the image it checks"),
     "$_w": "the refusal's instruction to the operator",
+    '"$_from"': ("_copy_image_into_ns's source: $LEERIE_IMAGE_NS for the "
+                 "base, a namespace BuildKit's worker reads for the "
+                 "worker-root base"),
+    '"$_src"': "the worker namespace holding the worker-root base",
+    '"$_on_ns"': ("_image_is_on: the namespace of the image another is "
+                  "checked to be on, $LEERIE_IMAGE_NS or a worker's"),
 }
 
 
@@ -1371,8 +1380,11 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # `load` and `tag`: a build's export moved into leerie's namespace
     # (DESIGN §6 *A build's result is an image the moment BuildKit writes
     # it, so its export outlives BuildKit's hour*).
+    # No `save` names it literally: the base's copy saves from the
+    # namespace _copy_image_into_ns is given ("$_from", leerie's for the
+    # base).
     assert verbs == ["build", "image", "inspect", "kill", "load", "ps", "rm",
-                     "run", "save", "tag"], verbs
+                     "run", "tag"], verbs
     # 22: `_remove_launch_container`'s bounded `rm -f`, for a runtime that
     # stopped answering after the run ended (DESIGN §6 *A launch's
     # host-side work starts when its run has ended*), is a site of its own.
@@ -1386,7 +1398,12 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # 27: the read of the base image's id the run's container is named by
     # (`_run_image_id`, `LEERIE_IMAGE_ID`; DESIGN §8 *A kept tree's install
     # survives a resume*).
-    assert len(own) == 27, own
+    # 23: `_check_repo_image`'s four inspects are `_image_is_on`'s, on the
+    # namespaces it is given ("$_ns", "$_on_ns"), and the base's `save` is
+    # `_copy_image_into_ns`' ("$_from"): five fewer; the worker-root base's
+    # build is one more (DESIGN §6 *A repository image costs its own
+    # additions, not another copy of leerie's base*).
+    assert len(own) == 23, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2

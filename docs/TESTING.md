@@ -9653,13 +9653,13 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   view, leerie's hook does not, and no trap complaint reaches the shim.
   Falsified: without the `import warnings` at the shim's top, `os.execvp`
   imported it in the child after it entered the view (two failures).
-- `tests/test_repo_image_dockerfile.py` (18 functions, 79 cases, 2 of
+- `tests/test_repo_image_dockerfile.py` (17 functions, 74 cases, 2 of
   them opt-in) — the repository image's two builds (DESIGN §6 *One image,
   two roots*), from the launcher's own helpers, verbatim. `_repo_image_wrap` writes leerie's Dockerfile with no
-  repository text, its final stage `FROM <base>` and one `COPY` to
-  `/opt/leerie-worker-root/`; a linked Dockerfile is refused; an image that
-  is not the base's layers plus one with the base's configuration is
-  removed (7 cases). `build_repo_image`, with a builtins-only `nerdctl`,
+  repository text, its final stage `FROM <worker-root base>` and one
+  `rsync` onto `/opt/leerie-worker-root/`; a linked Dockerfile is refused.
+  (`_check_repo_image`'s rule moved to `tests/test_worker_root_additions.py`
+  with the layout.) `build_repo_image`, with a builtins-only `nerdctl`,
   gives the first build the repository's bytes unchanged, no `--target`,
   the committed context and an OCI-layout destination, and the second only
   leerie's file with the layout as the `leerie-worker` named context, for
@@ -9929,6 +9929,26 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   All 13 opt-in cases and the 9 under bash 3.2 passed on this tree
   (measured 2026-11-04, BuildKit 0.31.2, rootless nerdctl 2.3.5,
   containerd 2.2.2).
+- `tests/test_worker_root_additions.py` (6 functions, 12 cases, 1 of
+  them opt-in) — a repository image costs its own additions, not another
+  copy of leerie's base (DESIGN §6 *A repository image costs its own
+  additions, not another copy of leerie's base*; issue #895). The final
+  stage `_repo_image_wrap` writes is the worker-root base and one `rsync`
+  (no `COPY` of the worker stage); that step, taken from the file and run
+  on a base tree and a worker stage on disk, makes the worker root the
+  stage exactly — additions with a hard link and a symlink, a same-size
+  rewrite in the same second, removals, a directory turned into a file, a
+  mode change — and every file the stage left alone keeps the base's
+  inode. `_worker_root_base_file` is the base and one copy of it.
+  `_check_repo_image` accepts only base → worker-root base → image, one
+  layer each with the base's configuration (7 cases: the old base-plus-one
+  layout, a worker-root base off the base, a layer more, another middle
+  layer, another configuration and no worker-root base are refused). Fails
+  on main (6 of 11); falsified by the old `COPY` final stage, by dropping
+  `--checksum` and by dropping `--delete` (3 failures each), and by the
+  old base-plus-one check (2). With `LEERIE_TEST_REPO_IMAGE=<base>` the
+  launcher's own `build_repo_image` runs on the host's BuildKit: the image
+  is the base plus two layers, the last only the stage's 3 MB addition.
 - `tests/test_image_steps_run_once.py` (11 functions) — a host-wide image
   step runs once, under a lock of its step and subject (DESIGN §6 *A
   host-wide image step runs once, under a lock of its step and subject*;

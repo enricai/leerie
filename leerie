@@ -7849,7 +7849,7 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 # disk first (leerie_image_archive_bytes, leerie_free_bytes) and removed as
 # soon as the load returns.
 ensure_base_in_worker_ns() {
-  local _w _id _wid _err _tar _need _free
+  local _w _id _wid
   _id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _id=""
   [ -n "$_id" ] \
     || _repo_build_fail "the base image $IMAGE_TAG has no id in the $LEERIE_IMAGE_NS namespace, so it cannot be copied where BuildKit reads"
@@ -7869,41 +7869,65 @@ ensure_base_in_worker_ns() {
       continue
     fi
     remote_log "copying base image into $_w, the namespace BuildKit's worker reads (once per base; minutes for its 2.4 GB)..."
-    _repo_build_dir
-    _tar="$_REPO_BUILD_DIR/base.tar"
-    _need="$(leerie_image_archive_bytes "$LEERIE_IMAGE_NS" "$IMAGE_TAG")" \
-      || _repo_build_fail "could not read the size of the base image $IMAGE_TAG to copy it into $_w"
-    _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
-      || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
-    [ "$_free" -ge "$_need" ] \
-      || _repo_build_fail "copying the base image into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
-    _err="$(nerdctl --namespace "$LEERIE_IMAGE_NS" save -o "$_tar" "$IMAGE_TAG" 2>&1 >/dev/null)" \
-      || { rm -f "$_tar"
-           _repo_build_fail "could not export the base image $IMAGE_TAG to copy it into $_w: $(_terminal_safe "$_err")"; }
-    _err="$(nerdctl --namespace "$_w" load -i "$_tar" 2>&1 >/dev/null)" \
-      || { rm -f "$_tar"
-           _repo_build_fail "could not load the base image $IMAGE_TAG into $_w, the namespace BuildKit's worker reads: $(_terminal_safe "$_err")"; }
-    rm -f "$_tar"
-    _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _wid=""
-    [ "$_wid" = "$_id" ] \
-      || _repo_build_fail "the base image $IMAGE_TAG in $_w has id $(_terminal_safe "${_wid:-(none)}") after its copy, not the base's $_id"
+    _copy_image_into_ns "the base image" "the base's" "$IMAGE_TAG" "$LEERIE_IMAGE_NS" "$_w" "$_id"
     leerie_unlock "$_REPO_COPY_LOCK_HOLDER"
     _REPO_COPY_LOCK_HOLDER=""
   done
 }
 
+# _copy_image_into_ns <what> <whose> <tag> <from ns> <to ns> <id> — copies <tag>
+# from <from ns> into <to ns>, a namespace BuildKit's worker reads, through
+# a file in the launch's build directory (never `save | load`, above), and
+# stops the launch (_repo_build_fail, naming <what>) unless <tag> has <id>,
+# <whose> id, there afterwards. The caller holds the copy lock.
+_copy_image_into_ns() {
+  local _what="$1" _whose="$2" _tag="$3" _from="$4" _w="$5" _id="$6" _tar _need _free _err _wid
+  _repo_build_dir
+  _tar="$_REPO_BUILD_DIR/base.tar"
+  _need="$(leerie_image_archive_bytes "$_from" "$_tag")" \
+    || _repo_build_fail "could not read the size of $_what $_tag to copy it into $_w"
+  _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
+    || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
+  [ "$_free" -ge "$_need" ] \
+    || _repo_build_fail "copying $_what into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
+  _err="$(nerdctl --namespace "$_from" save -o "$_tar" "$_tag" 2>&1 >/dev/null)" \
+    || { rm -f "$_tar"
+         _repo_build_fail "could not export $_what $_tag to copy it into $_w: $(_terminal_safe "$_err")"; }
+  _err="$(nerdctl --namespace "$_w" load -i "$_tar" 2>&1 >/dev/null)" \
+    || { rm -f "$_tar"
+         _repo_build_fail "could not load $_what $_tag into $_w, the namespace BuildKit's worker reads: $(_terminal_safe "$_err")"; }
+  rm -f "$_tar"
+  _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$_tag" 2>/dev/null)" || _wid=""
+  [ "$_wid" = "$_id" ] \
+    || _repo_build_fail "$_what $_tag in $_w has id $(_terminal_safe "${_wid:-(none)}") after its copy, not $_whose $_id"
+}
+
 # The repository image (DESIGN §6 *The orchestrator's root is leerie's; a
 # repository's root is only a confined process's*). The repository's
 # Dockerfile — committed, or generated from .leerie/config.toml below — is
-# built as it is, and its result, BuildKit's own default target, is copied
-# by leerie's own Dockerfile (a second build) to /opt/leerie-worker-root;
+# built as it is, and its result, BuildKit's own default target, becomes
+# /opt/leerie-worker-root through leerie's own Dockerfile (a second build);
 # the image's own root is leerie's base, untouched, so the orchestrator,
 # the cgroup broker and container-entry.sh never run in a root the
 # repository shaped. Confined processes get the worker root as theirs
 # (scripts/landlock_exec.py --worker-root). Bumped when the layout changes,
 # so an image built in an older one is rebuilt: worker-root-2 is the first
-# built without rewriting the repository's file.
-REPO_IMAGE_LAYOUT="worker-root-2"
+# built without rewriting the repository's file, worker-root-3 the first
+# whose last layer holds only what the worker stage changed in the base
+# (DESIGN §6 *A repository image costs its own additions, not another copy
+# of leerie's base*).
+REPO_IMAGE_LAYOUT="worker-root-3"
+
+# The worker-root base: leerie's base with one copy of itself at
+# /opt/leerie-worker-root, the image a repository image's final stage is
+# built FROM (_repo_image_wrap). Leerie's alone (no repository content),
+# named for the base it copies, `leerie-worker-root:<the base's tag>`, so
+# leerie_reap_old_images removes an older version's (_leerie_own_base), and
+# kept where BuildKit reads it. ensure_worker_root_base sets both:
+# WORKER_ROOT_BASE_TAG, and _WORKER_ROOT_BASE_NS, the worker namespace
+# _check_repo_image reads it from.
+WORKER_ROOT_BASE_TAG=""
+_WORKER_ROOT_BASE_NS=""
 
 # _build_job <cmd> [args...] — runs one build of a repository image, its
 # output through the relay (DESIGN §6 *No text leerie did not write reaches
@@ -8664,26 +8688,41 @@ print(hashlib.sha256(raw).hexdigest())
 PY
 }
 
-# _repo_image_wrap <out> <base> <worker> — leerie's own Dockerfile for the
-# second of the repository image's two builds, written to <out>: no text of
-# the repository's is in it. Two stages record the base image's environment
-# and the worker stage's (`env -0`, for scripts/landlock_exec.py's
-# worker_env_changes), the worker stage <worker> being the first build's
-# image (locally the named build context `leerie-worker`, on Fly that
-# image's digest in the registry); its final stage, the file's default
-# target, is `FROM <base>` and one COPY of the worker stage to
+# _worker_root_base_file <out> <base> — leerie's Dockerfile for the
+# worker-root base, written to <out>: <base> and one copy of it at
 # /opt/leerie-worker-root.
+_worker_root_base_file() {
+  mkdir -p "$(dirname "$1")" && printf '%s\n' \
+    "# leerie: the worker-root base (DESIGN §6 *A repository image costs its own additions, not another copy of leerie's base*)." \
+    "FROM $2" \
+    "COPY --from=$2 / /opt/leerie-worker-root/" > "$1"
+}
+
+# _repo_image_wrap <out> <base> <worker-root base> <worker> — leerie's own
+# Dockerfile for the second of the repository image's two builds, written to
+# <out>: no text of the repository's is in it. Two stages record the base
+# image's environment and the worker stage's (`env -0`, for
+# scripts/landlock_exec.py's worker_env_changes), the worker stage <worker>
+# being the first build's image (locally the named build context
+# `leerie-worker`, on Fly that image's digest in the registry); its final
+# stage, the file's default target, is the worker-root base and one rsync,
+# leerie's, run in leerie's root, of the worker stage (read-only, at /mnt)
+# onto /opt/leerie-worker-root: the layer it leaves holds what the stage
+# changed in the base and nothing else. --checksum because a layer keeps
+# modification times in whole seconds, so a same-size rewrite in the same
+# second would pass a size-and-time check; --numeric-ids because the
+# stage's owners are numbers, not names in leerie's /etc/passwd.
 _repo_image_wrap() {
   mkdir -p "$(dirname "$1")" && printf '%s\n' \
     "# leerie: the repository image (DESIGN §6 *One image, two roots*)." \
     "FROM $2 AS leerie-baseenv" \
     'RUN ["/bin/sh", "-c", "env -0 > /.leerie-base-env"]' \
-    "FROM $3 AS leerie-stage" \
+    "FROM $4 AS leerie-stage" \
     "USER root" \
     "COPY --from=leerie-baseenv /.leerie-base-env /.leerie-base-env" \
     'RUN ["/bin/sh", "-c", "env -0 > /.leerie-worker-env"]' \
-    "FROM $2" \
-    "COPY --from=leerie-stage / /opt/leerie-worker-root/" > "$1"
+    "FROM $3" \
+    'RUN --mount=type=bind,from=leerie-stage,target=/mnt ["rsync", "-aHAX", "--numeric-ids", "--checksum", "--delete", "/mnt/", "/opt/leerie-worker-root/"]' > "$1"
 }
 
 # _repo_layout_digest <layout> — the manifest digest of the one image an
@@ -8707,18 +8746,17 @@ print(d)
 PY
 }
 
-# _check_repo_image <tag> — the built image is leerie's base plus exactly one
-# layer (the worker root's COPY), with the base's own configuration
-# (entrypoint, user, environment...). Anything else is not leerie's layout:
-# the image is removed and the launch stops.
-_check_repo_image() {
-  local _tag="$1" _bl _fl _bc _fc
-  _bl="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{json .RootFS.Layers}}' "$IMAGE_TAG" 2>/dev/null)" || _bl=""
-  _fl="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{json .RootFS.Layers}}' "$_tag" 2>/dev/null)" || _fl=""
-  _bc="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{json .Config}}' "$IMAGE_TAG" 2>/dev/null)" || _bc=""
-  _fc="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{json .Config}}' "$_tag" 2>/dev/null)" || _fc=""
-  # `.Config.Image` names the image inspected, so it is the one key left out.
-  if python3 -I -c '
+# _image_is_on <ns> <image> <on ns> <on> — 0 when <image> in <ns> is <on>'s
+# layers (in <on ns>) plus exactly one, with <on>'s configuration
+# (entrypoint, user, environment...) apart from `.Config.Image`, which names
+# the image inspected; else 1.
+_image_is_on() {
+  local _ns="$1" _img="$2" _on_ns="$3" _on="$4" _bl _fl _bc _fc
+  _fl="$(nerdctl --namespace "$_ns" image inspect -f '{{json .RootFS.Layers}}' "$_img" 2>/dev/null)" || _fl=""
+  _bl="$(nerdctl --namespace "$_on_ns" image inspect -f '{{json .RootFS.Layers}}' "$_on" 2>/dev/null)" || _bl=""
+  _fc="$(nerdctl --namespace "$_ns" image inspect -f '{{json .Config}}' "$_img" 2>/dev/null)" || _fc=""
+  _bc="$(nerdctl --namespace "$_on_ns" image inspect -f '{{json .Config}}' "$_on" 2>/dev/null)" || _bc=""
+  python3 -I -c '
 import json, sys
 try:
     bl, fl, bc, fc = (json.loads(a) for a in sys.argv[1:5])
@@ -8730,12 +8768,102 @@ ok = (isinstance(bl, list) and isinstance(fl, list) and bl
       and {k: v for k, v in bc.items() if k != "Image"}
       == {k: v for k, v in fc.items() if k != "Image"})
 sys.exit(0 if ok else 1)
-' "$_bl" "$_fl" "$_bc" "$_fc"; then
+' "$_bl" "$_fl" "$_bc" "$_fc"
+}
+
+# _check_repo_image <tag> — the built image is the worker-root base (in
+# $_WORKER_ROOT_BASE_NS) plus exactly one layer (the rsync's), and the
+# worker-root base is leerie's base plus exactly one (its copy of the base),
+# each with the base's own configuration. Anything else is not leerie's
+# layout: the image is removed and the launch stops.
+_check_repo_image() {
+  local _tag="$1"
+  if [ -n "$WORKER_ROOT_BASE_TAG" ] && [ -n "$_WORKER_ROOT_BASE_NS" ] \
+     && _image_is_on "$LEERIE_IMAGE_NS" "$_tag" "$_WORKER_ROOT_BASE_NS" "$WORKER_ROOT_BASE_TAG" \
+     && _image_is_on "$_WORKER_ROOT_BASE_NS" "$WORKER_ROOT_BASE_TAG" "$LEERIE_IMAGE_NS" "$IMAGE_TAG"; then
     return 0
   fi
   nerdctl --namespace "$LEERIE_IMAGE_NS" image rm "$_tag" >/dev/null 2>&1 || true
   remote_log "error: the repository image $_tag is not leerie's base plus its worker root (DESIGN §6 *The orchestrator's root is leerie's; a repository's root is only a confined process's*); it was removed"
   return 1
+}
+
+# _worker_root_base_where — prints the first namespace in
+# $LEERIE_BUILDKIT_WORKER_NS holding a worker-root base that is the base
+# (its copy there) plus one layer with the base's configuration; status 1
+# when none does.
+_worker_root_base_where() {
+  local _w
+  for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    if _image_is_on "$_w" "$WORKER_ROOT_BASE_TAG" "$_w" "$IMAGE_TAG"; then
+      printf '%s\n' "$_w"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ensure_worker_root_base — the worker-root base in every namespace
+# BuildKit's workers read, on the base copied there (ensure_base_in_worker_ns
+# ran first), and $_WORKER_ROOT_BASE_NS set to one of them. Built once per
+# base (DESIGN §6 *A repository image costs its own additions, not another
+# copy of leerie's base*): a launch finds it there and builds nothing; one
+# that is not the base plus one layer (a base rebuilt under the same tag) is
+# replaced. Built and copied under the copy lock, rechecked there, so a
+# launch that waited finds another's. Its build is leerie's file
+# (_worker_root_base_file), given the pinned frontend, a cache-mount
+# namespace of its own, --no-cache and the build's Docker config (<auth
+# dir>), as every build is; its result is kept where BuildKit wrote it
+# (leerie_export_keep) and copied into any other worker namespace.
+ensure_worker_root_base() {
+  local _auth="$1" _w _src _id _ns _rc=0 _missing=""
+  WORKER_ROOT_BASE_TAG="leerie-worker-root:${IMAGE_TAG##*:}"
+  for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    _image_is_on "$_w" "$WORKER_ROOT_BASE_TAG" "$_w" "$IMAGE_TAG" || _missing="$_missing $_w"
+  done
+  if [ -z "$_missing" ]; then
+    _WORKER_ROOT_BASE_NS="$(_worker_root_base_where)" \
+      || _repo_build_fail "the worker-root base $WORKER_ROOT_BASE_TAG is in no namespace BuildKit's worker reads"
+    return 0
+  fi
+  leerie_lock "${_leerie_image_copy_lock:-}" "another launch's build of $WORKER_ROOT_BASE_TAG" \
+    || _repo_build_fail "could not take the copy lock (${_leerie_image_copy_lock:-})"
+  _REPO_COPY_LOCK_HOLDER="$LEERIE_LOCK_HOLDER"
+  if ! _src="$(_worker_root_base_where)"; then
+    remote_log "building the worker-root base $WORKER_ROOT_BASE_TAG (once per base; minutes for its 2.4 GB)..."
+    _worker_root_base_file "$_REPO_BUILD_DIR/rootbase/Dockerfile" "$IMAGE_TAG" \
+      || _repo_build_fail "could not write the worker-root base's Dockerfile"
+    _ns="$(leerie_cache_mount_ns)" \
+      || _repo_build_fail "could not draw a cache-mount namespace for the build"
+    leerie_export_begin "${_leerie_host_dir:-}" || _repo_build_fail "$LEERIE_EXPORT_ERROR"
+    DOCKER_CONFIG="$_auth" DOCKER_AUTH_CONFIG='' _build_job nerdctl --namespace "$LEERIE_IMAGE_NS" build \
+      --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
+      --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
+      --build-arg BUILDKIT_CACHE_MOUNT_NS="$_ns" \
+      -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
+      -f "$_REPO_BUILD_DIR/rootbase/Dockerfile" \
+      "$_REPO_BUILD_DIR/rootbase" || _rc=$?
+    leerie_prune_cache_mounts "$_ns" \
+      || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
+    [ "$_rc" -eq 0 ] || _repo_build_fail "the worker-root base's build failed"
+    leerie_export_keep "$WORKER_ROOT_BASE_TAG" \
+      || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+    leerie_export_end
+    _src="$(_worker_root_base_where)" \
+      || _repo_build_fail "the worker-root base $WORKER_ROOT_BASE_TAG is not leerie's base plus one layer"
+  fi
+  _id="$(nerdctl --namespace "$_src" image inspect -f '{{.Id}}' "$WORKER_ROOT_BASE_TAG" 2>/dev/null)" || _id=""
+  [ -n "$_id" ] || _repo_build_fail "the worker-root base $WORKER_ROOT_BASE_TAG has no id in $_src"
+  for _w in $LEERIE_BUILDKIT_WORKER_NS; do
+    _image_is_on "$_w" "$WORKER_ROOT_BASE_TAG" "$_w" "$IMAGE_TAG" && continue
+    nerdctl --namespace "$_w" image rm "$WORKER_ROOT_BASE_TAG" >/dev/null 2>&1 || true
+    remote_log "copying the worker-root base into $_w, the namespace BuildKit's worker reads..."
+    _copy_image_into_ns "the worker-root base" "the worker-root base's" \
+      "$WORKER_ROOT_BASE_TAG" "$_src" "$_w" "$_id"
+  done
+  leerie_unlock "$_REPO_COPY_LOCK_HOLDER"
+  _REPO_COPY_LOCK_HOLDER=""
+  _WORKER_ROOT_BASE_NS="$_src"
 }
 
 # _repo_image_prepare — copies the Dockerfile the image builds into
@@ -8753,7 +8881,7 @@ _repo_image_prepare() {
     _REPO_BUILD_CTX=""
     _REPO_CTX_SHA=""
   fi
-  rm -rf "$_REPO_BUILD_DIR/repo" "$_REPO_BUILD_DIR/wrap" "$_REPO_BUILD_DIR/worker" \
+  rm -rf "$_REPO_BUILD_DIR/repo" "$_REPO_BUILD_DIR/wrap" "$_REPO_BUILD_DIR/worker" "$_REPO_BUILD_DIR/rootbase" \
     "$_REPO_BUILD_DIR/generated.Dockerfile"
   local _gen=()
   if [ -n "${_REPO_DF_GEN:-}" ]; then
@@ -8831,8 +8959,9 @@ build_repo_image() {
   leerie_export_end
   _digest="$(_repo_layout_digest "$_layout")" \
     || _repo_build_fail "the repository's build did not leave exactly one image"
-  remote_log "repository stage built ($_digest); copying it to the worker root..."
-  _repo_image_wrap "$_REPO_BUILD_DIR/wrap/Dockerfile" "$IMAGE_TAG" leerie-worker \
+  remote_log "repository stage built ($_digest); writing what it changed in the base to the worker root..."
+  ensure_worker_root_base "$_auth"
+  _repo_image_wrap "$_REPO_BUILD_DIR/wrap/Dockerfile" "$IMAGE_TAG" "$WORKER_ROOT_BASE_TAG" leerie-worker \
     || _repo_build_fail "could not write leerie's Dockerfile"
   _rc=0
   _ns="$(leerie_cache_mount_ns)" \
@@ -10020,7 +10149,8 @@ except Exception:
     # §6 *One image, two roots*): the repository's Dockerfile as committed,
     # the same bytes the tag names (_repo_image_prepare), from the committed
     # tree (_repo_build_prepare), its own default target; then leerie's,
-    # whose final stage is leerie's base and the worker root.
+    # whose final stage is the worker-root base and what the stage changed
+    # in it.
     _repo_image_prepare
     if [ "$_REPO_DF_SHA" != "$_FLY_REPO_DF_SHA" ] \
        || [ "$_REPO_CTX_SHA" != "$_FLY_REPO_CTX_SHA" ]; then
@@ -10038,12 +10168,33 @@ except Exception:
       remote_log "error: build-push.sh failed for the repository's stage; remote run cannot proceed"
       return 1
     fi
+    local stage_ref="${tag%:*}@$_FLY_PUSHED" wr_tag="$base_tag-worker-root" wr_digest wr_base wr_ref
+    # The worker-root base, once per base digest (DESIGN §6 *A repository
+    # image costs its own additions, not another copy of leerie's base*):
+    # reused while the base digest it was built on is the one recorded now,
+    # else built and pushed, checked to be the base plus one layer.
+    read -r wr_digest wr_base _ <<< "$(_fly_cache_get "$cache_file" "$wr_tag")"
+    if ! _fly_digest_ok "$wr_digest" || [ "$wr_base" != "$base_digest" ]; then
+      remote_log "remote: ensuring the worker-root base $wr_tag is published (once per base)"
+      if ! _worker_root_base_file "$_REPO_BUILD_DIR/rootbase/Dockerfile" "$base_ref" \
+         || ! _fly_push "$build_push" "$cache_dir" "$wr_tag" "${build_args[@]}" \
+           --dockerfile "$_REPO_BUILD_DIR/rootbase/Dockerfile" \
+           --context "$_REPO_BUILD_DIR/rootbase" \
+           --layout-base "$base_ref"; then
+        _repo_build_done
+        remote_log "error: build-push.sh failed for the worker-root base; remote run cannot proceed"
+        return 1
+      fi
+      wr_digest="$_FLY_PUSHED"
+      printf '%s %s %s\n' "$wr_tag" "$wr_digest" "$base_digest" >> "$cache_file"
+    fi
+    wr_ref="${wr_tag%:*}@$wr_digest"
     if ! _repo_image_wrap "$_REPO_BUILD_DIR/wrap/Dockerfile" "$base_ref" \
-           "${tag%:*}@$_FLY_PUSHED" \
+           "$wr_ref" "$stage_ref" \
        || ! _fly_push "$build_push" "$cache_dir" "$tag" "${build_args[@]}" \
            --dockerfile "$_REPO_BUILD_DIR/wrap/Dockerfile" \
            --context "$_REPO_BUILD_DIR/wrap" \
-           --layout-base "$base_ref"; then
+           --layout-base "$wr_ref"; then
       _repo_build_done
       remote_log "error: build-push.sh failed for per-repo image; remote run cannot proceed"
       return 1

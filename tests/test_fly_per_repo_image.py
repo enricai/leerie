@@ -16,6 +16,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
 from tests.fly_stub import make_fake_flyctl
 from tests.repo_image_block_extract import extract_block as _extract_block
@@ -297,7 +299,13 @@ BASE_DIGEST = "sha256:" + "b" * 64
 FLY_REPO_DIGEST = "sha256:" + "c" * 64
 STAGE_DIGEST = "sha256:" + "d" * 64
 OTHER_DIGEST = "sha256:" + "e" * 64
+WRB_DIGEST = "sha256:" + "f" * 64
 BASE_TAG = "registry.fly.io/testapp:0.99.test"
+WRB_TAG = f"{BASE_TAG}-worker-root"
+WRB_REF = f"registry.fly.io/testapp@{WRB_DIGEST}"
+RSYNC_STEP = ('RUN --mount=type=bind,from=leerie-stage,target=/mnt ["rsync", '
+              '"-aHAX", "--numeric-ids", "--checksum", "--delete", "/mnt/", '
+              '"/opt/leerie-worker-root/"]')
 LAYOUT = re.search(r'^REPO_IMAGE_LAYOUT="([^"]+)"', _launcher_text(),
                    re.M).group(1)
 
@@ -307,9 +315,11 @@ def _install_build_push(tmp_path: Path, rc: int = 0) -> tuple[Path, Path]:
     records its argv, keeps a copy of the Dockerfile it is given
     (`repo-dockerfile.copy` for a push with `--no-run`, the repository's
     own stage; `dockerfile.copy` otherwise), and on success reports through
-    `--digest-file` STAGE_DIGEST for the repository's stage,
-    FLY_REPO_DIGEST for a push with `--layout-base` (leerie's repository
-    image), BASE_DIGEST otherwise. Builtins only."""
+    `--digest-file` STAGE_DIGEST for the repository's stage, WRB_DIGEST
+    for the worker-root base (its Dockerfile kept as
+    `rootbase-dockerfile.copy`), FLY_REPO_DIGEST for another push with
+    `--layout-base` (leerie's repository image), BASE_DIGEST otherwise.
+    Builtins only."""
     log = tmp_path / "build-push.log"
     copy = tmp_path / "dockerfile.copy"
     leerie_repo = tmp_path / "leerie-repo"
@@ -327,9 +337,13 @@ def _install_build_push(tmp_path: Path, rc: int = 0) -> tuple[Path, Path]:
         f'    --no-run) d="{STAGE_DIGEST}"; out="{tmp_path}/repo-dockerfile.copy" ;;\n'
         '    --dockerfile) dfp="$2" ;;\n'
         '    --digest-file) df="$2" ;;\n'
+        '    --tag) t="$2" ;;\n'
         '  esac\n'
         '  shift\n'
         'done\n'
+        'case "${t:-}" in *-worker-root)\n'
+        f'  d="{WRB_DIGEST}"; out="{tmp_path}/rootbase-dockerfile.copy" ;;\n'
+        'esac\n'
         'if [ -n "$dfp" ]; then\n'
         '  while IFS= read -r l; do printf "%s\\n" "$l"; done < "$dfp" > "$out"\n'
         'fi\n'
@@ -436,8 +450,8 @@ def test_ensure_image_per_repo_pushes_its_own_tag_from_the_base_digest(
                                                   cache=cache)
     assert result.returncode == 0, result.stderr
     invocations = bp_log.read_text().strip().split("\n")
-    assert len(invocations) == 2, invocations
-    stage, final = invocations
+    assert len(invocations) == 3, invocations
+    stage, rootbase, final = invocations
     base_ref = f"registry.fly.io/testapp@{BASE_DIGEST}"
     # Two builds (DESIGN §6 *One image, two roots*). The repository's
     # Dockerfile as committed, from the committed tree, on the base's
@@ -450,12 +464,25 @@ def test_ensure_image_per_repo_pushes_its_own_tag_from_the_base_digest(
     assert f"--tag {tag}-repo --digest-file " in stage
     df_content = "ARG BASE_IMAGE\nFROM $BASE_IMAGE\nUSER root\n"
     assert (tmp_path / "repo-dockerfile.copy").read_text() == df_content
-    # Then leerie's own, FROM the base's digest and the stage's, its layout
-    # checked against that base; it alone carries the per-repo tag.
+    # Then the worker-root base, none recorded on this base digest: the
+    # base and one copy of it, its layout checked against the base (DESIGN
+    # §6 *A repository image costs its own additions*).
+    assert re.search(r"--dockerfile \S+/\.image-build/b\.\d+\.\w+/rootbase/"
+                     r"Dockerfile", rootbase)
+    assert re.search(r"--context \S+/\.image-build/b\.\d+\.\w+/rootbase( |$)",
+                     rootbase)
+    assert f"--layout-base {base_ref}" in rootbase
+    assert f"--tag {WRB_TAG} --digest-file " in rootbase
+    assert (tmp_path / "rootbase-dockerfile.copy").read_text().splitlines()[1:] \
+        == [f"FROM {base_ref}", f"COPY --from={base_ref} / /opt/leerie-worker-root/"]
+    # Then leerie's own, the base's environment from the base's digest, the
+    # stage's digest, and the final stage the worker-root base and the
+    # rsync, its layout checked against the worker-root base; it alone
+    # carries the per-repo tag.
     assert re.search(r"--dockerfile \S+/\.image-build/b\.\d+\.\w+/wrap/Dockerfile",
                      final)
     assert re.search(r"--context \S+/\.image-build/b\.\d+\.\w+/wrap( |$)", final)
-    assert f"--layout-base {base_ref}" in final and "--no-run" not in final
+    assert f"--layout-base {WRB_REF}" in final and "--no-run" not in final
     assert f"--tag {tag} --digest-file " in final
     assert "--target" not in stage + final
     assert f"--tag {BASE_TAG} " not in stage + final
@@ -463,10 +490,10 @@ def test_ensure_image_per_repo_pushes_its_own_tag_from_the_base_digest(
     assert f"FROM {base_ref} AS leerie-baseenv" in wrapper
     assert (f"FROM registry.fly.io/testapp@{STAGE_DIGEST} AS leerie-stage"
             in wrapper)
-    assert wrapper[-2:] == [f"FROM {base_ref}",
-                            "COPY --from=leerie-stage / /opt/leerie-worker-root/"]
+    assert wrapper[-2:] == [f"FROM {WRB_REF}", RSYNC_STEP]
     assert cache_file.read_text() == (
-        cache + f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n")
+        cache + f"{WRB_TAG} {WRB_DIGEST} {BASE_DIGEST}\n"
+        f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n")
     assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in result.stdout
     # The build directory is removed after the push.
     assert not list((tmp_path / "state" / ".image-build").glob("b.*"))
@@ -478,15 +505,40 @@ def test_ensure_image_per_repo_ensures_base_first_when_not_cached(tmp_path):
     result, bp_log, cache_file, tag = _run_ensure(tmp_path, per_repo=True)
     assert result.returncode == 0, result.stderr
     invocations = bp_log.read_text().strip().split("\n")
-    assert len(invocations) == 3, invocations
+    assert len(invocations) == 4, invocations
     assert "--dockerfile" not in invocations[0], invocations[0]
     assert f"--tag {BASE_TAG} --digest-file " in invocations[0]
     assert "--dockerfile" in invocations[1], invocations[1]
     assert f"--tag {tag}-repo --digest-file " in invocations[1]
-    assert f"--tag {tag} --digest-file " in invocations[2]
+    assert f"--tag {WRB_TAG} --digest-file " in invocations[2]
+    assert f"--tag {tag} --digest-file " in invocations[3]
     assert cache_file.read_text() == (
         f"{BASE_TAG} {BASE_DIGEST}\n"
+        f"{WRB_TAG} {WRB_DIGEST} {BASE_DIGEST}\n"
         f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n")
+
+
+@pytest.mark.parametrize("wrb_base, pushed", [
+    (BASE_DIGEST, False),     # built on the base recorded now: reused
+    (OTHER_DIGEST, True),     # built on another base: built again
+])
+def test_ensure_image_per_repo_reuses_the_worker_root_base_of_this_base(
+        tmp_path, wrb_base, pushed):
+    """The worker-root base is pushed once per base digest: a record of it
+    built on the base digest recorded now is reused, and the repository
+    image is built FROM that digest; one built on another base is pushed
+    again (DESIGN §6 *A repository image costs its own additions*)."""
+    old = OTHER_DIGEST if pushed else WRB_DIGEST
+    cache = f"{BASE_TAG} {BASE_DIGEST}\n{WRB_TAG} {old} {wrb_base}\n"
+    result, bp_log, cache_file, tag = _run_ensure(tmp_path, per_repo=True,
+                                                  cache=cache)
+    assert result.returncode == 0, result.stderr
+    invocations = bp_log.read_text().strip().split("\n")
+    assert any(f"--tag {WRB_TAG} " in i for i in invocations) is pushed
+    assert len(invocations) == (3 if pushed else 2), invocations
+    assert f"--layout-base {WRB_REF}" in invocations[-1]
+    wrapper = (tmp_path / "dockerfile.copy").read_text().splitlines()
+    assert wrapper[-2] == f"FROM {WRB_REF}"
 
 
 def test_ensure_image_per_repo_cache_hit_skips_build(tmp_path):

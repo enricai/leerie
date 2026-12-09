@@ -56,7 +56,7 @@ nerdctl() {
                        echo "leerie-repo/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;
         *Manifest.Layers*) echo 1000 2000 300 ;;
         *RootFS.Layers*) case "$*" in *"$IMAGE_TAG") echo '["sha256:b"]' ;;
-                         *) echo '["sha256:b","sha256:w"]' ;; esac ;;
+                         *) echo '["sha256:b","sha256:r","sha256:w"]' ;; esac ;;
         *Config*) echo '{"Entrypoint":["/e"],"Image":"x"}' ;;
         *.Id*) [ -e "$STUB_DIR/base" ] || return 1; echo sha256:base-id ;;
         *) [ -e "$STUB_DIR/base" ] || return 1 ;;
@@ -74,7 +74,20 @@ nerdctl() {
           esac
           /usr/bin/grep -qxF "$_a" "$STUB_DIR/exports" 2>/dev/null || return 1
           case "$*" in *--mode*) echo 1000 2000 300 ;; *) echo sha256:export-id ;; esac ;;
+        # The worker-root base, once leerie_export_keep tagged it here.
+        *leerie-worker-root:*)
+          [ -e "$STUB_DIR/worker-root-base" ] || return 1
+          case "$*" in
+            *RootFS.Layers*) echo '["sha256:b","sha256:r"]' ;;
+            *Config*) echo '{"Entrypoint":["/e"],"Image":"x"}' ;;
+            *.Id*) echo sha256:worker-root-base-id ;;
+          esac ;;
         *.Id*) [ -e "$STUB_DIR/worker-base" ] || return 1; echo sha256:base-id ;;
+        # The base's copy here, as a layout check reads it.
+        *RootFS.Layers*) [ -e "$STUB_DIR/worker-base" ] || return 1
+                         echo '["sha256:b"]' ;;
+        *Config*) [ -e "$STUB_DIR/worker-base" ] || return 1
+                  echo '{"Entrypoint":["/e"],"Image":"x"}' ;;
         *dockerfile*) [ -e "$STUB_DIR/frontend" ] || return 1 ;;
         *) return 1 ;;
       esac ;;
@@ -102,6 +115,13 @@ nerdctl() {
     load:leerie)
       [ "${1:-}" = -i ] && [ -f "$2" ] || return 1
       /usr/bin/tar -xOf "$2" stub-export-name >/dev/null 2>&1 || return 1 ;;
+    # The worker-root base's export kept where BuildKit wrote it.
+    tag:default)
+      case "${2:-}" in
+        leerie-worker-root:*)
+          echo worker-root-base-build >> "$STUB_DIR/steps"
+          : > "$STUB_DIR/worker-root-base" ;;
+      esac ;;
     # The export tagged in leerie's namespace is the built image.
     tag:leerie)
       /usr/bin/sleep 0.5
@@ -215,6 +235,9 @@ def test_concurrent_launches_on_one_checkout_copy_and_build_once(tmp_path):
     assert steps.count("load") == 1, steps
     assert steps.count("pull") == 1, steps
     assert steps.count("repo-build") == 1, steps
+    # And the worker-root base, built once for all of them (DESIGN §6 *A
+    # repository image costs its own additions*).
+    assert steps.count("worker-root-base-build") == 1, steps
     assert not list((tmp_path / "tmp").iterdir())
     # No containerd config under this HOME: each launch that decided to
     # build warned that the content store is shared, and built on (review
