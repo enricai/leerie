@@ -364,6 +364,12 @@ DEFAULT_CAPS = {
     # unmeasured (DESIGN §8 *A breach the group's own commit made is
     # decided, and given back, at once*). Each re-ask is a worker.
     "commit_breach_reasks": 1,
+    # How many times a re-drive group's worker that committed nothing and
+    # objected to a probe it was handed only as `breaks_existing_test` is
+    # re-asked — its own session resumed — to commit the change it withheld
+    # (`_withheld_probe_gate`, DESIGN §8 *Delivery re-drive* rule 4). Each
+    # re-ask is a worker, drawn in the group's round.
+    "withheld_probe_reasks": 1,
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
     # human — never `met` with no read of the commit (review round 13
@@ -93624,6 +93630,77 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
     return asked
 
 
+def _redrive_withheld_probes(objections: list[dict], moved: bool
+                             ) -> list[str]:
+    """The probes a re-drive group's worker withheld (DESIGN §8 *Delivery
+    re-drive* rule 4): with nothing committed (`moved` false), each
+    `probe_test_file` of `objections` (`_redrive_probe_objections`) whose
+    every objection is `breaks_existing_test`, sorted. A probe objected to as
+    wrong too (`input_outside_domain`, `contradicts_task`) may go uncommitted;
+    a breaking change is the orchestrator's to adjudicate, never a reason to
+    commit nothing."""
+    if moved:
+        return []
+    kinds: dict[str, set[str]] = {}
+    for o in objections:
+        kinds.setdefault(str(o.get("probe_test_file") or ""), set()).add(
+            str(o.get("kind") or ""))
+    return sorted(f for f, ks in kinds.items()
+                  if f and ks == {"breaks_existing_test"})
+
+
+def _withheld_probe_reask_note(probes: list[str], pre_sha: str) -> str:
+    """The re-ask `_withheld_probe_gate` gives the worker that withheld."""
+    return (
+        f"You committed nothing: HEAD is still {pre_sha[:12]}. Your only "
+        "objection to the falsifier probe(s) " + ", ".join(
+            f"`{p_}`" for p_ in probes) + " is that making them pass breaks "
+        "an existing test. That is not a reason to withhold the change. "
+        "Make the production change that makes the probe(s) pass — never "
+        "editing, skipping or loosening an existing test — and commit it, "
+        "even though it breaks those tests. The orchestrator re-runs the "
+        "probe and the repository's tests on your commit and adjudicates "
+        "the break: a test that pins behaviour the task requires to change "
+        "is changed; a real regression rolls your commit back and is "
+        "recorded for a person. Leave the tree clean.")
+
+
+async def _withheld_probe_gate(tree: Path, pre_sha: str,
+                               objections: list[dict], *, caps: dict,
+                               label: str,
+                               reask: Callable[..., Awaitable[None]]
+                               ) -> list[dict]:
+    """DESIGN §8 *Delivery re-drive* rule 4, called right after a re-drive
+    group's worker returned and its objections were kept: while `tree`'s
+    HEAD is still `pre_sha` and `_redrive_withheld_probes` names a probe,
+    and fewer than `caps["withheld_probe_reasks"]` re-asks were spent,
+    `reask(_withheld_probe_reask_note(probes, pre_sha), "probe")` (the same
+    worker, `_clean_tree_reasker`); a re-ask that raises spends its attempt.
+    Returns one `{probes, post_sha?, error?}` per re-ask. What the re-ask
+    commits is measured as any group's commit is: the break it names
+    reaches the contradiction judge."""
+    cap = int(caps.get("withheld_probe_reasks",
+                       DEFAULT_CAPS["withheld_probe_reasks"]))
+    asked: list[dict] = []
+    while len(asked) < cap:
+        head = await _branch_head_sha(str(tree))
+        probes = _redrive_withheld_probes(objections,
+                                          moved=bool(head) and head != pre_sha)
+        if not head or not probes:
+            break
+        asked.append({"probes": probes})
+        log(f"  {label}: committed nothing and objected to probe(s) "
+            f"{', '.join(probes)} only as breaking an existing test — "
+            f"re-asking its worker to commit the change ({len(asked)}/{cap})")
+        try:
+            await reask(_withheld_probe_reask_note(probes, pre_sha), "probe")
+        except Exception as e:
+            asked[-1]["error"] = _brief_worker_exc(e)
+            log(f"  {label}: the re-ask failed ({asked[-1]['error']})")
+        asked[-1]["post_sha"] = await _branch_head_sha(str(tree)) or ""
+    return asked
+
+
 # --- An existing test that pins text the run moved to the message files ------
 # DESIGN §8 *A case pinning a moved literal gets no round*. Paths and code
 # literals only (DESIGN §12): a message file by its path, a literal by the
@@ -95753,7 +95830,13 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "is optional commentary and never a reason to revert. The "
             "person reads any objection as your unverified words; it "
             "exempts nothing, and the item stays unmet unless the probe "
-            "passes.")
+            "passes."
+            + (" An existing test listed above as a control_regression to "
+               "keep passing is no exception: if a probe can pass only by "
+               "changing what that test pins, commit the probe's change "
+               "anyway — that trade is adjudicated too, never settled by "
+               "reverting." if any(n["kind"] == "control_regression"
+                                   for n in notes) else ""))
     if merged:
         parts.append(
             "MERGED RE-DRIVE: these subtasks share production files with "
@@ -99642,6 +99725,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         effort=effort, max_turns=120,
                         session_kw=_redrive_session(members, label=label,
                                                     bin_dir=bin_dir, db=db))
+                    # A fixer that committed nothing and objected to a probe
+                    # only as breaking an existing test withheld the change
+                    # the probe rule says to commit: the same session is
+                    # asked again, so the break reaches the contradiction
+                    # judge rather than ending on the fixer's word (DESIGN §8
+                    # *Delivery re-drive* rule 4; #930).
+                    w_asked = await _withheld_probe_gate(
+                        staging, pre_sha, objs, caps=caps,
+                        label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
+                    if w_asked:
+                        ge["withheld_probe_reasks"] = w_asked
                     unclean = await _clean_tree_gate(
                         staging, caps=caps,
                         label=f"delivery re-drive r{rnd} g{gi}", reask=reask,

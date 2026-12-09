@@ -18747,10 +18747,30 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    Withholding — reverting to keep the old test green, so the commit
    changes nothing (`post_sha == pre_sha`) and no conflict is measured —
    is the one way a genuine required item never reaches that adjudication,
-   and the fixer is told not to do it. Code keeps only an objection naming
-   a probe the group was handed, records it
+   so the fixer is told not to do it, and code does not take its word that
+   it did not. A group's fixer that leaves HEAD on the group's start and
+   objects to a probe it was handed as `breaks_existing_test` alone (no
+   `input_outside_domain` or `contradicts_task` objection to the same probe,
+   the two that license an empty commit) has withheld the change: its own
+   session is re-asked, in the same round and on the same charge, to make
+   the production change that passes the probe and commit it, at most
+   `withheld_probe_reasks` times. The commit it then makes goes through
+   everything a committed round goes through — the probe re-run, the
+   pinned-case measurement, the contradiction judge, a keep-both swing or a
+   contest — so the trade it named is adjudicated, never settled by the
+   fixer's revert. A note telling the fixer to keep an existing test
+   passing (`control_regression`) is no exception: given beside a probe,
+   the note says that a probe that can pass only by changing what that test
+   pins is committed anyway and the trade adjudicated. Code keeps only an
+   objection naming a probe the group was handed, records it
    (`delivery_redrive.probe_objections[]`) and puts it in the PR as the
-   fixer's unverified words; it changes no routing and no verdict.
+   fixer's unverified words; it changes no routing and no verdict. Measured
+   (#930, a TypeScript repository on 0.113.184): a fixer handed a confirmed
+   probe and four "keep it passing" notes reverted its fix, returned a
+   `breaks_existing_test` objection and committed nothing in the item's
+   last round; the contradiction judge was never asked about that probe,
+   and the item ended unmet on the fixer's word that the probe and the four
+   cases could not both pass.
 
    The first form of this rule (lane XC's branch, never released) accepted a
    `contradicts_task` contest whose `task_quote` was verbatim in the task
