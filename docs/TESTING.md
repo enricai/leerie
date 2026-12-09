@@ -2598,16 +2598,36 @@ the `tests/test_delivery_redrive.py` `World` (real git, State and run
 repository); only `claude_p` is stubbed. Paths covered: the refused
 set-aside carries `item` 0 (`_finding_location`, `_residual_defect_row`);
 the #776 replay (a later step, final detection's verdict `met` for item 0 on
-the tree that ships, the re-decision silent: the defect leaves, logged as
-"required item 0 is measured met on the tree that ships", and the round's
-note shows it with its `item`); it stays while item 0 is `unmet`, `unknown`,
-`external` or has no row, and when the `met` is of the tree before the later
-step; `_item_met_on_shipping_tree` reads only a full `met` of the given tree,
-never `other_parts`, a ratchet-unverified item or a crashed judge; and
-`item` is carried only as a non-bool int. All nine fail on main, where the
-defect has no `item` and `_standing_defect_cleared` returned at `if not
-path`; with the item exit disabled in `_standing_defect_cleared`, the
-replay fails.
+the tree that ships: the defect leaves before the round, logged as "left
+before the round — required item 0 is measured met on the tree that ships",
+and the round is never shown it); it stays while item 0 is `unmet`,
+`unknown`, `external` or has no row, and when the `met` is of the tree
+before the later step; `_item_met_on_shipping_tree` reads only a full `met`
+of the given tree, never `other_parts`, a ratchet-unverified item or a
+crashed judge; and `item` is carried only as a non-bool int. All nine fail
+on main, where the defect has no `item` and `_standing_defect_cleared`
+returned at `if not path`; with the item exit disabled in
+`_standing_defect_cleared`, the replay fails.
+
+#978 extends the same file (DESIGN §9 *What the re-decision judges, and how
+a defect leaves it*): the replay runs with the re-decision's round answering
+`defect-0` `holds`, quoting only a function's name, and the defect still
+leaves before the round; with item 0 `unmet` and that `holds` answer it is
+shown and stays, logged "required item 0 is not measured met on this tree",
+never "the round answers it still holds"; the pass's refused set-aside of
+`unmet-contract` (`delivery_gate.contract_before` unmet) carries
+`contract: True` and no `item`, leaves before the round when
+`contract_after` is `met` (with and without `holds`), and stays when it is
+`unmet` — the contract's finding, shown again and left unanswered, is a
+candidate row (#968) the restatement judge names this defect for, so it
+stays as that finding's one row, never logged as kept by the round's
+`holds`;
+`_finding_location` and `_residual_defect_row` carry `contract` only as
+`True`. Of the file's 14 tests, 7 fail on main (the `holds` replay keeps
+item 0's defect though its item is met there). With the scoping in
+`_redecide_final_defects` undone, the four leave-before-the-round tests
+fail; with the contract branch of `_standing_defect_overturned` disabled,
+the two contract-met tests fail.
 
 ### A standing defect is answered by its id, never matched by its words (#778)
 

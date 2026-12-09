@@ -83669,10 +83669,14 @@ def _finding_location(finding: dict) -> dict:
     (DESIGN §9 *A defect's location is typed*): its `file`, its lines when it
     has them, and the required item it is on when it is on one — the
     location of a defect no code anchors (#776). A question's finding
-    recorded before findings carried one has `file` "": no location."""
+    recorded before findings carried one has `file` "": no location. The
+    defect contract's finding (`item` "contract") gives `contract: True`,
+    its anchor (#978)."""
     return {"file": str(finding.get("file") or "").strip(),
             **{k: finding[k] for k in ("line", "line_end", "item")
-               if type(finding.get(k)) is int}}
+               if type(finding.get(k)) is int},
+            **({"contract": True} if finding.get("item") == "contract"
+               else {})}
 
 
 def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
@@ -102152,9 +102156,11 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "review's quoted code at its location, or, when no review quoted "
             "it, the whole file its `file` names unchanged since it was "
             "found; once that code has changed, an unanswered one leaves. "
-            "One with no `file` but an `item` is about that required item, "
-            "not code: unanswered, it leaves once that item is measured met "
-            "on this tree. One with neither has no location but this tree: "
+            "One with no `file` but an `item` (or `contract` true) is about "
+            "that required item (or the defect contract), not code: that "
+            "verdict, measured not met, decides it, whatever you answer — "
+            "it leaves once the item (or contract) is measured met, so "
+            "deliver it. One with neither has no location but this tree: "
             "unanswered, it stays.\n"
             + json.dumps(rows, indent=1))
 
@@ -102162,12 +102168,14 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
 def _residual_defect_row(d: dict) -> dict:
     """A solution defect as every record and note of them keeps it: its
     words and its typed location (DESIGN §9 *A defect's location is
-    typed*), the lines and the required item only when it has them."""
+    typed*), the lines, the required item and the contract anchor only
+    when it has them."""
     return {**{k: str(d.get(k) or "").strip()
                for k in ("kind", "where", "concrete_case",
                          "why_ships_a_defect", "file")},
             **{k: d[k] for k in ("line", "line_end", "item")
-               if type(d.get(k)) is int}}
+               if type(d.get(k)) is int},
+            **({"contract": True} if d.get("contract") is True else {})}
 
 
 def _defect_location(d: dict) -> tuple[str, int | None, int | None]:
@@ -102218,6 +102226,42 @@ def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
     return any(isinstance(r, dict) and r.get("item_index") == i
                and r.get("verdict") == "met"
                for r in gate.get("items") or [])
+
+
+def _verdict_anchor(d: dict) -> int | str | None:
+    """What standing defect `d` is anchored to when that is a verdict, not
+    code (DESIGN §9 *A defect's location is typed*): its required `item`, or
+    "contract" for the defect contract, each only with no `file`; else None.
+    Its claim is then that the item, or the contract, is not delivered, and
+    that verdict is its evidence (#776, #978)."""
+    if _defect_location(d)[0]:
+        return None
+    if type(i := d.get("item")) is int:
+        return i
+    return "contract" if d.get("contract") is True else None
+
+
+def _standing_defect_overturned(st: "State", d: dict,
+                                tree: str) -> str | None:
+    """Why standing defect `d`, anchored to a verdict (`_verdict_anchor`),
+    leaves before the re-decision's round, or None: its item measured met on
+    `tree`, the tree that ships (`_item_met_on_shipping_tree`), or the
+    contract's latest verdict met (`_latest_contract_verdict`, the verdict
+    that already decides whether the round is shown the contract's finding).
+    The round's reading of such a defect is not evidence of the kind its
+    claim is about, so it is scoped as the shown findings are, before the
+    round (DESIGN §9 *What the re-decision judges, and how a defect leaves
+    it*; #978)."""
+    anchor = _verdict_anchor(d)
+    if type(anchor) is int:
+        if _item_met_on_shipping_tree(st, anchor, tree):
+            return (f"required item {anchor} is measured met on the tree "
+                    "that ships")
+        return None
+    if (anchor == "contract" and _latest_contract_verdict(
+            st.data.get("delivery_gate")).get("verdict") == "met"):
+        return "the defect contract's latest verdict is met"
+    return None
 
 
 def _standing_defect_answers(res: dict, j: int) -> list[dict]:
@@ -102291,8 +102335,9 @@ def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
     can be in any file of it. None when the round answered the defect
     otherwise — linked to a shown finding or named by the
     `restatement_judge` (#785, #789), or answered `STANDING_DEFECT_HOLDS`
-    (#778) — when it is anchored to a required item only (#776), or when it
-    has no `incorrect` answer. Such an answer is the claim "the code does
+    (#778) — when it is anchored to a required item or to the defect
+    contract (`_verdict_anchor`; #776, #978), or when it has no
+    `incorrect` answer. Such an answer is the claim "the code does
     not have this defect", which only the independent adjudication decides
     (`_adjudicate_standing_incorrect`; DESIGN §9 *One claim, one decision*;
     #885)."""
@@ -102302,7 +102347,7 @@ def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
     answers = _standing_defect_answers(res, j)
     if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
         return None
-    if not _defect_location(d)[0] and type(d.get("item")) is int:
+    if _verdict_anchor(d) is not None:
         return None
     e = next((e for e in answers if e.get("reason_kind") == "incorrect"),
              None)
@@ -102386,10 +102431,12 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     decision*; #885); or the code it was found on gone from it — every
     verified review quote at its location no longer in that file, or, with
     no review quote there, that file not the one on the pass's own tree
-    (`pass_tree`); or, anchored to a required item (no `file`, an `item`),
-    that item measured met on the tree that ships (#776); or, with no
-    location at all (no `file`, no `item`), set aside as `incorrect` (#803),
-    that question decided `no` as above.
+    (`pass_tree`); or, with no location at all (no `file`, no `item`),
+    set aside as `incorrect` (#803), that question decided `no` as
+    above. A defect anchored to a required item or to the defect
+    contract (`_verdict_anchor`) has none of these exits: its verdict
+    decides it before the round (`_standing_defect_overturned`; #776,
+    #978).
     Silence alone never
     removes it, and neither does any of that once the round answers it
     `STANDING_DEFECT_HOLDS` by its id: a standing defect is answered by its
@@ -102425,12 +102472,12 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     answers = _standing_defect_answers(res, j)
     if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
         return None
-    path, lo, hi = _defect_location(d)
-    if not path and type(i := d.get("item")) is int:
-        if _item_met_on_shipping_tree(st, i, _commit_tree(st, commit)):
-            return (f"not reported again, and required item {i} is "
-                    "measured met on the tree that ships")
+    # Anchored to a required item or to the defect contract: its verdict
+    # decided it before the round (`_standing_defect_overturned`); the
+    # round's reading — `holds`, `incorrect`, silence — never does (#978).
+    if _verdict_anchor(d) is not None:
         return None
+    path, lo, hi = _defect_location(d)
     # An `incorrect` is the claim "the code does not have this defect": the
     # independent adjudication decides it, reading the tree that ships, as it
     # decides the same claim about a shown finding, never the fixer's answer
@@ -102902,6 +102949,23 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                           and _latest_contract_verdict(gate).get("verdict")
                           == "unmet"
                           else None)
+        # The standing defects anchored to a required item or to the defect
+        # contract are scoped by the same verdicts, before the round: such a
+        # defect's claim is that verdict, so a met one leaves here, and the
+        # round, never shown it, can neither keep it on a bare `holds` nor
+        # link or merge another row into it (DESIGN §9 *What the re-decision
+        # judges, and how a defect leaves it*; #978). The rest keep their
+        # order, and their `defect-<j>` ids are of this list.
+        kept: list[dict] = []
+        for d in standing:
+            why_left = _standing_defect_overturned(st, d, tree)
+            if why_left is None:
+                kept.append(d)
+                continue
+            log(f"  final conformance (shipping tree): standing "
+                f"[{d.get('kind')}] {d.get('where')} left before the round "
+                f"— {why_left}")
+        standing = kept
         # The scope is applied before the display cap, so first-review
         # findings it drops never take a slot from the shipped review's.
         shown_findings = _set_aside_findings(st, unmet, contract_unmet,
@@ -103068,10 +103132,10 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             kinds = {e.get("reason_kind")
                      for e in _standing_defect_answers(res, j)}
             answered = STANDING_DEFECT_HOLDS in kinds
-            # Every other `incorrect` is adjudicated (#972): only one
-            # anchored to a required item is decided by its measurement.
-            unverified = (f"answered `incorrect`, but required item "
-                          f"{d.get('item')} is not measured met on this tree")
+            # Every `incorrect` not linked, judged or beside `holds` is
+            # adjudicated (#972), and one anchored to a verdict is logged by
+            # that verdict (#978): no answer here is left unverified.
+            anchor = _verdict_anchor(d)
             same = list(dict.fromkeys(
                 [f["finding_id"] for f, _ in _standing_defect_restates(
                     res, j, d, shown_findings, judged, groups)]
@@ -103080,12 +103144,15 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 f"[{d.get('kind')}] {d.get('where')} stays — "
                 + (f"the same defect as {', '.join(same)}, which adds no "
                    "row of its own" if same else
+                   f"required item {anchor} is not measured met on this "
+                   "tree" if type(anchor) is int else
+                   "the defect contract's latest verdict is not met"
+                   if anchor == "contract" else
                    "the round answers it still holds" if answered else
                    "answered `incorrect`, and the code that ships still has "
                    f"it ({qid})" if decision == "yes" else
                    "answered `incorrect`, and the resolver left "
                    f"{qid} open; the operator is asked" if qid else
-                   unverified if "incorrect" in kinds else
                    "not answered, and nothing shows it does not hold on "
                    "this tree"))
         record["residual_defects"] = rows
