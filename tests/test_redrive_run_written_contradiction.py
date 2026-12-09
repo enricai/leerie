@@ -591,14 +591,18 @@ def test_a_task_required_both_can_hold_keeps_the_rest_judged(
         leerie, tmp_path, monkeypatch):
     """A run-written `both_can_hold` the resolver makes task-required, then
     a case no item settles: the second is still judged (the swing needs a
-    verdict on every broken case), and the route ends `{}`."""
+    verdict on every broken case). Only the first is settled, so the map
+    names it alone — not every case, so the caller's task-required route
+    does not excuse the commit (DESIGN §8 *A case the task requires to
+    change conflicts with no item*)."""
     w, calls, rows, probe = _judge_world(leerie, tmp_path, monkeypatch, 2)
     w.verdicts = [SPECIAL_CASE, UNRELATED]
     rec: dict = {}
     got = asyncio.run(leerie._redrive_task_required(
         w.st, w._caps(), {}, {}, w.staging, rec, rows, {}, rnd=1, gi=0,
         run_probes={0: probe}))
-    assert got == {}
+    assert list(got) == [rows[0]["id"]]
+    assert set(got) != {r["id"] for r in rows}
     assert calls == ["contradiction_judge", "intent_resolver",
                      "contradiction_judge"]
     v1, v2 = rec["contradiction_verdicts"]

@@ -53,6 +53,13 @@ KEPT_SRC = ("from calc import add\n\n\n"
             "def test_add_returns_an_int():\n"
             "    assert isinstance(add(1, 1), int)\n")
 PIN_ID = "test_add_of_equal_numbers_is_zero"
+# A test the run's own subtask wrote (`run_pin`): it pins the subtraction
+# too, so a commit that makes the probe pass breaks it beside the base pin.
+RUN_PIN_REL = "tests/test_run_pin.py"
+RUN_PIN_SRC = ("from calc import add\n\n\n"
+               "def test_add_of_three_and_one_is_two():\n"
+               "    assert add(3, 1) == 2\n")
+RUN_PIN_ID = "test_add_of_three_and_one_is_two"
 ITEM = "add(2, 3) returns 5, the sum of its arguments"
 TASK = "make add return the sum of its arguments"
 PROBE_REL = "falsify_probe/test_add_probe.py"
@@ -152,12 +159,14 @@ class World:
     is a spec the falsifier confirmed through the repository's browser
     suite (`SUITE_RUNNER`), which the plain test command cannot run; with
     `channel` false, the run has no browser channel. `kind` is how s1
-    claims item 0 (`process`: a constraint over the whole change)."""
+    claims item 0 (`process`: a constraint over the whole change). With
+    `run_pin`, s1 also wrote `RUN_PIN_REL`, a second pinning test the run
+    itself added."""
 
     def __init__(self, leerie, tmp_path: Path, *,
                  pin_added_by_run: bool = False, via_suite: bool = False,
                  channel: bool = True, pinned: bool = True,
-                 kind: str = "deliverable"):
+                 kind: str = "deliverable", run_pin: bool = False):
         self.L = leerie
         repo = tmp_path / "repo"
         (repo / "tests").mkdir(parents=True)
@@ -191,6 +200,8 @@ class World:
         (repo / "calc.py").write_text(BUGGY + "# s1 work\n")
         if pinned and pin_added_by_run:
             (repo / PIN_REL).write_text(PIN_SRC)
+        if run_pin:
+            (repo / RUN_PIN_REL).write_text(RUN_PIN_SRC)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "s1 work")
         _git(repo, "checkout", "-q", "main")
