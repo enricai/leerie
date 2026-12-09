@@ -60,9 +60,8 @@ def test_803_incorrect_with_its_quote_in_the_shipped_tree_clears_it(
     assert out == "done" and reasons == []
     lines = _defect_log_lines(capsys)
     assert len(lines) == 2
-    assert all(" left — set aside as `incorrect`, its quote in a file of the "
-               "tree that ships, and the code that ships no longer has it "
-               "(intent-defect-" in ln for ln in lines), lines
+    assert all(" left — set aside as `incorrect`, and the code that ships "
+               "no longer has it (intent-defect-" in ln for ln in lines), lines
     assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 2
     # The round was shown both as location-less rows.
     [call] = [c for c in calls if c["sid"] == "final-conformer-shipped"]
@@ -92,26 +91,28 @@ def test_803_a_verified_quote_is_still_adjudicated(
         "(intent-defect-" in ln for ln in lines), lines
 
 
-def test_a_quote_absent_from_the_shipped_tree_keeps_it_logged_as_answered(
+def test_a_quote_absent_from_the_shipped_tree_is_still_adjudicated(
         leerie, tmp_path, monkeypatch, capsys):
-    """An `incorrect` whose quote is in no file of the tree that ships is no
-    evidence: the row stays — and the log says it was answered and why it
-    did not verify, not that it was unanswered. The other, verified, leaves:
-    the quote is what tells them apart."""
+    """An `incorrect` whose quote is in no file of the tree that ships is
+    still the claim "the code does not have this defect", asked of the
+    resolver reading that tree (#972): the quote is the fixer's pointer,
+    never the gate in front of the question. Decided `yes`, it stays, logged
+    as decided; until #972 it stayed unasked, logged "its quote is not in any
+    file of this tree"."""
     w, wk, m, e, standing = _untyped(leerie, tmp_path, monkeypatch)
-    wk.rejudge = _answers(("defect-0", "incorrect", "export const nowhere"),
-                          ("defect-1", "incorrect", FIXED_BOTH[1]))
-    wk.resolve = "no"
-    out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
+    wk.rejudge = _answers(("defect-0", "incorrect", "export const nowhere"))
+    wk.resolve = "yes"
+    out, reasons, calls = _finalize_tail(leerie, w, wk, m, e)
     assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
-            == [leerie._residual_defect_row(standing[0])])
+            == [leerie._residual_defect_row(d) for d in standing])
     assert out == "unconverged"
-    [why] = reasons
-    assert "late results are dropped" in why and "empty list" not in why
-    lines = _defect_log_lines(capsys)
-    assert [ln for ln in lines if ln.startswith("defect-0")] == [
-        "defect-0 [bug] src/b.ts:1 stays — answered `incorrect`, but its "
-        "quote is not in any file of this tree"]
+    [ask] = [c for c in calls if c["schema_key"] == "intent_resolver"]
+    assert "export const nowhere" in ask["prompt"]
+    assert [ln for ln in _defect_log_lines(capsys)
+            if ln.startswith("defect-0")] == [
+        "defect-0 [bug] src/b.ts:1 stays — answered `incorrect`, and the "
+        "code that ships still has it (" + ask["sid"].removeprefix(
+            "intent-resolver-") + ")"]
 
 
 def test_silence_or_a_disagreeing_holds_keeps_it(leerie, tmp_path,
@@ -139,27 +140,28 @@ def test_the_note_says_where_a_location_less_answer_is_checked(leerie):
         [{"kind": "bug", "where": "late results", "concrete_case": "c",
           "why_ships_a_defect": "w"}])
     head = note.split("\n[", 1)[0]
-    assert "(in any file of this tree when it has no `file`)" in head
+    assert ("as `quote` the exact code of this tree, in any file, that "
+            "shows it does not hold") in head
     assert "One with neither has no location but this tree: unanswered, " \
            "it stays." in head
 
 
-def test_a_typed_defect_answered_incorrect_unverified_is_logged_so(
+def test_a_typed_defect_answered_incorrect_off_its_file_is_adjudicated(
         leerie, tmp_path, monkeypatch, capsys):
-    """The distinct log is not only for a location-less defect: a defect
-    with a `file`, its code unchanged there, answered `incorrect` with a
-    quote that is not in that file stays, logged as answered and unverified
-    in that file — not as unanswered."""
+    """Not only a location-less defect: a defect with a `file`, its code
+    unchanged there, answered `incorrect` with a quote that is not in that
+    file is asked of the resolver too (#972), and its `no` takes it out —
+    the fix may be anywhere in the tree that ships."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
                        lines=[FIXED_BOTH[0], EMPTY["quote"]])
-    [standing] = [d for d in
-                  w.st.data["conformance"]["_final"]["residual_defects"]
-                  if d["line"] == 2]
     wk.rejudge = _answers(("defect-1", "incorrect", "export const nowhere"))
-    out, _, _ = _finalize_tail(leerie, w, wk, m, e)
-    assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
-            == [leerie._residual_defect_row(standing)])
-    assert out == "unconverged"
-    assert [ln for ln in _defect_log_lines(capsys) if ln.startswith("defect-1")] \
-        == ["defect-1 [bug] src/b.ts:2 stays — answered `incorrect`, but its "
-            "quote is not in src/b.ts on this tree"]
+    wk.resolve = "no"
+    out, reasons, calls = _finalize_tail(leerie, w, wk, m, e)
+    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+    assert out == "done" and reasons == []
+    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 1
+    [line] = [ln for ln in _defect_log_lines(capsys)
+              if ln.startswith("defect-1")]
+    assert line.startswith(
+        "defect-1 [bug] src/b.ts:2 left — set aside as `incorrect`, and the "
+        "code that ships no longer has it (intent-defect-"), line

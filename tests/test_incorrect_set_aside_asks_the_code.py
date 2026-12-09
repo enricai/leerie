@@ -108,8 +108,7 @@ def test_962_a_defect_a_kept_round_fixed_leaves(
     assert rec["residual_defects"] == []
     log = capsys.readouterr().out + capsys.readouterr().err
     assert (f"defect-1 [bug] src/b.ts:2 left — set aside as `incorrect`, "
-            f"its quote in the shipped file, and the code that ships no "
-            f"longer has it ({qid})") in log
+            f"and the code that ships no longer has it ({qid})") in log
     out, reasons = _outcome(leerie, w)
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
 

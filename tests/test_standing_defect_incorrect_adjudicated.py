@@ -165,33 +165,34 @@ def test_the_operators_yes_keeps_it_as_its_one_row(
     assert rec["open_set_asides"] == []
 
 
-def test_the_decision_is_reused_on_the_same_code_and_asked_again_on_new(
+def test_the_decision_is_reused_on_the_same_tree_and_asked_again_on_new(
         leerie, tmp_path, monkeypatch):
-    """Recorded against the defect's key and the code it is about: a later
-    re-decision with the file unchanged (another file moved, a different
-    quote) reads the decision and asks nothing; once the file changes it is
-    asked again, so a `yes` never pins a defect the code has since lost."""
+    """Recorded against the defect's key and the code it is about, the tree
+    that ships (#972): the same tree reads the decision and asks nothing;
+    once the tree changes in ANY file — the defect's own file untouched — it
+    is asked again, since the fix may be in that other file, so a `yes`
+    never pins a defect the code has since lost."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _incorrect()
     wk.resolve = "yes"
-    _redecide(leerie, w, m, e)
+    rec = _redecide(leerie, w, m, e)
     assert len(_resolver_calls(wk)) == 1
+    claim = leerie._standing_defect_incorrect_claim(
+        w.st, 1, standing, rec["result"], {}, leerie._shipping_commit(w.st))
+    assert claim[1] == f"tree:{leerie._shipping_tree(w.st)}"
+    first = leerie._standing_defect_qid(standing, claim[1])
+    assert leerie._intent_decision(w.st, first) == "yes"
+    # Another file changes, src/b.ts byte-identical: asked again.
+    before = (w.staging / "src/b.ts").read_text()
     _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
     _restamp(w)
+    assert (w.staging / "src/b.ts").read_text() == before
     wk.reviews.append([])
     # The standing set is now the last record's: EMPTY alone, `defect-0`.
     wk.rejudge = lambda cwd, prompt: _clean_result(set_aside=[
         {"finding_id": "defect-0", "reason_kind": "incorrect",
-         "quote": "export const e = 0;"}])
-    wk.resolve = "no"           # would take it out, were it asked
-    rec = _redecide(leerie, w, m, e)
-    assert len(_resolver_calls(wk)) == 1
-    assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
-    # The file changes elsewhere: the claim is about other code now.
-    text = (w.staging / "src/b.ts").read_text()
-    _commit(w, "src/b.ts", text + "export const z = 3;\n", "later: b moved")
-    _restamp(w)
-    wk.reviews.append([])
+         "quote": "export const c = 1;"}])
+    wk.resolve = "no"
     rec = _redecide(leerie, w, m, e)
     assert len(_resolver_calls(wk)) == 2
     assert rec["residual_defects"] == []

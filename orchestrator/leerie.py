@@ -102063,9 +102063,9 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "again in solution_defects — that list is for defects not listed "
             "here. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
-            "`reason_kind` `incorrect`, and as `quote` the exact code, in "
-            "the file its `file` names (in any file of this tree when it has "
-            "no `file`), that shows it does not hold. One "
+            "`reason_kind` `incorrect`, and as `quote` the exact code of "
+            "this tree, in any file, that shows it does not hold (the change "
+            "that fixed it may be in another file than its `file`). One "
             "that is the same finding as a shown finding you set aside: "
             "list it in `set_aside` with its `defect_id` as `finding_id`, "
             f"`reason_kind` `{STANDING_DEFECT_RESTATED}`, and as `quote` "
@@ -102119,19 +102119,6 @@ def _blob_at(st: "State", rev: str, path: str) -> str | None:
                        capture_output=True, text=True, errors="replace",
                        check=False)
     return r.stdout if r.returncode == 0 else None
-
-
-def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
-    """Whether `quote`, whitespace-normalised, occurs in a file of `rev` in
-    the run's own repository: the check of an `incorrect` answer to a
-    standing defect with no location, whose only location is the tree
-    (DESIGN §9 *A defect's location is typed*; #803). Every file is read
-    (`("",)` is every suffix), with no checkout."""
-    q = _ws_norm(quote)
-    if not q:
-        return False
-    texts, _ = _git_tree_sources(_run_repo(st), rev, ("",))
-    return any(q in _ws_norm(t) for t in texts.values())
 
 
 def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
@@ -102218,17 +102205,19 @@ def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
                                     groups: dict[str, tuple[str, ...]]
                                     | None = None
                                     ) -> tuple[dict, str] | None:
-    """The re-decision round's verified `incorrect` answer to standing defect
-    `j` (`d`), with the code it is about, or None. Verified: its quote,
-    whitespace-normalised, is in the file the defect's typed `file` names on
-    the tree that ships (`commit`), or, for a defect with no location (no
-    `file`, no `item`), in a file of that tree (#803). The code it is about:
-    `blob:<sha256 of that file>`, or `tree:<that tree>`. None, too, when the
-    round answered the defect otherwise — linked to a shown finding or named
-    by the `restatement_judge` (#785, #789), or answered
-    `STANDING_DEFECT_HOLDS` (#778) — or when it is anchored to a required
-    item only (#776). Such an answer is the claim "the code does not have
-    this defect", which only the independent adjudication decides
+    """The re-decision round's `incorrect` answer to standing defect `j`
+    (`d`), with the code it is about, or None. Any such answer, whatever its
+    quote and wherever the quote sits: a defect is not always fixed in the
+    file it was found in, and the fixer's quote is its pointer, context for
+    the question, never evidence a location check could keep (#972). The
+    code it is about: `tree:<the tree that ships>` (`commit`'s), for a
+    defect with a `file` and one with no location alike (#803), since a fix
+    can be in any file of it. None when the round answered the defect
+    otherwise — linked to a shown finding or named by the
+    `restatement_judge` (#785, #789), or answered `STANDING_DEFECT_HOLDS`
+    (#778) — when it is anchored to a required item only (#776), or when it
+    has no `incorrect` answer. Such an answer is the claim "the code does
+    not have this defect", which only the independent adjudication decides
     (`_adjudicate_standing_incorrect`; DESIGN §9 *One claim, one decision*;
     #885)."""
     if (_standing_defect_restates(res, j, d, findings, judged, groups)
@@ -102237,33 +102226,21 @@ def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
     answers = _standing_defect_answers(res, j)
     if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
         return None
-    incorrect = [e for e in answers if e.get("reason_kind") == "incorrect"
-                 and _ws_norm(str(e.get("quote") or ""))]
-    path = _defect_location(d)[0]
-    if not path:
-        if type(d.get("item")) is int:
-            return None
-        e = next((e for e in incorrect
-                  if _quote_in_tree(st, commit, str(e.get("quote")))), None)
-        return None if e is None else (e, f"tree:{_commit_tree(st, commit)}")
-    shipped = _blob_at(st, commit, path)
-    if shipped is None:
+    if not _defect_location(d)[0] and type(d.get("item")) is int:
         return None
-    e = next((e for e in incorrect
-              if _ws_norm(str(e.get("quote"))) in _ws_norm(shipped)), None)
-    if e is None:
-        return None
-    digest = hashlib.sha256(shipped.encode("utf-8")).hexdigest()
-    return e, f"blob:{digest}"
+    e = next((e for e in answers if e.get("reason_kind") == "incorrect"),
+             None)
+    return None if e is None else (e, f"tree:{_commit_tree(st, commit)}")
 
 
 def _standing_defect_qid(d: dict, about: str) -> str:
     """The intent question that decides an `incorrect` answer to standing
     defect `d`: of its re-drive key, the reason and the code the answer is
-    about (`_standing_defect_incorrect_claim`), never of the round's id
-    `defect-<j>` or the fixer's words — so a later re-decision, or a resume,
-    on that same code reads the same decision, and once that code changes the
-    claim is asked again (DESIGN §9 *One claim, one decision*; #885). The key
+    about (`_standing_defect_incorrect_claim`: the tree that ships), never of
+    the round's id `defect-<j>` or the fixer's words — so a later
+    re-decision, or a resume, on that same tree reads the same decision, and
+    once the tree changes in any file the claim is asked again (DESIGN §9
+    *One claim, one decision*; #885, #972). The key
     names the question asked, `code` (whether the code still has it): a
     decision of the question asked before #962 (whether the task requires
     it), recorded on the same code by an earlier leerie, never answers it."""
@@ -102291,7 +102268,7 @@ async def _adjudicate_standing_incorrect(st: "State", j: int, d: dict,
                                          models: dict[str, str],
                                          efforts: dict[str, str | None]
                                          ) -> str:
-    """An `incorrect` answer to standing defect `j` (`d`), its quote verified
+    """An `incorrect` answer to standing defect `j` (`d`), whatever its quote
     (`entry`, about `about`: `_standing_defect_incorrect_claim`), adjudicated
     as a shown finding's set-aside as `incorrect` is: the question whether
     the code at `commit`, the tree that ships, still has the defect, of the
@@ -102324,9 +102301,9 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     record the re-decision round's reported rows do not hold, leaves the
     outcome, or None: it stays (DESIGN §9 *The final conformance's verdict is of the
     tree that ships*). It leaves only on evidence about the tree that ships
-    (`commit`): set aside as `incorrect` with a quote that is in the file its
-    typed `file` names there (`claim`, the caller's
-    `_standing_defect_incorrect_claim`), and that set-aside's question
+    (`commit`): set aside as `incorrect`, whatever its quote (`claim`, the
+    caller's `_standing_defect_incorrect_claim`; #972), and that set-aside's
+    question
     (`_standing_defect_qid`, asked by `_adjudicate_standing_incorrect`)
     decided `no` — answered so, and that question open or decided `yes`, it
     stays, and the code exits do not apply (DESIGN §9 *One claim, one
@@ -102335,8 +102312,7 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     no review quote there, that file not the one on the pass's own tree
     (`pass_tree`); or, anchored to a required item (no `file`, an `item`),
     that item measured met on the tree that ships (#776); or, with no
-    location at all (no `file`, no `item`), set aside as `incorrect` with a
-    quote that is in a file of the tree that ships (`_quote_in_tree`; #803),
+    location at all (no `file`, no `item`), set aside as `incorrect` (#803),
     that question decided `no` as above.
     Silence alone never
     removes it, and neither does any of that once the round answers it
@@ -102379,23 +102355,21 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
             return (f"not reported again, and required item {i} is "
                     "measured met on the tree that ships")
         return None
-    # A verified `incorrect` is the claim "the code does not have this
-    # defect": the independent adjudication decides it, reading the tree
-    # that ships, as it decides the same claim about a shown finding, never
-    # the fixer's answer plus the presence of the line it quotes (DESIGN §9
-    # *One claim, one decision*; #885, #962). Answered, the code exits below
-    # do not apply to it.
+    # An `incorrect` is the claim "the code does not have this defect": the
+    # independent adjudication decides it, reading the tree that ships, as it
+    # decides the same claim about a shown finding, never the fixer's answer
+    # plus the presence of the line it quotes (DESIGN §9 *One claim, one
+    # decision*; #885, #962), nor where that line sits (#972). Answered, the
+    # code exits below do not apply to it.
     if claim is not None:
         qid = _standing_defect_qid(d, claim[1])
         if _intent_decision(st, qid) != "no":
             return None
-        return ("set aside as `incorrect`, its quote in "
-                + ("the shipped file" if path else
-                   "a file of the tree that ships")
-                + f", and the code that ships no longer has it ({qid})")
+        return ("set aside as `incorrect`, and the code that ships no "
+                f"longer has it ({qid})")
     if not path:
-        # No location at all: only a verified `incorrect` the adjudication
-        # decides `no` takes it out (#803).
+        # No location at all: only an `incorrect` the adjudication decides
+        # `no` takes it out (#803).
         return None
     shipped = _blob_at(st, commit, path)
     reviews = [st.data.get("pr_review"), st.data.get("pr_review_shipped")]
@@ -103018,14 +102992,10 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             kinds = {e.get("reason_kind")
                      for e in _standing_defect_answers(res, j)}
             answered = STANDING_DEFECT_HOLDS in kinds
-            path, item = _defect_location(d)[0], d.get("item")
-            unverified = (
-                f"answered `incorrect`, but its quote is not in {path} on "
-                "this tree" if path else
-                f"answered `incorrect`, but required item {item} is not "
-                "measured met on this tree" if type(item) is int else
-                "answered `incorrect`, but its quote is not in any file of "
-                "this tree")
+            # Every other `incorrect` is adjudicated (#972): only one
+            # anchored to a required item is decided by its measurement.
+            unverified = (f"answered `incorrect`, but required item "
+                          f"{d.get('item')} is not measured met on this tree")
             same = list(dict.fromkeys(
                 [f["finding_id"] for f, _ in _standing_defect_restates(
                     res, j, d, shown_findings, judged, groups)]

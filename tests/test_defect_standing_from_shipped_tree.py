@@ -290,12 +290,12 @@ def test_a_defect_still_in_the_code_stays_on_a_moved_tree_too(
     assert "after a later step moved the run branch" in why
 
 
-def test_set_aside_as_incorrect_needs_a_quote_that_is_in_the_shipped_file(
+def test_set_aside_as_incorrect_is_adjudicated_whatever_its_quote(
         leerie, tmp_path, monkeypatch):
-    """The explicit verdict: `defect-<j>` set aside as `incorrect`. With a
-    quote that is in the file it clears the defect once the resolver decides
-    the task does not require resolving it (#885); with one that is not, the
-    defect stays."""
+    """The explicit verdict: `defect-<j>` set aside as `incorrect`. Whatever
+    its quote — in the file or not (#972) — it is asked of the resolver: its
+    `yes` (the code that ships still has it) keeps the defect, its `no` takes
+    it out (#885)."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
                        lines=[FIXED_BOTH[0], EMPTY["quote"]])
 
@@ -306,12 +306,13 @@ def test_set_aside_as_incorrect_needs_a_quote_that_is_in_the_shipped_file(
                  "quote": quote}])
         return r
     wk.rejudge = aside("export const e = 1; // not in the file")
+    wk.resolve = "yes"
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     assert out == "unconverged" and len(reasons) == 1
-    # A fresh re-decision with a quote that is there: the defect leaves.
+    # A fresh re-decision, the same off-file quote, decided `no`: it leaves.
     w.st.data["conformance"].pop("_shipped")
+    w.st.data["intent_questions"] = {}
     w.st.save()
-    wk.rejudge = aside(EMPTY["quote"])
     wk.resolve = "no"
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]

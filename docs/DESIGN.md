@@ -27053,9 +27053,11 @@ Two further disciplines sit at the §12 axis:
   conformance's verdict is of the tree that ships*). A defect with neither
   (one recorded before these fields existed, or built from a finding with no
   path and no item) has no location narrower than the tree that ships, and
-  that tree is the location its answer is checked against: the round's
-  `incorrect` answer by its id leaves it when the quote is in a file of that
-  tree (*What the re-decision judges, and how a defect leaves it*). Without
+  that tree is the code its answer is about: the round's `incorrect` answer
+  by its id is adjudicated, whatever its quote (#972), and leaves it when the
+  resolver, reading that tree, decides the code no longer has the defect
+  (*What the re-decision judges, and how a defect leaves it*, *One claim, one
+  decision*). Without
   that, such a defect had no exit at all — the quote check needed a file —
   so a round that answered it `incorrect` quoting the very code that fixed
   it was discarded like silence, and a run whose re-drive had fixed every
@@ -29534,10 +29536,9 @@ that very record — the same key, the name every store of the run gives a
 defect — is not a second one; that is the record's identity, not a match:
 a row in any other words is never taken for a standing defect. It stays
 unless one of
-these holds: the round sets it aside as `incorrect` quoting code
-that is in the shipped file its `file` names — or, for a defect with no
-location (no `file`, no `item`), in a file of the tree that ships (#803) —
-does not also answer it
+these holds: the round sets it aside as `incorrect` — for a defect with a
+`file`, or with no location at all (no `file`, no `item`, #803), whatever
+its quote and wherever the quote sits (#972) — does not also answer it
 `holds` (two answers that disagree are no evidence it left), and the
 independent adjudication of that set-aside, reading the tree that ships,
 decides the code there no longer has the defect (*One claim, one
@@ -29559,12 +29560,13 @@ exception to *a defect still in the code on a met item is still a defect*:
 that is of a defect anchored to code, whose evidence is the code; an
 item-anchored defect is the claim that the item is not delivered, and its
 evidence is that item's measured verdict. A defect with no location has
-no code exit and no item: an unanswered one stays, and the verified
-`incorrect` answer is its one way out (#803). The run's log tells the two
-apart — a defect answered `incorrect` whose quote is not where it is checked
-is logged as that, never as not answered. The code exits are mechanical,
-on the typed `file` (and lines, where it has them) and quotes, never on
-`where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
+no code exit and no item: an unanswered one stays, and an `incorrect`
+answer the adjudication decides `no` is its one way out (#803, #972). The
+run's log tells answered from unanswered apart — an `incorrect` answer is
+logged with its question's decision, or, for an item-anchored defect, as
+answered with its item not measured met, never as not answered. The code
+exits are mechanical, on the typed `file` (and lines, where it has them)
+and quotes, never on `where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
 defect went away (below), which is why it counts only with the round, shown
 that very defect, not answering it. A defect whose code is unchanged and
 that the round leaves unanswered stays: two readings of one tree that
@@ -29629,14 +29631,29 @@ re-decision. Had the item stayed measured met, the finding would have stayed
 out of scope and the run could have ended `done` with the defect in the code.
 
 So an `incorrect` answer to a standing defect is adjudicated exactly as a
-shown finding's set-aside as `incorrect` is. Its quote is checked first, where
-it is checked now (the file the defect's `file` names on the tree that ships,
-or a file of that tree for a defect with no location): an answer whose quote
-is not there is no evidence, and the defect stays, logged as answered with a
-quote not found. A verified answer is then asked of the resolver as what it
-is, a claim about the code: reading the tree that ships, not the base, does
+shown finding's set-aside as `incorrect` is: asked of the resolver as what it
+is, a claim about the code. Reading the tree that ships, not the base, does
 the code there still have the defect, given the defect's words and the
-fixer's quote? The defect leaves only on `no`, the code no longer has it.
+fixer's quote? Every such answer is asked, whatever its quote and wherever
+the quote sits (#972). The quote is the fixer's pointer, context in the
+question, never the gate in front of it. The resolver reads any file of the
+tree and its verdict counts only when its own quotes are verified there, so
+the fixer's quote adds no evidence a check of its location could keep. A
+check that kept only a quote found in the file the defect was first found in
+threw true answers away. A defect is not always fixed in the file it was
+found in. Existing tests a change makes fail are fixed in their fixtures, a
+caller-side bug in its caller, a defect in a helper in that helper. A fixer
+also cites a fix by what shows it: the commit, the tests that now pass,
+another file. In one unattended run two standing defects were fixed on the
+tree that ships. One was a regression of existing tests whose fixtures a kept
+commit gave well-formed input, the defect's own file deliberately unchanged
+and both tests measured passing. The other was a guard added exactly at the
+defect's lines, which the fixer cited by its commit's subject. Each was
+answered `incorrect` with a quote outside that file, so neither was asked.
+Both stayed in the residual through three re-decisions and were handed to
+every later re-drive round, and one round that had fixed both was rolled
+back as having re-found them. The defect leaves only on `no`, the code no
+longer has it.
 `yes` keeps it as its own row, words and re-drive key unchanged, and, since
 the round answered it, the code exits do not apply. A question the resolver
 leaves open keeps it too, and is asked of the operator at the stop after the
@@ -29645,9 +29662,10 @@ takes it out of that record, a `yes` adds nothing beside it. The question is
 recorded against the defect's re-drive key, the reason, the question asked
 (whether the code still has it, so a decision an earlier leerie recorded for
 the question whether the task requires it never answers it) and the code it
-is about (the shipped file's content, or the tree's for a defect with no
-location): a later re-decision, or a resume, on that same code reads that
-decision rather than asking again; once that code changes, the claim is about
+is about, the tree that ships, never one file of it: a fix can be in any
+file, so a decision of one tree says nothing of a tree that differs anywhere
+(#972). A later re-decision, or a resume, on that same tree reads that
+decision rather than asking again; once the tree changes, the claim is about
 other code, and it is asked again. A defect the resolver keeps stays a
 standing defect, so a later finding that restates it is linked to it and adds
 no row (*Every row a re-decision adds is asked first*, below). A defect
