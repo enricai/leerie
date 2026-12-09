@@ -12436,6 +12436,24 @@ quotes are layout; a literal, an operator, a comment, a skip, a tuple's comma
 and a quote inside a string are not), and `_redrive_ci_test_licence` on real
 git (a file a handed `ci_check` note names under its `cwd`, and no other).
 
+`tests/test_redrive_ci_unclosable_run_test.py` (#958) drives the real
+`_run_ci_parity_final` (a real lint gate over the run's own test, red on a
+redeclared name — a fault whose fix is not layout) and the real
+`_run_delivery_redrive` through `tests/test_delivery_redrive.py`'s World:
+whether the worker commits nothing or fixes the run's test (a breach, given
+back and rolled back), the check reaches one worker call (r1-g0), the later
+group records `checks_settled` and is skipped `nothing_left`, the draws are
+`{s1: 1}`, `ci_unclosable` and `ci_handed` hold exactly the settled
+diagnostic, and the run is `unconverged` with the typed reason — which a
+final tree red outside what was settled does not get. The converse: the same
+check also red in `src/a.ts` is handed every round (`{s1: 2}`, no record);
+and a first worker that raises `WorkerError` hands nothing (`ci_handed`
+empty after it), so the next group (r1-g1) is still handed the check and it
+is settled only after that one ran.
+Value cases pin `_redrive_ci_unclosable` on real git (unhanded, a test the
+base already had, production code, green, unread, located nowhere, a
+coverage ratchet, the note's `cwd`) and `_redrive_ci_record_handed`.
+
 ## A run-written case counts as evidence only if it fails on the base
 
 `tests/test_run_written_case_base_status.py` drives the real

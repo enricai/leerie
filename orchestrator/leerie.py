@@ -52368,6 +52368,21 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
             f"{len(ci_unmet)} of the repository's own merge check(s) red: "
             + ids))
     redrive = st.data.get("delivery_redrive")
+    # A red check the re-drive settled, typed (DESIGN §8 *A red check no
+    # kept change can close is handed once, then settled*, #958).
+    unclosable = ((redrive or {}).get("ci_unclosable")
+                  if isinstance(redrive, dict) else None) or {}
+    for u in ci_unmet:
+        got = unclosable.get(str(u.get("id")))
+        # Only while what the final tree reads is what it was settled on.
+        if isinstance(got, dict) and u.get("diagnostics") and set(
+                u["diagnostics"]) <= set(got.get("diagnostics") or []):
+            reasons.append(
+                f"merge check {u.get('id')} is red only in test file(s) this "
+                f"run added ({', '.join(got.get('files') or [])}), which no "
+                "change a re-drive round may keep can close: it was handed "
+                "to a re-drive worker once, then settled "
+                f"({got.get('reason')})")
     for conflict in _redrive_conflicts(redrive):
         if conflict.get("reason"):
             reasons.append(str(conflict["reason"]))
@@ -87153,19 +87168,21 @@ def _redrive_ci_files(u: dict, files: Iterable[str]) -> list[str]:
     return out
 
 
-def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
-                            head: str, touched: list[str]) -> set[str]:
-    """The keys of the `ci_check` notes in `notes` whose check the kept
-    measurement of commit `head` (`ci_parity.measured`, `_ci_remembered`)
-    reads green — a gate that passed, a diagnostic ratchet with no key new
-    since the base in `touched`, a coverage ratchet with no threshold
-    firing — so no group starting from `head` is handed them (DESIGN §8
-    *Delivery re-drive* rule 3). No kept measurement clears nothing:
-    nothing is run here. `touched` is base..`head`'s paths."""
+def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
+                         head: str, touched: list[str]) -> dict[str, dict]:
+    """What the kept measurement of commit `head` (`ci_parity.measured`,
+    `_ci_remembered`) reads of each `ci_check` note's check in `notes`, by
+    note key: `{green, diagnostics}` — green a gate that passed, a
+    diagnostic ratchet with no key new since the base in `touched`, a
+    coverage ratchet with no threshold firing; `diagnostics` every located
+    key (`"file\\ttext"`, under the check's cwd) of a red gate
+    (`gate_diagnostics`) or every new key of a diagnostic ratchet, sorted,
+    else []. A note with no kept measurement of `head` is absent: nothing
+    is run here. `touched` is base..`head`'s paths."""
     recs = {r["id"]: r for r in _ci_gating_recs(st)}
     eps = float(caps.get("ci_coverage_epsilon_pct",
                          DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
-    out: set[str] = set()
+    out: dict[str, dict] = {}
     for n in notes:
         r = recs.get(n.get("id")) if n.get("kind") == "ci_check" else None
         raw = _ci_remembered(st, head, [r]) if r else None
@@ -87173,21 +87190,90 @@ def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
         if not isinstance(got, dict):
             continue
         why = n.get("why")
+        diags: list[str] = []
         if why == "red":
             green = got.get("passed") is True
+            if not green:
+                diags = sorted(got.get("gate_diagnostics") or {})
         elif why == "new_diagnostics":
-            green = isinstance(got.get("diagnostics"), dict) and not (
-                _ci_new_diagnostics(
+            if isinstance(got.get("diagnostics"), dict):
+                diags = sorted(_ci_new_diagnostics(
                     r, got["diagnostics"],
                     (r.get("base") or {}).get("diagnostics") or {}, touched))
+                green = not diags
+            else:
+                green = False
         elif why == "coverage_ratchet":
             green = isinstance(got.get("coverage"), dict) and not (
                 _ci_coverage_fired(r, got["coverage"], touched, eps))
         else:
             green = False
-        if green:
-            out.add(n["key"])
+        out[n["key"]] = {"green": green, "diagnostics": diags}
     return out
+
+
+def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
+                            head: str, touched: list[str]) -> set[str]:
+    """The keys of the `ci_check` notes in `notes` whose check the kept
+    measurement of commit `head` reads green (`_redrive_checks_read`), so
+    no group starting from `head` is handed them (DESIGN §8 *Delivery
+    re-drive* rule 3). No kept measurement clears nothing: nothing is run
+    here. `touched` is base..`head`'s paths."""
+    return {k for k, v in _redrive_checks_read(st, caps, notes, head,
+                                               touched).items()
+            if v["green"]}
+
+
+# Why a red merge check is settled and handed to no later re-drive group
+# (`_redrive_ci_unclosable`, DESIGN §8 *A red check no kept change can close
+# is handed once, then settled*).
+CI_UNCLOSABLE_REASON = "diagnostics_only_in_run_added_tests"
+
+
+def _redrive_ci_unclosable(repo: str | Path, base: str, head: str,
+                           note: dict, reading: dict | None,
+                           handed: Iterable[str],
+                           globs: list[str] | None = None) -> list[str]:
+    """The run-added test files a red merge check's `ci_check` note is
+    settled on at a group's start `head`, sorted; [] when it is not (DESIGN
+    §8 *A red check no kept change can close is handed once, then
+    settled*, #958). Settled when `reading` (`_redrive_checks_read` of
+    `head`) is red and names at least one diagnostic, every one of them in
+    `handed` (the keys `ci_check` notes carried to groups whose worker ran,
+    `_redrive_ci_record_handed`), and every one's file — under the note's
+    `cwd` — a test file the run added: test-shaped (`_is_test_file`),
+    absent at the run's `base`, present at `head`. A coverage ratchet
+    locates nothing, so it is never settled. Paths and the check's own
+    keys only, every language."""
+    if (note.get("kind") != "ci_check"
+            or note.get("why") not in ("red", "new_diagnostics")
+            or not isinstance(reading, dict) or reading.get("green")):
+        return []
+    diags = list(reading.get("diagnostics") or [])
+    if not diags or not set(diags) <= set(handed):
+        return []
+    cwd = str(note.get("cwd") or ".").strip().rstrip("/")
+    pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+    files = sorted({os.path.normpath(pre + k.split("\t", 1)[0])
+                    for k in diags})
+    if all(_is_test_file(f, globs)
+           and not _redrive_exists_at(repo, base, f)
+           and _redrive_exists_at(repo, head, f) for f in files):
+        return files
+    return []
+
+
+def _redrive_ci_record_handed(rec: dict, notes: Iterable[dict]) -> None:
+    """Add the diagnostics of every `ci_check` note in `notes` — a group's
+    live notes, once its worker ran — to `rec["ci_handed"][<check id>]`,
+    sorted: what `_redrive_ci_unclosable` reads as already handed."""
+    handed = rec.setdefault("ci_handed", {})
+    for n in notes:
+        if n.get("kind") != "ci_check" or not n.get("diagnostics"):
+            continue
+        cid = str(n.get("id"))
+        handed[cid] = sorted(set(handed.get(cid) or [])
+                             | {str(k) for k in n["diagnostics"]})
 
 
 def _redrive_items_passing_at(st: "State", notes: Iterable[dict],
@@ -87266,12 +87352,15 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
                            round_bf: Iterable[str],
                            keep_both_open: Iterable[str] = (),
                            round_kb: Iterable[str] = (),
-                           passing: Iterable[str] = ()) -> bool:
+                           passing: Iterable[str] = (),
+                           settled: Iterable[str] = ()) -> bool:
     """Whether a routed note is still open at its group's start, by its
     kind's `open` rule (`_REDRIVE_ROUTES`): a shown set's file still
     failing (`failing`, the keys of F; a control only with a set file), a
     held-back one still failing (`held`, the keys of H), a red check not
-    cleared by the start's kept measurement (`cleared`), a solution defect
+    cleared by the start's kept measurement (`cleared`) and not settled
+    there as no kept change can close it (`settled`,
+    `_redrive_ci_unclosable`), a solution defect
     no earlier kept group drove (`closed`), a base-form note still open and
     not yet driven this round (`base_forms_open`, `round_bf`), a keep-both
     note still open and not yet driven this round (`keep_both_open`,
@@ -87296,7 +87385,7 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return (key not in passing and kb not in keep_both_open
                 and kb not in round_kb)
     if rule == "uncleared":
-        return key not in cleared
+        return key not in cleared and key not in settled
     if rule == "undriven":
         return key not in closed
     if rule == "base_form":
@@ -99118,6 +99207,12 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         leerie_dir, st, caps, {**models, "implementer": model}, staging,
         members, drive["note"], effort=effort, label=label, bin_dir=bin_dir,
         db=db, sid=sid, continue_note=continue_note)
+    # Its worker ran with its red checks' diagnostics: a later group handed
+    # the same ones can close nothing more when they lie in the run's own
+    # tests (#958). A worker error or timeout is no attempt: it hands
+    # nothing.
+    if not ge["implementer"].get("error"):
+        _redrive_ci_record_handed(rec, drive["live"])
     objs = _redrive_probe_objections(
         ge["implementer"].pop("probe_objections", None), probe_sets)
     if objs:
@@ -99688,6 +99783,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("keep_both_open", [])
     rec.setdefault("keep_both_driven", {})
     rec.setdefault("probe_objections", [])
+    rec.setdefault("ci_handed", {})
+    rec.setdefault("ci_unclosable", {})
     # A withdrawn probe's item whose re-judge an interruption cut off still
     # reads unmet by that probe: it is read first, on the tree staging is
     # on, as the group would have (DESIGN §8 *A probe the task does not ask
@@ -100245,6 +100342,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # kept measurement of this group's start, which an earlier
                 # group's ratchet took — never run again for it.
                 cleared: set[str] = set()
+                settled: set[str] = set()
                 gchecks = [n for n in g["notes"] if n["kind"] == "ci_check"]
                 gitems = [n for n in g["notes"] if n["kind"] == "unmet_item"]
                 # The group's start, read once for the checks and the items.
@@ -100258,12 +100356,50 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                else [])
                     cleared = (_redrive_checks_cleared(
                         st, caps, gchecks, at, touched) if at else set())
+                    readings = (_redrive_checks_read(
+                        st, caps, [n for n in gchecks
+                                   if n["key"] not in cleared], at, touched)
+                        if at else {})
+                    # A check located only in tests the run added, each of
+                    # its diagnostics already handed to a group whose worker
+                    # ran: no change a group may keep can close it, so it is
+                    # recorded once and handed to no one (DESIGN §8 *A red
+                    # check no kept change can close is handed once, then
+                    # settled*, #958).
+                    globs = resolve_test_file_globs(st.repo_root)
+                    for n in gchecks:
+                        files = _redrive_ci_unclosable(
+                            staging, str(_diff_base(st)), at, n,
+                            readings.get(n["key"]),
+                            rec["ci_handed"].get(str(n.get("id"))) or [],
+                            globs)
+                        if not files:
+                            continue
+                        settled.add(n["key"])
+                        diags = readings[n["key"]]["diagnostics"]
+                        cid = str(n.get("id"))
+                        if (rec["ci_unclosable"].get(cid) or {}).get(
+                                "diagnostics") != diags:
+                            rec["ci_unclosable"][cid] = {
+                                "reason": CI_UNCLOSABLE_REASON,
+                                "diagnostics": diags, "files": files,
+                                "round": rnd, "group": gi, "sha": at}
+                            log(f"  delivery re-drive r{rnd} g{gi}: merge "
+                                f"check {cid} is red only in test file(s) "
+                                f"this run added ({', '.join(files)}), and "
+                                "every diagnostic was already handed to a "
+                                "round — no change a round may keep can "
+                                "close it: settled, handed to no later group "
+                                f"({CI_UNCLOSABLE_REASON})")
                 if cleared:
                     ge["checks_cleared"] = sorted(
                         n["id"] for n in gchecks if n["key"] in cleared)
                     log(f"  delivery re-drive r{rnd} g{gi}: merge check(s) "
                         f"{', '.join(ge['checks_cleared'])} green on its "
                         "start — not handed on")
+                if settled:
+                    ge["checks_settled"] = sorted(
+                        n["id"] for n in gchecks if n["key"] in settled)
                 # A solution defect is re-checked by its record (rules 1,
                 # 3): an earlier kept group of this round may have driven it.
                 closed = sorted(n["key"] for n in g["notes"]
@@ -100291,7 +100427,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     n, failing=F, held=H, cleared=cleared, closed=closed,
                     base_forms_open=bf_open, round_bf=round_bf,
                     keep_both_open=kb_open, round_kb=round_kb,
-                    passing=passing)]
+                    passing=passing, settled=settled)]
                 # A base-form escalation is driven alone: the model it is
                 # escalated to works on those cases only (DESIGN §8 *A fix that
                 # keeps both, on opus when sonnet could not*).

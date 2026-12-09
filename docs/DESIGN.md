@@ -23883,6 +23883,46 @@ that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.
 
+**A red check no kept change can close is handed once, then settled.**
+*Issue #958.* **Invariant:** *a re-drive hands a finding to a group only if
+some change that group may keep can close it; a red merge check located
+only in tests the run added, which a group was already handed, is recorded
+once with a typed reason and handed to no later group.* The licences above
+are every change a round may keep for a red merge check whose located
+diagnostics all lie in test files the run added (test-shaped by the
+repository's test globs, absent at the run's base, present at the group's
+start): a change to the code anywhere, and the layout of the named test.
+They are the same for every group and every round, so once a group whose
+worker ran was handed each of those diagnostics, a later group handed the
+same note can do nothing the first could not (a worker error or timeout
+is no attempt: its group hands nothing, and the next group is handed the
+note) — its fix, if the check needs
+a token of the run's test changed (a non-null assertion, an unused name, a
+type annotation), is a breach that is given back or rolled back, and a
+suppression elsewhere is the unrelated change a required item forbids.
+Found on the real path in a TypeScript run: a lint gate red on four
+`noNonNullAssertion` diagnostics in the run's own test was handed to every
+group of rounds 1, 2, 3 and 5; two workers said in their own words that no
+allowed edit could close it, and the draws those groups charged exhausted
+the budget before other notes were driven. So the check is read at each
+group's start, from the kept measurement of that start — the reading that
+decides whether it is cleared, every located diagnostic of it, never the
+truncated list a note carries: when that reading is red, names at least
+one diagnostic, every one of them lies in a test file the run added, and
+every one was in a `ci_check` note a group whose worker ran was handed, the
+check is settled. It is recorded once in the re-drive record
+(`ci_unclosable`, reason `diagnostics_only_in_run_added_tests`, with its
+diagnostics, files and where it was settled), handed to no later group, and
+charges no draw; the run stays `unconverged` on it, and the outcome names
+it with its reason. Anything else keeps it routed as before: a diagnostic
+in another file (a change to the code may close it), a diagnostic no group
+was handed yet (its first group may close it by layout or by code), a red
+gate that located nothing, a fired coverage threshold, or a start with no
+kept reading (no verdict is read from a measurement that was not taken).
+Settling decides nothing about the check: it is still red, and a later
+measurement that reads it green, or reads a diagnostic outside the run's
+tests, reads it as it is.
+
 **A breach the group's own commit made is decided, and given back, at
 once.** *Issues #861, #892.* **Invariant:** *every rollback rule whose
 inputs are the group's own commits alone — paths and blobs — is read, for
