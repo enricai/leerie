@@ -32193,7 +32193,10 @@ the evidence, and its answer is applied by code:
    and the repository and outside sources pull apart. Code checks every
    `code`, `task`, `report` and `history` quote verbatim (whitespace
    collapsed) against the file at the base, the task, the referenced file or
-   the commit it names; a `web` quote is not checked. Where that text embeds
+   the commit it names — that commit's message and patch, or a file of its
+   tree: the resolver reads code *at* a commit as well as what a commit
+   changed, and a quote of lines a commit left untouched is no less verbatim
+   at that commit; a `web` quote is not checked. Where that text embeds
    a unified diff, each hunk line's first column (`+`, `-` or space) is the
    diff's format, not its content, so the quote is also checked against the
    text with that column removed from every hunk line: a quote spanning two
