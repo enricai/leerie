@@ -38479,20 +38479,23 @@ def _ensure_orchestrator_bytecode() -> None:
 def _forbidden_command_hook_settings(forbidden: list[str | dict],
                                      deny_kills: bool = False,
                                      reader: dict | None = None,
-                                     probe_shell: dict | None = None
+                                     probe_shell: dict | None = None,
+                                     test_runs: dict | None = None
                                      ) -> str | None:
     """The `--settings` JSON carrying the PreToolUse hook, or None when the
     task forbids nothing, kills are not denied, the worker is no reader
     (`reader`: `_reader_hook_payload`, DESIGN §8 *A reader's grant holds in
     every shape the shell composes it*) and no falsifier (`probe_shell`:
     `_falsifier_shell_payload`, DESIGN §8 *A falsifier's shell runs its
-    probe and reads*). The payload travels
+    probe and reads*) and no judgment worker granted the test runner
+    (`test_runs`: `_test_runs_payload`, DESIGN §9 *An advisory whole-PR
+    review feeds the final conformer*). The payload travels
     base64-encoded in the hook's own argv — no file is shared with the
     worker, so no ownership question arises on any runtime. The
     orchestrator's own interpreter runs it, so the hook imports exactly the
     leerie the orchestrator is running."""
     if (not forbidden and not deny_kills and reader is None
-            and probe_shell is None):
+            and probe_shell is None and test_runs is None):
         return None
     # The hook loads leerie from the bytecode this makes, never compiling it
     # before every Bash call; here, so every producer of the hook (each
@@ -38509,6 +38512,8 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
         body["reader"] = reader
     if probe_shell is not None:
         body["probe_shell"] = probe_shell
+    if test_runs is not None:
+        body["test_runs"] = test_runs
     payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode(
         "ascii")
     command = " ".join(shlex.quote(w) for w in (
@@ -38858,25 +38863,29 @@ def _pin_cli_settings(cmd: list[str], pinned: Mapping[str, str]
 
 def _hook_payload(raw: object
                   ) -> tuple[list[str | dict], bool, dict | None,
-                             dict | None]:
-    """(forbidden entries, deny kills, reader grant, falsifier shell) from
-    the hook's decoded payload. A bare list is the forbidden-commands-only
-    shape; an entry is a command string or a scoped `_process_constraints`
-    entry; the reader grant is `_reader_hook_payload`'s and the falsifier's
-    shell `_falsifier_shell_payload`'s, each None when absent."""
+                             dict | None, dict | None]:
+    """(forbidden entries, deny kills, reader grant, falsifier shell, test
+    runs) from the hook's decoded payload. A bare list is the
+    forbidden-commands-only shape; an entry is a command string or a scoped
+    `_process_constraints` entry; the reader grant is
+    `_reader_hook_payload`'s, the falsifier's shell
+    `_falsifier_shell_payload`'s and the test runs `_test_runs_payload`'s,
+    each None when absent."""
     if isinstance(raw, list):
         return ([c for c in raw if _forbidden_spec(c) is not None], False,
-                None, None)
+                None, None, None)
     if isinstance(raw, dict):
         f = raw.get("forbidden")
         reader = raw.get("reader")
         shell = raw.get("probe_shell")
+        runs = raw.get("test_runs")
         return ([c for c in f if _forbidden_spec(c) is not None]
                 if isinstance(f, list) else [],
                 raw.get("kills") is True,
                 reader if isinstance(reader, dict) else None,
-                shell if isinstance(shell, dict) else None)
-    return [], False, None, None
+                shell if isinstance(shell, dict) else None,
+                runs if isinstance(runs, dict) else None)
+    return [], False, None, None, None
 
 
 # --- A reader's grant in every shape (DESIGN §8 *A reader's grant holds in
@@ -39244,6 +39253,145 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
     return False
 
 
+# --- A judgment worker's test runner runs only the files it names (DESIGN §9
+# *An advisory whole-PR review feeds the final conformer*) ---
+#
+# A worker granted the runner with any arguments ran it over a whole source
+# directory and a filename prefix matching 474 files, ~118 of a reviewer's 148
+# minutes, while "run it on specific test files" stood only in its prompt.
+# Decided by the forbidden-command hook on paths and the repository's test
+# globs, never on a runner's option table.
+
+# An expansion or substitution: what the word holds is not read here.
+_TEST_RUN_EXPANSION_CHARS = frozenset("$`")
+# Glob characters: in a path they may name many files. After `::` (a case
+# id, `test_x[1]`) or in an option's value they may name none.
+_TEST_RUN_GLOB_CHARS = frozenset("*?[")
+
+
+def _test_run_globbed(path: str, cwd: str) -> bool:
+    """Whether `path`, a word's path part, may name files by a glob: it
+    holds a glob character and either a `/` or a match beneath `cwd`."""
+    if not any(c in path for c in _TEST_RUN_GLOB_CHARS):
+        return False
+    return "/" in path or bool(_glob_beneath(Path(cwd), path))
+
+
+def _test_runs_payload(allowed_tools: str,
+                       repo_root: str | Path) -> dict | None:
+    """The test-run grant the hook checks a judgment worker's runner calls
+    by: `{runners: [normalised argv heads], globs}`, or None when the worker
+    has bare `Bash` (an acting worker), no Bash rule, or no granted spelling
+    of the canonical runner. Total, as `_full_suite_rule_patterns` is: it is
+    read inside every `claude_p` call from the target repository's files."""
+    reader = _reader_hook_payload(allowed_tools)
+    if reader is None:
+        return None
+    try:
+        forms = _full_suite_runners(_canonical_test_command(Path(repo_root)))
+        globs = resolve_test_file_globs(Path(repo_root))
+    except Exception as e:
+        _warn_full_suite_deny_skipped_once(e)
+        return None
+    heads: list[list[str]] = []
+    for form in forms:
+        if not any(_rule_matches(f"{form} x", body)
+                   for body in reader["allow"]):
+            continue
+        argvs = _forbidden_argvs(form)
+        head = _forbidden_runner_canon(argvs[0]) if argvs else []
+        if head and head not in heads:
+            heads.append(head)
+    return {"runners": heads, "globs": globs} if heads else None
+
+
+def _test_run_notice() -> str:
+    """The notice paired with the test-run grant (#292) and the tail of the
+    hook's deny reason."""
+    return ("YOUR TEST RUNNER RUNS ONLY THE TEST FILES YOU NAME: every "
+            "operand must be an existing test file, named literally by its "
+            "path in your checkout (a `::case` suffix and options may "
+            "follow). A directory, a glob, a variable, a filename prefix or "
+            "a name filter with no file is refused. Leerie measured this "
+            "commit's tests itself; its per-file results are in your user "
+            "message, so run only the files a suspicion needs.")
+
+
+def _test_run_refusal(command: object, runs: Mapping, *, root: str,
+                      cwd: str) -> str | None:
+    """Why `command` is a run of the granted test runner the grant refuses,
+    or None (DESIGN §9 *An advisory whole-PR review feeds the final
+    conformer*). Every operand of a runner invocation must resolve, from
+    the cwd, inside `root`, to an existing test-case file; the word after
+    an option may instead be that option's value, unless it is a directory,
+    a filename prefix or a glob that may name files (`_test_run_globbed`);
+    no word holds an expansion; at least one test-case file must be named.
+    Mechanical strings and paths only."""
+    if not isinstance(command, str):
+        return None
+    heads = [h for h in runs.get("runners") or [] if isinstance(h, list) and h]
+    globs = [g for g in runs.get("globs") or [] if isinstance(g, str)]
+    root_r = os.path.realpath(root)
+    cur = cwd
+    for argv in _forbidden_argvs(command):
+        argv = _forbidden_runner_canon(argv)
+        if argv[:1] == ["cd"] and len(argv) == 2:
+            cur = os.path.realpath(os.path.join(cur, argv[1]))
+            continue
+        head = next((h for h in heads if argv[:len(h)] == h), None)
+        if head is None:
+            continue
+        named = False
+        value_ok = False
+        for w in argv[len(head):]:
+            if any(c in w for c in _TEST_RUN_EXPANSION_CHARS):
+                return f"`{w}` is not a literal path"
+            if w == "--":
+                value_ok = False
+                continue
+            if w.startswith("-"):
+                v = w.split("=", 1)[1] if "=" in w else ""
+                if v and (os.path.isdir(os.path.join(cur, v))
+                          or _test_run_globbed(v.split("::", 1)[0], cur)):
+                    return f"`{w}` names a directory or a glob"
+                value_ok = "=" not in w
+                continue
+            path = w.split("::", 1)[0]
+            if path.startswith("~"):
+                return f"`{w}` is not a literal path"
+            if any(c in path for c in _TEST_RUN_GLOB_CHARS):
+                if not value_ok or _test_run_globbed(path, cur):
+                    return f"`{w}` is a glob"
+                value_ok = False
+                continue
+            p = os.path.realpath(os.path.join(cur, path))
+            if p != root_r and not p.startswith(root_r + os.sep):
+                return f"`{w}` is outside your checkout"
+            rel = os.path.relpath(p, root_r)
+            if os.path.isfile(p) and _is_test_case_file(rel, globs):
+                named = True
+            elif os.path.isdir(p):
+                return f"`{w}` is a directory"
+            elif os.path.exists(p):
+                if not value_ok:
+                    return f"`{w}` is not a test file"
+            elif not value_ok:
+                return f"`{w}` names no file"
+            else:
+                # `p` is resolved, so its parent holds no link to follow.
+                parent, base = os.path.split(p)
+                try:
+                    names = _listdir_beneath(Path(root_r), Path(parent))
+                except OSError:
+                    names = []
+                if any(e.startswith(base) for e in names):
+                    return f"`{w}` is a filename prefix"
+            value_ok = False
+        if not named:
+            return "the run names no test file"
+    return None
+
+
 # --- A base-tree reader's git names only the commits it is given (DESIGN §8)
 #
 # A grant only pre-approves: the CLI approves read-only git with no grant
@@ -39513,12 +39661,16 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
     kills processes by name; else, for a reader, allow one its grant holds
     (`_reader_command_granted`); else, for a falsifier, deny one its shell
     grant does not hold (`_probe_run_granted`; DESIGN §8 *A falsifier's
-    shell runs its probe and reads*). Always returns 0 and fails open — a
+    shell runs its probe and reads*); and deny a judgment worker's run of
+    its test runner over anything but test files it names
+    (`_test_run_refusal`; DESIGN §9 *An advisory whole-PR review feeds the
+    final conformer*) — every deny before the reader's allow. Always
+    returns 0 and fails open — a
     matcher error, a malformed event or payload allows the call (the deny
     rules still stand); a crash here must not block every Bash call of a
     run. A command the grant cannot read is not granted: that is denied."""
     try:
-        forbidden, deny_kills, reader, shell = _hook_payload(
+        forbidden, deny_kills, reader, shell, runs = _hook_payload(
             json.loads(base64.b64decode(argv[1]).decode("utf-8")))
         event = json.load(stdin)
         command = ((event.get("tool_input") or {}).get("command")
@@ -39534,13 +39686,16 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                    if reader is not None and isinstance(
                        reader.get("revisions"), list)
                    and not hit and not kill else None)
+        root = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+        sweep = (_test_run_refusal(command, runs, root=root, cwd=cwd)
+                 if runs is not None and not hit and not kill
+                 and not foreign else None)
         granted = (reader is not None and not hit and not kill
-                   and not foreign
+                   and not foreign and not sweep
                    and _reader_command_granted(
                        command, reader,
                        root=os.environ.get("CLAUDE_PROJECT_DIR") or cwd,
                        cwd=cwd, env=os.environ))
-        root = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
         refused = (shell is not None and not hit and not kill
                    and not _reader_command_granted(
                        command, {"allow": shell.get("allow") or []},
@@ -39554,6 +39709,7 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
               "share this process table; stop your own background task "
               "with TaskStop, or `kill` a PID you saved" if kill else
               foreign if foreign else
+              f"{sweep} — {_test_run_notice()}" if sweep else
               _falsifier_shell_notice(shell) if refused else None)
     if reason:
         stdout.write(json.dumps({"hookSpecificOutput": {
@@ -39776,17 +39932,24 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # rest, so its notice goes with it from here, never apart (#292).
     probe_shell = (_falsifier_shell_payload(repo_root, state_data)
                    if worker == "falsifier" else None)
+    # A judgment worker granted the test runner runs only the test files it
+    # names (DESIGN §9 *An advisory whole-PR review feeds the final
+    # conformer*): the hook denies the rest, its notice goes with it.
+    test_runs = _test_runs_payload(allowed_tools, repo_root)
     notices = [] if worker in NOTICE_FREE_WORKERS else [
         n for n in (suite_notice, forbidden_notice,
                     PROCESS_KILL_NOTICE if deny_kills else None,
                     db_notice,
                     _falsifier_shell_notice(probe_shell)
-                    if probe_shell is not None else None) if n]
+                    if probe_shell is not None else None,
+                    _test_run_notice() if test_runs is not None else None)
+        if n]
     # A reader's grant decided in every shape the shell composes it (DESIGN
     # §8 *A reader's grant holds in every shape the shell composes it*).
     settings = _forbidden_command_hook_settings(
         forbidden, deny_kills,
-        _reader_hook_payload(allowed_tools, read_revisions), probe_shell)
+        _reader_hook_payload(allowed_tools, read_revisions), probe_shell,
+        test_runs)
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
@@ -82471,6 +82634,30 @@ def _record_pr_review_shown(st: "State") -> None:
     st.save()
 
 
+def _pr_review_test_results(st: "State", tree: str,
+                            paths: Iterable[str]) -> list[str]:
+    """The reviewer's lines of what leerie already measured (DESIGN §9 *An
+    advisory whole-PR review feeds the final conformer*): for each of
+    `paths` (the files of the reviewed commit) the test ledger has a result
+    for, the newest one, failing files first, each marked as measured on
+    this commit's `tree` or on another."""
+    newest: dict[str, tuple[bool, bool]] = {}
+    for measured, results in _test_ledger(st).items():
+        for f, ok in results.items():
+            newest[f] = (bool(ok), measured == tree)
+    held = set(paths)
+    shown = sorted((f for f in newest if f in held),
+                   key=lambda f: (newest[f][0], f))
+    head = ("LEERIE'S OWN TEST RESULTS (per test file, the newest result "
+            "leerie measured; a broad run would only repeat them):")
+    if not shown:
+        return [head, "- none recorded for this commit's test files.", ""]
+    return [head] + [
+        f"- `{f}`: {'passed' if newest[f][0] else 'FAILED'} "
+        f"({'on this commit' if newest[f][1] else 'on another tree'})"
+        for f in shown] + [""]
+
+
 async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                             efforts: dict[str, str | None], staging: Path,
                             base: str, head: str, name: str) -> dict:
@@ -82516,14 +82703,22 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     parts += ([f"- `{p} ...`" for p in prefixes] if prefixes else
               ["- none: this repository has no known build, lint or test "
                "command, so none is granted to you."])
-    parts += [f"The repository's test command is `{canonical}`; run it on "
-              "specific test files, never on the whole suite."
-              if canonical and any(canonical == p
-                                   or canonical.startswith(p + " ")
-                                   for p in prefixes) else
+    runner = bool(canonical) and any(canonical == p
+                                     or canonical.startswith(p + " ")
+                                     for p in prefixes)
+    parts += [f"The repository's test command is `{canonical}`; it runs "
+              "only test files you name by path — a directory, glob, "
+              "prefix or name filter alone is refused."
+              if runner else
               "No test runner is granted to you: do not try to run tests. "
-              "Confirm a suspicion by reading the code instead.", "",
-              "Review this PR and return your findings per your schema."]
+              "Confirm a suspicion by reading the code instead.", ""]
+    if runner:
+        tree = (await _git_out(staging, "rev-parse",
+                               f"{head}^{{tree}}")).strip()
+        paths = (await _git_out(staging, "ls-tree", "-r", "--name-only",
+                                head)).splitlines()
+        parts += _pr_review_test_results(st, tree, paths)
+    parts += ["Review this PR and return your findings per your schema."]
     record: dict = {"base": base, "head": head,
                     "model": models.get("pr_reviewer", MODEL_DEFAULT),
                     "effort": efforts.get("pr_reviewer"),

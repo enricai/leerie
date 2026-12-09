@@ -30336,7 +30336,29 @@ applies. The user message names exactly what it may run, and when the
 repo has no known test command it says that no test runner is granted.
 The prompt promises nothing the tools do not grant: in a smoke run the
 reviewer twice tried `python -m pytest`, which the prompt invited and no
-grant covered. Each finding is typed (`bug`,
+grant covered. *What it may run is checked, not asked.* A judgment worker
+granted the test runner, meaning its shell grant is a list of Bash rules
+and one of them reaches a spelling of the canonical runner, runs only test
+files it names. The PreToolUse hook that enforces the forbidden commands
+checks every invocation of the runner it reads, after the same unwrapping
+(`timeout`, `sh -c`, `python3 -m`). Every operand must resolve, in the
+worker's checkout, to an existing test-case file. The word after an option
+may also be that option's value, but never a directory and never a
+filename prefix. A directory, a glob or expansion, a prefix, or a run that
+names no test file at all (a name filter alone) is refused, and the
+refusal says which word and why. The rule keys on paths and the
+repository's test globs, never on a runner's option table, so it holds for
+any language. A prompt saying "run it on specific test files, never on the
+whole suite" did not hold. Measured on one run, the reviewer ran the
+runner over a whole source directory, over a filename prefix matching 474
+files, and over several prefixes, each to a 590–3000 s timeout. That was
+about 118 of its 148 minutes, and each shipping-tree review holds the
+delivery re-drive's re-decision until it returns. The reviews whose runner
+calls named files took 3–5 minutes. A broad run would only repeat what
+leerie already measured on that tree. So the user message also carries,
+for each test file of the checkout, the newest result the run's test
+ledger holds, and says whether it was measured on this commit's tree or on
+another. Each finding is typed (`bug`,
 `regression`, `unmet_requirement`, the item it bears on or none) and
 quotes the file at HEAD; code checks the quote verbatim against the
 file, and an item's quoted span against that item's text, and only a
