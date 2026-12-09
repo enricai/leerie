@@ -8,14 +8,15 @@ For each kept probe, return one entry in `pairs` with `kept` set to its number, 
 2. `opposite_outcomes` — the two cases expect opposite outcomes of one decision that code makes about its input: for example one expects two inputs merged and the other expects two inputs kept apart, one expects an input accepted and the other one rejected, one expects a value changed and the other expects it left alone. Two cases that expect the same kind of outcome on different inputs are not opposite.
 3. `separating_property` — in a few words, the property of the two cases' inputs that decides which outcome each gets (for example "the segment is all digits", "the segment looks random"). Empty when `opposite_outcomes` is false.
 4. `line_stated` — the task's own words name that property as what decides the outcome. Copy those words in `task_quote`, exactly as the task or an item has them (whitespace may differ); empty when false.
-5. `line_exact` — that property can be decided exactly, every time, from what the code is given: a fixed syntactic or semantic test such as "all digits", "a valid UUID", "a key present in the request". It is false when deciding it means estimating — by length, character mix, entropy, frequency, similarity, a threshold or any heuristic — so that some input can always be written that sits on the wrong side of whatever line the code draws.
+5. `line_side` — when `line_stated` is true, which probe's expected outcome the quoted words state for that probe's input: `new` when they state the new probe's outcome, `kept` when they state the kept probe's outcome, `neither` when they name the property but state neither outcome. `neither` when `line_stated` is false.
+6. `line_exact` — that property can be decided exactly, every time, from what the code is given: a fixed syntactic or semantic test such as "all digits", "a valid UUID", "a key present in the request". It is false when deciding it means estimating — by length, character mix, entropy, frequency, similarity, a threshold or any heuristic — so that some input can always be written that sits on the wrong side of whatever line the code draws.
 
 Evidence, which code checks mechanically; an entry whose quotes fail is not counted:
 
 - `new_quote`: the new probe's assertion line that states its expected outcome, copied exactly from the new probe's file.
 - `kept_quote`: the kept probe's assertion line that states its expected outcome, copied exactly from that kept probe's file.
 
-Do not judge which probe is right, whether either test is well written, or whether the code passes them today. Judge only what the two cases assert and what the task's words say.
+Apart from `line_side`, which reads only what the quoted words state, do not judge which probe is right, whether either test is well written, or whether the code passes them today. Judge only what the two cases assert and what the task's words say.
 
 `explanation`: a few sentences covering every pair.
 

@@ -8160,6 +8160,39 @@ then asked, settled `yes` and confirmed, its question's `context.sample`
 carrying `tradeoff` `holds`, and item 0 unmet. Both fail on origin/main
 (`assert True is False`: settled `yes`, the trade-off never checked;
 `KeyError: 'tradeoff'`: no judge called).
+Since #910 the "stated exact line" case carries `line_side` `new` on
+same-direction outcomes (a stated line now needs its side, and an
+opposite-outcome one withdraws the kept probe — covered below), and the
+registration's required set includes `line_side`.
+
+`tests/test_opposite_probes_never_both_enforced.py` (16 tests; DESIGN §8 *A
+confirmed probe's reading is the task's to settle*, point 5, #910), through
+the real `_run_delivery_detection` / `_falsify_items`, the re-drive's
+`_redrive_falsify_met` and the real `_run_delivery_redrive` (`Replay`), only
+`claude_p` stubbed: `_probe_tradeoff_status`'s table (stated, exact and
+`line_side` `new` holds, `kept` yields, `neither` or no side or a line not
+both stated and exact pulls, a pair not opposite or on another entry point
+holds, any failure unsettled) and the schema requiring `line_side`; a new
+probe whose stated line takes its side stays confirmed and withdraws item
+3's kept probe — out of the watched set, item 3's kept reads dropped and
+another item's kept, `withdrew` `[3]` on the verdict and the sample, the PR
+line naming both probes, the property and the task's words; on the re-check
+item 3's row sample carrying the kept probe is `confirmed: False` with
+`withdrawn{tradeoff, by_item: 0}` and `_falsifier_withdrawn` true; a sample
+the resolver settles `no` withdraws nothing; a stated line taking the kept
+probe's side leaves the new probe unconfirmed (`yields`, `yields_to` `[3]`),
+item 0 out of `unmet_final`, the watch untouched and the PR line naming
+both; words taking neither side pull. On the re-drive: item 1 unmet by a
+shown confirmed probe, the group handed it (`handed_probes`) makes it pass
+and flips item 0's confirmed probe, is rolled back, and the pair of the two
+keys is in `trade_pairs`; a pass starting with that pair recorded contests
+item 1 (`contested_probes` kind `probe_pair`, `other_item` 0, the outcome's
+`_redrive_contest_text` verbatim); plus `_redrive_flip_trade_pairs` on its
+own. With the status rule reverted, 5 fail; with the withdrawal hook in
+`_settle_readings` removed, 2 fail; with the flip pairs disabled in
+`roll_back_flips`, 1 fails. The file's test scratch must not sit inside the
+checkout: a confined probe run cannot read it, and pytest's directory scan
+then errors.
 
 `tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, §11 source (f),

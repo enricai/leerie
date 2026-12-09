@@ -6324,14 +6324,19 @@ SCHEMAS: dict[str, dict] = {
                     "additionalProperties": False,
                     "required": ["kept", "same_entry_point",
                                  "opposite_outcomes", "separating_property",
-                                 "line_stated", "line_exact", "task_quote",
-                                 "new_quote", "kept_quote"],
+                                 "line_stated", "line_side", "line_exact",
+                                 "task_quote", "new_quote", "kept_quote"],
                     "properties": {
                         "kept": {"type": "integer"},
                         "same_entry_point": {"type": "boolean"},
                         "opposite_outcomes": {"type": "boolean"},
                         "separating_property": {"type": "string"},
                         "line_stated": {"type": "boolean"},
+                        # Which probe's outcome a stated line's words state
+                        # (DESIGN §8 *A confirmed probe's reading is the
+                        # task's to settle*, point 5, #910).
+                        "line_side": {"type": "string",
+                                      "enum": ["new", "kept", "neither"]},
                         "line_exact": {"type": "boolean"},
                         "task_quote": {"type": "string"},
                         "new_quote": {"type": "string"},
@@ -10250,8 +10255,11 @@ def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
     new probe that pulls against a kept probe is a trade-off, not unmet
     evidence*): each `probe_tradeoffs` entry whose status is `pulls`, once
     per key — the item's probe, and each kept probe it pulls against with
-    the input property between them — then who places the line. [] when
-    none. Never raises."""
+    the input property between them — then who places the line; then the
+    pairs on a line the task's words decide (DESIGN §8 point 5, #910): each
+    `yields` entry's new probe, not counted against the kept probe the words
+    back, and each kept probe a `holds` entry withdrew (`withdrew`), with
+    the property and the task's words. [] when none. Never raises."""
     raw = state.get("probe_tradeoffs") if isinstance(state, dict) else None
     lines: list[str] = []
     seen: set[str] = set()
@@ -10276,12 +10284,51 @@ def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
                 f"(\"{_pr_entry(p_.get('case_name'))}\", "
                 f"{_pr_code(p_.get('kept_quote'))}), on "
                 f"{_pr_entry(p_.get('separating_property'))}")
-    if not lines:
-        return []
-    return ["Each probe below fails on this tree, but it and a probe the run "
-            "kept passing pin opposite sides of a line the task's words do "
-            "not fix. The run kept the kept probes and did not re-drive "
-            "these; where the line falls is a person's call.", "", *lines]
+    # A line the task's words decide (DESIGN §8 point 5, #910): the probe on
+    # the other side of it is no evidence, new or kept.
+    decided: list[str] = []
+    seen = set()
+    for v in raw if isinstance(raw, list) else []:
+        if not (isinstance(v, dict) and v.get("status") in ("yields", "holds")
+                and str(v.get("key") or "") not in seen):
+            continue
+        seen.add(str(v.get("key") or ""))
+        new = (f"item {_pr_entry(str(v.get('item_index')))}'s probe "
+               f"{_pr_code(v.get('probe_test_file'))} "
+               f"(\"{_pr_entry(v.get('case_name'))}\", "
+               f"{_pr_code(v.get('assertion_quote'))})")
+        for p_ in v.get("pairs") or []:
+            if not isinstance(p_, dict):
+                continue
+            kept = (f"item {_pr_entry(str(p_.get('item_index')))}'s kept "
+                    f"probe {_pr_code(p_.get('probe_test_file'))} "
+                    f"(\"{_pr_entry(p_.get('case_name'))}\", "
+                    f"{_pr_code(p_.get('kept_quote'))})")
+            words = (f"on {_pr_entry(p_.get('separating_property'))}, the "
+                     f"task says: \"{_pr_entry(p_.get('task_quote'))}\"")
+            if v.get("status") == "yields" and p_.get("status") == "yields":
+                decided.append(f"- {new[0].upper()}{new[1:]} was not counted "
+                               f"as unmet: it expects the opposite of {kept} "
+                               f"{words}")
+            elif (v.get("status") == "holds" and p_.get("withdraws_kept")
+                  and p_.get("item_index") in (v.get("withdrew") or [])):
+                decided.append(f"- {kept[0].upper()}{kept[1:]} was withdrawn "
+                               f"as evidence: {new} expects the opposite "
+                               f"{words}")
+    out: list[str] = []
+    if lines:
+        out += ["Each probe below fails on this tree, but it and a probe the "
+                "run kept passing pin opposite sides of a line the task's "
+                "words do not fix. The run kept the kept probes and did not "
+                "re-drive these; where the line falls is a person's call.",
+                "", *lines]
+    if decided:
+        out += [*([""] if out else []),
+                "Each pair below drives one entry point to opposite outcomes "
+                "on a line the task's own words decide; the probe on the "
+                "other side of those words is not evidence and was not "
+                "re-driven.", "", *decided]
+    return out
 
 
 def _format_pr_end_state_section(state: dict) -> str:
@@ -10295,7 +10342,8 @@ def _format_pr_end_state_section(state: dict) -> str:
     accepted by the operator` (`_pr_operator_accepted_lines`), `## Scope reading`
     (the run took the broad reading of a task that reads two ways:
     `_pr_scope_reading_lines`), `## Trade-offs between required items` (a
-    falsifier probe pulling against a kept probe:
+    falsifier probe pulling against a kept probe, or set aside by a line
+    the task's words decide:
     `_pr_probe_tradeoff_lines`),
     `## Intent decisions` (`_pr_intent_lines`, DESIGN §11),
     `## Needs human verification` (typed external resources only),
@@ -84950,18 +84998,25 @@ def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
 
 
 def _probe_tradeoff_status(pair: dict, failures: list[str]) -> str:
-    """`pulls` when the pair verified, both probes drive the same entry
-    point and expect opposite outcomes, and the line between them is not
-    both stated by the task and decidable exactly; `unsettled` with
-    failures; else `holds`."""
+    """`unsettled` with failures. A verified pair whose probes drive the
+    same entry point to opposite outcomes is decided by the line between
+    them: stated by the task, decidable exactly, and its words stating the
+    new probe's outcome (`line_side` `new`) `holds`; the same with the kept
+    probe's (`kept`) `yields`; anything else `pulls` (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*, points 4 and 5).
+    Any other verified pair `holds`."""
     if failures:
         return "unsettled"
-    if (pair.get("same_entry_point") is True
-            and pair.get("opposite_outcomes") is True
-            and not (pair.get("line_stated") is True
-                     and pair.get("line_exact") is True)):
-        return "pulls"
-    return "holds"
+    if not (pair.get("same_entry_point") is True
+            and pair.get("opposite_outcomes") is True):
+        return "holds"
+    if pair.get("line_stated") is True and pair.get("line_exact") is True:
+        side = pair.get("line_side")
+        if side == "new":
+            return "holds"
+        if side == "kept":
+            return "yields"
+    return "pulls"
 
 
 async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
@@ -84971,10 +85026,11 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     `rec` against every probe the run kept and still measures passing (the
     ratchet's watched set, any item: `_ratchet_watch`), appended to
     `probe_tradeoffs` — or the one already there for the same task and
-    probes (a call that failed is asked again). `status` `pulls` when any
-    kept probe's pair pulls (DESIGN §8 *A new probe that pulls against a
-    kept probe is a trade-off, not unmet evidence*); a new probe or every
-    kept probe unreadable makes no call and is `unsettled`."""
+    probes (a call that failed is asked again). `status` `yields` when any
+    kept probe's pair yields, else `pulls` when any pulls (DESIGN §8 *A new
+    probe that pulls against a kept probe is a trade-off, not unmet
+    evidence*, and point 5 after it); a new probe or every kept probe
+    unreadable makes no call and is `unsettled`."""
     task = str(st.data.get("task") or "")
     saved = rec.get("probe_saved") if isinstance(rec.get("probe_saved"),
                                                  dict) else {}
@@ -84990,6 +85046,7 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
         if src is not None:
             kept.append({
                 "item_index": j, "file": str(smp["probe_saved"]["file"]),
+                "dir": str(smp["probe_saved"]["dir"]),
                 "case_name": str(smp.get("case_name")
                                  or smp.get("case_id") or ""),
                 "assertion_quote": str(smp.get("assertion_quote") or ""),
@@ -85045,26 +85102,118 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
         seen.add(k)
         x = kept[k]
         fails = _probe_tradeoff_check(p_, new["src"], x["src"], texts)
+        status = _probe_tradeoff_status(p_, fails)
         pairs.append({
             "kept": k, "item_index": x["item_index"],
             "case_name": x["case_name"][:cut],
             "assertion_quote": x["assertion_quote"][:cut],
-            "probe_test_file": x["file"],
+            "probe_test_file": x["file"], "probe_dir": x["dir"],
             **{f: p_.get(f) for f in ("same_entry_point",
                                       "opposite_outcomes", "line_stated",
-                                      "line_exact")},
+                                      "line_exact", "line_side")},
             **{f: _ws_norm(str(p_.get(f) or ""))[:cut] for f in (
                 "separating_property", "task_quote", "new_quote",
                 "kept_quote")},
-            "failures": fails, "status": _probe_tradeoff_status(p_, fails)})
+            "failures": fails, "status": status,
+            # The kept probe expects the opposite of a line the task's
+            # words decide for the new one (DESIGN §8 point 5, #910).
+            "withdraws_kept": (status == "holds"
+                               and p_.get("same_entry_point") is True
+                               and p_.get("opposite_outcomes") is True)})
     statuses = {p_["status"] for p_ in pairs}
     out.update(pairs=pairs,
                explanation=str(res.get("explanation") or "")[:cut],
-               status=("pulls" if "pulls" in statuses
-                       else "holds" if "holds" in statuses else "unsettled"))
+               status=next((s_ for s_ in ("yields", "pulls", "holds")
+                            if s_ in statuses), "unsettled"))
     verdicts.append(out)
     st.save()
     return out
+
+
+def _probe_tradeoff_withdraw_kept(st: "State", v: dict, i: int) -> list[int]:
+    """Withdraw as evidence each kept probe a `withdraws_kept` pair of the
+    verdict `v` (on item `i`'s confirmed sample) names (DESIGN §8 *A
+    confirmed probe's reading is the task's to settle*, point 5): it leaves
+    the watched set, every confirmed sample of its item's
+    `delivery_gate.items` row whose saved probe is the pair's is marked
+    unconfirmed with `withdrawn{tradeoff, by_item}`, and its item's kept
+    reads are dropped, so the item is read again without it. Returns the
+    items whose kept probe was withdrawn."""
+    watch = _ratchet_watch(st)
+    gate = st.data.get("delivery_gate")
+    rows = {r.get("item_index"): r
+            for r in ((gate.get("items") or []) if isinstance(gate, dict)
+                      else []) if isinstance(r, dict)}
+    gone: set[int] = set()
+    marked = False
+    for p_ in v.get("pairs") or []:
+        if not (isinstance(p_, dict) and p_.get("withdraws_kept")):
+            continue
+        j = p_.get("item_index")
+        where = (str(p_.get("probe_dir")), str(p_.get("probe_test_file")))
+
+        def same(smp: object) -> bool:
+            saved = smp.get("probe_saved") if isinstance(smp, dict) else None
+            return isinstance(saved, dict) and (
+                str(saved.get("dir")), str(saved.get("file"))) == where
+        drop = [(j, e["sample"]) for e in watch.get(j) or []
+                if same(e["sample"])]
+        if drop:
+            _ratchet_watch_drop(st, drop)
+            gone.add(j)
+        fi = (rows.get(j) or {}).get("falsifier")
+        samples = fi.get("samples") or [] if isinstance(fi, dict) else []
+        for s_ in samples:
+            if isinstance(s_, dict) and s_.get("confirmed") and same(s_):
+                s_["confirmed"] = False
+                s_["withdrawn"] = {"tradeoff": v.get("key"), "by_item": i}
+                fi["confirmed"] = any(isinstance(x, dict) and x.get(
+                    "confirmed") for x in samples)
+                gone.add(j)
+                marked = True
+    if gone:
+        # The verdict records what it withdrew: the PR names those alone.
+        v["withdrew"] = sorted(gone | set(v.get("withdrew") or []))
+        marked = True
+    if marked:
+        st.save()
+    if gone:
+        # The evidence changed, not the commit: no read made with the kept
+        # probe is reused (DESIGN §8 *A finished read of an item is reused
+        # on the commit it was made on*).
+        _drop_item_reads(st, gone)
+    return sorted(gone)
+
+
+def _falsifier_apply_tradeoffs(st: "State", done: dict) -> None:
+    """For every sample of `done` (`progress["items"]`) confirmed now whose
+    trade-off verdict `holds` and has not acted yet, withdraw the kept
+    probes its `withdraws_kept` pairs name (`_probe_tradeoff_withdraw_kept`),
+    recording them as `tradeoff.withdrew`. Run once the samples' readings
+    are settled, so a sample the resolver leaves unconfirmed withdraws
+    nothing."""
+    verdicts: dict[str, dict] = {}
+    for v in st.data.get("probe_tradeoffs") or []:
+        if (isinstance(v, dict) and v.get("key") and not v.get("error")
+                and v["key"] not in verdicts):
+            verdicts[v["key"]] = v
+    for k_, rec in done.items():
+        if not (isinstance(rec, dict) and str(k_).isdigit()):
+            continue
+        for s_ in rec.get("samples") or []:
+            t = s_.get("tradeoff") if isinstance(s_, dict) else None
+            if not (isinstance(t, dict) and s_.get("confirmed")
+                    and t.get("status") == "holds" and "withdrew" not in t
+                    and t.get("key") in verdicts):
+                continue
+            t["withdrew"] = _probe_tradeoff_withdraw_kept(
+                st, verdicts[t["key"]], int(k_))
+            if t["withdrew"]:
+                log(f"  delivery detection: item {k_}'s confirmed probe "
+                    f"{s_.get('case_name') or s_.get('case_id')}: the kept "
+                    f"probe(s) of item(s) {t['withdrew']} expect the "
+                    "opposite on a line the task's words decide its way — "
+                    "withdrawn as evidence")
 
 
 async def _falsify_items(st: "State", caps: dict, models: dict,
@@ -85112,6 +85261,10 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         if _falsifier_apply_readings(st, done):
             _stop_for_intent_questions(st)
             _falsifier_apply_readings(st, done)
+        # A sample confirmed now, on a line the task's words decide its way,
+        # withdraws the kept probe that expects the opposite (DESIGN §8
+        # point 5, #910).
+        _falsifier_apply_tradeoffs(st, done)
         if persist is not None and done:
             persist(st, progress)
     _settle_readings()
@@ -85344,6 +85497,18 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                 log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
                     f"probe fails, but it pulls against the kept probe(s) of "
                     f"item(s) {pulls} — a trade-off, not counted as unmet")
+            elif v["status"] == "yields":
+                # Its outcome is the opposite of a line the task's words
+                # decide for a kept probe (DESIGN §8 point 5, #910).
+                rec["confirmed"] = False
+                rec["tradeoff"]["yields_to"] = sorted({
+                    p_["item_index"] for p_ in v.get("pairs") or []
+                    if p_.get("status") == "yields"})
+                log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
+                    "probe fails, but it expects the opposite of the kept "
+                    f"probe(s) of item(s) {rec['tradeoff']['yields_to']} on "
+                    "a line the task's words decide their way — not counted "
+                    "as unmet")
         contested = (_falsifier_reading_contested(res, normalized, i)
                      if rec.get("confirmed") else None)
         if contested:
@@ -87411,8 +87576,85 @@ def _redrive_own_probe_contests(pairs: Iterable[tuple[str, str]],
     return out
 
 
+def _redrive_handed_probe_keys(live: Iterable[dict]) -> list[dict]:
+    """`[{key, file}]`: each confirmed falsifier probe the `unmet_item` notes
+    of `live` hand a group — `key` `"<item_index>:<evidence key>"`, `file`
+    the note's probe file — in key order (DESIGN §8 *A confirmed probe's
+    reading is the task's to settle*, point 5)."""
+    out: dict[str, str] = {}
+    for n in live:
+        if n.get("kind") != "unmet_item":
+            continue
+        for k in n.get("evidence_keys") or ():
+            if str(k).startswith("falsifier:"):
+                out[f"{n.get('item_index')}:{k}"] = str(
+                    (n.get("probe") or {}).get("file") or "")
+    return [{"key": k, "file": out[k]} for k in sorted(out)]
+
+
+def _redrive_flip_trade_pairs(culprits: Iterable[tuple[list, int, dict]]
+                              ) -> list[tuple[str, str]]:
+    """The `(handed, flipped)` evidence-key pairs of flip culprits (DESIGN
+    §8 *A confirmed probe's reading is the task's to settle*, point 5): for
+    each `(handed_probes, item_index, sample)` — the culprit group's
+    `handed_probes`, the flipped item and its flipped confirmed sample —
+    each handed probe's key against the flipped probe's,
+    `"<item_index>:<_redrive_probe_key>"`. A flipped probe whose key reads
+    no saved probe pairs with nothing."""
+    out: set[tuple[str, str]] = set()
+    for handed, i, smp in culprits:
+        k = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+        if not k.startswith("falsifier:"):
+            continue
+        for h in handed:
+            hk = str(h.get("key") or "") if isinstance(h, dict) else ""
+            if hk and hk != f"{i}:{k}":
+                out.add((hk, f"{i}:{k}"))
+    return sorted(out)
+
+
+def _redrive_flip_pair_contests(pairs: Iterable[tuple[str, str]],
+                                culprits: Iterable[tuple[dict, dict]],
+                                groups: dict[tuple[int, int], dict]
+                                ) -> list[dict]:
+    """A `contested_probes` record per handed item of `pairs` (a flip trade
+    pair met a second time): kind `probe_pair`, the handed probe's file,
+    the item and case of the probe it flipped, and the culprit group, so
+    the handed probe is not driven again and the outcome names both."""
+    flipped = {}
+    for c, smp in culprits:
+        k = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+        flipped[f"{c['item_index']}:{k}"] = (c, smp)
+    out: dict[int, dict] = {}
+    for hk, fk in pairs:
+        h_item = int(hk.split(":", 1)[0])
+        if h_item in out or fk not in flipped:
+            continue
+        c, smp = flipped[fk]
+        ge = groups.get((c["round"], c["group"])) or {}
+        f = next((str(h.get("file") or "") for h in ge.get("handed_probes")
+                  or [] if isinstance(h, dict) and h.get("key") == hk), "")
+        out[h_item] = {"item_index": h_item, "kind": "probe_pair",
+                       "probe_test_file": f,
+                       "other_item": c["item_index"],
+                       "watched_case": str(smp.get("case_id") or ""),
+                       "tests": [], "round": c["round"],
+                       "group": c["group"]}
+    return [out[i] for i in sorted(out)]
+
+
 def _redrive_contest_text(c: dict) -> str:
     """A contested probe in words, for the outcome's reasons."""
+    if c.get("kind") == "probe_pair":
+        return (f"item {c.get('item_index')}: its confirmed falsifier probe "
+                f"{c.get('probe_test_file')} and item {c.get('other_item')}'s "
+                f"confirmed probe case {c.get('watched_case')} cannot both "
+                "pass with the approaches tried — making the first pass "
+                "turned the second from passing to failing twice (the last "
+                f"in round {c.get('round')}, group {c.get('group')}); each "
+                "change was rolled back and the probe is not driven again — "
+                "the two probes read the task two ways, a person decides; "
+                "the item stays unmet")
     if c.get("kind") == "own_probes":
         return (f"item {c.get('item_index')}: two of its confirmed falsifier "
                 f"probes cannot both pass with the approaches tried — making "
@@ -98669,6 +98911,23 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         rec.setdefault("flip_rollbacks", []).append({
             "group": label, "pre_sha": first["pre_sha"],
             "items": [c["item_index"] for c, _s in culprits]})
+        # The probe a culprit was handed and the probe its commit flipped
+        # are a trade pair; the same pair twice contests the handed probe
+        # (DESIGN §8 *A confirmed probe's reading is the task's to settle*,
+        # point 5, #910).
+        groups = {(r_, g_): ge_ for r_, g_, ge_ in kept}
+        flip_pairs = _redrive_flip_trade_pairs([
+            (groups[(c["round"], c["group"])].get("handed_probes") or [],
+             c["item_index"], smp) for c, smp in culprits])
+        again = [p_ for p_ in flip_pairs if p_ in trade_pairs]
+        trade_pairs.update(flip_pairs)
+        rec["trade_pairs"] = [list(p_) for p_ in sorted(trade_pairs)]
+        for c_ in _redrive_flip_pair_contests(again, culprits, groups):
+            if c_["item_index"] in _redrive_contests_by_item(
+                    rec["contested_probes"]):
+                continue
+            rec["contested_probes"].append(c_)
+            log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
         _redrive_read_by_detection_bar(st, [c["item_index"]
                                             for c, _s in culprits])
         have = {n["key"] for n in rec["pending_controls"]}
@@ -98861,6 +99120,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if any(n.get("escalation") for n in live):
                     live = [n for n in live if n.get("escalation")]
                 ge["notes"] = sorted({n["kind"] for n in live})
+                # The confirmed probes it is handed, so a later flip of
+                # another probe by its commit is a trade pair of the two
+                # (DESIGN §8 *A confirmed probe's reading is the task's to
+                # settle*, point 5, #910).
+                handed_probes = _redrive_handed_probe_keys(live)
+                if handed_probes:
+                    ge["handed_probes"] = handed_probes
                 if not live:
                     ge["skipped"] = "nothing_left"
                     _save()
