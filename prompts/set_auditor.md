@@ -91,19 +91,23 @@ Quotes are copied VERBATIM (whitespace may differ) from the named file:
 
 - `test_quote` — REQUIRED for `set_defect`: the lines of the test (or a set
   support file) that make it unsatisfiable. `file` is the set file's path.
+  When it does not apply: `{"file": "", "quote": ""}`.
 - `prod_quote` — REQUIRED for `harness_unreachable` and `coupling`: lines of
   production code on this tree showing the path the test misses or the
-  member production actually uses. `file` is a repository path.
+  member production actually uses. `file` is a repository path. When it
+  does not apply: `{"file": "", "quote": ""}`.
 - `task_quote` — REQUIRED for `contradicts_task` and
   `overspecified_mechanism`: the task/report text the case contradicts or
-  goes beyond (copied from the TASK in the payload).
+  goes beyond (copied from the TASK in the payload). When it does not
+  apply: `""`.
 - `failure_quote` — REQUIRED for `environment` and for a `set_harness`
   origin: the part of the case's failure message (from the payload) showing
-  the environmental cause, or the error the set's harness raised.
+  the environmental cause, or the error the set's harness raised. When it
+  does not apply: `""`.
 
-Leave quotes that do not apply as empty strings. `reason` says in one or two
-sentences why a correct fix cannot pass the case (for `set_defect`) or what
-the tree still gets wrong (for `implementation_gap`).
+Every quote is returned, in its own shape when it does not apply. `reason`
+says in one or two sentences why a correct fix cannot pass the case (for
+`set_defect`) or what the tree still gets wrong (for `implementation_gap`).
 
 Return only the JSON object per your schema, one entry per failing case,
 with `case` copied exactly from the payload.
