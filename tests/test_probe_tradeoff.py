@@ -239,7 +239,8 @@ class TestTheJudgesRegistration:
         assert set(pair["required"]) == {
             "kept", "same_entry_point", "opposite_outcomes",
             "separating_property", "line_stated", "line_side",
-            "line_exact", "task_quote", "new_quote", "kept_quote"}
+            "line_exact", "task_quote", "new_quote", "kept_quote",
+            "same_line_as"}
 
 
 KEPT2_CASE = "test_add_keeps_zero"

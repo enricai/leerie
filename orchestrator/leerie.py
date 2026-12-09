@@ -6332,7 +6332,8 @@ SCHEMAS: dict[str, dict] = {
                     "required": ["kept", "same_entry_point",
                                  "opposite_outcomes", "separating_property",
                                  "line_stated", "line_side", "line_exact",
-                                 "task_quote", "new_quote", "kept_quote"],
+                                 "task_quote", "new_quote", "kept_quote",
+                                 "same_line_as"],
                     "properties": {
                         "kept": {"type": "integer"},
                         "same_entry_point": {"type": "boolean"},
@@ -6348,6 +6349,11 @@ SCHEMAS: dict[str, dict] = {
                         "task_quote": {"type": "string"},
                         "new_quote": {"type": "string"},
                         "kept_quote": {"type": "string"},
+                        # The id of the answer already given (or the reading
+                        # already decided `yes`) that asks the same line,
+                        # "" for none (DESIGN §8 *A line is settled once per
+                        # item and kept probe, not once per probe file*).
+                        "same_line_as": {"type": "string"},
                     },
                 },
             },
@@ -85142,10 +85148,16 @@ def _probe_tradeoff_source(smp: object) -> str | None:
 
 
 def _probe_tradeoff_prompt(task: str, normalized: list[dict], new: dict,
-                           kept: list[dict]) -> str:
+                           kept: list[dict],
+                           readings: Sequence[dict] = ()) -> str:
     """The judge's whole input: the task, every required item with its
     parts, the new probe and each kept probe (numbered from 0), each with
-    its item, file, case, assertion and source."""
+    its item, file, case, assertion and source; under each kept probe the
+    answers already given for the new probe's item against it
+    (`x["earlier"]`, `_probe_tradeoff_answers`), and the item's readings
+    already decided `yes` (`readings`), so the judge can name the one
+    asking about the same line (DESIGN §8 *A line is settled once per item
+    and kept probe, not once per probe file*)."""
     out = ["TASK", "", task.strip(), "", "REQUIRED ITEMS", ""]
     for j, it in enumerate(normalized):
         text, parts = _item_text_parts(it)
@@ -85158,16 +85170,148 @@ def _probe_tradeoff_prompt(task: str, normalized: list[dict], new: dict,
         out += ["", f"{head}, for item {x['item_index']}: `{x['file']}`, "
                 f"case \"{x['case_name']}\", assertion: "
                 f"{x['assertion_quote']}", "", fence, x["src"], fence]
+        if x.get("earlier"):
+            out += ["", f"Answers already given for item "
+                    f"{new['item_index']}'s other probes against this kept "
+                    "probe:"]
+            for a in x["earlier"]:
+                out.append(
+                    f"[{a['id']}] separating property: "
+                    f"{a['separating_property']}; line_stated: "
+                    f"{json.dumps(a['line_stated'])}; line_exact: "
+                    f"{json.dumps(a['line_exact'])}; task_quote: "
+                    f"\"{a['task_quote']}\"; explanation: "
+                    f"{a['explanation']}")
+    if readings:
+        out += ["", f"READINGS OF ITEM {new['item_index']} ALREADY DECIDED "
+                "yes (the task requires what their probe asserts):"]
+        for r_ in readings:
+            out.append(f"[{r_['qid']}] case \"{r_['case_name']}\", "
+                       f"assertion: {r_['assertion_quote']} — reason: "
+                       f"{r_['reason']}")
+            out += [f"    quote: \"{qt}\"" for qt in r_.get("quotes") or []]
+    if readings or any(x.get("earlier") for x in kept):
+        out += ["", "For each pair, set same_line_as to the id of the answer "
+                "listed under that kept probe, or of a listed reading, that "
+                "asks about the same line — the same input property deciding "
+                "the same two outcomes — whatever the probes' concrete "
+                "values; otherwise \"\"."]
     return "\n".join(out) + "\n"
 
 
+def _probe_tradeoff_answers(st: "State", item_text: str,
+                            kept_sha: str) -> list[dict]:
+    """Every verified pair already recorded for the item whose sentence is
+    `item_text` against the kept probe whose source hashes to `kept_sha`,
+    in record order: `{id, separating_property, line_stated, line_exact,
+    task_quote, explanation}` (DESIGN §8 *A line is settled once per item
+    and kept probe, not once per probe file*)."""
+    out: list[dict] = []
+    for v in st.data.get("probe_tradeoffs") or []:
+        if not (isinstance(v, dict) and v.get("item_text") == item_text
+                and not v.get("error")):
+            continue
+        for p_ in v.get("pairs") or []:
+            if (isinstance(p_, dict) and p_.get("id")
+                    and p_.get("kept_src_sha") == kept_sha
+                    and not p_.get("failures")):
+                out.append({"id": p_["id"],
+                            **{f: p_.get(f) for f in (
+                                "separating_property", "line_stated",
+                                "line_exact", "task_quote")},
+                            "explanation": v.get("explanation") or ""})
+    return out
+
+
+def _probe_tradeoff_line_settled(st: "State",
+                                 pair: dict) -> tuple[str, str] | None:
+    """`(id, side)` settling `pair`'s line, or None. The pairs and readings
+    linked to it through verified `same_line_as` answers, transitively, are
+    one line. It is settled by a reading on it decided `yes` (the task
+    requires what the new probe asserts: side `new`), else by the first
+    recorded verified pair on it whose line is stated and exact with a
+    `line_side` of `new` or `kept` (DESIGN §8 *A line is settled once per
+    item and kept probe, not once per probe file*)."""
+    pairs = {p_["id"]: p_ for v in st.data.get("probe_tradeoffs") or []
+             if isinstance(v, dict)
+             for p_ in v.get("pairs") or []
+             if isinstance(p_, dict) and p_.get("id")}
+    pairs.setdefault(pair["id"], pair)
+    links: dict[str, set[str]] = {}
+    for pid, p_ in pairs.items():
+        other = str(p_.get("same_line_as") or "")
+        if other and not p_.get("failures"):
+            links.setdefault(pid, set()).add(other)
+            links.setdefault(other, set()).add(pid)
+    line, todo = {pair["id"]}, [pair["id"]]
+    while todo:
+        for nxt in links.get(todo.pop(), ()):
+            if nxt not in line:
+                line.add(nxt)
+                todo.append(nxt)
+    for node in sorted(line - set(pairs)):
+        if _intent_decision(st, node) == "yes":
+            return node, "new"
+    for pid, p_ in pairs.items():
+        if (pid in line and not p_.get("failures")
+                and p_.get("line_stated") is True
+                and p_.get("line_exact") is True
+                and p_.get("line_side") in ("new", "kept")):
+            return pid, str(p_["line_side"])
+    return None
+
+
+def _probe_tradeoff_apply_line(st: "State", pair: dict) -> bool:
+    """Decide a verified recorded pair on its line's settled answer
+    (`_probe_tradeoff_line_settled`), whatever this draw said of the line:
+    the pair records the settling id as `line_settled_by`, and its status
+    is `_probe_tradeoff_status` with that line stated, exact and on the
+    settled side — the draw's status kept as `drawn_status` when it
+    differs, and `withdraws_kept` following the new status (#910). A line
+    found stated once, or a reading the task was settled to require, is
+    never a trade-off again. Returns whether the status changed."""
+    if pair.get("failures") or not pair.get("id"):
+        return False
+    found = _probe_tradeoff_line_settled(st, pair)
+    if found is None or found[0] == pair["id"]:
+        return False
+    pair["line_settled_by"], side = found
+    status = _probe_tradeoff_status(
+        {**pair, "line_stated": True, "line_exact": True, "line_side": side},
+        [])
+    if status == pair.get("status"):
+        return False
+    pair.setdefault("drawn_status", pair.get("status"))
+    pair["status"] = status
+    pair["withdraws_kept"] = (status == "holds"
+                              and pair.get("same_entry_point") is True
+                              and pair.get("opposite_outcomes") is True)
+    return True
+
+
+def _probe_tradeoff_verdict_status(pairs: list[dict]) -> str:
+    """A verdict's status from its pairs': `yields` when any yields, else
+    `pulls` when any pulls, else `holds` when any holds, else `unsettled`
+    (#910)."""
+    statuses = {p_.get("status") for p_ in pairs if isinstance(p_, dict)}
+    return next((s_ for s_ in ("yields", "pulls", "holds")
+                 if s_ in statuses), "unsettled")
+
+
 def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
-                          texts: list[str]) -> list[str]:
+                          texts: list[str],
+                          listed: Sequence[str] = ()) -> list[str]:
     """Code's check of one `probe_tradeoff_judge` pair; no failures is
     verified. `new_quote` and `kept_quote`, whitespace collapsed, are inside
     the new and the kept probe's source; with `line_stated`, `task_quote` is
-    inside one of `texts` (the task, every item's sentence and parts)."""
+    inside one of `texts` (the task, every item's sentence and parts); a
+    non-empty `same_line_as` is one of the ids the judge was shown for that
+    kept probe (`listed`)."""
     fails: list[str] = []
+    same = str(pair.get("same_line_as") or "")
+    if same and same not in listed:
+        fails.append(f"same_line_as {json.dumps(same)[:160]} was not "
+                     "listed for this kept probe")
     for field, src in (("new_quote", new_src), ("kept_quote", kept_src)):
         q = _ws_norm(str(pair.get(field) or ""))
         if not q:
@@ -85216,7 +85360,10 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     kept probe's pair yields, else `pulls` when any pulls (DESIGN §8 *A new
     probe that pulls against a kept probe is a trade-off, not unmet
     evidence*, and point 5 after it); a new probe or every kept probe
-    unreadable makes no call and is `unsettled`."""
+    unreadable makes no call and is `unsettled`. A pair on a line already
+    settled is decided on that line, whatever this draw says of it
+    (`_probe_tradeoff_apply_line`, DESIGN §8 *A line is settled once per
+    item and kept probe, not once per probe file*)."""
     task = str(st.data.get("task") or "")
     saved = rec.get("probe_saved") if isinstance(rec.get("probe_saved"),
                                                  dict) else {}
@@ -85236,9 +85383,21 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
                 "case_name": str(smp.get("case_name")
                                  or smp.get("case_id") or ""),
                 "assertion_quote": str(smp.get("assertion_quote") or ""),
-                "src": src})
+                "src": src,
+                "sha": hashlib.sha256(src.encode()).hexdigest()[:16]})
+    # Whether the task states a line is the task's and the item's, not one
+    # probe file's: the answers already given for this item against each
+    # kept probe, and its readings decided `yes`, are shown, and the judge
+    # names the one asking about the same line (DESIGN §8 *A line is
+    # settled once per item and kept probe, not once per probe file*).
+    item_text, _ = _item_text_parts(normalized[i])
+    for x in kept:
+        x["earlier"] = _probe_tradeoff_answers(st, item_text, x["sha"])
+    readings = [r_ for r_ in _falsifier_settled_readings(st, item_text)
+                if r_["decision"] == "yes"]
     cut = _PROBE_TRADEOFF_TEXT_MAX
-    out: dict = {"item_index": i, "case_name": new["case_name"][:cut],
+    out: dict = {"item_index": i, "item_text": item_text,
+                 "case_name": new["case_name"][:cut],
                  "assertion_quote": new["assertion_quote"][:cut],
                  "probe_test_file": new["file"], "status": "unsettled"}
     if new["src"] is None or not kept:
@@ -85252,6 +85411,12 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     verdicts = st.data.setdefault("probe_tradeoffs", [])
     for v in verdicts:
         if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
+            # The same probes answered before: their line may have been
+            # found the task's since, by another probe's answer or a reading.
+            if any([_probe_tradeoff_apply_line(st, p_)
+                    for p_ in v.get("pairs") or [] if isinstance(p_, dict)]):
+                v["status"] = _probe_tradeoff_verdict_status(v["pairs"])
+                st.save()
             return v
     model = models.get("probe_tradeoff_judge", MODEL_DEFAULT_PER_WORKER.get(
         "probe_tradeoff_judge", MODEL_DEFAULT))
@@ -85261,7 +85426,8 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     try:
         st.bump_workers(caps)
         res = await claude_p(
-            user_prompt=_probe_tradeoff_prompt(task, normalized, new, kept),
+            user_prompt=_probe_tradeoff_prompt(task, normalized, new, kept,
+                                               readings),
             system_prompt=_load_prompt("probe_tradeoff_judge"),
             schema_key="probe_tradeoff_judge", cwd=_payload_only_cwd(st),
             allowed_tools=PAYLOAD_ONLY_TOOLS,
@@ -85287,10 +85453,13 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
             continue
         seen.add(k)
         x = kept[k]
-        fails = _probe_tradeoff_check(p_, new["src"], x["src"], texts)
+        fails = _probe_tradeoff_check(
+            p_, new["src"], x["src"], texts,
+            [a["id"] for a in x["earlier"]] + [r_["qid"] for r_ in readings])
         status = _probe_tradeoff_status(p_, fails)
-        pairs.append({
-            "kept": k, "item_index": x["item_index"],
+        pair = {
+            "kept": k, "id": f"{key}-k{k}", "item_index": x["item_index"],
+            "kept_src_sha": x["sha"],
             "case_name": x["case_name"][:cut],
             "assertion_quote": x["assertion_quote"][:cut],
             "probe_test_file": x["file"], "probe_dir": x["dir"],
@@ -85300,17 +85469,18 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
             **{f: _ws_norm(str(p_.get(f) or ""))[:cut] for f in (
                 "separating_property", "task_quote", "new_quote",
                 "kept_quote")},
+            "same_line_as": str(p_.get("same_line_as") or "")[:cut],
             "failures": fails, "status": status,
             # The kept probe expects the opposite of a line the task's
             # words decide for the new one (DESIGN §8 point 5, #910).
             "withdraws_kept": (status == "holds"
                                and p_.get("same_entry_point") is True
-                               and p_.get("opposite_outcomes") is True)})
-    statuses = {p_["status"] for p_ in pairs}
+                               and p_.get("opposite_outcomes") is True)}
+        _probe_tradeoff_apply_line(st, pair)
+        pairs.append(pair)
     out.update(pairs=pairs,
                explanation=str(res.get("explanation") or "")[:cut],
-               status=next((s_ for s_ in ("yields", "pulls", "holds")
-                            if s_ in statuses), "unsettled"))
+               status=_probe_tradeoff_verdict_status(pairs))
     verdicts.append(out)
     st.save()
     return out
@@ -85522,9 +85692,11 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
 
     # The flip runner's checkouts have fixed names: one base check at a time.
     base_check = asyncio.Lock()
-    # One item's contested readings are asked one at a time, so a sample
-    # drawn beside another sees its decided reading (DESIGN §8 *A reading
-    # is settled once per item, not once per sample or commit*).
+    # One item's contested readings, and its trade-off questions, are asked
+    # one at a time, so a sample drawn beside another sees its decided
+    # reading or answered line (DESIGN §8 *A reading is settled once per
+    # item, not once per sample or commit*, *A line is settled once per item
+    # and kept probe, not once per probe file*).
     reading_locks: dict[str, asyncio.Lock] = {}
 
     def _name(i: int) -> str:
@@ -85672,8 +85844,12 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
             # and whatever it would be: whether the task requires what the
             # probe asserts is another question, and a pulling probe is no
             # evidence whatever its answer, so it is never asked (#819).
-            v = await _probe_tradeoff_verdict(st, caps, models, efforts,
-                                              normalized, i, rec)
+            # One item's samples take it one at a time, so a sample drawn
+            # beside another sees its answer (#925).
+            async with reading_locks.setdefault(
+                    _item_text_parts(normalized[i])[0], asyncio.Lock()):
+                v = await _probe_tradeoff_verdict(st, caps, models, efforts,
+                                                  normalized, i, rec)
             pulls = sorted({p_["item_index"] for p_ in v.get("pairs") or []
                             if p_.get("status") == "pulls"})
             rec["tradeoff"] = {"key": v.get("key"), "status": v["status"],
