@@ -8710,14 +8710,22 @@ Where it runs:
 
 - **Each acceptance repair round and each delivery re-drive group that
   commits** — `_ratchet_exec(…, base_form=True)` calls
-  `_base_form_regressions(staging, before=pre_sha, reach_of=pre_sha)` before
-  the ID diff, whether or not either side of the diff was measured; when it
-  has `changed` and no `error`, `_base_form_classify`, then (when `models`
+  `_round_base_form(st, caps, staging, pre_sha, *, label, log_path,
+  models=None, efforts=None) -> dict` before the ID diff, whether or not
+  either side of the diff was measured, or reads its `base_form_first`, that
+  call's record made before the round's tests (`_round_checks_ahead`, DESIGN
+  §8 *The base-form check is one of these checks*). `_round_base_form` runs
+  `_base_form_regressions(staging, before=pre_sha, reach_of=pre_sha)`; when
+  it has `changed` and no `error`, `_base_form_classify`, then (when `models`
   is given: the acceptance gate's and the re-drive's calls pass theirs)
   `_base_form_questions`, then `_apply_base_form_rulings` on it — a raise
-  there is logged and leaves every case changed. Returned as `base_form`
-  with `base_form_changed` (the IDs still `changed`). A raise of the
-  measurement is `base_form: {error}` with nothing changed. `_delivery_ratchet`
+  there is logged and leaves every case changed — then, with `models`,
+  `_task_required_broken_cases`. A raise of the measurement is `{error,
+  changed: []}`. When the record has no `error` and a file of `files` not in `unmeasured`, its wall (all of
+  the above) is `sec` on it and `delivery_ratchet.base_form_sec`, saved;
+  `_base_form_recorded_sec(st) -> float | None` returns that number (None
+  before any, or for a non-number). `_ratchet_exec` returns the record as
+  `base_form` with `base_form_changed` (the IDs still `changed`). `_delivery_ratchet`
   carries `base_form_changed` beside `new_failures` (each flags the
   `execution` items); `_ratchet_rollback_reason` gives `"changed what an
   existing test pinned on the base: " + _base_form_reason(...)` after the
@@ -14639,41 +14647,59 @@ holding a result for every one of them with every `wall_sec` and its
 `_planned_test_sec(st, files) -> float`: the sum of `test_file_durations`
 over `files` (every recorded file when None), a file with none counting 0.
 `_round_checks_ahead(st, caps, models, efforts, staging, pre_sha,
-post_sha, *, label, held) -> async (planned_sec, *, near=False) -> str |
-None`: returns `"a check that costs less rejected the round first"` at
+post_sha, *, label, log_path, held, base_form=False) -> async (planned_sec,
+*, near=False) -> str | None`: returns `"a check that costs less rejected the round first"` at
 once when `_rejected_first(held)`; otherwise takes each check not yet a key
 of `held` whose recorded cost is a number below `planned_sec` —
 `merge_checks` (`_ci_recorded_sec(st)`, run as `_ci_round_regressions(st,
 caps, staging, pre_sha, post_sha, label=label)`) and `ratchet_read`
 (`_ratchet_read_recorded_sec(st)`, run as `_ratchet_read(st, caps, models,
-efforts, staging, pre_sha, post_sha, label=label)`) — in ascending cost,
-logs `<label>: <merge checks | the met items' read> first — <cost>s
+efforts, staging, pre_sha, post_sha, label=label)`) and, when `base_form`,
+`base_form` (`_base_form_recorded_sec(st)`, run as `_round_base_form(st,
+caps, staging, pre_sha, label=label, log_path=log_path, models=models,
+efforts=efforts)`) — in ascending cost,
+logs `<label>: <merge checks | the met items' read | the base-form check>
+first — <cost>s
 recorded, against <planned>s of tests`, runs it (one that raises is
 `{error, post_sha}`, logged, no rejection), keeps it as `held[<key>]`, and
 returns that reason as soon as `_rejected_first(held)`; else None. DESIGN §8 *The
-ratchet's read of the met items is one of these checks*.
-`_rejected_first(held) -> bool`: `held["merge_checks"].broke` or
-`held["ratchet_read"].regressed` is non-empty. `_first_rejection(held) ->
+ratchet's read of the met items is one of these checks*, *The base-form
+check is one of these checks*.
+`_rejected_first_by(held) -> str | None`: `"merge_checks"` when
+`held["merge_checks"].broke` is non-empty, else `"ratchet_read"` when
+`held["ratchet_read"].regressed` is, else `"base_form"` when
+`held["base_form"].changed` is and it has no `error`, else None;
+`_rejected_first(held) -> bool` is `_rejected_first_by(held) is not None`.
+`_first_checks(held) -> dict`: `held`'s `merge_checks` and `ratchet_read`,
+and with `base_form` in `held`, `base_form` and `base_form_changed` (its
+`changed` ids), as `_ratchet_exec` gives them. `_first_rejection(held) ->
 dict`: `{new: [], pre_existing: [], no_verdict: [], resource_affected: [],
-unmeasured: True, intermittent_regression: [], merge_checks?, ratchet_read?
-(each when in held), tests_not_run}`, `tests_not_run` `"a merge check
-rejected the round first"` when a merge check broke, else `"the read of the
-met items rejected the round first"`. `_with_first_checks(ex, held) -> dict
-| None`: `ex` with `held`'s `merge_checks` and `ratchet_read` added, `ex`
-unchanged when it holds neither. A `held` its caller seeded with the
+unmeasured: True, intermittent_regression: [], **_first_checks(held),
+tests_not_run}`, `tests_not_run` `_FIRST_REJECTED_WHY[_rejected_first_by(held)]`:
+`"a merge check rejected the round first"`, `"the read of the met items
+rejected the round first"` or `"the base-form check rejected the round
+first"`. `_with_first_checks(ex, held) -> dict | None`: `ex` with
+`_first_checks(held)` added, `ex` unchanged when that is empty. A `held` its caller seeded with the
 round gate's measurement of the same commits (`_merge_check_gate`) therefore
 decides at the first stage whatever the costs. Callers: the acceptance gate's
 `_round_ratchet` (above) and the re-drive's group, which makes one per
-measurement of its commit only when `_ci_recorded_sec(st)` or `_ratchet_read_recorded_sec(st)` is a number and `_comment_only_files(_run_repo(st),
+measurement of its commit only when `_ci_recorded_sec(st)` or `_ratchet_read_recorded_sec(st)` is a number, or `_base_form_recorded_sec(st)` is and `base_form` holds, and `_comment_only_files(_run_repo(st),
 pre_sha, post_sha, resolve_test_file_globs(...))` is empty (else `ahead` is
 None) with `held` = `vrec.steps["merge_checks_first@<post_sha>"]` (on
 record, DESIGN §6 *A delivery re-drive group whose commit is on record is
-finished, never redone*), passes it to `_near_rejection` and
-`_redrive_test_ids`, skips
-`_ratchet_exec` when `_rejected_first`, records `tests_not_run` on the group
-(`ge`), and calls `_delivery_ratchet` also when `_rejected_first(newv)`
-(a merge check broke, or the met items' read found a regression) though the
-verdict is `worse` or the group is void.
+finished, never redone*), `log_path` the re-drive log and `base_form`
+true only when the group has no `base_form_fixed` (`may_keep` false), no
+shown probe passing on its commit (`probe_fixed`) and no shown set case it
+made pass (`_redrive_set_sides(F, F1, by_index)`), both computed before
+`ahead` from the sets and probes already measured; passes it to
+`_near_rejection` and `_redrive_test_ids`, skips
+`_ratchet_exec` when `_rejected_first`, else passes it
+`base_form_first=held.get("base_form")`, records `tests_not_run` on the group
+(`ge`), and calls `_delivery_ratchet` also when `_rejected_first_by(newv)`
+is `merge_checks` or `ratchet_read` (a merge check broke, or the met items'
+read found a regression) though the verdict is `worse` or the group is
+void; a group its base-form check rejected first is `worse` for its
+`base_form_changed`, like one whose change is found after its tests.
 
 **Near tests before the worker's gate** (DESIGN §8 *A round's near tests go
 before its worker's merge-check gate when they cost less*, #900).
@@ -14923,8 +14949,11 @@ checks run cheapest first*), `held` seeded with `round_pre.merge_checks` when
 `_merge_checks_of(…, pre_sha, sha)` keeps it (the gate's measurement, DESIGN
 §8 *A round's worker sees the merge checks its commit broke*), and passes it to `_near_rejection(ahead=)` and to
 `_ids_at(sha, label, ahead=, held=)` (which keeps no `gate.test_ids` entry
-for a run a cheaper check rejected first), runs `_ratchet_exec` with the
-test IDs at `pre_sha` and at `sha` unless `_rejected_first(held)`, then
+for a run a cheaper check rejected first), with `log_path` the repair log
+and `base_form=True` (an acceptance round is rolled back for any base-form
+change), runs `_ratchet_exec` with the
+test IDs at `pre_sha` and at `sha` and `base_form_first=held.get("base_form")`
+unless `_rejected_first(held)`, then
 `_delivery_ratchet` with `exec_result` `_first_rejection(held)` when
 rejected first, else `_with_first_checks(<exec record>, held)`, and
 stores the result as `entry.ratchet`. A
@@ -15143,7 +15172,7 @@ nor void.
   the ratchet's `judge` and `_ratchet_judge` is not called.
 - **Execution** (`_ratchet_exec(st, caps, staging, pre_sha, before, after,
   *, label, log_path, base_form=False, models=None, efforts=None,
-  may_keep=False)`): a
+  may_keep=False, base_form_first=None)`): a
   `before` of None with an `after` is the empty start
   (`_ratchet_start(before, after)` → `{ids: [], files: {}, command:
   after.command, start_unreported: true}`), so every ID `after` fails is a
@@ -15441,7 +15470,7 @@ and saved as it finishes:
 
 - `shown`, `probes`, `held`, `base_form`, `near`, `ids`, `exec`,
   `merge_checks_first` (the `held` dict `_round_checks_ahead` fills — its
-  `merge_checks` and `ratchet_read` — kept
+  `merge_checks`, `ratchet_read` and `base_form` — kept
   in place in `vrec.steps` and saved with the `near` or `ids` step whose
   `ahead` ran it; `{}` when no check ran first; seeded, before any stage,
   with the gate measurement `_merge_checks_of` keeps — `vrec.merge_checks`
@@ -21104,6 +21133,7 @@ find what is already covered:
 |---|---|
 | `test_test_files_proxy.py` | `_is_test_file` / `_render_scoped`'s `{test_files}` tier / `_select_subtask_axes`' deferral (DESIGN §9). The load-bearing case is the empty-AFTER-filter one: `files` is NON-empty so the pre-existing empty-list guard does not fire, yet every member is a non-test path — rendering there yields a bare `pytest`, which runs EVERYTHING, the same inversion the `{files}` rule forbids reached by a different route. Also pins that the shipped vitest/jest `{files}` templates take SOURCE files on purpose, the `lstrip("./")`-vs-`removeprefix` case, and declared `test_file_globs` REPLACING rather than extending the built-ins. |
 | `test_ratchet_read_runs_first.py` | DESIGN §8 *The ratchet's read of the met items is one of these checks* (#840), over the real re-drive and acceptance gate and a real slow pytest closure, only `claude_p` stubbed: a read recorded cheaper than the tests that finds a met item regressed rolls the round back with its tests unrun and the judge read once; a dearer read keeps its place; an early read that finds nothing is the ratchet's, never read again on that commit; `_ratchet_read_recorded_sec` values. |
+| `test_base_form_check_runs_first.py` | DESIGN §8 *The base-form check is one of these checks* (#999), over the real re-drive and acceptance gate, a real slow pytest closure and the real base-form check of an existing test the run's base holds, only `claude_p` stubbed: a check recorded cheaper than the tests that finds a pinned case changed rolls the round back with its tests unrun and `tests_not_run` naming it; a dearer check, or none recorded, keeps its place; an early check that finds nothing is `_ratchet_exec`'s, never run again on that commit; a group its restored regressions may keep never takes it first; a check that measured no file records no cost; `_base_form_recorded_sec` values. |
 | `test_merge_checks_run_first.py` | DESIGN §8 *A round's checks run cheapest first*, over the real acceptance gate and re-drive, a real pytest closure and real merge-check scripts: a cheap red check rejects the round before its tests, measured once; a dearer check keeps its place; a re-drive group whose test comments go back takes no check first; a resume after a group a check rejected first reads that result from `vrec.steps` and runs neither the checks nor the tests again; `_ci_recorded_sec` and `_planned_test_sec` values. |
 | `test_near_tests_first.py` | DESIGN §8 *A round's near tests are measured first*, §9 *Discovery on a tree that may not ship*, over real repositories and a real pytest: the stage's files, memo and ledger; rejection and flake; no stage for an unknown reach or a forbidden scoped command; a keeper pays no file twice; the final conformer's loop, the acceptance gate and the re-drive driven whole; phase 5 running the closure and the deferred discovery; the log lines. |
 | `test_one_measurement_per_change.py` | DESIGN §8 *What ships is what was measured, once per change that can affect it*, over real git and a real confined pytest: a red run's verdict and IDs from one run, an identical tree and the ratchet's read of one not run, a leaf change running only its coupled tests with each carried file's own tree, a hub running what it reaches, a lockfile, config, fixture, document, deleted file, unknown language or test-less source running the whole command, a carried failure re-run, staleness by tree diff through a revert and a rollback, a forbidden command replaced then narrowed and never run, the round loop's regression compare across a narrowed result, and the real `_run_final_conformance` plus phase 5. |

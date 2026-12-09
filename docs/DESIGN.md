@@ -21482,6 +21482,42 @@ merge checks, the read goes first in a re-drive group only when the group's
 commit is the one that ships. It is kept with the group's other steps, so a
 resume reads it.
 
+*The base-form check is one of these checks.* *Issue #999.* A round that
+commits also runs, in their base form, the existing tests its diff reaches
+(*What an existing test pins on the base holds on the tree that ships*), and
+a case it confirms changed rolls the round back. For a round that check needs
+nothing the test stages produce: its files come from the round's diff and
+what that diff reaches, never from the ID diff. It takes minutes. Yet it ran
+inside the ID diff's confirm, after the near stage and the closure. Two
+re-drive groups of one run (leerie 0.113.201) were rolled back only for one
+pinned case each, found by a base-form check of about two minutes, after 20
+and 25 minutes of merge checks, held-out sets, near tests and closure that
+could not change the verdict.
+
+So it is placed by cost like the merge checks and the read, where it decides
+by itself. It decides by itself unless something the round did can still
+pay for or excuse the break: a re-drive group that restored a regression
+(rule 4: it may be kept with a break), or one whose commit made a shown probe
+or a shown set case pass (the broken case may then be one that side
+contradicts, task-required, *A case the task requires to change conflicts
+with no item*). Both are known before it runs, since the held-out sets and
+probes run first; such a group's check keeps its place. Every acceptance
+repair round's check decides by itself. Its cost is its own recorded wall on
+this run: the newest round's base-form check that measured a file, its B\*
+confirm, its causes and its task judgement included. The check is the whole
+of it, with nothing dropped: each case it finds broken is still judged
+against the task before the round is rolled back for it (*Every broken
+pinned case is judged against the task before anything restores it*), and a
+case that verdict or a base-form cause excuses rejects nothing. A case still
+changed rejects the round there: its test record says the base-form check
+rejected it first, and carries the check's record as the round's base-form
+result. Otherwise that result is the round's: the ID diff's confirm reads it
+and does not run the base forms again. A run's first round-scoped check has
+no recorded cost and keeps its place. As with the merge checks and the
+read, it goes first in a re-drive group only when the group's commit is the
+one that ships, and is kept with the group's other steps, so a resume reads
+it.
+
 *A round's near tests go before its worker's merge-check gate when they
 cost less.* *Issue #900.* The rules above order checks ahead of a test
 stage, never a test stage ahead of a check. But the merge checks have a

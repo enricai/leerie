@@ -10852,6 +10852,29 @@ cases fail; with `unmet` dropped from the read's judge record when the ratchet
 takes it the note case fails; with the ratchet's reuse of the early read disabled
 the reuse case fails.
 
+`tests/test_base_form_check_runs_first.py` (DESIGN §8 *The base-form check is
+one of these checks*, issue #999) reuses the slow re-drive world and the
+acceptance gate, with the run's base also holding `pin.py` and an existing
+`test_pin.py` pinning it (the re-drive world's base through a wrapper of
+`tests/test_delivery_redrive.py`'s `_repo`). The group's or round's commit moves
+the pinned value and rewrites that test, so the real base-form check, confirmed
+under B\*, finds the base's case changed; the check is observed through a
+pass-through. Its cost is seeded as `delivery_ratchet.base_form_sec`, the field a
+real check writes. Recorded cheaper than the tests, it rolls the round back with
+no test run under its label and `tests_not_run` naming it (in the re-drive, one
+base-form run and no merge-check run after the worker's own gate); recorded
+dearer, or not at all, it keeps its place after the tests; finding nothing, it
+is the ID diff's confirm's own, one base-form run of the commit; a group that
+restored regressions never takes it first; a check whose every file went
+unmeasured records no cost (`_round_base_form` over a stubbed record). On
+`origin/main` the two rejection cases, the no-record case, the recorded-cost
+case and the no-cost case fail (5 of 8); with the
+check dropped from `_round_checks_ahead` the two rejection cases fail; with
+`_ratchet_exec` ignoring `base_form_first` the reuse case fails; with
+`may_keep` dropped from the re-drive's placement the restored-regressions case
+fails; with the cost recorded whenever `files` is non-empty the no-cost case
+fails.
+
 `tests/test_near_tests_before_merge_gate.py` (DESIGN §8 *A round's near tests
 go before its worker's merge-check gate when they cost less*, issue #900) runs
 the real acceptance gate and the real re-drive over a real pytest near stage,
