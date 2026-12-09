@@ -15408,8 +15408,7 @@ evidence for its size.
 code. It pairs every `claude_p` call with the prompts it sends and the
 tools it grants, and fails when a prompt names a tool that one of its
 workers cannot call. A prompt sent to two workers must fit the narrower
-grant: `delivery_judge.md` also goes to the ratchet, on
-`SATISFIED_PROBE_TOOLS`.
+grant.
 
 What happens after a hard worker error depends on whether partial progress can
 be salvaged. An **implementer** has a worktree branch and possibly a
@@ -22360,24 +22359,35 @@ the probe defaults to *not satisfied* on any uncertainty, since a false
 "already done" silently deletes real work, strictly worse than a false
 "still needed."
 
-**A base-tree reader has the verbs a reader reaches for.** The probe and
-the delivery judge (*The delivery gate*) read one tree, and a reader
-searches and slices it: `git grep`, `git ls-files`, `sed -n`, `awk`,
-`sort` and `cut`, beside the base list (`TREE_READER_TOOLS`). Without them
-the CLI refused the command at its permission prompt and the judge left
-the item unread. `git grep` keeps discipline (1) as every base-tree
-reader's git does (*A base-tree reader's git names only the commits it is
-given*, below): it searches the working tree, the index or HEAD, and a
-positional argument naming any other commit or tree is denied. One rule
-rides with the verbs, in leerie's PreToolUse hook for these two workers
-(`scripts/tree-reader-hook.py`): a leading `cd` into the worker's own
-working directory is not a different command. The hook drops it, and the
-CLI matches what remains against the allow list; without that, the CLI
-refuses the compound.
+**A base-tree reader has the verbs a reader reaches for.** Every worker
+that reads one tree under discipline (1) — the probe, the delivery judge
+(*The delivery gate*), the no-work judge, the set auditor and every other
+base-tree reader — searches and slices it, and every one has the same
+verbs: `git grep`, `git ls-files`, `sed -n`, `awk`, `sort` and `cut`,
+beside the base reads (one list, `TREE_READER_TOOLS`). There is no
+narrower base-tree list. The verbs were first granted only to the two
+readers whose refusals were measured, and the others went on being refused
+the same commands: the no-work judge, which alone confirms a no-work exit,
+was refused `git grep -l <symbol> HEAD -- <dir>` while checking a required
+item, a search the classifier whose claim it verifies is allowed. A
+verifier that cannot run the claimant's search either leaves the claim
+unconfirmed (a satisfied task planned in full) or confirms it without the
+search (a false no-work). So a gate that confirms a terminal outcome reads
+with at least the search verbs of the worker whose claim it checks.
+Without the verbs the CLI refused the command at its permission prompt and
+the judge left the item unread. `git grep` keeps discipline (1) as every
+base-tree reader's git does (*A base-tree reader's git names only the
+commits it is given*, below): it searches the working tree, the index or
+HEAD, and a positional argument naming any other commit or tree is
+denied. One rule rides with the verbs, in leerie's PreToolUse hook for
+every base-tree reader (`scripts/tree-reader-hook.py`): a leading `cd`
+into the worker's own working directory is not a different command. The
+hook drops it, and the CLI matches what remains against the allow list;
+without that, the CLI refuses the compound.
 
 Measured (bench LB re-run 3: three recorded judge calls and seven recorded
-probes replayed, 6 samples per arm, this list and hook against the base
-list): the judge's unread item-samples fell from 69 to 17 of 276 and its
+probes replayed, 6 samples per arm, this list and hook against the list
+without these verbs): the judge's unread item-samples fell from 69 to 17 of 276 and its
 refusals from 53 to 30; the hook denied no call; the probe's agreement
 with the audited verdicts went from 18 to 17 of 24. The verbs write
 nothing a reader could not write before: its grant writes only its own
@@ -22501,14 +22511,14 @@ variable form. So a reader could read another ref, held only by its prompt
 — against §12.
 
 Leerie holds it in code, in the PreToolUse hook every reader carries
-(`scripts/forbidden-command-hook.py`), for every worker on a base-tree list
-(`SATISFIED_PROBE_TOOLS`, `TREE_READER_TOOLS`) — the ones on the base list
-carry no tree reader's hook, so the rule cannot live there. Every git the
+(`scripts/forbidden-command-hook.py`), for every worker on the base-tree
+list (`TREE_READER_TOOLS`) — the tree reader's hook only rewrites a
+leading `cd`, so the rule does not live there. Every git the
 command runs, in every spelling the forbidden-command matcher reads (lists,
 pipelines, loops, substitutions, `sh -c`, `env`, `eval`), is denied when
 
 - its verb is not one the worker's own git rules name (`show`, `diff`,
-  `status`; `grep` and `ls-files` for a tree reader): `log`, `rev-list`,
+  `status`, `grep`, `ls-files`): `log`, `rev-list`,
   `cat-file`, `blame`, `branch`, `reflog` and the rest walk history or other
   refs, and the grant is the discipline;
 - it takes a global option (`-C`, `--git-dir`, `-c`, …) other than
@@ -22582,9 +22592,8 @@ the user's checkout (`/work`, every branch the user has), so a git told
 where to look (`git -C <dir>`, `GIT_DIR=`) reached them too.
 
 So the reader's git has nothing else to find, by any route. Every
-base-tree reader (a worker on `SATISFIED_PROBE_TOOLS` or
-`TREE_READER_TOOLS`) runs on a view of its tree whose `.git` names a
-repository leerie made for that call (`_reader_repo`):
+base-tree reader (a worker on `TREE_READER_TOOLS`) runs on a view of its
+tree whose `.git` names a repository leerie made for that call (`_reader_repo`):
 
 - it holds HEAD's commit and each commit the call names
   (`claude_p(read_revisions=)`: the run base for the delivery enumerator and

@@ -71,7 +71,7 @@ def test_satisfied_probe_tools_exclude_history_git(leerie):
     """The probe's tool scope must NOT permit history-spanning git —
     only base-tree reads. Calibration proved full git access
     false-positives (code on other branches read as 'already done')."""
-    tools = leerie.SATISFIED_PROBE_TOOLS
+    tools = leerie.TREE_READER_TOOLS
     assert "git show HEAD:" in tools
     assert "git log" not in tools
     # bare `git show:*` (any ref) must not appear — only the HEAD-scoped form
@@ -95,7 +95,7 @@ def test_satisfied_probe_git_status_uses_trailing_wildcard(leerie):
     the bucket carries `:*`, and the constant's own comment documents the
     intent this suffix implements.
     """
-    tools = leerie.SATISFIED_PROBE_TOOLS
+    tools = leerie.TREE_READER_TOOLS
     assert "Bash(git status:*)" in tools, (
         "git status must use the trailing-wildcard form so flagged "
         "invocations (--porcelain, --short, -uall) are permitted"
@@ -115,7 +115,7 @@ def test_satisfied_probe_tools_exclude_python(leerie):
     probe that cannot answer with the read-only verbs must degrade to
     'not satisfied' — the fail-safe direction.
     """
-    tools = leerie.SATISFIED_PROBE_TOOLS
+    tools = leerie.TREE_READER_TOOLS
     assert "python" not in tools
 
 
@@ -126,7 +126,7 @@ def test_satisfied_probe_verbs_all_carry_wildcard(leerie):
     a different verb.
     """
     import re
-    tools = leerie.SATISFIED_PROBE_TOOLS
+    tools = leerie.TREE_READER_TOOLS
     bare = [p for p in re.findall(r"Bash\([^)]*\)", tools) if ":*" not in p]
     assert bare == ["Bash(pwd)"], (
         f"unexpected bare (exact-match) Bash patterns: {bare} — every verb "

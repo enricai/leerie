@@ -47,7 +47,7 @@ def test_a_payload_only_set_is_read_alone(leerie):
 def test_no_set_names_a_tool_outside_every_grant(leerie, name):
     """A tool the login adds, or a denied one, is in no worker's set."""
     for tools in (leerie.ACT_TOOLS, leerie.INSPECT_TOOLS,
-                  leerie.SATISFIED_PROBE_TOOLS, leerie.TREE_READER_TOOLS,
+                  leerie.TREE_READER_TOOLS,
                   leerie.PAYLOAD_ONLY_TOOLS, leerie.SMOKE_TOOLS):
         assert name not in leerie._worker_tool_surface(tools).split(",")
 

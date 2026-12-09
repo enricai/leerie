@@ -18,16 +18,14 @@ AST, with the prompts its `system_prompt` is built from (`_load_prompt`
 literals, followed through local names, closures and the parameters of the
 helpers that forward them; `_load_prompt` itself expands includes) and with
 the tools its `allowed_tools` grants. A prompt sent to several workers must
-fit the narrowest of them: the delivery ratchet is sent `delivery_judge.md`
-on `SATISFIED_PROBE_TOOLS`, while the delivery judge gets it on
-`TREE_READER_TOOLS`.
+fit the narrowest of them.
 
 A worker can call the bare tool names of its grant (`_bare_tool_names`) and
 the tools it holds beyond them: leerie's `WORKER_UNGATED_TOOLS` (`Read`,
 which the CLI runs ungated inside the working directories, and which
 `_worker_tool_surface` adds to every worker's `--tools`) and the injected
 `StructuredOutput`. In lane TR-D2's
-replay, 34 of 34 `Read` calls succeeded under `SATISFIED_PROBE_TOOLS`, which
+replay, 34 of 34 `Read` calls succeeded under the base-tree list, which
 grants no `Read`; a tool `DISALLOWED_TOOLS` names is not callable, granted
 or not. The vocabulary is `KNOWN_TOOLS`. A name counts when it is backticked
 or a whole word. A name that is also an English word (`_ALSO_A_WORD`, such as

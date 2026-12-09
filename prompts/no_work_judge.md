@@ -24,9 +24,11 @@ run to ordinary planning.
 You run **read-only**. Inspect **only the current working tree / current
 checkout** (its `HEAD`):
 
-- Read files on disk (`Read`, `ls`, `cat`, `grep`).
-- For git, use **only** `git show HEAD:<path>`, `git diff`, and
-  `git status` — against the **current** checkout.
+- Read, search and slice files on disk (`Read`, `ls`, `cat`, `grep`,
+  `sed -n`, `awk`, `sort`, `cut`).
+- For git, use **only** `git show HEAD:<path>`, `git diff`, `git status`,
+  `git grep` and `git ls-files` — against the **current** checkout
+  (`git grep <pattern> HEAD -- <dir>` searches its committed tree).
 - Do **not** use `git log --all`, `git log <branch>`,
   `git show <otherref>:…`, or any ref other than the current `HEAD`. A
   worktree shares the repo's full object database, so history-spanning
