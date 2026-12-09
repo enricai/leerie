@@ -17947,7 +17947,9 @@ The mechanism:
 2. *Seen running here, then offered* (`_establish_browser_suite`, in CI
    parity's baseline): in a checkout of the base, the check's
    prerequisites run as installs (`_ci_prepare`; a database push among them
-   is not run — the wrapper's is the only one), then the suite's own command
+   is not run — the wrapper's is the only one — nor one whose only effect is
+   database state, a seed: §9 *A prerequisite's setup is what outlives it*),
+   then the suite's own command
    as a measurement, confined, with a database of its own when the check
    requires one (`_test_db_argv`), its runner's JSON report requested
    (`playwright-json`: one case per file and title across the suite's
@@ -31756,6 +31758,42 @@ listing all four of its file's triggers, where the control listed one).
 Not provided: what a `part` step's root part would have installed beyond
 the image — a bare `playwright install` fetches WebKit and Firefox, whose
 system libraries leerie's base does not have (only Chromium's).
+
+**A prerequisite's setup is what outlives it.** *Built 2026-12-09 (#973).*
+**Root cause.** Every prerequisite of a selected check ran as the tree's
+setup, and with the dependent check's `requires`. A setup step is one whose
+effect outlives it, in the tree or in a store the tree's later commands read
+(generated code, a downloaded browser). Database state can never be one:
+every command leerie runs that needs a database gets its own throwaway one,
+inside its own confinement, that dies with it (§6 *No database server leerie
+starts is ever unconfined*), and each later check, probe and suite run gets
+a fresh one from the same wrapper. Measured on one finished run (leerie
+0.113.185): the browser suite's `db:seed` prerequisite ran in each falsifier
+checkout on each detection pass and once at the baseline — 13 runs, 539 s,
+each lane waiting for it before it served a sample — and wrote rows nothing
+read, while the same suite's code generator and browser install each paid
+for a database start and schema push they never connected to. **Invariant:**
+a prerequisite is run as setup only when it leaves something behind outside
+a database, and is given a database only when it uses one.
+
+The worker types, per prerequisite, what it `leaves` (`CI_PREREQ_LEAVES`:
+`tree`, files in the checkout; `tool_store`, files outside it that later
+commands read; `database`, rows, tables or a schema) and whether it
+`uses_database` (connects to a database server while it runs). Code decides
+what runs: one that leaves neither `tree` nor `tool_store` runs nothing
+(`_ci_prereq_argv`, as `root: all` does), in every tree and at every commit,
+with a log line saying its effect is database state; one with
+`uses_database` false runs without the dependent check's database. Which
+command does what is the worker's reading of it (§12 *Language-to-JSON:
+natural-language interpretation is never regex*); no tool, script name or
+argv table is named in code. A record from before the fields runs as
+written, with its dependent's `requires`. A step that both
+generates and migrates (`tree` and `database`) still runs, with its
+database. Probed before building (sonnet, the prompt's wording, no tools, 3
+samples over 14 hand-labelled prerequisites from JavaScript, Python, Go and
+Ruby CI jobs: code generators, migrations, seeds, fixture loads, a schema
+push, a browser install, a sub-directory install, asset builds): both
+decisions code takes matched the labels 42 of 42.
 
 ---
 
