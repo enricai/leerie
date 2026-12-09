@@ -350,6 +350,11 @@ _JUSTIFIED_DENYLISTED = {
     # per-repository PR bases, each passed with its own `-e`.
     "LEERIE_REPO_ALIASES",
     "LEERIE_REPO_PR_BASES",
+    # Launcher-computed: the cadence of the login relay this launch runs,
+    # passed with its own `-e` only when it starts one (DESIGN §6 *A refused
+    # login is terminal only once the relay has had its chance*). A host
+    # value would claim a relay the container does not have.
+    "LEERIE_LOGIN_RELAY_EVERY_SEC",
 }
 
 

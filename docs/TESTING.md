@@ -5422,6 +5422,33 @@ test for that part:
 On origin/main the launcher case fails on the staged `refreshToken`, and the
 `_invoke` cases fail because `_HOST_LOGIN` does not exist.
 
+## A refused login is terminal only once the relay has had its chance (#949)
+
+`tests/test_refused_login_waits_for_relay.py` pins DESIGN §6 *A refused login
+is terminal only once the relay has had its chance*:
+
+- **The real `claude_p`**, only `_invoke` stubbed by a CLI that reads its login
+  from its `CLAUDE_CONFIG_DIR` (copied by the real `_confined_cli_env` from a
+  stand-in operator configuration), with `LEERIE_LOGIN_RELAY_EVERY_SEC=1`:
+  - refused "OAuth token revoked" while the relay stages a later login 0.3 s
+    later: run again on it, and its result is returned;
+  - a transport drop, then a backoff retry refused while the relay stages a
+    later login: run again on it, and its result is returned;
+  - the worker's copy already renewed after the refusal: run again on it;
+  - no later login: `TerminalAuthFailure` with the verbatim message, after
+    the relay's cadence;
+  - no relay (variable unset): `TerminalAuthFailure` at once;
+  - re-run refused again with nothing newer: stops after the second spawn.
+- **The real launcher** with a stub `nerdctl`: `-e
+  LEERIE_LOGIN_RELAY_EVERY_SEC=<cadence>` in the container's argv, and named
+  in `LEERIE_LAUNCHER_ENV`, when the relay runs; absent with a long-lived
+  token, a host variable of that name included.
+
+Mutation (`_await_later_login` always False, and the launcher's `-e`
+removed): 6 of the 9 tests fail; the 3 that pass are the no-relay and parsing
+cases, which hold either way. With only the backoff loop's retry routed back
+around `_spawn_on_current_login`, exactly the backoff-retry test fails.
+
 ## 2026-07-19 incident: argv E2BIG and coverage-gate freeze
 
 The 2026-07-19 incident (`argv-e2big-and-coverage-freeze`) — combined argv

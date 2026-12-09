@@ -10584,12 +10584,30 @@ current one, and the host is its only refresher.**
   current login; a running one finds it on disk when its old token is
   refused (the CLI re-reads its stored credential on a 401 before giving
   up — measured: a session holding a refused token adopted a valid one
-  written to its configuration while it ran, and failed without it). The
-  host renews hours before a copy dies (in the incident the host's login had about six
-  hours left when the copies died; with the roughly eight-hour lifetime above,
-  the copies outlived the host's refresh by about two hours — inferred, not
-  measured), so a minute's cadence leaves
-  wide slack.
+  written to its configuration while it ran, and failed without it). A
+  copy's own expiry is not the only way it dies, though: the host's refresh
+  **revokes the access token it replaces at once** (measured 2026-12-09,
+  issue #949: a worker was refused "OAuth token revoked" five seconds after
+  the host rewrote its login, and the same stop recurred in at least 13 run
+  logs within seconds of a host refresh). So every worker still holding the
+  old token is refused up to one relay cadence before the relay stages the
+  new one — no cadence is short enough to close that window, which is what
+  the next rule is for.
+- *A refused login is terminal only once the relay has had its chance*
+  (`_await_later_login`). The launcher hands the container the cadence of
+  the relay it started (`LEERIE_LOGIN_RELAY_EVERY_SEC`, set only when one
+  runs), so the orchestrator knows how far its staged copy can lag the host.
+  When a worker's login is refused (`_is_terminal_auth_failure`) and a relay
+  runs, the orchestrator watches the staged login for up to one cadence plus
+  the relay's own resolve time; the first login later than the one the
+  refused attempt started on is handed to the worker, and the worker is run
+  again on it. A host refresh at or before the refusal reaches the staged
+  copy within that window, so the decision is made against the host's
+  current login, not against a copy that lags it. Each re-run needs a
+  strictly later login than the attempt before it, so the re-runs are
+  bounded by the host's own refreshes — not a retry keyed on the message.
+  With no relay (a remote runtime, a long-lived token, the host-side seam)
+  the run has no later login to wait for and stops at once, as before.
 - *No container copy carries a refresh token.* The launcher stages and
   relays the subscription credential without `claudeAiOauth.refreshToken`.
   Relaying the host's live refresh token would let a worker that starts
@@ -10601,10 +10619,12 @@ current one, and the host is its only refresher.**
   rule above holds by construction, not by the CLI's choice.
 
 A run now stops on a terminal auth failure (`TerminalAuthFailure`, below)
-only when the host had no later login to give it either — the case where a
-`claude /login` (or a long-lived token) really is the remedy. No retry or
-resume loop is added: the copy is kept current instead of recovered after it
-fails.
+only when the host had no later login to give it either — decided after the
+relay has had its chance to deliver one, never against the staged copy as it
+stands at the refusal — the case where a `claude /login` (or a long-lived
+token) really is the remedy. No resume loop is added: the copy is kept
+current, and a worker refused in the relay's lag is run again on the login
+the host already has.
 
 The credential Anthropic's own docs prescribe here is the **long-lived
 OAuth token** minted by `claude setup-token` — lasting roughly a year,
@@ -10845,7 +10865,9 @@ Claude Code clears the saved credential and sends no further request at
 all once it detects this state, so every retry fails identically to the
 first and backoff only burns the `auth_retry_max_sec` budget for no
 benefit (see *Credential strategy* above). Terminal auth failures are
-checked *before* the transient classifier and routed straight to the same
+checked *before* the transient classifier and — once the login relay, when
+one runs, has had its chance to deliver a later login (*A refused login is
+terminal only once the relay has had its chance*) — routed straight to the same
 resumable pause (`EXIT_LOCKED`, exit 75) used for out-of-credits below —
 worktree-only cleanup, state and branches preserved, `resume` picks back
 up once the operator re-authenticates.

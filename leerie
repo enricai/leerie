@@ -869,10 +869,19 @@ sys.stdout.write(raw)'
 # `sleep` a background child its TERM trap kills, and it ends once the
 # launcher's PID is gone.
 LOGIN_RELAY_SEC=60
+# The relay's effective cadence, in seconds: LEERIE_LOGIN_RELAY_SEC when a
+# positive integer, else LOGIN_RELAY_SEC. The container is handed it too
+# (LEERIE_LOGIN_RELAY_EVERY_SEC), so the orchestrator knows how far its staged
+# login can lag the host's (DESIGN §6 *A refused login is terminal only once
+# the relay has had its chance*).
+_login_relay_sec() {
+  local _every="${LEERIE_LOGIN_RELAY_SEC:-$LOGIN_RELAY_SEC}"
+  case "$_every" in ''|*[!0-9]*|0) _every=$LOGIN_RELAY_SEC ;; esac
+  printf '%s' "$_every"
+}
 _login_relay() {
   local _launcher=$1 _sleep="" _every _creds _dst _next
-  _every="${LEERIE_LOGIN_RELAY_SEC:-$LOGIN_RELAY_SEC}"
-  case "$_every" in ''|*[!0-9]*|0) _every=$LOGIN_RELAY_SEC ;; esac
+  _every="$(_login_relay_sec)"
   _dst="$STAGE_CLI/.claude/.credentials.json"
   _next="$_dst.next"
   trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; rm -f "$_next"; exit 0' TERM
@@ -9674,9 +9683,12 @@ if _CLAUDE_CREDS_JSON="$(_extract_claude_credentials_json)" \
   # The host's subscription login, which the host goes on renewing: keep
   # the staged copy equal to it while the container runs. A long-lived
   # token never changes, and a remote runtime has no live view of $STAGE.
+  # The container is told the relay's cadence, and only when one runs: a
+  # login refused in the relay's lag is run again on the host's later one.
   if [ "$RUNTIME" = "local" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     ( _login_relay "$$" ) </dev/null >/dev/null 2>&1 &
     _login_relay_pid=$!
+    AUTH_MOUNTS+=(-e "LEERIE_LOGIN_RELAY_EVERY_SEC=$(_login_relay_sec)")
   fi
 else
   rm -f "$STAGE_CLI/.claude/.credentials.json"
@@ -11795,6 +11807,9 @@ else
   #     once the run has ended (`_wait_run`); nothing inside reads it.
   #   - LEERIE_LOGIN_RELAY_SEC: how often `_login_relay` re-reads the
   #     host's login; nothing inside reads it.
+  #   - LEERIE_LOGIN_RELAY_EVERY_SEC: launcher-computed, passed with its own
+  #     `-e` only when a relay runs; a host value would claim a relay the
+  #     container does not have.
   _leerie_env_denylist=" \
     LEERIE_SKIP_PREPUSH_PREFLIGHT \
     LEERIE_STATE_DIR LEERIE_INSPECT_DIRS LEERIE_HOME LEERIE_REPO \
@@ -11804,7 +11819,7 @@ else
     LEERIE_TASK_ARG LEERIE_RUN_ID_FILE \
     LEERIE_NO_PUSH LEERIE_GENERATED_SENTINEL LEERIE_RECAPTURE_WROTE \
     LEERIE_RUN_END_GRACE_S \
-    LEERIE_LOGIN_RELAY_SEC \
+    LEERIE_LOGIN_RELAY_SEC LEERIE_LOGIN_RELAY_EVERY_SEC \
     LEERIE_NO_AUTO_PUBLISH LEERIE_LOCAL_BUILD LEERIE_FORCE_KILL \
     LEERIE_NO_RUNTIME_INSTALL LEERIE_INSPECT_HOST_TARGETS \
     LEERIE_FLY_APP LEERIE_FLY_IMAGE LEERIE_RUNTIME LEERIE_MACHINE_ID \
