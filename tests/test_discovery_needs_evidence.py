@@ -179,7 +179,8 @@ def test_a_ratchet_round_with_no_failure_seen_reruns_nothing(
 def test_a_ratchet_round_reruns_and_records_an_unsettled_failure(
         leerie, run, monkeypatch):
     """A round whose tests fail one ID B* leaves resource_affected: its file
-    is the one discovery reruns, and the ID is recorded for later trees."""
+    is the one discovery reruns. Every repeat passing answers it (#926): it
+    is not recorded for later trees, and what answered it is."""
     async def new_failures(*_a, **_k):
         return {"new": [], "pre_existing": [], "no_verdict": [],
                 "resource_affected": [_FLAKY], "budget_short_unsettled": [],
@@ -191,9 +192,13 @@ def test_a_ratchet_round_reruns_and_records_an_unsettled_failure(
         {"ids": [_FLAKY], "files": {_FLAKY: _FLAKY_FILE}, "command": "x"},
         label="redrive-r1g0", log_path=run["st"].run_dir / "t.log"))
     assert out["discovery"]["files"] == [_FLAKY_FILE]
-    assert out["discovery"]["repeats_run"] \
-        == leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
-    assert run["st"].data["observed_failures"] == {_FLAKY: _FLAKY_FILE}
+    reps = leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
+    assert out["discovery"]["repeats_run"] == reps
+    assert out["discovery"]["answered"] == [_FLAKY]
+    assert run["st"].data.get("observed_failures", {}) == {}
+    assert run["st"].data["answered_suspects"] == {_FLAKY: {
+        "file": _FLAKY_FILE, "commit": "h", "label": "redrive-r1g0-discovery",
+        "repeats_run": reps}}
 
 
 def test_suspects_drop_the_base_the_settled_and_the_fileless(leerie,
@@ -241,8 +246,147 @@ def test_a_suspect_recorded_since_rediscovers_a_tree_already_diffed(
     reps = leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
     assert v["discovery"]["files"] == [_FLAKY_FILE]
     assert v["discovery"]["repeats_run"] == reps
-    assert v["discovery_evidence"] == [_FLAKY_FILE]
+    # Every repeat passed: the suspect is answered (#926), so the verdict
+    # leaves no evidence open.
+    assert v["discovery"]["answered"] == [_FLAKY]
+    assert v["discovery_evidence"] == []
     # Settled for that evidence: asking again runs nothing more.
     n = len(run["calls"])
     refresh()
     assert len(run["calls"]) == n
+
+
+# --- A complete discovery answers a suspect (#926) --------------------------
+
+def _resource_affected(monkeypatch, leerie) -> None:
+    """B* confirms nothing new: every candidate passes its reruns."""
+    async def confirm(st, caps, *, candidates, **_k):
+        return {"candidates": list(candidates), "new": [],
+                "pre_existing": [],
+                "resource_affected": list(candidates),
+                "no_verdict": [], "pairs_run": 3, "pairs_required": 3}
+    monkeypatch.setattr(leerie, "_confirm_against_base", confirm)
+
+
+def test_a_suspect_one_discovery_answered_is_never_rerun_on_another_tree(
+        leerie, run, monkeypatch):
+    """The #926 shape: a final measurement fails an ID once, B* leaves it
+    resource_affected, and discovery reruns its file 20 times on that tree
+    with no failure. Every later tree — a re-drive round, a rollback, the
+    tree that ships — reran the file 20 more times for the same run-wide
+    suspect. Now the suspect is answered once and no later caller reruns
+    anything for it."""
+    _resource_affected(monkeypatch, leerie)
+    reps = leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
+    v = _final(leerie, run, [_FLAKY], {_FLAKY: _FLAKY_FILE}, tree="t1")
+    assert v["discovery"]["files"] == [_FLAKY_FILE]
+    assert v["discovery"]["repeats_run"] == reps
+    assert v["discovery"]["answered"] == [_FLAKY]
+    # The measurement's own candidate is not recorded back once answered.
+    assert run["st"].data.get("observed_failures", {}) == {}
+    assert run["st"].data["answered_suspects"] == {_FLAKY: {
+        "file": _FLAKY_FILE, "commit": "h", "label": "final-r0",
+        "repeats_run": reps}}
+    assert v["discovery_evidence"] == []
+    n = len(run["calls"])
+
+    async def new_failures(*_a, **_k):
+        return {"new": [], "pre_existing": [], "no_verdict": [],
+                "resource_affected": [], "budget_short_unsettled": [],
+                "unmeasured": False, "files": {}, "verdict": None}
+    monkeypatch.setattr(leerie, "_redrive_new_failures", new_failures)
+    out = asyncio.run(leerie._ratchet_exec_in(
+        run["st"], dict(leerie.DEFAULT_CAPS), run["staging"], "base",
+        {"ids": [], "files": {}}, {"ids": [], "files": {}, "command": "x"},
+        label="redrive-final", log_path=run["st"].run_dir / "t.log"))
+    assert out["discovery"]["skipped"] == "no failure needs a verdict"
+    for tree in ("t2", "t3"):
+        v = _final(leerie, run, [], {}, tree=tree)
+        assert v["discovery"]["skipped"] == "no failure needs a verdict"
+    assert len(run["calls"]) == n
+
+
+def test_an_answered_suspect_that_fails_again_is_a_suspect_again(
+        leerie, run, monkeypatch):
+    """An answer is a rate measured, not a pardon: a later measurement that
+    sees the ID fail again makes it a suspect, and its file is rerun."""
+    _resource_affected(monkeypatch, leerie)
+    _final(leerie, run, [_FLAKY], {_FLAKY: _FLAKY_FILE}, tree="t1")
+    assert run["st"].data.get("observed_failures", {}) == {}
+    leerie._record_observed_failures(run["st"], {_FLAKY: _FLAKY_FILE})
+    n = len(run["calls"])
+    v = _final(leerie, run, [], {}, tree="t2")
+    reps = leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
+    assert v["discovery"]["files"] == [_FLAKY_FILE]
+    assert v["discovery"]["repeats_run"] == reps
+    assert len([c for c in run["calls"][n:] if "-repeat" in c["label"]]) \
+        == reps
+
+
+def test_a_discovery_that_saw_the_id_fail_or_ran_short_answers_nothing(
+        leerie, run, monkeypatch):
+    """Only the full rate answers: a repeat that failed the ID keeps it a
+    suspect, and so does a discovery cut short or deferred."""
+    _resource_affected(monkeypatch, leerie)
+    calls = run["calls"]
+
+    async def flaky_once(tree, cmd, st, caps, *, label, log_path, timeout,
+                         serial=False, files=None, **_k):
+        calls.append({"label": label, "files": list(files or [])})
+        ids = [_FLAKY] if label.endswith("-repeat3") else []
+        return {"ids": ids, "files": {c: _FLAKY_FILE for c in ids},
+                "kind": "jest-json", "messages": {c: "boom" for c in ids},
+                "durations": {}, "wall_sec": 1.0}
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", flaky_once)
+    run["st"].data["observed_failures"] = {_FLAKY: _FLAKY_FILE}
+    v = _final(leerie, run, [], {}, tree="t1")
+    assert v["discovery"]["fail_counts"] == {_FLAKY: 1}
+    assert run["st"].data["observed_failures"] == {_FLAKY: _FLAKY_FILE}
+    assert "answered_suspects" not in run["st"].data
+
+    reps = leerie.DEFAULT_CAPS["confirm_intermittent_repeats"]
+    short = {"files": [_FLAKY_FILE], "repeats_required": reps,
+             "repeats_run": reps - 1, "budget_exhausted": True,
+             "failed_ids": []}
+    deferred = {"files": [], "repeats_required": 0, "repeats_run": 0,
+                "deferred": True, "failed_ids": []}
+    for out in (short, deferred):
+        assert leerie._answer_suspects(
+            run["st"], {_FLAKY: _FLAKY_FILE}, out, commit="h",
+            label="x") == []
+    assert run["st"].data["observed_failures"] == {_FLAKY: _FLAKY_FILE}
+
+
+def test_a_kept_discovery_of_the_tree_answers_a_suspect_recorded_since(
+        leerie, run, monkeypatch):
+    """A tree already discovered clean is not discovered again (#854): a
+    suspect recorded since in the same file reuses that kept result, and the
+    reuse answers it too — no repeat runs for it, now or later."""
+    async def tree_sha(_s):
+        return "T"
+    monkeypatch.setattr(leerie, "_worktree_tree_sha", tree_sha)
+    other = f"{_FLAKY_FILE} :: renders the other thing"
+    run["st"].data["observed_failures"] = {_FLAKY: _FLAKY_FILE}
+    first = _final(leerie, run, [], {}, tree="t1")
+    assert first["discovery"]["answered"] == [_FLAKY]
+    assert "reused" not in first["discovery"]
+    n = len(run["calls"])
+    leerie._record_observed_failures(run["st"], {other: _FLAKY_FILE})
+    again = _final(leerie, run, [], {}, tree="t1")
+    assert again["discovery"]["reused"] is True
+    assert again["discovery"]["answered"] == [other]
+    assert len(run["calls"]) == n
+    assert run["st"].data["observed_failures"] == {}
+    assert set(run["st"].data["answered_suspects"]) == {_FLAKY, other}
+
+
+def test_a_suspect_answered_since_reopens_no_verdict(leerie, tmp_path):
+    """A stored verdict re-opens for a suspect recorded since, never for one
+    answered since: that takes nothing from what its discovery measured,
+    and re-opening it would rerun the files it still holds."""
+    st = leerie.State(tmp_path / "state", "r")
+    st.data = {"observed_failures": {"a": "fa"}}
+    stored = {"discovery_evidence": ["fa", "fb"]}
+    assert leerie._discovery_evidence_changed(st, stored) is False
+    st.data["observed_failures"] = {"a": "fa", "c": "fc"}
+    assert leerie._discovery_evidence_changed(st, stored) is True
