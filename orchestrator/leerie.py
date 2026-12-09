@@ -60279,7 +60279,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         carry: bool = False,
                         near_of: str | None = None,
                         near_named: Iterable[str] = (),
-                        ahead: Callable[[float], Awaitable[bool]]
+                        ahead: Callable[..., Awaitable[str | None]]
                         | None = None
                         ) -> dict[str, dict]:
     """Measure each axis in `axes` (axis name → command) on `tree`, serving
@@ -60309,10 +60309,14 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
 
     `ahead`, for a round's tests: awaited with what the `tests` run about to
     start costs by the recorded durations (`_planned_test_sec`), once it is
-    known there is something to run; True means a cheaper check rejected the
-    round first (`_round_checks_ahead`, DESIGN §8 *A round's checks run
-    cheapest first*), and the axis is not run: unmeasured, `skip_kind:
-    "rejected_first"`, in no memo and no ledger.
+    known there is something to run, and `near` (whether that run is a near
+    stage); a reason in words means the axis is not run here — a cheaper
+    check rejected the round first (`_round_checks_ahead`, DESIGN §8 *A
+    round's checks run cheapest first*), or the stage waits for the merge
+    checks (`_near_before_gate`, *A round's near tests go before its
+    worker's merge-check gate when they cost less*): unmeasured, `skip_kind:
+    "not_first"`, its summary the reason, in no memo and no ledger. None
+    runs it.
 
     This is what makes measuring before *and* after a conformer round
     affordable: measured across a real 91-subtask run, 182 of 224 conformer
@@ -60552,17 +60556,18 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 f"{int(spent)}s budget, at least the {int(budget)}s its "
                 "recorded durations give — not re-running")
             continue
-        if ahead is not None and axis == "tests" and await ahead(
-                _planned_test_sec(st, selection["files"]
-                                  if selection is not None
-                                  else (replacement or {}).get("files"))):
+        not_first = (await ahead(
+            _planned_test_sec(st, selection["files"]
+                              if selection is not None
+                              else (replacement or {}).get("files")),
+            near=near is not None)
+            if ahead is not None and axis == "tests" else None)
+        if not_first:
             results[axis] = {
                 "ran": False, "measured": False, "passed": None,
-                "command": run_cmd, "skip_kind": "rejected_first",
-                "summary": "not run: a check that costs less rejected the "
-                           "round first"}
-            log(f"  {log_prefix}: tests not run — a check that costs less "
-                "rejected the round first")
+                "command": run_cmd, "skip_kind": "not_first",
+                "summary": f"not run: {not_first}"}
+            log(f"  {log_prefix}: tests not run — {not_first}")
             continue
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
@@ -78057,8 +78062,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
 
         repair_log = leerie_dir / "logs" / "acceptance-repair.log"
 
+        def _ids_known(got: object) -> dict | None:
+            """A `gate.test_ids` entry as a round's start: None for one
+            recorded unmeasured."""
+            return (None if not isinstance(got, dict) or got.get("unmeasured")
+                    else got)
+
         async def _ids_at(sha: str, label: str, *,
-                          ahead: Callable[[float], Awaitable[bool]]
+                          ahead: Callable[..., Awaitable[str | None]]
                           | None = None,
                           held: dict | None = None) -> dict | None:
             """The test axis's failing IDs on staging, which is at `sha` —
@@ -78098,9 +78109,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             steps = gate.get("round_pre") or {}
             ex = steps.get("exec")
             if ex is None:
-                before = (gate.get("test_ids") or {}).get(pre)
-                if isinstance(before, dict) and before.get("unmeasured"):
-                    before = None
+                before = _ids_known((gate.get("test_ids") or {}).get(pre))
                 # Its merge checks and its read of the met items run before
                 # any of its tests that cost more (DESIGN §8 *A round's
                 # checks run cheapest first*, *The ratchet's read of the met
@@ -78115,9 +78124,13 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 ahead = _round_checks_ahead(st, caps, models, efforts,
                                             staging, pre, post, label=label,
                                             held=held)
-                ex = await _near_rejection(st, caps, staging, pre, post,
-                                           before, label=label,
-                                           log_path=repair_log, ahead=ahead)
+                # Its near stage, when it ran before the round's gate on
+                # this commit, is this one (`_near_before_gate`).
+                near = steps.get("near") or {}
+                ex = (near.get("verdict") if near.get("post_sha") == post
+                      else await _near_rejection(
+                          st, caps, staging, pre, post, before, label=label,
+                          log_path=repair_log, ahead=ahead))
                 if ex is None and not _rejected_first(held):
                     after = await _ids_at(post, f"{label}-ids", ahead=ahead,
                                           held=held)
@@ -78269,15 +78282,19 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         async def _round_worker(rnd: int, round_pre: str | None,
                                 prev: list[dict], prev_sha: str
                                 ) -> tuple[bool, str | None, dict,
-                                           list[dict]]:
-            """Round `rnd`'s worker, then I1 on its tree, then the merge
-            checks its commit broke back to it (`_merge_check_gate`, DESIGN
-            §8 *A round's worker sees the merge checks its commit broke*)
-            and I1 again after a re-ask. `(True, None, {}, reasks)` when the
-            tree stayed unclean (the round is then recorded rolled back by
-            `_round_unclean`), else `(False, error, mc, reasks)` — `error`
-            the worker's failure, None when it returned; `mc` the gate's
-            last measurement."""
+                                           list[dict], dict | None]:
+            """Round `rnd`'s worker, then I1 on its tree, then its near
+            tests when they cost less than its merge checks
+            (`_near_before_gate`, DESIGN §8 *A round's near tests go before
+            its worker's merge-check gate when they cost less*), then, unless
+            they confirmed a break, the merge checks its commit broke back to
+            it (`_merge_check_gate`, DESIGN §8 *A round's worker sees the
+            merge checks its commit broke*) and I1 again after a re-ask.
+            `(True, None, {}, reasks, None)` when the tree stayed unclean
+            (the round is then recorded rolled back by `_round_unclean`),
+            else `(False, error, mc, reasks, near)` — `error` the worker's
+            failure, None when it returned; `mc` the gate's last
+            measurement; `near` `_near_before_gate`'s record."""
             up = [
                 "Run the acceptance repair pass on the merged run branch.",
                 f"LEERIE_DIR is {leerie_dir} (absolute).",
@@ -78323,14 +78340,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 model=models.get("conformer", MODEL_DEFAULT),
                 effort=EFFORT_ACCEPTANCE_REPAIR, max_turns=120)
             if await _round_unclean(rnd, round_pre, prev, prev_sha, reask):
-                return True, None, {}, []
+                return True, None, {}, [], None
+            near = await _near_before_gate(
+                st, caps, staging, round_pre or "",
+                _ids_known((gate.get("test_ids") or {}).get(round_pre)),
+                label=f"acceptance-r{rnd}", log_path=repair_log)
+            if (near or {}).get("verdict") is not None:
+                return False, error, {}, [], near
             mc, asked = await _merge_check_gate(
                 st, caps, staging, round_pre or "",
                 label=f"acceptance-r{rnd}", reask=reask)
             if asked and await _round_unclean(rnd, round_pre, prev,
                                               prev_sha, reask, asked):
-                return True, None, {}, asked
-            return False, error, mc, asked
+                return True, None, {}, asked, None
+            return False, error, mc, asked, near
 
         # A round decided rolled back before a crash finishes its reset.
         last = gate["rounds"][-1] if gate["rounds"] else {}
@@ -78377,7 +78400,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             if done is not None:
                 error = done.get("error")
             else:
-                unclean, error, mc, asked = await _round_worker(
+                unclean, error, mc, asked, near = await _round_worker(
                     rnd, round_pre, prev, prev_sha)
                 if unclean:
                     break
@@ -78385,6 +78408,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 flight["worker"] = {"sha": head, "error": error}
                 if asked:
                     flight["worker"]["merge_check_reasks"] = asked
+                if near and near["post_sha"] == head:
+                    # Its near stage, run before the gate: the round's own
+                    # (`_round_ratchet`).
+                    flight["near"] = near
                 known = _merge_checks_of(mc, round_pre or "", head)
                 if known is not None:
                     # A step of the worker's commit, as every step the
@@ -88313,7 +88340,9 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
                                    note: str | None = None,
                                    base_cases: list[str] | None = None,
                                    defects: list[str] | None = None,
-                                   keep: list[str] | None = None
+                                   keep: list[str] | None = None,
+                                   near_first: Callable[[], Awaitable[
+                                       dict | None]] | None = None
                                    ) -> str | None:
     """The same-round follow-up (DESIGN §8 *A test the run wrote is judged
     too*): the group's implementer, on its own commit `post_sha`, changes
@@ -88364,7 +88393,15 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"{label} run-test follow-up",
         reask=reask, branch=_compute_run_branch(st.run_id), base=pre_sha)
-    if not unclean:
+    # Its near tests first when they cost less and alone decide the group
+    # (`near_first`, the caller's `_near_before_gate`; DESIGN §8 *A round's
+    # near tests go before its worker's merge-check gate when they cost
+    # less*): a break they confirm skips the gate, and is the verdict's own
+    # near stage of this commit (`near`).
+    first = await near_first() if not unclean and near_first else None
+    if first:
+        rec_["near"] = first
+    if not unclean and (first or {}).get("verdict") is None:
         # Its commit is the round's the ratchet gates: the merge checks it
         # broke go back to it first (DESIGN §8 *A round's worker sees the
         # merge checks its commit broke*), then I1 again.
@@ -89457,7 +89494,7 @@ def _history_heldout_hits(staging: Path, pre_sha: str, post_sha: str,
 
 async def _redrive_test_ids(st: "State", caps: dict, staging: Path,
                             label: str, *,
-                            ahead: Callable[[float], Awaitable[bool]]
+                            ahead: Callable[..., Awaitable[str | None]]
                             | None = None) -> dict | None:
     """Failing test IDs of the repo's test command on staging's commit
     (staging asserted clean: HEAD plus ignored files), or None (no command,
@@ -89937,7 +89974,7 @@ async def _ratchet_test_ids(st: "State", caps: dict, tree: str, *,
                             label: str, log_path: Path,
                             near_of: str | None = None,
                             near_named: Iterable[str] = (),
-                            ahead: Callable[[float], Awaitable[bool]]
+                            ahead: Callable[..., Awaitable[str | None]]
                             | None = None) -> dict | None:
     """The test axis's failing IDs on `tree`, measured like every other
     measurement of a tree that ships (`_measure_axes`, `carry`): the same
@@ -89946,8 +89983,9 @@ async def _ratchet_test_ids(st: "State", caps: dict, tree: str, *,
     coupled tests (DESIGN §9 *A command the task forbids*). `near_of`: its
     near tests first, then `near_stage` in the result if anything is left
     (`_near_rejection`). `ahead`: `_measure_axes`'s, the round's cheaper
-    checks first. None: no command, nothing to run, no report, or a cheaper
-    check rejected the round first."""
+    checks first. None: no command, nothing to run, no report, or `ahead`
+    held the stage back (a cheaper check rejected the round first, or
+    `_near_before_gate` keeps it behind the merge checks)."""
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"]) or "").strip()
     if not cmd:
         return None
@@ -89988,7 +90026,7 @@ def _ratchet_start(before: dict | None, after: dict | None) -> dict | None:
 def _round_checks_ahead(st: "State", caps: dict, models: dict,
                         efforts: dict, staging: Path, pre_sha: str,
                         post_sha: str, *, label: str,
-                        held: dict) -> Callable[[float], Awaitable[bool]]:
+                        held: dict) -> Callable[..., Awaitable[str | None]]:
     """The `ahead` of one round's test stages (DESIGN §8 *A round's checks
     run cheapest first*): awaited with what the stage about to run costs, it
     runs each of the round's decisive checks not yet in `held` whose
@@ -89997,9 +90035,10 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
     `_ci_recorded_sec`) and the ratchet's read of the met items
     (`_ratchet_read`, cost `_ratchet_read_recorded_sec`, DESIGN §8 *The
     ratchet's read of the met items is one of these checks*) — cheapest
-    first, once each, stopping at the first that rejects the round, and says
-    whether one did. Each result is kept in `held` (`merge_checks`,
-    `ratchet_read`) for the ratchet, which reads it rather than measuring or
+    first, once each, stopping at the first that rejects the round, and
+    gives `_measure_axes` the reason when one did (None when none did).
+    Each result is kept in `held` (`merge_checks`, `ratchet_read`) for the
+    ratchet, which reads it rather than measuring or
     reading the commit again; a check that raises is kept as `{error,
     post_sha}`, decides nothing and rejects nothing, as in the ratchet. The
     caller passes it only when `post_sha` is the commit that ships if the
@@ -90016,9 +90055,11 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
               "ratchet_read": ("the met items' read",
                                _ratchet_read_recorded_sec, met_items)}
 
-    async def ahead(planned_sec: float) -> bool:
+    rejected = "a check that costs less rejected the round first"
+
+    async def ahead(planned_sec: float, *, near: bool = False) -> str | None:
         if _rejected_first(held):
-            return True
+            return rejected
         due = sorted((cost, key) for key, (_w, cost_of, _r) in checks.items()
                      if key not in held
                      for cost in [cost_of(st)]
@@ -90037,8 +90078,8 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
                     "again before the outcome")
             held[key] = got
             if _rejected_first(held):
-                return True
-        return False
+                return rejected
+        return None
     return ahead
 
 
@@ -90079,7 +90120,7 @@ async def _near_rejection(st: "State", caps: dict, staging: Path,
                           pre_sha: str, post_sha: str, before: dict | None,
                           *, label: str, log_path: Path,
                           named: Iterable[str] = (),
-                          ahead: Callable[[float], Awaitable[bool]]
+                          ahead: Callable[..., Awaitable[str | None]]
                           | None = None) -> dict | None:
     """The round's near tests measured first (DESIGN §8 *A round's near tests
     are measured first*): `_ratchet_exec`'s verdict when one of them is
@@ -90108,6 +90149,53 @@ async def _near_rejection(st: "State", caps: dict, staging: Path,
         f"round rejected on {near['near_stage']['files']} of "
         f"{near['near_stage']['of']} test file(s); the rest not run")
     return ex
+
+
+async def _near_before_gate(st: "State", caps: dict, staging: Path,
+                            pre_sha: str, before: dict | None, *,
+                            label: str, log_path: Path,
+                            named: Iterable[str] = ()) -> dict | None:
+    """The round's near stage ahead of its worker's merge-check gate (DESIGN
+    §8 *A round's near tests go before its worker's merge-check gate when
+    they cost less*, #900), called right after the worker returned and I1
+    held, by a caller whose near stage alone decides the round: with the
+    merge checks' recorded cost known (`_ci_recorded_sec`), `_near_rejection`
+    on staging's HEAD, whose stage runs only when it is a near stage whose
+    recorded cost (`_planned_test_sec`) is below theirs. `{post_sha,
+    verdict}` when it ran — `verdict` the near stage's (a confirmed near
+    break: the gate does not run) or None (nothing confirmed: the gate runs
+    as before) — the round's own near stage for `post_sha`; None when it did
+    not run, and nothing was measured."""
+    cost = _ci_recorded_sec(st)
+    post = await _branch_head_sha(str(staging)) if pre_sha else None
+    if cost is None or not post or post == pre_sha:
+        return None
+    ran = False
+
+    async def cheaper(planned_sec: float, *, near: bool) -> str | None:
+        nonlocal ran
+        if not near:
+            return "only a near stage goes before the merge checks"
+        if planned_sec >= cost:
+            return (f"its {planned_sec:.0f}s of near tests wait for the "
+                    f"merge checks' {cost:.0f}s")
+        ran = True
+        log(f"  {label}: near tests first — {planned_sec:.0f}s recorded, "
+            f"against {cost:.0f}s of merge checks")
+        return None
+    verdict = await _near_rejection(st, caps, staging, pre_sha, post, before,
+                                    label=label, log_path=log_path,
+                                    named=named, ahead=cheaper)
+    return {"post_sha": post, "verdict": verdict} if ran else None
+
+
+def _redrive_named_controls(rec: dict) -> list[str]:
+    """The test files a re-drive round's near stage is `named`: each
+    `pending_controls` `test` holding ` :: `, its file — an earlier attempt's
+    break is near at any distance."""
+    return [str(n["test"]).split(" :: ")[0]
+            for n in rec.get("pending_controls") or []
+            if " :: " in str(n.get("test") or "")]
 
 
 async def _ratchet_exec(st: "State", caps: dict, staging: Path,
@@ -96960,9 +97048,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     st, caps, staging, pre_sha, post_sha, ids_before,
                     label=f"redrive-r{rnd}g{gi}",
                     log_path=st.run_dir / "logs" / _REDRIVE_LOG,
-                    named=[str(n["test"]).split(" :: ")[0]
-                           for n in rec.get("pending_controls") or []
-                           if " :: " in str(n.get("test") or "")],
+                    named=_redrive_named_controls(rec),
                     ahead=ahead))
             if newv is None and not _rejected_first(checks_first):
                 ids_after = await _redrive_step(st, rec, vrec, "ids", post_sha,
@@ -97095,12 +97181,23 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     if bf_note else None,
                     keep=[c for c, v in licensed
                           if v.get("intent_decision") == "no"]
-                    if bf_note else None),
+                    if bf_note else None,
+                    near_first=None if bf_live else lambda: _near_before_gate(
+                        st, caps, staging, pre_sha, ids_before,
+                        label=f"redrive-r{rnd}g{gi}",
+                        log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                        named=_redrive_named_controls(rec))),
                 moves_to=lambda m: m)
             if not moved:
                 break
             post_sha = moved
             ge["post_sha"] = post_sha
+            # Its near stage, when the follow-up ran it before its gate on
+            # this commit, is the verdict's own.
+            nf = (ge.get("run_test_change") or {}).get("near") or {}
+            if nf.get("post_sha") == post_sha:
+                vrec.setdefault("steps", {}).setdefault(
+                    f"near@{post_sha}", nf.get("verdict"))
         ge["new_failures"] = newv["new"]
         if newv.get("tests_not_run"):
             ge["tests_not_run"] = newv["tests_not_run"]
@@ -98781,6 +98878,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         label=f"delivery re-drive r{rnd} g{gi}", reask=reask,
                         branch=_compute_run_branch(st.run_id), base=pre_sha)
                     drive_mc: dict = {}
+                    near_first: dict | None = None
                     breach: list[str] = []
                     if not unclean:
                         # A run-added test its commit changed in a way no
@@ -98802,7 +98900,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     if not unclean:
                         _h, breach = await _added_test_breach_of_head(
                             st, staging, pre_sha, gnotes)
-                    if not unclean and not breach:
+                    if not unclean and not breach and not bf_live:
+                        # Its near tests first when they cost less than the
+                        # merge checks: with no base-form case they alone
+                        # decide the group (DESIGN §8 *A round's near tests
+                        # go before its worker's merge-check gate when they
+                        # cost less*).
+                        near_first = await _near_before_gate(
+                            st, caps, staging, pre_sha, ids_before,
+                            label=f"redrive-r{rnd}g{gi}",
+                            log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                            named=_redrive_named_controls(rec))
+                    if (not unclean and not breach
+                            and (near_first or {}).get("verdict") is None):
                         # The merge checks its commit broke go back to the
                         # same worker before the verdict (DESIGN §8 *A round's
                         # worker sees the merge checks its commit broke*),
@@ -98908,7 +99018,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "round_charges") or {}).get(charge_id) or {}).get(
                         "cells") or []] if charge_id else [],
                     "trade_pairs": [list(p) for p in sorted(trade_pairs)],
-                    "drive_sha": drive_sha, "head": drive_sha, "steps": {},
+                    "drive_sha": drive_sha, "head": drive_sha,
+                    # Its near stage, when it ran before the gate on the
+                    # commit the verdict measures, is the verdict's own.
+                    "steps": ({f"near@{drive_sha}": near_first["verdict"]}
+                              if near_first and near_first["post_sha"]
+                              == drive_sha else {}),
                     "merge_checks": drive_mc}
                 rec["in_flight"]["verdict"] = vrec
                 # A resume finishes this group from its record: the same

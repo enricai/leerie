@@ -20611,7 +20611,9 @@ tool or a language: the order comes from what this run measured.
 
 *A commit its round's gate measured needs no ordering.* Since #745 every
 round's commit has its merge checks measured right after its worker, before
-any test stage, so its worker can fix what it broke (*A round's worker sees
+any test stage but a near stage that costs less (*A round's near tests go
+before its worker's merge-check gate when they cost less*, below), so its
+worker can fix what it broke (*A round's worker sees
 the merge checks its commit broke*). That measurement is the round's, at no
 further cost: when it is of the commit the stage measures, it is the early
 result above whatever the recorded costs say — a check it confirms red
@@ -20670,6 +20672,41 @@ fixed (*Delivery re-drive* rule 8) and the controls it broke. As with the
 merge checks, the read goes first in a re-drive group only when the group's
 commit is the one that ships. It is kept with the group's other steps, so a
 resume reads it.
+
+*A round's near tests go before its worker's merge-check gate when they
+cost less.* *Issue #900.* The rules above order checks ahead of a test
+stage, never a test stage ahead of a check. But the merge checks have a
+second place: the gate right after the round's worker (*A round's worker
+sees the merge checks its commit broke*), which measures every gating check,
+re-asks the worker for each one it broke and measures again. It ran on
+every round whatever it cost, and the near stage (*A round's near tests are
+measured first*), which alone rejects the round, waited for it. One re-drive
+round (a TypeScript repository, leerie 0.113.168) paid about 59 minutes of
+gate, two production builds of 10 to 15 minutes and a re-ask that only
+reformatted code, before a near stage of about 3 minutes of test runs
+confirmed a break its worker's first commit already had. The round was
+rolled back with the re-ask and both builds.
+
+So, right after the worker returns and its tree is clean (I1), before the
+gate, the round's near stage runs first when it costs less than the merge
+checks and alone decides the round. Its cost is the recorded durations of
+the files it will run, the merge checks' their recorded wall, as above;
+either unknown, or no near stage (a change whose reach is unknown has none),
+leaves the gate first. It decides alone in an acceptance repair round, and
+in a re-drive group (or its run-test follow-up) that carries no base-form
+case: a group that restored one may be kept with a break, so its near tests
+cannot reject it without that measurement. A near test confirmed new under
+B\* then rejects the round before the gate: no merge check is measured and
+nobody is re-asked, and that near verdict is the round's own (kept with the
+round's record, so its verdict and a resume read it and run neither the
+stage nor B\* again). The round goes where a near break always took it:
+rolled back, or, when every new failure is a run-written case its item
+wins, to its same-round follow-up, whose own commit has its own gate. A near
+stage that confirms nothing leaves the gate as it was, and is the verdict's
+own near stage when the gate leaves the commit where it was; a re-ask that
+moved it has its new commit's near tests measured by the verdict. Nothing
+is lost: a commit the near tests reject never ships, and the ratchet
+measures no merge check on a round its tests broke.
 
 **Every post-execution verdict is of the committed tree.** The invariant:
 *a verdict becomes `met` only on a read of a commit, or on a measurement
@@ -25008,9 +25045,11 @@ measured once and routed, as before.
 in the round.** *Issue #745.* **Invariant:** every gating merge check a
 round's commit turned red goes back to that round's worker, with its
 diagnostic, before the ratchet decides the round, for as long as its
-`merge_check_reasks` re-asks last. A check still red after the last
-re-ask, or one no re-ask could show (no session to resume, a re-ask that
-crashed), rolls the round back as before.
+`merge_check_reasks` re-asks last — unless its near tests, costing less,
+rejected the round first (*A round's near tests go before its worker's
+merge-check gate when they cost less*, issue #900). A check still red after
+the last re-ask, or one no re-ask could show (no session to resume, a
+re-ask that crashed), rolls the round back as before.
 
 *Root cause.* The rule above measured the checks only to reject a round,
 after its worker had ended. The worker was asked to run the repository's
@@ -25028,7 +25067,8 @@ clean*) close for other mechanical checks.
 (I1) — in a re-drive group, after the run-added tests its commit changed are
 given back (*A breach the group's own commit made is decided, and given
 back, at once*) — when its commit moved from the round's start and the run
-has gating checks, leerie measures the round's merge checks on that commit
+has gating checks, and no near test it costs more than rejected the round
+first (issue #900), leerie measures the round's merge checks on that commit
 exactly as the ratchet does (`_merge_check_gate` over `_ci_round_regressions`: B\*
 against the round's start, so a check already red there is not the
 round's). For each check the round broke, the same worker is asked again —
@@ -25057,8 +25097,9 @@ ratchet's does.
 
 *What it costs.* A kept round pays nothing more: the ratchet reads the
 gate's measurement. A round its checks reject pays for no test stage,
-whatever the checks cost; a round its tests reject now pays one
-measurement it skipped before. A re-ask pays a worker turn and, when it
+whatever the checks cost; a round its tests reject pays one measurement
+it skipped before, unless its near tests cost less than the checks and
+rejected it first, when it pays none (issue #900). A re-ask pays a worker turn and, when it
 commits, one more measurement. A run with no gating check pays nothing.
 
 **Cost, and what makes it cheaper.** Each commit's raw measurement is kept

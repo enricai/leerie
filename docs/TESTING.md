@@ -10456,6 +10456,29 @@ cases fail; with `unmet` dropped from the read's judge record when the ratchet
 takes it the note case fails; with the ratchet's reuse of the early read disabled
 the reuse case fails.
 
+`tests/test_near_tests_before_merge_gate.py` (DESIGN §8 *A round's near tests
+go before its worker's merge-check gate when they cost less*, issue #900) runs
+the real acceptance gate and the real re-drive over a real pytest near stage,
+real B\* reruns and a real gating merge check whose recorded wall is what a
+build records; only `claude_p`, the broker cgroup and the host-pressure gate
+are stubbed, and every merge-check measurement of a round's commit is observed
+through the real `_ci_round_regressions`. With the check recorded at 900 s, an
+acceptance round that breaks a test importing what it edited is rolled back on
+that test with no merge check measured on its commit and nobody re-asked; the
+next round, whose near tests hold, has its gate measured once and read by the
+ratchet, and its near test run once. A re-drive group that breaks one is rolled
+back the same way, its test handed on as a control, with no gate and no closure
+or discovery under its label. The group's same-round follow-up
+(`_redrive_run_test_change`), driven directly with the real
+`_near_before_gate`, records the break its commit made as that commit's near
+stage, measures no merge check and re-asks nobody. Recorded cheaper than the
+near stage, the checks keep the gate first in both. On `origin/main`
+b2d2326d6 the two rejection cases fail (the gate measured `acceptance-r1` and
+`redrive-r1g0`), the follow-up case cannot call it (no `near_first`), and the
+two order-unchanged cases pass, as they should; with `_near_before_gate`
+returning None the two rejection cases fail, and with the follow-up's
+`near_first` call dropped the follow-up case fails.
+
 `tests/test_ratchet_ids_behind_a_wrapper_script.py` (DESIGN §9 *Which failures
 are new*) extends the same `Run` with a test command leerie cannot see a runner
 in: a shell script that runs pytest, as `web`'s `pnpm run test` runs
