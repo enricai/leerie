@@ -8194,6 +8194,33 @@ own. With the status rule reverted, 5 fail; with the withdrawal hook in
 checkout: a confined probe run cannot read it, and pytest's directory scan
 then errors.
 
+`tests/test_probe_tradeoff_settled.py` (5 tests; DESIGN §8 *A line is
+settled once per item and kept probe, not once per probe file*, #925),
+through the real `_run_delivery_detection` / `_falsify_items` and the
+re-drive's `_redrive_falsify_met`, only `claude_p` stubbed, each pass writing
+a probe of different source so each is a fresh draw: a reading the
+resolver settled `yes` on an earlier commit, named by a later draw that
+says `pulls` — the later sample holds, item 0 stays unmet, the pair records
+`drawn_status` `pulls` and `line_settled_by` the reading, and the judge was
+shown the reading (the #925 shape); a draw that found the line stated and
+exact (quote verified) on the kept probe's side (`yields`, so #910
+withdraws nothing and later samples meet the kept probe again) and a later
+draw naming it in `same_line_as` but saying `pulls` — the later sample
+yields, `drawn_status` `pulls`, `line_settled_by` the first id, the judge
+shown the earlier answer with its quote, and a third draw naming the second
+answer still settled by the first; a probe byte-identical to an earlier
+`pulls` draw's, after a later answer on that line settled it, reuses the
+verdict without a call and is decided on the settled side (`yields`); a
+draw matching an earlier answer that also found the line unstated still
+pulls; and an id the judge was not shown is a failure (`unsettled`, the
+sample confirmed). A line found stated on the new probe's side is not
+re-tested here: #910 withdraws the kept probe once such a sample is
+confirmed, so no later sample is compared with it. All 5 fail on
+origin/main (`KeyError: 'id'`, no reading shown, `assert False is True`);
+with `_probe_tradeoff_apply_line` doing nothing, the 3 positive cases fail;
+with the line not re-applied to a reused verdict, only the reuse case
+fails.
+
 `tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, §11 source (f),
 #809), through the real `_delivery_judge_unmet` over a real git tree, a new

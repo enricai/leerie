@@ -18327,6 +18327,44 @@ consulted. So:
    contests the handed probe (`contested_probes`, kind `probe_pair`, naming
    both): it is not driven again, the item stays unmet, and the outcome
    names both probes for a person to decide.
+6. *A line is settled once per item and kept probe, not once per probe
+   file.* Whether the task's words state the line between an item's probes
+   and a kept probe, and whose side they state, is a fact about the task,
+   the item and that kept probe, the way a reading is (*A reading is
+   settled once per item, not once per sample or commit*). Measured on a
+   finished run (leerie 0.113.162–0.113.184, #925): every fresh sample of
+   one item wrote a new probe file, so the judge was asked afresh each
+   time about the same item, the same kept probe and the same separating
+   property, shown none of its earlier answers. Two answers found the line
+   stated in the item's own words, with a verified quote, and the intent
+   resolver settled the item's reading `yes`; five found it unstated. The
+   last two draws, on the tree that shipped, were `pulls`: both samples
+   B\* confirmed failing were dropped as trade-offs, and the run ended
+   `done` with the item `met` on a tree that fails the probe of its
+   settled reading. So the judge is shown, per kept probe, every answer
+   already given for the same item (matched by its sentence) and the same
+   kept probe (matched by its source) — id, separating property, whether
+   the line was stated and exact, the task quote and the explanation —
+   and every reading of the item already decided `yes`, and names, per
+   pair, the one asking the same thing (`same_line_as`, `""` for none); an
+   id it was not shown is an answer that does not check. Answers linked
+   this way are one line. The line is settled by a reading on it decided
+   `yes` — the task requires what the new probe asserts, its side — or
+   else by the first verified answer on it that found it stated (its
+   quote checked in the task) and exact, on one side (point 5). Every
+   verified pair on a settled line is decided on that answer, whatever
+   its own draw says of the line: on the new probe's side it holds and
+   withdraws the kept probe (point 5), on the kept probe's it yields, and
+   a draw that said otherwise is recorded as the reversal it is. A quote
+   code found in the task's words cannot later be ruled absent from them,
+   and a reading the task was settled to require is not a trade-off. A
+   line no such answer reached keeps each draw's own status. A verdict
+   reused for byte-identical probes is decided again on this rule, so the
+   cache is no way back to a line settled since. One line has one applied
+   answer, so two settled answers on it never ship disagreeing, and the
+   last draw decides nothing the earlier ones settled. One item's samples
+   take the trade-off question one at a time, so a sample drawn beside
+   another sees its answer.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.
