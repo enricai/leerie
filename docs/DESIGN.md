@@ -30624,6 +30624,39 @@ environment), funeralworks 9–11 → 11 (the hook's own `pnpm run
 typecheck`), barnacle 5–6 → 5 and api 4 → 4 (identical hook and workflow
 commands merged by code).
 
+**A prerequisite that is a recorded check's step is that step.** *Built
+2026-12-08 (#893).* **Root cause.** A check's prerequisites are commands
+its own CI job runs first, and one of them can be a step the run also
+records as a check of its own. A run on leerie 0.113.145 recorded barnacle's
+`build` job twice: `ci-build`, its "Build application" step (`pnpm run
+build`, `NODE_ENV=production`), and `ci-verify-build-output`, its "Verify
+build output" step, which `ci_checks` typed with the prerequisite `pnpm run
+build`. `_ci_prepare` compared a prerequisite only with other
+prerequisites, never with the checks the same pass measures, and ran it
+in the dependent check's environment. Each CI-parity tree — the base, every
+kept re-drive round, the final — ran the build twice back to back on one
+commit (30 to 61 s each time), and the first build ran without
+`NODE_ENV=production`, so the verify step read an artifact the job never
+produces. **Invariant:** a prerequisite whose step a recorded check is —
+the same CI file and job, the same cwd, the same argv as the prerequisite
+runs (typed fields, compared literally) — is that check's step. When that
+check is measured in the same pass, recorded before the dependent, on its
+plain argv (at the baseline, before the baseline decides what it is; later
+as a plain gate or a coverage ratchet), the prerequisite is not run: the
+check's own run, in recorded order in the same tree (as every measurement
+runs them, *A merge check's rerun sees what its measurement saw*), sets the
+dependent up, once per tree commit, in the step's own environment.
+Otherwise the prerequisite runs as that step runs, with its check's
+environment and database requirement, never the dependent's — when that
+check is one the run selected, whose environment provenance traced to the
+file it cites (an unselected one's may not have been). The baseline
+reads an axis's kept result for a check (*An axis whose command is a gate's
+command is that check, in the same record*) only when no later selected
+check's prerequisite is that check's step: its run is a later check's
+setup in this tree, and a read builds nothing. A prerequisite whose step is
+no recorded check runs as before, in the dependent's environment: the
+worker records an environment only for a check.
+
 **A prerequisite runs in the form that needs no root.** *Built 2026-11-09
 (lane BP).* **Root cause.** CI parity turns a CI step into a command leerie
 runs, and a CI runner has root (passwordless `sudo`) while nothing leerie

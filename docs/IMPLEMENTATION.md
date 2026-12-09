@@ -13765,9 +13765,24 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   list[str] | None` — `argv` for `root: none` or a record without `root`,
   `_ci_rootless_form(pre)` for `part`, nothing for `all` (logged: needs root,
   its packages belong in `setup_packages`); DESIGN §9 *A prerequisite runs
-  in the form that needs no root*). In a kept tree (a `_KEPT_TREES` entry,
+  in the form that needs no root*). A prerequisite whose step a recorded
+  check is — `_ci_prereq_step(rec, pre, recs, recorded) -> dict | None`: the
+  first check of `recs` (the pass's own), then of `recorded`
+  (the `selected` records of `st.data["ci_parity"]["checks"]` when a list:
+  only those passed `_ci_check_problems`), other than `rec`, whose
+  non-empty `source.file` and `source.job` equal `rec`'s, whose
+  `os.path.normpath` cwd equals the prerequisite's and whose `argv` equals
+  `_ci_prereq_argv(pre)` — is that step (DESIGN §9 *A prerequisite that is a
+  recorded check's step is that step*): when it is in `recs` before `rec` and
+  `_ci_plain_measured(step)` (`"base"` not yet in it — the baseline has not
+  decided it and runs its plain argv — or `gate == "plain"` or `ratchet ==
+  "coverage"`), `_ci_prepare` does not run the prerequisite (nor adds its
+  key to `done`): `_ci_measure`'s run of that check, in recorded order in the
+  same tree, is it; otherwise the prerequisite's `_ci_run` record is the
+  step's `env` and `requires` in place of `rec`'s, and its key's database
+  bit and its `_PREREQ_OUTCOMES` env are the step's. In a kept tree (a `_KEPT_TREES` entry,
   `(repo, tip)`), `_ci_prepare` skips every prerequisite whose key
-  (`json.dumps([cwd, argv, _ci_requires_db(rec)])`) is in
+  (`json.dumps([cwd, argv, _ci_requires_db(<the record it runs as>)])`) is in
   `_KEPT_PREREQS[<tree>]` (each one run there whose `_ci_run` passed or was
   `skipped`, and each `_ci_prereq_argv` None) (`dict[str, tuple[str, frozenset[str],
   InstallSnapshot | None]]`: the tip they ran at, their keys, the setup
@@ -13983,7 +13998,10 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   `_run_ci_parity_baseline` reads a selected check that is not `kind:
   coverage` from `ci["measured"][base_sha]["results"][id]` when that holds
   an int `rc` and `_ci_run_unmeasured` is None (logged `<id> at the
-  baseline: read from <by>`) in place of its plain `_ci_run`; a strict form
+  baseline: read from <by>`) in place of its plain `_ci_run`, unless it is
+  the step (`_ci_prereq_step`) of a prerequisite of a later selected check
+  (`_ci_setup_steps(recs) -> set[str]`, those checks' ids): its run there
+  is that check's setup; a strict form
   still runs. The final pass
   reads every check whose result on the HEAD holds it and, for a gate,
   `passed`; the rest must run, and it measures `recs` in recorded order up

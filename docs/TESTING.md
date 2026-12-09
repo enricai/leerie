@@ -8882,6 +8882,29 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   test; a key without the commit fails the first and new-commit tests; a key
   without the env, and a commit read that ignores untracked files, each
   fail the env/untracked test.
+- `tests/test_ci_prereq_is_its_step.py` (6 test functions; DESIGN §9 *A
+  prerequisite that is a recorded check's step is that step*; #893): the
+  real baseline (`_capture_ci_parity_baseline`), final pass
+  (`_run_ci_parity_final`), `_ci_prepare`, `_ci_measure` and `_ci_run` over
+  real git trees and real child processes, `tests/test_ci_parity.py`'s
+  stubs only; a spy on `_ci_run` records each build's label and the
+  `MODE` its record carries, and the build appends the mode it ran in to an
+  untracked file in its tree. A build check and a verify check of one job
+  whose prerequisite is that build: the build runs once at the baseline
+  and once at the final pass, in its step's env, and the verify check
+  gates; a pass over the verify check alone runs the prerequisite once in
+  the build check's env, but in the dependent's when that record is not
+  selected; an axis's kept base result for the build is not read at the
+  baseline; the same build cited by another job runs as its own
+  prerequisite; `_ci_prereq_step` matches only the same file, job, cwd and
+  argv, and `_ci_plain_measured` only a check whose pass runs its plain
+  argv. Against origin/main e49ce9e29 four fail (two builds per tree, the
+  first without the step's env; the kept result read; no helper) and the
+  other-job and unselected-record tests pass, as guards. Mutations: no
+  skip fails the baseline/final and baseline-read tests; the dependent's
+  env fails the alone test; reading the kept result fails the
+  baseline-read test; looking up unselected records fails the unselected
+  test.
 - `tests/test_finalize_trees_after_outcome.py` (7 test functions, 8 cases;
   DESIGN §6 *Removing a finished run's trees never holds back its
   outcome*; #871): the real `phase_finalize` with `_run_script` and

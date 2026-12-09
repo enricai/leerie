@@ -64205,6 +64205,47 @@ def _ci_run_unmeasured(run: dict) -> str | None:
     return None
 
 
+def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
+                    recorded: list[dict]) -> dict | None:
+    """The recorded check that is the step prerequisite `pre` of `rec`
+    stands for: the first of `recs`, then of `recorded`, other than `rec`,
+    citing the same CI file and job, in the same cwd, running the argv the
+    prerequisite runs (DESIGN §9 *A prerequisite that is a recorded check's
+    step is that step*). Typed fields, compared literally; None when none."""
+    src = rec.get("source") or {}
+    file, job = src.get("file"), src.get("job")
+    argv = _ci_prereq_argv(pre)
+    if not file or not job or not argv:
+        return None
+    cwd = os.path.normpath((pre.get("cwd") or ".").strip() or ".")
+    for c in [*recs, *recorded]:
+        if not isinstance(c, dict) or c is rec:
+            continue
+        csrc = c.get("source") or {}
+        if (csrc.get("file") == file and csrc.get("job") == job
+                and os.path.normpath((c.get("cwd") or ".").strip() or ".")
+                == cwd
+                and [str(a) for a in (c.get("argv") or [])] == argv):
+            return c
+    return None
+
+
+def _ci_setup_steps(recs: list[dict]) -> set[str]:
+    """The ids of the checks of `recs` that are the step
+    (`_ci_prereq_step`) of a prerequisite of a check recorded after them."""
+    return {s["id"] for i, d in enumerate(recs)
+            for pre in d.get("prerequisites") or []
+            if (s := _ci_prereq_step(d, pre, recs[:i], [])) is not None}
+
+
+def _ci_plain_measured(rec: dict) -> bool:
+    """Whether a pass over `rec` runs its plain argv: at the baseline,
+    before it decides what the check is (no `base` yet), and after as a
+    plain gate or a coverage ratchet."""
+    return ("base" not in rec or rec.get("gate") == "plain"
+            or rec.get("ratchet") == "coverage")
+
+
 async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                       side: str, done: set[str] | None = None) -> float:
     """Install deps (the provision recipe) and run every selected check's
@@ -64218,9 +64259,13 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     there, is not run again at that commit (`_PREREQ_OUTCOMES`; DESIGN §9 *A
     prerequisite's failure at a commit is decided once, not once per tree*).
     What a failure means for a check is recorded by the checks that then go
-    red, not here. Returns its wall seconds: part
-    of what the checks cost to reach a verdict (DESIGN §8 *A round's checks
-    run cheapest first*)."""
+    red, not here. A prerequisite whose step is a recorded check
+    (`_ci_prereq_step`) is that step: not run when that check runs before
+    its dependent in this pass on its plain argv (`_ci_measure`'s run of it
+    is the setup), else run with that check's env and requires (DESIGN §9
+    *A prerequisite that is a recorded check's step is that step*). Returns
+    its wall seconds: part of what the checks cost to reach a verdict
+    (DESIGN §8 *A round's checks run cheapest first*)."""
     t0 = time.monotonic()
     installed = await _ensure_worktree_deps(
         str(tree), st, caps, log_path=st.run_dir / "logs" / "ci-parity.log",
@@ -64235,25 +64280,45 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     if at is None or held is None or held[0] != at[1]:
         held = None
     ran = set(held[1]) if held is not None else set()
-    todo: list[tuple[dict, int, dict, str, list[str] | None]] = []
-    for rec in recs:
+    ci = st.data.get("ci_parity")
+    recorded = ci.get("checks") if isinstance(ci, dict) else None
+    # Only a selected check passed provenance (`_ci_check_problems`): its
+    # env is the step's, traced to the file it cites.
+    recorded = [c for c in (recorded if isinstance(recorded, list) else [])
+                if isinstance(c, dict) and c.get("selected")]
+    # (dependent, index, prerequisite, key, argv, the record it runs as)
+    todo: list[tuple[dict, int, dict, str, list[str] | None, dict]] = []
+    for i, rec in enumerate(recs):
         for j, pre in enumerate(rec.get("prerequisites") or []):
+            if not pre.get("argv"):
+                continue
+            step = _ci_prereq_step(rec, pre, recs, recorded)
+            if (step is not None and any(s is step for s in recs[:i])
+                    and _ci_plain_measured(step)):
+                # That check's own run, before this one in the same tree,
+                # is this setup (DESIGN §9 *A prerequisite that is a
+                # recorded check's step is that step*).
+                continue
+            as_rec = {"cwd": pre.get("cwd") or ".",
+                      "env": (step if step is not None else rec).get("env"),
+                      "requires": (step if step is not None
+                                   else rec).get("requires")}
             key = json.dumps([pre.get("cwd") or ".", pre.get("argv") or [],
-                              _ci_requires_db(rec)])
-            if key in done or key in ran or not pre.get("argv"):
+                              _ci_requires_db(as_rec)])
+            if key in done or key in ran:
                 continue
             done.add(key)
             ran.add(key)
-            todo.append((rec, j, pre, key, _ci_prereq_argv(pre)))
+            todo.append((rec, j, pre, key, _ci_prereq_argv(pre), as_rec))
     if not todo:
         return round(time.monotonic() - t0, 3)
     before = (await asyncio.to_thread(_setup_state_before, tkey, held)
               if at is not None else None)
     commit = await _tree_commit(tree)
     run_dir = os.path.realpath(st.run_dir)
-    for rec, j, pre, key, argv in todo:
+    for rec, j, pre, key, argv, as_rec in todo:
         okey = (run_dir, commit or "",
-                json.dumps([key, rec.get("env") or []]))
+                json.dumps([key, as_rec.get("env") or []]))
         failed = _PREREQ_OUTCOMES.get(okey) if commit else None
         if failed is not None and failed[0] >= PREREQ_FAILURES_DECIDED:
             # Decided at this commit: it sets nothing up here either.
@@ -64275,11 +64340,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         # A prerequisite sets the tree up — a code generator, a browser
         # or a sub-directory install — and reaches its inputs as an
         # install does (DESIGN §6 *An install reaches its inputs*).
-        run = await _ci_run(argv, tree=tree,
-                            rec={"cwd": pre.get("cwd") or ".",
-                                 "env": rec.get("env"),
-                                 "requires": rec.get("requires")},
-                            st=st, caps=caps,
+        run = await _ci_run(argv, tree=tree, rec=as_rec, st=st, caps=caps,
                             label=f"{side}-{rec['id']}-pre{j}",
                             kind=INSTALL_KIND)
         if not run["passed"] and not run.get("skipped"):
@@ -64769,11 +64830,16 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
                 ci["prepare_sec"] = prep
         kept = (((ci.get("measured") or {}).get(base_sha) or {})
                 .get("results") or {})
+        # A check that is a later check's prerequisite step runs here: its
+        # run is that check's setup in this tree (DESIGN §9 *A prerequisite
+        # that is a recorded check's step is that step*).
+        setup_ids = _ci_setup_steps(sel)
         for r in sel:
             base: dict = {}
             t_rec = time.monotonic()
             got = kept.get(r["id"])
-            if (r.get("kind") != "coverage" and isinstance(got, dict)
+            if (r.get("kind") != "coverage" and r["id"] not in setup_ids
+                    and isinstance(got, dict)
                     and isinstance(got.get("rc"), int)
                     and _ci_run_unmeasured(got) is None):
                 # Its plain run on the base is already the commit's record:
