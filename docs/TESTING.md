@@ -11014,7 +11014,7 @@ could change that verdict, and its worker never saw why.
 transcripts as in `tests/test_round_worker_fixes_its_merge_checks.py`; the
 held-out evaluator, the broker cgroup and the host-pressure gate stubbed).
 Pinned: a worker that fixes the code and edits the run's test is re-asked
-once, its session resumed (`…-tests1`), with the file and `git checkout
+once, its session resumed (`…-breach1`), with the file and `git checkout
 <start> -- <file>`; it puts the test back and adds a new test file, and the
 group is kept in round 1 with no set or merge check ever measured on the
 breaching commit
@@ -11031,6 +11031,31 @@ a comment-only change, left to its runner
 parser). On origin/main the first two fail (the commit is measured, then
 rolled back late, with no re-ask); with the drive's gate and decided reads
 disabled, both fail.
+
+The rule is keyed on the kind of check, not on that one rule (#892): every
+rollback rule decided by the group's own commits alone
+(`COMMIT_DECIDED_FIELDS`) is read there. `tests/test_redrive_commit_decided_breach.py`,
+over `tests/test_delivery_redrive.py`'s `World` with resumable transcripts:
+a worker that fixes the code and commits a test of its own carrying a shown
+set's source is re-asked once (`…-breach1`) with the path and `git reset
+--soft <start>`; it takes the copy out of history and the round is kept in
+round 1, its fix shipped, no set ever measured on the leaking commit
+(`test_a_leak_is_given_back_in_the_round_and_the_round_is_kept`); a worker
+that keeps the copy is rolled back as `evidence_leak` with no set of the
+round measured (`test_a_leak_kept_is_rolled_back_with_nothing_measured`).
+`_redrive_closure_breach_decided` over real git names a shown base-form
+case file the commit changed, as the full closure rule does, and nothing
+when no base-form case was shown
+(`test_the_closure_of_a_shown_base_form_case_is_decided_at_the_commit`);
+every decided field maps to the cause the verdict gives it
+(`test_every_decided_field_is_a_rollback_cause`); the re-ask's words carry a
+part per kind it holds, a closure entry the run-added rule already names
+listed once, `git checkout <start> -- <file>` only for test files and `git
+reset --soft <start>` for a leak (`test_the_re_ask_names_each_kind_once`).
+On origin/main the two
+drive tests fail (the leak is measured whole, then rolled back, with no
+re-ask); with the `committed_staged` reader taken out of
+`_redrive_commit_breaches_at`, both fail.
 
 ## "Both can hold" does not keep a run-written case against an item
 

@@ -1000,9 +1000,17 @@ def test_a_riding_round_that_breaches_the_closure_is_rolled_back(
     monkeypatch.setattr(leerie, "_base_form_closure_breach", breach)
     w.edits = [lambda w: w.write("export const a = 1; // PINNED\n")]
     w.run()
-    assert seen == [[PIN]]
+    # Read over the shown case's file at the round's commit — before the
+    # re-ask, and again to decide (DESIGN §8 *A breach the group's own
+    # commit made is decided, and given back, at once*).
+    assert seen == [[PIN], [PIN]]
     g = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
     assert g["rolled_back"] is True
+    assert [a["breaches"] for a in g["commit_breach_reasks"]] == [
+        {"test_closure_breach": [
+            "vitest.setup.ts (its cases' test closure, not put back "
+            "exactly as at the run's base)"]}]
+    assert "base_form_fixed" not in g
     assert "changed what a base-form case's test is" in g["rollback_reason"]
     assert _git(w.staging, "rev-parse", "HEAD") == start
 

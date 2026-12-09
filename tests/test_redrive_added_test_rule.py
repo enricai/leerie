@@ -418,8 +418,8 @@ def test_the_group_s_own_edit_of_the_run_test_is_still_a_breach(
     rec = w.run(monkeypatch)
     (g,) = _driven_groups(rec)
     assert "run_test_change" not in g and "probes_after" not in g
-    assert [a["breach"] for a in g["added_test_reasks"]] == [
-        [f"{PIN_REL} (a test this run added)"]]
+    assert [a["breaches"] for a in g["commit_breach_reasks"]] == [
+        {"added_test_breach": [f"{PIN_REL} (a test this run added)"]}]
     assert g["added_test_breach"] == [f"{PIN_REL} (a test this run added)"]
     assert g["rolled_back"] is True
     assert g["rollback_reason"].startswith(

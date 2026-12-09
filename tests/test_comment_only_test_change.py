@@ -610,7 +610,11 @@ def test_the_same_round_weakening_the_run_s_test_is_rolled_back(
     # group's own commit made is decided, and given back, at once*).
     assert g["added_test_breach"] == [
         "tests/test_added.py (a test this run added)"]
-    assert "test_closure_breach" not in g and "base_form_fixed" not in g
+    # The closure rule, read at the same commit, names the same run test
+    # (the reason names it once); the base form was never measured.
+    assert g["test_closure_breach"] == [
+        "tests/test_added.py (a test this run added)"]
+    assert "base_form_fixed" not in g
     assert w.st.data["delivery_redrive"]["base_form_driven"][
         f"base-form:{PIN}"]["attempts"][0]["reason"] == (
         "it changed or deleted a test this run added, which no re-drive "

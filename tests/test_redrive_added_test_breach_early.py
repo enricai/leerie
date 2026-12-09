@@ -76,14 +76,14 @@ def test_the_worker_is_re_asked_in_the_round_and_the_round_is_kept(
     g = groups[0]
     # The same worker, its session resumed, told which file and what to do.
     assert [c["sid"] for c in seen] == ["delivery-redrive-r1-g0",
-                                        "delivery-redrive-r1-g0-tests1"]
+                                        "delivery-redrive-r1-g0-breach1"]
     assert seen[1]["resume"] == "S-delivery-redrive-r1-g0"
     note = seen[1]["prompt"]
     assert f"  - `{ADDED}`" in note
     assert f"git checkout {w.start[:12]} -- <file>" in note
     assert "Keep your production change" in note
-    (asked,) = g["added_test_reasks"]
-    assert asked["breach"] == [WORDS]
+    (asked,) = g["commit_breach_reasks"]
+    assert asked["breaches"] == {"added_test_breach": [WORDS]}
     # Kept in its own round: no round lost to the breach.
     assert len(groups) == 1
     assert not g.get("rolled_back"), g.get("rollback_reason")
@@ -110,8 +110,8 @@ def test_a_worker_that_keeps_the_breach_is_rolled_back_unmeasured(
     w.run()
     g = _groups(w)[0]
     assert [c["sid"] for c in seen] == ["delivery-redrive-r1-g0",
-                                        "delivery-redrive-r1-g0-tests1"]
-    assert len(g["added_test_reasks"]) == 1
+                                        "delivery-redrive-r1-g0-breach1"]
+    assert len(g["commit_breach_reasks"]) == 1
     assert g.get("rolled_back") is True
     assert g["added_test_breach"] == [WORDS]
     assert g["rollback_reason"] == (
