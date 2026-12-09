@@ -833,6 +833,13 @@ STATE_FIELDS = (
     # Presence-keyed resume checkpoint for the write half; gate.final is
     # the gate half's sentinel.
     "acceptance",
+    # acceptance_written: {base, sets[]} -- each held-out set settled while
+    # its phase is in flight, recorded as it settles, so a pause loses only
+    # the sets still being written (DESIGN §8 *A held-out set that is
+    # written is kept, whatever stops the phase*). Dropped in the save that
+    # records `acceptance`, or a re-measure's merge into it; a re-measure
+    # that raises keeps it for the next resume.
+    "acceptance_written",
     # skip_acceptance_check: --skip-acceptance-check resolved at run start.
     "skip_acceptance_check",
     # no_work_pending / no_work_acceptance / acceptance_dispute (DESIGN §8
@@ -74476,16 +74483,43 @@ async def _acceptance_write_indices(task: str, st: "State", caps: dict,
     own `acceptance_writer` (`_write_acceptance_set`) under `max_parallel`:
     `(valid sets, unmeasured [{index, error}], discarded [{index,
     reason}])`. Budget exhaustion propagates (`_gather_or_cancel` cancels
-    the other writers)."""
+    the other writers).
+
+    Each set is recorded in `acceptance_written` the moment it settles, and
+    an index whose verdict is already recorded there at `base` is not
+    written again (DESIGN §8 *A held-out set that is written is kept,
+    whatever stops the phase*): a pause or crash loses only the sets still
+    being written. A recorded unmeasured set is no verdict and is written
+    again."""
+    written = st.data.get("acceptance_written")
+    if not (isinstance(written, dict) and written.get("base") == base):
+        written = {"base": base, "sets": []}
+    # An unmeasured set is no verdict: unfinished, so written again (DESIGN
+    # §8 *An unmeasured held-out set is unfinished work*).
+    written["sets"] = [r for r in written["sets"]
+                       if r.get("valid") or not r.get("infrastructure")]
+    kept = {int(r["index"]): r for r in written["sets"]
+            if int(r["index"]) in indices}
+    todo = [k for k in indices if k not in kept]
+    if kept:
+        log(f"  acceptance: {len(kept)} held-out set(s) already written "
+            f"{sorted(kept)} are kept; writing {todo}")
     sem = asyncio.Semaphore(max(1, int(caps.get("max_parallel", 1))))
 
     async def _one(k: int) -> dict:
         async with sem:
-            return await _write_acceptance_set(k, task, st, caps, models,
-                                               efforts, base)
-    results = await _gather_or_cancel(*[_one(k) for k in indices])
-    for r in results:
+            r = await _write_acceptance_set(k, task, st, caps, models,
+                                            efforts, base)
         r.pop("declared_defect", None)
+        # A copy: the whole-list steps after this (the scope judge) write
+        # into the set, and the record is the set as it was validated.
+        written["sets"].append(copy.deepcopy(r))
+        st.data["acceptance_written"] = written
+        st.save()
+        return r
+    new = await _gather_or_cancel(*[_one(k) for k in todo])
+    results = sorted([*(copy.deepcopy(r) for r in kept.values()), *new],
+                     key=lambda r: int(r["index"]))
     sets = [r for r in results if r.get("valid")]
     # A set whose measuring tree could not be built was never measured: it
     # is neither valid nor a discard.
@@ -74582,6 +74616,7 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
             {*(gate.get("final_lacks") or []),
              *(s_.get("index") for s_ in sets)})
     st.data["acceptance"] = acc
+    st.data.pop("acceptance_written", None)
     st.save()
     return sets
 
@@ -109864,6 +109899,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 and "plans_after_plan" not in st.data):
             st.data["acceptance"] = await _acceptance_write_or_skip(
                 task, st, caps, models, efforts)
+            # The per-set records end in the save that records the whole
+            # (DESIGN §8 *A held-out set that is written is kept, whatever
+            # stops the phase*).
+            st.data.pop("acceptance_written", None)
             st.save()
         # A done task stays done unless its bar regresses, whatever the
         # classifier, the judge or the fresh sets say (DESIGN §8 *Done is a

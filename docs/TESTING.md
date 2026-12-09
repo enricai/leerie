@@ -11876,6 +11876,29 @@ in the view, and `tests/test_acceptance_unmeasured_pr.py` pins that
 `phase_acceptance_write` records infrastructure-failed sets apart from
 discarded ones.
 
+## A held-out set that is written is kept, whatever stops the phase (#916)
+
+`tests/test_acceptance_written_kept_across_pause.py` drives the real
+`phase_acceptance_write`, `_acceptance_write_indices`, `_write_acceptance_set`
+(real checkout, install and validation), `_acceptance_measure_unmeasured` and
+`_run_phases` over real git and real pytest, `State` re-opened from disk and the
+install memo cleared between invocations; only the writer (`claude_p`) is
+stubbed, raising the real `RateLimitedExit` for the writers a pause stops, after
+writer 1 has returned. Five tests: writer 1's validated set is on disk in
+`acceptance_written` before the pause, and the resume spawns writers 2-5 only,
+never installs `acceptance-1`'s checkout, and records set 1 equal to what was
+validated, with the same files; a set recorded at another commit is written
+afresh; a set recorded unmeasured (no verdict) is written again; the unmeasured
+re-measure keeps a set finished before a pause and drops
+the per-set records in its merge save; the real `_run_phases` records the whole
+from a kept set with no writer and drops the per-set records from disk. On
+origin/main all five fail. Mutations (measured against the four tests that
+existed then): reuse disabled fails 3 (the other-commit test is the one it
+leaves green); the `_run_phases` drop removed fails 1; the per-set save removed
+fails 4; the base check removed fails the other-commit test. Reusing a recorded
+unmeasured set fails the unmeasured test, and 6 of
+`tests/test_acceptance_unmeasured_resume.py`'s 12.
+
 ## The validity tree is kept, one per commit (#889)
 
 `tests/test_validity_tree_shared.py` drives the real `_acceptance_write_indices`,
