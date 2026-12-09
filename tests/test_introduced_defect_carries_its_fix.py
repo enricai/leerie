@@ -99,6 +99,49 @@ def test_a_defect_in_a_kept_fixs_lines_is_handed_with_that_fix(
         [GOOD_B, FILLER, GOOD_N]) + "\n"
 
 
+
+def test_a_cleared_defect_the_author_did_not_answer_fixed_is_no_keep_fixed(
+        leerie, tmp_path, monkeypatch):
+    """#980's shape, but round 1 answers LATE `not_attempted` (DESIGN §8
+    rule 1 *A fixer answers every defect it is handed, typed*; #979): its
+    commit still writes NEW and LATE is still cleared, so round 1 is NEW's
+    author, but its change is not one that fixed LATE, and LATE's case is
+    not handed on as one it fixed."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
+                         [LATE["quote"], FILLER, GOOD_N],
+                         first_review=[dict(LATE)])
+    def late_fix() -> None:
+        if LATE["quote"] in (w.staging / "src/b.ts").read_text():
+            _commit(w, "src/b.ts",
+                    "\n".join([GOOD_B, FILLER, NEW["quote"]]) + "\n",
+                    "s2: late fixed, n written")
+    wk.fixes[LATE["explanation"]] = late_fix
+    wk.answer[LATE["explanation"]] = "not_attempted"
+
+    def new_fix() -> None:
+        lines = (w.staging / "src/b.ts").read_text().splitlines()
+        lines[2] = GOOD_N
+        _commit(w, "src/b.ts", "\n".join(lines) + "\n", "s2: n")
+    wk.fixes[NEW["explanation"]] = new_fix
+    wk.reviews += [[dict(NEW)], [], [], []]
+    _pass_and_redrive(leerie, w, m, e)
+
+    rec = w.st.data["delivery_redrive"]
+    late_key = leerie._solution_defect_key(_reported(LATE))
+    new_key = leerie._solution_defect_key(_reported(NEW))
+    [r1] = rec["rounds"][0]["groups"]
+    assert r1["defect_answers"][late_key]["answer"] == "not_attempted"
+    assert rec["defects_cleared"][late_key]["concrete_case"] == (
+        LATE["explanation"])
+    assert rec["defects_introduced"][new_key] == [
+        {"round": 1, "group": 0, "pre_sha": r1["pre_sha"],
+         "post_sha": r1["post_sha"], "keep_fixed": []}]
+    entry = _entry(wk.redrives()[1], NEW["explanation"])
+    assert entry["introduced_by"] == [{
+        "round": 1, "group": 0,
+        "read_it": f"git diff {r1['pre_sha']} {r1['post_sha']}",
+        "keep_fixed": []}]
+
 def test_a_new_defect_in_lines_no_group_wrote_carries_none(
         leerie, tmp_path, monkeypatch):
     """Round 1 fixes LATE and leaves the rest of the file as the pass wrote

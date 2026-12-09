@@ -3716,6 +3716,16 @@ DEBIAN_PACKAGE_PATTERN = r"^[a-z0-9][a-z0-9+.-]+$"
 PROBE_OBJECTION_KINDS = ("input_outside_domain", "contradicts_task",
                          "breaks_existing_test")
 
+# A re-drive implementer's typed answer to each solution defect it is handed,
+# by its key (DESIGN §8 *Delivery re-drive* rule 1, *A fixer answers every
+# defect it is handed, typed*; #979). Only `fixed` is an attempt; the first
+# three are each the claim "the code does not have this defect", decided by
+# the re-decision's one adjudication (`_redrive_defect_claims`, DESIGN §9
+# *One claim, one decision*), never taken on the fixer's word.
+REDRIVE_DEFECT_ANSWERS = ("fixed", "already_fixed", "not_reproduced",
+                          "not_attempted")
+REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
+
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
 # case a required item's probe contradicts is task-required*): the payload
 # trees a quote names (`pinned`: the pinned test file as the base has it;
@@ -4259,6 +4269,24 @@ SCHEMAS: dict[str, dict] = {
                         "kind": {"type": "string",
                                  "enum": list(PROBE_OBJECTION_KINDS)},
                         "reason": {"type": "string"},
+                    },
+                },
+            },
+            # DESIGN §8 *Delivery re-drive* rule 1: a re-drive implementer
+            # answers every solution defect it is handed, by its key, typed
+            # (#979). Optional; `_redrive_defect_answers` keeps one naming a
+            # key the group was handed — never trusted as true.
+            "defect_answers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["defect_key", "answer"],
+                    "properties": {
+                        "defect_key": {"type": "string"},
+                        "answer": {"type": "string",
+                                   "enum": list(REDRIVE_DEFECT_ANSWERS)},
+                        "quote": {"type": "string"},
+                        "ran": {"type": "string"},
                     },
                 },
             },
@@ -83556,12 +83584,21 @@ def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
         # A claim about the code is asked of the code, at the commit it is
         # about (the question's `at`), never whether the task requires it:
         # a required defect is answered `yes` whether it is still in the
-        # code or not (DESIGN §9 *One claim, one decision*; #962).
+        # code or not (DESIGN §9 *One claim, one decision*; #962). A re-drive
+        # fixer's typed answer is that same claim (#979).
+        ran = str(entry.get("ran") or "").strip()
+        claimed = (
+            "A fixer of the run answered it "
+            f"`{entry['redrive_answer']}`, a claim that the code does not "
+            "have this defect"
+            + (f", having run: \"{ran}\"" if ran else "")
+            if entry.get("redrive_answer") else
+            "The run's final fixer left the code as it is, setting this "
+            "finding aside as `incorrect`, a claim that the code does not "
+            "have this defect")
         return ("An independent check of this run's change reported, on "
-                f"{on}: {finding['text']} (at {where}).{quote} The run's "
-                "final fixer left the code as it is, setting this finding "
-                "aside as `incorrect`, a claim that the code does not have "
-                "this defect"
+                f"{on}: {finding['text']} (at {where}).{quote} "
+                + claimed
                 + (f", resting on: \"{why}\"" if why else "") + ". "
                 "Your working directory is the code that claim is about. "
                 "Does the code there still have the defect this finding "
@@ -90281,6 +90318,32 @@ def _redrive_probe_objections(raw: object, probes: list[dict]
     return out
 
 
+def _redrive_defect_answers(raw: object, live: list[dict]
+                            ) -> dict[str, dict]:
+    """The `defect_answers` a group's implementer returned, by key: the
+    first entry per `defect_key` that names a `solution_defect` note the
+    group was handed (`live`) and whose `answer` is in
+    `REDRIVE_DEFECT_ANSWERS`, as `{answer, quote?, ran?}` (DESIGN §8
+    *Delivery re-drive* rule 1, *A fixer answers every defect it is handed,
+    typed*; #979). Nothing in it is trusted: `fixed` alone makes the group
+    an attempt (`_redrive_defect_attempts`), and the claims are decided by
+    the re-decision's adjudication (`_redrive_defect_claims`)."""
+    handed = {n["key"] for n in live if n.get("kind") == "solution_defect"}
+    out: dict[str, dict] = {}
+    for a in (raw if isinstance(raw, list) else [])[:40]:
+        if not isinstance(a, dict):
+            continue
+        key = str(a.get("defect_key") or "").strip()
+        answer = a.get("answer")
+        if (key not in handed or key in out
+                or answer not in REDRIVE_DEFECT_ANSWERS):
+            continue
+        out[key] = {"answer": answer,
+                    **{k: str(a[k])[:1200] for k in ("quote", "ran")
+                       if str(a.get(k) or "").strip()}}
+    return out
+
+
 def _redrive_failing(results: list[dict], sets: list[dict],
                      indices: set) -> tuple[dict[str, dict], list]:
     """`"<index>:<file>"` -> `{set_index, file, kind, failing_cases}` for
@@ -95881,14 +95944,21 @@ def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     """The earlier attempts at solution defect `key` that a judgment found
     did not fix it (`_redrive_defects_refound`), in order: each kept group's
     `{round, group, pre_sha, post_sha}`. A group rolled back since is not
-    one: its change is gone from the tree (DESIGN §8 rule 1)."""
+    one: its change is gone from the tree (DESIGN §8 rule 1). Nor is a group
+    whose typed answer to `key` (`defect_answers`) is not `fixed`: handed a
+    defect, it answered that it did not attempt it, found it already fixed
+    or could not reproduce it, or did not answer — telling the next fixer
+    that such a group's change "did not fix it" is false (rule 1 *A fixer
+    answers every defect it is handed, typed*; #979)."""
     out: list[dict] = []
     for rd in rec.get("rounds") or []:
         if not isinstance(rd, dict):
             continue
         for ge in rd.get("groups") or []:
             if (isinstance(ge, dict) and not ge.get("rolled_back")
-                    and key in (ge.get("defects_refound") or [])):
+                    and key in (ge.get("defects_refound") or [])
+                    and ((ge.get("defect_answers") or {}).get(key)
+                         or {}).get("answer") == "fixed"):
                 out.append({"round": rd.get("round"),
                             "group": ge.get("group"),
                             "pre_sha": ge["pre_sha"],
@@ -95906,8 +95976,11 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     rolled back whose `pre_sha..post_sha` holds one wrote them. Each is
     `{round, group, pre_sha, post_sha, keep_fixed}`, in the order they
     landed; `keep_fixed` the rows of the defects that group was handed
-    (`defects_driven`) that a judgment cleared (`defects_cleared`). Empty
-    for a row with no file or no lines."""
+    (`defects_driven`), answered `fixed` (`defect_answers`) and a judgment
+    cleared (`defects_cleared`): a defect it answered otherwise its change
+    did not fix, and telling the next fixer it did is false (rule 1 *A
+    fixer answers every defect it is handed, typed*; #979). Empty for a row
+    with no file or no lines."""
     path, lo, hi = _defect_location(row)
     if not path or lo is None or hi is None:
         return []
@@ -95925,9 +95998,11 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
             continue
         out.append({"round": rnd, "group": gi, "pre_sha": ge["pre_sha"],
                     "post_sha": ge["post_sha"],
-                    "keep_fixed": [cleared[k] for k in
-                                   ge.get("defects_driven") or []
-                                   if k in cleared]})
+                    "keep_fixed": [
+                        cleared[k] for k in ge.get("defects_driven") or []
+                        if k in cleared
+                        and ((ge.get("defect_answers") or {}).get(k)
+                             or {}).get("answer") == "fixed"]})
     return out
 
 
@@ -96937,7 +97012,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                           "why": n.get("why"), "command": n.get("command"),
                           "diagnostics": list(n.get("diagnostics") or [])[:20]})
         elif k == "solution_defect":
-            e_ = {"kind": k, "defect_kind": n.get("defect_kind"),
+            e_ = {"kind": k, "defect_key": n["key"],
+                  "defect_kind": n.get("defect_kind"),
                   "where": n.get("where"), "file": n.get("file"),
                   "concrete_case": n.get("concrete_case"),
                   "why_ships_a_defect": n.get("why")}
@@ -97059,12 +97135,13 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         parts.append(
             "PREVIOUS ATTEMPTS: a solution_defect with `previous_attempts` "
             "was handed to an earlier re-drive attempt whose commit was "
-            "kept, and the judgment of the tree after it still holds this "
-            "same defect, at the same `where`, with the same concrete case: "
-            "that attempt did not fix it. Read each attempt with its "
-            "`read_it` command (`made_no_commit` means it changed nothing). "
-            "Find why the concrete case still fails with that change in "
-            "place and fix that cause; do not make the same change again.")
+            "kept, that answered it `fixed`, and the judgment of the tree "
+            "after it still holds this same defect, at the same `where`, "
+            "with the same concrete case: that attempt did not fix it. Read "
+            "each attempt with its `read_it` command (`made_no_commit` "
+            "means it changed nothing). Find why the concrete case still "
+            "fails with that change in place and fix that cause; do not "
+            "make the same change again.")
     if any(n.get("redecision_changes") for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -97089,6 +97166,23 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "still holds: never by undoing or loosening that change back "
             "into the case it fixed. Find the rule that handles both this "
             "concrete case and every `keep_fixed` one.")
+    if any(n["kind"] == "solution_defect" for n in notes):
+        # Rule 1 *A fixer answers every defect it is handed, typed* (#979):
+        # what it found goes in typed fields, never only in `summary`.
+        parts.append(
+            "DEFECT ANSWERS: answer every solution_defect above in "
+            "`defect_answers`, one entry `{defect_key` (its `defect_key`), "
+            "`answer`, `quote`, `ran}` each: `fixed` — your commit fixes "
+            "it; `quote` the exact code, as you leave it, that no longer "
+            "has the defect; `already_fixed` — the code you started from no "
+            "longer has it; `quote` the exact code there that shows so; "
+            "`not_reproduced` — you could not make its concrete case fail; "
+            "`ran` what you ran and `quote` the code you read; "
+            "`not_attempted` — you did not work on it. Answer what you did, "
+            "not what you hoped: only `fixed` counts as an attempt, and "
+            "every answer that the code does not have the defect is checked "
+            "independently on the tree that ships, never taken on your "
+            "word.")
     if any(isinstance(n.get("previous_rollback"), dict) for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -97288,6 +97382,9 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
         if isinstance(res.get("probe_objections"), list):
             # Kept by `_redrive_probe_objections`, never trusted as true.
             out["probe_objections"] = res["probe_objections"][:10]
+        if isinstance(res.get("defect_answers"), list):
+            # Kept by `_redrive_defect_answers`, never trusted as true.
+            out["defect_answers"] = res["defect_answers"][:40]
         return out
     except (WorkerError, subprocess.TimeoutExpired) as e:
         return {"error": _brief_worker_exc(e)}
@@ -100010,6 +100107,13 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
     # nothing.
     if not ge["implementer"].get("error"):
         _redrive_ci_record_handed(rec, drive["live"])
+    answers = _redrive_defect_answers(
+        ge["implementer"].pop("defect_answers", None), drive["live"])
+    if answers:
+        # The fixer's typed answer to each defect it was handed (rule 1;
+        # #979): only `fixed` is an attempt, and a claim the code does not
+        # have the defect is the re-decision's adjudication's to decide.
+        ge["defect_answers"] = answers
     objs = _redrive_probe_objections(
         ge["implementer"].pop("probe_objections", None), probe_sets)
     if objs:
@@ -102447,8 +102551,12 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
             "then. Judge each on THIS tree and answer it by its `defect_id`, "
             "never by describing it again. One that still holds (whether or "
             "not you change it in this checkout, which does not ship): list "
-            "it in `set_aside` with its `defect_id` as `finding_id` and "
-            f"`reason_kind` `{STANDING_DEFECT_HOLDS}`, and do not report it "
+            "it in `set_aside` with its `defect_id` as `finding_id`, "
+            f"`reason_kind` `{STANDING_DEFECT_HOLDS}`, and as `quote` the "
+            "exact code, in the file its `file` names (in any file of this "
+            "tree when it has no `file`), that still has the defect — a "
+            f"`{STANDING_DEFECT_HOLDS}` whose quote is not in that file is "
+            "no answer — and do not report it "
             "again in solution_defects — that list is for defects not listed "
             "here. One that does not hold on this tree: list "
             "it in `set_aside` with its `defect_id` as `finding_id`, "
@@ -102512,6 +102620,20 @@ def _blob_at(st: "State", rev: str, path: str) -> str | None:
                        capture_output=True, text=True, errors="replace",
                        check=False)
     return r.stdout if r.returncode == 0 else None
+
+
+def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
+    """Whether `quote`, whitespace-normalised, occurs in a file of `rev` in
+    the run's own repository: the check of a `STANDING_DEFECT_HOLDS` answer
+    to a standing defect with no `file`, whose only location is the tree
+    (`_standing_defect_holds_verified`; DESIGN §9 *One claim, one decision*;
+    #803, #979). Every file is read (`("",)` is every suffix), with no
+    checkout."""
+    q = _ws_norm(quote)
+    if not q:
+        return False
+    texts, _ = _git_tree_sources(_run_repo(st), rev, ("",))
+    return any(q in _ws_norm(t) for t in texts.values())
 
 
 def _item_met_on_shipping_tree(st: "State", i: int, tree: str) -> bool:
@@ -102628,38 +102750,93 @@ def _standing_defect_restates(res: dict, j: int, d: dict,
     return out
 
 
+def _standing_defect_holds_verified(st: "State", d: dict, res: dict, j: int,
+                                    commit: str) -> bool:
+    """Whether the re-decision round answered standing defect `j` (`d`)
+    `STANDING_DEFECT_HOLDS` by its id with a quote, whitespace-normalised, of
+    code on `commit`, the tree that ships: in the file the defect's typed
+    `file` names, or, with no `file`, in a file of that tree (#803). Only
+    such a `holds` is an answer: one whose quote is not there is no evidence
+    the code still has the defect, and the defect is unanswered (DESIGN §9
+    *One claim, one decision*; #979)."""
+    quotes = [str(e.get("quote") or "")
+              for e in _standing_defect_answers(res, j)
+              if e.get("reason_kind") == STANDING_DEFECT_HOLDS
+              and _ws_norm(str(e.get("quote") or ""))]
+    if not quotes:
+        return False
+    path = _defect_location(d)[0]
+    if not path:
+        return any(_quote_in_tree(st, commit, q) for q in quotes)
+    shipped = _ws_norm(_blob_at(st, commit, path) or "")
+    return any(_ws_norm(q) in shipped for q in quotes) if shipped else False
+
+
+def _redrive_defect_claims(st: "State", d: dict) -> list[dict]:
+    """Every kept delivery re-drive group's typed answer to standing defect
+    `d`'s key that claims the code does not have it (`REDRIVE_DEFECT_CLAIMS`:
+    `fixed`, `already_fixed`, `not_reproduced`), whatever its quote (#972),
+    in round and group order, as the `incorrect`-shaped entry the
+    adjudication asks (`_set_aside_question` names its `redrive_answer`). A
+    group rolled back since is not one: its change is gone (DESIGN §8
+    *Delivery re-drive* rule 1, §9 *One claim, one decision*; #979)."""
+    key = _solution_defect_key(d)
+    rec = st.data.get("delivery_redrive")
+    out: list[dict] = []
+    # Every group not rolled back, a group that committed nothing included:
+    # `already_fixed` and `not_reproduced` change no code.
+    for rd in (rec.get("rounds") or []) if isinstance(rec, dict) else []:
+        for ge in (rd.get("groups") or []) if isinstance(rd, dict) else []:
+            if not isinstance(ge, dict) or ge.get("rolled_back"):
+                continue
+            r, g = rd.get("round"), ge.get("group")
+            a = (ge.get("defect_answers") or {}).get(key)
+            if (not isinstance(a, dict)
+                    or a.get("answer") not in REDRIVE_DEFECT_CLAIMS):
+                continue
+            out.append({"finding_id": "defect", "reason_kind": "incorrect",
+                        "quote": str(a.get("quote") or ""),
+                        "redrive_answer": a["answer"],
+                        "round": r, "group": g,
+                        **({"ran": a["ran"]} if a.get("ran") else {})})
+    return out
+
+
 def _standing_defect_incorrect_claim(st: "State", j: int, d: dict, res: dict,
                                     findings: dict[str, dict], commit: str,
                                     judged: dict[str, int] | None = None,
                                     groups: dict[str, tuple[str, ...]]
                                     | None = None
                                     ) -> tuple[dict, str] | None:
-    """The re-decision round's `incorrect` answer to standing defect `j`
-    (`d`), with the code it is about, or None. Any such answer, whatever its
-    quote and wherever the quote sits: a defect is not always fixed in the
-    file it was found in, and the fixer's quote is its pointer, context for
-    the question, never evidence a location check could keep (#972). The
-    code it is about: `tree:<the tree that ships>` (`commit`'s), for a
-    defect with a `file` and one with no location alike (#803), since a fix
-    can be in any file of it. None when the round answered the defect
-    otherwise — linked to a shown finding or named by the
-    `restatement_judge` (#785, #789), or answered `STANDING_DEFECT_HOLDS`
-    (#778) — when it is anchored to a required item or to the defect
-    contract (`_verdict_anchor`; #776, #978), or when it has no
-    `incorrect` answer. Such an answer is the claim "the code does
-    not have this defect", which only the independent adjudication decides
+    """The claim that standing defect `j` (`d`) is not in the code that
+    ships, with the code it is about, or None. Its sources, in order: the
+    re-decision round's `incorrect` answer by its id, then a kept re-drive
+    group's typed `fixed` / `already_fixed` / `not_reproduced` answer to its
+    key (`_redrive_defect_claims`; #979). Any such answer, whatever its quote
+    and wherever the quote sits: a defect is not always fixed in the file it
+    was found in, and the quote is its pointer, context for the question,
+    never evidence a location check could keep (#972). The code it is about:
+    `tree:<the tree that ships>` (`commit`'s), for a defect with a `file`
+    and one with no location alike (#803), since a fix can be in any file of
+    it. A `STANDING_DEFECT_HOLDS` answer beside it is no veto: two typed
+    answers that disagree are what the independent adjudication decides
+    (#979). None when the round answered the defect by a link — to a shown
+    finding, or named by the `restatement_judge` (#785, #789) — when it is
+    anchored to a required item or to the defect contract
+    (`_verdict_anchor`; #776, #978), or when nothing claims it.
+    Such an answer is the claim "the code does not have this defect", which
+    only the independent adjudication decides
     (`_adjudicate_standing_incorrect`; DESIGN §9 *One claim, one decision*;
     #885)."""
     if (_standing_defect_restates(res, j, d, findings, judged, groups)
             or j in (judged or {}).values()):
         return None
-    answers = _standing_defect_answers(res, j)
-    if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
-        return None
     if _verdict_anchor(d) is not None:
         return None
-    e = next((e for e in answers if e.get("reason_kind") == "incorrect"),
-             None)
+    e = next((e for e in _standing_defect_answers(res, j)
+              if e.get("reason_kind") == "incorrect"), None)
+    if e is None:
+        e = next(iter(_redrive_defect_claims(st, d)), None)
     return None if e is None else (e, f"tree:{_commit_tree(st, commit)}")
 
 
@@ -102746,11 +102923,16 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     contract (`_verdict_anchor`) has none of these exits: its verdict
     decides it before the round (`_standing_defect_overturned`; #776,
     #978).
-    Silence alone never
-    removes it, and neither does any of that once the round answers it
-    `STANDING_DEFECT_HOLDS` by its id: a standing defect is answered by its
-    id, never matched by its words (#778), and two answers that disagree are
-    no evidence it left. First, though: linked by the round to a shown
+    The claim (`claim`) may also be a kept re-drive group's typed answer to
+    its key (`_redrive_defect_claims`; #979), and a `STANDING_DEFECT_HOLDS`
+    beside it does not veto its adjudication: two typed answers that
+    disagree are what that decision exists for. Silence alone never
+    removes it, and neither do the code exits once the round answers it
+    `STANDING_DEFECT_HOLDS` by its id with a quote of the code that still
+    has it (`_standing_defect_holds_verified`): a standing defect is
+    answered by its id, never matched by its words (#778); a `holds` whose
+    quote is not where it is checked is no answer (#979).
+    First, though: linked by the round to a shown
     finding it is the same finding as (`_standing_defect_restates`, of the
     round's shown `findings`), whose set-aside's question is decided `no`,
     it leaves — the task does not require resolving that one finding, and
@@ -102778,27 +102960,34 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     # below read only a defect the round left unanswered (#789).
     if links or j in (judged or {}).values():
         return None
-    answers = _standing_defect_answers(res, j)
-    if any(e.get("reason_kind") == STANDING_DEFECT_HOLDS for e in answers):
-        return None
     # Anchored to a required item or to the defect contract: its verdict
     # decided it before the round (`_standing_defect_overturned`); the
     # round's reading — `holds`, `incorrect`, silence — never does (#978).
     if _verdict_anchor(d) is not None:
         return None
     path, lo, hi = _defect_location(d)
-    # An `incorrect` is the claim "the code does not have this defect": the
-    # independent adjudication decides it, reading the tree that ships, as it
-    # decides the same claim about a shown finding, never the fixer's answer
-    # plus the presence of the line it quotes (DESIGN §9 *One claim, one
-    # decision*; #885, #962), nor where that line sits (#972). Answered, the
-    # code exits below do not apply to it.
+    # A claim "the code does not have this defect" — the round's
+    # `incorrect`, or a kept re-drive group's typed answer (#979) — is
+    # decided by the independent adjudication, reading the tree that ships,
+    # as it decides the same claim about a shown finding, never the fixer's
+    # answer plus the presence of the line it quotes (#885, #962), nor where
+    # that line sits (#972), and never vetoed by a `holds` beside it (DESIGN
+    # §9 *One claim, one decision*; #979). Answered, the exits below do not
+    # apply to it.
     if claim is not None:
-        qid = _standing_defect_qid(d, claim[1])
+        entry, about = claim
+        qid = _standing_defect_qid(d, about)
         if _intent_decision(st, qid) != "no":
             return None
-        return ("set aside as `incorrect`, and the code that ships no "
-                f"longer has it ({qid})")
+        by = (f"answered `{entry['redrive_answer']}` by re-drive "
+              f"r{entry.get('round')} g{entry.get('group')}"
+              if entry.get("redrive_answer") else "set aside as `incorrect`")
+        return f"{by}, and the code that ships no longer has it ({qid})"
+    # A `holds` is an answer only with a quote of the code that still has it
+    # where it is checked (#979): one without is no evidence, and the exits
+    # below read the defect as unanswered.
+    if _standing_defect_holds_verified(st, d, res, j, commit):
+        return None
     if not path:
         # No location at all: only an `incorrect` the adjudication decides
         # `no` takes it out (#803).
@@ -103452,11 +103641,17 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     "same_as": [_solution_defect_key(d)]})
             kinds = {e.get("reason_kind")
                      for e in _standing_defect_answers(res, j)}
-            answered = STANDING_DEFECT_HOLDS in kinds
-            # Every `incorrect` not linked, judged or beside `holds` is
-            # adjudicated (#972), and one anchored to a verdict is logged by
-            # that verdict (#978): no answer here is left unverified.
+            answered = _standing_defect_holds_verified(st, d, res, j, commit)
+            # Every `incorrect` not linked or judged is adjudicated (#972),
+            # and one anchored to a verdict is logged by that verdict (#978):
+            # no answer here is left unverified. Whose claim the adjudication
+            # decided: the round's `incorrect`, or a re-drive group's typed
+            # answer (#979).
             anchor = _verdict_anchor(d)
+            by = ("answered `incorrect`" if claim is None
+                  or not claim[0].get("redrive_answer") else
+                  f"answered `{claim[0]['redrive_answer']}` by re-drive "
+                  f"r{claim[0].get('round')} g{claim[0].get('group')}")
             same = list(dict.fromkeys(
                 [f["finding_id"] for f, _ in _standing_defect_restates(
                     res, j, d, shown_findings, judged, groups)]
@@ -103469,11 +103664,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                    "tree" if type(anchor) is int else
                    "the defect contract's latest verdict is not met"
                    if anchor == "contract" else
+                   f"{by}, and the code that ships still has it ({qid})"
+                   if decision == "yes" else
+                   f"{by}, and the resolver left {qid} open; the operator "
+                   "is asked" if qid else
                    "the round answers it still holds" if answered else
-                   "answered `incorrect`, and the code that ships still has "
-                   f"it ({qid})" if decision == "yes" else
-                   "answered `incorrect`, and the resolver left "
-                   f"{qid} open; the operator is asked" if qid else
+                   f"answered `{STANDING_DEFECT_HOLDS}`, but its quote is "
+                   "not where it is checked on this tree, and nothing shows "
+                   "it does not hold" if STANDING_DEFECT_HOLDS in kinds else
                    "not answered, and nothing shows it does not hold on "
                    "this tree"))
         record["residual_defects"] = rows

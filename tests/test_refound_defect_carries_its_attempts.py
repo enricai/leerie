@@ -99,9 +99,13 @@ def test_a_kept_attempt_the_judgment_refound_is_handed_on_with_the_defect(
 
 
 def _group(rnd: int, gi: int, driven: list[str], **kw) -> dict:
-    return {"round": rnd, "groups": [{"group": gi, "pre_sha": f"p{rnd}",
-                                      "post_sha": f"q{rnd}",
-                                      "defects_driven": driven, **kw}]}
+    """A kept group handed `driven`, answering each `fixed` — an attempt
+    (DESIGN §8 rule 1 *A fixer answers every defect it is handed, typed*;
+    #979)."""
+    return {"round": rnd, "groups": [{
+        "group": gi, "pre_sha": f"p{rnd}", "post_sha": f"q{rnd}",
+        "defects_driven": driven,
+        "defect_answers": {k: {"answer": "fixed"} for k in driven}, **kw}]}
 
 
 def test_each_kept_group_is_judged_once(leerie):

@@ -2758,6 +2758,47 @@ replay in `tests/test_standing_defect_no_location.py` and of
 origin/main's `_standing_defect_incorrect_claim` put back, all three new
 tests and those four fail.
 
+### Both answers to a standing defect are checked, and a fixer answers each defect typed (#979)
+
+`tests/test_standing_defect_answers_checked.py` pins DESIGN §9 *One claim,
+one decision* (both answers checked) and §8 *Delivery re-drive* rule 1 *A
+fixer answers every defect it is handed, typed*, on the
+`tests/test_defect_standing_from_shipped_tree.py` and
+`tests/test_redecided_defects_are_redriven.py` harnesses (real git, State,
+run repository, `_run_delivery_redrive`'s result handling and
+`_redecide_final_defects`; only `claude_p` stubbed). Paths: a `holds` whose
+quote is not in the shipped file is no answer, so the defect whose review
+quote is gone leaves (its control, quoting the shipped line, keeps it); a
+kept re-drive group's `already_fixed` answer, recorded by its key on the
+group, quoting the shipped line, is asked of the resolver over a verified
+`holds` — `no` takes the defect out, `yes` keeps it; a `not_attempted`
+answer asks nothing; a group that answered `not_attempted` and was found
+again is not handed on as an attempt, while the same world answering
+`fixed` is; the note shows each defect's `defect_key` and the DEFECT ANSWERS
+paragraph; `_redrive_defect_answers` keeps only handed keys and known
+answers. The `holds` tests in `tests/test_standing_defect_answered_by_id.py`
+quote the shipped line, and its `holds`-plus-`incorrect` test (and
+`tests/test_standing_defect_no_location.py`'s) is now adjudicated;
+`tests/test_refound_defect_carries_its_attempts.py`'s groups answer
+`fixed`, and the re-drive stub of `tests/test_redecided_defects_are_redriven.py`
+answers each handed defect; and the resolver's question names a re-drive
+fixer's typed answer and what it ran, while the round's own `incorrect`
+keeps its wording. A fixer's claim is asked whatever its quote, as #972
+asks an `incorrect`, so the re-drive harness of
+`tests/test_redecided_defects_are_redriven.py` answers the resolver as an
+honest reader of the checkout it is asked about. On main 469ca61ef, 7 of the
+9 new tests fail (the two controls pass). Mutations: a `holds` kept
+unchecked fails 1; a `holds` vetoing the claim again fails 2; the re-drive
+claims never read fails 2; every refound group an attempt again fails 1.
+`tests/test_introduced_defect_carries_its_fix.py`'s
+`test_a_cleared_defect_the_author_did_not_answer_fixed_is_no_keep_fixed`
+pins the same rule on #980's `keep_fixed`: a kept group that answered a
+defect `not_attempted` still wrote the new defect's lines and is its
+author, but the cleared defect is no case its change fixed, so
+`keep_fixed` is empty; `test_an_untried_round_is_not_handed_on_as_an_attempt`
+asserts the same of NEW's entry beside LATE's. It fails on main 469ca61ef, and fails again with the
+`fixed` filter on `keep_fixed` removed.
+
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
 `tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9

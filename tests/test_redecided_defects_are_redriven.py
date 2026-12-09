@@ -32,7 +32,7 @@ from pathlib import Path
 
 from tests.test_defect_standing_from_shipped_tree import (
     LATE, NEW, _commit, _finalize_tail, _reported, _restamp,
-    restatement_reply)
+    resolver_reply, restatement_reply)
 from tests.test_delivery_redrive import World
 from tests.test_run_final_conformance import _clean_result
 
@@ -51,6 +51,7 @@ class Workers:
         self.calls: list[dict] = []
         self.reviews: list[list[dict]] = []
         self.fixes: dict[str, Callable[[], None]] = {}
+        self.answer: dict[str, str] = {}
 
         async def fake(**kw):
             sk, sid = kw.get("schema_key"), kw.get("sid") or ""
@@ -68,11 +69,34 @@ class Workers:
                     if f["explanation"] in prompt and f["quote"] in text])
             if sk == "restatement_judge":
                 return restatement_reply(prompt)
+            if sk == "intent_resolver":
+                # A fixer's claim that the code no longer has a defect is
+                # adjudicated (DESIGN §9 *One claim, one decision*; #979): an
+                # honest reader of the checkout it is about — `yes` while
+                # the defect's code is still there.
+                text = (Path(kw["cwd"]) / "src/b.ts").read_text()
+                task = prompt.split("THE TASK (verbatim):", 1)[1].strip()
+                return resolver_reply(
+                    "yes" if any(f["explanation"] in prompt
+                                 and f["quote"] in text
+                                 for f in (LATE, NEW)) else "no", task)
             if sid.startswith("delivery-redrive"):
                 for case, fix in self.fixes.items():
                     if case in prompt:
                         fix()
-                return {"status": "complete", "summary": "fixed"}
+                # Answers every defect it was handed, by its key, as it
+                # worked on it (DESIGN §8 rule 1; #979): `fixed` for one it
+                # ran a fix for, else `not_attempted` — or `answer[case]`.
+                return {"status": "complete", "summary": "fixed",
+                        "defect_answers": [
+                            {"defect_key": leerie._solution_defect_key(
+                                _reported(f)),
+                             "answer": self.answer.get(
+                                 f["explanation"],
+                                 "fixed" if f["explanation"] in self.fixes
+                                 else "not_attempted")}
+                            for f in (LATE, NEW)
+                            if f["explanation"] in prompt]}
             raise AssertionError(f"unexpected worker {sk} {sid}")
         monkeypatch.setattr(leerie, "claude_p", fake)
 

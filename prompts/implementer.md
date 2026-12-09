@@ -735,5 +735,16 @@ check out is driven again as `other`, with the reason.
   existing test pins is adjudicated — kept with the test changed where
   the task requires it, else rolled back and the conflict recorded for a
   person.
+- `defect_answers` is only for a delivery re-drive note that hands you a
+  `solution_defect`; omit it otherwise. Answer every one by its
+  `defect_key`, one entry each, with what you actually did: `fixed` (your
+  commit fixes it; `quote` the exact code, as you leave it, that no longer
+  has the defect), `already_fixed` (the code you started from no longer
+  has it; `quote` the exact code there that shows so), `not_reproduced`
+  (you could not make its concrete case fail; `ran` what you ran, `quote`
+  the code you read) or `not_attempted` (you did not work on it). Say it
+  here, not only in `summary`: only `fixed` counts as an attempt at the
+  defect, and every answer that the code does not have the defect is
+  checked independently on the tree that ships, never taken on your word.
 
 {{include: _confidence.md}}

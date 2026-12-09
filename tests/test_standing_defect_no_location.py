@@ -115,22 +115,27 @@ def test_a_quote_absent_from_the_shipped_tree_is_still_adjudicated(
             "intent-resolver-") + ")"]
 
 
-def test_silence_or_a_disagreeing_holds_keeps_it(leerie, tmp_path,
-                                                 monkeypatch, capsys):
+def test_silence_keeps_it_and_a_disagreeing_holds_is_adjudicated(
+        leerie, tmp_path, monkeypatch, capsys):
     """Silence is no evidence (a location-less defect has no code exit), and
     `incorrect` beside `holds` for the same id is two answers that disagree:
-    both stay, each logged for what it is."""
+    the independent adjudication decides them (#979) — here `yes`, the code
+    that ships still has it — and each stays, logged for what it is."""
     w, wk, m, e, standing = _untyped(leerie, tmp_path, monkeypatch)
     wk.rejudge = _answers(("defect-1", "incorrect", FIXED_BOTH[1]),
-                          ("defect-1", leerie.STANDING_DEFECT_HOLDS, ""))
+                          ("defect-1", leerie.STANDING_DEFECT_HOLDS,
+                           FIXED_BOTH[1]))
+    wk.resolve = "yes"
     out, _, _ = _finalize_tail(leerie, w, wk, m, e)
     assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
             == [leerie._residual_defect_row(d) for d in standing])
     assert out == "unconverged"
-    assert _defect_log_lines(capsys) == [
-        "defect-0 [bug] src/b.ts:1 stays — not answered, and nothing shows "
-        "it does not hold on this tree",
-        "defect-1 [bug] src/b.ts:2 stays — the round answers it still holds"]
+    [l0, l1] = _defect_log_lines(capsys)
+    assert l0 == ("defect-0 [bug] src/b.ts:1 stays — not answered, and "
+                  "nothing shows it does not hold on this tree")
+    assert l1.startswith(
+        "defect-1 [bug] src/b.ts:2 stays — answered `incorrect`, and the "
+        "code that ships still has it (intent-defect-")
 
 
 def test_the_note_says_where_a_location_less_answer_is_checked(leerie):
