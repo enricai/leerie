@@ -2923,6 +2923,20 @@ path drives the defect once); with the reprieve's key removal disabled, 3 of
 the first 5 fail. Since #980 that `_redecisions` row also carries
 `introduced_by` (`{}` there: a step after the re-drive wrote the defect).
 
+### A kept round's commit is the re-drive's after a resume (#994)
+
+`tests/test_moved_by_across_a_resume.py` (1 test) pins DESIGN §9 *Where it
+runs, and what it starts from*: which step moved the branch is a fact about
+the commit. Real path on the `tests/test_redecided_defects_are_redriven.py`
+harness: `_run_final_conformance`, a first `_run_delivery_redrive` stopped
+right after round 1 is kept, then the resume's real `_run_delivery_redrive`,
+whose `start_sha` is round 1's commit. The re-decision of that commit records
+`moved_by` "the delivery re-drive" beside the `introduced_by` naming round 1.
+On origin/main it recorded "a step before the delivery re-drive". The unit
+cases added to `tests/test_defect_rollback_is_no_verdict.py::
+test_moved_by_names_the_step` cover a kept and a rolled-back group whose
+`post_sha` is the call's `start_sha`.
+
 ### A defect a kept fix wrote is handed with that fix (#980)
 
 `tests/test_introduced_defect_carries_its_fix.py` (3 tests) pins DESIGN §8
