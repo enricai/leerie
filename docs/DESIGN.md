@@ -18098,7 +18098,8 @@ consulted. So:
    lists the trade-off under `## Trade-offs between required items` for a
    person to place the line, and nothing re-drives it. A line the task
    states and code can decide exactly — digits only, a valid UUID, a
-   trailing slash — is a requirement, and its probe stays confirmed. A
+   trailing slash — is a requirement, for the side the task's words take;
+   the judge says which (`line_side`, point 5). A
    call that fails, an answer whose quotes do not check, or a probe whose
    file cannot be read decides nothing: the sample stays confirmed, as
    before this rule. No kept probe, or a probe of the tree the run starts
@@ -18119,6 +18120,56 @@ consulted. So:
    the re-drive drove it, its commit turned the other item's kept probe
    from passing to failing, and the group was rolled back, the run's
    fifth in a row.
+5. *Two confirmed probes that drive one entry point to opposite outcomes
+   are never both enforced.* Measured on a live run (leerie 0.113.17x,
+   #910): one item's probe expected a later call, made after an earlier
+   read wedged, to start a fresh read; a round made it pass and was kept.
+   The next reads confirmed two probes of two other items expecting no new
+   read while the previous one is pending, and the judge found each pair on
+   the same entry point with opposite outcomes, on a line the task states
+   and code can decide exactly — so both new probes stayed confirmed, as
+   point 4 says, and nothing touched the kept one. It stayed watched and
+   handed: the kept round was rolled back for flipping the two new probes,
+   and the kept probe's item was driven again from the start, a round that
+   could only succeed by flipping them once more. A stated line is a
+   requirement for one side, and point 4's facts did not say which: the
+   same pair with the two probes swapped reads stated and exact too. So the
+   judge returns a further fact per pair, `line_side`: which probe's expected
+   outcome the quoted words state for that probe's input — `new`, `kept`,
+   or `neither` (the words name the property but state neither outcome, or
+   the line is not stated). For a verified pair with the same entry point
+   and opposite outcomes, code decides:
+   - stated, exact, `line_side` `new`: the new probe stays confirmed
+     (`holds`), and the kept probe asserts against a stated requirement. It
+     is **withdrawn as evidence**: dropped from the watched set, the
+     confirmed sample of its item that carries it marked unconfirmed with
+     the verdict that withdrew it (as *A probe the task does not ask for is
+     withdrawn* marks one), every kept read of its item dropped so the item
+     is read again without it, and the PR names it under `## Trade-offs
+     between required items` with the new probe and the task's words. It
+     is never driven again.
+   - stated, exact, `line_side` `kept`: the new probe asserts against the
+     stated requirement. It is not confirmed (`yields`), recorded, listed in
+     the PR, and withdraws nothing.
+   - anything else — `neither`, or a line not both stated and exact —
+     pulls, as point 4 says.
+   A probe that yields to one kept probe withdraws no other, since it is no
+   evidence. Measured before shipping (sonnet, 3 samples per shape, the
+   payload built by `_probe_tradeoff_prompt`): the #910 shape with the
+   stated side new gave `new` 3 of 3, the same pair swapped `kept` 3 of 3,
+   and the pair with the line taken out of the task `neither` (not stated)
+   3 of 3; a small corpus, not a frozen bench.
+   The judge sees only the probes the run kept. A pair confirmed when no
+   probe was kept, or whose verdict decided nothing, still meets in the
+   re-drive, as a flip: a group handed one item's confirmed probe whose
+   commit turns another item's confirmed probe from passing to failing is
+   rolled back (*A kept group that turns a met item's confirmed probe from
+   passing to failing is rolled back*), and the pair — the handed probe's
+   evidence key, the flipped probe's — is a trade pair (`trade_pairs`), as
+   point 3's pair of one item's probes is. The same pair a second time
+   contests the handed probe (`contested_probes`, kind `probe_pair`, naming
+   both): it is not driven again, the item stays unmet, and the outcome
+   names both probes for a person to decide.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.

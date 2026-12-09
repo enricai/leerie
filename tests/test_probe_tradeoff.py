@@ -145,9 +145,14 @@ class TestAProbePullingAgainstAKeptProbeIsATradeoff:
     @pytest.mark.parametrize("pair, status", [
         # The kept probe's quote is not in its file: unverified.
         (_pair(kept_quote="assert add(1, 1) == 2"), "unsettled"),
-        # The task states the line and code can decide it exactly.
-        (_pair(line_stated=True, line_exact=True,
-               task_quote="add(2, 3) returns 5"), "holds"),
+        # The task states the line, code can decide it exactly and the
+        # words take the new probe's side; the kept probe is not of the
+        # other side here (same direction), so nothing is withdrawn — the
+        # opposite-outcome case is
+        # tests/test_opposite_probes_never_both_enforced.py.
+        (_pair(line_stated=True, line_exact=True, line_side="new",
+               opposite_outcomes=False, task_quote="add(2, 3) returns 5"),
+         "holds"),
         # Same kind of outcome on different inputs: no pull.
         (_pair(opposite_outcomes=False), "holds"),
         # Another entry point.
@@ -233,8 +238,8 @@ class TestTheJudgesRegistration:
             "pairs"]["items"]
         assert set(pair["required"]) == {
             "kept", "same_entry_point", "opposite_outcomes",
-            "separating_property", "line_stated", "line_exact",
-            "task_quote", "new_quote", "kept_quote"}
+            "separating_property", "line_stated", "line_side",
+            "line_exact", "task_quote", "new_quote", "kept_quote"}
 
 
 KEPT2_CASE = "test_add_keeps_zero"
