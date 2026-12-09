@@ -64314,6 +64314,38 @@ def _axis_ci_check(st: "State", cmd: str,
     return None
 
 
+def _command_record_id(st: "State", argv: list[str],
+                       env: dict[str, str]) -> str:
+    """The key, in a commit's one record (`ci_parity.measured[sha].
+    results`), of a run of `argv` at the repository root in `env`: the merge
+    check it is when it runs as that gate's CI job does (`_axis_ci_check`),
+    else `command:` and a digest of the argv and the environment, both part
+    of what the result is a result of (DESIGN §8 *A command's result on a
+    commit is one record, whoever ran it*). Mechanical: argv words, typed
+    fields."""
+    check = _axis_ci_check(st, shlex.join(argv), env)
+    if check is not None:
+        return str(check["id"])
+    return "command:" + hashlib.sha256(json.dumps(
+        [list(argv), sorted((env or {}).items())]).encode()).hexdigest()[:16]
+
+
+def _shell_free_words(command: str) -> list[str] | None:
+    """The words of the shell string `command` when the shell gives it no
+    meaning its words alone lack — the string is exactly the `shlex.join` of
+    its words and sets no variable itself (`_peel_env_prefix`) — so running
+    it through the shell and exec'ing its words are one run; else None.
+    Mechanical: a command string."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if not words or shlex.join(words) != command:
+        return None
+    inline, argv = _peel_env_prefix(words)
+    return words if not inline and argv == words else None
+
+
 def _ci_argv_env(st: "State", argv: list[str],
                  blt: dict[str, str]) -> dict[str, str]:
     """The environment the repository's CI declares for `argv`, run by a
@@ -69222,9 +69254,13 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     """Settle "`command` succeeds" on commit `sha` by its exit code (DESIGN
     §8 *Code settles what code can*): `{met, rc, source, tail}`, or None —
     no verdict, and the item is judged. Read from `passing_command_runs`
-    when that commit and command were settled before; else from leerie's
-    own measurement of the same argv on that commit (a CI-parity gate check,
-    `ci_parity.measured`); else run once, confined, in the kept helper tree
+    when that commit and command were settled before; else from the
+    commit's one record (`ci_parity.measured`) under the command's key —
+    the CI-parity gate check it is, else, for a command the shell gives no
+    meaning of its own (`_shell_free_words`), its words in no declared
+    environment (`_command_record_id`) — whichever path ran it there, a
+    settle by execution among them (DESIGN §8 *A command's result on a
+    commit is one record, whoever ran it*); else run once, confined, in the kept helper tree
     `item-commands` at `sha`, installed from the run's stores, as the CI
     check whose argv it is runs (its env, cwd, prerequisites and database)
     when there is one. A run that gives no exit code on the tree — no
@@ -69246,11 +69282,15 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
                 if r.get("gate") and words is not None
                 and _ci_gate_argv(r) == words), None)
     verdict: dict
-    ci = st.data.get("ci_parity")
-    measured = (((ci.get("measured") or {}).get(sha) or {}).get("results")
-                if isinstance(ci, dict) else None)
-    seen = ((measured or {}).get(rec["id"])
-            if rec is not None and isinstance(measured, dict) else None)
+    # The commit's one record, whichever path ran the command there — a
+    # settle by execution among them (DESIGN §8 *A command's result on a
+    # commit is one record, whoever ran it*): under the check it is, else,
+    # for a command the shell gives no meaning of its own, under its words
+    # in the environment `_passing_command_run` gives it (none).
+    free = _shell_free_words(command) if rec is None else None
+    key = (rec["id"] if rec is not None else
+           _command_record_id(st, free, {}) if free is not None else None)
+    seen = _ci_recorded_results(st, sha).get(key) if key else None
     if isinstance(seen, dict) and _ci_run_unmeasured(seen) is None:
         verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
                    "source": "ci_parity", "tail": ""}
@@ -69287,12 +69327,17 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
     why = _ci_run_unmeasured(run)
     if why:
         return {"met": None, "why": str(why)[:300]}
-    if rec is not None:
+    free = _shell_free_words(command) if rec is None else None
+    if rec is not None or free is not None:
         # The check's own measurement on this commit, run as its CI job
-        # runs it: kept where every CI pass reads one (DESIGN §8 *One
-        # record per check and commit*).
+        # runs it — or, for a command no check runs, its words' run in no
+        # declared environment: kept where every runner of it reads one
+        # (DESIGN §8 *One record per check and commit*, *A command's result
+        # on a commit is one record, whoever ran it*).
         took = round(time.monotonic() - t0, 3)
-        _ci_remember(st, sha, {rec["id"]: {
+        key = (rec["id"] if rec is not None
+               else _command_record_id(st, free, {}))
+        _ci_remember(st, sha, {key: {
             "rc": rc, "passed": bool(run["passed"]), "dirty": run["dirty"],
             "timed_out": False, "killed": run.get("killed"),
             "duration_sec": took, "wall_sec": took}}, "item-commands")
@@ -105028,6 +105073,13 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     command its cgroup killed at the measured ceiling is
     `environment_limit`.
 
+    The commit's one record is read first and written after (DESIGN §8 *A
+    command's result on a commit is one record, whoever ran it*): an argv
+    whose kept result there (`_command_record_id`) is green and left the
+    tracked tree unchanged is not run; one that is a merge check runs that
+    check's prerequisites first, as its CI job does; on a `pass`, each
+    command that passed on its first run is kept (`_ci_remember`).
+
     Returns and persists (`settled_by_execution[sid]`) `{verdict, why,
     commands, dirty}`; `verdict` is `pass` (every command passed and the
     tracked tree is unchanged), `fail`, `environment_limit`, or `none`
@@ -105099,6 +105151,12 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     at_ceiling = _at_measured_ceiling(st)
     seq = 0
 
+    # The green results the commit's one record already holds, by each
+    # argv's key there (DESIGN §8 *A command's result on a commit is one
+    # record, whoever ran it*), and each command's own first run.
+    kept = _ci_recorded_results(st, record["sha"])
+    first_runs: dict[int, tuple[str, float]] = {}
+
     async def _once(argv: list[str], limit: float) -> dict:
         nonlocal seq
         seq += 1
@@ -105157,7 +105215,30 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                              "passed": False, "resource_affected": False,
                              "environment_limit": False, "tail": ""}
                 record["commands"].append(cmd)
+                env = _ci_argv_env(st, argv, blt)
+                key = _command_record_id(st, argv, env)
+                got = kept.get(key)
+                if (isinstance(got, dict) and got.get("passed") is True
+                        and not got.get("dirty")
+                        and _ci_run_unmeasured(got) is None):
+                    # Green, and it left the tracked tree as it was: what a
+                    # settle's pass needs of each command.
+                    cmd.update({"rc": got.get("rc"), "passed": True,
+                                "read_from": got.get("by")})
+                    log(f"  {sid}: `{shlex.join(argv)[:120]}` green on "
+                        f"{str(record['sha'])[:12]} ({got.get('by')}) — "
+                        "read, not run")
+                    continue
+                check = _axis_ci_check(st, shlex.join(argv), env)
+                if check is not None:
+                    # As the gate's CI job runs it: its own prerequisites
+                    # first, in the same put-back as the command.
+                    await _ci_prepare(Path(worktree), [check], st, caps,
+                                      f"settle-exec-{sid}")
+                t_first = time.monotonic()
                 _take(cmd, await _once(argv, timeout))
+                first_runs[len(record["commands"]) - 1] = (
+                    key, round(time.monotonic() - t_first, 3))
                 if not cmd["passed"] and not cmd["environment_limit"]:
                     # B* with no base side, a required-behaviour check: the
                     # failure stands unless a rerun passes (DESIGN §9 *Which
@@ -105203,6 +105284,18 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 record["dirty"] = changed[:20]
                 record["why"] = ("the commands changed tracked files, so "
                                  "they did not verify the committed tree")
+    if verdict == "pass" and record["sha"]:
+        # A command that passed on its first run, on a committed tree left
+        # unchanged, is that command's result on this commit; a pass only a
+        # rerun gave is B*'s verdict on a flaky command, not kept as one.
+        ran = {key: {"rc": 0, "passed": True, "dirty": False,
+                     "timed_out": False, "killed": None,
+                     "duration_sec": sec, "wall_sec": sec}
+               for i, (key, sec) in first_runs.items()
+               if record["commands"][i]["attempts"] == 1
+               and record["commands"][i]["passed"]}
+        if ran:
+            _ci_remember(st, record["sha"], ran, f"settle-exec {sid}")
     if undone["removed"]:
         record["removed_untracked"] = undone["removed"][:20]
     record["verdict"] = verdict

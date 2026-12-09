@@ -47,8 +47,16 @@ def _settle(env, argvs):  # noqa: F811
 def test_a_verify_argv_a_merge_check_runs_takes_its_environment(env):  # noqa: F811
     # The #708 shape: CI parity runs the build green at the baseline, and the
     # settle runs the same argv. Before the fix: `fail`, rc 1, "config:
-    # APP_MODE is missing".
+    # APP_MODE is missing". The settle runs on a commit past the base, whose
+    # build the baseline already kept green and a settle would read, not run
+    # (DESIGN §8 *A command's result on a commit is one record, whoever ran
+    # it*, #975): this test is about the run's environment.
     _phase4(env)
+    stg = env["staging"]
+    (stg / "later.txt").write_text("x\n")
+    subprocess.run(["git", "add", "later.txt"], cwd=stg, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "-m", "later"], cwd=stg, check=True)
     rec = _settle(env, [BUILD_CMD.split()])
     cmd = rec["commands"][0]
     assert (rec["verdict"], cmd["rc"], cmd["attempts"]) == ("pass", 0, 1)
