@@ -64,7 +64,7 @@ class World:
         monkeypatch.setattr(leerie, "claude_p", fake)
 
         @contextlib.asynccontextmanager
-        async def reading(st):
+        async def reading(st, at=None):
             yield self.tree, "HEAD"
         monkeypatch.setattr(leerie, "_intent_reading", reading)
 

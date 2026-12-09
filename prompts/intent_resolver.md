@@ -10,11 +10,26 @@ have is read-only.
 - **The task.** Its text is in the user message.
 - **The task's referenced files** (reports, specifications), when it has any.
   The user message lists their paths.
-- **The repository** the task targets, at the commit the run starts from, as
-  your working directory. Its history is reachable with `git log`, `git log -p`,
-  `git show` and `git blame`.
+- **The repository** the task targets, as your working directory, at the
+  commit the user message names: the commit the run starts from, unless the
+  question is about the code the run changed (below). Its history is
+  reachable with `git log`, `git log -p`, `git show` and `git blame`.
 - **The web**, through WebSearch and WebFetch, for what a standard, protocol or
   library actually specifies.
+
+## A question about the code
+
+Some questions are not about what the task intends but about the code: the
+run's fixer set a reported defect aside as `incorrect`, claiming the code does
+not have it, and the question asks whether the code in your working directory
+(then the commit the claim is about, not the one the run starts from) still has
+the defect the finding reports. Decide it from that code alone: read the files
+the finding names and what they call, and answer `yes` when the defect it
+describes is still there, `no` when the code no longer has it, whatever the
+task asks. Quote the code that decides it (`code`, with its path). For such a
+question, `task_asks` is what the task asks of the behaviour the finding names,
+and `base_has_it` is `true` when the code in your working directory already
+does what the task asks there (the defect is gone).
 
 ## How to decide
 

@@ -61,7 +61,7 @@ def test_803_incorrect_with_its_quote_in_the_shipped_tree_clears_it(
     lines = _defect_log_lines(capsys)
     assert len(lines) == 2
     assert all(" left — set aside as `incorrect`, its quote in a file of the "
-               "tree that ships, and the task does not require resolving it "
+               "tree that ships, and the code that ships no longer has it "
                "(intent-defect-" in ln for ln in lines), lines
     assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 2
     # The round was shown both as location-less rows.
@@ -74,8 +74,8 @@ def test_803_incorrect_with_its_quote_in_the_shipped_tree_clears_it(
 def test_803_a_verified_quote_is_still_adjudicated(
         leerie, tmp_path, monkeypatch, capsys):
     """A quote found in the tree proves only that the line exists (#885): the
-    resolver, asked, decides the task requires resolving both, and both
-    stay, logged as answered and decided so."""
+    resolver, asked, decides the code that ships still has both (#962), and
+    both stay, logged as answered and decided so."""
     w, wk, m, e, standing = _untyped(leerie, tmp_path, monkeypatch)
     wk.rejudge = _answers(("defect-0", "incorrect", FIXED_BOTH[0]),
                           ("defect-1", "incorrect", FIXED_BOTH[1]))
@@ -88,7 +88,7 @@ def test_803_a_verified_quote_is_still_adjudicated(
     assert "late results are dropped" in why and "empty list" in why
     lines = _defect_log_lines(capsys)
     assert len(lines) == 2 and all(
-        " stays — answered `incorrect`, and the task requires resolving it "
+        " stays — answered `incorrect`, and the code that ships still has it "
         "(intent-defect-" in ln for ln in lines), lines
 
 
