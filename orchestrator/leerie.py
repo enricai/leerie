@@ -45880,6 +45880,75 @@ def _check_item_claims(result: dict, items: object,
     return issues
 
 
+def _check_subtasks_deliver_items(result: dict, items: object,
+                                  n_categories: int) -> list[str]:
+    """The converse of the item accounting (DESIGN §5 *A change no item asks
+    for is not planned*): one gating issue per `fix`/`other` subtask that
+    can change the tree yet neither claims a `deliverable` item nor enables
+    (by `provides`→`requires` tag or `depends_on`, transitively) a subtask
+    that does. A `process` claim restricts work and justifies none. `[]`
+    for a blocked plan and when there are no required items."""
+    if (not isinstance(items, list) or not items
+            or result.get("status") == "blocked"):
+        return []
+    n = len(items)
+    subs = [s for s in result.get("subtasks") or [] if isinstance(s, dict)
+            and s.get("verification_only") is not True]
+
+    def _item_claims(s: dict) -> list[dict]:
+        cl = s.get("claims") if isinstance(s.get("claims"), dict) else {}
+        return [c for c in cl.get("items") or [] if isinstance(c, dict)
+                and isinstance(c.get("item_index"), int)
+                and not isinstance(c.get("item_index"), bool)
+                and 0 <= c["item_index"] < n]
+
+    def _required_tags(s: dict) -> set[str]:
+        return {r.get("tag") if isinstance(r, dict) else r
+                for r in s.get("requires") or []} - {None}
+
+    every_required = set().union(*(_required_tags(s) for s in subs))
+    delivering = {str(s.get("id")) for s in subs
+                  if any(c.get("kind") == "deliverable"
+                         for c in _item_claims(s))}
+    if n_categories > 1:
+        # A tag no subtask here requires may be another planner's input.
+        delivering |= {str(s.get("id")) for s in subs
+                       if set(s.get("provides") or []) - every_required}
+    grew = True
+    while grew:
+        need = set().union(*(_required_tags(s) for s in subs
+                             if str(s.get("id")) in delivering))
+        deps = {d for s in subs if str(s.get("id")) in delivering
+                for d in s.get("depends_on") or []}
+        more = {str(s.get("id")) for s in subs
+                if str(s.get("id")) not in delivering
+                and (set(s.get("provides") or []) & need
+                     or s.get("id") in deps)}
+        grew = bool(more)
+        delivering |= more
+    issues: list[str] = []
+    for s in subs:
+        sid = str(s.get("id", "?"))
+        if s.get("change_kind") not in ("fix", "other") or sid in delivering:
+            continue
+        process = sorted({c["item_index"] for c in _item_claims(s)
+                          if c.get("kind") == "process"})
+        held = (f"its only item claims are `process` on item(s) "
+                f"{', '.join(map(str, process))}, and a constraint on how "
+                "to work asks for no change. " if process
+                else "it claims no required item. ")
+        issues.append(
+            f"SUBTASK_DELIVERS_NO_ITEM: {sid} — a `change_kind: "
+            f"\"{s.get('change_kind')}\"` subtask changes the tree, but "
+            f"{held}Neither it nor any subtask it enables (by `provides` "
+            "to a `requires`, or by `depends_on`) claims a `deliverable` "
+            "item. Claim, in its `claims.items`, the `deliverable` item "
+            "this change delivers; if no required item asks for it, drop "
+            "the subtask and list each audited site it claimed in "
+            "`sites_not_needed` with `reason_kind: \"outside_task\"`.")
+    return issues
+
+
 def _item_coverage_record(plans: list[dict], items: object) -> dict | None:
     """`state.data["item_coverage"]`: the merged plan's accounting rows and
     the indices still `uncovered` (claimed by no subtask that can change
@@ -46191,6 +46260,10 @@ async def phase_plan(task: str, st: State, caps: dict,
                 # checking off.
                 if not st.data.get("skip_coverage_check"):
                     issues += _check_item_claims(
+                        r, required_items, len(st.data["categories"]))
+                    # ...and every change exists to deliver one (DESIGN §5
+                    # *A change no item asks for is not planned*).
+                    issues += _check_subtasks_deliver_items(
                         r, required_items, len(st.data["categories"]))
                 return issues
 

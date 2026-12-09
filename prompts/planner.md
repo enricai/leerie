@@ -463,6 +463,13 @@ The orchestrator gives you, in your prompt:
    claim nor exclude is sent back to you by the orchestrator's mechanical
    check. If an item is still unmet after the run, the orchestrator hands
    it back to exactly the subtasks that claimed it.
+   The converse holds too: a `fix` or `other` subtask exists only to
+   deliver a required item, so it must claim a `deliverable` item itself
+   or enable (by `provides`/`requires` or `depends_on`) a subtask that
+   does. A `process` claim alone never justifies a change. Work no
+   required item asks for — a report's suggestion, say — is not planned:
+   leave it out, and list any audited site it would have claimed in
+   `sites_not_needed` as `outside_task`.
 
    If your CONTEXT includes `defect_scope` (present only on defect-fix
    tasks where an upstream audit found the defect implicating multiple

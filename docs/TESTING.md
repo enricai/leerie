@@ -6376,6 +6376,21 @@ preflight (1), and making `already_on_tree` an exclusion kind again (2).
 The execution-proof gate for that kind and its test file
 (`tests/test_item_exclusion_proof.py`) were deleted with the kind (DESIGN
 §5 *"Already on the tree" is no exclusion*).
+The converse, `_check_subtasks_deliver_items` (DESIGN §5 *A change no item
+asks for is not planned*, #970), is pinned in the same file on values: a
+`fix` subtask whose only item claim is `process` is named (and the item
+accounting alone accepts that plan), as is one with no item claim; an
+enabler through `provides`→`requires` or `depends_on`, transitively,
+delivers, while a subtask that depends on a delivery does not; `test` and
+`docs` subtasks and `verification_only` ones are not held to it, and a
+`verification_only` subtask enables nothing; an out-of-range deliverable
+claim delivers nothing; a tag no subtask of the plan requires counts only on
+a run with more than one category; a blocked plan or no items is silent. The
+REAL `phase_plan` on run d464e0d1's shape re-invokes the planner naming
+exactly `bugfix-003`, the accepted plan drops it and its audited site
+ends `not_needed`; `skip_coverage_check` turns it off. Falsified: the check
+returning `[]` turns 7 tests red; on the base without it, 15 of the 16 new
+tests fail.
 
 Live strict-mode replays of a recorded v0.36.0 auditor call (CLI 2.1.289)
 chose the shape: dispositions alone came back non-empty 6/6, the prior schema
