@@ -18879,8 +18879,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    probe is measured to break what an existing test pins: the group is
    rolled back, and the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
-   `{item_index, probe_test_file, tests[], round, group}`). The probe is
-   never handed to a later group, so no round is spent against it again;
+   `{item_index, probe_test_file, tests[], round, group}`, `tests` only the
+   broken cases no verdict settled task-required: *A case the task requires
+   to change conflicts with no item*, below). The probe is
+   never handed to a later group while the contest stands, so no round is
+   spent against it again;
    the item stays in `unmet_final`, re-checked at the end like any other,
    so the run is `unconverged`; and the outcome's reasons and the PR's
    *Still failing* entry for the item say that the probe conflicts with
@@ -19483,7 +19486,36 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the swing sees the whole set; it stops at the first case that is neither.
    Measured (barnacle batch, #795 round 5): a probe broke two pinned cases,
    the first was judged `both_can_hold`, the second was never judged, and the
-   item contested — the swing could fire only on a single broken case. The swing is bounded to one per item
+   item contested — the swing could fire only on a single broken case.
+
+   *A case the task requires to change conflicts with no item.* A pinned
+   case some side settles task-required — an item's probe the case cannot
+   pass beside (`exclusive` on a base form), or the intent resolver's `yes`
+   that the run's own test must change — is a test that changes, not a
+   conflict, and that holds for every item, not only the one whose verdict
+   settled it. So an item's keep-both and contest decision is made over the
+   cases still in question: the broken cases no verdict of the group settled
+   task-required. A contest names only those, and rests only on the
+   verdicts recorded for that item on them; a case settled for another item
+   is never a reason to contest, and never a missing verdict that blocks a
+   swing. The task-required route itself stays all-or-nothing (the group's
+   commit is excused only when every case it broke is task-required), but
+   which cases were settled is reported either way. A settled case is not
+   judged again for the items after the one that settled it: it is no
+   longer in question. And a recorded contest is decided again whenever the
+   run settles one of its cases task-required on the same form it named (a
+   base form; a run-written form whose text is the one the contest broke):
+   that case leaves the contest, and a contest left with no case is lifted
+   (`delivery_redrive.contests_lifted`) and its item driven again within
+   its rounds. Measured (#917, one run of a TypeScript repository on
+   0.113.132–168): a group broke base case A (`both_can_hold` for every
+   item) and run-written case B; the resolver settled B task-required for
+   item 8, so item 9 was never judged on B, got no swing, and was contested
+   over both — and stayed contested after rounds 3 and 4 settled B again
+   and changed it, ending the run `unconverged` on a conflict no verdict
+   recorded.
+
+   The swing is bounded to one per item
    (`delivery_redrive.keep_both_driven`, keyed by the item), and that is its
    whole budget: it is not drawn from its owners' re-drive rounds, which the
    round that scheduled it has just spent (rule 8's second exception), only

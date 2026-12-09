@@ -97,8 +97,13 @@ def test_task_required_route_still_all_or_nothing(leerie, monkeypatch):
         "a.test.ts :: one": "exclusive", "b.test.ts :: two": "exclusive"})
     got = _run(leerie, {}, PINNED)
     assert set(got) == {"a.test.ts :: one", "b.test.ts :: two"}
-    # One both_can_hold among them: nothing is task-required (the conflict
-    # rule stands), even though the exclusive case was judged.
+    # One both_can_hold among them: only the exclusive case is settled, so
+    # the map names it alone — not every pinned case, so the caller's
+    # task-required route does not excuse the commit (the conflict rule
+    # stands for the case still in question; DESIGN §8 *A case the task
+    # requires to change conflicts with no item*).
     _stub(leerie, monkeypatch, {
         "a.test.ts :: one": "both_can_hold", "b.test.ts :: two": "exclusive"})
-    assert _run(leerie, {}, PINNED) == {}
+    got = _run(leerie, {}, PINNED)
+    assert list(got) == ["b.test.ts :: two"]
+    assert got["b.test.ts :: two"]["status"] == "exclusive"

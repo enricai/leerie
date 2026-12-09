@@ -88277,6 +88277,76 @@ def _redrive_contests_by_item(raw: object) -> dict[int, dict]:
     return out
 
 
+def _redrive_redecide_contests(st: "State", rec: dict, *,
+                               rnd: int | None,
+                               gi: int | None) -> list[int]:
+    """Decide each recorded probe contest again over the cases still in
+    question (DESIGN §8 *A case the task requires to change conflicts with
+    no item*): a case it names that the run has since settled task-required
+    on the form the contest broke leaves it — a base form when
+    `_redrive_task_required_cases` names it; a run-written form when a
+    `form: run` verdict on the same case is task-required and was judged on
+    the same text (the file at the verdict's `rev` and at the contest's).
+    A contest left with no case is lifted: removed from `contested_probes`
+    and recorded in `contests_lifted`, so its item is offered again. A
+    contest with a `kind` — two of an item's own probes (`own_probes`), or
+    an item's probe and another item's traded in flip rollbacks
+    (`probe_pair`) — names no pinned case and is left as it is. Returns the
+    items lifted."""
+    contests = rec.get("contested_probes")
+    if not isinstance(contests, list) or not contests:
+        return []
+    base_settled = _redrive_task_required_cases(rec)
+    run_settled: dict[str, list[dict]] = {}
+    for v in rec.get("contradiction_verdicts") or []:
+        if (isinstance(v, dict) and v.get("form") == "run" and v.get("rev")
+                and _contradiction_rule(v) == "task_required"):
+            run_settled.setdefault(str(v.get("case")), []).append(v)
+
+    def is_settled(t: dict) -> bool:
+        cid = str(t.get("id"))
+        if t.get("form") != "run":
+            return cid in base_settled
+        rel, rev = str(t.get("file") or ""), str(t.get("rev") or "")
+        if not rel or not rev or cid not in run_settled:
+            return False
+        repo = _run_repo(st)
+        text = _git_blob_text(repo, rev, rel)
+        return text is not None and any(
+            _git_blob_text(repo, str(v["rev"]), rel) == text
+            for v in run_settled[cid])
+
+    kept: list = []
+    lifted: list[int] = []
+    for c in contests:
+        if not isinstance(c, dict) or c.get("kind") or not c.get("tests"):
+            kept.append(c)
+            continue
+        tests = [t for t in c["tests"] if isinstance(t, dict)]
+        gone = [t for t in tests if is_settled(t)]
+        if not gone:
+            kept.append(c)
+            continue
+        left = [t for t in tests if t not in gone]
+        if left:
+            c["tests"] = left
+            kept.append(c)
+            continue
+        rec.setdefault("contests_lifted", []).append({
+            "item_index": c.get("item_index"),
+            "probe_test_file": c.get("probe_test_file"),
+            "cases": [str(t.get("id")) for t in gone],
+            "round": c.get("round"), "group": c.get("group"),
+            "lifted_round": rnd, "lifted_group": gi})
+        lifted.append(c.get("item_index"))
+        log(f"  delivery re-drive: contest of item {c.get('item_index')}'s "
+            "probe lifted — every case it named is task-required: driven "
+            "again")
+    if len(kept) != len(contests):
+        rec["contested_probes"] = kept
+    return sorted(i for i in lifted if isinstance(i, int))
+
+
 def _redrive_objections_by_item(raw: object) -> dict[int, list[dict]]:
     """item_index -> the objections recorded against its probe
     (`delivery_redrive.probe_objections`), at most 3 each."""
@@ -89016,14 +89086,20 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                                  run_probes: dict[int, dict] | None = None,
                                  set_sides: Iterable[dict] = ()
                                  ) -> dict[str, dict]:
-    """{case id: its `exclusive` verdict} for the pinned cases a group's
-    commit broke while making shown probes, or shown held-out set cases,
-    pass (`pinned`,
+    """{case id: the verdict that settles it task-required} for each pinned
+    case a group's commit broke while making shown probes, or shown
+    held-out set cases, pass (`pinned`,
     `_redrive_pinned_breaks`; `probes`, item index -> the probe the group was
-    handed) — only when EVERY one is task-required by some item's probe
-    (`_contradiction_verdict`, items in order, the first `exclusive` wins);
-    else {}, and the conflict rule stands. A case no item settles ends the
-    task-required route, but while every case judged so far has a
+    handed) that some side settles (`_contradiction_verdict`, items in
+    order, the first verdict `_contradiction_rule` calls task-required
+    wins; a settled case is not judged for the items after it — it is no
+    longer in question). Every settled case is returned, whether or not all
+    are: the caller's task-required route is all-or-nothing (it excuses the
+    commit only when the map names every pinned case), but a case settled
+    for one item conflicts with no item, so the keep-both schedule and the
+    contest leave it out either way (DESIGN §8 *A case the task requires to
+    change conflicts with no item*). A case no item settles ends the
+    judging, but while every case judged so far has a
     `both_can_hold` verdict the rest are judged too: the keep-both swing
     (`_redrive_keep_both_schedule`) needs a verdict on every broken case, and
     stopping at the first would leave a second case unjudged and the swing
@@ -89047,7 +89123,6 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
             or not _redrive_break_judged(pinned)):
         return {}
     out: dict[str, dict] = {}
-    settled_all = True
     all_reconcilable = True
     for case in pinned:
         got = None
@@ -89078,12 +89153,11 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
                 break
         all_reconcilable = all_reconcilable and reconcilable
         if got is None:
-            settled_all = False
             if not all_reconcilable:
-                return {}
+                return out
             continue
         out[str(case.get("id"))] = got
-    return out if settled_all else {}
+    return out
 
 
 def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
@@ -95157,7 +95231,11 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
     broke must carry a `both_can_hold` verdict for it; one that is unsettled or
     exclusive, or one left unjudged behind `_redrive_task_required`'s
     short-circuit (no verdict), means no clean joint target — it is not
-    scheduled, and contests normally. A pair already given its one swing
+    scheduled, and contests normally. `pinned` is the group's cases still in
+    question: a case some verdict settled task-required, for this item or
+    another, is not one (DESIGN §8 *A case the task requires to change
+    conflicts with no item*), so a verdict another item's settling made
+    unnecessary is never missing here. A pair already given its one swing
     (`keep_both_driven`) or already open is not scheduled again. Returns the item indices scheduled, which the contest
     skips this round. The group is still rolled back: a scheduled item is
     re-offered next round as an escalated `keep_both_case` note, never kept
@@ -95183,7 +95261,9 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
         # joint target: no swing, and it contests (DESIGN §8 *A keep-both
         # swing before a reconcilable probe is contested*).
         # `_redrive_task_required` keeps judging while every case so far is
-        # both_can_hold, so a case is unjudged only behind one that is not;
+        # both_can_hold, so a case still in question is unjudged only behind
+        # one that is not (a case it stopped at as task-required for an
+        # earlier item is not in `pinned`);
         # an unjudged case still blocks — testing only the verdicts that exist
         # would schedule a swing against a case the judge never cleared.
         judged = {str(v.get("case")) for v in vs
@@ -98575,6 +98655,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # Only a passing probe can be contested by what it
             # broke; a set case's break is the trade rule's.
             pinned = breaks if probe_fixed else []
+            # Every case some verdict settled task-required (`found`); the
+            # route that excuses the commit takes them only when they are
+            # all it broke (`settled`).
+            found: dict[str, dict] = {}
             settled: dict[str, dict] = {}
             if breaks and (probe_fixed or set_sides):
                 shown_probes = {
@@ -98603,8 +98687,31 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             f"{type(e).__name__}: {e} — the conflict "
                             "rule stands")
                         return {}
-                settled = await _redrive_step(st, rec, vrec, "task_required",
-                                             post_sha, task_required)
+                found = await _redrive_step(st, rec, vrec, "task_required",
+                                            post_sha, task_required)
+                settled = (found if set(found) == {str(c["id"])
+                                                   for c in breaks}
+                           else {})
+            # A case the task requires to change conflicts with no item:
+            # the keep-both schedule and the contest are decided over the
+            # cases still in question (DESIGN §8 *A case the task requires
+            # to change conflicts with no item*).
+            open_pinned = [c for c in pinned if str(c["id"]) not in found]
+            if found and not settled:
+                ge["task_required_cases"] = [
+                    {"id": c, "item_index": v["item_index"],
+                     **({"set_case": v["set_case"]}
+                        if v.get("set_case") else {}),
+                     **({"form": "run"} if v.get("form") == "run"
+                        else {})}
+                    for c, v in sorted(found.items())]
+                log(f"  delivery re-drive r{rnd} g{gi}: {len(found)} of "
+                    f"{len(breaks)} pinned case(s) a required item's probe "
+                    "or a held-out case contradicts are task-required — a "
+                    "test that changes, a conflict with no item")
+            if found:
+                _redrive_redecide_contests(st, rec, rnd=rnd, gi=gi)
+                _save()
             if settled:
                 ge["task_required"] = [
                     {"id": c, "item_index": v["item_index"],
@@ -98965,7 +99072,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 # swing is the next round's escalated
                 # `keep_both_case` note on opus/high.
                 kb_sched = _redrive_keep_both_schedule(
-                    rec, live, live_fixed, pinned, rnd=rnd, gi=gi)
+                    rec, live, live_fixed, open_pinned, rnd=rnd, gi=gi)
                 if kb_sched:
                     ge["keep_both_scheduled"] = sorted(kb_sched)
                     _save()
@@ -98978,14 +99085,14 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 contest = [i for i in live_fixed if i not in kb_sched]
                 if contest:
                     ge["probe_conflict"] = {
-                        "items": contest, "tests": pinned}
+                        "items": contest, "tests": open_pinned}
                     by_item = {p_["item_index"]: p_
                                for p_ in probe_sets}
                     contested = [{
                         "item_index": i,
                         "probe_test_file":
                             by_item[i]["defect_files"][0],
-                        "tests": pinned,
+                        "tests": open_pinned,
                         "round": rnd, "group": gi} for i in contest]
             for c_ in contested:
                 rec["contested_probes"].append(c_)
@@ -99877,6 +99984,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("probe_objections", [])
     rec.setdefault("ci_handed", {})
     rec.setdefault("ci_unclosable", {})
+    # A contest an earlier pass or session recorded is decided again over
+    # what the run has settled since (DESIGN §8 *A case the task requires
+    # to change conflicts with no item*).
+    _redrive_redecide_contests(st, rec, rnd=None, gi=None)
     # A withdrawn probe's item whose re-judge an interruption cut off still
     # reads unmet by that probe: it is read first, on the tree staging is
     # on, as the group would have (DESIGN §8 *A probe the task does not ask
