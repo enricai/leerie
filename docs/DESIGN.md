@@ -634,6 +634,40 @@ subtask it tests). Three mechanisms reconcile that coupling:
     re-drive drives it like any item no subtask claims, by every subtask
     it may drive (§8 *Delivery re-drive* rule 2), and if it stays unmet
     the outcome is the existing `unconverged`.
+  - *A change no item asks for is not planned.* The accounting has a
+    converse: a subtask that changes behaviour exists only to deliver a
+    required item. In the same planner loop, a subtask typed
+    `change_kind` `fix` or `other` and not `verification_only` must claim
+    a `deliverable` item itself, or enable a subtask that does: provide
+    a tag that subtask `requires`, or be named in its `depends_on`,
+    followed transitively. A `process` claim never justifies a change on
+    its own: a constraint restricts how work is done, it does not ask for
+    any. Otherwise the plan is sent back naming the subtask, with two
+    ways out: claim the deliverable item the change delivers, or drop
+    the subtask and list any audited site it claimed in
+    `sites_not_needed` as `outside_task`. `test` and `docs` subtasks are
+    not held to it: they check or describe delivered work and change
+    nothing the items describe. On a run with more than one category, a
+    tag no subtask of the plan requires may be another planner's input,
+    which one planner's loop cannot see, so it counts as enabling. A
+    residual is logged like the accounting's, not fatal. Motive (run
+    d464e0d1, one category, five items): the report's "suggested fixes"
+    section proposed turning a warning into an error, no required item
+    carried it, and the defect-scope audit, which reads the task text,
+    listed it as two `fix` sites. The plan claimed them with a `fix`
+    subtask whose only item claim was `process` on "no regressions in
+    existing tests". That change made the tool throw, broke 10 cases in
+    9 existing test files, and the re-drive spent most of a day trying
+    to restore them; every contradiction judge found the task does not
+    require the change. Replayed over that run's plan, the rule flags
+    that subtask and nothing else. In the two other recorded runs
+    hand-checked where it fires (9d0218b7, 57c1a39a), the flagged `fix`
+    subtasks fix audited sites that serve a listed behaviour item they
+    had not claimed; the feedback round turns that into the claim the
+    delivery re-drive routes by. The tag rule is a limit of one
+    planner's view: on a run with more than one category, an unrequested
+    change that provides a tag, or that another domain names by id in
+    `depends_on`, cannot be told apart from another planner's input.
 
   Measured by replaying the rule over every barnacle, web and navegando
   run still on disk (20 runs with required items, all from after

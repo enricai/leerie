@@ -484,3 +484,191 @@ def test_a_cross_domain_residual_after_the_rounds_is_recorded(
     assert st.data["item_coverage"]["uncovered"] == [1]
     assert st.data["item_coverage"]["items"][1]["status"] == "other_domain"
     assert "item 1 (other_domain): b" in capsys.readouterr().out
+
+
+# === the converse: a change exists only to deliver an item (#970) =========
+# Run d464e0d1's shape: a one-category bug-fixing task with five items —
+# two constraints (0: naming hygiene; 1: "fix root causes ... no regressions
+# in existing tests") and three behaviours. The report's "suggested fixes"
+# also proposed turning a warning into an error; no item carries it, but the
+# audit listed it as a `fix` site, and the plan claimed that site with a
+# `fix` subtask whose only item claim was `process` on item 1. That change
+# broke 10 existing cases the constraint protects.
+
+ITEMS_970 = [
+    {"item": "Name no reported site in the fix, tests or fixtures."},
+    {"item": "Fix root causes with no band-aids, and no regressions in "
+             "existing tests."},
+    {"item": "The generator models an array of query objects in a body."},
+    {"item": "The fold planner keys drill paths from the declared pattern."},
+    {"item": "The emitted output carries no inferred all-optional schema."},
+]
+
+
+def _970_first_plan():
+    return _plan(
+        _sub("bugfix-001", (0, "process"), (1, "process"),
+             (2, "deliverable"), provides=["array-reduced"]),
+        _sub("bugfix-002", (2, "deliverable"),
+             requires=[{"tag": "array-reduced", "extent": "in_plan"}],
+             depends_on=["bugfix-001"]),
+        _sub("bugfix-004", (3, "deliverable"), (4, "deliverable")),
+        _sub("bugfix-003", (1, "process"), provides=["fail-loud"],
+             depends_on=["bugfix-002"]))
+
+
+def test_a_change_claiming_only_a_process_item_is_sent_back(leerie):
+    plan = _970_first_plan()
+    issues = leerie._check_subtasks_deliver_items(plan, ITEMS_970, 1)
+    assert [i.split(" — ")[0] for i in issues] == [
+        "SUBTASK_DELIVERS_NO_ITEM: bugfix-003"]
+    assert "only item claims are `process` on item(s) 1" in issues[0]
+    assert "`reason_kind: \"outside_task\"`" in issues[0]
+    # The item accounting alone (the check before #970) accepts the plan.
+    assert leerie._check_item_claims(plan, ITEMS_970, 1) == []
+
+
+def test_a_change_with_no_item_claim_at_all_is_sent_back(leerie):
+    plan = _plan(_sub("bugfix-001", (0, "deliverable")),
+                 _sub("bugfix-002"))
+    issues = leerie._check_subtasks_deliver_items(plan, [{"item": "a"}], 1)
+    assert len(issues) == 1
+    assert issues[0].startswith("SUBTASK_DELIVERS_NO_ITEM: bugfix-002 — ")
+    assert "it claims no required item" in issues[0]
+
+
+def test_an_enabler_of_a_delivering_subtask_delivers(leerie):
+    """`provides` → `requires` and `depends_on`, followed transitively: a
+    subtask whose output a delivering subtask needs is part of the
+    delivery, whatever its own claims."""
+    plan = _plan(
+        _sub("bugfix-001", (1, "process"), provides=["base"]),
+        _sub("bugfix-002", provides=["mid"],
+             requires=[{"tag": "base", "extent": "in_plan"}]),
+        _sub("bugfix-005", change_kind="other"),
+        _sub("bugfix-003", (0, "deliverable"),
+             requires=[{"tag": "mid", "extent": "in_plan"}],
+             depends_on=["bugfix-005"]))
+    assert leerie._check_subtasks_deliver_items(
+        plan, [{"item": "a"}, {"item": "b"}], 1) == []
+
+
+def test_a_dependent_of_a_delivering_subtask_does_not_deliver(leerie):
+    """The edge counts one way: depending on a delivery is not delivering."""
+    plan = _plan(
+        _sub("bugfix-001", (0, "deliverable"), provides=["base"]),
+        _sub("bugfix-002", change_kind="other", depends_on=["bugfix-001"],
+             requires=[{"tag": "base", "extent": "in_plan"}]))
+    issues = leerie._check_subtasks_deliver_items(plan, [{"item": "a"}], 1)
+    assert [i.split(" — ")[0] for i in issues] == [
+        "SUBTASK_DELIVERS_NO_ITEM: bugfix-002"]
+
+
+@pytest.mark.parametrize("kind", ["test", "docs"])
+def test_tests_and_docs_are_not_held_to_it(leerie, kind):
+    plan = _plan(_sub("bugfix-001", (0, "deliverable")),
+                 _sub("bugfix-002", (0, "process"), change_kind=kind))
+    assert leerie._check_subtasks_deliver_items(
+        plan, [{"item": "a"}], 1) == []
+
+
+def test_a_verification_only_subtask_is_not_held_to_it(leerie):
+    plan = _plan(_sub("bugfix-001", (0, "deliverable")),
+                 _verify_only("bugfix-002", (0, "process")))
+    assert leerie._check_subtasks_deliver_items(
+        plan, [{"item": "a"}], 1) == []
+
+
+def test_a_verification_only_subtask_enables_nothing(leerie):
+    """A subtask that writes nothing delivers nothing, so it cannot carry
+    another subtask's justification either."""
+    plan = _plan(
+        _sub("bugfix-001", (0, "process"), provides=["x"]),
+        _verify_only("bugfix-002", (0, "deliverable")))
+    plan["subtasks"][1]["requires"] = [{"tag": "x", "extent": "in_plan"}]
+    plan["subtasks"][1]["depends_on"] = ["bugfix-001"]
+    issues = leerie._check_subtasks_deliver_items(plan, [{"item": "a"}], 1)
+    assert [i.split(" — ")[0] for i in issues] == [
+        "SUBTASK_DELIVERS_NO_ITEM: bugfix-001"]
+
+
+def test_an_out_of_range_deliverable_claim_delivers_nothing(leerie):
+    plan = _plan(_sub("bugfix-001", (7, "deliverable")))
+    issues = leerie._check_subtasks_deliver_items(plan, [{"item": "a"}], 1)
+    assert [i.split(" — ")[0] for i in issues] == [
+        "SUBTASK_DELIVERS_NO_ITEM: bugfix-001"]
+
+
+@pytest.mark.parametrize("n_categories,flagged", [
+    (1, ["bugfix-003"]), (2, [])])
+def test_an_unconsumed_tag_counts_only_with_another_planner(
+        leerie, n_categories, flagged):
+    """Another category's planner may require a tag this plan provides; one
+    planner's loop cannot see it. With one category, nobody can."""
+    issues = leerie._check_subtasks_deliver_items(
+        _970_first_plan(), ITEMS_970, n_categories)
+    assert [i.split(" — ")[0].split(": ")[1] for i in issues] == flagged
+
+
+@pytest.mark.parametrize("plan,items", [
+    (_plan(_sub("bugfix-001"), status="blocked"), [{"item": "a"}]),
+    (_plan(_sub("bugfix-001")), []),
+    (_plan(_sub("bugfix-001")), None),
+])
+def test_converse_is_silent_on_a_blocked_plan_or_no_items(leerie, plan,
+                                                          items):
+    assert leerie._check_subtasks_deliver_items(plan, items, 1) == []
+
+
+SCOPE_970 = {"applicable": True, "defect_shape": "shape", "sites": [
+    {"file": "src/flow_runner.py", "symbol": "run", "role": "decision_site",
+     "disposition": "fix", "resolution_kind": "recompute",
+     "resolution": "model the array", "extent": "one_place"},
+    {"file": "src/flow_runner.py", "symbol": "warn_unused",
+     "role": "decision_site", "disposition": "fix",
+     "resolution_kind": "guard", "extent": "one_place",
+     "resolution": "escalate the warning to an error"}]}
+
+
+def _970_with_sites():
+    plan = _970_first_plan()
+    plan["subtasks"][0]["claims"]["sites"] = [
+        {"site_id": "D1", "resolution_kinds": ["recompute"]}]
+    plan["subtasks"][3]["claims"]["sites"] = [
+        {"site_id": "D2", "resolution_kinds": ["guard"]}]
+    return plan
+
+
+def test_the_970_plan_is_sent_back_and_the_suggestion_left_out(
+        leerie, tmp_path, monkeypatch, repo):
+    """Through the REAL phase_plan: the planner's first plan carries the
+    suggestion as a `fix` subtask justified only by a `process` claim and
+    claiming the audited site the suggestion became; the loop sends it back
+    naming that subtask, and the accepted plan excludes the site as
+    `outside_task` instead of executing it."""
+    st = _state(leerie, tmp_path, required_items=ITEMS_970,
+                defect_scope=SCOPE_970)
+    second = _970_with_sites()
+    second["subtasks"] = second["subtasks"][:3]
+    second["sites_not_needed"] = [
+        {"site_id": "D2", "reason_kind": "outside_task",
+         "reason": "the report's suggestion; no required item asks for it"}]
+    plans, calls = _drive_plan(leerie, monkeypatch, st,
+                               [_970_with_sites(), second])
+
+    assert len(calls) == 2, "the undelivering change must re-invoke the planner"
+    feedback = [ln for ln in calls[1]["user_prompt"].splitlines()
+                if "SUBTASK_DELIVERS_NO_ITEM" in ln]
+    assert len(feedback) == 1 and "bugfix-003" in feedback[0]
+    assert sorted(s["id"] for p in plans for s in p["subtasks"]) == [
+        "bugfix-001", "bugfix-002", "bugfix-004"]
+    assert {r["site_id"]: r["status"] for r in leerie._site_claim_rows(
+        plans[0], SCOPE_970)} == {"D1": "claimed", "D2": "not_needed"}
+
+
+def test_the_converse_rides_skip_coverage_check(
+        leerie, tmp_path, monkeypatch, repo):
+    st = _state(leerie, tmp_path, required_items=ITEMS_970,
+                skip_coverage_check=True)
+    _, calls = _drive_plan(leerie, monkeypatch, st, [_970_first_plan()])
+    assert len(calls) == 1
