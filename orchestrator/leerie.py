@@ -7108,8 +7108,9 @@ class TerminalAuthFailure(BaseException):
     recover without a human running `claude /login` (or the run being
     restarted with a fresh `CLAUDE_CODE_OAUTH_TOKEN`). A worker holds the
     host's current login (`_renew_worker_login`, DESIGN §6 *The host
-    refreshes; the run follows*), so this is reached only when the host had
-    no later one to give it either.
+    refreshes; the run follows*), and a worker refused in the relay's lag is
+    run again on the host's later login (`_await_later_login`), so this is
+    reached only when the host had no later one to give it either.
 
     Distinct from RateLimitedExit's 401/429/529 case: there the gateway
     rejected an in-flight request and a later retry can succeed once the
@@ -17789,6 +17790,55 @@ def _renew_worker_login(config: Path) -> bool:
             f"own")
         return False
     return True
+
+
+# A worker refused its login waits for the launcher's relay to deliver the
+# host's later one (DESIGN §6 *A refused login is terminal only once the relay
+# has had its chance*): one relay cadence, plus the relay's own work after its
+# sleep (resolving the host's credential and replacing the staged copy), with
+# a look at the staged login every `LOGIN_POLL_SEC`.
+LOGIN_RELAY_EVERY_ENV = "LEERIE_LOGIN_RELAY_EVERY_SEC"
+LOGIN_RELAY_SLACK_SEC = 10
+LOGIN_POLL_SEC = 1
+
+
+def _login_relay_every_sec() -> int | None:
+    """The cadence of the login relay the launcher runs for this container
+    (`LOGIN_RELAY_EVERY_ENV`, set only when it starts one); None when no
+    relay runs (a remote runtime, a long-lived token, the host-side seam)."""
+    v = os.environ.get(LOGIN_RELAY_EVERY_ENV, "")
+    return int(v) if v.isdigit() and int(v) > 0 else None
+
+
+def _worker_login_expiry(config: Path) -> int | None:
+    """`expiresAt` of the login the worker whose CLI configuration is
+    `config` holds; None when it has none to compare."""
+    config = Path(config)
+    return _login_expires_at(_read_login(config, config / ".credentials.json"))
+
+
+async def _await_later_login(config: Path, than: int | None) -> bool:
+    """Whether the host has a login later than `than` — the one a refused
+    worker's attempt started on — to give the worker whose configuration is
+    `config` (DESIGN §6 *A refused login is terminal only once the relay has
+    had its chance*). The host's refresh revokes the token it replaces at
+    once, so a worker can be refused up to one relay cadence before the
+    relay stages the host's new login: the staged login is watched for that
+    long, and the first one later than `than` is handed to the worker
+    (`_renew_worker_login`) and True returned. False when no relay runs,
+    when there is nothing to compare, or when none came."""
+    every = _login_relay_every_sec()
+    if every is None or than is None:
+        return False
+    deadline = time.monotonic() + every + LOGIN_RELAY_SLACK_SEC
+    while True:
+        _renew_worker_login(config)
+        own = _worker_login_expiry(config)
+        if own is not None and own > than:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(LOGIN_POLL_SEC)
 
 
 def _confined_cli_env(run_dir: Path, sid: str,
@@ -40073,6 +40123,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     if caps.get(HOST_SEAM_CAP):
         env_extra = {**(env_extra or {}), **HOST_CLI_ENV_PIN}
     _genv = {**os.environ, **(env_extra or {})}
+    # The worker's own CLI configuration, whose login a refused attempt is
+    # judged against (the terminal-auth check below).
+    login_config = (Path(env_extra["CLAUDE_CONFIG_DIR"])
+                    if (env_extra or {}).get("CLAUDE_CONFIG_DIR") else None)
 
     def _stores_bound() -> contextlib.AbstractContextManager:
         # A run's cache sets lie beside one repository's trees. A worker
@@ -40354,19 +40408,40 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # out_of_credits is an account-level exhaustion, not a
             # per-token rate limit — rotating tokens would not help, so it
             # re-raises immediately, unaffected by this feature.
-            envelope = await _spawn_with_token_rotation(
-                st, caps, lambda: _spawn(retry_note))
+            # Terminal auth failure (expired/revoked/absent OAuth session):
+            # checked BEFORE the auth/quota backoff below — no tenacity
+            # loop. Claude Code sends no request in this state, so every
+            # retry on the same login fails identically. It is terminal only
+            # when the host has no later login either (DESIGN §6 *A refused
+            # login is terminal only once the relay has had its chance*):
+            # the host's refresh revokes the token it replaces at once, up to
+            # a relay cadence before the relay stages the new one, so the
+            # refused worker is run again on a later login when the relay
+            # delivers one; each re-run needs a strictly later login than
+            # the one its refused attempt started on. Otherwise main()'s
+            # handler routes TerminalAuthFailure to a resumable EXIT_LOCKED
+            # pause instead of the generic WorkerError exit(1).
+            # Every spawn of this call — the first and each backoff retry
+            # below — goes through it.
+            async def _spawn_on_current_login() -> dict:
+                while True:
+                    started_on = None
+                    if login_config is not None:
+                        _renew_worker_login(login_config)
+                        started_on = _worker_login_expiry(login_config)
+                    envelope = await _spawn_with_token_rotation(
+                        st, caps, lambda: _spawn(retry_note))
+                    if not _is_terminal_auth_failure(envelope):
+                        return envelope
+                    if (login_config is None
+                            or not await _await_later_login(login_config,
+                                                            started_on)):
+                        raise TerminalAuthFailure(
+                            str(envelope.get("result") or ""))
+                    log(f"  [{sid}] login refused; the host has a later "
+                        "one — running the worker again on it")
 
-            # Terminal auth failure (expired/absent OAuth session): checked
-            # BEFORE the auth/quota backoff below, and raised immediately —
-            # no tenacity loop. Claude Code has already failed to renew the
-            # login and cleared the credential, so it sends no request at
-            # all; every retry within `auth_retry_max_sec` would fail
-            # identically, burning the whole backoff budget for nothing.
-            # main()'s handler routes TerminalAuthFailure to a resumable
-            # EXIT_LOCKED pause instead of the generic WorkerError exit(1).
-            if _is_terminal_auth_failure(envelope):
-                raise TerminalAuthFailure(str(envelope.get("result") or ""))
+            envelope = await _spawn_on_current_login()
 
             # Client-side context refusal: the CLI never sent a request, so
             # the 2-attempt loop below would replay identical input and fail
@@ -40435,9 +40510,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                         reraise=False,
                         before_sleep=_log_before_sleep,
                     # Each attempt is a `claude -p` call like the first: a
-                    # stream refusal on one rotates rather than pausing.
-                    )(_spawn_with_token_rotation, st, caps,
-                      lambda: _spawn(retry_note))
+                    # stream refusal on one rotates rather than pausing, and
+                    # a login refused in the relay's lag is run again on the
+                    # host's later one.
+                    )(_spawn_on_current_login)
                 except RetryError as e:
                     # Budget exhausted with the envelope still in a backoff
                     # class. Surface the last attempt's envelope so the

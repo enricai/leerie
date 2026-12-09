@@ -3847,6 +3847,7 @@ track them (same section).
 | `LEERIE_SKIP_FRESHNESS_CHECK` | — | Truthy → skip host preflight step 5, the stale-base refusal (`host_base_freshness_check` — DESIGN §6 *A fresh run refuses a stale base*): a fresh run whose HEAD is strictly behind its remote upstream — or, with no usable upstream, behind a same-named origin branch — refuses to start, because it would re-solve merged work and its finalize rebase can land the older solution over the newer one (measured). Env-only, mirroring `LEERIE_SKIP_PREPUSH_PREFLIGHT` — an argv flag would leak into the orchestrator's argparse passthrough. Fresh runs only; resume never runs the check. |
 | `LEERIE_RUN_END_GRACE_S` | — | Launcher-only, local runtime: how many seconds the launcher keeps waiting on the container runtime once its run has recorded its end (`orchestrator.exit_code`). Past that, it finishes from the run directory when the host's `/proc` shows no process of the container is left. It is also the bound on the container's removal after such a finish (DESIGN §6 *A launch's host-side work starts when its run has ended*). It never bounds a run that has not ended. Unset or not digits → `60`. |
 | `LEERIE_LOGIN_RELAY_SEC` | — | Launcher-only, local runtime, subscription login only: how many seconds `_login_relay` waits between re-reading the host's Claude login and replacing the staged copy when it changed (§3 *Host login relay*; DESIGN §6 *The host refreshes; the run follows*). A positive integer; anything else is ignored. Unset → `60` (`LOGIN_RELAY_SEC`). |
+| `LEERIE_LOGIN_RELAY_EVERY_SEC` | — | Not a setting: launcher-computed, deny-listed from the `LEERIE_*` forward and passed with its own `-e` only when the launcher starts `_login_relay` (local runtime, subscription login), so a host variable of that name never reaches the container. The relay's effective cadence in seconds (`_login_relay_sec`: `LEERIE_LOGIN_RELAY_SEC` when a positive integer, else `60`). Read by `_login_relay_every_sec()`: unset, the run has no relay, and a refused login stops the run at once (§3 *Host login relay*; DESIGN §6 *A refused login is terminal only once the relay has had its chance*). |
 | `LEERIE_CLARIFY` | `clarify` | Sticky opt-in to surfacing intent questions to the user (truthy → on). Overridden by `--clarify`. Unset → default `false`. |
 | `LEERIE_MODEL_JUDGE` | `model_judge` | Model alias for the post-run judge skill. Overridden by `--judge-model`. Unset → default `sonnet` (absent from `MODEL_DEFAULT_PER_WORKER`, falls through to the global `MODEL_DEFAULT`). |
 | `LEERIE_MODEL_HEAL` | `model_heal` | Model alias for the post-run self-heal skill. Overridden by `--heal-model`. Unset → default `sonnet`. |
@@ -4030,6 +4031,7 @@ orchestrator, which continues its record. No host-side reader rewrites
 | the image the container runs | — | `LEERIE_IMAGE_ID` (launcher-computed) | per-invocation | named by the launcher at every invocation, never recorded: a resume on another image is another toolchain, under which no kept tree's persisted install is read (DESIGN §8 *A kept tree's install survives a resume*) |
 | the launcher's wait on a run that has ended | — | `LEERIE_RUN_END_GRACE_S` | per-invocation | how long this host's launcher waits on its container runtime (DESIGN §6 *A launch's host-side work starts when its run has ended*); nothing in the run reads it |
 | how often the launcher relays the host's login | — | `LEERIE_LOGIN_RELAY_SEC` | per-invocation | how often this host's launcher re-reads the host's Claude login while its container runs (DESIGN §6 *The host refreshes; the run follows*); nothing in the run reads it |
+| the cadence of the relay this container has | — | `LEERIE_LOGIN_RELAY_EVERY_SEC` (launcher-computed) | per-invocation | named by the launcher at every invocation that starts a relay, never recorded: whether the run has a relay, and how far its staged login can lag the host, is this invocation's (DESIGN §6 *A refused login is terminal only once the relay has had its chance*) |
 | runtime and remote provisioning | `--runtime`, `--fly-app`, `--fly-disk-gb`, `--aws-region`, `--aws-profile`, `--ec2-ami`, `--ec2-instance-type`, `--ec2-key-name`, `--ec2-security-group`, `--ec2-subnet-id`, `--ec2-instance-profile` | `LEERIE_RUNTIME`, `LEERIE_FLY_APP`, `FLY_VM_DISK_GB`, `LEERIE_REGION`, `LEERIE_AWS_REGION`, `LEERIE_AWS_PROFILE`, `LEERIE_EC2_AMI`, `LEERIE_EC2_INSTANCE_TYPE`, `LEERIE_EC2_KEY_NAME`, `LEERIE_EC2_SECURITY_GROUP`, `LEERIE_EC2_SUBNET_ID`, `LEERIE_EC2_INSTANCE_PROFILE`, `LEERIE_EC2_SSH_KEY_FILE`, `LEERIE_EC2_SSH_CIDR`, `LEERIE_EC2_IAM_RETRY_S`, `LEERIE_EC2_IAM_RETRY_BUDGET_S`, `LEERIE_EC2_AMI_WAIT_S`, `LEERIE_EC2_BAKE_BASE_AMI`, `LEERIE_EC2_BAKE_SSH_RETRIES`, `LEERIE_EC2_BAKE_POLL_S`, `LEERIE_EC2_BAKE_WAIT_TRIES`, `LEERIE_SEED_TIMEOUT_S`, `LEERIE_PROGRESS_INTERVAL_S`, `LEERIE_MACHINE_START_TIMEOUT` | sidecar | a resume finds the run's runtime and machine from `fly-machine.json` / `ec2-instance.json` (`_auto_detect_run_runtime`) and provisions nothing |
 
 ### Worker types
@@ -4725,8 +4727,11 @@ deliberately the full phrase rather than the shorter `"oauth"`, which
 appears often in worker `tool_result` blocks discussing OAuth and would
 misclassify ordinary worker output.
 
-A match raises immediately (never entering the tenacity loop) into the
-same resumable-pause arm out-of-credits already uses: `main()` runs
+A match never enters the tenacity loop. When a login relay runs, the worker
+is first given the relay's chance to deliver a later login and is run again
+on it (§3 *Host login relay*, *A refused login waits for the relay*); a match
+with no later login to give raises into the same resumable-pause arm
+out-of-credits already uses: `main()` runs
 `_cleanup_on_abnormal_exit(st, full_purge=False)`, logs a `leerie resume
 <id>` hint, and exits `EXIT_LOCKED` (75) rather than `WorkerError` →
 exit 1. This replaces the prior behavior at the auth-exhaustion exit
@@ -4749,9 +4754,10 @@ blob the launcher stages into `$STAGE_CLI/.claude/.credentials.json` goes
 through it. `_login_relay <launcher-pid>` — started only on the local runtime
 and only when no `CLAUDE_CODE_OAUTH_TOKEN` resolved (the staged login is the
 host's subscription login), with no stdio, its PID in `_login_relay_pid` —
-loops while the launcher's PID is alive: waits `LOGIN_RELAY_SEC` (60; the
-`LEERIE_LOGIN_RELAY_SEC` environment variable overrides it, a positive
-integer), re-resolves with `_extract_claude_credentials_json` (the launch's
+loops while the launcher's PID is alive: waits `_login_relay_sec` seconds
+(`LOGIN_RELAY_SEC`, 60; the `LEERIE_LOGIN_RELAY_SEC` environment variable
+overrides it, a positive integer — `_login_relay_sec` prints the effective
+value), re-resolves with `_extract_claude_credentials_json` (the launch's
 own resolver: Keychain, else `~/.claude/.credentials.json`), passes the
 result through `_claude_creds_for_container`, and when it differs from the
 staged file writes it to `.credentials.json.next` beside it at mode 600 and
@@ -4761,7 +4767,11 @@ reject-reason file after each call. Its `sleep` is its own background child
 and its TERM trap kills it, like `_stage_keepalive`'s; every EXIT trap
 that stops the keepalive stops it too (`_login_relay_pid`). `$STAGE` is mounted read-only at
 `/opt/leerie-home-src`, so the orchestrator sees each replacement at
-`HOME_SRC/cli/.claude/.credentials.json` (`_HOST_LOGIN`).
+`HOME_SRC/cli/.claude/.credentials.json` (`_HOST_LOGIN`). Where it starts
+the relay, the launcher also adds `-e LEERIE_LOGIN_RELAY_EVERY_SEC=<_login_relay_sec>`
+to the container's `AUTH_MOUNTS` (deny-listed from the `LEERIE_*` forward, so it
+names only a relay this launch runs; listed in `LEERIE_LAUNCHER_ENV` like every
+`-e`, so no repository command sees it).
 
 **Orchestrator.** `LOGIN_RELAY_SEC = 60`. `_login_expires_at(data: bytes | None) ->
 int | None`: `claudeAiOauth.expiresAt` of a credentials file's bytes when it
@@ -4783,6 +4793,34 @@ right before the spawn, and `_keep_login_current` — a task beside
 `_idle_watchdog`, cancelled with it — calls it every `LOGIN_RELAY_SEC`
 while the worker runs, so a running CLI finds the later login on disk when
 its old token is refused. Pinned by `tests/test_host_login_followed.py`.
+
+**A refused login waits for the relay** (DESIGN §6 *A refused login is
+terminal only once the relay has had its chance*, issue #949).
+`LOGIN_RELAY_SLACK_SEC = 10` (the relay's own resolve-and-replace time after
+its sleep), `LOGIN_POLL_SEC = 1`. `_login_relay_every_sec() -> int | None`:
+`LEERIE_LOGIN_RELAY_EVERY_SEC` when a positive integer, else None (no relay
+runs for this container). `_worker_login_expiry(config) -> int | None`: the
+`expiresAt` of `config/.credentials.json` (read beneath `config`).
+`async _await_later_login(config, than: int | None) -> bool`: False at once
+when there is no relay or `than` is None (nothing to compare: the long-lived
+token's blob has no `expiresAt`); otherwise, until `_login_relay_every_sec() +
+LOGIN_RELAY_SLACK_SEC` seconds have passed, calls `_renew_worker_login(config)`
+and returns True as soon as `_worker_login_expiry(config)` is later than
+`than`, sleeping `LOGIN_POLL_SEC` between looks; False at the deadline.
+Every spawn `claude_p` makes — the first of each attempt and each retry of
+its auth/quota/transport backoff loop — goes through one local coroutine,
+`_spawn_on_current_login`: on a spawn environment naming `CLAUDE_CONFIG_DIR`,
+it renews the worker's login and records `_worker_login_expiry` before each
+spawn (the login that spawn starts on). When the envelope is a terminal
+auth failure (`_is_terminal_auth_failure`, still checked before
+`_needs_backoff`), it
+awaits `_await_later_login(config, <that expiry>)`: True → logs `[<sid>]
+login refused; the host has a later one — running the worker again on it`
+and spawns again within the same coroutine call (neither the schema-retry
+attempt nor a backoff retry is spent); False → raises
+`TerminalAuthFailure` with the envelope's `result`, as before. Every re-run needs a login strictly later than the one the refused
+attempt started on, so the loop ends when the host stops refreshing. Pinned by
+`tests/test_refused_login_waits_for_relay.py`.
 
 `WorkerError` handling by worker type — per DESIGN §7's salvage rule
 ("salvage if there is something to salvage; abort cleanly otherwise"):
