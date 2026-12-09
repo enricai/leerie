@@ -89,10 +89,16 @@ Each entry:
   `[]` if none.
 - `strict_argv`: if the tool has a documented flag that turns its warnings into
   failures (an error-on-warnings or max-warnings-zero flag), the argv with that
-  flag added; otherwise `[]`. Resolve through the script: if the `lint` script
-  runs `<tool> check src`, the strict form calls the tool directly with the
-  flag. Only add flags — every other token must come from the CI file or the
-  manifest that resolves it, and the flag must not write files.
+  flag added; otherwise `[]`. Read the manifest to learn which tool the call
+  runs and its flag, but the strict form must run where `argv` runs: through
+  the same runner, so the tools the runner puts on `PATH` are found. Forward
+  the flag through the plain call (if `<runner> run lint` runs
+  `<tool> check src`, the strict form is `<runner> run lint` plus the
+  runner's argument separator when it needs one, then the flag), or call the
+  tool through the runner's own exec verb. Never a bare tool name that only
+  the runner resolves: outside the runner it is not found and measures
+  nothing. Only add flags — every other token must come from the CI file or the manifest that
+  resolves it, and the flag must not write files.
 - `source`: `{file, job, step}` — the repo-relative path of the CI file or
   hook that runs the command (never a manifest that resolves it) and the job
   and step names. The orchestrator checks that every `argv`,

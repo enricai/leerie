@@ -9734,6 +9734,42 @@ def _pr_open_risks(state: dict, in_pr: Callable[[str], bool]
     return out
 
 
+def _ci_strict_dropped_lines(state: dict) -> list[str]:
+    """The "Not verified by this run" lines for the merge checks whose
+    strict form gave no measurement at the baseline, after its one
+    respelling when it could not launch (`base.strict_unmeasured`, DESIGN §9
+    *A strict form runs where its plain check runs*) and whose plain run
+    still gates (`gate: plain`): each gated on its plain run only, so
+    whether the run added a warning is unknown. A check that gates on
+    nothing (red or unmeasured at the baseline) is not listed here."""
+    ci = state.get("ci_parity") if isinstance(state, dict) else None
+    out: list[str] = []
+    for r in (ci.get("checks") or []) if isinstance(ci, dict) else []:
+        base = r.get("base") if isinstance(r, dict) else None
+        if not (isinstance(base, dict) and r.get("selected")
+                and r.get("gate") == "plain"
+                and base.get("strict_unmeasured")):
+            continue
+        first = base.get("strict_first")
+        forms: list[str] = []
+        for argv in ((first.get("argv") if isinstance(first, dict) else None),
+                     r.get("strict_argv")):
+            form = _pr_code(shlex.join(str(a) for a in argv or []))
+            if argv and form not in forms:
+                forms.append(form)
+        line = (f"- [ ] {_pr_code(str(r.get('id')))}: its warnings-as-errors "
+                f"form gave no measurement at the baseline "
+                f"({_pr_entry(str(base['strict_unmeasured']))}), so the check "
+                "gated on its plain command only and whether the run added a "
+                "warning is unknown; tried " + ", ".join(forms))
+        refused = base.get("strict_respell_problems") or []
+        if refused:
+            line += ("; no launchable respelling ("
+                     + _pr_entry("; ".join(str(x) for x in refused)) + ")")
+        out.append(line)
+    return out
+
+
 def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
                      ) -> dict[str, list[str]]:
     """The "Not verified by this run" checkboxes: every check the run could
@@ -9769,6 +9805,8 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
                 f"- [ ] {_pr_entry(e.get('detail'))}")
     for line in _acceptance_unmeasured_lines(state):
         add("Held-out acceptance sets the run could not measure", line)
+    for line in _ci_strict_dropped_lines(state):
+        add("Regression checks the run could not settle", line)
     for row in _intermittent_regression_rows(state):
         add("Intermittent failures the run may have introduced",
             f"- [ ] {_pr_code(row['id'])} failed {row.get('final_failed')} "
@@ -64453,6 +64491,78 @@ def _ci_run_unmeasured(run: dict) -> str | None:
     return None
 
 
+def _ci_run_could_not_launch(run: dict) -> bool:
+    """True when `run` (a `_ci_run` result) never started its command:
+    the spawn failed (`error`) or it exited 126 or 127 (not found, or could
+    not run). Of the runs that give no measurement (`_ci_run_unmeasured`),
+    only these say the argv's spelling is wrong for where it runs; a run
+    that timed out or was killed launched (DESIGN §9 *A strict form runs
+    where its plain check runs*). Mechanical (an exit code)."""
+    return (not run.get("skipped")
+            and (bool(run.get("error")) or run.get("rc") in (126, 127)))
+
+
+async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
+                             efforts: dict[str, str | None], staging: Path,
+                             base_sha: str, rec: dict, srun: dict,
+                             tree: Path) -> tuple[list[str], list[str]]:
+    """Ask `ci_checks` once more, for one check whose strict form could not
+    launch at the baseline (`_ci_run_could_not_launch`), for a spelling that
+    runs where its plain argv runs (DESIGN §9 *A strict form runs where its
+    plain check runs*). Its own checkout of the base, as discovery's. The
+    answer passes the rules the first form passed — `_ci_strict_problems`
+    in `tree` (the baseline's worktree of the base) and no command the task
+    forbids — and is neither empty nor the form that failed. Returns `(the
+    new strict argv, [])`, or `([], problems)` when it is refused or the
+    worker failed."""
+    old = [str(a) for a in (rec.get("strict_argv") or [])]
+    ask = {k: rec.get(k) for k in ("id", "kind", "argv", "cwd", "env",
+                                   "source")}
+    tail = _ci_log_text(srun)[-2000:]
+    st.bump_workers(caps)
+    try:
+        async with _judge_checkout(st, staging, "ci-checks-strict",
+                                   rev=base_sha) as cwd:
+            res = await claude_p(
+                user_prompt=(
+                    "Repository root: the current working directory. One "
+                    "merge check's strict form could not launch where its "
+                    "plain command runs.\n\nThe check:\n"
+                    + json.dumps(ask, indent=1)
+                    + "\n\nIts strict form: " + json.dumps(old)
+                    + "\nWhy it gave no measurement: "
+                    + str(_ci_run_unmeasured(srun))
+                    + "\nThe end of its output:\n" + tail
+                    + "\n\nReturn `checks` holding exactly this one check, "
+                    "with the same id and plain argv, whose `strict_argv` "
+                    "runs in the plain argv's launch context per the system "
+                    "prompt (`[]` when none can), and `excluded` empty."),
+                system_prompt=_load_prompt("ci_checks"),
+                schema_key="ci_checks", cwd=str(cwd),
+                allowed_tools=INSPECT_TOOLS, max_turns=40,
+                autonomous=False, caps=caps, st=st,
+                model=models.get("ci_checks", MODEL_DEFAULT),
+                effort=efforts.get("ci_checks"),
+                sid=f"ci-checks-strict-{rec['id']}")
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        return [], [f"ci_checks failed: {_brief_worker_exc(e)}"]
+    got = [c for c in res.get("checks") or [] if isinstance(c, dict)]
+    pick = next((c for c in got if c.get("id") == rec["id"]),
+                got[0] if got else {})
+    new = [str(a) for a in (pick.get("strict_argv") or [])]
+    if not new:
+        return [], ["no strict form that launches"]
+    if new == old:
+        return [], ["the same strict form again"]
+    hit = _forbidden_command_hit(shlex.join(new), _forbidden_specs(st.data))
+    if hit:
+        return [], [f"forbidden by the task ({hit})"]
+    probs = _ci_strict_problems({**rec, "strict_argv": new}, tree)
+    if probs:
+        return [], probs[:10]
+    return new, []
+
+
 def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
                     recorded: list[dict]) -> dict | None:
     """The recorded check that is the step prerequisite `pre` of `rec`
@@ -65045,12 +65155,15 @@ async def _capture_ci_parity_baseline(
                    f"provenance ({'; '.join(r['strict_problems'])[:200]})")
             log(f"  ci parity: {r['id']} runs on its plain argv — its strict "
                 f"form is dropped: {why}")
-    task = asyncio.create_task(_run_ci_parity_baseline(st, caps, ci))
+    task = asyncio.create_task(_run_ci_parity_baseline(
+        st, caps, ci, staging, models, efforts))
     _CI_PARITY_BASELINE_TASKS[str(st.run_dir)] = task
     return task
 
 
-async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
+async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
+                                  staging: Path, models: dict[str, str],
+                                  efforts: dict[str, str | None]) -> None:
     """Run the checks `_capture_ci_parity_baseline` selected (`ci["checks"]`)
     on the base, in their own trees detached at `ci["base_sha"]`, so no
     wave's commit changes what they measure. Decides, by execution, which
@@ -65062,7 +65175,11 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
     waves*). A check that is no coverage check whose plain run on the base
     `ci["measured"]` already holds is read, not run (DESIGN §8 *An axis
     whose command is a gate's command is that check, in the same
-    record*)."""
+    record*). A strict form that could not launch, of a check whose plain
+    run gave a measurement, is respelled once by
+    `ci_checks` (`_ci_respell_strict`, in its own checkout of `staging` at
+    the base, with `models`/`efforts`; DESIGN §9 *A strict form runs where
+    its plain check runs*)."""
     recs = ci["checks"]
     base_sha = ci["base_sha"]
     sel = [r for r in recs if r["selected"]]
@@ -65119,8 +65236,35 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict) -> None:
                     srun = await _ci_run(r["strict_argv"], tree=wt, rec=r,
                                          st=st, caps=caps,
                                          label=f"base-{r['id']}-strict")
-                    base["strict_rc"] = srun["rc"]
                     unmeasured = _ci_run_unmeasured(srun)
+                    if (unmeasured and _ci_run_could_not_launch(srun)
+                            and _ci_run_unmeasured(run) is None):
+                        # A spelling that cannot launch where its measured
+                        # plain run launched goes back to the worker once,
+                        # with why (DESIGN §9 *A strict form runs where its
+                        # plain check runs*).
+                        base["strict_first"] = {
+                            "argv": list(r["strict_argv"]), "rc": srun["rc"],
+                            "why": unmeasured}
+                        new, refused = await _ci_respell_strict(
+                            st, caps, models, efforts, staging, base_sha, r,
+                            srun, wt)
+                        if refused:
+                            base["strict_respell_problems"] = refused
+                            log(f"  ci parity: {r['id']}: its strict form "
+                                f"could not launch ({unmeasured}); no "
+                                "launchable respelling: "
+                                + "; ".join(refused)[:200])
+                        else:
+                            log(f"  ci parity: {r['id']}: its strict form "
+                                f"could not launch ({unmeasured}); running "
+                                f"the respelling {shlex.join(new)[:200]}")
+                            r["strict_argv"] = new
+                            srun = await _ci_run(
+                                new, tree=wt, rec=r, st=st, caps=caps,
+                                label=f"base-{r['id']}-strict-2")
+                            unmeasured = _ci_run_unmeasured(srun)
+                    base["strict_rc"] = srun["rc"]
                     if unmeasured:
                         # No measurement is neither green nor red: the
                         # strict form drops alone, never a ratchet with an

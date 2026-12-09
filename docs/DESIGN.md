@@ -30610,7 +30610,8 @@ on the final tree:
    red: a plain check whose baseline run gives none is not a gate, typed
    apart from one red there, and a strict form whose baseline run gives
    none is dropped by itself, its reason recorded, the plain check judged
-   as usual.
+   as usual — after one respelling when it could not launch at all (*A
+   strict form runs where its plain check runs*, below).
 4. *Ratchets, where a binary gate is blind.*
    - A strict lint red at the baseline ratchets **per diagnostic**: the
      strict output's diagnostics (file plus message, positions dropped —
@@ -30937,6 +30938,38 @@ unmeasured side breaks nothing on that ratchet and records it unmeasured.
 One helper (`_ci_run_unmeasured`) decides it for every CI-parity reader,
 the item commands' read included; it reads an exit code and the kill
 counters, so it is the same for every language and tool.
+
+**A strict form runs where its plain check runs.** *Built 2026-12-09
+(#931).* **Root cause.** #815 made a strict form that cannot launch no
+verdict instead of a false "held", but nothing made it launchable. The
+worker's prompt said to resolve a script and "call the tool directly with
+the flag": for a tool the repository's own package manager installs, that
+spelling is a bare name only the manager's script runner puts on `PATH`.
+On a run of leerie 0.113.147–0.113.184 the lint step `<pm> run lint`
+passed on every tree while its strict form `<linter> check src
+--error-on-warnings` exited 127 on all four, so the strict form dropped at
+the baseline on every run of such a repository, without a word in the pull
+request, and a warning the run's own change added was never measured.
+Provenance cannot tell the two spellings apart (every word of both is in
+the manifest), only running one can. **Invariant:** a strict form is the
+plain check's command with a warnings-as-errors flag added, run in the same
+launch context: the plain call with the flag forwarded through its runner,
+or the tool through the runner's own exec verb — never a bare name only the
+runner resolves. The prompt says so; code enforces what a prompt cannot. A
+strict form that could not launch at the baseline (exit 126 or 127, or a
+spawn error) goes back to `ci_checks` once, with the plain argv, the form
+that failed, why, and the end of its log. The answer passes the same rules
+as the first form (provenance, a command the task forbids; an empty or
+unchanged form is refused) and runs at the baseline in its place; it gates
+or ratchets as any strict form does. Only when it is refused or cannot be
+measured either is the strict form dropped (`strict_unmeasured`), and every
+strict form dropped at the baseline for giving no measurement, of a check
+whose plain run still gates, is listed under "Not verified by this run":
+the check gated on its plain run, and whether the run added a warning is
+unknown. A run that timed out or was killed is not a spelling problem and
+is not asked again, nor is a strict form whose plain run gave no
+measurement either (there is no launch context to match). The rule reads
+an exit code and an argv, so it is the same for every language and tool.
 
 **A check is the command its file runs.** *Built 2026-11-12 (lane HK;
 found by lane BP).* **Root cause.** The worker was asked for "one entry per

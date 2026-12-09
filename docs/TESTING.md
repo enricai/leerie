@@ -13325,6 +13325,38 @@ the deleted-script run decides `done`. With each part undone alone: the
 baseline's drop, 1 fails; `_ci_measure`'s, 3; the final pass's, 2; the
 shipping-tree reason, 1; the round's, 1.
 
+## A strict form runs where its plain check runs (#931)
+
+`tests/test_ci_strict_launch_context.py` (DESIGN §9 *A strict form runs
+where its plain check runs*) drives the real `_capture_ci_parity_baseline`
+and `_run_ci_parity_final` with `tests/test_ci_parity.py`'s fixture (only
+`claude_p`, the broker cgroup and the host-pressure gate stubbed) on a
+repository whose runner `./run lint` puts its own `bin/` on PATH, so the
+bare `mylint src --strict` the worker first types exits 127. Pinned: the
+worker is asked once more (sid `ci-checks-strict-lint`, the prompt carrying
+the failure, the plain argv and the failed form), its `./run lint --strict`
+runs as `base-lint-strict-2`, exits 1 with the base's real diagnostic, and
+ratchets — `base.strict_first` records the bare form — and the warning the
+run adds on the final tree is `new_diagnostics`
+(`test_a_strict_form_that_cannot_launch_is_respelled_and_measures`); a
+second form that cannot launch either is dropped (`strict_unmeasured`) and
+listed by `_ci_strict_dropped_lines` under "Regression checks the run could
+not settle" with both forms tried
+(`test_a_respelling_that_cannot_launch_either_drops_and_is_listed`); a
+respelling that fails provenance is never run and its problem is recorded
+and listed (`test_a_respelling_that_fails_provenance_is_never_run`); the
+same form again is refused (`test_the_same_form_again_is_refused`); a
+check red at the baseline, which gates on nothing, is not listed
+(`test_a_check_that_gates_on_nothing_is_not_listed`); and
+`_ci_run_could_not_launch` for eight shapes (a timeout, a kill and a
+skipped run are not launch failures). #815's
+`test_a_strict_form_that_cannot_start_at_the_baseline_drops_alone` now
+passes through the respelling too: its stub answers the same form, which is
+refused, so the strict form still drops alone. On origin/main all 13 fail.
+With the respelling disabled, the four real-path tests fail; with the PR
+line unwired, the listing test fails; listing a check that gates on nothing,
+the red-at-baseline test fails.
+
 ## One record per merge check and commit (#828)
 
 A required item whose command is a gating merge check's argv ran that check
