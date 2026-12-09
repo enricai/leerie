@@ -10059,18 +10059,34 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   stub BuildKit whose streamed exporters fail with #728's error past 3,600
   s while the image exporter records at once: a repository image (both
   builds) and leerie's base whose exports take 3,800 s are built, the
-  result loaded and tagged in `leerie` (the base also kept under its tag
+  result pulled into and tagged in `leerie` (the base also kept under its tag
   in `default`, where BuildKit wrote it: #874) and every export name
   removed; the
   sweep removes a dead launch's `leerie-export/…` and keeps one whose lock
   a live holder has, and with no host directory removes none;
-  `leerie_export_take` refuses a result larger than the disk, naming both
+  `leerie_export_take` refuses a layout larger than the disk, naming both
   sizes, and a layout that fits once but not twice (archive and layout
   share the disk). On origin/main 4 of the first 5 fail (the converse
   no-host-directory case passes). Falsified (2026-12-05), each restored:
   the builds' `-o type=image,unpack=false` made `type=docker` (both lease
   cases fail with #728's error); the sweep's `try` lock ignored (the live
   export is removed).
+- `tests/test_image_move_costs_missing_layers.py` (8 functions) — moving an
+  image between namespaces costs the layers that namespace lacks (DESIGN §6
+  *Moving an image between namespaces costs the layers that namespace
+  lacks*; #928). Against the real `leerie_export_take`/`leerie_image_move`
+  and the real stand-in, with nerdctl stubbed as containerd's pull when the
+  store holds every blob (one real HEAD to the stand-in): a build's result is
+  tagged in `leerie` from a pull of its digest after the worker's namespace
+  is labeled shareable, the stand-in answering 200 with the descriptor read
+  there, with no `save`, no `load` and nothing left on disk; a result larger
+  than the disk still moves; a failed pull stops with nerdctl's message, no
+  tag, the pulled name removed; `leerie` is never a source; on rootless
+  containerd the stand-in starts through `containerd-rootless-setuptool.sh
+  nsenter --`, and one that cannot start stops the move with its own
+  error; the stand-in answers only the manifest's HEAD (404 for its
+  GET, a blob, another digest, `/v2/`); it ends within a second of a
+  SIGKILLed launch.
 - `tests/test_base_kept_where_buildkit_reads.py` (1 function) — leerie's
   base is written into BuildKit's namespace once, by its own build (DESIGN
   §6 *The base a repository's build reads is where BuildKit reads it, with
@@ -10080,8 +10096,8 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   block, then the real `ensure_base_in_worker_ns`, against a stub
   `nerdctl` holding an image store per namespace (`<ns> <name> <id>`): the
   base ends in `default` and `leerie` with the base's id, no export name
-  left, one `save` (the export's move into `leerie`), one `load` (into
-  `leerie`) and no copy announced. Falsified (2026-12-08), restored: the
+  left, no `save` and no `load` (the export moves into `leerie` by one pull
+  of its digest, #928) and no copy announced. Falsified (2026-12-08), restored: the
   base block's `leerie_export_keep` call removed (the test fails).
 - `tests/test_command_line_refused_before_images.py` (6 functions, 7
   cases) — a command line is refused before any image step (DESIGN §6 *A

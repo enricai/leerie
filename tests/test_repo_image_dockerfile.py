@@ -259,14 +259,22 @@ def test_the_first_build_is_given_the_repositorys_bytes_unchanged(
     t1 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", first)
     assert t1, first
     # The second: leerie's file alone, its worker stage the layout, exported
-    # under a second name, loaded into leerie's namespace and tagged there.
+    # under a second name, pulled into leerie's namespace by its manifest's
+    # digest (DESIGN §6 *Moving an image between namespaces costs the layers
+    # that namespace lacks*) and tagged there.
     second = builds[1]
     assert f"f={build_dir}/wrap/Dockerfile " in second
     assert f"bc=leerie-worker=oci-layout://{build_dir}/worker " in second
     t2 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", second)
     assert t2 and t2.group(1) != t1.group(1), second
     calls = Path(f"{log}.calls").read_text().splitlines()
-    assert f"--namespace leerie tag {t2.group(1)} leerie-repo/x-1:9.9.9" in calls
+    pulls = [re.fullmatch(r"--namespace leerie --hosts-dir \S+ pull -q "
+                          r"(127\.0\.0\.1:\d+/leerie-move@sha256:c{64})", c)
+             for c in calls]
+    pulls = [m.group(1) for m in pulls if m]
+    assert len(pulls) == 1, calls
+    assert f"--namespace leerie tag {pulls[0]} leerie-repo/x-1:9.9.9" in calls, calls
+    assert not [c for c in calls if " load " in f" {c} "], calls
     # Both export names are gone from the worker's namespace.
     for t in (t1.group(1), t2.group(1)):
         assert f"--namespace default image rm {t}" in calls, calls

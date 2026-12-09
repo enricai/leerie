@@ -157,7 +157,19 @@ def test_a_repository_image_whose_export_outlasts_the_lease_is_built(
     # image, tagged with the repository image's name in leerie's namespace.
     assert (tmp_path / "tags").read_text().splitlines() == [
         f"leerie {m.group(2)}"]
-    assert f"--namespace leerie tag {names[1]} {m.group(2)}" in calls
+    # Moved into leerie's namespace by a pull of its digest, not an archive
+    # (DESIGN §6 *Moving an image between namespaces costs the layers that
+    # namespace lacks*): the pulled name is tagged and removed.
+    pulls = [c for c in calls if " pull " in f" {c} " and "leerie-move@" in c]
+    assert len(pulls) == 1, calls
+    pulled = re.fullmatch(r"--namespace leerie --hosts-dir \S+ pull -q "
+                          r"(127\.0\.0\.1:\d+/leerie-move@sha256:c{64})",
+                          pulls[0])
+    assert pulled, pulls
+    assert f"--namespace leerie tag {pulled.group(1)} {m.group(2)}" in calls
+    assert f"--namespace leerie image rm {pulled.group(1)}" in calls
+    assert not any(f"save -o" in c and names[1] in c for c in calls), calls
+    assert not any(" load " in f" {c} " for c in calls), calls
     # The record names the built image's digest.
     records = list((tmp_path / "host" / "image-records").iterdir())
     assert len(records) == 1
@@ -271,18 +283,20 @@ def test_the_sweep_without_a_host_directory_removes_no_export(tmp_path):
 
 
 def test_an_export_that_does_not_fit_the_disk_stops_with_its_sizes(tmp_path):
-    """leerie_export_take checks the disk before saving; a result larger
-    than the free space stops with both numbers and writes no archive."""
+    """leerie_export_take checks the disk before saving a layout; a result
+    larger than the free space stops with both numbers and writes no
+    archive. (A `load` writes none at all: it is a pull, DESIGN §6 *Moving an
+    image between namespaces costs the layers that namespace lacks*.)"""
     d = tmp_path / "dir"
     d.mkdir()
     r = _run(tmp_path,
              "LEERIE_BUILDKIT_WORKER_NS=default\n"
              f'leerie_export_begin "{tmp_path}/host"\n'
              'echo "default $LEERIE_EXPORT_NAME" >> "$_STUB_EXPORTS"\n'
-             f'if leerie_export_take "{d}" load x:1; then echo TOOK; '
+             f'if leerie_export_take "{d}" layout "{d}/worker"; then echo TOOK; '
              'else echo "ERR=$LEERIE_EXPORT_ERROR"; fi\n'
              "leerie_export_end\n",
-             {"STUB_EXPORT_SIZES": str(1 << 62)})
+             {"STUB_EXPORT_SIZES": str(1 << 61)})
     assert r.returncode == 0, r.stderr
     assert "TOOK" not in r.stdout
     assert re.search(r"ERR=moving the build's result out needs \d+ bytes in "

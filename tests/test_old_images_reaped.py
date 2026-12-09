@@ -486,7 +486,10 @@ def _repo_block_argv(w: dict, runtime: str, tag: str = "",
              "TMPDIR": str(t / f"tmp{tag}"), "STUB_DIR": str(w["store"]),
              "IMAGE_TAG": f"leerie:{W_CUR}", "LEERIE_VERSION": W_CUR,
              "LEERIE_STATE_HOST_DIR": str(t / f"state{tag}"),
-             "STUB_REPO": str(w["repo"]), "STUB_SLOW_RM": slow_rm})
+             "STUB_REPO": str(w["repo"]), "STUB_SLOW_RM": slow_rm,
+             # Not this host's rootless containerd: the move's stand-in
+             # registry starts here, not through its setuptool.
+             "XDG_RUNTIME_DIR": str(t / "run")})
 
 
 def _run_repo_block(w: dict, runtime: str) -> subprocess.CompletedProcess:
@@ -508,9 +511,12 @@ def _ns_calls(w: dict) -> list[str]:
 def _reaper_rms(calls: list[str]) -> list[str]:
     """The block's `image rm` calls but the build's own export's
     (`leerie-export/…`, which leerie_export_end removes once the build's
-    result is in leerie's namespace): the reaper's."""
+    result is in leerie's namespace) and the name its move pulled it under
+    (`leerie-move@…`, which leerie_image_move removes once it is tagged):
+    the reaper's."""
     return [c for c in calls
-            if " image rm " in f" {c} " and "/leerie-export/" not in c]
+            if " image rm " in f" {c} " and "/leerie-export/" not in c
+            and "/leerie-move@" not in c]
 
 
 def test_older_base_copies_leave_the_worker_namespace_before_the_copy(

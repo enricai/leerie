@@ -40,6 +40,13 @@ nerdctl() {
   cmd="${1:-}"; shift || true
   for _a in "$@"; do _last="$_a"; done
   case "$cmd" in
+    --hosts-dir)
+      # `--hosts-dir <dir> pull -q <host:port>/leerie-move@<digest>`: the
+      # store already holds the image whose manifest is <digest> (its id
+      # here), so the pull names it in <ns> and fetches nothing.
+      [ "${2:-}" = pull ] || return 1
+      echo "$ns $_last ${_last#*@}" >> "$STORE"
+      return 0 ;;
     build)
       for _a in "$@"; do
         [ "$_prev" = -o ] && _o="$_a"
@@ -60,6 +67,7 @@ nerdctl() {
           _id="$(_stub_id "$ns" "$_last")"
           [ -n "$_id" ] || return 1
           case "$*" in
+            *Image.Target*) echo "application/vnd.oci.image.manifest.v1+json $_id 1234" ;;
             *--mode*) echo "1000 2000 300" ;;
             *) echo "$_id" ;;
           esac
@@ -141,6 +149,8 @@ def _run(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str],
         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
              "TMPDIR": str(tmp_path / "tmp"), "LEERIE_VERSION": "1.2.3",
              "IMAGE_TAG": "leerie:1.2.3", "BASE_ID": BASE_ID,
+             # No rootless containerd here, whatever the host runs.
+             "XDG_RUNTIME_DIR": str(tmp_path),
              "LEERIE_REPO": str(tmp_path), "LEERIE_STATE_HOST_DIR": str(state)})
     calls = (tmp_path / "nerdctl.log").read_text().splitlines()
     return r, calls, store.read_text().splitlines()
@@ -149,11 +159,12 @@ def _run(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str],
 def test_a_launch_that_built_the_base_copies_none_into_buildkits_namespace(
         tmp_path):
     """The base is in `default` under its tag, with the base's id, from
-    its own build: the export record kept, not copied back. The only
-    archive written is the base's one move into `leerie`; nothing is loaded
-    into `default`, and no copy is announced. On the code before #874 the
-    record was removed and the base saved again and loaded into `default`
-    (two saves, a load into `default`)."""
+    its own build: the export record kept, not copied back. The base's one
+    move, into `leerie`, is a pull of its digest that writes no archive
+    (#928); nothing is loaded into `default`, and no copy is announced. On
+    the code before #874 the record was removed and the base saved again and
+    loaded into `default` (two saves, a load into `default`); before #928 the
+    move into `leerie` was a save and a load."""
     r, calls, store = _run(tmp_path)
     assert r.returncode == 0, r.stderr[-3000:]
     assert r.stdout.strip().endswith("DONE")
@@ -161,10 +172,9 @@ def test_a_launch_that_built_the_base_copies_none_into_buildkits_namespace(
     assert sorted(line for line in store if "leerie:1.2.3" in line) == [
         f"default leerie:1.2.3 {BASE_ID}", f"leerie leerie:1.2.3 {BASE_ID}"]
     assert not [line for line in store if "leerie-export/" in line], store
-    saves = [c for c in calls if " save " in f" {c} "]
-    assert len(saves) == 1, saves
-    assert saves[0].startswith("--namespace default save -o "), saves
-    assert "leerie-export/" in saves[0], saves
-    loads = [c for c in calls if " load " in f" {c} "]
-    assert [c.split()[1] for c in loads] == ["leerie"], loads
+    assert not [c for c in calls if " save " in f" {c} "], calls
+    assert not [c for c in calls if " load " in f" {c} "], calls
+    pulls = [c for c in calls if " pull " in f" {c} "]
+    assert len(pulls) == 1 and pulls[0].startswith("--namespace leerie "), pulls
+    assert pulls[0].endswith(f"/leerie-move@{BASE_ID}"), pulls
     assert "copying base image" not in r.stderr, r.stderr[-3000:]

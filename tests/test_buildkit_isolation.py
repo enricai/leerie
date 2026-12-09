@@ -254,9 +254,10 @@ def test_leeries_base_build_reuses_no_cache(tmp_path):
                      + extract_block(_text(), *BASE_BLOCK), {
         "IMAGE_TAG": "leerie:9.9.9", "LEERIE_REPO": str(tmp_path),
         "LEERIE_STATE_HOST_DIR": str(state)})
-    # Exported as an image under an export name, then tagged the base in
-    # leerie's namespace (DESIGN §6 *A build's result is an image the moment
-    # BuildKit writes it…*).
+    # Exported as an image under an export name, then moved into leerie's
+    # namespace by a pull of its digest and tagged the base there (DESIGN §6
+    # *A build's result is an image the moment BuildKit writes it…*, *Moving
+    # an image between namespaces costs the layers that namespace lacks*).
     m = re.search(r" -o type=image,unpack=false -t "
                   r"(docker\.io/leerie-export/[0-9a-f]{32}:build) ", builds[0]) \
         if len(builds) == 1 else None
@@ -267,7 +268,13 @@ def test_leeries_base_build_reuses_no_cache(tmp_path):
     pull = f"--namespace default pull -q {_frontend()}"
     assert pull in calls and calls.index(pull) < calls.index(builds[0]), \
         calls
-    assert f"--namespace leerie tag {m.group(1)} leerie:9.9.9" in calls, calls
+    moved = [c for c in calls if c.startswith("--namespace leerie --hosts-dir ")]
+    assert len(moved) == 1, calls
+    pulled = moved[0].split()[-1]
+    assert re.fullmatch(r"127\.0\.0\.1:\d+/leerie-move@sha256:[0-9a-f]{64}",
+                        pulled), moved
+    assert f"--namespace leerie tag {pulled} leerie:9.9.9" in calls, calls
+    assert not [c for c in calls if " load " in f" {c} "], calls
 
 
 def test_both_builds_of_a_repository_image_reuse_no_cache(tmp_path):
@@ -1327,6 +1334,9 @@ _OTHER_NS = {
                  "base, a namespace BuildKit's worker reads for the "
                  "worker-root base"),
     '"$_src"': "the worker namespace holding the worker-root base",
+    '"$_to"': ("leerie_image_move's destination: $LEERIE_IMAGE_NS for a "
+               "build's result, a namespace BuildKit's worker reads for the "
+               "worker-root base"),
     '"$_on_ns"': ("_image_is_on: the namespace of the image another is "
                   "checked to be on, $LEERIE_IMAGE_NS or a worker's"),
 }
@@ -1377,14 +1387,15 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # `ps`, `inspect` and `rm`: the launch's removal of its own container
     # and of what dead launches left (DESIGN §6 *A container a launch
     # starts never outlives that launch*), in leerie's namespace only.
-    # `load` and `tag`: a build's export moved into leerie's namespace
-    # (DESIGN §6 *A build's result is an image the moment BuildKit writes
-    # it, so its export outlives BuildKit's hour*).
+    # No `load` or `tag`: a build's export moves into leerie's namespace by
+    # `leerie_image_move`'s pull, tag and removal, on the namespace it is
+    # given ("$_to"; DESIGN §6 *Moving an image between namespaces costs the
+    # layers that namespace lacks*).
     # No `save` names it literally: the base's copy saves from the
     # namespace _copy_image_into_ns is given ("$_from", leerie's for the
     # base).
-    assert verbs == ["build", "image", "inspect", "kill", "load", "ps", "rm",
-                     "run", "tag"], verbs
+    assert verbs == ["build", "image", "inspect", "kill", "ps", "rm",
+                     "run"], verbs
     # 22: `_remove_launch_container`'s bounded `rm -f`, for a runtime that
     # stopped answering after the run ended (DESIGN §6 *A launch's
     # host-side work starts when its run has ended*), is a site of its own.
@@ -1403,7 +1414,10 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # `_copy_image_into_ns`' ("$_from"): five fewer; the worker-root base's
     # build is one more (DESIGN §6 *A repository image costs its own
     # additions, not another copy of leerie's base*).
-    assert len(own) == 23, own
+    # 19: `leerie_export_take`'s load, tag and two removals of the export
+    # name are `leerie_image_move`'s, on the namespace it is given ("$_to"):
+    # four fewer (#928).
+    assert len(own) == 19, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2
