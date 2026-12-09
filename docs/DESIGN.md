@@ -14498,7 +14498,9 @@ an option; every option it names is the command's own or one of the typed
 omissions; each install step occurs in the file and passes the recipe's own
 checks. A miss is asked again. Install steps that pass are normalized like
 the recipe's and appended to it before it is recorded, so every tree
-installs them and the provision gate attacks them. A command still dropping
+installs them and the provision gate attacks them; a step it finds would
+fail goes back to this worker with the gate's reason (§8 *A failing step
+goes back to whatever chose it*). A command still dropping
 an option after the re-asks is kept and logged, unlike an unrunnable one: it
 measures correctly, only slower, while an empty test axis measures nothing,
 and restoring an option mechanically cannot tell its value from an operand
@@ -22428,7 +22430,24 @@ mis-wirings:
   `--break-system-packages` on the externally-managed Debian image, does the
   package manager match the lockfiles present. A recipe self-graded 9.3
   that omitted `--break-system-packages` caused twelve real install
-  failures. Gates on a recipe that would fail.
+  failures. Gates on a recipe that would fail. *A failing step goes back to
+  whatever chose it.* A recipe is part fixed, part chosen: the lockfile
+  table's steps come out the same on every run, but the install steps the
+  build/lint/test reading adds, and the whole recipe when the table abstains,
+  are chosen by a worker, and two runs of the same repository at the same
+  version chose differently — one added a `db:push` step against a database
+  server the image does not have, the other did not, and only the first died
+  before classifying. Treating the whole recipe as fixed turned a choice the
+  run could make again into a death. So the judge names each failure's step
+  by its index in the recipe (or none, for a step the recipe lacks), and code
+  — not the judge — knows where each step came from. A failure on a table
+  step, or one naming no step of a table recipe, is fatal at once: nothing in
+  the run can change it. A failure on a chosen step goes back to the worker
+  that chose it, with the judge's concrete reason and fix, the recipe is
+  rebuilt from its answer and attacked again, bounded by the judgment
+  re-ask rounds; the run dies only if a failure is still there after them.
+  The rule is about where a step came from, so it holds for every language
+  and package manager.
 - **planner `task_understanding`** → an independent `task_coverage_judge`,
   handed only the task plus the reconciled subtask set: does the union of
   subtasks actually *cover the task* — any required work missing entirely,

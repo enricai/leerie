@@ -6015,7 +6015,8 @@ SCHEMAS: dict[str, dict] = {
         # caused 12 real install failures on the externally-managed Debian
         # image (28 runs got the broken recipe, 20 got the correct one for the
         # SAME repo — both self-graded correct). A non-empty `recipe_failures`
-        # gates (die() — a recipe that would fail is fatal).
+        # gates: a table step's failure dies, a chosen step's goes back to
+        # the worker that chose it (`phase_provision_gate`).
         "type": "object",
         "required": ["recipe_reviewed", "recipe_failures", "rationale"],
         "properties": {
@@ -6026,7 +6027,8 @@ SCHEMAS: dict[str, dict] = {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "required": ["kind", "command", "concrete_reason", "fix"],
+                    "required": ["kind", "step", "command",
+                                 "concrete_reason", "fix"],
                     "properties": {
                         "kind": {"type": "string",
                                  "enum": ["missing_break_system_packages",
@@ -6034,6 +6036,11 @@ SCHEMAS: dict[str, dict] = {
                                           "lockfile_mismatch",
                                           "missing_runtime_dep",
                                           "wrong_image_assumption"]},
+                        # The failing step's index in the recipe as the
+                        # judge was shown it; null for a step the recipe
+                        # lacks. Code, not the judge, knows where that step
+                        # came from (`_recipe_step_origin`).
+                        "step": {"type": ["integer", "null"]},
                         "command": {"type": "string"},
                         "concrete_reason": {"type": "string"},
                         "fix": {"type": "string"},
@@ -41951,7 +41958,8 @@ def _blt_source_issues(found: dict, repo_root: Path, bin_paths: list[str],
 
 async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
                         efforts: dict[str, str | None],
-                        repo_root: Path, recipe: list) -> list[dict]:
+                        repo_root: Path, recipe: list,
+                        feedback: str = "") -> list[dict]:
     """Phase 1½'s build/lint/test discovery (DESIGN §6½ *A repository's
     build, lint and test commands are read from it*): the `blt_discovery`
     worker reads how the repository builds, lints and tests itself, told
@@ -41962,10 +41970,15 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
     repository the old table did not know. Each command is also held to the
     invocation it was read from (`_blt_source_issues`), and the install
     steps that file runs for it are returned (recorded at
-    `provision.blt_install`) for the recipe."""
+    `provision.blt_install`) for the recipe. A non-empty `feedback` is the
+    provision gate's reason that an install step this worker chose would
+    fail (DESIGN §8 *A failing step goes back to whatever chose it*)."""
     global _DISCOVERED_BLT
     prov = st.data.setdefault("provision", {})
     parts: list[str] = [_blt_discovery_user_prompt(recipe)]
+    if feedback:
+        parts.append(feedback)
+    fixed_parts = len(parts)
     bin_paths = list(prov.get("bin_paths") or [])
 
     async def _invoke() -> dict:
@@ -41985,10 +41998,10 @@ async def _discover_blt(st: "State", caps: dict, models: dict[str, str],
         )
 
     async def _on_fb(fb: str) -> dict:
-        if len(parts) > 1:
-            parts[-1] = fb
-        else:
-            parts.append(fb)
+        # The round's own feedback replaces the last round's; the gate's
+        # stays, so a re-ask does not forget why it was asked.
+        del parts[fixed_parts:]
+        parts.append(fb)
         return {}
 
     try:
@@ -44574,6 +44587,64 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
         if version_summary:
             log(f"  resolved versions: {version_summary}")
 
+    await _detect_provision_recipe(repo_root, st, caps, models, efforts)
+
+
+async def _detect_provision_recipe(repo_root: Path, st: State, caps: dict,
+                                   models: dict[str, str],
+                                   efforts: dict[str, str | None], *,
+                                   base: list[dict] | None = None,
+                                   provision_feedback: str = "",
+                                   blt_feedback: str = "") -> None:
+    """Phase 1½'s step 4: the install recipe, recorded at
+    `provision.recipe` — the base (the lockfile table, else the `provision`
+    worker), validated and normalized, then the install steps
+    `_discover_blt` adds. The provision gate calls it again to send a
+    failing step back to the worker that chose it (DESIGN §8 *A failing
+    step goes back to whatever chose it*): `provision_feedback` re-asks the
+    `provision` worker, `blt_feedback` the `blt_discovery` worker, and
+    `base`, when given, is the recorded base kept as it is. The recorded
+    recipe is dropped first and recorded again only once whole, so a run
+    killed part-way resumes into a full `phase_provision`, never into a
+    recipe whose steps' origins (`_recipe_step_origin`) no longer match
+    `provision.blt_install`."""
+    prov = st.data.setdefault("provision", {})
+    if prov.pop("recipe", None) is not None:
+        st.save()
+    if base is not None:
+        recipe = list(base)
+    else:
+        recipe = await _detect_base_recipe(repo_root, st, caps, models,
+                                           efforts, provision_feedback)
+
+    # How the repository builds, lints and tests itself, read from it once
+    # the run knows how it installs (DESIGN §6½ *A repository's build, lint
+    # and test commands are read from it*). Before the recipe is recorded:
+    # a resume skips this phase only when both are.
+    # The install steps its commands need that the recipe does not run join
+    # the recipe, so every tree installs them (DESIGN §6½ *A command read
+    # from the repository keeps every option it is run with, and the run
+    # installs what those options need*).
+    recipe = recipe + await _discover_blt(st, caps, models, efforts,
+                                          repo_root, recipe,
+                                          feedback=blt_feedback)
+
+    prov["recipe"] = recipe
+    st.save()
+
+    log(f"  recipe detected ({len(recipe)} command(s), "
+        f"source={prov['source']}) — workers will run installs in their worktrees")
+
+
+async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
+                              models: dict[str, str],
+                              efforts: dict[str, str | None],
+                              feedback: str = "") -> list[dict]:
+    """The recipe's base, validated and normalized, with its origin recorded
+    at `provision.source`: the lockfile table's entries (`table`), else the
+    `provision` worker's (`llm`), told `feedback` — the provision gate's
+    reason a step it chose would fail — when there is one."""
+    prov = st.data.setdefault("provision", {})
     # 4a. Detect install commands — table first.
     recipe = _detect_recipe_from_lockfiles(repo_root)
 
@@ -44587,6 +44658,9 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
         sys_prompt = _load_prompt("provision")
         prov_up_parts: list[str] = [
             _format_provision_user_prompt(fixtures, st.data["task"])]
+        if feedback:
+            prov_up_parts.append(feedback)
+        fixed_parts = len(prov_up_parts)
 
         async def _invoke_provision() -> dict:
             st.bump_workers(caps)
@@ -44606,10 +44680,10 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
             )
 
         async def _on_prov_fb(fb: str) -> dict:
-            if len(prov_up_parts) > 1:
-                prov_up_parts[-1] = fb
-            else:
-                prov_up_parts.append(fb)
+            # The round's own feedback replaces the last round's; the
+            # gate's stays, so a re-ask does not forget why it was asked.
+            del prov_up_parts[fixed_parts:]
+            prov_up_parts.append(fb)
             return {}
 
         bin_paths = list(prov.get("bin_paths") or [])
@@ -44652,31 +44726,36 @@ async def phase_provision(repo_root: Path, st: State, caps: dict,
     # Cap Node/pnpm build tooling's thread pool so it doesn't size to the
     # host's full core count and exhaust the worker's pids.max cgroup cap
     # (N22). See _normalize_node_threadpool.
-    recipe = _normalize_node_threadpool(recipe)
-
-    # How the repository builds, lints and tests itself, read from it once
-    # the run knows how it installs (DESIGN §6½ *A repository's build, lint
-    # and test commands are read from it*). Before the recipe is recorded:
-    # a resume skips this phase only when both are.
-    # The install steps its commands need that the recipe does not run join
-    # the recipe, so every tree installs them (DESIGN §6½ *A command read
-    # from the repository keeps every option it is run with, and the run
-    # installs what those options need*).
-    recipe = recipe + await _discover_blt(st, caps, models, efforts,
-                                          repo_root, recipe)
-    _finalize_process_constraints(st, repo_root)
-
-    prov["recipe"] = recipe
-    st.save()
-
-    log(f"  recipe detected ({len(recipe)} command(s), "
-        f"source={prov['source']}) — workers will run installs in their worktrees")
+    return _normalize_node_threadpool(recipe)
 
 
-def _record_provision_gate(st: State, result: str) -> None:
+def _recipe_step_origin(prov: dict, step: int | None) -> str:
+    """Where the recipe step at index `step` came from (DESIGN §8 *A
+    failing step goes back to whatever chose it*): `blt_discovery` for the
+    last `len(provision.blt_install)` steps, which `_detect_provision_recipe`
+    appended; `provision.source` (`table` or `llm`) for the rest, and for a
+    `None` step — one the recipe lacks, which only the base's producer
+    could add; `unknown` for an index outside the recipe or a base with no
+    recorded source."""
+    recipe = prov.get("recipe") or []
+    added = len(prov.get("blt_install") or [])
+    source = prov.get("source")
+    base_origin = source if source in ("table", "llm") else "unknown"
+    if step is None:
+        return base_origin
+    if not 0 <= step < len(recipe):
+        return "unknown"
+    return "blt_discovery" if step >= len(recipe) - added else base_origin
+
+
+def _record_provision_gate(st: State, repo_root: Path, result: str) -> None:
     """The provision gate's result (`skipped`, `degraded`, `passed`) on the
     run's provision record, so a resume does not run it again (review round
-    19 M3); a failing gate `die()`s and records nothing."""
+    19 M3); a failing gate `die()`s and records nothing. The recipe is
+    settled here — the gate may have re-asked `blt_discovery`, which reads
+    the repository's test command — so the forbidden-command record is
+    finalized first (`_finalize_process_constraints`)."""
+    _finalize_process_constraints(st, repo_root)
     prov = st.data.get("provision")
     prov = dict(prov) if isinstance(prov, dict) else {}
     prov["gate"] = result
@@ -44702,10 +44781,13 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
     `_validate_provision_recipe` (which already ran inside phase_provision)
     miss.
 
-    A recipe that would fail is fatal (matching phase_provision's own
-    `die("provision recipe failed validation")`), so on an unresolved failure
-    after re-driving `phase_provision` through the checked-loop feedback path
-    (bounded by `judgment_check_rounds`), this `die()`s. A `provision_judge`
+    A failing step goes back to whatever chose it (DESIGN §8): a failure on a
+    lockfile-table step (or one whose origin cannot be told,
+    `_recipe_step_origin`) `die()`s at once; one on a step the `provision`
+    or `blt_discovery` worker chose re-asks that worker with the judge's
+    reason (`_detect_provision_recipe`) and the rebuilt recipe is attacked
+    again, for at most `judgment_check_rounds` judge rounds, then
+    `die()`s if a failure is still found. A `provision_judge`
     `WorkerError` degrades: the recipe is preserved (the deterministic checks
     already ran). Cheap-skips when no recipe was detected (`kind: none`)."""
     prov = st.data.get("provision") or {}
@@ -44714,7 +44796,7 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
     kinds = {(e.get("kind") if isinstance(e, dict) else None) for e in recipe}
     if not recipe or kinds <= {"none"}:
         log("phase 1½: provision gate skipped (no install recipe)")
-        _record_provision_gate(st, "skipped")
+        _record_provision_gate(st, repo_root, "skipped")
         return
 
     sys_prompt = _load_prompt("provision_judge")
@@ -44740,8 +44822,10 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
         cur_recipe = (st.data.get("provision") or {}).get("recipe") or []
         user_prompt = (
             _image_runtime_context() + "\n\n"
-            "DETECTED INSTALL RECIPE (attack it):\n" +
-            json.dumps(cur_recipe, indent=2) +
+            "DETECTED INSTALL RECIPE (attack it; name each failing step by "
+            "its `step`):\n" +
+            json.dumps([{"step": i, **e} for i, e in enumerate(cur_recipe)],
+                       indent=2) +
             "\n\nReturn only the JSON object per your schema."
         )
         return await claude_p(
@@ -44754,42 +44838,88 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
             add_dirs=st.data.get("inspect_dirs") or None,
         )
 
-    def _check(judge_result: dict) -> list[str]:
-        issues: list[str] = []
-        for f in judge_result.get("recipe_failures") or []:
-            if not isinstance(f, dict):
-                continue
-            reason = (f.get("concrete_reason") or "").strip()
-            # Anti-gaming: a failure gates only with a concrete reason.
-            if not reason:
-                continue
-            issues.append(
-                f"RECIPE_FAILURE ({f.get('kind', 'recipe_failure')}) "
-                f"{(f.get('command') or '').strip()}: {reason} "
+    def _gating(judge_result: dict) -> list[dict]:
+        # Anti-gaming: a failure gates only with a concrete reason.
+        return [f for f in judge_result.get("recipe_failures") or []
+                if isinstance(f, dict)
+                and (f.get("concrete_reason") or "").strip()]
+
+    def _issue(f: dict) -> str:
+        return (f"RECIPE_FAILURE ({f.get('kind', 'recipe_failure')}) "
+                f"{(f.get('command') or '').strip()}: "
+                f"{(f.get('concrete_reason') or '').strip()} "
                 f"[fix: {(f.get('fix') or '').strip()}]")
-        return issues
 
-    # DETECT-AND-DIE, single pass (no re-drive). The recipe is either
-    # deterministic (the lockfile table re-emits the identical recipe, ignoring
-    # any feedback) or an LLM fallback — either way re-driving phase_provision
-    # would re-produce the same recipe and re-attack it, burning N rounds before
-    # dying anyway. A broken recipe is fatal (matching phase_provision's own
-    # `die("provision recipe failed validation")`), so a found failure die()s
-    # immediately with the judge's concrete `fix` named — the actionable
-    # outcome. _run_checked_loop still gives the bounded fresh-session retry on
-    # a WorkerError and the clean-break on a defect-free pass.
-    judge_result, gate_warnings = await _run_checked_loop(
-        invoke=_invoke_judge, check=_check, name="provision_gate",
-        max_rounds=caps["judgment_check_rounds"],
-    )
-    for w in gate_warnings:
-        log(f"  provision-gate: {w}")
+    def _check(judge_result: dict) -> list[str]:
+        return [_issue(f) for f in _gating(judge_result)]
 
-    if judge_result is None:
-        log("  provision-gate: provision_judge crashed every round; degrading "
-            "(deterministic recipe checks already ran) — recipe preserved")
-        _record_provision_gate(st, "degraded")
-        return
+    def _feedback(failures: list[dict], rnd: int, rounds: int) -> str:
+        return (
+            f"INSTALL RECIPE GATE (round {rnd + 1} of {rounds}): an "
+            "independent review of the install recipe found that these "
+            "steps you chose (or left out) would fail on the runtime "
+            "image:\n" +
+            "\n".join(f"- {_issue(f)}" for f in failures) +
+            "\n\nAnswer again without each such step, or with one that runs "
+            "on the image as the fix says.")
+
+    # A failing step goes back to whatever chose it (DESIGN §8 *A failing
+    # step goes back to whatever chose it*). The lockfile table's steps come
+    # out the same on every run, so a failure there — or one whose origin
+    # cannot be told — is fatal on the round that finds it. A step a worker
+    # chose (the `provision` fallback's base, `blt_discovery`'s added
+    # install steps) goes back to that worker with the judge's reason, and
+    # the rebuilt recipe is attacked again, for at most
+    # `judgment_check_rounds` judge rounds. Each round's judge call is a
+    # single-pass `_run_checked_loop`, which retries only a crashed session.
+    rounds = caps["judgment_check_rounds"]
+    seen: list[frozenset[tuple]] = []
+    for rnd in range(rounds):
+        judge_result, gate_warnings = await _run_checked_loop(
+            invoke=_invoke_judge, check=_check, name="provision_gate",
+            max_rounds=rounds,
+        )
+        for w in gate_warnings:
+            log(f"  provision-gate: {w}")
+
+        if judge_result is None:
+            log("  provision-gate: provision_judge crashed every round; "
+                "degrading (deterministic recipe checks already ran) — "
+                "recipe preserved")
+            _record_provision_gate(st, repo_root, "degraded")
+            return
+
+        failures = _gating(judge_result)
+        if not failures:
+            break
+        cur = st.data.get("provision") or {}
+        by_origin: dict[str, list[dict]] = {}
+        for f in failures:
+            by_origin.setdefault(
+                _recipe_step_origin(cur, f.get("step")), []).append(f)
+        # A re-ask that brings back the very failures an earlier round
+        # found is not converging: stop rather than spend the rest.
+        signature = frozenset(
+            (f.get("kind"), f.get("step"), (f.get("command") or "").strip())
+            for f in failures)
+        if (set(by_origin) & {"table", "unknown"} or rnd == rounds - 1
+                or signature in seen):
+            break
+        seen.append(signature)
+        for origin, fs in sorted(by_origin.items()):
+            log(f"  provision-gate: round {rnd}: {len(fs)} failing step(s) "
+                f"chosen by {'provision' if origin == 'llm' else origin} — "
+                "asking it again with the reason")
+        added = len(cur.get("blt_install") or [])
+        recipe = list(cur.get("recipe") or [])
+        await _detect_provision_recipe(
+            repo_root, st, caps, models, efforts,
+            base=(None if "llm" in by_origin
+                  else recipe[:len(recipe) - added]),
+            provision_feedback=(_feedback(by_origin["llm"], rnd, rounds)
+                                if "llm" in by_origin else ""),
+            blt_feedback=(_feedback(by_origin["blt_discovery"], rnd, rounds)
+                          if "blt_discovery" in by_origin else ""))
 
     remaining = _check(judge_result)
     if remaining:
@@ -44806,7 +44936,7 @@ async def phase_provision_gate(repo_root: Path, st: State, caps: dict,
         )
 
     st.data["provision_recipe_gate"] = judge_result
-    _record_provision_gate(st, "passed")
+    _record_provision_gate(st, repo_root, "passed")
     log("phase 1½: provision recipe gate clean")
 
 
@@ -108959,7 +109089,8 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             await phase_provision(
                 Path(st.repo_root), st, caps, models, efforts)
         # Independent adversarial verification of the detected install
-        # recipe (DESIGN §8) — gates before plan spend, detect-and-die.
+        # recipe (DESIGN §8) — gates before plan spend; a failing step a
+        # worker chose goes back to it, a table step's failure dies.
         # Cheap-skips when no recipe was detected (kind:none),
         # and once it has a result (`provision.gate`), so a resume does not
         # pay for it twice.
