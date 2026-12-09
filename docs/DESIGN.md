@@ -15286,6 +15286,20 @@ absent. None of this is a model unable to do the work — the answers are
 usually correct and merely unreachable, which is why the CLI's own re-prompt
 loop recovers most of them at the cost of regenerating the payload.
 
+**A prompt describes a field only as its schema does.** Because validation
+comes after generation, a worker's prompt that states a field's shape
+differently from the schema `--json-schema` enforces makes a model that follows
+it submit a rejected result, and pay a re-prompt, on every call. So a prompt
+never contradicts its schema, and where it names the value a field takes when
+it does not apply, it names it per field, in the form the schema accepts:
+`{"file": "", "quote": ""}` for an object with those fields, `""` for a
+string, `[]` for an array. The instance that made this a rule: the set
+auditor's prompt told it to leave unused quotes "as empty strings" while its
+schema typed two of the four quotes as `{file, quote}` objects, and four of six
+audit sessions in one run had their first submission rejected (#974). A test
+checks every such value a prompt states against the field's schema in
+`SCHEMAS`, so what is accepted comes from the schema, never from the prose.
+
 **Optional counter-measure: grammar-constrained decoding.** The API can compile
 a schema into a grammar that restricts token sampling, making every one of those
 shapes *unrepresentable* rather than merely rarer. The CLI exposes no way to ask

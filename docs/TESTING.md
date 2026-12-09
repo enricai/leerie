@@ -13765,3 +13765,21 @@ raises if called); a round that leaves it red is followed by a round told
 again; with no red check the prompt has no section. All three fail on
 `origin/main`; dropping the loop's `not ci_unmet` exit term fails one, and
 dropping the round-start measurement fails two.
+
+## A prompt's stated empty forms match its schema (#974)
+
+The set auditor's prompt said to leave unused quotes "as empty strings" while
+`SCHEMAS["set_auditor"]` types `test_quote` and `prod_quote` as `{file, quote}`
+objects, so the CLI rejected the first submission of four of six audit
+sessions in one run. `tests/test_prompt_empty_forms_match_schema.py` (7
+tests) pairs every prompt with its schema (stem in `SCHEMAS`, plus every
+`_load_prompt("<name>")` passed a constant `schema_key=`), resolves each empty
+form a prompt states to its field and validates the value against that
+field's schema with `jsonschema` (37 statements resolve on the branch, 0
+rejected). The set auditor's four quotes are pinned by value:
+`{"file": "", "quote": ""}` for `test_quote`/`prod_quote`, `""` for
+`task_quote`/`failure_quote`. Five parametrized cases pin the resolution
+(nearest field before the form, list-item lead, "non-empty" ignored). Red on
+`origin/main`'s prompt (the set-auditor test); changing `test_quote`'s stated
+form to `""` reddens both rule tests (mutation). A statement naming no field
+is not checked.

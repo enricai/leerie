@@ -4191,6 +4191,23 @@ The validated payload is read from `structured_output` on the envelope. On a
 missing or schema-invalid payload, `claude_p()` retries once with the violation
 quoted into the prompt; a second failure raises `WorkerError`.
 
+#### A prompt's stated empty forms match its schema
+
+A worker's prompt states a field's value-when-it-does-not-apply only in a form
+its schema accepts (DESIGN §7 *A prompt describes a field only as its schema
+does*). `tests/test_prompt_empty_forms_match_schema.py` pairs each
+`prompts/<name>.md` with its schema (the stem when it is a `SCHEMAS` key, and
+every `_load_prompt("<name>")` passed with a constant `schema_key=`), finds every
+empty form the prompt states — the prose "empty string(s)" / "empty
+array(s)/list(s)" (not "non-empty") and a backticked JSON value that is empty
+(`""`, `[]`, or an object whose every value is empty) — and resolves its field:
+the last schema property named in backticks before it in its sentence, else the
+property its list item opens with, else the key of its JSON line inside a fenced
+block. The value must validate against that property's schema (every property
+of that name, `$defs` carried). A statement naming no field is not checked; the
+set auditor's four quotes are pinned to `{"file": "", "quote": ""}`
+(`test_quote`, `prod_quote`) and `""` (`task_quote`, `failure_quote`).
+
 #### Forced constrained decoding — `--dangerously-force-strict-output`
 
 Off by default. Resolved by `resolve_dangerously_force_strict_output(repo_root,
