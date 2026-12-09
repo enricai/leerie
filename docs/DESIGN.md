@@ -2529,9 +2529,9 @@ above is unchanged.
     commit of that branch. A reset that does not land records git's error
     the same way and stops the run, its entry kept. The resume takes it
     again right after staging is set up, before any baseline, wave,
-    settle, merge or judge, since a subtask stopped inside its settle can
-    already read `complete`; one that still does not land stops the run
-    again. The interrupted re-drive's take-back keeps its own marker
+    settle, merge or judge, since a subtask stopped inside a re-drive
+    round can still read `complete`; one that still does not land stops
+    the run again. The interrupted re-drive's take-back keeps its own marker
     instead: a stop leaves it, and the resume's take-back at the top of
     the wave tries again before anything of that wave runs. It no longer
     re-runs the attempt on top of the commits it decided to take away.
@@ -8085,6 +8085,23 @@ until it has; a marker whose merge is not on the run branch is an
 integration that never committed, merged again in its own turn. A conflict
 merged mechanically (JSON by key) and a clean merge are never judged on the
 first pass and carry no marker, so a resume does not judge them either.
+
+**A settle's claim is not its verdict.** An implementer reports `complete`;
+the settle then decides it — the commit check, the protected paths, the
+conformer's rounds (each with its clean tree, clobber and residual checks)
+and the completeness gate all run after the claim. The subtask's status was
+written `complete` at the claim, so a stop anywhere in those gates (most of
+that time is the conformer's) left `complete` on disk with commits no gate
+had decided — a conformer round cut off mid-way among them — and the resume
+merged the branch as a settled subtask not yet integrated (#878). The same
+write made a completeness re-drive's attempt read as decided while its
+conformer still ran, and left a strict-conformer block on disk as
+`complete`. So while the
+settle's gates run on a `complete` claim, the subtask reads `in_progress`;
+`complete` is written only when the settle returns it, and a gate that ends
+the attempt `blocked` writes `blocked`. A stop in between resumes the
+subtask unsettled: the settle runs again on its branch, every gate with it,
+and nothing of it reaches the run branch before a verdict.
 
 **A re-drive interrupted mid-round is undone, never integrated.** That rule
 alone integrated half-done work: a coverage re-drive keeps its subtask

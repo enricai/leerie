@@ -7202,6 +7202,18 @@ written). None of the other terminal statuses (`incomplete-handoff`,
 `needs-clarification`, `blocked`, `failed`) invoke the conformer.
 Implements DESIGN §9 *Post-work conformance*.
 
+The claim is not the verdict (DESIGN §6 *A settle's claim is not its
+verdict*): `_settle_subtask` writes a `complete` claim's status as
+`in_progress`, and keeps it through the commit check, `check_diff_scope`,
+`_run_conformance_phase` and the completeness gate (the claim still drops
+the sid's stale `blocked` entry and its `blocker_kinds[sid].external_check`
+— an attempt that reports `complete` breaks a run of blocked attempts,
+whatever its gates decide). The settle's success return writes
+`subtask_status[sid] = "complete"` and saves; the
+`--strict-conformer` `blocked_reason` return writes `blocked` and saves. A
+stop in between leaves `in_progress`, which a resume re-settles instead of
+integrating.
+
 | Step | Function | Behavior |
 |------|----------|----------|
 | Discover rules files | `_discover_rules_files(repo_root)` | Existing paths from a fixed, capped allowlist (`CLAUDE.md`, `AGENTS.md`, `.agent.md`, `.cursorrules`, `.windsurfrules`, `docs/CLAUDE.md`, `docs/AGENTS.md`, `docs/CONVENTIONS.md`, `docs/STYLE.md`, `docs/DESIGN-SYSTEM.md`, `docs/DESIGN_SYSTEM.md`, `docs/UI.md`, `README.md`, `CONTRIBUTING.md`, `docs/DESIGN.md`, `docs/IMPLEMENTATION.md`), deterministic order, never raises, `[]` when nothing matches. The design-system candidates exist so a repo's component/color/banner conventions reach both conformer and implementer (DESIGN §9). |
@@ -19538,7 +19550,7 @@ command line overrides it.
 | `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
 | `passing_command_runs` | dict[str, dict[str, dict]] | per commit, the exit code of each required item's `passing_command` on it (DESIGN §8 *Code settles what code can*): `{sha: {command: {met, rc, source: ci_parity \| run, tail} \| {met: null, why}}}`, the last four commits kept. Written and read by `_passing_command_verdict`, so every pass that reads the item on one commit — the pre-pass, the recheck, final detection, its crash path, the delivery ratchet and the re-drive's re-check — reads one exit code, and a run with no verdict (a timeout, a refusal) is never repeated unchanged there. Absent until such an item is settled. |
 | `run_written_base_status` | dict | the run-written test cases' status on their base (DESIGN §8 *A run-written case counts as evidence only if it fails on the base*): `memo` `{key: measurement}` — each `_run_written_case_base_status` result `{measured, why?, base, commit, files: {file: {blob, cases: {case id: fails | passes | not_run | flaky}, unchanged: [case id] (never in `cases`: not rerun on the base), head_load_error?, base_load_error?, head?: {case id: status}}}}`, keyed by the hex SHA-256 of `{commit, cmd, files, rule}` — and `delivery`, the measurement of staging's HEAD against `base_sha` that `_refresh_delivery_case_status` last made, which `_delivery_record` hands the citation check. |
-| `subtask_status` | dict[str, str] | per-subtask terminal status |
+| `subtask_status` | dict[str, str] | per-subtask terminal status; `in_progress` while `_settle_subtask`'s gates run on an implementer's `complete` claim — `complete` is written only at the settle's success return, `blocked` by the gate that blocks it (DESIGN §6 *A settle's claim is not its verdict*) |
 | `accepted_blocked` | dict[str, dict] | one entry per subtask waived via `leerie accept-blocked`, written by the LAUNCHER mutator rather than by the orchestrator: `{at, previous_status, blocker, forced}`. The `die()` that sends an operator to that verb says "See ... |
 | `blocked` | dict[str, str] | per-subtask blocker reason when a wave aborts |
 | `worker_count` | int | running total of `claude -p` invocations against `max_total_workers` |
