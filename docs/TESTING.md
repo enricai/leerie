@@ -8519,6 +8519,19 @@ fail (8 of 8); with the `reverses`/`same_reading_as` rule removed from
 `_intent_decision` 5 of the eight fail (4 of the first six); with the
 item's decided readings not listed at the call site the four
 `_falsify_items` cases fail (4 of 4).
+`tests/test_falsifier_reading_decided_binds.py` (4 tests; DESIGN §8 *A
+sample's own word never skips the item's decided readings*, #1010), through
+the real `_run_delivery_detection`, `claude_p` stubbed: item 0's reading
+answered `no` by a person, then a sample whose probe B\* confirms and that
+types `reading_settled: true` with no conflict. Matched to that reading
+(`same_reading_as`) and leaning `yes`, it is decided `no` by `user`, item 0
+stays out of `unmet_final`, and its question lists the person's reading
+(`decided no by user`) with context `settled_readings` `[Q0]`; a settled,
+trusted `yes` to the same reading records `reverses` and exits
+`EXIT_NEEDS_ANSWERS` with the question pending; matched to nothing it is
+confirmed on its own `yes`; a reading decided for another item asks
+nothing. On origin/main 3 of 4 fail (the last passes there by design); with
+`or settled` removed from `_falsifier_reading_contested` the same 3 fail.
 `tests/test_ratchet_watches_probe_made_pass.py::test_an_items_two_probes_traded_twice_contest_its_probe`
 drives the real re-drive: round 1 fixes `mul` and item 1's probe is
 watched, the re-check confirms a second probe of item 1 that reads it the

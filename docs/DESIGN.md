@@ -18370,8 +18370,10 @@ consulted. So:
    and the commit it was taken on, so a resume — whatever its caller
    kept of its progress — reads the answered sample for that item and
    commit instead of running a new one. A sample whose reading is settled
-   and names no conflict is confirmed as before: the resolver is asked
-   only where the falsifier itself says the item's words do not decide.
+   and names no conflict, of an item with no reading decided yet, is
+   confirmed as before: the resolver is asked only where the falsifier
+   itself says the item's words do not decide, or where the item already
+   has a decided reading (below).
 
    *A reading is settled once per item, not once per sample or commit.*
    Measured on one finished run (leerie 0.113.129 to 0.113.160, #883): the
@@ -18400,6 +18402,23 @@ consulted. So:
      stays open and is asked of a person (§11 step 4), with both answers,
      and the sample is unconfirmed until answered. The person's answer
      replaces the reading it reversed for every later sample.
+   - *A sample's own word never skips the item's decided readings.*
+     Measured on one finished run (leerie 0.113.201 to 0.113.223, #1010):
+     a person answered `no` to a sample's contested reading of an item;
+     after the resume, a new sample of the same item asserted the same
+     behaviour but typed its reading settled, so it was never compared
+     with the person's answer, was confirmed unmet on its own say-so, and
+     the re-drive committed the behaviour the person had declined. Whether
+     a reading is settled is the item's, decided once; a sample's
+     `reading_settled` is its own judgment, which an earlier decision may
+     already have overruled. So once an item has any decided reading,
+     every confirmed sample of it is the resolver's question as above,
+     shown those readings, whatever its own `reading_settled` and
+     conflicts: one it matches to a decided reading is decided by it (a
+     person's decision included), a reversal is a person's question, and
+     only a reading it finds different is answered on its own. A sample's
+     own `reading_settled: false` may raise a question; its `true` never
+     skips the match.
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
 

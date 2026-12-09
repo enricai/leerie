@@ -13541,20 +13541,26 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   part (`_item_text_parts`), once per item and quote;
   `_falsifier_reading_conflicts(res, normalized, i)` is it over
   `conflicts_with`, `_falsifier_reading_stated_by(res, normalized, i)` over
-  `stated_by`. `_falsifier_reading_contested(res, normalized, i)` is
-  `{reading_settled, conflicts, stated_by}` (`stated_by` the kept entries,
-  [] when none) when `reading_settled is False` or a conflict is kept, else
-  None. A sample confirmed by the gates (and, for a regression item, its
-  base check), still confirmed after the trade-off check below, that is
-  contested records `reading{reading_settled,
+  `stated_by`. `_falsifier_reading_contested(res, normalized, i,
+  settled=())` is `{reading_settled, conflicts, stated_by}` (`stated_by`
+  the kept entries, [] when none) when `reading_settled is False`,
+  a conflict is kept or `settled` (the item's decided readings) is
+  non-empty, else None (DESIGN §8 *A
+  sample's own word never skips the item's decided readings*, #1010). A
+  sample confirmed by the gates (and, for a regression item, its base
+  check), still confirmed after the trade-off check below, reads
+  `settled = _falsifier_settled_readings(st, item_text)` under its item's
+  lock and, when contested with it, records `reading{reading_settled,
   conflicts, stated_by, qid}` with qid `intent-reading-<name>-s<n>-<sha[:12]>`,
   registers the question (source `reading`, text
   `_falsifier_reading_question(normalized, i, rec, contested, *,
   base_claim, settled)`: the item,
   what contests it — an unsettled reading naming the item's words and each
   kept `stated_by` item's words and quote as the words it was judged
-  against — the probe's case, assertion, item span and reason, each
-  conflict with its item's words and quote, every item with its parts,
+  against; when neither an unsettled reading nor a conflict, that the
+  item already has decided readings — the probe's case, assertion, item
+  span and reason, each conflict with its item's words and quote, every
+  item with its parts,
   then, when there are any, the item's decided readings
   (`_falsifier_settled_readings(st, item_text)`) each with its id, probe
   case, assertion, reason, decision and who made it, the resolver's
@@ -13575,9 +13581,10 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   returning whether one is open — and, when one is,
   `_stop_for_intent_questions(st)` (unattended: `pending-questions.json`,
   exit `EXIT_NEEDS_ANSWERS`) and the apply again, then `persist`.
-  One item's contested samples (by `item_text`) list, register and settle
-  their question one at a time under an `asyncio.Lock` local to the call,
-  so a sample drawn beside another sees its decision (DESIGN §8 *A reading
+  One item's confirmed samples (by `item_text`) list its decided readings,
+  then register and settle their question, one at a time under an
+  `asyncio.Lock` local to the call, so a sample drawn beside another sees
+  its decision (DESIGN §8 *A reading
   is settled once per item, not once per sample or commit*, #883).
   `_falsifier_settled_readings(st, item_text)` is `{qid, case_name,
   assertion_quote, reason, decision, decided_by, resolver_decision,
