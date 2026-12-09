@@ -79007,9 +79007,13 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 known = _merge_checks_of(steps.get("merge_checks"), pre, post)
                 if known is not None:
                     held["merge_checks"] = known
+                # Its base-form check too: an acceptance round is rolled back
+                # for a base-form change whatever else it did (DESIGN §8 *The
+                # base-form check is one of these checks*).
                 ahead = _round_checks_ahead(st, caps, models, efforts,
                                             staging, pre, post, label=label,
-                                            held=held)
+                                            log_path=repair_log, held=held,
+                                            base_form=True)
                 # Its near stage, when it ran before the round's gate on
                 # this commit, is this one (`_near_before_gate`).
                 near = steps.get("near") or {}
@@ -79026,7 +79030,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                                  log_path=repair_log,
                                                  base_form=True,
                                                  models=models,
-                                                 efforts=efforts)
+                                                 efforts=efforts,
+                                                 base_form_first=held.get(
+                                                     "base_form"))
                 ex = (_first_rejection(held) if _rejected_first(held)
                       else _with_first_checks(ex, held))
                 if steps:
@@ -91934,8 +91940,9 @@ def _ratchet_start(before: dict | None, after: dict | None) -> dict | None:
 
 def _round_checks_ahead(st: "State", caps: dict, models: dict,
                         efforts: dict, staging: Path, pre_sha: str,
-                        post_sha: str, *, label: str,
-                        held: dict) -> Callable[..., Awaitable[str | None]]:
+                        post_sha: str, *, label: str, log_path: Path,
+                        held: dict, base_form: bool = False
+                        ) -> Callable[..., Awaitable[str | None]]:
     """The `ahead` of one round's test stages (DESIGN §8 *A round's checks
     run cheapest first*): awaited with what the stage about to run costs, it
     runs each of the round's decisive checks not yet in `held` whose
@@ -91943,11 +91950,16 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
     (`_ci_round_regressions` on `post_sha` against `pre_sha`, cost
     `_ci_recorded_sec`) and the ratchet's read of the met items
     (`_ratchet_read`, cost `_ratchet_read_recorded_sec`, DESIGN §8 *The
-    ratchet's read of the met items is one of these checks*) — cheapest
+    ratchet's read of the met items is one of these checks*) and, when
+    `base_form` (the caller's round cannot be kept with a break, so a
+    base-form change decides it alone), the round's base-form check
+    (`_round_base_form`, logged to `log_path`, cost
+    `_base_form_recorded_sec`, DESIGN §8 *The base-form check is one of
+    these checks*) — cheapest
     first, once each, stopping at the first that rejects the round, and
     gives `_measure_axes` the reason when one did (None when none did).
-    Each result is kept in `held` (`merge_checks`, `ratchet_read`) for the
-    ratchet, which reads it rather than measuring or
+    Each result is kept in `held` (`merge_checks`, `ratchet_read`,
+    `base_form`) for the ratchet, which reads it rather than measuring or
     reading the commit again; a check that raises is kept as `{error,
     post_sha}`, decides nothing and rejects nothing, as in the ratchet. The
     caller passes it only when `post_sha` is the commit that ships if the
@@ -91959,10 +91971,17 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
     async def met_items() -> dict:
         return await _ratchet_read(st, caps, models, efforts, staging,
                                    pre_sha, post_sha, label=label)
+    async def base_form_cases() -> dict:
+        return await _round_base_form(st, caps, staging, pre_sha,
+                                      label=label, log_path=log_path,
+                                      models=models, efforts=efforts)
     checks = {"merge_checks": ("merge checks", _ci_recorded_sec,
                                merge_checks),
               "ratchet_read": ("the met items' read",
                                _ratchet_read_recorded_sec, met_items)}
+    if base_form:
+        checks["base_form"] = ("the base-form check",
+                               _base_form_recorded_sec, base_form_cases)
 
     rejected = "a check that costs less rejected the round first"
 
@@ -91992,12 +92011,46 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
     return ahead
 
 
+_FIRST_REJECTED_WHY = {
+    "merge_checks": "a merge check rejected the round first",
+    "ratchet_read": "the read of the met items rejected the round first",
+    "base_form": "the base-form check rejected the round first"}
+
+
+def _rejected_first_by(held: dict) -> str | None:
+    """Which check in `_round_checks_ahead`'s record `held` rejected the
+    round before its remaining tests — `merge_checks` (a merge check the
+    round broke), `ratchet_read` (a met item the ratchet's read found it
+    regressed) or `base_form` (a case the base-form check still finds the
+    round's change) — or None."""
+    if (held.get("merge_checks") or {}).get("broke"):
+        return "merge_checks"
+    if (held.get("ratchet_read") or {}).get("regressed"):
+        return "ratchet_read"
+    bf = held.get("base_form") or {}
+    if bf.get("changed") and not bf.get("error"):
+        return "base_form"
+    return None
+
+
 def _rejected_first(held: dict) -> bool:
     """Whether `_round_checks_ahead`'s record `held` holds a check that
-    rejected the round before its remaining tests: a merge check the round
-    broke, or a met item the ratchet's read found it regressed."""
-    return (bool((held.get("merge_checks") or {}).get("broke"))
-            or bool((held.get("ratchet_read") or {}).get("regressed")))
+    rejected the round before its remaining tests (`_rejected_first_by`)."""
+    return _rejected_first_by(held) is not None
+
+
+def _first_checks(held: dict) -> dict:
+    """The results `held` holds of the checks run before a round's tests,
+    as its test record carries them: a base-form check's as the record's own
+    base-form result (`base_form`, `base_form_changed`), as
+    `_ratchet_exec` gives it."""
+    out = {k: held[k] for k in ("merge_checks", "ratchet_read")
+           if k in held}
+    if "base_form" in held:
+        out["base_form"] = held["base_form"]
+        out["base_form_changed"] = [
+            r["id"] for r in held["base_form"].get("changed") or []]
+    return out
 
 
 def _first_rejection(held: dict) -> dict:
@@ -92005,23 +92058,17 @@ def _first_rejection(held: dict) -> dict:
     tests ran (`_round_checks_ahead`): nothing measured, the checks' results
     carried for the ratchet (DESIGN §8 *A round's checks run cheapest
     first*)."""
-    by_checks = bool((held.get("merge_checks") or {}).get("broke"))
     return {"new": [], "pre_existing": [], "no_verdict": [],
             "resource_affected": [], "unmeasured": True,
-            "intermittent_regression": [],
-            **{k: held[k] for k in ("merge_checks", "ratchet_read")
-               if k in held},
-            "tests_not_run": ("a merge check rejected the round first"
-                              if by_checks else "the read of the met items "
-                              "rejected the round first")}
+            "intermittent_regression": [], **_first_checks(held),
+            "tests_not_run": _FIRST_REJECTED_WHY[_rejected_first_by(held)]}
 
 
 def _with_first_checks(ex: dict | None, held: dict) -> dict | None:
     """A round's test record `ex` carrying the results its cheaper checks
     gave before its tests (`held`), for the ratchet to read; `ex` as it is
     when none ran."""
-    first = {k: held[k] for k in ("merge_checks", "ratchet_read")
-             if k in held}
+    first = _first_checks(held)
     return {**(ex or {}), **first} if first else ex
 
 
@@ -92107,13 +92154,87 @@ def _redrive_named_controls(rec: dict) -> list[str]:
             if " :: " in str(n.get("test") or "")]
 
 
+async def _round_base_form(st: "State", caps: dict, staging: Path,
+                           pre_sha: str, *, label: str, log_path: Path,
+                           models: dict | None = None,
+                           efforts: dict | None = None) -> dict:
+    """A committed round's base-form check (DESIGN §8 *What an existing test
+    pins on the base holds on the tree that ships*): the existing tests the
+    run changed that the round's diff from `pre_sha` reaches, run in their
+    base form on staging's commit (`_base_form_regressions`), each case
+    failing there only after the round classified for a base-form cause and
+    ruled on (`_base_form_classify`, `_base_form_questions` when `models` is
+    given, `_apply_base_form_rulings`) and judged against the task
+    (`_task_required_broken_cases`, when `models` is given) — so `changed`
+    holds only the cases still the round's change. A check that raises is
+    `{error, changed: []}`: no verdict. Its wall, when it measured a file (one
+    of `files` not `unmeasured`), is kept as `delivery_ratchet.base_form_sec` (`_base_form_recorded_sec`, DESIGN §8
+    *The base-form check is one of these checks*)."""
+    t0 = time.monotonic()
+    try:
+        bf = await _base_form_regressions(
+            st, caps, staging, pre_sha, label=label, log_path=log_path,
+            reach_of=pre_sha)
+    except Exception as e:
+        bf = {"error": f"{type(e).__name__}: {e}"[:300], "changed": []}
+        log(f"  {label}: base-form check raised {bf['error']} — no "
+            "verdict from it; the tree that ships is checked again "
+            "before the outcome")
+    if bf.get("changed") and not bf.get("error"):
+        # A classification that raises leaves every case the round's
+        # change: nothing is excused without its check.
+        try:
+            await _base_form_classify(st, caps, staging, bf)
+            if models is not None:
+                await _base_form_questions(st, caps, bf, models,
+                                           efforts or {})
+            _apply_base_form_rulings(st, bf)
+        except Exception as e:
+            log(f"  {label}: base-form cause classification raised "
+                f"{type(e).__name__}: {e} — every failing case stays "
+                "the round's change")
+        if models is not None:
+            # Judged before the round is rolled back for it (DESIGN §8
+            # *Every broken pinned case is judged against the task
+            # before anything restores it*).
+            try:
+                await _task_required_broken_cases(
+                    st, caps, models, efforts or {}, bf, label)
+            except Exception as e:
+                log(f"  {label}: task-contradiction judging raised "
+                    f"{type(e).__name__}: {e} — every failing case "
+                    "stays the round's change")
+    # Only a check that measured a file teaches what one costs: a record whose
+    # every file is unmeasured (no scoped command, a base form's path not a
+    # file, a run with no report) ran nothing worth placing by.
+    if (not bf.get("error")
+            and set(bf.get("files") or ()) - set(bf.get("unmeasured") or ())):
+        bf["sec"] = round(time.monotonic() - t0, 3)
+        rec = _ratchet_record(st)
+        rec["base_form_sec"] = bf["sec"]
+        st.data["delivery_ratchet"] = rec
+        st.save()
+    return bf
+
+
+def _base_form_recorded_sec(st: "State") -> float | None:
+    """What a round's base-form check costs to reach a verdict, as this run
+    recorded it: the wall of the newest one that measured a file
+    (`_round_base_form`, `delivery_ratchet.base_form_sec`); None before any
+    (DESIGN §8 *The base-form check is one of these checks*)."""
+    sec = _ratchet_record(st).get("base_form_sec")
+    return (float(sec) if isinstance(sec, (int, float))
+            and not isinstance(sec, bool) else None)
+
+
 async def _ratchet_exec(st: "State", caps: dict, staging: Path,
                         pre_sha: str, before: dict | None,
                         after: dict | None, *, label: str,
                         log_path: Path, base_form: bool = False,
                         models: dict | None = None,
                         efforts: dict | None = None,
-                        may_keep: bool = False) -> dict:
+                        may_keep: bool = False,
+                        base_form_first: dict | None = None) -> dict:
     """The ratchet's execution route: the failing-test-ID diff of one repair
     — IDs failing after it and not before — confirmed by B* against
     `pre_sha` (`_redrive_new_failures`), on staging's commit (staging
@@ -92144,42 +92265,15 @@ async def _ratchet_exec(st: "State", caps: dict, staging: Path,
     task asked for, and whose form in the commit still asserts the new
     behaviour, is not the round's change (`_apply_base_form_rulings`; a
     cause's question is asked here when `models` is given, never stopped
-    on)."""
+    on). `base_form_first`: that check's record, run on this commit before
+    the round's tests (`_round_checks_ahead`, DESIGN §8 *The base-form check
+    is one of these checks*), read rather than run again."""
     bf: dict | None = None
     if base_form and pre_sha:
-        try:
-            bf = await _base_form_regressions(
-                st, caps, staging, pre_sha, label=label, log_path=log_path,
-                reach_of=pre_sha)
-        except Exception as e:
-            bf = {"error": f"{type(e).__name__}: {e}"[:300], "changed": []}
-            log(f"  {label}: base-form check raised {bf['error']} — no "
-                "verdict from it; the tree that ships is checked again "
-                "before the outcome")
-        if bf.get("changed") and not bf.get("error"):
-            # A classification that raises leaves every case the round's
-            # change: nothing is excused without its check.
-            try:
-                await _base_form_classify(st, caps, staging, bf)
-                if models is not None:
-                    await _base_form_questions(st, caps, bf, models,
-                                               efforts or {})
-                _apply_base_form_rulings(st, bf)
-            except Exception as e:
-                log(f"  {label}: base-form cause classification raised "
-                    f"{type(e).__name__}: {e} — every failing case stays "
-                    "the round's change")
-            if models is not None:
-                # Judged before the round is rolled back for it (DESIGN §8
-                # *Every broken pinned case is judged against the task
-                # before anything restores it*).
-                try:
-                    await _task_required_broken_cases(
-                        st, caps, models, efforts or {}, bf, label)
-                except Exception as e:
-                    log(f"  {label}: task-contradiction judging raised "
-                        f"{type(e).__name__}: {e} — every failing case "
-                        "stays the round's change")
+        bf = (base_form_first if base_form_first is not None
+              else await _round_base_form(st, caps, staging, pre_sha,
+                                          label=label, log_path=log_path,
+                                          models=models, efforts=efforts))
     before = _ratchet_start(before, after)
     if before is None or after is None:
         out = {"new": [], "pre_existing": [], "no_verdict": [],
@@ -99367,7 +99461,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # commit, on record with the group's other steps: a resume
             # reads it, never measures it again (DESIGN §6 *A delivery
             # re-drive group whose commit is on record is finished, never
-            # redone*).
+            # redone*). The read of its met items and its base-form check,
+            # when they run first, are kept in the same record.
             checks_first: dict = vrec.setdefault("steps", {}).setdefault(
                 f"merge_checks_first@{post_sha}", {})
             ahead = None
@@ -99387,14 +99482,38 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                      post_sha)) if m is not None]
                 if gated:
                     checks_first["merge_checks"] = gated[-1]
+            # A shown probe never forces a change that breaks what an
+            # existing test pins (rule 4): a commit that made a probe
+            # pass and broke such a case contests the probe — measured,
+            # never a worker's say-so — unless every case it broke is
+            # one a required item's probe contradicts: then those cases
+            # are task-required, no longer the commit's base-form
+            # changes, and nothing is contested.
+            probe_fixed = sorted(i for i, x in probes_after.items()
+                                 if x == "pass")
+            # A shown held-out set case the commit made pass is
+            # the other side a run-written case it broke is
+            # judged against, as a passing probe is (DESIGN §8 *A
+            # held-out set case the run's test contradicts is
+            # judged the same way*).
+            set_sides = _redrive_set_sides(F, F1, by_index)
             # Its read of the met items is placed the same way (DESIGN §8
             # *The ratchet's read of the met items is one of these checks*),
-            # and kept in the same record.
+            # and so is its base-form check where a base-form change decides
+            # the group alone: no restored regression may keep it with a
+            # break, and no probe or set case it made pass may make a
+            # broken case task-required (*The base-form check is one of
+            # these checks*). Both kept in the same record.
+            bf_decides = not (may_keep or probe_fixed or set_sides)
             if ships and (_ci_recorded_sec(st) is not None
-                          or _ratchet_read_recorded_sec(st) is not None):
+                          or _ratchet_read_recorded_sec(st) is not None
+                          or (bf_decides and _base_form_recorded_sec(st)
+                              is not None)):
                 ahead = _round_checks_ahead(
                     st, caps, models, efforts, staging, pre_sha, post_sha,
-                    label=f"redrive-r{rnd}g{gi}", held=checks_first)
+                    label=f"redrive-r{rnd}g{gi}",
+                    log_path=st.run_dir / "logs" / _REDRIVE_LOG,
+                    held=checks_first, base_form=bf_decides)
             newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
                 lambda: _near_rejection(
                     st, caps, staging, pre_sha, post_sha, ids_before,
@@ -99414,25 +99533,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             ids_after, label=f"redrive-r{rnd}g{gi}",
                             log_path=st.run_dir / "logs" / _REDRIVE_LOG,
                             base_form=True, models=models,
-                            efforts=efforts, may_keep=may_keep))
+                            efforts=efforts, may_keep=may_keep,
+                            base_form_first=checks_first.get("base_form")))
             newv = (_first_rejection(checks_first)
                     if _rejected_first(checks_first)
                     else _with_first_checks(newv, checks_first))
-            # A shown probe never forces a change that breaks what an
-            # existing test pins (rule 4): a commit that made a probe
-            # pass and broke such a case contests the probe — measured,
-            # never a worker's say-so — unless every case it broke is
-            # one a required item's probe contradicts: then those cases
-            # are task-required, no longer the commit's base-form
-            # changes, and nothing is contested.
-            probe_fixed = sorted(i for i, x in probes_after.items()
-                                 if x == "pass")
-            # A shown held-out set case the commit made pass is
-            # the other side a run-written case it broke is
-            # judged against, as a passing probe is (DESIGN §8 *A
-            # held-out set case the run's test contradicts is
-            # judged the same way*).
-            set_sides = _redrive_set_sides(F, F1, by_index)
             # A base case the group restored is a side too, and so is a
             # solution defect it was handed: the run's cases it broke are
             # read for the judged-sides licence below (#750, #753).
@@ -99768,8 +99873,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # A group a cheaper check rejected before its tests — a merge check
         # or the read of its met items — still goes through the ratchet,
         # which reads that result and names what it found (DESIGN §8 *A
-        # round's checks run cheapest first*).
-        if not (v["worse"] or void) or _rejected_first(newv):
+        # round's checks run cheapest first*). One its base-form check
+        # rejected first is `worse` for that change, named by the verdict,
+        # as a base-form change found after its tests is.
+        if (not (v["worse"] or void)
+                or _rejected_first_by(newv) in ("merge_checks",
+                                                "ratchet_read")):
             # The delivery ratchet (DESIGN §8 *A repair that
             # regresses met work is rolled back*): the items met
             # before this group are re-verified on its tree, and
