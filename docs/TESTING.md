@@ -2703,8 +2703,8 @@ outcome not `done`; its `no` takes it out, outcome `done`; left open, the
 defect stays, its question is listed open (`row` None, `restated` and
 `same_as` its key) and asked at the stop, and the operator's `no` takes it
 out while a `yes` keeps it with nothing beside it; a later re-decision on
-the same file reads the decision without asking, and one after that file
-changed asks again; and #885's sequence, the same finding back as `prs-0` on
+a tree changed in any file asks again (since #972 the claim is about the
+tree, not the defect's file); and #885's sequence, the same finding back as `prs-0` on
 the next tree, linked to the standing defect it restates, adds no row.
 `tests/test_standing_defect_no_location.py` adds the location-less case
 decided `yes` (both stay), and its #803 replay, the `incorrect` control in
@@ -2713,6 +2713,30 @@ decided `yes` (both stay), and its #803 replay, the `incorrect` control in
 the resolver's `no`. On main c1989b962 all six new tests fail; with the
 decision check removed from `_standing_defect_cleared` (a verified quote
 clears it again) five of the six fail, plus the location-less `yes` case.
+
+### A standing defect fixed in another file is asked, whatever its quote (#972)
+
+`tests/test_standing_defect_fixed_elsewhere.py` pins DESIGN §9 *One claim,
+one decision* for #972 on the same harness: the EMPTY defect stands at
+`src/b.ts:2`, and the tree that ships gains a fix in `test/fixture.ts` with
+`src/b.ts` byte-identical. Answered `incorrect` quoting the fixture, the
+resolver is asked (its sid `intent-resolver-<_standing_defect_qid(d,
+"tree:<shipping tree>")>`), decides `no`, the defect leaves with the logged
+reason and the outcome is `done`; answered quoting the fixing commit's
+subject, in no file, it is still asked, and `yes` keeps it as its own row;
+and the claim's `about` is the shipping tree, so two trees that differ only
+in another file are two questions. The rule changed four existing tests:
+the reuse test in `tests/test_standing_defect_incorrect_adjudicated.py`
+(another file changing now asks again), the off-file-quote tests in
+`tests/test_standing_defect_no_location.py` (location-less and typed: now
+adjudicated) and `tests/test_defect_standing_from_shipped_tree.py`'s
+`incorrect` test (an off-file quote decided `yes` stays, `no` leaves);
+three more changed only the text they assert: the logged reason of the #803
+replay in `tests/test_standing_defect_no_location.py` and of
+`test_962_a_defect_a_kept_round_fixed_leaves`, and the note's wording in
+`test_the_note_says_where_a_location_less_answer_is_checked`. With
+origin/main's `_standing_defect_incorrect_claim` put back, all three new
+tests and those four fail.
 
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
