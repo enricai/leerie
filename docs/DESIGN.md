@@ -3992,7 +3992,19 @@ they are confined.
   `scripts/runtime-install.sh` writes `content_sharing_policy =
   "isolated"` into a fresh rootless install's
   `~/.config/containerd/config.toml` before containerd first starts, and
-  leaves an existing file alone. Before each repository build the launcher
+  leaves an existing file alone. The namespaces BuildKit's workers write are
+  labeled `containerd.io/namespace.shareable=true` (by the first move out
+  of each, *Moving an image between namespaces costs the layers that
+  namespace lacks*, below), so their content is lent to `leerie` without
+  its bytes; `leerie` never is. That widens nothing a repository's build
+  reads: it runs in a worker's namespace, whose content it could already
+  take by digest, and the images of other repositories it must not read are
+  in `leerie`. With more than one worker namespace, a build in one can take
+  by digest what another holds: the base, the worker-root base, an export
+  in flight and the layers BuildKit keeps for its cache, the same content
+  its own namespace holds. On the standard rootless setup the worker's
+  namespace is `default`, so the operator's own images there are lent to
+  every namespace by digest too. Before each repository build the launcher
   (and `build-push.sh --local-build`) reads that file and warns, naming the
   lines and the restart, when it does not set the policy
   (`leerie_content_sharing_check`); it neither refuses nor restarts.
@@ -4213,9 +4225,11 @@ they are confined.
   A file is the fastest reader leerie has, not a guarantee, so the launch
   trusts the load and the id it reads afterwards, never the export: a short
   file fails the load, and the launch stops with nerdctl's message.
-  containerd and nerdctl offer no copy between namespaces that is not an
-  archive: nerdctl has none, and `ctr` would have to enter rootlesskit's
-  namespaces on Linux and run inside Colima's VM on macOS.
+  The copy is an archive, not the pull a move between namespaces otherwise
+  is (*Moving an image between namespaces costs the layers that namespace
+  lacks*, below), because it comes out of `leerie`, which is never made
+  shareable: under `isolated` (*The content store*) a pull from it would
+  fetch every blob, from a stand-in that serves none.
   *Rootless, rootful, Fly and EC2.* On rootless containerd nerdctl runs as
   the host user and writes the file as that user. On Colima the launcher's
   `nerdctl` is a shim that runs nerdctl as root in the VM, where `-o` and
@@ -4268,20 +4282,23 @@ they are confined.
   result as an image in the namespace BuildKit's worker writes. An image
   record is a root that never expires, so from that moment the result is
   protected however long the rest takes. Leerie then moves the result out
-  with no time limit (`leerie_export_take`). It saves it to a file in the
-  launch's build directory (through a file, never a stream: *The base a
-  repository's build reads…*, above), after checking that the disk has room
-  for it (twice over when it is unpacked, since the file and the layout
-  share the disk until the file is removed). A repository image's first build is unpacked from that file as the
-  OCI layout its second build reads (*One image, two roots*). The second
-  build, and leerie's base, are loaded into `leerie` and tagged there.
+  with no time limit (`leerie_export_take`). A repository image's first
+  build leaves containerd: it is saved to a file in the launch's build
+  directory (through a file, never a stream: *The base a repository's build
+  reads…*, above), after checking that the disk has room for it twice over
+  (the file and the layout share the disk until the file is removed), and
+  unpacked from that file as the OCI layout its second build reads (*One
+  image, two roots*). The second build, and leerie's base, stay in
+  containerd: each is pulled into `leerie` by its digest and tagged there
+  (*Moving an image between namespaces costs the layers that namespace
+  lacks*, below), which writes no file.
   Leerie's base is also tagged, under its own tag, where BuildKit wrote it
   (`leerie_export_keep`): that record is the base, with the base's id, in
   the namespace a repository's build reads it from, so it is kept rather
   than copied back there (*The base a repository's build reads…*, above).
   A repository image never is: one left named where BuildKit reads could
   be read by another repository's build (*The image store*). Then
-  the export name is removed. The archive, the load and the unpack all run
+  the export name is removed. The archive, the pull and the unpack all run
   outside BuildKit's lease. Inside it remains only BuildKit's own work of
   writing the layers. If that work alone runs past an hour, containerd
   refuses to write the manifest under a lease its collection has already
@@ -4327,6 +4344,87 @@ they are confined.
   `nerdctl save` of that record, unpacked, is an OCI layout whose
   `index.json` names exactly one manifest, and a second build reads it as
   `oci-layout://`.
+- *Moving an image between namespaces costs the layers that namespace
+  lacks.* containerd keeps one content store for every namespace; a
+  namespace only names what it may read. A writer opened in a namespace for
+  a digest and size the store already holds in a namespace whose content is
+  shareable commits it there without reading a byte (containerd 2.2.2,
+  `core/metadata/content.go`, `Writer`, `isSharedContent`). Under
+  containerd's default content-sharing policy (`shared`) every namespace's
+  content is; under `isolated`, which leerie's installer sets (*The content
+  store*, above), only a namespace labeled
+  `containerd.io/namespace.shareable=true`. A pull opens exactly such a writer for every blob it walks, the
+  manifest, the configuration and each layer, and fetches nothing when the
+  writer says the blob exists. An archive is no such move: `nerdctl load`
+  reads every blob from the archive whatever the store holds (its importer
+  writes each one with no digest, `onUntarBlob`), and `nerdctl save` writes
+  every blob to it.
+  So every move of an image out of a namespace BuildKit's workers write,
+  into `leerie` or into another worker's namespace (`leerie_image_move`),
+  is a pull: a build's result (leerie's base, a repository image), and the
+  worker-root base copied to a second worker's namespace. The launcher first
+  labels the namespace the image comes from shareable (`nerdctl namespace
+  update --label containerd.io/namespace.shareable=true`), and refuses to
+  move one out of `leerie`, which is never labeled. It reads the image's
+  descriptor in the namespace that has it (`nerdctl image inspect --mode
+  native`: its media type, digest and size), starts a stand-in registry
+  that answers one request, the `HEAD` of that manifest by that digest,
+  with that media type, size and digest, and `404` to everything else, and
+  runs `nerdctl --namespace <to> --hosts-dir <dir> pull
+  <address>/leerie-move@<digest>`, then tags the result under its name
+  there and removes the name the pull gave it. The pull fetches nothing
+  from the stand-in, since every blob is already in the store; the
+  namespace unpacks only the layers it has no snapshot of. The stand-in can
+  serve no content, and the image is named by its digest, so nothing it
+  answers can change what is moved: when a blob is missing from the store
+  (collected since, or not shareable to the namespace pulling it), the
+  pull asks the stand-in for it, gets `404`, fails, and the launch stops
+  with nerdctl's message. Nothing is retried. A copy out of `leerie` (the
+  base, into a worker's namespace that lacks it) stays an archive (*The base
+  a repository's build reads…*, above).
+  The stand-in is the launcher's child (a Python standard-library HTTP
+  server, `python3 -I`), listening on a loopback port the kernel picks; it
+  writes the port to a file in the launch's build directory, which also
+  holds the `hosts.toml` that tells containerd to reach it over plain HTTP
+  (`--insecure-registry` makes nerdctl try HTTPS without verification
+  instead, which the stand-in does not speak). The launcher stops it when
+  the pull returns; it ends by itself when its parent does, so no launch
+  killed mid-move leaves it.
+  *Where it listens.* nerdctl 2.3.5 pulls through containerd's transfer
+  service on containerd 2 (`pkg/imgutil`), so the request comes from the
+  containerd daemon, in containerd's network namespace, and the daemon
+  reads the `--hosts-dir` path. *Rootful Linux:* containerd runs in the
+  host's network namespace; the stand-in listens on the host's 127.0.0.1.
+  *Rootless:* the stand-in is started through
+  `containerd-rootless-setuptool.sh nsenter --`, the entry rootless
+  nerdctl's own tooling uses, which enters RootlessKit's network namespace
+  exactly when containerd runs in it (no `--detach-netns`) and stays in the
+  host's otherwise, so 127.0.0.1 is containerd's loopback either way.
+  *Colima:* containerd runs in the VM; the stand-in listens on the macOS
+  host's 127.0.0.1 and the pull names it `host.lima.internal`, Lima's name
+  for the host's loopback from the guest: written into the guest's
+  `/etc/hosts` at every boot, mapped by both of Lima's user-mode networks to
+  the host's 127.0.0.1 unless `networkOpts.hostLoopback` is false, which
+  Colima never sets. The `hosts.toml` is in the build directory, under the
+  home directory Colima mounts at the same path. *Fly and EC2* machines
+  never move an image between namespaces.
+  *Designed 2026-12-09 (#928).* A repository image's result was saved from
+  BuildKit's worker namespace and loaded into `leerie` whole: a
+  2,118,440,960-byte archive for a worker stage that added 3 MB, loaded in
+  about 14 minutes at host load about 56, after an 8-minute build. Measured
+  on rootless nerdctl 2.3.5 and containerd 2.2.2 (RootlessKit with
+  `--detach-netns`), pulling leerie's base (1,065 MB of blobs) by its digest
+  from such a stand-in: into `leerie`, which holds its layers' snapshots,
+  1.6 s, and into a namespace holding nothing, 3 minutes 39 s, all of it
+  unpacking; in both, the stand-in answered one `HEAD` and no `GET`, and
+  containerd's ingest directory stayed empty. A digest the store lacks made
+  the stand-in answer the manifest's `GET` with `404` and the pull exit 1.
+  On a containerd 2.2.2 of its own with `content_sharing_policy =
+  "isolated"`, an image in one namespace pulled into another the same way
+  failed (`HEAD`, then two `GET`s answered `404`) until the namespace it was
+  in was labeled shareable, and then took one `HEAD` and no `GET`.
+  Rootful Linux and Colima are reasoned from the sources above, not
+  measured.
 - *An image no launch can use any more is removed by leerie.* Every image
   leerie makes in its own namespace is named for the version that made it:
   its base `leerie:<version>`, each repository image
@@ -4516,11 +4614,13 @@ layers. The base's part is the worker-root base, about 2.4 GB unpacked
 and its copy's time, once per base and shared by every repository image
 built on it; each repository image adds only what its stage changed, and
 the `rsync` that finds it, which reads both trees (*A repository image
-costs its own additions*). Locally, each repository image is still
-moved out of BuildKit's worker namespace whole (`leerie_export_take`,
-`nerdctl save` then `load` into `leerie`), base and worker-root base
-included: a 2,118,440,960-byte archive, loaded in about 14 minutes at
-host load about 56 (measured 2026-12-09; issue #928). Locally the first build's image is also
+costs its own additions*). Locally, each repository image moves out of
+BuildKit's worker namespace into `leerie` as a pull of what the store
+already holds (*Moving an image between namespaces costs the layers that
+namespace lacks*): it costs unpacking the layers `leerie` has no snapshot
+of, its last layer and, for the first repository image on a base, the
+worker-root base's. It was a 2,118,440,960-byte archive, loaded in about
+14 minutes at host load about 56 (measured 2026-12-09; #928). Locally the first build's image is also
 written out once as an OCI layout in the build directory, about 1 GB and
 49 s for an image on leerie's base (measured 2026-11-03), removed with the
 directory; on Fly it is pushed under its own tag. A rebuild happens only when the

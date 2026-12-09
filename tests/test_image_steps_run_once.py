@@ -68,12 +68,22 @@ nerdctl() {
         *leerie-export/*)
           for _a in "$@"; do :; done
           case "$*" in
-            "rm "*) /usr/bin/touch "$STUB_DIR/exports"
-                    /usr/bin/grep -vxF "$_a" "$STUB_DIR/exports" > "$STUB_DIR/exports.$$" || true
-                    /usr/bin/mv -f "$STUB_DIR/exports.$$" "$STUB_DIR/exports"; return 0 ;;
+            # Under the list's lock: a rewrite racing another launch's
+            # append would drop that launch's export.
+            "rm "*) ( /usr/bin/flock 9
+                      /usr/bin/touch "$STUB_DIR/exports"
+                      /usr/bin/grep -vxF "$_a" "$STUB_DIR/exports" > "$STUB_DIR/exports.$$" || true
+                      /usr/bin/mv -f "$STUB_DIR/exports.$$" "$STUB_DIR/exports"
+                    ) 9>>"$STUB_DIR/exports.lock"; return 0 ;;
           esac
           /usr/bin/grep -qxF "$_a" "$STUB_DIR/exports" 2>/dev/null || return 1
-          case "$*" in *--mode*) echo 1000 2000 300 ;; *) echo sha256:export-id ;; esac ;;
+          # The export's manifest descriptor, as leerie_image_move reads it
+          # to pull the export into leerie by digest.
+          case "$*" in
+            *Image.Target*) echo "application/vnd.oci.image.manifest.v1+json sha256:$(printf 'c%.0s' {1..64}) 1234" ;;
+            *--mode*) echo 1000 2000 300 ;;
+            *) echo sha256:export-id ;;
+          esac ;;
         # The worker-root base, once leerie_export_keep tagged it here.
         *leerie-worker-root:*)
           [ -e "$STUB_DIR/worker-root-base" ] || return 1
@@ -137,7 +147,9 @@ nerdctl() {
       done
       /usr/bin/sleep 0.5
       case "$_t" in
-        docker.io/leerie-export/*) echo "$_t" >> "$STUB_DIR/exports" ;;
+        docker.io/leerie-export/*)
+          ( /usr/bin/flock 9; echo "$_t" >> "$STUB_DIR/exports"
+          ) 9>>"$STUB_DIR/exports.lock" ;;
         *) return 1 ;;
       esac ;;
     *) return 0 ;;
@@ -155,7 +167,10 @@ def _launch(tmp_path: Path, body: str, env: dict[str, str]) -> subprocess.Popen:
         text=True,
         env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"),
              "TMPDIR": str(tmp_path / "tmp"), "STUB_DIR": str(tmp_path / "store"),
-             "IMAGE_TAG": "leerie:9.9.9", "LEERIE_VERSION": "9.9.9", **env})
+             "IMAGE_TAG": "leerie:9.9.9", "LEERIE_VERSION": "9.9.9",
+             # Not this host's rootless containerd: the move's stand-in
+             # registry starts here, not through its setuptool.
+             "XDG_RUNTIME_DIR": str(tmp_path / "run"), **env})
 
 
 def _all(procs: list[subprocess.Popen]) -> list[str]:
@@ -412,7 +427,8 @@ def test_a_launch_with_its_base_present_does_not_wait_for_another_tags_build(
              "TMPDIR": str(tmp_path / "tmp"), "LEERIE_VERSION": "9.9.9",
              "LEERIE_REPO": str(tmp_path),
              "LEERIE_STATE_HOST_DIR": str(tmp_path),
-             "STUB_DIR": str(tmp_path / "storeA"), "IMAGE_TAG": "leerie:1.0.0"})
+             "STUB_DIR": str(tmp_path / "storeA"), "IMAGE_TAG": "leerie:1.0.0",
+             "XDG_RUNTIME_DIR": str(tmp_path / "run")})
     building = tmp_path / "storeA" / "building"
     deadline = time.monotonic() + 120
     while not building.exists():  # A is past its pull and inside its build

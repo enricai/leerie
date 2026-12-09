@@ -7847,7 +7847,9 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 # ("short read: expected 275497 bytes but got 159744"). The host's image
 # lock makes it one such file per host at a time; it is sized against the
 # disk first (leerie_image_archive_bytes, leerie_free_bytes) and removed as
-# soon as the load returns.
+# soon as the load returns. An archive, not a pull of what the content store
+# holds (leerie_image_move), because the base comes out of leerie's
+# namespace, which is never shareable (_copy_image_into_ns).
 ensure_base_in_worker_ns() {
   local _w _id _wid
   _id="$(nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect -f '{{.Id}}' "$IMAGE_TAG" 2>/dev/null)" || _id=""
@@ -7876,27 +7878,38 @@ ensure_base_in_worker_ns() {
 }
 
 # _copy_image_into_ns <what> <whose> <tag> <from ns> <to ns> <id> — copies <tag>
-# from <from ns> into <to ns>, a namespace BuildKit's worker reads, through
-# a file in the launch's build directory (never `save | load`, above), and
-# stops the launch (_repo_build_fail, naming <what>) unless <tag> has <id>,
-# <whose> id, there afterwards. The caller holds the copy lock.
+# from <from ns> into <to ns>, a namespace BuildKit's worker reads, and stops
+# the launch (_repo_build_fail, naming <what>) unless <tag> has <id>, <whose>
+# id, there afterwards. The caller holds the copy lock. From another worker
+# namespace (the worker-root base) the copy is leerie_image_move, a pull that
+# moves no blob; out of $LEERIE_IMAGE_NS (the base) it is an archive through a
+# file in the launch's build directory (never `save | load`, above), since
+# leerie's namespace is never made shareable: a repository's build must not
+# take a blob of another repository's image from it by its digest (DESIGN §6
+# *Moving an image between namespaces costs the layers that namespace lacks*,
+# *The content store*).
 _copy_image_into_ns() {
   local _what="$1" _whose="$2" _tag="$3" _from="$4" _w="$5" _id="$6" _tar _need _free _err _wid
   _repo_build_dir
-  _tar="$_REPO_BUILD_DIR/base.tar"
-  _need="$(leerie_image_archive_bytes "$_from" "$_tag")" \
-    || _repo_build_fail "could not read the size of $_what $_tag to copy it into $_w"
-  _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
-    || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
-  [ "$_free" -ge "$_need" ] \
-    || _repo_build_fail "copying $_what into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
-  _err="$(nerdctl --namespace "$_from" save -o "$_tar" "$_tag" 2>&1 >/dev/null)" \
-    || { rm -f "$_tar"
-         _repo_build_fail "could not export $_what $_tag to copy it into $_w: $(_terminal_safe "$_err")"; }
-  _err="$(nerdctl --namespace "$_w" load -i "$_tar" 2>&1 >/dev/null)" \
-    || { rm -f "$_tar"
-         _repo_build_fail "could not load $_what $_tag into $_w, the namespace BuildKit's worker reads: $(_terminal_safe "$_err")"; }
-  rm -f "$_tar"
+  if [ "$_from" != "$LEERIE_IMAGE_NS" ]; then
+    leerie_image_move "$_from" "$_tag" "$_w" "$_tag" "$_REPO_BUILD_DIR" \
+      || _repo_build_fail "could not copy $_what $_tag into $_w, the namespace BuildKit's worker reads: $(_terminal_safe "$LEERIE_MOVE_ERROR")"
+  else
+    _tar="$_REPO_BUILD_DIR/base.tar"
+    _need="$(leerie_image_archive_bytes "$_from" "$_tag")" \
+      || _repo_build_fail "could not read the size of $_what $_tag to copy it into $_w"
+    _free="$(leerie_free_bytes "$_REPO_BUILD_DIR")" \
+      || _repo_build_fail "could not read the free disk space of $(_terminal_safe "$_REPO_BUILD_DIR")"
+    [ "$_free" -ge "$_need" ] \
+      || _repo_build_fail "copying $_what into $_w needs $_need bytes in $(_terminal_safe "$_REPO_BUILD_DIR"); its disk has $_free free"
+    _err="$(nerdctl --namespace "$_from" save -o "$_tar" "$_tag" 2>&1 >/dev/null)" \
+      || { rm -f "$_tar"
+           _repo_build_fail "could not export $_what $_tag to copy it into $_w: $(_terminal_safe "$_err")"; }
+    _err="$(nerdctl --namespace "$_w" load -i "$_tar" 2>&1 >/dev/null)" \
+      || { rm -f "$_tar"
+           _repo_build_fail "could not load $_what $_tag into $_w, the namespace BuildKit's worker reads: $(_terminal_safe "$_err")"; }
+    rm -f "$_tar"
+  fi
   _wid="$(nerdctl --namespace "$_w" image inspect -f '{{.Id}}' "$_tag" 2>/dev/null)" || _wid=""
   [ "$_wid" = "$_id" ] \
     || _repo_build_fail "$_what $_tag in $_w has id $(_terminal_safe "${_wid:-(none)}") after its copy, not $_whose $_id"

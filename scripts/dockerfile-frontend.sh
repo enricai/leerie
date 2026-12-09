@@ -633,17 +633,171 @@ leerie_free_bytes() {
   echo "$((_kb * 1024))"
 }
 
+# Moving an image between two of the host's namespaces costs the layers the
+# namespace moved into lacks (DESIGN §6 *Moving an image between namespaces
+# costs the layers that namespace lacks*). containerd keeps one content store
+# for every namespace, and a writer opened in a namespace for a digest the
+# store already holds in a namespace whose content is shareable (every one
+# under containerd's default `shared` policy; under `isolated`, one labeled
+# containerd.io/namespace.shareable=true) commits it there without reading a
+# byte. A pull opens such a writer for every blob it walks
+# and fetches none that exists; `save`/`load` copy every blob through an
+# archive whatever the store holds. So a move is a pull by digest, from a
+# stand-in registry that answers only the HEAD of that one manifest: it can
+# serve no content, so a blob missing from the store fails the pull.
+LEERIE_MOVE_ERROR=""
+# The stand-in: <port file> <digest> <media type> <size>. Listens on a
+# loopback port the kernel picks and writes it to <port file> (atomically);
+# answers HEAD /v2/leerie-move/manifests/<digest> with the descriptor and
+# 404 to everything else; ends when its parent does.
+_LEERIE_MOVE_STANDIN='
+import http.server, os, sys, threading, time
+port_file, digest, media_type, size = sys.argv[1:5]
+manifest = "/v2/leerie-move/manifests/" + digest
+parent = os.getppid()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def answer(self):
+        if self.command == "HEAD" and self.path == manifest:
+            self.send_response(200)
+            self.send_header("Content-Type", media_type)
+            self.send_header("Docker-Content-Digest", digest)
+            self.send_header("Content-Length", size)
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_HEAD = answer
+    do_GET = answer
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+def orphaned():
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=orphaned, daemon=True).start()
+with open(port_file + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.replace(port_file + ".tmp", port_file)
+server.serve_forever()
+'
+
+# _leerie_move_rootless — 0 when containerd is the user's rootless one (its
+# RootlessKit's child_pid file exists), on Linux.
+_leerie_move_rootless() {
+  [ "$(uname -s)" != Darwin ] \
+    && [ -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containerd-rootless/child_pid" ]
+}
+
+# leerie_image_move <from ns> <ref> <to ns> <tag> <dir> — makes <ref> in
+# <from ns>, a namespace BuildKit's workers write (labeled shareable here;
+# never $LEERIE_IMAGE_NS), the image <tag> in <to ns>, by a pull of its digest
+# (`nerdctl --namespace <to ns> --hosts-dir … pull <address>/leerie-move@<digest>`)
+# from the stand-in, which listens where containerd's daemon makes the
+# request: on rootless containerd it is started through
+# `containerd-rootless-setuptool.sh nsenter --` (RootlessKit's network
+# namespace exactly when containerd is in it); on macOS containerd is in
+# Colima's VM, which reaches the host's loopback as host.lima.internal. The
+# port file and hosts.toml live in <dir>, removed with the stand-in when the
+# pull returns. The name the pull gave is removed once <tag> is made.
+# Returns 1, with the reason in LEERIE_MOVE_ERROR, when any step fails.
+leerie_image_move() {
+  local _from="$1" _ref="$2" _to="$3" _tag="$4" _dir="$5" _desc _media _digest _size
+  local _addr=127.0.0.1 _port_file _hosts _pid _port _pulled _err _rc=0
+  LEERIE_MOVE_ERROR=""
+  # The source's content must be shareable to <to ns>: under containerd's
+  # `isolated` policy (the one scripts/runtime-install.sh writes) only a
+  # namespace labeled shareable lends its blobs. Only a namespace BuildKit's
+  # workers write is ever labeled; leerie's never is, or a repository's
+  # build could take a blob of another repository's image from it by its
+  # digest (DESIGN §6 *The content store*).
+  if [ "$_from" = "$LEERIE_IMAGE_NS" ]; then
+    LEERIE_MOVE_ERROR="$_ref cannot be moved out of $LEERIE_IMAGE_NS by its digest: that namespace is never made shareable"
+    return 1
+  fi
+  if ! _err="$(nerdctl namespace update --label containerd.io/namespace.shareable=true "$_from" 2>&1 >/dev/null)"; then
+    LEERIE_MOVE_ERROR="could not label $_from shareable to move $_ref out of it: $_err"
+    return 1
+  fi
+  # stdout only: nerdctl warns on stderr about an image it never unpacked
+  # (BuildKit's export is `unpack=false`). One line per name the image has
+  # in <from ns>; the same descriptor repeated is the same image.
+  _desc="$(nerdctl --namespace "$_from" image inspect --mode native \
+             -f '{{.Image.Target.MediaType}} {{.Image.Target.Digest}} {{.Image.Target.Size}}' \
+             "$_ref" 2>/dev/null)" \
+    || { LEERIE_MOVE_ERROR="could not read $_ref's descriptor in $_from"; return 1; }
+  _desc="$(printf '%s\n' "$_desc" | sort -u)"
+  read -r _media _digest _size _err <<EOF_DESC
+$_desc
+EOF_DESC
+  # One manifest, a digest and a size in digits, a media type of a media
+  # type's characters: this is nerdctl's output, and it goes into a URL and
+  # an HTTP header.
+  if [ "$(printf '%s\n' "$_desc" | wc -l)" -ne 1 ] || [ -n "$_err" ] \
+     || ! [[ "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || ! [[ "$_size" =~ ^[0-9]+$ ]] \
+     || ! [[ "$_media" =~ ^[A-Za-z0-9][A-Za-z0-9.+_/-]*$ ]]; then
+    LEERIE_MOVE_ERROR="$_ref in $_from is not one image with one manifest (nerdctl said: $_desc)"
+    return 1
+  fi
+  [ "$(uname -s)" != Darwin ] || _addr=host.lima.internal
+  _port_file="$_dir/move-registry.port"
+  _hosts="$_dir/move-registry.hosts"
+  rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err" "$_hosts"
+  if _leerie_move_rootless; then
+    containerd-rootless-setuptool.sh nsenter -- python3 -I -c "$_LEERIE_MOVE_STANDIN" \
+      "$_port_file" "$_digest" "$_media" "$_size" </dev/null >/dev/null 2>"$_port_file.err" &
+  else
+    python3 -I -c "$_LEERIE_MOVE_STANDIN" \
+      "$_port_file" "$_digest" "$_media" "$_size" </dev/null >/dev/null 2>"$_port_file.err" &
+  fi
+  _pid=$!
+  until [ -s "$_port_file" ]; do
+    if ! kill -0 "$_pid" 2>/dev/null; then
+      wait "$_pid" 2>/dev/null || true
+      _err="$(cat "$_port_file.err" 2>/dev/null)" || true
+      rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err"
+      LEERIE_MOVE_ERROR="the stand-in registry for moving $_ref into $_to ended before it listened: $_err"
+      return 1
+    fi
+    sleep 0.1
+  done
+  _port="$(cat "$_port_file")"
+  _pulled="$_addr:$_port/leerie-move@$_digest"
+  if mkdir -p "$_hosts/$_addr:$_port" \
+     && printf 'server = "http://%s:%s"\n\n[host."http://%s:%s"]\n  capabilities = ["pull", "resolve"]\n' \
+          "$_addr" "$_port" "$_addr" "$_port" > "$_hosts/$_addr:$_port/hosts.toml"; then
+    _err="$(nerdctl --namespace "$_to" --hosts-dir "$_hosts" pull -q "$_pulled" 2>&1 >/dev/null)" || _rc=$?
+  else
+    _rc=1 _err="could not write $_hosts"
+  fi
+  kill "$_pid" 2>/dev/null || true
+  wait "$_pid" 2>/dev/null || true
+  rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err" "$_hosts"
+  if [ "$_rc" -ne 0 ]; then
+    nerdctl --namespace "$_to" image rm "$_pulled" >/dev/null 2>&1 || true
+    LEERIE_MOVE_ERROR="could not pull $_ref ($_digest) from $_from's content into $_to: $_err"
+    return 1
+  fi
+  if ! _err="$(nerdctl --namespace "$_to" tag "$_pulled" "$_tag" 2>&1 >/dev/null)"; then
+    nerdctl --namespace "$_to" image rm "$_pulled" >/dev/null 2>&1 || true
+    LEERIE_MOVE_ERROR="could not tag $_tag in $_to: $_err"
+    return 1
+  fi
+  nerdctl --namespace "$_to" image rm "$_pulled" >/dev/null 2>&1 || true
+}
+
 # leerie_export_take <dir> layout <layout dir>
 # leerie_export_take <dir> load <tag>
 # Moves the build's result (LEERIE_EXPORT_NAME, in whichever worker
-# namespace holds it) out through a file in <dir>, never a stream (`save`
+# namespace holds it) out, after the build returned. `layout` leaves
+# containerd: the result is saved to a file in <dir>, never a stream (`save`
 # exits before a slow reader has the tail: DESIGN §6 *The base a
 # repository's build reads is where BuildKit reads it…*), after checking the
-# disk has room for it (twice over for `layout`): `layout` unpacks the archive as the OCI layout
-# <layout dir> (made anew); `load` loads it into $LEERIE_IMAGE_NS and tags
-# it <tag> there, the export name then removed from it. The file is removed
-# whatever happens. Returns 1, with the reason in LEERIE_EXPORT_ERROR, when
-# any step fails. The export name itself stays where BuildKit wrote it until
+# disk has room for it twice over, and unpacked as the OCI layout <layout
+# dir> (made anew); the file is removed whatever happens. `load` makes it
+# <tag> in $LEERIE_IMAGE_NS with leerie_image_move, which writes no archive.
+# Returns 1, with the reason in LEERIE_EXPORT_ERROR, when any step fails.
+# The export name itself stays where BuildKit wrote it until
 # leerie_export_end.
 leerie_export_take() {
   local _dir="$1" _mode="$2" _w _tar _need _free _err
@@ -651,12 +805,22 @@ leerie_export_take() {
   [ -n "$LEERIE_EXPORT_NAME" ] || { LEERIE_EXPORT_ERROR="no build export to take"; return 1; }
   _w="$(_leerie_export_ns "$LEERIE_EXPORT_NAME")" \
     || { LEERIE_EXPORT_ERROR="the build's result ($LEERIE_EXPORT_NAME) is in none of the namespaces BuildKit's workers write ($LEERIE_BUILDKIT_WORKER_NS)"; return 1; }
+  case "$_mode" in
+    load)
+      leerie_image_move "$_w" "$LEERIE_EXPORT_NAME" "$LEERIE_IMAGE_NS" "$3" "$_dir" \
+        || { LEERIE_EXPORT_ERROR="could not move the build's result into $LEERIE_IMAGE_NS: $LEERIE_MOVE_ERROR"; return 1; }
+      return 0 ;;
+    layout) ;;
+    *)
+      LEERIE_EXPORT_ERROR="leerie_export_take: no mode $_mode"
+      return 1 ;;
+  esac
   _tar="$_dir/export.tar"
   _need="$(leerie_image_archive_bytes "$_w" "$LEERIE_EXPORT_NAME")" \
     || { LEERIE_EXPORT_ERROR="could not read the size of the build's result ($LEERIE_EXPORT_NAME in $_w)"; return 1; }
   # A layout is unpacked beside its archive, on the same disk: both are
   # there until the archive is removed.
-  [ "$_mode" != layout ] || _need=$((_need * 2))
+  _need=$((_need * 2))
   _free="$(leerie_free_bytes "$_dir")" \
     || { LEERIE_EXPORT_ERROR="could not read the free disk space of $_dir"; return 1; }
   [ "$_free" -ge "$_need" ] \
@@ -667,32 +831,12 @@ leerie_export_take() {
     LEERIE_EXPORT_ERROR="could not save the build's result ($LEERIE_EXPORT_NAME in $_w): $_err"
     return 1
   fi
-  case "$_mode" in
-    layout)
-      rm -rf "$3"
-      if ! { mkdir -p "$3" && _err="$(tar -x -C "$3" -f "$_tar" 2>&1)"; }; then
-        rm -f "$_tar"
-        LEERIE_EXPORT_ERROR="could not unpack the build's result into $3: $_err"
-        return 1
-      fi ;;
-    load)
-      if ! _err="$(nerdctl --namespace "$LEERIE_IMAGE_NS" load -i "$_tar" 2>&1 >/dev/null)"; then
-        rm -f "$_tar"
-        LEERIE_EXPORT_ERROR="could not load the build's result into $LEERIE_IMAGE_NS: $_err"
-        return 1
-      fi
-      if ! _err="$(nerdctl --namespace "$LEERIE_IMAGE_NS" tag "$LEERIE_EXPORT_NAME" "$3" 2>&1 >/dev/null)"; then
-        rm -f "$_tar"
-        nerdctl --namespace "$LEERIE_IMAGE_NS" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true
-        LEERIE_EXPORT_ERROR="could not tag the build's result $3 in $LEERIE_IMAGE_NS: $_err"
-        return 1
-      fi
-      nerdctl --namespace "$LEERIE_IMAGE_NS" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true ;;
-    *)
-      rm -f "$_tar"
-      LEERIE_EXPORT_ERROR="leerie_export_take: no mode $_mode"
-      return 1 ;;
-  esac
+  rm -rf "$3"
+  if ! { mkdir -p "$3" && _err="$(tar -x -C "$3" -f "$_tar" 2>&1)"; }; then
+    rm -f "$_tar"
+    LEERIE_EXPORT_ERROR="could not unpack the build's result into $3: $_err"
+    return 1
+  fi
   rm -f "$_tar"
   return 0
 }

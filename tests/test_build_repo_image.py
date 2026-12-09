@@ -317,17 +317,24 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     # The second is leerie's own file, its worker stage that layout, and
     # its result alone is tagged, in leerie's namespace: the per-repo
     # leerie-repo/<id>:<version> form. The first's export was saved from the
-    # worker's namespace and unpacked as the layout; both export names are
-    # removed from there.
+    # worker's namespace and unpacked as the layout; the second's was pulled
+    # into leerie's by its digest, writing no archive (DESIGN §6 *Moving an
+    # image between namespaces costs the layers that namespace lacks*); both
+    # export names are removed from there.
     assert f"--build-context leerie-worker=oci-layout://{d}/worker " in second
     assert f"-f {d}/wrap/Dockerfile {d}/wrap" in second, second
     calls = log_content.splitlines()
     assert f"--namespace default save -o {d}/export.tar {exports[0]}" in calls
-    assert f"--namespace default save -o {d}/export.tar {exports[1]}" in calls
-    assert f"--namespace leerie load -i {d}/export.tar" in calls
+    assert not [c for c in calls if exports[1] in c and " save " in f" {c} "]
+    assert not [c for c in calls if " load " in f" {c} "], calls
+    moved = [c for c in calls if c.startswith("--namespace leerie --hosts-dir ")]
+    assert moved == [f"--namespace leerie --hosts-dir {d}/move-registry.hosts "
+                     f"pull -q {moved[0].split()[-1]}"], moved
+    pulled = moved[0].split()[-1]
+    assert re.fullmatch(r"127\.0\.0\.1:\d+/leerie-move@sha256:c{64}", pulled)
     tags = [c for c in calls if c.startswith("--namespace leerie tag ")]
     assert len(tags) == 1 and tags[0].startswith(
-        f"--namespace leerie tag {exports[1]} leerie-repo/"), tags
+        f"--namespace leerie tag {pulled} leerie-repo/"), tags
     assert tags[0].endswith(":1.2.3"), tags
     for e in exports:
         assert f"--namespace default image rm {e}" in calls, calls

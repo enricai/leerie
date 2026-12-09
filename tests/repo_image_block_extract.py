@@ -53,8 +53,8 @@ _STUB_BUILT="${TMPDIR:-/tmp}/.leerie-stub-image-built.$$"
 # per line (DESIGN §6 *A build's result is an image the moment BuildKit
 # writes it, so its export outlives BuildKit's hour*).
 _STUB_EXPORTS="$_STUB_BUILT.exports"
-/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS"
-trap '/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS"' EXIT
+/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS" "$_STUB_EXPORTS.pulls"
+trap '/usr/bin/rm -f "$_STUB_BUILT" "$_STUB_BUILT.rootbase" "$_STUB_EXPORTS" "$_STUB_EXPORTS.pulls"' EXIT
 # Called with the build's arguments: a build given
 # `-o type=image,… -t docker.io/leerie-export/<hex>:build` leaves that name
 # as an image in the namespace BuildKit's worker writes (`$STUB_WORKER_NS`,
@@ -81,22 +81,32 @@ _stub_build_done() {
   esac
 }
 # _stub_export <ns> <subcommand> <args...> — answers a nerdctl call about a
-# build export: `image inspect` (its id, or with --mode native its blob
-# sizes, `$STUB_EXPORT_SIZES`), `image rm`, `save -o <file>` (an OCI layout
-# archive of one image, naming the export in a `stub-export-name` entry),
-# `load -i <file>` of such an archive (`$STUB_EXPORT_LOAD_ERR` fails it) and
-# `tag <export> <tag>`. Returns 0 when it answered, with the call's status
-# in `_STUB_RC`; 1 when the call is not about an export, for the harness's
-# own branch to answer. Call it as
-# `_stub_export "$ns" "$cmd" "$@" && return "$_STUB_RC"`.
+# build export or an image a move pulled (`<address>/leerie-move@<digest>`,
+# DESIGN §6 *Moving an image between namespaces costs the layers that
+# namespace lacks*): `image inspect` (its id; with --mode native its blob
+# sizes, `$STUB_EXPORT_SIZES`, or its descriptor when the format asks for
+# `.Image.Target`), `image rm`, `save -o <file>` (an OCI layout archive of
+# one image, naming the export in a `stub-export-name` entry), `load -i
+# <file>` of such an archive (`$STUB_EXPORT_LOAD_ERR` fails it), `tag
+# <name> <tag>` and `--hosts-dir <dir> pull -q <ref>` (`_stub_pull`).
+# Returns 0 when it answered, with the call's status in `_STUB_RC`; 1 when
+# the call is not about an export, for the harness's own branch to answer.
+# Call it as `_stub_export "$ns" "$cmd" "$@" && return "$_STUB_RC"`.
 _stub_export() {
   local _ns="$1" _c="$2" _a _last="" _f _n
   shift 2
   for _a in "$@"; do _last="$_a"; done
   _STUB_RC=0
   case "$_c" in
+    --hosts-dir)
+      _stub_pull "$_ns" "$@" || _STUB_RC=1
+      return 0 ;;
+    # `namespace update --label …` (a move labels its source shareable).
+    namespace)
+      [ "${1:-}" = update ] || return 1
+      return 0 ;;
     image)
-      case "$_last" in *leerie-export/*) ;; *) return 1 ;; esac
+      case "$_last" in *leerie-export/*|*/leerie-move@*) ;; *) return 1 ;; esac
       if [ "${1:-}" = rm ]; then
         /usr/bin/touch "$_STUB_EXPORTS"
         /usr/bin/grep -vxF "$_ns $_last" "$_STUB_EXPORTS" > "$_STUB_EXPORTS.n" || true
@@ -107,6 +117,7 @@ _stub_export() {
         _STUB_RC=1; return 0
       fi
       case "$*" in
+        *Image.Target*) echo "$STUB_MANIFEST_DESC" ;;
         *--mode*) echo "${STUB_EXPORT_SIZES:-1000 2000 300}" ;;
         *) echo sha256:export-id ;;
       esac
@@ -135,11 +146,48 @@ _stub_export() {
       echo "$_ns $_n" >> "$_STUB_EXPORTS"
       return 0 ;;
     tag)
-      case "${1:-}" in *leerie-export/*) ;; *) return 1 ;; esac
+      case "${1:-}" in *leerie-export/*|*/leerie-move@*) ;; *) return 1 ;; esac
       /usr/bin/grep -qxF "$_ns $1" "$_STUB_EXPORTS" 2>/dev/null || _STUB_RC=1
       return 0 ;;
   esac
   return 1
+}
+# The descriptor `image inspect --mode native -f '{{.Image.Target…}}'` prints
+# for every image here: media type, digest, size.
+STUB_MANIFEST_DESC="application/vnd.oci.image.manifest.v1+json sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc 1234"
+# _stub_pull <ns> <hosts dir> pull -q <host:port>/leerie-move@<digest> — the
+# pull as containerd makes it when its content store already holds every
+# blob: one HEAD of the manifest, sent to the server the hosts.toml for
+# <host:port> in <hosts dir> names (the launcher's real stand-in), which
+# must answer 200 with the digest. Then the pulled name exists in <ns>.
+# `$STUB_PULL_ERR` fails it with that message instead. Each request's
+# answer is appended to `$_STUB_EXPORTS.pulls`.
+_stub_pull() {
+  local _ns="$1" _hd="$2" _ref="${5:-}" _host _ans
+  [ "${3:-}" = pull ] && [ "${4:-}" = -q ] || { echo "pull without -q" >&2; return 1; }
+  if [ -n "${STUB_PULL_ERR:-}" ]; then echo "$STUB_PULL_ERR" >&2; return 1; fi
+  _host="${_ref%%/*}"
+  _ans="$(/usr/bin/python3 -I -c '
+import sys, tomllib, urllib.request
+hosts, host, ref = sys.argv[1:4]
+with open(hosts + "/" + host + "/hosts.toml", "rb") as f:
+    server = tomllib.load(f)["server"]
+digest = ref.split("@", 1)[1]
+req = urllib.request.Request(server + "/v2/leerie-move/manifests/" + digest, method="HEAD")
+with urllib.request.urlopen(req) as r:
+    print(r.status, r.headers["Docker-Content-Digest"], r.headers["Content-Type"], r.headers["Content-Length"])
+' "$_hd" "$_host" "$_ref" 2>&1)" || { echo "pull failed: $_ans" >&2; return 1; }
+  echo "$_ns $_ref $_ans" >> "$_STUB_EXPORTS.pulls"
+  case "$_ans" in "200 ${_ref#*@} "*) ;; *) echo "pull failed: $_ans" >&2; return 1 ;; esac
+  echo "$_ns $_ref" >> "$_STUB_EXPORTS"
+}
+# containerd-rootless-setuptool.sh's `nsenter -- <cmd>` where RootlessKit
+# runs (this host's own containerd, unrelated to the stub): runs <cmd> in
+# place, as nsenter --no-fork does.
+containerd-rootless-setuptool.sh() {
+  [ "${1:-}" = nsenter ] && [ "${2:-}" = -- ] || return 1
+  shift 2
+  exec "$@"
 }
 # _stub_worker_root_base <tag> — 0 when <tag> is the worker-root base
 # (`leerie-worker-root:<v>`, DESIGN §6 *A repository image costs its own
@@ -181,6 +229,7 @@ _stub_image_inspect() {
     # The base's blob sizes (`leerie_image_archive_bytes`), before *Config*, which
     # its template also names.
     *Manifest.Layers*) echo "${STUB_BASE_BLOB_SIZES:-1000 2000 300}" ;;
+    *Image.Target*) echo "$STUB_MANIFEST_DESC" ;;
     *RootFS.Layers*)
       if [ "$_tag" = "${IMAGE_TAG:-}" ]; then echo '["sha256:b"]'
       elif _stub_worker_root_base "$_tag"; then echo '["sha256:b","sha256:r"]'
