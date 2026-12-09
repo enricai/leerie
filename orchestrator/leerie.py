@@ -85649,18 +85649,22 @@ def _falsifier_reading_stated_by(res: dict, normalized: list[dict],
 
 
 def _falsifier_reading_contested(res: dict, normalized: list[dict],
-                                 i: int) -> dict | None:
-    """`{reading_settled, conflicts, stated_by}` when the sample's own typed
-    facts contest its reading — the words that state what its probe asserts
-    (the item's own and its verified `stated_by` items') do not settle it
-    (`reading_settled` false), or another item's stated behaviour cannot
-    hold together with it (a verified conflict) — else None. `stated_by`
-    carries the verified entries, so the question names the words the
-    reading was judged against. Read from the fields only, never the
-    sample's prose (§12)."""
+                                 i: int, settled: Sequence[dict] = ()
+                                 ) -> dict | None:
+    """`{reading_settled, conflicts, stated_by}` when the sample's reading is
+    the resolver's question: its own typed facts contest it — the words that
+    state what its probe asserts (the item's own and its verified
+    `stated_by` items') do not settle it (`reading_settled` false), or
+    another item's stated behaviour cannot hold together with it (a verified
+    conflict) — or its item already has a decided reading (`settled`,
+    `_falsifier_settled_readings`), which its own `reading_settled` never
+    skips (DESIGN §8 *A sample's own word never skips the item's decided
+    readings*, #1010); else None. `stated_by` carries the verified entries,
+    so the question names the words the reading was judged against. Read
+    from the fields only, never the sample's prose (§12)."""
     conflicts = _falsifier_reading_conflicts(res, normalized, i)
     unsettled = res.get("reading_settled") is False
-    if not (unsettled or conflicts):
+    if not (unsettled or conflicts or settled):
         return None
     return {"reading_settled": not unsettled, "conflicts": conflicts,
             "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
@@ -85779,6 +85783,11 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         why.append(f"the falsifier found its probe cannot hold together "
                    f"with item {c['item_index']} (\"{other}\"), which says "
                    f"\"{c['item_quote']}\"")
+    if not why:
+        why.append("the falsifier judged its reading settled, while the "
+                   "item already has readings decided (listed below), and "
+                   "whether this probe asks one of them is the item's to "
+                   "settle, not the sample's")
     tree = ("the tree the run starts from" if base_claim
             else "the finished tree")
     lines = [f"A falsifier's probe fails on {tree} for required "
@@ -86602,48 +86611,60 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                     f"probe(s) of item(s) {rec['tradeoff']['yields_to']} on "
                     "a line the task's words decide their way — not counted "
                     "as unmet")
-        contested = (_falsifier_reading_contested(res, normalized, i)
-                     if rec.get("confirmed") else None)
-        if contested:
-            # Confirmed by execution, contested by its own reading: the
-            # task's to settle, never a confirmed unmet on its own (DESIGN
-            # §8 *A confirmed probe's reading is the task's to settle*). The
-            # question keeps the sample and its commit, so a resume reads
-            # the answered sample rather than running a new one.
-            # The question lists the item's readings already decided, on any
-            # commit, and the resolver names the one asking the same thing:
-            # a reading is the task's, settled once per item (#883).
-            qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
-            rec["reading"] = {**contested, "qid": qid}
-            item_text, _ = _item_text_parts(normalized[i])
-            async with reading_locks.setdefault(item_text, asyncio.Lock()):
-                settled = _falsifier_settled_readings(st, item_text)
+        if not rec.get("confirmed"):
+            return rec
+        # Confirmed by execution, contested by its own reading or read
+        # against an item that already has a decided reading: the task's to
+        # settle, never a confirmed unmet on its own (DESIGN §8 *A confirmed
+        # probe's reading is the task's to settle*). The question keeps the
+        # sample and its commit, so a resume reads the answered sample
+        # rather than running a new one. The question lists the item's
+        # readings already decided, on any commit, and the resolver names
+        # the one asking the same thing: a reading is the task's, settled
+        # once per item (#883), and a sample's own `reading_settled` never
+        # skips that match (#1010). One item's samples read the decided
+        # readings and ask one at a time, so a sample drawn beside another
+        # sees its answer.
+        item_text, _ = _item_text_parts(normalized[i])
+        async with reading_locks.setdefault(item_text, asyncio.Lock()):
+            settled = _falsifier_settled_readings(st, item_text)
+            contested = _falsifier_reading_contested(res, normalized, i,
+                                                     settled)
+            if contested:
+                qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
+                rec["reading"] = {**contested, "qid": qid}
                 _register_intent_question(
                     st, qid, "reading",
-                    _falsifier_reading_question(normalized, i, rec, contested,
+                    _falsifier_reading_question(normalized, i, rec,
+                                                contested,
                                                 base_claim=base_claim,
                                                 settled=settled),
                     {"name": _name(i), "sha": sha, "item_index": i,
                      "item_text": item_text,
                      "settled_readings": [s_["qid"] for s_ in settled],
                      "sample": json.loads(json.dumps(rec))})
-                await _settle_intent_question(st, qid, caps, models, efforts)
-            d = _intent_decision(st, qid)
-            rec["reading"]["decision"] = d
-            rec["confirmed"] = d == "yes"
-            log(f"  delivery detection: falsifier {_name(i)}-s{n}: its "
-                "probe fails, but its reading is contested ("
-                + ("unsettled by the item's words"
-                   if not contested["reading_settled"] else "")
-                + ("; " if not contested["reading_settled"]
-                   and contested["conflicts"] else "")
-                + (f"conflicts with item(s) "
-                   f"{sorted({c['item_index'] for c in contested['conflicts']})}"
-                   if contested["conflicts"] else "")
-                + f") — {qid} "
-                + {"yes": "settled yes: confirmed",
-                   "no": "settled no: not confirmed"}.get(
-                       str(d), "open: not confirmed until answered"))
+                await _settle_intent_question(st, qid, caps, models,
+                                              efforts)
+        if not contested:
+            return rec
+        d = _intent_decision(st, qid)
+        rec["reading"]["decision"] = d
+        rec["confirmed"] = d == "yes"
+        why: list[str] = []
+        if not contested["reading_settled"]:
+            why.append("unsettled by the item's words")
+        if contested["conflicts"]:
+            why.append("conflicts with item(s) " + str(sorted(
+                {c["item_index"] for c in contested["conflicts"]})))
+        if not why:
+            why.append("the item's decided reading(s) "
+                       + str([s_["qid"] for s_ in settled]))
+        log(f"  delivery detection: falsifier {_name(i)}-s{n}: its probe "
+            "fails, but its reading is the resolver's (" + "; ".join(why)
+            + f") — {qid} "
+            + {"yes": "settled yes: confirmed",
+               "no": "settled no: not confirmed"}.get(
+                   str(d), "open: not confirmed until answered"))
         return rec
 
     # Per item: its samples so far, whether one is confirmed, its new
@@ -105588,7 +105609,7 @@ def _coverage_note(rec: dict, round_no: int, cap: int,
                                  f"{', '.join(g['where_paths'])})"
                                  for g in open_gaps))
     if previous is not None:
-        why = []
+        why: list[str] = []
         prev_unc = previous.get("uncovered") or {}
         still = {f: [ln for ln in ls
                      if ln in (rec.get("uncovered") or {}).get(f, [])]
